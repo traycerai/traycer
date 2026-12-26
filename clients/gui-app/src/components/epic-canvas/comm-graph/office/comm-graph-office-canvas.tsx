@@ -4487,7 +4487,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const closePanel = useCallback(() => setSelectedDetail(null), []);
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0">
+    <div className="relative flex h-full min-h-0 w-full min-w-0 [container:comm-graph-tile/inline-size]">
       <CommGraphNoticeFrame
         ref={frameRef}
         notice={notice}
@@ -4498,7 +4498,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       >
         <div
           ref={containerRef}
-          className="relative h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden"
+          className="relative h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden comm-graph-covered:invisible comm-graph-covered:[content-visibility:hidden]"
           data-testid="comm-graph-office-canvas"
           onPointerMove={trackHoverPointer}
         >

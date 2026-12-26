@@ -264,8 +264,10 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
       data-comm-graph-detail-panel
       // User-adjustable width (drag the left edge), persisted across tiles;
       // the `50%` cap mirrors the handle's live-drag cap so the canvas always
-      // keeps space on a narrow tile.
-      className="relative flex max-w-[50%] min-w-0 shrink-0 flex-col border-l border-border bg-background"
+      // keeps space on a narrow tile. Where that half is too narrow for the
+      // canvas's controls, the panel covers the canvas and leaves the notice
+      // above it in view (`styles/comm-graph.css`).
+      className="relative flex max-w-[50%] min-w-0 shrink-0 flex-col border-l border-border bg-background comm-graph-narrow:absolute comm-graph-narrow:inset-0 comm-graph-narrow:w-auto! comm-graph-narrow:max-w-none comm-graph-narrow:border-l-0 comm-graph-narrow:peer-has-[[data-comm-graph-notice]]/comm-graph-frame:top-7"
       style={{ width: panelWidthPx }}
     >
       <CommGraphPanelResizeHandle />
@@ -298,7 +300,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
       {events.length === 0 ? (
         <p
           data-testid={`${testId}-empty`}
-          className="px-3 py-4 text-ui-xs text-muted-foreground"
+          className="min-h-0 overflow-y-auto px-3 py-4 text-ui-xs text-muted-foreground"
         >
           {emptyLabel}
         </p>
@@ -433,7 +435,7 @@ function CommGraphPanelResizeHandle() {
       aria-label="Resize details panel"
       data-testid="comm-graph-detail-resize-handle"
       className={cn(
-        "absolute inset-y-0 left-0 z-10 w-1.5 -translate-x-1/2 ring-offset-background focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden",
+        "absolute inset-y-0 left-0 z-10 w-1.5 -translate-x-1/2 comm-graph-narrow:hidden ring-offset-background focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden",
         "before:pointer-events-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:border-l before:border-transparent before:transition-colors before:content-[''] hover:before:border-ring/50 focus-visible:before:border-ring/50",
         pointerDragHandleAxisClassName("horizontal"),
       )}

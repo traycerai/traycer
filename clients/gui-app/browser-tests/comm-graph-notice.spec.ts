@@ -186,6 +186,15 @@ async function openTile(page: Page, tile: Tile): Promise<void> {
   await expect(page.getByTestId("comm-graph-notice")).toBeVisible();
 }
 
+const panel = (page: Page) => page.locator("[data-comm-graph-detail-panel]");
+
+async function openPanel(page: Page, mode: Tile["mode"]): Promise<void> {
+  const agent = mode === "office" ? "office-agent" : "node";
+  // By the event: in a short tile the agent can lie under a control.
+  await page.getByTestId(`comm-graph-${agent}-a`).dispatchEvent("click");
+  await expect(panel(page)).toBeVisible();
+}
+
 /**
  * The controls the tile shows, and what is wrong with where they and the notice
  * lie: cut off by their container, under something where a person would press,
@@ -260,6 +269,10 @@ async function inspect(page: Page) {
   }, CONTROLS);
 }
 
+const areaOf = (page: Page, mode: Tile["mode"]) =>
+  page.getByTestId(
+    mode === "office" ? "comm-graph-office-canvas" : "comm-graph-canvas",
+  );
 const retryButton = (page: Page) =>
   page.getByRole("button", { name: "Try again", exact: true });
 const modeButton = (page: Page, mode: Tile["mode"]) =>
@@ -303,6 +316,24 @@ async function expectWhole(
   expect([...shown].sort()).toEqual([...controls].sort());
 }
 
+async function expectPanel(
+  page: Page,
+  mode: Tile["mode"],
+  lies: "covers" | "beside",
+): Promise<void> {
+  const [tile, area, side] = [
+    await boxOf(page.getByTestId("tile")),
+    await boxOf(areaOf(page, mode)),
+    await boxOf(panel(page)),
+  ];
+  if (lies === "covers") {
+    expect(side.x).toBeCloseTo(tile.x, 0);
+    expect(side.width).toBeCloseTo(tile.width, 0);
+  } else {
+    expect(side.x).toBeGreaterThanOrEqual(area.x + area.width - 0.5);
+  }
+}
+
 const CANVAS_CONTROLS = {
   office: [
     "Office view",
@@ -333,19 +364,22 @@ const END_MARKS = ["Earlier messages", "Later messages"];
 test.describe("every control of a graph tile with its bar", () => {
   for (const mode of ["office", "graph"] as const) {
     for (const font of [16, 20]) {
-      test(`of a 240x240 ${mode} with a ${String(font)}px font is whole and clear of the others`, async ({
+      test(`of a 240x240 ${mode} with a ${String(font)}px font is whole and clear of the others, with the panel closed and open`, async ({
         page,
       }) => {
         await openTile(page, { mode, width: 240, height: 240, font });
-        await expectWhole(page, [
-          "Try again",
-          ...BAR_CONTROLS,
-          ...CANVAS_CONTROLS[mode],
-        ]);
+        const bar = ["Try again", ...BAR_CONTROLS];
+        await expectWhole(page, [...bar, ...CANVAS_CONTROLS[mode]]);
         await expectForm(page, "short");
+
+        await openPanel(page, mode);
+
+        await expectWhole(page, [...bar, "Close details"]);
+        await expectPanel(page, mode, "covers");
+        expect(await hasWords(retryButton(page))).toBe(false);
       });
 
-      test(`of a 600x500 ${mode} with a ${String(font)}px font is whole, in the full form`, async ({
+      test(`of a 600x500 ${mode} with a ${String(font)}px font is whole, in the full form, with the panel closed and beside`, async ({
         page,
       }) => {
         await openTile(page, { mode, width: 600, height: 500, font });
@@ -356,6 +390,12 @@ test.describe("every control of a graph tile with its bar", () => {
           ...CANVAS_CONTROLS[mode],
         ];
         await expectWhole(page, controls);
+        await expectForm(page, "full");
+
+        await openPanel(page, mode);
+
+        await expectWhole(page, [...controls, "Close details"]);
+        await expectPanel(page, mode, "beside");
         await expectForm(page, "full");
       });
     }
@@ -383,6 +423,21 @@ test.describe("the limits of the graph's forms", () => {
 
       await expectForm(page, form);
       await expectWhole(page, ["Try again", ...CANVAS_CONTROLS.office]);
+    });
+  }
+
+  for (const { width, lies } of [
+    { width: 319, lies: "covers" },
+    { width: 321, lies: "beside" },
+  ] as const) {
+    test(`a panel in a ${String(width)}px tile ${lies === "covers" ? "covers the canvas" : "lies beside the canvas"}`, async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("comm-graph-notice")}?width=${String(width)}`);
+
+      await openPanel(page, "office");
+
+      await expectPanel(page, "office", lies);
     });
   }
 });
@@ -437,4 +492,88 @@ test.describe("the short forms' names", () => {
 
     await expect(page.getByRole("tooltip")).toHaveText(whole);
   });
+});
+
+test.describe("a canvas that a panel covers", () => {
+  /** Where the focus is, of the parts of the tile. */
+  const focused = (page: Page) =>
+    page.evaluate(() => {
+      const parts = [
+        ["panel", "[data-comm-graph-detail-panel]"],
+        ["bar", '[data-testid="comm-graph-transport"]'],
+        [
+          "canvas",
+          '[data-testid="comm-graph-office-canvas"], [data-testid="comm-graph-canvas"]',
+        ],
+      ];
+      const part = parts.find(([, selector]) =>
+        document.activeElement?.closest(selector),
+      );
+      return part === undefined ? "elsewhere" : part[0];
+    });
+
+  for (const mode of ["office", "graph"] as const) {
+    test(`of the ${mode} is out of reach of Tab, and comes back as it was`, async ({
+      page,
+    }) => {
+      await openTile(page, { mode, width: 240, height: 300, font: 16 });
+      const area = areaOf(page, mode);
+      const agent = page.getByTestId(
+        `comm-graph-${mode === "office" ? "office-agent" : "node"}-a`,
+      );
+      // The graph keeps the camera of its first fit; the office keeps none.
+      if (mode === "graph") {
+        await expect(cameraText(page)).not.toHaveText("null");
+      }
+      const fitted = await cameraText(page).innerText();
+      // A camera of the person's own, which nothing refits.
+      await pointAt(page, await boxOf(area));
+      await page.mouse.wheel(30, 30);
+      await expect(cameraText(page)).not.toHaveText(fitted);
+      const before = {
+        area: await boxOf(area),
+        agent: await boxOf(agent),
+        camera: await cameraText(page).innerText(),
+      };
+      await openPanel(page, mode);
+
+      await retryButton(page).focus();
+      const stops: string[] = [];
+      for (let press = 0; press < 20; press += 1) {
+        await page.keyboard.press("Tab");
+        const part = await focused(page);
+        if (part !== stops.at(-1)) stops.push(part);
+        if (part === "elsewhere") break;
+      }
+      expect(stops).toEqual(["panel", "bar", "elsewhere"]);
+
+      await page.getByRole("button", { name: "Close details" }).click();
+
+      await expect(panel(page)).toHaveCount(0);
+      expect(await boxOf(area)).toEqual(before.area);
+      expect(await boxOf(agent)).toEqual(before.agent);
+      await expect(cameraText(page)).toHaveText(before.camera);
+    });
+
+    test(`a low panel over the ${mode}, for an agent without activity, does not lie over the bar`, async ({
+      page,
+    }) => {
+      await openTile(page, { mode, width: 240, height: 240, font: 20 });
+      await openPanel(page, mode);
+      const empty = panel(page).getByTestId(/-empty$/);
+      // More text than there is room for.
+      expect(
+        await empty.evaluate(
+          (element) => element.scrollHeight > element.clientHeight,
+        ),
+      ).toBe(true);
+
+      const [text, bar] = [
+        await boxOf(empty),
+        await boxOf(page.getByTestId("comm-graph-transport")),
+      ];
+
+      expect(text.y + text.height).toBeLessThanOrEqual(bar.y);
+    });
+  }
 });

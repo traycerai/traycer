@@ -705,7 +705,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     // The canvas fills the tile: the timeline lives in the epic sidebar now, so
     // the only thing sharing this row is the edge click-through.
     <div
-      className="flex h-full min-h-0 w-full min-w-0"
+      className="relative flex h-full min-h-0 w-full min-w-0 [container:comm-graph-tile/inline-size]"
       data-history-gesture-owner=""
     >
       <CommGraphNoticeFrame notice={notice}>
@@ -713,7 +713,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
           ref={canvasRef}
           // `relative` so the mode toggle floats over the graph rather than over
           // a detail panel, which is this element's sibling.
-          className="relative min-h-0 min-w-0 flex-1"
+          className="relative min-h-0 min-w-0 flex-1 comm-graph-covered:invisible comm-graph-covered:[content-visibility:hidden]"
           data-testid="comm-graph-canvas"
           onPointerDownCapture={stopAutoPan}
           onWheelCapture={stopAutoPan}

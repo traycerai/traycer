@@ -23,7 +23,8 @@ import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
  * A canvas (`children`) with the notice on it. The notice lies between the
  * corners both canvases keep their controls in. In a canvas too narrow for that
  * it is a row of its own above it, and in one that is too short as well, one
- * line (`styles/comm-graph.css`).
+ * line. It is that line too above a detail panel that covers the canvas
+ * (`styles/comm-graph.css`).
  */
 export function CommGraphNoticeFrame(
   props: Omit<ComponentProps<"div">, "className"> & {
@@ -34,7 +35,8 @@ export function CommGraphNoticeFrame(
   return (
     <div
       {...frame}
-      className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col [container:comm-graph-canvas/size]"
+      data-comm-graph-frame=""
+      className="peer/comm-graph-frame relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col [container:comm-graph-canvas/size]"
     >
       {notice}
       {children}
@@ -57,17 +59,18 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
     // The region stays mounted, so a screen reader hears the line change.
     <div
       role="status"
-      className="pointer-events-none z-10 shrink-0 comm-graph-roomy:absolute comm-graph-roomy:inset-x-2 comm-graph-roomy:bottom-2"
+      className="pointer-events-none z-10 shrink-0 comm-graph-roomy:absolute comm-graph-roomy:inset-x-2 comm-graph-roomy:bottom-2 comm-graph-covered:inset-x-0 comm-graph-covered:top-0 comm-graph-covered:bottom-auto"
     >
       {text === null ? null : (
-        <div className="flex justify-center p-1 comm-graph-roomy:px-[max(2.5rem,40px)] comm-graph-roomy:py-0 comm-graph-short:p-0">
+        <div className="flex justify-center p-1 comm-graph-roomy:px-[max(2.5rem,40px)] comm-graph-roomy:py-0 comm-graph-line:p-0">
           <div
             data-testid="comm-graph-notice"
-            className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover px-2 py-1 text-ui-xs text-popover-foreground shadow-xs comm-graph-short:h-7 comm-graph-short:w-full comm-graph-short:flex-nowrap comm-graph-short:rounded-none comm-graph-short:border-x-0 comm-graph-short:border-t-0 comm-graph-short:py-0 comm-graph-short:shadow-none"
+            data-comm-graph-notice=""
+            className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover px-2 py-1 text-ui-xs text-popover-foreground shadow-xs comm-graph-line:h-7 comm-graph-line:w-full comm-graph-line:flex-nowrap comm-graph-line:rounded-none comm-graph-line:border-x-0 comm-graph-line:border-t-0 comm-graph-line:py-0 comm-graph-line:shadow-none"
           >
             <TruncatedTextWithTooltip
               text={text}
-              className="min-w-0 wrap-break-word comm-graph-short:pointer-events-auto comm-graph-short:flex-1 comm-graph-short:truncate comm-graph-short:text-center"
+              className="min-w-0 wrap-break-word comm-graph-line:pointer-events-auto comm-graph-line:flex-1 comm-graph-line:truncate comm-graph-line:text-center"
             />
             {held.state !== "failed" ? null : (
               <OverflowButtonTooltip label={RETRY_LABEL}>
@@ -80,9 +83,9 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
                 >
                   <RotateCwIcon
                     aria-hidden
-                    className="hidden comm-graph-short:block"
+                    className="hidden comm-graph-line:block"
                   />
-                  <span className="truncate comm-graph-short:sr-only">
+                  <span className="truncate comm-graph-line:sr-only">
                     {RETRY_LABEL}
                   </span>
                 </Button>

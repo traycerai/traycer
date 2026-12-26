@@ -21,3 +21,28 @@
 
 /* Room for the full notice on the canvas, between the controls in its corners. */
 @custom-variant comm-graph-roomy (@container comm-graph-canvas ((width >= max(17.5rem, 280px)) and (height >= max(9.25rem, 148px))) or ((width >= max(13rem, 208px)) and (height >= max(11.25rem, 180px))));
+
+/* A tile whose half cannot hold the canvas's controls, so that an open detail
+   panel, which leaves the canvas at least half, covers it instead. The widest of
+   them is the mode toggle with its names: 8.75rem, and 0.5rem to each edge. */
+@custom-variant comm-graph-narrow (@container comm-graph-tile (width < 20rem));
+
+/* Inside a canvas that such a panel covers. */
+@custom-variant comm-graph-covered {
+  @container comm-graph-tile (width < 20rem) {
+    &:is([data-comm-graph-frame]:has(~ [data-comm-graph-detail-panel]) *) {
+      @slot;
+    }
+  }
+}
+
+/* Where the notice is one line: too short a canvas, or a panel on it. The line
+   is 1.75rem high, which is where the panel begins below it. */
+@custom-variant comm-graph-line {
+  @variant comm-graph-short {
+    @slot;
+  }
+  @variant comm-graph-covered {
+    @slot;
+  }
+}
