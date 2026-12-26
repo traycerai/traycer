@@ -339,7 +339,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
     canJumpToCreated,
     jumpToCreated,
     openAgent,
-  } = useCommGraphJump(node.epicId, epicAgents, rows.asOfEvents);
+  } = useCommGraphJump(node.epicId, epicAgents);
 
   // The CAMERA, patched. A renderer knows where it has been panned to and
   // nothing else, and its write lands on a debounce - so a whole-value write

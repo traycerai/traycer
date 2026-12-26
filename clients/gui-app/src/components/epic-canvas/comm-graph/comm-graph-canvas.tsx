@@ -90,6 +90,7 @@ import type {
 import { isDefaultCommGraphView } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { createCommGraphFindAdapter } from "@/components/epic-canvas/comm-graph/comm-graph-find-adapter";
+import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 const NODE_TYPES = { [COMM_GRAPH_AGENT_NODE_TYPE]: CommGraphAgentNodeView };
 const EDGE_TYPES = { [COMM_GRAPH_EDGE_TYPE]: CommGraphEdgeView };
@@ -215,8 +216,8 @@ export interface CommGraphCanvasProps {
    * old rendering back - see `updateCommGraphTileCamera`.
    */
   readonly onCameraChange: (camera: CommGraphTileCamera) => void;
-  /** Whether this row's owning cloud origin can currently open endpoints. */
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
+  /** Whether the agent at an end of a row opens now - see `CommGraphJump`. */
+  readonly canOpenAgentForEvent: CommGraphJump["canOpenAgentForEvent"];
   /** Whether a detail row can be opened at its source. */
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;

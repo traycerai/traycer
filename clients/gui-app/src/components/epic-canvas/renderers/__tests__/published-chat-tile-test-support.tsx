@@ -296,7 +296,7 @@ const transcriptQueryTestState = vi.hoisted<{
   defaultTabHostId: "host-1",
 }));
 
-interface DeferredCloudChatHead {
+export interface DeferredCloudChatHead {
   readonly promise: Promise<ResolveCloudChatHeadResponse>;
   readonly resolve: (response: ResolveCloudChatHeadResponse) => void;
 }

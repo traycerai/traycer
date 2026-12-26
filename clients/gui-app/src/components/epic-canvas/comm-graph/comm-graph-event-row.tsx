@@ -62,6 +62,7 @@ import {
   CommGraphDirectionLabel,
   type CommGraphEndpointAction,
 } from "@/components/epic-canvas/comm-graph/comm-graph-direction-label";
+import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import {
   commGraphAgentAt,
   commGraphDirectionEnds,
@@ -88,7 +89,7 @@ export interface CommGraphEventRowProps {
   readonly foreignEnd: CommGraphEnd | null;
   /** Prefix for this surface's row test ids. */
   readonly testIdPrefix: string;
-  readonly canOpenAgent: boolean;
+  readonly canOpenAgent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -234,7 +235,7 @@ function CommGraphRowHeader(props: {
   readonly testIdPrefix: string;
   readonly rowId: string;
   readonly trailing: ReactNode;
-  readonly canOpenAgent: boolean;
+  readonly canOpenAgent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   readonly canJumpToSender: boolean;
@@ -372,7 +373,7 @@ function CommGraphSubject(props: {
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly foreignEnd: CommGraphEnd | null;
-  readonly canOpenAgent: boolean;
+  readonly canOpenAgent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   readonly canJumpToSender: boolean;
@@ -433,10 +434,10 @@ function CommGraphSubject(props: {
   const endpointAction = (end: CommGraphEnd): CommGraphEndpointAction => {
     const agentId = commGraphAgentAt(event, end);
     if (
-      !canOpenAgent ||
       agentId === null ||
       end === foreignEnd ||
-      !agentNames.has(agentId)
+      !agentNames.has(agentId) ||
+      !canOpenAgent(event, end)
     ) {
       return { onOpen: null, scrollSuffix: null };
     }
@@ -493,7 +494,7 @@ function CommGraphSectionedRow(props: {
   readonly kind: CommGraphRowKind;
   readonly rowId: string;
   readonly testIdPrefix: string;
-  readonly canOpenAgent: boolean;
+  readonly canOpenAgent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   readonly canJumpToSender: boolean;

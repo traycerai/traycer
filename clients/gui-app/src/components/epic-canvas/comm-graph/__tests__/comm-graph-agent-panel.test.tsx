@@ -318,7 +318,7 @@ describe("an agent known only by its card", () => {
   };
 
   function useGraphOpener(): (agent: CommGraphAgentNode) => void {
-    return useCommGraphJump(EPIC_ID, [WORKER], []).openAgent;
+    return useCommGraphJump(EPIC_ID, [WORKER]).openAgent;
   }
 
   /** The node "Open worker" opens a tab for. */
@@ -327,8 +327,8 @@ describe("an agent known only by its card", () => {
     renderPanel({ ...EMPTY_PANEL, agent: WORKER, useOpener: useGraphOpener });
     fireEvent.click(screen.getByRole("button", { name: "Open worker" }));
 
-    expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
-    return tileNavigation.openTile.mock.calls[0][0].node;
+    expect(tileNavigation.openTileReportingPlacement).toHaveBeenCalledTimes(1);
+    return tileNavigation.openTileReportingPlacement.mock.calls[0][0].node;
   }
 
   it("opens its chat on its computer from the header while that computer is reachable", () => {

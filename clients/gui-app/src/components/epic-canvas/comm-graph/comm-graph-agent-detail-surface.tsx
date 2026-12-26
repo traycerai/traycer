@@ -16,6 +16,7 @@ import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import { commGraphEventTouchesAgent } from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphAgentDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-panel";
 import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
+import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphAgentDetailSurfaceProps {
   /** `null` closes the surface; nothing renders beside the canvas. */
@@ -31,7 +32,7 @@ export interface CommGraphAgentDetailSurfaceProps {
   readonly foreignEndOf: CommGraphForeignEndOf;
   readonly held: Pick<CommGraphHeldFeed, "older" | "state">;
   readonly initialHistoryCaughtUp: boolean;
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
+  readonly canOpenAgentForEvent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   readonly canJumpToSender: (event: CommGraphEvent) => boolean;

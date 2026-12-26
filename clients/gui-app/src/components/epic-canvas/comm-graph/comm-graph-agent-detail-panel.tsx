@@ -30,6 +30,7 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { CommGraphCardMark } from "@/components/epic-canvas/comm-graph/comm-graph-card-mark";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
+import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphAgentDetailPanelProps {
   readonly agent: CommGraphAgentNode;
@@ -40,7 +41,7 @@ export interface CommGraphAgentDetailPanelProps {
   /** Already filtered to this agent, in merged-array order. */
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly initialHistoryCaughtUp: boolean;
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
+  readonly canOpenAgentForEvent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */

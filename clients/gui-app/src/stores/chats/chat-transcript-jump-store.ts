@@ -115,10 +115,19 @@ export interface ChatTranscriptJumpRequest {
   readonly card?: ChatScrollCardKind;
 }
 
+/** One tile that shows a chat, under the host it reads its jumps for. */
+export interface ChatJumpTile {
+  readonly hostId: string;
+  readonly chatId: string;
+  readonly tileInstanceId: string;
+}
+
+type ParkedRequests = Readonly<
+  Record<string, ChatTranscriptJumpRequest | undefined>
+>;
+
 interface ChatTranscriptJumpStore {
-  readonly requestsByChatId: Readonly<
-    Record<string, ChatTranscriptJumpRequest | undefined>
-  >;
+  readonly requestsByChatId: ParkedRequests;
   readonly requestJump: (
     hostId: string,
     chatId: string,
@@ -148,6 +157,11 @@ interface ChatTranscriptJumpStore {
     tileInstanceId: string,
     pressed: { readonly blockId: string; readonly card: ChatScrollCardKind },
   ) => void;
+  /**
+   * Hands the request parked for one tile, and for it alone, to the tile that
+   * shows the chat in its place. A newer one already waiting there stays.
+   */
+  readonly moveTileJump: (from: ChatJumpTile, to: ChatJumpTile) => void;
   readonly consumeJump: (
     hostId: string,
     chatId: string,
@@ -175,6 +189,12 @@ export function chatTranscriptJumpForTile(
  * projection and this store consumes it for its jump targets.
  */
 export { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+
+function withoutRequest(parked: ParkedRequests, key: string): ParkedRequests {
+  return Object.fromEntries(
+    Object.entries(parked).filter(([id]) => id !== key),
+  );
+}
 
 let nextRequestId = 0;
 
@@ -217,6 +237,29 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
           card: pressed.card,
         });
       },
+      moveTileJump: (from, to) =>
+        set((state) => {
+          const key = chatTranscriptJumpKey(from.hostId, from.chatId);
+          const current = state.requestsByChatId[key];
+          if (
+            current === undefined ||
+            current.tileInstanceId !== from.tileInstanceId
+          ) {
+            return state;
+          }
+          const others = withoutRequest(state.requestsByChatId, key);
+          const nextKey = chatTranscriptJumpKey(to.hostId, to.chatId);
+          const waiting = others[nextKey];
+          if (waiting !== undefined && waiting.requestId > current.requestId) {
+            return { requestsByChatId: others };
+          }
+          return {
+            requestsByChatId: {
+              ...others,
+              [nextKey]: { ...current, tileInstanceId: to.tileInstanceId },
+            },
+          };
+        }),
       consumeJump: (hostId, chatId, requestId) =>
         set((state) => {
           const key = chatTranscriptJumpKey(hostId, chatId);
@@ -227,11 +270,7 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
             return state;
           }
           return {
-            requestsByChatId: Object.fromEntries(
-              Object.entries(state.requestsByChatId).filter(
-                ([id]) => id !== key,
-              ),
-            ),
+            requestsByChatId: withoutRequest(state.requestsByChatId, key),
           };
         }),
     };

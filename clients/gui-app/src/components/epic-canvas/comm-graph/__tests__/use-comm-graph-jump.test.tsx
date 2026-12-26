@@ -16,17 +16,15 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import {
+  chatTranscriptJumpForTile,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
-import {
-  MANUAL_TILE_OPEN,
-  openTileWithNavigation,
-} from "@/lib/canvas/tile-open/open-tile";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { commGraphForeignEndAmong } from "@/lib/comm-graph/comm-graph-model";
@@ -104,31 +102,33 @@ const EVENTS: ReadonlyArray<CommGraphEvent> = [
   },
 ];
 
-const AGENT_NAMES: ReadonlyMap<string, string> = new Map(
-  AGENTS.map((node) => [node.id, node.name]),
-);
-
-const FOREIGN_END_OF = commGraphForeignEndAmong(
-  new Set(AGENTS.map((node) => node.id)),
-);
 const HELD = heldFeedOf({});
 
 // Stable, as the compiled graph tile hands them down: a fresh callback per
 // render would re-render the surface for a reason the app never has.
 function ignoreClose(): void {}
 
+interface JumpSurfaceProps {
+  readonly agents: ReadonlyArray<CommGraphAgentNode>;
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  /** The agent whose panel is open. */
+  readonly agentId: string;
+}
+
 /** The hook feeding the agent detail surface, as the graph tile wires them. */
-function JumpSurface() {
-  const jump = useCommGraphJump("epic-1", AGENTS, EVENTS);
+function JumpSurface(props: JumpSurfaceProps) {
+  const { agents, events, agentId } = props;
+  const jump = useCommGraphJump("epic-1", agents);
+  const ids = new Set(agents.map((node) => node.id));
   return (
     <CommGraphAgentDetailSurface
-      agentId="a"
-      agents={AGENTS}
-      shownAgentIds={new Set(AGENTS.map((node) => node.id))}
-      agentNames={AGENT_NAMES}
-      events={EVENTS}
+      agentId={agentId}
+      agents={agents}
+      shownAgentIds={ids}
+      agentNames={new Map(agents.map((node) => [node.id, node.name]))}
+      events={events}
       epicId="epic-1"
-      foreignEndOf={FOREIGN_END_OF}
+      foreignEndOf={commGraphForeignEndAmong(ids)}
       held={HELD}
       initialHistoryCaughtUp
       canOpenAgentForEvent={jump.canOpenAgentForEvent}
@@ -144,6 +144,47 @@ function JumpSurface() {
   );
 }
 
+/** A task whose session is on a computer of its own, and what renders in it. */
+function taskSession() {
+  const { handle } = newEmptyEpicSessionForUser(
+    "epic-1",
+    SESSION_HOST_ID,
+    "user-1",
+  );
+  const session = __getOpenEpicRegistryForTests().peek("epic-1");
+  return {
+    store: handle.store,
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <EpicSessionContext.Provider value={session}>
+        {props.children}
+      </EpicSessionContext.Provider>
+    ),
+  };
+}
+
+function parked() {
+  return useChatTranscriptJumpStore.getState().requestsByChatId;
+}
+
+/** The tiles the canvas holds, over every tab. */
+function canvasTiles() {
+  return Object.values(useEpicCanvasStore.getState().canvasByTabId)
+    .flatMap((canvas) => Object.values(canvas?.tilesByInstanceId ?? {}))
+    .filter((tile) => tile !== undefined);
+}
+
+function onlyTile() {
+  const tiles = canvasTiles();
+  expect(tiles).toHaveLength(1);
+  return tiles[0];
+}
+
+function click(name: string): void {
+  act(() => {
+    fireEvent.click(screen.getByRole("button", { name }));
+  });
+}
+
 afterEach(() => {
   cleanup();
   __getOpenEpicRegistryForTests().disposeAll();
@@ -156,7 +197,7 @@ describe("useCommGraphJump", () => {
   // open-agent buttons after the host went offline.
   it("drops a row's open-agent links when its host goes offline", () => {
     hostDirectory.entries.set("host-a", localHost("dialable"));
-    render(<JumpSurface />);
+    render(<JumpSurface agents={AGENTS} events={EVENTS} agentId="a" />);
     expect(screen.getByRole("button", { name: "Open Reviewer" })).toBeTruthy();
 
     act(() => {
@@ -177,44 +218,58 @@ describe("useCommGraphJump", () => {
       "user-1",
     ).handle;
     const pendingRow: CompatibleChatRecordSummary = {
-      chatId,
-      ownerUserId: "user-1",
-      originHostId: "host-a",
-      title: "Reviewer",
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      createdAt: 1,
-      updatedAt: 2,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: null,
-      revision: 1,
-      visibility: "private",
-      origin: "own",
-      docResident: false,
-      evicted: false,
+      ...recordOf(chatId, "host-a"),
       pendingMove: true,
-      ownerEpoch: 0,
     };
     session.store.getState().applyChatRecords([pendingRow], null);
-    tileNavigation.openTile.mockImplementation((intent, provenance) =>
-      openTileWithNavigation(intent, (_epicId, _tabId, prepare) => prepare(), {
-        ...MANUAL_TILE_OPEN,
-        provenance,
-      }),
+
+    render(
+      <JumpSurface
+        agents={AGENTS}
+        events={[
+          {
+            ...EVENTS[0],
+            originKind: "gui_message",
+            originChatId: chatId,
+            originRefId: "message-1",
+          },
+        ]}
+        agentId="a"
+      />,
     );
-
-    render(<JumpSurface />);
     const tabsBefore = useEpicCanvasStore.getState().openTabOrder;
-    act(() => {
-      fireEvent.click(screen.getByRole("button", { name: "Open Reviewer" }));
-    });
+    click("Open Reviewer and scroll to this message");
 
-    expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
-    expect(tileNavigation.openTile.mock.results[0]?.value).toBeNull();
+    expect(tileNavigation.openTileReportingPlacement).toHaveBeenCalledTimes(1);
+    expect(canvasTiles()).toEqual([]);
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual(tabsBefore);
+    expect(parked()).toEqual({});
   });
 });
+
+/** The task's record of a chat on `hostId`. */
+function recordOf(chatId: string, hostId: string): CompatibleChatRecordSummary {
+  return {
+    chatId,
+    ownerUserId: "user-1",
+    originHostId: hostId,
+    title: "Reviewer",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    createdAt: 1,
+    updatedAt: 2,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    pendingMove: false,
+    ownerEpoch: 0,
+  };
+}
 
 const SESSION_HOST_ID = "host-session";
 const CARD_HOST_ID = "host-card";
@@ -238,25 +293,16 @@ const FROM_CARD_AGENT: CommGraphEvent = {
   receiverAgentId: "a",
 };
 
-/** The graph's jumps in a task whose session is on a computer of its own. */
-function renderJumpOver(
-  agents: ReadonlyArray<CommGraphAgentNode>,
-  events: ReadonlyArray<CommGraphEvent>,
-) {
-  newEmptyEpicSessionForUser("epic-1", SESSION_HOST_ID, "user-1");
-  const session = __getOpenEpicRegistryForTests().peek("epic-1");
-  return renderHook(() => useCommGraphJump("epic-1", agents, events), {
-    wrapper: (props: { readonly children: ReactNode }) => (
-      <EpicSessionContext.Provider value={session}>
-        {props.children}
-      </EpicSessionContext.Provider>
-    ),
+/** The graph's jumps in a task on `SESSION_HOST_ID`. */
+function renderJumpOver(agents: ReadonlyArray<CommGraphAgentNode>) {
+  return renderHook(() => useCommGraphJump("epic-1", agents), {
+    wrapper: taskSession().wrapper,
   });
 }
 
 function openedNode() {
-  expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
-  return tileNavigation.openTile.mock.calls[0][0].node;
+  expect(tileNavigation.openTileReportingPlacement).toHaveBeenCalledTimes(1);
+  return tileNavigation.openTileReportingPlacement.mock.calls[0][0].node;
 }
 
 function reach(
@@ -273,10 +319,7 @@ describe("what opening an agent opens", () => {
   });
 
   function renderJump() {
-    return renderJumpOver(
-      [...AGENTS, CARD_AGENT, LISTED_AGENT],
-      [FROM_CARD_AGENT],
-    );
+    return renderJumpOver([...AGENTS, CARD_AGENT, LISTED_AGENT]);
   }
 
   it("opens a card agent's chat, with its owner, while its computer is off in a build with a pool", () => {
@@ -351,12 +394,6 @@ describe("what opening an agent opens", () => {
   it("reuses the tab that was opened for that chat without an owner", () => {
     build.pool = true;
     const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
-    tileNavigation.openTile.mockImplementation((intent, provenance) =>
-      openTileWithNavigation(intent, (_epicId, _tabId, prepare) => prepare(), {
-        ...MANUAL_TILE_OPEN,
-        provenance,
-      }),
-    );
     const { result } = renderJump();
     const tiles = () =>
       Object.values(
@@ -413,128 +450,260 @@ function fromMessageHost(parts: Partial<CommGraphEvent>): CommGraphEvent {
 /** The four ways a row sends a tab to a place in its chat. */
 const WAYS = [
   {
-    way: "jump to a block",
+    way: "a block's link",
     event: fromMessageHost({
+      receiverAgentId: MOVED_ID,
       originKind: "gui_block",
       originChatId: MOVED_ID,
       originRefId: "block-1",
     }),
     place: "block",
-    can: "canJump",
-    go: "jump",
+    landing: " and scroll to this message",
   },
   {
-    way: "jump to a message",
+    way: "a delivered message's link",
     event: fromMessageHost({
+      receiverAgentId: MOVED_ID,
       originKind: "gui_message",
       originChatId: MOVED_ID,
       originRefId: "message-1",
     }),
     place: "message",
-    can: "canJump",
-    go: "jump",
+    landing: " and scroll to this message",
   },
   {
-    way: "jumpToSender",
+    way: "the sender's link",
     event: fromMessageHost({ senderAgentId: MOVED_ID }),
     place: "sent-message",
-    can: "canJumpToSender",
-    go: "jumpToSender",
+    landing: " and scroll to this message",
   },
   {
-    way: "jumpToCreated",
+    way: "a created agent's link",
     event: fromMessageHost({
       kind: "agent_created",
       receiverAgentId: MOVED_ID,
     }),
     place: "first-message",
-    can: "canJumpToCreated",
-    go: "jumpToCreated",
+    landing: " and scroll to the start",
   },
 ] as const;
 
-function parked() {
-  return useChatTranscriptJumpStore.getState().requestsByChatId;
+/** The panel of the moved chat, over one row, with the two other agents. */
+function renderRow(moved: CommGraphAgentNode, event: CommGraphEvent) {
+  const task = taskSession();
+  render(
+    <JumpSurface
+      agents={[...AGENTS, moved]}
+      events={[event]}
+      agentId={MOVED_ID}
+    />,
+    { wrapper: task.wrapper },
+  );
+  return task.store;
 }
 
-/** The one request parked is for the tab that opened, to `place`. */
+/** The one request parked is for the one tile the canvas holds, to `place`. */
 function expectParkedForOpenedTab(place: string): void {
-  const node = openedNode();
-  const chatId = node.type === "published-chat" ? node.chatId : node.id;
-  const key = chatTranscriptJumpKey(node.hostId, chatId);
+  const tile = onlyTile();
+  const chatId = tile.type === "published-chat" ? tile.chatId : tile.id;
+  const key = chatTranscriptJumpKey(tile.hostId, chatId);
   expect(Object.keys(parked())).toEqual([key]);
-  expect(parked()[key]?.target.kind).toBe(place);
+  expect(parked()[key]).toMatchObject({
+    tileInstanceId: tile.instanceId,
+    target: { kind: place },
+  });
 }
 
-describe.each(WAYS)("where $way parks", ({ event, place, can, go }) => {
+/** Any link to the moved chat, whatever it says it does. */
+function movedLink() {
+  return screen.queryByRole("button", { name: /^Open Moved/ });
+}
+
+describe.each(WAYS)("$way", ({ event, place, landing }) => {
   beforeEach(() => {
     followDirectoryInRegistry();
   });
 
   it.each([
-    { known: "by its card", moved: MOVED_CARD, messageHost: "dialable" },
-    { known: "by the chat list", moved: MOVED_LISTED, messageHost: "dialable" },
-    {
-      known: "by the chat list, the message's computer off",
-      moved: MOVED_LISTED,
-      messageHost: "not-dialable",
-    },
-  ] as const)(
-    "goes to the computer of the tab, its agent known $known",
-    ({ moved, messageHost }) => {
-      reach(MESSAGE_HOST_ID, messageHost);
+    { known: "by its card", moved: MOVED_CARD },
+    { known: "by the chat list", moved: MOVED_LISTED },
+  ])(
+    "goes to the agent's own computer, the message's being off, its agent known $known",
+    ({ moved }) => {
+      reach(MESSAGE_HOST_ID, "not-dialable");
       reach(AGENT_HOST_ID, "dialable");
-      const { result } = renderJumpOver([...AGENTS, moved], [event]);
-      expect(result.current[can](event)).toBe(true);
+      renderRow(moved, event);
 
-      act(() => result.current[go](event));
+      click(`Open Moved${landing}`);
 
-      expect(openedNode().hostId).toBe(AGENT_HOST_ID);
+      expect(onlyTile()).toMatchObject({
+        type: "chat",
+        hostId: AGENT_HOST_ID,
+      });
       expectParkedForOpenedTab(place);
     },
   );
 
-  it("is not offered while the tab's computer is off, though the message's is on", () => {
-    build.pool = true;
-    reach(MESSAGE_HOST_ID, "dialable");
+  it("goes to the published copy while both computers are off", () => {
+    reach(MESSAGE_HOST_ID, "not-dialable");
     reach(AGENT_HOST_ID, "not-dialable");
-    const { result } = renderJumpOver([...AGENTS, MOVED_CARD], [event]);
-    expect(result.current[can](event)).toBe(false);
-
-    act(() => result.current[go](event));
-    expect(parked()).toEqual({});
-
-    tileNavigation.openTile.mockClear();
-    act(() => result.current.openAgent(MOVED_CARD));
-    expect(openedNode()).toMatchObject({ type: "chat", id: MOVED_ID });
-  });
-
-  it("goes to the computer that serves the copy a chat opens as", () => {
-    reach(MESSAGE_HOST_ID, "dialable");
     reach(SESSION_HOST_ID, "dialable");
-    const { result } = renderJumpOver([...AGENTS, MOVED_CARD], [event]);
-    expect(result.current[can](event)).toBe(true);
+    renderRow(MOVED_CARD, event);
 
-    act(() => result.current[go](event));
+    click(`Open Moved${landing}`);
 
-    expect(openedNode()).toMatchObject({
+    expect(onlyTile()).toMatchObject({
       type: "published-chat",
       hostId: SESSION_HOST_ID,
     });
     expectParkedForOpenedTab(place);
   });
 
-  it("parks nothing for an agent with no computer and no copy", () => {
+  it("is no link while the agent's computer is off, though the message's is on", () => {
+    build.pool = true;
     reach(MESSAGE_HOST_ID, "dialable");
-    const { result } = renderJumpOver(
-      [...AGENTS, { ...MOVED_LISTED, hostId: null }],
-      [event],
-    );
-    expect(result.current[can](event)).toBe(false);
+    reach(AGENT_HOST_ID, "not-dialable");
+    renderRow(MOVED_CARD, event);
 
-    act(() => result.current[go](event));
+    expect(screen.getByTestId(/^comm-graph-detail-kind-/)).toBeTruthy();
+    expect(movedLink()).toBe(null);
+  });
+});
 
-    expect(openedNode()).toMatchObject({ type: "chat", id: MOVED_ID });
+describe("the links of a row", () => {
+  beforeEach(() => {
+    followDirectoryInRegistry();
+  });
+
+  it("decides each end of a row by its own agent's computer", () => {
+    reach(MESSAGE_HOST_ID, "not-dialable");
+    reach(AGENT_HOST_ID, "dialable");
+    renderRow(MOVED_LISTED, WAYS[1].event);
+    const otherEnd = () =>
+      screen.queryByRole("button", { name: /^Open Orchestrator/ });
+    expect(movedLink()).not.toBe(null);
+    expect(otherEnd()).toBe(null);
+
+    act(() => {
+      reach(MESSAGE_HOST_ID, "dialable");
+      hostDirectory.emit();
+    });
+
+    expect(movedLink()).not.toBe(null);
+    expect(otherEnd()).not.toBe(null);
+  });
+
+  it("scrolls a listed agent's chat whose record names an owner while its computer is off, in a build without a pool", () => {
+    reach(SESSION_HOST_ID, "dialable");
+    const store = renderRow(MOVED_LISTED, WAYS[1].event);
+    act(() => {
+      store
+        .getState()
+        .applyChatRecords([recordOf(MOVED_ID, AGENT_HOST_ID)], null);
+    });
+
+    click("Open Moved and scroll to this message");
+
+    expect(onlyTile()).toMatchObject({ type: "chat", hostId: AGENT_HOST_ID });
+    expectParkedForOpenedTab("message");
+  });
+
+  it("scrolls a listed agent's chat with a published head while its computer is away, in a build with a pool", () => {
+    build.pool = true;
+    hostDirectory.entries.set(poolEntry.hostId, poolEntry);
+    const store = renderRow(MOVED_LISTED, WAYS[1].event);
+    expect(movedLink()).toBe(null);
+    act(() => {
+      store
+        .getState()
+        .applyChatRecords([recordOf(MOVED_ID, AGENT_HOST_ID)], null);
+      store.setState({
+        chatRecordHeads: {
+          [chatRecordKey("user-1", AGENT_HOST_ID, MOVED_ID)]: {
+            headSha256: "a".repeat(64),
+            throughRecordSeq: 3,
+            publishedAt: 1_000,
+          },
+        },
+      });
+    });
+
+    click("Open Moved and scroll to this message");
+
+    expect(onlyTile()).toMatchObject({ type: "chat", hostId: AGENT_HOST_ID });
+    expectParkedForOpenedTab("message");
+  });
+
+  it("only opens an agent whose record names no computer", () => {
+    reach(SESSION_HOST_ID, "dialable");
+    renderRow({ ...MOVED_LISTED, hostId: null }, WAYS[1].event);
+
+    click("Open Moved");
+
+    expect(onlyTile()).toMatchObject({ type: "chat", id: MOVED_ID });
     expect(parked()).toEqual({});
+  });
+});
+
+describe("a chat and its fork on one computer", () => {
+  beforeEach(() => {
+    followDirectoryInRegistry();
+  });
+
+  it("gives each jump to the tile it opened", () => {
+    reach(SESSION_HOST_ID, "dialable");
+    const live: CommGraphAgentNode = {
+      ...MOVED_CARD,
+      hostId: SESSION_HOST_ID,
+    };
+    // Another owner's chat of the same id, on a computer that is off.
+    const fork: CommGraphAgentNode = {
+      ...MOVED_CARD,
+      hostId: AGENT_HOST_ID,
+      card: { kind: "agent", ownerUserId: "user-3" },
+    };
+    const surface = (moved: CommGraphAgentNode) => (
+      <JumpSurface
+        agents={[...AGENTS, moved]}
+        events={[WAYS[1].event]}
+        agentId={MOVED_ID}
+      />
+    );
+    const link = "Open Moved and scroll to this message";
+    const view = render(surface(live), { wrapper: taskSession().wrapper });
+    click(link);
+    view.rerender(surface(fork));
+    click(link);
+    const tiles = canvasTiles();
+    const liveTile = tiles.find((tile) => tile.type === "chat");
+    const copyTile = tiles.find((tile) => tile.type === "published-chat");
+    if (liveTile === undefined || copyTile === undefined) {
+      throw new Error("expected a live tile and a copy");
+    }
+    expect([liveTile.hostId, copyTile.hostId]).toEqual([
+      SESSION_HOST_ID,
+      SESSION_HOST_ID,
+    ]);
+    const request = () =>
+      parked()[chatTranscriptJumpKey(SESSION_HOST_ID, MOVED_ID)];
+
+    view.rerender(surface(live));
+    click(link);
+    expect(
+      chatTranscriptJumpForTile(request(), liveTile.instanceId),
+    ).toBeDefined();
+    expect(
+      chatTranscriptJumpForTile(request(), copyTile.instanceId),
+    ).toBeUndefined();
+
+    view.rerender(surface(fork));
+    click(link);
+    expect(
+      chatTranscriptJumpForTile(request(), copyTile.instanceId),
+    ).toBeDefined();
+    expect(
+      chatTranscriptJumpForTile(request(), liveTile.instanceId),
+    ).toBeUndefined();
+    expect(canvasTiles()).toHaveLength(2);
   });
 });

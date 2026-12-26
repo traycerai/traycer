@@ -40,8 +40,11 @@ vi.mock("@/components/epic-canvas/sidebar/agent-hover-tooltip", () => ({
 }));
 
 const tileNavigation = vi.hoisted(() => ({
-  openTile:
-    vi.fn<(intent: { readonly node: { readonly id: string } }) => null>(),
+  openTileReportingPlacement: vi.fn(
+    (_intent: { readonly node: { readonly id: string } }) => ({
+      placement: { kind: "created", instanceId: "opened-tab" },
+    }),
+  ),
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -124,6 +127,7 @@ import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import { createAppQueryClient } from "@/lib/query-client";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
@@ -192,7 +196,8 @@ afterEach(() => {
   cleanup();
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
   hovered.clear();
-  tileNavigation.openTile.mockReset();
+  tileNavigation.openTileReportingPlacement.mockReset();
+  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 });
 
 interface MountedTile {
@@ -405,6 +410,9 @@ describe("the graph's agents known only by what the messages bring", () => {
           id: 1,
           senderAgentId: SECOND_LISTED_ID,
           receiverAgentId: SECOND_LISTED_ID,
+          originKind: "gui_message",
+          originChatId: SECOND_LISTED_ID,
+          originRefId: "agent-msg-1",
         },
         "sender",
       ),
@@ -417,10 +425,18 @@ describe("the graph's agents known only by what the messages bring", () => {
     expect(screen.queryByTestId(`${ROW}-sender`)).toBeNull();
     fireEvent.click(screen.getByTestId(`${ROW}-receiver`));
 
-    expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
-    expect(tileNavigation.openTile.mock.calls[0][0].node.id).toBe(
-      SECOND_LISTED_ID,
-    );
+    expect(tileNavigation.openTileReportingPlacement).toHaveBeenCalledTimes(1);
+    expect(
+      tileNavigation.openTileReportingPlacement.mock.calls[0][0].node.id,
+    ).toBe(SECOND_LISTED_ID);
+    expect(
+      Object.values(useChatTranscriptJumpStore.getState().requestsByChatId),
+    ).toMatchObject([
+      {
+        tileInstanceId: "opened-tab",
+        target: { kind: "message", messageId: "agent-msg-1" },
+      },
+    ]);
   });
 
   it("does not link a sender to the origin of a message to another task's chat with its id", async () => {

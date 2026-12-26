@@ -21,6 +21,7 @@ import type {
 } from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
+import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphThreadPanelProps {
   readonly pair: CommGraphPairRows;
@@ -31,7 +32,7 @@ export interface CommGraphThreadPanelProps {
   readonly foreignEndOf: CommGraphForeignEndOf;
   readonly held: Pick<CommGraphHeldFeed, "state">;
   readonly initialHistoryCaughtUp: boolean;
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
+  readonly canOpenAgentForEvent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */

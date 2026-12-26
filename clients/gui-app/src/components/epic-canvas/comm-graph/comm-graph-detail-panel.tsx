@@ -32,6 +32,7 @@ import {
 } from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
+import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import {
   pointerDragHandleAxisClassName,
   usePointerDragCommit,
@@ -66,7 +67,7 @@ export interface CommGraphDetailPanelProps {
    * where `events` begin at the first message.
    */
   readonly olderNote: string | null;
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
+  readonly canOpenAgentForEvent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -347,7 +348,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
                 agentNames={agentNames}
                 foreignEnd={foreignEndOf(event)}
                 testIdPrefix="comm-graph-detail"
-                canOpenAgent={canOpenAgentForEvent(event)}
+                canOpenAgent={canOpenAgentForEvent}
                 canJump={canJump(event)}
                 onJump={onJump}
                 canJumpToSender={canJumpToSender(event)}

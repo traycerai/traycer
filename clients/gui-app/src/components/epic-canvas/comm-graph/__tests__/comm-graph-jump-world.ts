@@ -12,8 +12,12 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileReportingPlacement,
+} from "@/lib/canvas/tile-open/open-tile";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
-import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
@@ -39,16 +43,17 @@ export const hostDirectory = {
   },
 };
 
-// One object for the whole file: the real hook memoizes its `openTile`, so the
-// jump callbacks only change identity when the hook's own inputs do.
+// One object for the whole file: the real hook memoizes its functions, so the
+// jump callbacks only change identity when the hook's own inputs do. It opens
+// on the real canvas.
 export const tileNavigation = {
-  openTile:
-    vi.fn<
-      (
-        intent: TileOpenIntent,
-        provenance: NestedFocusProvenance,
-      ) => NestedFocusTarget | null
-    >(),
+  openTileReportingPlacement: vi.fn(
+    (intent: TileOpenIntent, provenance: NestedFocusProvenance) =>
+      openTileReportingPlacement(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance,
+      }),
+  ),
 };
 
 /** Whether the build has Traycer cloud's server pool. */
@@ -81,7 +86,7 @@ export function followDirectoryInRegistry(): void {
 export function resetJumpWorld(): void {
   build.pool = false;
   entries.clear();
-  tileNavigation.openTile.mockReset();
+  tileNavigation.openTileReportingPlacement.mockReset();
   resetHostConnectionRegistryForTest();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });

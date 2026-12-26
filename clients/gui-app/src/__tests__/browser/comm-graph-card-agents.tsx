@@ -262,7 +262,7 @@ function Graph(props: {
     namedOnlyIds: known.namedOnlyIds,
     foreignEndOf: known.foreignEndOf,
   });
-  const jump = useCommGraphJump(EPIC_ID, known.nodes, rows.asOfEvents);
+  const jump = useCommGraphJump(EPIC_ID, known.nodes);
   const canvasProps = {
     epicId: EPIC_ID,
     tileInstanceId: "comm-graph-card-agents-tile",
