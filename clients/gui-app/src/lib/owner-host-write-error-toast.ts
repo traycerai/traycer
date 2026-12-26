@@ -4,6 +4,7 @@ import {
   mayHaveReachedHost,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostOfFailedCall } from "@traycer-clients/shared/host-transport/host-failure-peer";
 import { toast } from "sonner";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import {
@@ -67,14 +68,36 @@ function isPreDispatchUnavailableFailure(error: HostRpcError): boolean {
   );
 }
 
+function effectiveServingHostId(
+  error: HostRpcError,
+  target: OwnerHostWriteTarget,
+): string | null {
+  return target.servingHostId ?? hostOfFailedCall(error);
+}
+
+function isDirectOwnerWriteFailure(
+  error: HostRpcError,
+  target: OwnerHostWriteTarget,
+): boolean {
+  const servingHostId = effectiveServingHostId(error, target);
+  return (
+    target.ownerHostId !== null &&
+    servingHostId === target.ownerHostId &&
+    (isOwnerHostUnreachableFailure(error) ||
+      isPreDispatchUnavailableFailure(error))
+  );
+}
+
 function isStandInMissingOwnerRecord(
   error: HostRpcError,
   target: OwnerHostWriteTarget,
 ): boolean {
+  const servingHostId = effectiveServingHostId(error, target);
   return (
     target.ownerHostId !== null &&
-    target.servingHostId !== null &&
-    target.servingHostId !== target.ownerHostId &&
+    servingHostId !== null &&
+    servingHostId !== target.ownerHostId &&
+    !isHostTransportFailure(error) &&
     error.code === "RPC_ERROR" &&
     error.message.startsWith("RECORD_NOT_FOUND:")
   );
@@ -82,9 +105,10 @@ function isStandInMissingOwnerRecord(
 
 /**
  * Whether `error` failed because `target.ownerHostId` is a sleeping sandbox:
- * either the write could not reach or dispatch to the sleeping sandbox itself,
- * or a stand-in computer had no cloud record it could write on the sleeping
- * sandbox's behalf.
+ * either a direct write could not reach or dispatch to the sleeping sandbox
+ * itself, or a stand-in computer had no cloud record it could write on the
+ * sleeping sandbox's behalf. A stand-in connection failure belongs to that
+ * awake computer and keeps the ordinary unreachable notice.
  */
 export function isSleepingSandboxWriteFailure(
   error: HostRpcError,
@@ -94,8 +118,7 @@ export function isSleepingSandboxWriteFailure(
     return false;
   }
   return (
-    isOwnerHostUnreachableFailure(error) ||
-    isPreDispatchUnavailableFailure(error) ||
+    isDirectOwnerWriteFailure(error, target) ||
     isStandInMissingOwnerRecord(error, target)
   );
 }

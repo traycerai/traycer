@@ -12,6 +12,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
+  HostRequestAbortedError,
   HostRpcError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -26,6 +27,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   useEpicArchiveChat,
+  useEpicArchiveChats,
   useEpicDeleteChat,
   useEpicRenameChat,
 } from "@/hooks/epic/use-epic-chat-mutations";
@@ -60,6 +62,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { toast } from "sonner";
+import { OWNER_HOST_UNREACHABLE_NOTICE } from "@/lib/owner-host-write-error-toast";
 
 vi.mock("sonner", () => ({
   toast: {
@@ -141,6 +144,12 @@ interface Fixture {
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly dispose: () => void;
   failure: Error | null;
+  archiveBehavior:
+    | ((request: SetChatArchivedRequest) => Promise<{
+        readonly updated: boolean;
+        readonly outcome: "applied";
+      }>)
+    | null;
 }
 
 function row(overrides: Partial<ChatRecordSummaryV116>): ChatRecordSummaryV116 {
@@ -199,8 +208,11 @@ function createFixture(): Fixture {
         row({}),
       ],
     }),
-    "epic.setChatArchived": (_request: SetChatArchivedRequest) => {
+    "epic.setChatArchived": (request: SetChatArchivedRequest) => {
       calls.push({ method: "epic.setChatArchived", hostId: hostId() });
+      if (state.archiveBehavior !== null) {
+        return state.archiveBehavior(request);
+      }
       if (state.failure !== null) throw state.failure;
       return { updated: true, outcome: "applied" as const };
     },
@@ -219,7 +231,10 @@ function createFixture(): Fixture {
       return { updated: true };
     },
   };
-  const state: { failure: Error | null } = { failure: null };
+  const state: {
+    failure: Error | null;
+    archiveBehavior: Fixture["archiveBehavior"];
+  } = { failure: null, archiveBehavior: null };
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => `suspended-write-${String(calls.length + 1)}`,
@@ -292,6 +307,12 @@ function createFixture(): Fixture {
     set failure(value: Error | null) {
       state.failure = value;
     },
+    get archiveBehavior() {
+      return state.archiveBehavior;
+    },
+    set archiveBehavior(value: Fixture["archiveBehavior"]) {
+      state.archiveBehavior = value;
+    },
     dispose: () => {
       registry.disposeAll();
       handleHostIds.delete(handle);
@@ -349,6 +370,31 @@ function sandboxState(state: "suspended" | "awake"): void {
   useListedSandboxStatesStore.setState({
     byHostId: { [SANDBOX_HOST_ID]: state },
   });
+}
+
+function deferred<T>(): {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+  readonly reject: (error: Error) => void;
+} {
+  let resolvePromise: ((value: T) => void) | null = null;
+  let rejectPromise: ((error: Error) => void) | null = null;
+  const promise = new Promise<T>((resolve, reject) => {
+    resolvePromise = resolve;
+    rejectPromise = reject;
+  });
+  return {
+    promise,
+    resolve: (value) => {
+      if (resolvePromise === null)
+        throw new Error("deferred promise not ready");
+      resolvePromise(value);
+    },
+    reject: (error) => {
+      if (rejectPromise === null) throw new Error("deferred promise not ready");
+      rejectPromise(error);
+    },
+  };
 }
 
 async function runMutation(
@@ -424,6 +470,10 @@ describe("suspended sandbox chat writes", () => {
       fatalDetails: null,
     });
     await runMutation("delete", true);
+    expect(fixture.calls.slice(0, 2).map((call) => call.hostId)).toEqual([
+      LOCAL.hostId,
+      LOCAL.hostId,
+    ]);
     expect(toast.message).toHaveBeenCalledTimes(2);
     expect(toast.message).toHaveBeenCalledWith(ASLEEP, expect.anything());
     expect(toast.error).not.toHaveBeenCalledWith("Couldn't archive agent.");
@@ -441,8 +491,9 @@ describe("suspended sandbox chat writes", () => {
     ]);
   });
 
-  it("shows the sleeping notice for direct pre-send archive, rename, and delete failures", async () => {
+  it("shows the sleeping notice for direct owner pre-send archive, rename, and delete failures", async () => {
     sandboxState("suspended");
+    authority.goCold(LOCAL.hostId);
     const detached = (method: string): RetryableTransportError =>
       new RetryableTransportError({
         code: "RPC_ERROR",
@@ -454,19 +505,167 @@ describe("suspended sandbox chat writes", () => {
       });
     fixture.failure = detached("epic.setChatArchived");
     await runMutation("archive", true);
-    fixture.failure = new HostRpcError({
-      code: "E_COMPUTER_NEEDED",
-      message: "Remote host is detached from the relay",
-      requestId: "client-preflight",
-      method: "epic.renameChat",
-      fatalDetails: null,
-    });
+    fixture.failure = detached("epic.renameChat");
     await runMutation("rename", true);
     fixture.failure = detached("epic.deleteChat");
     await runMutation("delete", true);
+    expect(fixture.calls.map((call) => call.hostId)).toEqual([
+      SANDBOX_HOST_ID,
+      SANDBOX_HOST_ID,
+      SANDBOX_HOST_ID,
+    ]);
     expect(
       vi.mocked(toast.message).mock.calls.map(([message]) => message),
     ).toEqual([ASLEEP, ASLEEP, ASLEEP]);
+  });
+
+  it("shows owner unreachable when the live stand-in fails before dispatch", async () => {
+    sandboxState("suspended");
+    fixture.failure = new RetryableTransportError({
+      code: "RPC_ERROR",
+      message: "Remote host is detached from the relay",
+      requestId: "stand-in-detached",
+      method: "epic.setChatArchived",
+      replaySafetyFromKey: false,
+      fatalDetails: null,
+    });
+    await runMutation("archive", true);
+    fixture.failure = new RetryableTransportError({
+      code: "RPC_ERROR",
+      message: "Remote host is detached from the relay",
+      requestId: "stand-in-detached-delete",
+      method: "epic.deleteChat",
+      replaySafetyFromKey: false,
+      fatalDetails: null,
+    });
+    await runMutation("delete", true);
+    expect(fixture.calls.map((call) => call.hostId)).toEqual([
+      LOCAL.hostId,
+      LOCAL.hostId,
+    ]);
+    expect(
+      vi.mocked(toast.message).mock.calls.map(([message]) => message),
+    ).toEqual([OWNER_HOST_UNREACHABLE_NOTICE, OWNER_HOST_UNREACHABLE_NOTICE]);
+    expect(toast.message).not.toHaveBeenCalledWith(ASLEEP, expect.anything());
+  });
+
+  it("retains each batch failure's stand-in host when that peer goes cold", async () => {
+    sandboxState("suspended");
+    const secondChatId = "thread-on-sandbox-2";
+    fixture.handle.store
+      .getState()
+      .applyChatRecords(
+        [row({ chatId: secondChatId })],
+        fixture.handle.store.getState().peekChatIngestSeq(),
+      );
+    const firstRejected = deferred<void>();
+    const secondWrite = deferred<{
+      readonly updated: boolean;
+      readonly outcome: "applied";
+    }>();
+    const missing = (): HostRpcError =>
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "RECORD_NOT_FOUND: epic.setChatArchived found no chat",
+        requestId: "batch-1",
+        method: "epic.setChatArchived",
+        fatalDetails: null,
+      });
+    fixture.archiveBehavior = (request) => {
+      if (request.chatId === CHAT_ID) {
+        firstRejected.resolve(undefined);
+        throw missing();
+      }
+      return secondWrite.promise;
+    };
+    const { result } = renderHook(() => useEpicArchiveChats(), {
+      wrapper: fixture.wrapper,
+    });
+    let batch: Promise<void> | null = null;
+    await act(async () => {
+      batch = result.current
+        .mutateAsync({
+          epicId: EPIC_ID,
+          chats: [CHAT_ID, secondChatId].map((chatId) => ({
+            chatId,
+            hostId: SANDBOX_HOST_ID,
+            selectedRows: 1,
+            coveredRows: () => 1,
+          })),
+        })
+        .then(() => undefined);
+      await firstRejected.promise;
+    });
+    authority.goCold(LOCAL.hostId);
+    await act(async () => {
+      secondWrite.reject(missing());
+      if (batch !== null) await batch;
+    });
+    expect(fixture.calls.map((call) => call.hostId)).toEqual([
+      LOCAL.hostId,
+      LOCAL.hostId,
+    ]);
+    expect(toast.message).toHaveBeenCalledWith(ASLEEP, expect.anything());
+    expect(toast.error).not.toHaveBeenCalled();
+
+    vi.mocked(toast.message).mockClear();
+    vi.mocked(toast.error).mockClear();
+    fixture.calls.length = 0;
+    authority.connectComputer(LOCAL.hostId);
+    const firstConnectionFailure = deferred<void>();
+    const secondConnectionWrite = deferred<{
+      readonly updated: boolean;
+      readonly outcome: "applied";
+    }>();
+    fixture.archiveBehavior = (request) => {
+      if (request.chatId === CHAT_ID) {
+        firstConnectionFailure.resolve(undefined);
+        throw new RetryableTransportError({
+          code: "RPC_ERROR",
+          message: "Remote host is detached from the relay",
+          requestId: "batch-transport-1",
+          method: "epic.setChatArchived",
+          replaySafetyFromKey: false,
+          fatalDetails: null,
+        });
+      }
+      return secondConnectionWrite.promise;
+    };
+    let connectionBatch: Promise<void> | null = null;
+    await act(async () => {
+      connectionBatch = result.current
+        .mutateAsync({
+          epicId: EPIC_ID,
+          chats: [CHAT_ID, secondChatId].map((chatId) => ({
+            chatId,
+            hostId: SANDBOX_HOST_ID,
+            selectedRows: 1,
+            coveredRows: () => 1,
+          })),
+        })
+        .then(() => undefined);
+      await firstConnectionFailure.promise;
+    });
+    authority.goCold(LOCAL.hostId);
+    await act(async () => {
+      secondConnectionWrite.reject(
+        new HostRequestAbortedError({
+          message: "cancelled before dispatch",
+          requestId: "batch-aborted-2",
+          method: "epic.setChatArchived",
+          mayHaveDispatched: false,
+        }),
+      );
+      if (connectionBatch !== null) await connectionBatch;
+    });
+    expect(fixture.calls.map((call) => call.hostId)).toEqual([
+      LOCAL.hostId,
+      LOCAL.hostId,
+    ]);
+    expect(
+      vi.mocked(toast.message).mock.calls.map(([message]) => message),
+    ).toEqual([OWNER_HOST_UNREACHABLE_NOTICE]);
+    expect(toast.message).not.toHaveBeenCalledWith(ASLEEP, expect.anything());
   });
 
   it("uses the directory sandbox state while the sandbox list is unsettled", async () => {

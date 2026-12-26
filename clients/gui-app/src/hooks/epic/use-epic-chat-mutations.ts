@@ -34,6 +34,10 @@ import {
   mayHaveReachedHost,
   toHostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  hostOfFailedCall,
+  recordHostOfFailedCall,
+} from "@traycer-clients/shared/host-transport/host-failure-peer";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import {
   CREATE_CHAT_ANNOTATION_REQUIREMENT,
@@ -45,7 +49,6 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
   enactedOwnerHostId,
-  readRecordWriteServingHostId,
   useEpicRecordLifecycleMutationClient,
   useEpicRecordMutationClient,
   type EpicRecordMutationContext,
@@ -1248,6 +1251,9 @@ function useEpicArchiveChatMutation(
         // the viewer's, the host the call went to and the visible session's -
         // whichever way the failure is presented.
         if (ctx !== undefined) {
+          if (ctx.servingHostId !== null && hostOfFailedCall(error) === null) {
+            recordHostOfFailedCall(error, ctx.servingHostId);
+          }
           const handle = getOpenEpicRegistry().peek(variables.epicId);
           for (const hostId of new Set([
             ctx.hostId,
@@ -1267,7 +1273,7 @@ function useEpicArchiveChatMutation(
               : `Couldn't unarchive ${noun}.`,
             {
               ownerHostId: ctx?.hostId ?? variables.hostId,
-              servingHostId: ctx?.servingHostId ?? null,
+              servingHostId: ctx?.servingHostId ?? hostOfFailedCall(error),
             },
           );
         }
@@ -1330,7 +1336,6 @@ export function useEpicArchiveChats(): UseMutationResult<
   ArchiveChatsMutationInput
 > {
   const archiveChat = useEpicArchiveChatMutation("aggregate");
-  const sessionClient = useEpicSessionHostClient();
   return useMutation<
     ArchiveChatsMutationResult,
     Error,
@@ -1359,7 +1364,6 @@ export function useEpicArchiveChats(): UseMutationResult<
       // host wrote the cloud row for a gone owner, and `updated: false` there
       // means the row already had that state. The per-record mutation reports
       // it as accepted, so the batch counts it as applied.
-      const sessionHostId = sessionClient?.getActiveHostId() ?? null;
       let unconfirmedRows = 0;
       const outcomes = results.flatMap(
         (result, index): OwnerHostBatchWriteOutcome[] => {
@@ -1375,20 +1379,28 @@ export function useEpicArchiveChats(): UseMutationResult<
           }
           const coveredRows = Math.min(selectedRows, chat.coveredRows());
           unconfirmedRows += selectedRows - coveredRows;
+          const servingHostId =
+            result.status === "rejected"
+              ? hostOfFailedCall(result.reason)
+              : null;
+          const error =
+            result.status === "rejected"
+              ? toHostRpcError(result.reason, "epic.setChatArchived")
+              : null;
+          if (
+            error !== null &&
+            servingHostId !== null &&
+            hostOfFailedCall(error) === null
+          ) {
+            recordHostOfFailedCall(error, servingHostId);
+          }
           return [
             {
               kind: "agent",
               hostId: chat.hostId,
-              servingHostId: readRecordWriteServingHostId(
-                chat.hostId,
-                "epic.setChatArchived",
-                sessionHostId,
-              ),
+              servingHostId,
               selectedRows: coveredRows,
-              error:
-                result.status === "rejected"
-                  ? toHostRpcError(result.reason, "epic.setChatArchived")
-                  : null,
+              error,
             },
           ];
         },
@@ -1682,6 +1694,9 @@ function useEpicDeleteChatMutation(
         // the provisional hide for genuine refusals, but also refresh so a
         // committed deletion does not leave the old cloud answer visible.
         if (ctx !== undefined) {
+          if (ctx.servingHostId !== null && hostOfFailedCall(error) === null) {
+            recordHostOfFailedCall(error, ctx.servingHostId);
+          }
           refreshChatDeletionLists(queryClient, variables.epicId, ctx, null);
         }
         // The sidebar row may already be unmounted, so its
@@ -1696,7 +1711,7 @@ function useEpicDeleteChatMutation(
             `Couldn't delete ${noun}.`,
             {
               ownerHostId: ctx?.hostId ?? variables.hostId,
-              servingHostId: ctx?.servingHostId ?? null,
+              servingHostId: ctx?.servingHostId ?? hostOfFailedCall(error),
             },
           );
         }
