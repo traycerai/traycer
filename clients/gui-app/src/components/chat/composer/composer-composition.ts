@@ -147,7 +147,7 @@ export function readChatTileWord(instanceId: string): void {
 export function useComposerCompositionReport(editor: Editor | null): void {
   const report = use(ComposerCompositionContext);
   useLayoutEffect(() => {
-    if (editor === null || report === null) return;
+    if (editor === null || editor.isDestroyed || report === null) return;
     const dom = editor.view.dom;
     let composing = false;
     let ending: number | null = null;

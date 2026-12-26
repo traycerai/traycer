@@ -60,6 +60,7 @@ function additions(base: string[], local: string[]): JoinStep[] {
       .slice(from, to)
       .map((_, index) => ({ kind: "add", local: from + index })),
   );
+  const sharedWords = new Set(base.join("").match(/\S+/gu));
   const first = changes.at(0);
   const last = changes.at(-1);
   if (
@@ -69,7 +70,10 @@ function additions(base: string[], local: string[]): JoinStep[] {
     runs.length &&
     first.from === 0 &&
     last.to === local.length &&
-    !local.some((letter) => /\s/u.test(letter))
+    !local
+      .join("")
+      .match(/\S+/gu)
+      ?.some((word) => sharedWords.has(word))
   )
     return local.map((_, index) => ({ kind: "add", local: index }));
   return runs;

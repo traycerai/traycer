@@ -944,7 +944,9 @@ describe("same-owner host refresh while the restored edit is provisional", () =>
 
     const row = readComposerDraftSnapshot(address);
     expect(row.draftId).toBe(initial.draftId);
-    expect(row.hostRevision).toBe(2);
+    // The editor has not taken the second revision. Its next save must
+    // still compare against the first one.
+    expect(row.hostRevision).toBe(initial.revision);
     expect(row.content).toEqual(doc("local words"));
     expect(fixture.handle.getJSON()).toEqual(doc("local words"));
   });

@@ -1894,7 +1894,10 @@ export class DraftMirrorSession {
     this.flushEditBeforeDelete(draftId);
     this.forgetDraftRevisionState(draftId);
     this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
+    // A delete already applied to a clean row does not describe an edit
+    // begun later in another chat that happens to hold the same id.
     if (this.sink.isDirty(draftId)) {
+      this.checkedComposers.add(draftId);
       this.keepComposer({ draftId, revision });
       return;
     }
@@ -2212,7 +2215,8 @@ export class DraftMirrorSession {
     }
     if (
       this.readingComputer ||
-      this.revisionOfHeld(draftId) > basedOn ||
+      (this.held.get(draftId)?.kind === "row" &&
+        this.revisionOfHeld(draftId) > basedOn) ||
       (this.seenWhileUnsaved.get(draftId) ?? 0) > basedOn
     ) {
       this.checkedComposers.delete(draftId);
