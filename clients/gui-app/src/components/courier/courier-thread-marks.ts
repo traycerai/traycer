@@ -234,7 +234,8 @@ export function courierSegmentKey(
 
 /**
  * The items a bot's turn draws with a time of their own: a request the
- * agent raised, in its shell's header or its outcome line. An interview, an
+ * agent raised, in its shell's header or its outcome line, and a failed turn,
+ * beside its name. An interview, an
  * approval that raised no request and an unchecked-command line carry no
  * time, so the run keeps its own.
  */
@@ -244,6 +245,8 @@ function isRequestItem(segment: MessageSegment): boolean {
     case "file_change":
     case "approval":
       return segment.request !== undefined;
+    case "error":
+      return true;
     default:
       return false;
   }
