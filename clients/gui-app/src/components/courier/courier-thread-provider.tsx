@@ -55,6 +55,17 @@ export interface CourierUnreadLine {
   readonly target: UnreadAnswer | null;
 }
 
+// A recount is still pending when none of the loaded bubbles are in
+// this showing's interval. Only a resolved absence clears the report.
+export type CourierUnreadReport =
+  | CourierUnreadLine
+  | {
+      readonly showing: CourierUnseen;
+      readonly pending: true;
+      readonly rowKey: null;
+    }
+  | null;
+
 // The read receipt advances on opening. Capture what was unread above the
 // two keyed views, so switching views never samples the advanced receipt.
 const Showing = createContext<CourierUnseen | null | undefined>(undefined);
@@ -100,7 +111,7 @@ export function ChatUnreadScope(props: {
 interface ThreadProps {
   readonly rows: readonly TranscriptListRow[];
   readonly chatId: string;
-  readonly onUnreadLineChange?: (line: CourierUnreadLine | null) => void;
+  readonly onUnreadLineChange?: (report: CourierUnreadReport) => void;
   readonly children: ReactNode;
 }
 
@@ -200,6 +211,10 @@ function useReportUnreadLine(
   const unreadCount = marks?.unreadCount ?? 0;
   const unreadMore = marks?.unreadMore ?? false;
   useLayoutEffect(() => {
+    if (unseen && unreadFrom === null && result === "pending") {
+      onUnreadLineChange?.({ showing: unseen, pending: true, rowKey: null });
+      return;
+    }
     onUnreadLineChange?.(
       unseen === null || unreadFrom === null
         ? null
@@ -231,7 +246,7 @@ function useReportUnreadLine(
 export function DetailedUnreadReport(props: {
   readonly rows: readonly TranscriptListRow[];
   readonly project: () => readonly ChatMessage[];
-  readonly onUnreadLineChange: (line: CourierUnreadLine | null) => void;
+  readonly onUnreadLineChange: (report: CourierUnreadReport) => void;
 }) {
   const { rows, project, onUnreadLineChange } = props;
   const unseen = use(Showing) ?? null;

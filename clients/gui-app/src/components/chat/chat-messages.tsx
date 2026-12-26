@@ -312,6 +312,7 @@ import {
   CourierThreadProvider,
   DetailedUnreadReport,
   type CourierUnreadLine,
+  type CourierUnreadReport,
 } from "@/components/courier/courier-thread-provider";
 import { DetailedUnreadRowContext } from "@/components/courier/courier-thread-context";
 import { useHeldCourierRows } from "@/components/courier/use-held-courier-rows";
@@ -838,7 +839,8 @@ interface PendingScrollRequestLanding {
   /** Keep a cold New target resident only for the life of this request. */
   readonly unread?: {
     readonly blockId: string;
-    readonly release?: () => void;
+    readonly showing: CourierUnreadLine["showing"];
+    readonly holdAt?: (ordinal: number | null) => void;
   };
   readonly kind: "message" | "boundary";
   /**
@@ -883,6 +885,41 @@ function requestTargetKey(
   );
 }
 
+// The reply survives an index replacement, but the number used to load it
+// does not. Settlement and cancellation both release the most recent hold.
+function holdUnreadReply(
+  hold: NonNullable<ChatMessagesProps["holdTranscriptOrdinal"]>,
+  initial: number,
+): (ordinal: number | null) => void {
+  let ordinal: number | null = initial;
+  let release: (() => void) | undefined = hold(initial);
+  return (next) => {
+    if (ordinal === next) return;
+    ordinal = next;
+    release?.();
+    release = next === null ? undefined : hold(next);
+  };
+}
+
+// Decide whether the lookup can direct this press before consulting any
+// loaded row. A reindex can remove every provisional line at once.
+function unreadPressDestination(
+  request: PendingScrollRequestLanding,
+  report: CourierUnreadReport,
+  transcript: TranscriptWindow | null,
+): "cancel" | "wait" | CourierUnreadLine {
+  const showing = request.unread?.showing ?? request.waitingForUnread;
+  if (
+    report === null ||
+    (showing && showing !== report.showing) ||
+    (request.unread &&
+      transcript?.unavailableRowIds.includes(request.messageId))
+  )
+    return "cancel";
+  if (report.pending || transcript?.invalidated) return "wait";
+  return report;
+}
+
 function unreadLanding(
   line: CourierUnreadLine,
   rows: readonly TranscriptListRow[],
@@ -902,11 +939,15 @@ function unreadLanding(
   if (line.pending) return { ...base, waitingForUnread: line.showing };
   const row = rows.find((candidate) => candidate.key === id);
   const blockId = line.target?.firstBlockId;
-  if (row?.kind === "hydrated")
-    return blockId ? { ...base, unread: { blockId } } : base;
-  const ordinal = row?.ordinal ?? line.target?.ordinal ?? null;
-  if (ordinal === null || !hold || !blockId) return null;
-  return { ...base, unread: { blockId, release: hold(ordinal) } };
+  if (!blockId) return row?.kind === "hydrated" ? base : null;
+  const unread = { blockId, showing: line.showing };
+  if (row?.kind === "hydrated") return { ...base, unread };
+  const ordinal = row?.ordinal ?? line.target.ordinal;
+  if (ordinal === null || !hold) return null;
+  return {
+    ...base,
+    unread: { ...unread, holdAt: holdUnreadReply(hold, ordinal) },
+  };
 }
 
 export type ChatMessageScrollRequest =
@@ -5049,9 +5090,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // not returned since - drives the pill's "New reply" state. Reset on
   // returning to the tail.
   const [hasUnseenTurnCompletion, setHasUnseenTurnCompletion] = useState(false);
-  // The New line of this showing, from the conversation's marks; `null` in a
-  // view that draws none.
-  const [unreadLine, setUnreadLine] = useState<CourierUnreadLine | null>(null);
+  const [unreadReport, setUnreadReport] = useState<CourierUnreadReport>(null);
+  const unreadLine = unreadReport?.rowKey === null ? null : unreadReport;
   const unreadLineRef = useRef(unreadLine);
   useLayoutEffect(() => {
     unreadLineRef.current = unreadLine;
@@ -5149,7 +5189,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const pending = pendingScrollRequestLandingRef.current;
       if (pending === null || pending.requestId !== requestId) return;
       pendingScrollRequestLandingRef.current = null;
-      pending.unread?.release?.();
+      pending.unread?.holdAt?.(null);
       if (pending.kind === "message")
         findLandingSettledRef.current(pending.messageId, outcome);
       if (pending.source === "owner")
@@ -7277,6 +7317,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         isStillSettling: () => false,
         validate: () =>
           !lastSettleTimedOut &&
+          // A reindexed reply can be aligned against the old row sizes.
+          // Hand it to the reader only when the list can take its anchor.
+          (!request.unread || !list.getState().readerAnchorCaptureBlocked) &&
           (landedOnHydratedRow() || landedOnGlideBlock()),
         reissue: () => {
           glideSuperseded = true;
@@ -8161,8 +8204,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       settleScrollRequest,
     ],
   );
-  // A landing on a line that is no longer drawn is owed to no one: left
-  // pending, the next show would land it over the place the reader has.
+  // A cancelled press must not land over the reader's place on a later show.
   const dropUnreadLineLanding = useCallback((): void => {
     const pending = pendingScrollRequestLandingRef.current;
     if (pending === null || pending.source !== "new-line") return;
@@ -8177,23 +8219,50 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     settleScrollRequest(pending.requestId, "cancelled");
   }, [settleScrollRequest]);
+  // While waiting for the count, only the lookup can name the reply.
+  // While waiting for its row, a recount releases the old ordinal but
+  // preserves the row and block IDs, even if nothing can draw a divider.
+  // Once issued, the navigation loop owns alignment and settlement.
+  // An absent, changed or unavailable target ends the press. So do reader
+  // input, a newer navigation and leaving this showing. No answer can restart it.
   useLayoutEffect(() => {
-    if (unreadLine === null) return;
     const pending = pendingScrollRequestLandingRef.current;
-    if (
-      pending?.unread &&
-      (pending.messageId !== unreadLine.target?.firstRowId ||
-        transcriptWindow?.unavailableRowIds.includes(pending.messageId))
-    )
+    if (pending?.source !== "new-line") return;
+    const { unread, waitingForUnread, messageId } = pending;
+    const destination = unreadPressDestination(
+      pending,
+      unreadReport,
+      transcriptWindow,
+    );
+    if (destination === "cancel") {
       dropUnreadLineLanding();
-    if (pending?.waitingForUnread && !unreadLine.pending) {
-      dropUnreadLineLanding();
-      if (pending.waitingForUnread === unreadLine.showing)
-        landOnUnreadLine(unreadLine);
+      return;
     }
+    if (destination === "wait") {
+      unread?.holdAt?.(null);
+      return;
+    }
+    if (waitingForUnread) {
+      dropUnreadLineLanding();
+      landOnUnreadLine(destination);
+      return;
+    }
+    if (!unread) return;
+    const target = destination.target;
+    if (
+      target?.firstRowId !== messageId ||
+      target.firstBlockId !== unread.blockId
+    ) {
+      dropUnreadLineLanding();
+      return;
+    }
+    unread.holdAt?.(
+      skeletonOrdinalByRowId(rowSkeleton).get(messageId) ?? target.ordinal,
+    );
   }, [
-    unreadLine,
-    transcriptWindow?.unavailableRowIds,
+    unreadReport,
+    rowSkeleton,
+    transcriptWindow,
     dropUnreadLineLanding,
     landOnUnreadLine,
   ]);
@@ -8202,7 +8271,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const lastUnreadLineRef = useRef<CourierUnreadLine | null>(null);
   useLayoutEffect(() => {
     if (unreadLine === null) {
-      dropUnreadLineLanding();
       setUnreadChipSide(null);
       return;
     }
@@ -8250,7 +8318,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       unreadChipArmedRef.current = true;
       syncUnreadChip();
     });
-  }, [whenLaidOut, dropUnreadLineLanding, syncUnreadChip, unreadLine]);
+  }, [whenLaidOut, syncUnreadChip, unreadLine]);
 
   // The latest `navigateToMessage`, for a navigation re-issued once the slice
   // it re-seated is in place.
@@ -9659,6 +9727,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // would carry that placement into the reader's view instead.
     if (pending.state === "suspended") return;
     if (scrollRequestLandingIssuedRef.current === pending.requestId) return;
+    // An unrelated range may hydrate the old target before the recount
+    // confirms its identity. Retry on the answer as well as on row changes.
+    if (
+      pending.unread &&
+      (unreadReport?.pending || transcriptWindow?.invalidated)
+    )
+      return;
     if (landScrollRequestRow(pending)) {
       scrollRequestLandingIssuedRef.current = pending.requestId;
     }
@@ -9667,6 +9742,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     landScrollRequestRow,
     listRows,
     scrollRequest?.requestId,
+    unreadReport?.pending,
+    transcriptWindow?.invalidated,
   ]);
 
   // --- Transcript completion signal ----------------------------------------
@@ -9868,7 +9945,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                     <CourierThreadProvider
                       rows={chatRows}
                       chatId={taskId}
-                      onUnreadLineChange={setUnreadLine}
+                      onUnreadLineChange={setUnreadReport}
                     >
                       <CourierTouchLayer holdView={holdCourierView}>
                         {timeline}
@@ -9881,7 +9958,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       <DetailedUnreadReport
                         rows={chatRows}
                         project={projectForBotView}
-                        onUnreadLineChange={setUnreadLine}
+                        onUnreadLineChange={setUnreadReport}
                       />
                       {timeline}
                     </DetailedUnreadRowContext>
