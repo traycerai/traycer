@@ -491,6 +491,34 @@ export function usePaneTabRefs(
   return useEpicCanvasStore(useShallow(selector));
 }
 
+/**
+ * Every open tab payload across `panes` in tree order, subscribed with shallow
+ * comparison. Used by the side-by-side merged single-pane view so all tabs from
+ * every underlying pane render in one strip without mutating the split tree.
+ */
+export function useMergedPaneTabRefs(
+  tabId: string | undefined,
+  panes: ReadonlyArray<TilePane>,
+): ReadonlyArray<EpicCanvasTileRef> {
+  const selector = useMemo(
+    () =>
+      (state: EpicCanvasStore): ReadonlyArray<EpicCanvasTileRef> => {
+        if (tabId === undefined) return EMPTY_TILE_REFS;
+        const canvas = state.canvasByTabId[tabId];
+        if (canvas === undefined) return EMPTY_TILE_REFS;
+        const refs = panes.flatMap((pane) =>
+          pane.tabInstanceIds.flatMap((instanceId) => {
+            const ref = canvas.tilesByInstanceId[instanceId];
+            return ref === undefined ? [] : [ref];
+          }),
+        );
+        return refs.length === 0 ? EMPTY_TILE_REFS : refs;
+      },
+    [panes, tabId],
+  );
+  return useEpicCanvasStore(useShallow(selector));
+}
+
 export function getCanvasRootForTab(tabId: string): TileLayoutNode | null {
   return useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null;
 }

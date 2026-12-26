@@ -61,7 +61,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   pendingSandboxSendActionId,
@@ -244,6 +244,10 @@ import {
   removedProfilesForProvider,
   type RemovedProviderProfile,
 } from "@/components/providers/provider-profile-model";
+import {
+  newChatOpencodeLineFromProviders,
+  providerPackPreparingForSandboxAgent,
+} from "@/components/providers/provider-pack-readiness";
 import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
@@ -374,6 +378,7 @@ import {
 } from "@/lib/epics/epic-existence-poll";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import {
+  pendingProbePauseMs,
   settleVerdict,
   stagedRunActive,
   stagedWakeRefusalMessage,
@@ -1534,6 +1539,12 @@ function PendingSendDelivery(
       fireOnShow: true,
     });
   }, [polling, refetchAgent, refetchSandboxes]);
+  const waitingSince =
+    delivering && plan.effects.includes("report-provider")
+      ? stage.stepAt
+      : null;
+  usePendingProbeRefresh(waitingSince, requested.pendingHarness);
+  usePendingProbeRefresh(waitingSince, requested.pendingProvider);
   useEffect(() => {
     const resolved = pendingStageObservation(
       send.id,
@@ -1835,6 +1846,48 @@ function preparePendingReadySend(input: {
     });
 }
 
+type PendingProbe = Pick<UseQueryResult, "dataUpdatedAt" | "refetch">;
+
+function pendingProbe<T>(
+  readiness: RequestedAgentReadiness | null,
+  query: UseQueryResult<T>,
+  isPending: (answer: T) => boolean,
+): PendingProbe | null {
+  return readiness?.kind === "waiting" &&
+    query.isSuccess &&
+    !query.isFetching &&
+    isPending(query.data)
+    ? query
+    : null;
+}
+
+// Probe and pack completion send no event. Schedule one read per pending answer
+// from the selected agent, leaving the ordinary poll in charge on error.
+function usePendingProbeRefresh(
+  since: number | null,
+  probe: PendingProbe | null,
+): void {
+  const refetch = probe?.refetch;
+  const answeredAt = probe?.dataUpdatedAt;
+  useEffect(() => {
+    if (since === null || !refetch || answeredAt === undefined) return;
+    const now = Date.now();
+    const delay = pendingProbePauseMs(now - since);
+    if (delay === null) return;
+    const timer = window.setTimeout(
+      () => {
+        if (
+          isDocumentVisible() &&
+          pendingProbePauseMs(Date.now() - since) !== null
+        )
+          void refetch({ cancelRefetch: false });
+      },
+      Math.max(0, answeredAt + delay - now),
+    );
+    return () => window.clearTimeout(timer);
+  }, [since, refetch, answeredAt]);
+}
+
 interface PendingAgentReadiness {
   readonly readiness: RequestedAgentReadiness | null;
   readonly profileId: string | null;
@@ -1842,6 +1895,8 @@ interface PendingAgentReadiness {
   readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly agentsAnswered: boolean;
   readonly providersAnswered: boolean;
+  readonly pendingHarness: PendingProbe | null;
+  readonly pendingProvider: PendingProbe | null;
   readonly refetch: () => void;
 }
 
@@ -1982,8 +2037,10 @@ function useRequestedAgentOnHost(input: {
   );
   const refetchProviders = providers.refetch;
   const refetch = useCallback((): void => {
-    void refetchHarnesses();
-    void refetchProviders();
+    // A slow refresh must survive the next poll. The deliberate replacement
+    // of a pre-handoff read in useReadinessAfterEarlyCheck stays separate.
+    void refetchHarnesses({ cancelRefetch: false });
+    void refetchProviders({ cancelRefetch: false });
   }, [refetchHarnesses, refetchProviders]);
   return {
     readiness,
@@ -1992,6 +2049,21 @@ function useRequestedAgentOnHost(input: {
     removedProfiles,
     agentsAnswered: harnesses.data !== undefined,
     providersAnswered: providers.data !== undefined,
+    pendingHarness: pendingProbe(readiness, harnesses, (answer) =>
+      answer.harnesses.some(
+        (row) => row.id === harnessId && row.availabilityPending,
+      ),
+    ),
+    pendingProvider: pendingProbe(
+      readiness,
+      providers,
+      (answer) =>
+        providerPackPreparingForSandboxAgent(
+          harnessId,
+          answer.providers,
+          opencodeLine ?? newChatOpencodeLineFromProviders(answer.providers),
+        )?.kind === "downloading",
+    ),
     refetch,
   };
 }

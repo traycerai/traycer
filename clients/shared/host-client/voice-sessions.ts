@@ -207,12 +207,10 @@ export type VoiceSessionEndFetchResult =
 
 /**
  * What a live session's shell item shows (the desktop's menu-bar and
- * notification-area item): whether the person muted the session, and
- * whether it is paused for dictation.
+ * notification-area item): whether the person muted the session.
  */
 export interface VoiceSessionIndicator {
   readonly muted: boolean;
-  readonly pausedForDictation: boolean;
 }
 
 /** What the shell item asks of the window whose session it shows. */

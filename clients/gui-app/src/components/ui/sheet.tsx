@@ -8,10 +8,7 @@ import { XIcon } from "lucide-react";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { useOverlayDragSuppressionRef } from "@/stores/layout/title-bar-drag-store";
 import { useDialogSurfaceRef } from "@/components/ui/dialog-surfaces";
-import {
-  useOverlayFocusReturn,
-  useOverlayFocusReturnWithCompletion,
-} from "@/components/ui/overlay-focus-return";
+import { useOverlayFocusReturnWithCompletion } from "@/components/ui/overlay-focus-return";
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;
@@ -144,23 +141,34 @@ function SheetContent({
 }
 
 /**
- * A sheet over the left of one region of the page instead of the window.
+ * A sheet over one edge of a region of the page instead of the window.
  * `container` is that region: positioned, and clipping what slides in from its
  * edge. It draws no close button; the caller's header holds a `SheetClose`.
  */
 function SheetRegionContent({
   ref,
   container,
+  side = "left",
   className,
   onCloseAutoFocus,
+  onFocusReturnComplete,
+  returnFocusTo,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   container: HTMLElement | null;
+  side?: "left" | "right";
+  onFocusReturnComplete?: () => void;
+  returnFocusTo?: HTMLElement | null;
 }) {
   const concealed = usePortalConcealed();
   const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
   const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
-    useOverlayFocusReturn(contentRef, onCloseAutoFocus);
+    useOverlayFocusReturnWithCompletion(
+      contentRef,
+      onCloseAutoFocus,
+      onFocusReturnComplete,
+      returnFocusTo ?? null,
+    );
   if (concealed) return null;
   return (
     <SheetPrimitive.Portal container={container}>
@@ -172,9 +180,12 @@ function SheetRegionContent({
         ref={focusReturnRef}
         onCloseAutoFocus={returnFocusOnClose}
         data-slot="sheet-content"
-        data-side="left"
+        data-side={side}
         className={cn(
-          "absolute inset-y-0 left-0 z-40 flex w-[85%] max-w-80 flex-col border-r bg-popover bg-clip-padding text-ui-sm text-popover-foreground shadow-lg outline-none duration-200 ease-in-out data-open:animate-in data-open:fade-in-0 data-open:slide-in-from-left-10 data-closed:animate-out data-closed:fade-out-0 data-closed:slide-out-to-left-10",
+          "absolute inset-y-0 z-40 flex w-[85%] max-w-80 flex-col bg-popover bg-clip-padding text-ui-sm text-popover-foreground shadow-lg outline-none duration-200 ease-in-out data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+          side === "right"
+            ? "right-0 border-l data-open:slide-in-from-right-10 data-closed:slide-out-to-right-10"
+            : "left-0 border-r data-open:slide-in-from-left-10 data-closed:slide-out-to-left-10",
           className,
         )}
         {...props}

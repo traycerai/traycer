@@ -6,24 +6,14 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  HostSandboxResourcesRequest,
-  HostSandboxResourcesResponse,
-} from "@traycer/protocol/host/usage-analytics/schemas";
+import type { HostSandboxResourcesResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { LineSeriesOption } from "echarts/charts";
 import type { EChartsType } from "echarts/core";
 import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option";
 import { ResourceCharts } from "@/components/usage-analytics/resource-charts";
-import { SandboxResourcesSummary } from "@/components/usage-analytics/sandbox-usage-summary";
 
 const calls = vi.hoisted(() => ({
   options: [] as UsageChartOption[],
-  requests: [] as {
-    scope: HostSandboxResourcesRequest["scope"];
-    window: { kind: string; days: number };
-    timezone: string;
-    enabled: boolean;
-  }[],
 }));
 vi.mock("@/components/usage-analytics/echarts-container", () => ({
   EChartsContainer: (props: {
@@ -34,27 +24,9 @@ vi.mock("@/components/usage-analytics/echarts-container", () => ({
     return <div role="img" aria-label={props.ariaLabel} />;
   },
 }));
-vi.mock("@/hooks/sandboxes/use-sandbox-resources-query", () => ({
-  useSandboxResourcesQuery: (input: {
-    scope: HostSandboxResourcesRequest["scope"];
-    window: { kind: string; days: number };
-    timezone: string;
-    enabled: boolean;
-  }) => {
-    calls.requests.push(input);
-    return {
-      data: undefined,
-      isPending: true,
-      isError: false,
-      refetch: vi.fn(),
-    };
-  },
-}));
-
 afterEach(() => {
   cleanup();
   calls.options = [];
-  calls.requests = [];
 });
 
 const series = {
@@ -168,22 +140,6 @@ async function svgFor(option: UsageChartOption, width: number, height: number) {
 }
 
 describe("resource charts", () => {
-  it("uses the running count rather than the capped picker roster for totals", () => {
-    const measured = { ...series, sandboxes: [201, null, 1] };
-    render(
-      <ResourceCharts
-        data={{ ...response, cpuUsed: measured, running: [250, 0, 1] }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals
-        layout="totals"
-      />,
-    );
-    expect(tooltipAt(calls.options[0], 0)).toContain("201 of 250 sandboxes");
-    expect(tooltipAt(calls.options[0], 3)).toBe("");
-    expect(tooltipAt(calls.options[0], -1)).toBe("");
-  });
   it("shows the retained disk size when a sandbox is asleep", () => {
     const keptAsleep = 750 * 1024;
     render(
@@ -201,7 +157,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -211,105 +166,6 @@ describe("resource charts", () => {
     expect(diskTip).not.toContain("Given");
   });
 
-  it("shows zero of running for Given-only points and no coverage for kept-only points", () => {
-    const view = render(
-      <ResourceCharts
-        data={{
-          ...response,
-          cpuUsed: empty,
-          cpuGiven: series,
-          running: [3, 0, 1],
-        }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals
-        layout="totals"
-      />,
-    );
-    expect(tooltipAt(calls.options[0], 0)).toContain(
-      "Given 1 vCPU · 0 of 3 sandboxes",
-    );
-    calls.options = [];
-    view.rerender(
-      <ResourceCharts
-        data={{
-          ...response,
-          asleep: [false, false, false],
-          cpuUsed: empty,
-          cpuGiven: empty,
-          diskUsed: empty,
-          diskGiven: empty,
-          keptAsleep: series,
-          running: [3, 0, 1],
-        }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals
-        layout="totals"
-      />,
-    );
-    const disk = calls.options.find(
-      (option) =>
-        Array.isArray(option.series) &&
-        option.series.some((entry) => entry.name === "Kept asleep"),
-    );
-    if (disk === undefined) throw new Error("Expected disk chart");
-    expect(tooltipAt(disk, 0)).not.toContain("sandboxes");
-  });
-  it("omits coverage for no running sandboxes and for a single sandbox", () => {
-    const view = render(
-      <ResourceCharts
-        data={{
-          ...response,
-          cpuUsed: empty,
-          cpuGiven: empty,
-          running: [null, 0, 0],
-        }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals
-        layout="totals"
-      />,
-    );
-    expect(tooltipAt(calls.options[0], 0)).not.toContain("sandboxes");
-    expect(tooltipAt(calls.options[0], 1)).not.toContain("sandboxes");
-    calls.options = [];
-    view.rerender(
-      <ResourceCharts
-        data={response}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals={false}
-        layout="detail"
-      />,
-    );
-    expect(tooltipAt(calls.options[0], 0)).not.toContain("sandboxes");
-  });
-  it("uses the read series count for a write-only activity point", () => {
-    const read = { ...empty, sandboxes: [1, null, 1] };
-    render(
-      <ResourceCharts
-        data={{
-          ...response,
-          diskActivityMeasured: true,
-          diskRead: read,
-          diskWrite: series,
-          running: [2, 0, 1],
-        }}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals
-        layout="totals"
-      />,
-    );
-    expect(tooltipAt(calls.options[3], 0)).toContain("1 of 2 sandboxes");
-  });
-
   it("breaks nulls, marks asleep, and leaves an empty frame beside the other charts", () => {
     render(
       <ResourceCharts
@@ -317,7 +173,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -345,8 +200,7 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals
-        layout="totals"
+        layout="wide"
       />,
     );
     const tooltip = calls.options[0].tooltip;
@@ -368,10 +222,10 @@ describe("resource charts", () => {
       $vars: [],
     };
     const hourly = tooltip.formatter([point], "", () => {});
-    expect(hourly).toContain(
-      "Used 1 · Peak 2 · Given 1 vCPU · 1 of 1 sandboxes",
-    );
+    expect(hourly).toContain("Used 1 · Peak 2 · Given 1 vCPU");
     expect(hourly).toMatch(/\d{2}:\d{2}/);
+    expect(tooltipAt(calls.options[0], 3)).toBe("");
+    expect(tooltipAt(calls.options[0], -1)).toBe("");
     calls.options = [];
     view.rerender(
       <ResourceCharts
@@ -379,8 +233,7 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals
-        layout="totals"
+        layout="wide"
       />,
     );
     expect(screen.getAllByText("Daily")).toHaveLength(3);
@@ -413,8 +266,7 @@ describe("resource charts", () => {
           loading={false}
           unavailable={false}
           retry={() => {}}
-          totals
-          layout="totals"
+          layout="wide"
         />,
       );
       const [echarts, charts, components, renderers] = await Promise.all([
@@ -450,7 +302,6 @@ describe("resource charts", () => {
         chart.dispatchAction({ type: "showTip", x, y: 60 });
         const tooltip = container.lastElementChild;
         expect(tooltip?.textContent).toContain(expected);
-        expect(tooltip?.textContent).toContain("1 of 3 sandboxes");
         chart.dispose();
         container.remove();
       }
@@ -463,7 +314,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -518,7 +368,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -559,7 +408,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -589,7 +437,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -605,7 +452,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -627,7 +473,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -682,7 +527,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -741,7 +585,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -776,8 +619,7 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals
-        layout="totals"
+        layout="wide"
       />,
     );
     expect(screen.getAllByText("No resource data yet")).toHaveLength(3);
@@ -792,19 +634,19 @@ describe("resource charts", () => {
     expect(chartSeries(calls.options[2])[4]).toMatchObject({
       name: "Kept asleep",
     });
-    const totalsCpu = await svgFor(calls.options[0], 420, 160);
+    const wideCpu = await svgFor(calls.options[0], 420, 160);
     expect(
-      totalsCpu.svg.querySelector('polygon[fill="var(--accent)"]'),
+      wideCpu.svg.querySelector('polygon[fill="var(--accent)"]'),
     ).not.toBeNull();
     expect(
-      totalsCpu.svg.querySelector('path[ecmeta_series_index="3"]'),
+      wideCpu.svg.querySelector('path[ecmeta_series_index="3"]'),
     ).not.toBeNull();
-    totalsCpu.chart.dispose();
-    const totalsDisk = await svgFor(calls.options[2], 420, 160);
+    wideCpu.chart.dispose();
+    const wideDisk = await svgFor(calls.options[2], 420, 160);
     expect(
-      totalsDisk.svg.querySelector('polygon[fill="#10b981"]'),
+      wideDisk.svg.querySelector('polygon[fill="#10b981"]'),
     ).not.toBeNull();
-    totalsDisk.chart.dispose();
+    wideDisk.chart.dispose();
   });
   it("keeps every all-null awake frame text-only", () => {
     render(
@@ -823,7 +665,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -846,7 +687,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -885,7 +725,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -912,7 +751,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -951,7 +789,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1001,7 +838,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1022,7 +858,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1059,7 +894,7 @@ describe("resource charts", () => {
     chart.dispose();
     container.remove();
   });
-  it("shows a Given-only timestamp and totals coverage without Used or Peak", () => {
+  it("shows a Given-only timestamp without Used or Peak", () => {
     const data = {
       ...response,
       cpuUsed: empty,
@@ -1072,15 +907,14 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals
-        layout="totals"
+        layout="wide"
       />,
     );
-    const totalsTip = tooltipAt(calls.options[0], 0);
-    expect(totalsTip).toMatch(/\d{2}:\d{2}/);
-    expect(totalsTip).toContain("Given 1 vCPU · 0 of 1 sandboxes");
-    expect(totalsTip).not.toContain("Used");
-    expect(totalsTip).not.toContain("Peak");
+    const givenTip = tooltipAt(calls.options[0], 0);
+    expect(givenTip).toMatch(/\d{2}:\d{2}/);
+    expect(givenTip).toContain("Given 1 vCPU");
+    expect(givenTip).not.toContain("Used");
+    expect(givenTip).not.toContain("Peak");
     expect(chartSeries(calls.options[0])[3]).toMatchObject({
       data: [
         [0.5, 1],
@@ -1088,20 +922,6 @@ describe("resource charts", () => {
         [2.5, 3],
       ],
     });
-    calls.options = [];
-    render(
-      <ResourceCharts
-        data={data}
-        loading={false}
-        unavailable={false}
-        retry={() => {}}
-        totals={false}
-        layout="detail"
-      />,
-    );
-    const sandboxTip = tooltipAt(calls.options[0], 0);
-    expect(sandboxTip).toContain("Given 1 vCPU");
-    expect(sandboxTip).not.toContain("sandboxes");
   });
   it("renders a long Kept run as one band and splits a run at a null", async () => {
     const keptValues = Array<number | null>(120).fill(1024);
@@ -1129,7 +949,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1173,7 +992,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1238,7 +1056,6 @@ describe("resource charts", () => {
             loading={false}
             unavailable={false}
             retry={() => {}}
-            totals={false}
             layout="detail"
           />,
         );
@@ -1250,7 +1067,6 @@ describe("resource charts", () => {
             loading={false}
             unavailable={false}
             retry={() => {}}
-            totals={false}
             layout="detail"
           />,
         );
@@ -1288,7 +1104,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1363,7 +1178,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1427,7 +1241,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1442,7 +1255,6 @@ describe("resource charts", () => {
         loading
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1453,28 +1265,11 @@ describe("resource charts", () => {
         loading={false}
         unavailable
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
     expect(screen.getAllByText("Unavailable")).toHaveLength(4);
     expect(screen.getAllByText("Retry")).toHaveLength(4);
-  });
-  it("uses the caller's sandbox payer when the panel owner is none", () => {
-    render(
-      <SandboxResourcesSummary
-        client={null}
-        owner={{ kind: "none" }}
-        windowDays={7}
-        timezone="UTC"
-      />,
-    );
-    expect(calls.requests[0]).toMatchObject({
-      scope: { kind: "owner", owner: { kind: "mine" } },
-      window: { kind: "calendar", days: 7 },
-      timezone: "UTC",
-      enabled: true,
-    });
   });
   function xAxisDateLabels(chart: EChartsType): Array<{
     readonly text: string;
@@ -1549,7 +1344,6 @@ describe("resource charts", () => {
           loading={false}
           unavailable={false}
           retry={() => {}}
-          totals={false}
           layout="detail"
         />,
       );
@@ -1588,7 +1382,6 @@ describe("resource charts", () => {
         loading={false}
         unavailable={false}
         retry={() => {}}
-        totals={false}
         layout="detail"
       />,
     );
@@ -1644,7 +1437,6 @@ describe("resource charts", () => {
           loading={false}
           unavailable={false}
           retry={() => {}}
-          totals={false}
           layout="detail"
         />,
       );

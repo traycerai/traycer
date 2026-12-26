@@ -16,6 +16,8 @@ const drawer = (page: Page) => page.getByTestId("mobile-nav-drawer");
 const strip = (page: Page) => page.getByTestId("side-tab-strip");
 const showButton = (page: Page) => page.getByTestId("mobile-sidebar-button");
 const taskRows = (page: Page) => strip(page).getByTestId("mobile-nav-task-row");
+/** How long the finger rests after its move before it lifts, in seconds. */
+const REST_S = 0.2;
 
 /** Turns the screen, whose clock column is at the right only on its side. */
 async function turn(page: Page, upright: boolean): Promise<void> {
@@ -49,6 +51,9 @@ async function stripWidth(page: Page): Promise<number> {
  * Puts a finger on the sidebar's edge and drags it by `deltaX`, leaving it
  * down; the answer lifts it. The press is 10px into the content beside the
  * sidebar, where the handle's press area reaches, clear of the rows' controls.
+ * The lift is a rest after the move in the events' own timestamps, as
+ * `swipeHorizontally` does: lifted sooner, Chrome is left gliding and the next
+ * tap only stops the glide.
  */
 async function holdSidebarEdge(
   page: Page,
@@ -58,15 +63,23 @@ async function holdSidebarEdge(
     (node) => node.getBoundingClientRect().right,
   );
   const cdp = await page.context().newCDPSession(page);
-  const touch = (type: "touchStart" | "touchMove" | "touchEnd", x: number) =>
-    cdp.send("Input.dispatchTouchEvent", {
-      type,
-      touchPoints: type === "touchEnd" ? [] : [{ x, y: 400 }],
-    });
-  await touch("touchStart", edge + 10);
-  await touch("touchMove", edge + 10 + deltaX);
+  const startedAt = Date.now() / 1000;
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: edge + 10, y: 400 }],
+    timestamp: startedAt,
+  });
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ x: edge + 10 + deltaX, y: 400 }],
+    timestamp: startedAt + 0.05,
+  });
   return async () => {
-    await touch("touchEnd", edge + 10 + deltaX);
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+      timestamp: startedAt + 0.05 + REST_S,
+    });
     await cdp.detach();
   };
 }

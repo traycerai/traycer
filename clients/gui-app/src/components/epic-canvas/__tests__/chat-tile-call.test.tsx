@@ -8,6 +8,7 @@ import "./chat-tile-queue-edit-stubs";
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
@@ -24,6 +25,23 @@ import {
   renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
+import {
+  setEvictedTilePaneVisible,
+  setEvictedTileTabSelected,
+} from "./chat-tile-evicted-send-pane-visibility-state";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
+import {
+  HeaderCallControl,
+  TileModalCallControl,
+} from "@/components/layout/voice/header-call-control";
+import { captureScreenSnapshot } from "@/components/layout/shell/screen-snapshot";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { findPaneById } from "@/stores/epics/canvas/tile-tree";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { placeTileInModal } from "@/stores/epics/canvas/tile-modal";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -148,15 +166,69 @@ function seedTask(tileChat: TileChat): void {
   );
 }
 
-async function openTile(tileChat: TileChat): Promise<void> {
+async function openTile(tileChat: TileChat) {
   seedTask(tileChat);
-  renderChatTile();
+  const tile = renderChatTile();
   await waitFor(() => {
     expect(
       document.querySelector('[data-testid^="chat-tile-pre-content-"]'),
     ).toBeNull();
     expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
   });
+  return tile;
+}
+
+/** The control the app's chrome draws, beside whatever tile is mounted. */
+async function openChrome(): Promise<void> {
+  render(
+    <TestRouterProvider>
+      <TooltipProvider>
+        <span data-testid="chrome" />
+        <HeaderCallControl place="header" />
+      </TooltipProvider>
+    </TestRouterProvider>,
+  );
+  await screen.findByTestId("chrome");
+}
+
+/** The modal's title-row control and the header's, as they stand side by side. */
+async function openChromeWithModalRow(): Promise<void> {
+  render(
+    <TestRouterProvider>
+      <TooltipProvider>
+        <span data-testid="chrome" />
+        <TileModalCallControl />
+        <HeaderCallControl place="header" />
+      </TooltipProvider>
+    </TestRouterProvider>,
+  );
+  await screen.findByTestId("chrome");
+}
+
+const TAB_IN_USE = "tab-in-use";
+const OTHER_TAB = "tab-not-in-use";
+const PLAN_TILE: EpicCanvasTileRef = {
+  id: "plan",
+  instanceId: "inst-plan",
+  type: "spec",
+  name: "Plan",
+  hostId: CHAT_ARTIFACT.hostId,
+};
+
+/** Opens a modal showing `tile` in tab `tabId`, with `TAB_IN_USE` in use. */
+function openModal(tabId: string, tile: EpicCanvasTileRef): void {
+  act(() => {
+    useEpicCanvasStore.setState({
+      activeTabId: TAB_IN_USE,
+      modalCanvasByTabId: {
+        [tabId]: placeTileInModal(undefined, tile).canvas,
+      },
+    });
+  });
+}
+
+function headerControl(): HTMLElement | null {
+  return screen.queryByTestId("header-call-control");
 }
 
 function voice() {
@@ -373,8 +445,11 @@ describe("The call bar", () => {
     expect(
       within(captions)
         .getAllByRole("listitem")
-        .map((line) => line.textContent),
-    ).toEqual(["You: Is it green?", `${BOT_NAME}: It is.`]);
+        .map((line) => [...line.children].map((part) => part.textContent)),
+    ).toEqual([
+      ["You:", "Is it green?"],
+      [`${BOT_NAME}:`, "It is."],
+    ]);
 
     fireEvent.click(screen.getByRole("button", { name: "Captions" }));
     expect(lines()).toBeNull();
@@ -497,5 +572,328 @@ describe("The call on a phone", () => {
     expect(screen.getByRole("button", { name: "Send" })).not.toBeNull();
     expect(screen.queryByTestId("composer-call-bar")).toBeNull();
     expect(screen.queryByRole("button", { name: "Mute" })).toBeNull();
+  });
+});
+
+/** Every chat tile the window holds, with the task of its tab. */
+function openedChats() {
+  const { canvasByTabId, tabsById } = useEpicCanvasStore.getState();
+  return Object.entries(canvasByTabId).flatMap(([tabId, canvas]) =>
+    Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) =>
+      tile?.type === "chat"
+        ? [
+            {
+              epicId: tabsById[tabId]?.epicId,
+              chatId: tile.id,
+              hostId: tile.hostId,
+            },
+          ]
+        : [],
+    ),
+  );
+}
+
+/** The chat tile that holds the focus, and where it sits. */
+function focusedChat() {
+  const { activeTabId, canvasByTabId } = useEpicCanvasStore.getState();
+  if (activeTabId === null) return null;
+  const canvas = canvasByTabId[activeTabId];
+  if (canvas === undefined || canvas.root === null) return null;
+  if (canvas.activePaneId === null) return null;
+  const pane = findPaneById(canvas.root, canvas.activePaneId);
+  if (pane === null || pane.activeTabId === null) return null;
+  const tile = canvas.tilesByInstanceId[pane.activeTabId];
+  if (tile?.type !== "chat") return null;
+  return {
+    chatId: tile.id,
+    tabId: activeTabId,
+    paneId: pane.id,
+    instanceId: pane.activeTabId,
+  };
+}
+
+describe("A swipe's picture of the screen, taken during a call", () => {
+  const CALLER = "Zed on the line";
+  const HEARD = "the launch is on friday";
+  const SPOKEN = "noted for friday";
+
+  /** The text of the frozen copy, which still holds the rest of the screen. */
+  function pictured(): string {
+    const snapshot = captureScreenSnapshot(document.body);
+    if (snapshot === null) throw new Error("no picture was taken");
+    expect(
+      snapshot.node.querySelector("[data-composer-editor]"),
+    ).not.toBeNull();
+    for (const testId of ["composer-call-end", "header-call-end"]) {
+      expect(
+        snapshot.node.querySelector(`[data-testid="${testId}"]`),
+      ).toBeNull();
+    }
+    return snapshot.node.textContent;
+  }
+
+  function dialAndTalk(): void {
+    act(() => {
+      voice().sessionConnecting(TARGET, CALLER);
+      useVoiceSessionStore.setState({ phase: "live" });
+      voice().setVoiceNotice({ kind: "may-change" });
+      voice().setCaptions(true);
+      voice().pushCaptionLine({ direction: "input", text: HEARD });
+      voice().pushCaptionLine({ direction: "output", text: SPOKEN });
+    });
+  }
+
+  function expectNothingOfTheCall(text: string): void {
+    for (const part of [
+      CALLER,
+      "Listening",
+      HEARD,
+      SPOKEN,
+      "may change when reconnecting",
+    ]) {
+      expect(text).not.toContain(part);
+    }
+  }
+
+  it("holds nothing of the call, with its box on screen or off it", async () => {
+    await openTile("bot");
+    await openChrome();
+    dialAndTalk();
+    for (const part of [CALLER, "Listening", HEARD, SPOKEN, "may change"]) {
+      expect(document.body.textContent).toContain(part);
+    }
+
+    expectNothingOfTheCall(pictured());
+
+    setEvictedTilePaneVisible(false);
+    expect(headerControl()).not.toBeNull();
+
+    expectNothingOfTheCall(pictured());
+  });
+
+  it("holds no End from the phone's one-row box", async () => {
+    layout.phone = true;
+    layout.keyboardUp = true;
+    await openTile("bot");
+    dialAndTalk();
+    expect(screen.getByTestId("composer-call-end")).not.toBeNull();
+
+    expectNothingOfTheCall(pictured());
+  });
+});
+
+describe("The call in the app's chrome", () => {
+  afterEach(() => {
+    act(() => {
+      useEpicCanvasStore.setState({
+        activeTabId: null,
+        modalCanvasByTabId: {},
+      });
+    });
+  });
+
+  it("is drawn once, in the modal's title row, while a modal covers the tile's bar", async () => {
+    await openTile("bot");
+    await openChromeWithModalRow();
+    dial(TARGET);
+    connect();
+    expect(headerControl()).toBeNull();
+
+    openModal(TAB_IN_USE, PLAN_TILE);
+
+    expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
+    expect(
+      screen
+        .getAllByTestId("header-call-control")
+        .map((control) => control.getAttribute("data-place")),
+    ).toEqual(["raised"]);
+
+    act(() => useEpicCanvasStore.getState().closeTileModal(TAB_IN_USE));
+
+    expect(headerControl()).toBeNull();
+  });
+
+  it("is drawn once, in the modal's title row, while no box for the chat is mounted", async () => {
+    await openChrome();
+    const modalRow = render(
+      <TestRouterProvider>
+        <TooltipProvider>
+          <TileModalCallControl />
+        </TooltipProvider>
+      </TestRouterProvider>,
+    );
+    const places = () =>
+      screen
+        .queryAllByTestId("header-call-control")
+        .map((control) => control.getAttribute("data-place"));
+
+    dial(TARGET);
+
+    await waitFor(() => expect(places()).toEqual(["raised"]));
+
+    modalRow.unmount();
+
+    expect(places()).toEqual(["header"]);
+  });
+
+  it.each<[string, string, EpicCanvasTileRef]>([
+    ["the modal shows that very chat", TAB_IN_USE, CHAT_ARTIFACT],
+    ["the modal is of a tab not in use", OTHER_TAB, PLAN_TILE],
+  ])("is not drawn while %s", async (_name, tabId, tile) => {
+    await openTile("bot");
+    await openChromeWithModalRow();
+    dial(TARGET);
+    connect();
+
+    openModal(tabId, tile);
+
+    expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
+    expect(headerControl()).toBeNull();
+  });
+
+  it("is not drawn without a call, or while the tile's bar is on screen", async () => {
+    await openTile("bot");
+    await openChrome();
+    expect(headerControl()).toBeNull();
+
+    dial(TARGET);
+    connect();
+
+    expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
+    expect(headerControl()).toBeNull();
+  });
+
+  it("is drawn once the tile with the bar is gone", async () => {
+    const tile = await openTile("bot");
+    await openChrome();
+    dial(TARGET);
+    expect(headerControl()).toBeNull();
+
+    act(() => tile.unmount());
+
+    expect(headerControl()).not.toBeNull();
+  });
+
+  it.each([
+    ["its pane is hidden", setEvictedTilePaneVisible],
+    ["another tab covers it", setEvictedTileTabSelected],
+  ])(
+    "is drawn while the tile stays mounted but %s",
+    async (_name, setOnScreen) => {
+      await openTile("bot");
+      await openChrome();
+      dial(TARGET);
+
+      setOnScreen(false);
+
+      expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
+      expect(headerControl()).not.toBeNull();
+
+      setOnScreen(true);
+
+      expect(headerControl()).toBeNull();
+    },
+  );
+
+  it("is drawn beside the phone's one-row box, which says too little to stand in", async () => {
+    layout.phone = true;
+    layout.keyboardUp = true;
+    await openTile("bot");
+    await openChrome();
+
+    dial(TARGET);
+
+    // The box's own End, and no bar around it.
+    expect(screen.queryByTestId("composer-call-bar")).toBeNull();
+    expect(screen.getByTestId("composer-call-end")).not.toBeNull();
+    expect(headerControl()).not.toBeNull();
+  });
+
+  it("names the bot and the call's state, mutes through the call once it is live, and ends it", async () => {
+    setMuted.mockImplementation((muted) => voice().setMuted(muted));
+    end.mockImplementation(() => voice().sessionEnded(null));
+    await openChrome();
+    dial(TARGET);
+    const control = screen.getByRole("region", { name: "Call" });
+    const returnSaying = (state: string) =>
+      screen.getByRole("button", {
+        name: `Return to your call with ${BOT_NAME}, ${state}`,
+      });
+    const mute = screen.getByTestId("header-call-mute");
+
+    expect(returnSaying("Calling…")).not.toBeNull();
+    expect(mute.getAttribute("disabled")).not.toBeNull();
+
+    connect();
+    expect(returnSaying("Listening")).not.toBeNull();
+
+    fireEvent.click(mute);
+    expect(setMuted).toHaveBeenLastCalledWith(true);
+    expect(returnSaying("Muted")).not.toBeNull();
+
+    fireEvent.click(screen.getByTestId("header-call-end"));
+
+    expect(end).toHaveBeenCalledOnce();
+    expect(control.isConnected).toBe(false);
+  });
+
+  it("returns to the chat the call was placed from, in its task and on its computer", async () => {
+    // The route opens tabs only once the window's tab sync is ready.
+    __resetTabNavigationControllerForTesting();
+    installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+    await openChrome();
+    const placedFrom = {
+      epicId: "epic-far",
+      chatId: "chat-far",
+      hostId: "host-far",
+    };
+    dial(placedFrom);
+
+    fireEvent.click(screen.getByTestId("header-call-return"));
+
+    await waitFor(() => {
+      expect(openedChats()).toContainEqual(placedFrom);
+    });
+  });
+
+  it("focuses that chat's tile while it is open, and opens it again once closed", async () => {
+    __resetTabNavigationControllerForTesting();
+    installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+    await openChrome();
+    const first = {
+      epicId: "epic-far",
+      chatId: "chat-far",
+      hostId: "host-far",
+    };
+    const other = { ...first, chatId: "chat-near" };
+    const returnTo = (target: typeof first) => {
+      act(() => voice().sessionConnecting(target, BOT_NAME));
+      fireEvent.click(screen.getByTestId("header-call-return"));
+    };
+    const chatsOpen = () => openedChats().map((chat) => chat.chatId);
+    returnTo(first);
+    await waitFor(() => expect(focusedChat()?.chatId).toBe(first.chatId));
+    returnTo(other);
+    await waitFor(() => expect(focusedChat()?.chatId).toBe(other.chatId));
+    expect(chatsOpen()).toEqual([first.chatId, other.chatId]);
+
+    returnTo(first);
+
+    await waitFor(() => expect(focusedChat()?.chatId).toBe(first.chatId));
+    expect(chatsOpen()).toEqual([first.chatId, other.chatId]);
+
+    const open = focusedChat();
+    if (open === null) throw new Error("no chat tile is focused");
+    act(() =>
+      useEpicCanvasStore
+        .getState()
+        .closeCanvasTab(open.tabId, open.paneId, open.instanceId),
+    );
+    expect(chatsOpen()).toEqual([other.chatId]);
+
+    returnTo(first);
+
+    await waitFor(() => expect(focusedChat()?.chatId).toBe(first.chatId));
+    expect(chatsOpen().toSorted()).toEqual([first.chatId, other.chatId]);
   });
 });

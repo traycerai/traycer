@@ -374,11 +374,20 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
   });
 
   it.each([
-    { heard: "to its end", hear: () => voiceSays(UNREACHABLE) },
+    {
+      heard: "to its end",
+      hear: async () => {
+        voiceSays(UNREACHABLE);
+        remoteSpeaking(true);
+        await advance(3_000);
+      },
+    },
     {
       heard: "in part, until the person spoke",
-      hear: () => {
+      hear: async () => {
         voiceSays("CI bot can't be reached");
+        remoteSpeaking(true);
+        await advance(2_000);
         speak("oh");
       },
     },
@@ -387,7 +396,8 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
     async ({ hear }) => {
       await refusedByHost();
       expect(await spoken()).toEqual([UNREACHABLE]);
-      hear();
+      hearVoiceWithLevelDetection();
+      await hear();
       // The voice has not been quiet yet: the call still waits on the line.
       expect(phase()).toBe("live");
 
@@ -400,6 +410,25 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
       expect(engines).toHaveLength(1);
     },
   );
+
+  it("gives the line to a second session when the connection is lost before it sounded", async () => {
+    await refusedByHost();
+    expect(await spoken()).toEqual([UNREACHABLE]);
+    hearVoiceWithLevelDetection();
+    voiceSays(UNREACHABLE);
+
+    act(() => events().onClosed("connection"));
+    await settle();
+
+    expect(phase()).toBe("live");
+    expect(engines).toHaveLength(2);
+    expect(await spoken()).toEqual([UNREACHABLE]);
+    voiceSays(UNREACHABLE);
+    await untilQuiet();
+
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
+  });
 
   it("ends unreachable when the line can never be confirmed said", async () => {
     await refusedByHost();
@@ -437,6 +466,16 @@ onBothLists("ending the call ($list)", ({ focused }) => {
 
     expect(sentTexts(chat(CALL.chatId))).toEqual(["one more thing"]);
     expect(order).toEqual(["mic.stop", "send", "end-route"]);
+  });
+
+  it("stops the microphone at once when the app gives way to its no-computer screen", async () => {
+    await dialLive(CALL);
+
+    act(() => driver().end("unreachable"));
+
+    expect(order).toContain("mic.stop");
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
   });
 
   it("does not send an open span that is only an end phrase", async () => {
@@ -773,7 +812,7 @@ describe("the call's controls and lifetime", () => {
       close: (push: (event: Record<string, unknown>) => void) =>
         act(() => push({ type: "session.closed" })),
     },
-    { how: "End is pressed", close: () => act(() => driver().end()) },
+    { how: "End is pressed", close: () => act(() => driver().end("ended")) },
   ])(
     "stops the microphone and is over when $how while the answer is still being installed",
     async ({ close }) => {

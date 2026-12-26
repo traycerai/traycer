@@ -1,4 +1,9 @@
 import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
+import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
+import {
+  SelectedRestoredChatDraftContext,
+  type BoundRestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
 import { DndContext } from "@dnd-kit/core";
@@ -36,6 +41,7 @@ import { EpicSessionControllerBridge } from "@/providers/epic-session-controller
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
 import { TopLevelSurfaceActivationProvider } from "@/components/layout/top-level-surface-activation-provider";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
+import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -64,8 +70,13 @@ import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remot
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  DESKTOP_RETENTION_PROFILE,
+  setRetentionProfile,
+} from "@/stores/replica-memory/retention-profile";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
@@ -132,6 +143,18 @@ if (!noFolder) {
 if (new URLSearchParams(window.location.search).get("view") === "detailed") {
   setDefaultDetailedView(true);
 }
+
+// `?kept=1`: only the shown tab stays mounted, so every switch builds the
+// arriving task's surface, as the app does for a tab past the ones it keeps.
+if (new URLSearchParams(window.location.search).get("kept") === "1") {
+  setRetentionProfile({
+    ...DESKTOP_RETENTION_PROFILE,
+    retainedTopLevelSurfaces: 1,
+  });
+}
+// `?strip=left`: the task list beside the tasks, as the app's shell draws it.
+const sideStrip =
+  new URLSearchParams(window.location.search).get("strip") === "left";
 
 const windowsBridgeValue = { bridge: null, hasHydrated: true } as const;
 
@@ -525,7 +548,14 @@ export function OwnershipAnswer(props: {
   return prepared ? <>{props.children}</> : null;
 }
 
+// Remount the tab host with the selected task as the window's startup draft.
+// The live sessions and the tab store survive, as they do on a warm return.
+const useRestore = create<{ readonly draft: BoundRestoredChatDraft | null }>(
+  () => ({ draft: null }),
+);
+
 interface NewDraftShortcutApi {
+  readonly restoreFocusedTask: () => void;
   readonly activeSurface: () => string | null;
   /** What the active draft is marked as: `task`, `factory`, or `null` unmarked. */
   readonly activeDraftIntro: () => string | null;
@@ -553,6 +583,20 @@ declare global {
 }
 
 window.__newDraftShortcut = {
+  restoreFocusedTask: () => {
+    const tile = focusedChatTile();
+    if (tile === null) throw new Error("A focused chat is required");
+    useRestore.setState({
+      draft: {
+        tile,
+        hostId: localHost.hostId,
+        canRetain: () => true,
+        mayConfirm: () => true,
+        mayEdit: () =>
+          focusedChatTile()?.tileInstanceId === tile.tileInstanceId,
+      },
+    });
+  },
   activeSurface: () => {
     const surface = document.querySelector(
       '[data-surface-kind="draft"][data-focused="true"]',
@@ -645,6 +689,11 @@ useAuthStore.getState().setSignedIn(
   { userId: FIXTURE_USER_ID, username: "Shortcut User" },
   ownerTeam ? TEAM_SHAREABLE : [],
 );
+// `?dock=chips`: the rows above the message box folded into its line's chips.
+// After sign-in: the layout is kept per account.
+if (new URLSearchParams(window.location.search).get("dock") === "chips") {
+  useLayoutStore.getState().applyPreset("compact");
+}
 const firstDraftId = seedStartPage();
 if (pendingMode || ackHeld) {
   useLandingDraftStore.getState().setDraftIntro(firstDraftId, {
@@ -700,15 +749,32 @@ export function RoutedKeybindings(props: {
   );
 }
 
+/** Let the test read layout after the tab change, before the slot presents. */
+function ReadLayoutOnSwitch() {
+  const active = useTabsStore((state) => state.activeItemId);
+  useLayoutEffect(() => {
+    void document.body.offsetWidth;
+    document.dispatchEvent(new Event("task-tab-layout"));
+  }, [active]);
+  return null;
+}
+
 /** The app column's content viewport, inside the shell's focus coordinator. */
 export function AppSurface(): ReactElement {
+  const restored = useRestore((state) => state.draft);
   return (
     <PrimaryFocusCoordinatorProvider>
       <div className="flex h-safe-dvh flex-col">
         <div className="relative flex min-h-0 flex-1 overflow-clip">
           <DndContext>
+            {sideStrip ? (
+              <SideTabStrip edge="left" ownsTitleBar={false} />
+            ) : null}
             <TopLevelSurfaceActivationProvider>
-              <TopLevelTabHost />
+              <SelectedRestoredChatDraftContext value={restored}>
+                <TopLevelTabHost key={restored?.tile.tileInstanceId} />
+                {restored !== null && <ReadLayoutOnSwitch />}
+              </SelectedRestoredChatDraftContext>
             </TopLevelSurfaceActivationProvider>
           </DndContext>
           <LandingTerminalHost />

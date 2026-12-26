@@ -33,6 +33,7 @@ import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { HeaderlessCallRow } from "@/components/layout/voice/header-call-control";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostBinding } from "@/lib/host";
 import {
@@ -628,9 +629,14 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   ) : null;
 }
 
-/** The app's header needs the whole shell; its height is what a tile gives up. */
+/**
+ * The app's header needs the whole shell; its height is what a tile gives up. A
+ * running call keeps the row the shell gives it then.
+ */
 function AppHeaderStandIn(): ReactNode {
-  return useScreenFilledByTile() ? null : (
+  return useScreenFilledByTile() ? (
+    <HeaderlessCallRow />
+  ) : (
     <header className="flex h-12 shrink-0 items-center border-b px-3 text-ui-sm">
       Task name
     </header>

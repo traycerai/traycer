@@ -1,4 +1,5 @@
 import { use, useLayoutEffect } from "react";
+import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
 import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -161,6 +162,7 @@ function ConfirmedBody() {
 }
 
 function SettlementBody(props: { readonly verdict: boolean | null }) {
+  const activity = use(PaneSurfaceActivityContext);
   const owner = use(RestoredComposerContext);
   useLayoutEffect(() => {
     if (props.verdict !== null) owner?.settle(props.verdict);
@@ -168,6 +170,8 @@ function SettlementBody(props: { readonly verdict: boolean | null }) {
   return (
     <div
       data-testid="settling-hosted-body"
+      data-visible={activity.visible}
+      data-focused={activity.focused}
       data-restore-pending={owner?.pending}
       data-restore-refused={owner?.refused}
     />
@@ -574,8 +578,8 @@ it("lets a composing restored record and its dock finish before applying inert",
   expect(screen.getByTestId("confirmed-hosted-body")).toBe(body);
 });
 
-/** A settled restored record, shown, and its boxes. */
-function renderSettledRestore(mayEdit: () => boolean) {
+/** Let the tab claim focus independently of the slot presenting its chat. */
+function renderRestore(verdict: boolean | null, mayEdit: () => boolean) {
   const binding: BoundRestoredChatDraft = {
     tile: {
       epicId: "tab-1",
@@ -588,60 +592,129 @@ function renderSettledRestore(mayEdit: () => boolean) {
     mayConfirm: () => true,
     mayEdit,
   };
-  function publish(presented: boolean): void {
+  function publish(slot: "hidden" | "presented" | "failed"): void {
     act(() => {
       publishTileSurfaceEnvironment(
         buildSyntheticTileSurfaceEnvironment(CHAT_ID, {
-          canvasActivity: { tabSelected: presented, canvasPaneActive: false },
+          presentation: {
+            topLevelVisible: true,
+            topLevelFocused: true,
+            readOnly: slot === "failed",
+          },
+          canvasActivity: {
+            tabSelected: slot !== "hidden",
+            canvasPaneActive: true,
+          },
         }),
       );
     });
   }
-  publish(true);
+  publish("presented");
   render(
     <SelectedRestoredChatDraftContext value={binding}>
-      <StableTileSurfaceHost renderRecordBody={() => <ConfirmedBody />} />
+      <StableTileSurfaceHost
+        renderRecordBody={() => <SettlementBody verdict={verdict} />}
+      />
     </SelectedRestoredChatDraftContext>,
   );
   const record = screen.getByTestId(`stable-tile-surface-record-${CHAT_ID}`);
-  const surface = screen.getByTestId("confirmed-hosted-body").parentElement;
+  const body = screen.getByTestId("settling-hosted-body");
+  const surface = body.parentElement;
   const dockPane = record.querySelector("[data-restored-chat-dock-pane]");
   if (surface === null || dockPane === null)
     throw new Error("the restored record's boxes are missing");
-  return { publish, record, surface, dockPane };
+  return { publish, record, surface, dockPane, body };
 }
 
 it("leaves the two boxes of a restored record as they are while the record rests", () => {
   // The window hands the draft over on the first read and edits it no more,
   // so the chat, not the restore, decides whether the record is shown.
-  const { publish, record, surface, dockPane } = renderSettledRestore(
+  const { publish, record, surface, dockPane } = renderRestore(
+    true,
     vi.fn(() => false).mockReturnValueOnce(true),
   );
   const shown = [surface.className, dockPane.className];
   expect(dockPane.hasAttribute("aria-hidden")).toBe(false);
 
-  publish(false);
+  publish("hidden");
   expect(record.hasAttribute("data-resting")).toBe(true);
   expect(record.getAttribute("aria-hidden")).toBe("true");
   expect(dockPane.hasAttribute("aria-hidden")).toBe(false);
   expect([surface.className, dockPane.className]).toEqual(shown);
   expect(record.querySelector("[inert]")).toBeNull();
 
-  publish(true);
+  publish("presented");
   expect(record.hasAttribute("data-resting")).toBe(false);
   expect(
     dockPane.closest('[aria-hidden="true"], [inert], .invisible'),
   ).toBeNull();
 });
 
-it("hides the dock by itself while the record is shown and its chat is not", () => {
-  // The restore still has the draft, which keeps the record on screen.
-  const { publish, record, dockPane } = renderSettledRestore(() => true);
-  expect(dockPane.hasAttribute("aria-hidden")).toBe(false);
-
-  publish(false);
-  expect(record.getAttribute("aria-hidden")).toBe("false");
+it("keeps the pending editor available while protecting an unpresented transcript", () => {
+  const { publish, record, surface, dockPane } = renderRestore(
+    null,
+    () => true,
+  );
+  const editor = screen.getByLabelText("Restored editor");
+  publish("hidden");
   expect(record.hasAttribute("data-resting")).toBe(false);
-  expect(dockPane.getAttribute("aria-hidden")).toBe("true");
-  expect(dockPane.classList.contains("invisible")).toBe(true);
+  expect(surface.hasAttribute("inert")).toBe(true);
+  expect(surface.classList.contains("invisible")).toBe(true);
+  expect(dockPane.contains(editor)).toBe(true);
+  expect(
+    editor.closest('[aria-hidden="true"], [inert], .invisible'),
+  ).toBeNull();
+  editor.focus();
+  expect(document.activeElement).toBe(editor);
+  publish("presented");
+  expect(screen.getByLabelText("Restored editor")).toBe(editor);
+});
+
+it.each([true, false])(
+  "after settlement (writable %s), only the live slot wakes the transcript and dock",
+  (writable) => {
+    let focused = true;
+    const { publish, record, surface, dockPane, body } = renderRestore(
+      writable,
+      () => focused,
+    );
+    expect(body.dataset.restorePending).toBe("false");
+    expect(body.dataset.restoreRefused).toBe(String(!writable));
+    const classes = [surface.className, dockPane.className];
+    focused = false;
+    publish("hidden");
+
+    // The tab wins focus before the slot answers. The first return is
+    // superseded by a second switch before the slot can present anything.
+    for (const focus of [true, false, true]) {
+      focused = focus;
+      publish("hidden");
+      expect(record.hasAttribute("data-resting")).toBe(true);
+      expect(record.getAttribute("aria-hidden")).toBe("true");
+      expect(body.dataset.visible).toBe("false");
+      expect(body.dataset.focused).toBe("false");
+      expect([surface.className, dockPane.className]).toEqual(classes);
+      expect(record.querySelector("[inert]")).toBeNull();
+    }
+    publish("presented");
+    expect(record.hasAttribute("data-resting")).toBe(false);
+    expect(body.dataset.visible).toBe("true");
+    expect(body.dataset.focused).toBe("true");
+    expect(record.querySelector("[data-restored-chat-dock-pane]")).toBe(
+      dockPane,
+    );
+  },
+);
+
+it("shows a failed session read-only and lets the returning session take over", () => {
+  const { publish, record, surface, body } = renderRestore(true, () => true);
+  publish("hidden");
+  // A failed session still presents its slot, even with no writable chat.
+  publish("failed");
+  expect(record.hasAttribute("data-resting")).toBe(false);
+  expect(body.dataset.visible).toBe("true");
+  expect(surface.hasAttribute("inert")).toBe(true);
+  publish("presented");
+  expect(surface.hasAttribute("inert")).toBe(false);
+  expect(screen.getByTestId("settling-hosted-body")).toBe(body);
 });

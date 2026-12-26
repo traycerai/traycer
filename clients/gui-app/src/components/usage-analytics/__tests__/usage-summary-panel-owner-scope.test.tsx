@@ -182,6 +182,7 @@ describe("<UsageSummaryPanel /> owner scope", () => {
 
     expect(await screen.findByText("Loading usage…")).toBeTruthy();
     expect(requests).toHaveLength(0);
+    expect(screen.queryByRole("tablist", { name: "Usage" })).toBeNull();
 
     setControl({
       kind: "picker",
@@ -189,6 +190,7 @@ describe("<UsageSummaryPanel /> owner scope", () => {
       defaultOwner: { kind: "environment", environmentId: TEAM_ID },
     });
     await screen.findByTestId("usage-cost-figure");
+    expect(screen.getByRole("tablist", { name: "Usage" })).toBeDefined();
     expect(requests.length).toBeGreaterThan(0);
     for (const request of requests) {
       expect(request.owner).toEqual({

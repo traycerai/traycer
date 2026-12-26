@@ -681,6 +681,10 @@ export function routeNotification(
 }
 
 export interface NotificationHostRouteContext {
+  /** Search can identify a particular send within the payload's message. */
+  readonly searchReply?:
+    | Extract<ChatTranscriptJumpTarget, { kind: "person-reply" }>
+    | undefined;
   readonly originHostId: string | null;
   readonly effectiveHostId: string | null;
 }
@@ -1225,7 +1229,8 @@ function routeChatNotification(
   const chatContext: ChatNotificationRouteContext = {
     targetHostId: payload.hostId ?? originHostId,
     effectiveHostId,
-    transcriptTarget: chatNotificationTranscriptTarget(payload),
+    transcriptTarget:
+      context.searchReply ?? chatNotificationTranscriptTarget(payload),
     requiresTargetHost:
       payload.hostId !== undefined || payload.requestId !== undefined,
     confirmedChat: payload.surface === "chat",

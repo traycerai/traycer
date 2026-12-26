@@ -383,6 +383,7 @@ export class BrowserDebugSession {
           : this.sendCommand(method, params, sessionId)),
       readPageScale: () => this.readPageScale(),
       readDensityScale: () => this.currentViewportDensityScale(),
+      pictureWidth: () => this.viewportDensityOverride?.width ?? 0,
       embedZoom: () => this.embedZoom(),
       triggerContextMenuClick: async (clientX, clientY, issuedAt, refusal) => {
         if (this.contextMenuDispatcher !== null) {
@@ -1648,9 +1649,13 @@ export class BrowserDebugSession {
               plan.numbers,
               command.timestamp,
               this.viewportDensityOverride?.scale ?? 1,
-              // Until the app takes their pinch, two fingers scroll an
-              // embedded page, and by their true places farther.
-              plan.sessionId === undefined ? guestScale : 1,
+              // An embedded page's places are its own, before the density
+              // and the page's scale.
+              plan.sessionId === undefined
+                ? guestScale
+                : guestScale *
+                    (this.viewportDensityOverride?.scale ?? 1) *
+                    plan.pageScale,
               this.touchZoom.tabPinch(
                 touchInput,
                 plan,

@@ -584,6 +584,11 @@ useTabsStore.subscribe((state, previous) => {
  */
 const retiredStashIdsThisSession = new Set<string>();
 
+/** The computer whose mirror the start page keeps, whatever tasks are open. */
+export function readLandingAdoptionHostId(): string | null {
+  return landingAdoptionHostId;
+}
+
 export function bindLandingAdoptionHost(hostId: string | null): void {
   landingAdoptionHostId = hostId;
   if (hostId !== null) resolvePendingLandingDraftViews(hostId);

@@ -1033,8 +1033,15 @@ function seatStaleRows(input: StaleRowSeats): void {
   // identical record-level figure `staleRowOwners` and the admission sort
   // read, which is what keeps the three passes awarding a contested row the
   // same way.
-  const byFreshestServe = staleSpansByFreshestServe(window);
-  for (const span of byFreshestServe) {
+  const stale = staleSpansByFreshestServe(window);
+  // A range can reveal a newer epoch before the reindex frame arrives.
+  // It invalidates the index without moving fresh spans into the stale tier.
+  // Draw those bodies first, by the same display-only rules as a carry.
+  const retained =
+    window.invalidated && window.spans.length > 0
+      ? [...window.spans, ...stale]
+      : stale;
+  for (const span of retained) {
     span.rowIds.forEach((rowId, offset) => {
       // The empty string is a positionally-seated legacy tail's "identity
       // unverified" marker, not a row id - nothing can match it.
@@ -1103,6 +1110,22 @@ function seatStaleRows(input: StaleRowSeats): void {
   }
 
   seatCarriedRows(input);
+
+  // A shorter history moves a reply into the replacement prefix before
+  // the index reaches its former position. Its old slot is not another
+  // missing reply. Leave any real model or new index entry there alone.
+  if (!window.skeletonComplete && window.carriedSkeleton.length > 0) {
+    const carried = skeletonOrdinalByRowId(window.carriedSkeleton);
+    for (const id of input.placedRowIds) {
+      const previous = carried.get(id);
+      if (
+        previous !== undefined &&
+        window.skeleton[previous] === undefined &&
+        input.skeletonOrdinals.has(id)
+      )
+        input.suppressedOrdinals.add(previous);
+    }
+  }
 }
 
 function seatCarriedRows(input: StaleRowSeats): void {
@@ -1614,20 +1637,14 @@ function seatLiveRecords(input: {
  * Keep the virtualized list mounted with a placeholder per ordinal so a known
  * nonempty chat can never flash the brand-new-chat empty state or lose
  * LegendList's measurements/scroll position during the resnapshot. Only
- * genuinely unplaced rendered records remain after the ordinal space. Bodies
- * already backed by a retained span are represented by placeholders until
- * the replacement index lands; appending them too would draw the same history
- * twice on skeleton-loss paths.
+ * genuinely unplaced rendered records remain after the ordinal space. Draw
+ * both tiers of retained spans in place until the replacement index lands.
  *
  * The void does not rekey a row the client can still name. A placeholder
  * takes the replacement skeleton's id where a chunk has already arrived, and
  * otherwise the CARRIED skeleton's - the voided index's entry at its old
  * ordinal ({@link placeholderRowsFor}) - so every row keeps the key LegendList
  * measured it under. Only an ordinal neither describes is keyed by position.
- *
- * The carried STALE bodies do better than a placeholder: they render at
- * their old ordinals, under their real row-id keys, so the void is invisible
- * wherever the client still holds what was on screen.
  */
 function invalidatedTranscriptListRows(
   window: TranscriptWindow,
@@ -1645,7 +1662,7 @@ function invalidatedTranscriptListRows(
     suppressedOrdinals: splitOrdinals,
   });
   // The rows a retained span DRAWS, not what its records could back. A row
-  // already drawn as an identity-free placeholder must not also be appended;
+  // that already has a place must not also be appended at the tail;
   // a record merely riding in `span.messages` to render a sibling row is not
   // drawn at all, and suppressing on it would delete a live steer projection.
   const retainedSpanRowIds = spanRowIds(window.spans);

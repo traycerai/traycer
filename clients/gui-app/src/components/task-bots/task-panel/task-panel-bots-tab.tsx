@@ -11,6 +11,8 @@ import {
   SidebarChatSharingContext,
   useChatSharingValue,
 } from "@/components/epic-canvas/sidebar/chat-row-actions";
+import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
+import { cloudChatLastActiveAt } from "@/lib/chats/unified-chat-list";
 import { PrivateChatMark } from "@/components/task-bots/bot-privacy";
 import {
   useBotPrivacy,
@@ -1882,7 +1884,9 @@ function TaskThreadRow(props: {
   ]);
   const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const menuRoom = useThreadRowMenuRoom(inDrawer);
+  const pressOpensMenu = useRowPressOpensMenu();
+  const swapsWithMenu = !pressOpensMenu && !inDrawer;
+  const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
   const external = useEpicStore((state) =>
     thread.chat.hostId !== null &&
     Object.hasOwn(state.chats.byId, thread.chat.id) &&
@@ -1997,6 +2001,12 @@ function TaskThreadRow(props: {
           hostId={thread.chat.hostId}
         />
         {powers === "full" ? <ThreadRowStateMarks thread={thread} /> : null}
+        {powers !== "full" || thread.activity === "idle" ? (
+          <ThreadRowIdleTime
+            updatedAt={thread.chat.updatedAt}
+            swapsWithMenu={swapsWithMenu}
+          />
+        ) : null}
       </button>
     </ManagedThreadRow>
   );
@@ -2120,6 +2130,10 @@ function TeammateBotThreadRow(props: {
           <span className="sr-only">{line}</span>
         </>
       )}
+      <ThreadRowIdleTime
+        updatedAt={cloudChatLastActiveAt(chat)}
+        swapsWithMenu={false}
+      />
     </button>
   );
 }
@@ -2145,7 +2159,9 @@ function ArchivedThreadRow(props: {
     taskChatIdentity(thread, props.sessionHostId),
   ]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const menuRoom = useThreadRowMenuRoom(inDrawer);
+  const pressOpensMenu = useRowPressOpensMenu();
+  const swapsWithMenu = !pressOpensMenu && !inDrawer;
+  const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
   const powers = useChatRowPowers(thread.id, thread.hostId);
   // Set aside: Report is all it offers, archived or not, as a live row.
   if (powers === "set-aside") {
@@ -2202,6 +2218,10 @@ function ArchivedThreadRow(props: {
           epicId={props.epicId}
           chatId={thread.id}
           hostId={thread.hostId}
+        />
+        <ThreadRowIdleTime
+          updatedAt={thread.updatedAt}
+          swapsWithMenu={swapsWithMenu}
         />
       </button>
     </ManagedThreadRow>
@@ -2281,15 +2301,42 @@ const THREAD_ROW_BODY_CLASS =
   "flex min-h-7 min-w-0 flex-1 pointer-coarse:min-h-[44px] items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none";
 
 /**
+ * A thread row's trailing compact last-active time (`now`, `10m`, `4h`, `1d`,
+ * `1w`, short date). On desktop, it yields its slot to the row's "…" while
+ * hovered, focused, or holding an open menu so the title keeps its width.
+ * Hidden from the button's accessible name, matching bot and task rows whose
+ * open control is named by the title alone.
+ */
+function ThreadRowIdleTime(props: {
+  readonly updatedAt: number;
+  readonly swapsWithMenu: boolean;
+}): ReactNode {
+  if (!(props.updatedAt > 0)) return null;
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex-none font-normal",
+        props.swapsWithMenu &&
+          "group-hover/tree-item:hidden group-focus-within/tree-item:hidden group-has-[[data-row-menu-trigger][aria-expanded=true]]/tree-item:hidden",
+      )}
+    >
+      <ChatRowIdleTime updatedAt={props.updatedAt} />
+    </span>
+  );
+}
+
+/**
  * Room at a thread row's end for its "…", while the "…" shows: always in the
  * phone's drawer with a mouse, never on touch, which draws none.
  */
-function useThreadRowMenuRoom(inDrawer: boolean): string | null {
-  if (useRowPressOpensMenu()) return null;
-  return cn(
-    "group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8",
-    inDrawer && "pe-10",
-  );
+function threadRowMenuRoom(
+  pressOpensMenu: boolean,
+  inDrawer: boolean,
+): string | null {
+  if (pressOpensMenu) return null;
+  if (inDrawer) return "pe-10";
+  return "group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8 group-has-[[data-row-menu-trigger][aria-expanded=true]]/tree-item:pe-8";
 }
 
 const subscribeToNothing = () => () => undefined;

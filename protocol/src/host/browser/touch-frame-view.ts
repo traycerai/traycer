@@ -89,16 +89,25 @@ export function boxOutOfFrame(view: FrameView, box: Box): Box {
   };
 }
 
-/** A selection's end; one that is scrolled out of the frame stays at its edge. */
-export function caretOutOfFrame(view: FrameView, caret: Box): Box {
-  const { x, y } = outOfFrame(view, caret);
-  const height = caret.height * view.scale;
-  const { clip } = view;
+/** A box in a frame, whether it can show there or not. */
+export function wholeBoxOutOfFrame(view: FrameView, box: Box): Box {
   return {
-    x: clip === null ? x : Math.min(Math.max(x, clip.left), clip.right),
-    y:
-      clip === null ? y : Math.min(Math.max(y, clip.top - height), clip.bottom),
-    width: caret.width * view.scale,
-    height,
+    ...outOfFrame(view, box),
+    width: box.width * view.scale,
+    height: box.height * view.scale,
   };
+}
+
+/**
+ * Whether none of a caret, in the outer px, is in the part of the frame that
+ * can show. One that stands on an edge is: whole px are 1 px off at most.
+ */
+export function isCutByFrame({ clip }: FrameView, caret: Box): boolean {
+  return (
+    clip !== null &&
+    (caret.x < clip.left - 1 ||
+      caret.x > clip.right + 1 ||
+      caret.y + caret.height < clip.top - 1 ||
+      caret.y > clip.bottom + 1)
+  );
 }
