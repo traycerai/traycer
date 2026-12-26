@@ -23,10 +23,11 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
-  isMobileViewport,
-  useIsMobileViewport,
-} from "@/hooks/ui/use-mobile-viewport";
+  useFocusedTabInTopLevelSplit,
+  usesModalTaskPanel,
+} from "@/stores/tabs/tab-split-mode";
 import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import type { EpicCanvasSidebarNodeDragData } from "@/components/epic-canvas/dnd/dnd";
 import { displayTitle } from "@/lib/display-title";
@@ -249,8 +250,9 @@ export function showTaskPanel(
   if (threadFilter !== null) {
     useTaskPanelStore.getState().setThreadFilter(tabId, threadFilter);
   }
-  // A phone draws no column: the panel is a drawer over the task.
-  if (isMobileViewport()) {
+  // Mobile and side-by-side tasks draw no inline column: the panel is a modal
+  // drawer in front of the task.
+  if (usesModalTaskPanel(tabId)) {
     useLeftPanelStore
       .getState()
       .setActivePanelId(tabId, drawerPanelForTaskPanelView(view));
@@ -284,9 +286,11 @@ export function showTaskPanelThreads(taskId: string): void {
  */
 export function useTaskPanelViewReachable(view: TaskPanelView): boolean {
   const phone = useIsMobileViewport();
+  const inSideBySide = useFocusedTabInTopLevelSplit();
   const overrides = usePanelVisibilityOverrides();
   return (
     phone ||
+    inSideBySide ||
     railPanelForTaskPanelView(
       view,
       (panelId) => overrides[panelId] === false,
