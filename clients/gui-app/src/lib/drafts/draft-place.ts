@@ -352,7 +352,7 @@ class CloudDraftConflict extends Error {
 
 /** Why the cloud did not take a save, or `null` when sending it again may do. */
 export type CloudSaveRefusal =
-  | { readonly kind: "conflict"; readonly storedRevision: number }
+  | { readonly kind: "conflict"; readonly stored: DraftDocument }
   /** The id can take no save any more: the draft was deleted, above all. */
   | { readonly kind: "spent" }
   /** The same content is refused again. */
@@ -361,7 +361,7 @@ export type CloudSaveRefusal =
 
 export function cloudSaveRefusal(error: unknown): CloudSaveRefusal | null {
   if (error instanceof CloudDraftConflict)
-    return { kind: "conflict", storedRevision: error.stored.revision };
+    return { kind: "conflict", stored: error.stored };
   if (!(error instanceof HostRpcError) || isTransientHostRpcFailure(error))
     return null;
   switch (error.code) {

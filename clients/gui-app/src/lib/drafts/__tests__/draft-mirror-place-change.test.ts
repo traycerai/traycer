@@ -6,6 +6,9 @@
  * three draft methods and the computer's.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { createElement } from "react";
+import type { Editor } from "@tiptap/core";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { StreamFrameEnvelope } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -61,6 +64,8 @@ import {
   applyLandingHostDocument,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
+import { ComposerDraftEditorHarness } from "@/components/chat/composer/__tests__/composer-draft-test-support";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 
 const binding = vi.hoisted(() => ({ current: null as object | null }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
@@ -98,7 +103,10 @@ function isDraftIdParam(
 /** A person's computer, which keeps and numbers its drafts itself. */
 class FakeComputer {
   rows: DraftDocument[] = [];
+  listAnswersAfter: Promise<void> = Promise.resolve();
+  onList: (() => void) | null = null;
   readonly upserts: DraftWrite[] = [];
+  readonly upsertAttempts: DraftWrite[] = [];
   readonly deletes: string[] = [];
   readonly checkedDeletes: CheckedDraftCommand[] = [];
   refusesUpserts = false;
@@ -108,18 +116,21 @@ class FakeComputer {
     getRequestContextUserId: () => "user-1",
     getActiveHostId: () => COMPUTER,
     request: (method: string, params: unknown) => {
-      if (method === "drafts.list")
-        return Promise.resolve({
+      if (method === "drafts.list") {
+        this.onList?.();
+        return this.listAnswersAfter.then(() => ({
           drafts: this.rows,
           tombstones: [],
           snapshotSeq: 0,
           scopeId: null,
           storeId: "store-personal",
-        });
+        }));
+      }
       if (method === "drafts.upsert") {
-        if (this.refusesUpserts) return Promise.reject(new Error("offline"));
         if (!isDraftWriteParam(params))
           return Promise.reject(new Error("invalid upsert params"));
+        this.upsertAttempts.push(params.draft);
+        if (this.refusesUpserts) return Promise.reject(new Error("offline"));
         this.upserts.push(params.draft);
         const draft = cloudDocumentFor(
           COMPUTER,
@@ -264,6 +275,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   resetDraftMirrorCoordinatorForTests();
   useComposerDraftStore.setState({
     drafts: {},
@@ -280,6 +292,31 @@ afterEach(() => {
   binding.current = null;
   vi.useRealTimers();
 });
+
+function typeAtEnd(editor: Editor, text: string): void {
+  act(() => {
+    editor.view.dispatch(
+      editor.state.tr.insertText(text, editor.state.doc.content.size - 1),
+    );
+  });
+}
+
+async function mountComposer(): Promise<Editor> {
+  const ready = Promise.withResolvers<void>();
+  render(
+    createElement(ComposerDraftEditorHarness, {
+      chatId: RIG_ADDRESS.chatId,
+      epicId: RIG_ADDRESS.epicId,
+      hostId: COMPUTER,
+      editorRef: { current: null },
+      selectionRef: { current: null },
+      isActive: false,
+      onReady: ready.resolve,
+    }),
+  );
+  await ready.promise;
+  return editorOf(screen.getByRole("textbox", { name: "test" }));
+}
 
 describe("a change of the place a computer's drafts are kept", () => {
   it.each(RIGS)(
@@ -475,6 +512,311 @@ describe("a change of the place a computer's drafts are kept", () => {
   });
 });
 
+describe("an open composer while its draft is being listed", () => {
+  async function openEditor() {
+    cloud.put(COMPOSER.document("draft-edit-race", 1, "one two three"));
+    const session = await openInCloud();
+    const editor = await mountComposer();
+    expect(editor.state.doc.textContent).toBe("one two three");
+    return { editor, session };
+  }
+
+  it.each([
+    { label: "the list is already in flight", typeBeforeList: false },
+    { label: "before the list is requested", typeBeforeList: true },
+  ])(
+    "merges a keystroke with B's draft when $label",
+    async ({ typeBeforeList }) => {
+      const { editor, session } = await openEditor();
+      const listed = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      cloud.handlers.list = async (request) => {
+        listed.resolve();
+        await answer.promise;
+        return cloud.serve.list(request);
+      };
+
+      if (typeBeforeList) {
+        cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
+        typeAtEnd(editor, "!");
+      }
+      const refresh = session.refresh();
+      await listed.promise;
+      if (!typeBeforeList) {
+        cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
+        typeAtEnd(editor, "!");
+      }
+      answer.resolve();
+      await act(async () => {
+        await refresh;
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(editor.state.doc.textContent).toBe("one new two three!");
+      const stored = cloud.document("draft-edit-race");
+      if (stored === null) throw new Error("the cloud lost the composer draft");
+      expect(COMPOSER.textOf(stored)).toBe("one new two three!");
+      expect(cloud.saves.map((save) => COMPOSER.textOf(save.draft))).toEqual([
+        "one new two three!",
+      ]);
+
+      const savedCount = cloud.saves.length;
+      await act(async () => {
+        await session.refresh();
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(editor.state.doc.textContent).toBe("one new two three!");
+      expect(cloud.saves).toHaveLength(savedCount);
+    },
+  );
+
+  it("merges B's text returned by a cloud save conflict with the editor's keystroke", async () => {
+    const { editor } = await openEditor();
+    const answer = Promise.withResolvers<void>();
+    cloud.handlers.save = async (request) => {
+      await answer.promise;
+      return cloud.serve.save(request);
+    };
+
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(cloud.saves.map((save) => COMPOSER.textOf(save.draft))).toEqual([
+      "one two three!",
+    ]);
+    cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
+    answer.resolve();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    const stored = cloud.document("draft-edit-race");
+    if (stored === null) throw new Error("the cloud lost the composer draft");
+    expect(COMPOSER.textOf(stored)).toBe("one new two three!");
+  });
+
+  it("keeps a shared word replacement once beside the local extra word", async () => {
+    const draftId = "draft-edit-race";
+    cloud.put(COMPOSER.document(draftId, 1, "start fox end"));
+    const session = await openInCloud();
+    const editor = await mountComposer();
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insertText("wolf new", 7, 10));
+    });
+
+    cloud.put(COMPOSER.document(draftId, 2, "start wolf end"));
+    await act(async () => {
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(editor.state.doc.textContent).toBe("start wolf new end");
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the cloud lost the composer draft");
+    expect(COMPOSER.textOf(stored)).toBe("start wolf new end");
+  });
+  it("finishes the open word before installing the new draft", async () => {
+    const { editor, session } = await openEditor();
+    editor.view.dom.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    );
+    expect(editor.view.composing).toBe(true);
+    typeAtEnd(editor, "好");
+    cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
+    await act(async () => {
+      await session.refresh();
+    });
+    expect(editor.state.doc.textContent).toBe("one two three好");
+    expect(cloud.saves).toEqual([]);
+    typeAtEnd(editor, "吗");
+    await act(async () => {
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true }),
+      );
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three好吗");
+    expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual([
+      "one new two three好吗",
+    ]);
+  });
+
+  it("checks again when typing resumes without reopening the chat", async () => {
+    computer.rows = [COMPOSER.document("draft-edit-race", 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.flush(["draft-edit-race"]);
+    });
+    expect(COMPOSER.held()).toMatchObject({ hostRevision: 2, unsaved: false });
+    computer.rows = [
+      COMPOSER.document("draft-edit-race", 3, "one new two three!"),
+    ];
+    typeAtEnd(editor, "?");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!?");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one two three!",
+      "one new two three!?",
+    ]);
+  });
+
+  it("removes the acknowledged text but keeps typing done during the save", async () => {
+    const { editor, session } = await openEditor();
+    const sent = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    cloud.handlers.save = async (request) => {
+      const reply = cloud.serve.save(request);
+      sent.resolve();
+      await answer.promise;
+      return reply;
+    };
+    typeAtEnd(editor, "!");
+    const saving = session.flush(["draft-edit-race"]);
+    await sent.promise;
+    typeAtEnd(editor, "?");
+    cloud.remove("draft-edit-race");
+    answer.resolve();
+    await act(async () => {
+      await saving;
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(editor.state.doc.textContent).toBe("?");
+    expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual([
+      "one two three!",
+      "?",
+    ]);
+  });
+
+  it("keeps just what was typed after another device sent the draft", async () => {
+    const { editor, session } = await openEditor();
+    cloud.remove("draft-edit-race");
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("!");
+    expect(cloud.document("draft-edit-race")).toBeNull();
+    expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual([
+      "!",
+    ]);
+  });
+
+  it("waits for a personal-computer list before its first save", async () => {
+    computer.rows = [COMPOSER.document("draft-edit-race", 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    const listed = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    computer.onList = listed.resolve;
+    computer.listAnswersAfter = answer.promise;
+
+    const refresh = session.refresh();
+    await listed.promise;
+    computer.rows = [
+      COMPOSER.document("draft-edit-race", 2, "one new two three"),
+    ];
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(computer.upserts).toEqual([]);
+
+    answer.resolve();
+    await act(async () => {
+      await refresh;
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one new two three!",
+    ]);
+  });
+
+  it("keeps typing local until a failed personal list succeeds", async () => {
+    computer.rows = [COMPOSER.document("draft-edit-race", 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    computer.rows = [
+      COMPOSER.document("draft-edit-race", 2, "one new two three"),
+    ];
+    computer.onList = () => {
+      throw new Error("offline");
+    };
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.flush(["draft-edit-race"]);
+    });
+    expect(computer.upsertAttempts).toEqual([]);
+    expect(COMPOSER.held()).toMatchObject({
+      text: "one two three!",
+      unsaved: true,
+    });
+    computer.onList = null;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one new two three!",
+    ]);
+  });
+
+  it("reads B before a first personal-computer save, keeps the edit on failure, then saves it later", async () => {
+    computer.rows = [COMPOSER.document("draft-edit-race", 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    computer.refusesUpserts = true;
+    computer.rows = [
+      COMPOSER.document("draft-edit-race", 2, "one new two three"),
+    ];
+    const listed = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    computer.onList = listed.resolve;
+    computer.listAnswersAfter = answer.promise;
+
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await settle();
+    });
+    await listed.promise;
+    expect(computer.upserts).toEqual([]);
+    answer.resolve();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(COMPOSER.held()).toMatchObject({
+      text: "one new two three!",
+      unsaved: true,
+    });
+    expect(computer.upsertAttempts.map(COMPOSER.textOf)).toContain(
+      "one new two three!",
+    );
+
+    computer.refusesUpserts = false;
+    await act(async () => {
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one new two three!",
+    ]);
+    expect(COMPOSER.held()).toMatchObject({
+      text: "one new two three!",
+      unsaved: false,
+    });
+  });
+});
+
 describe("an unsaved edit of a draft that is not open here", () => {
   function close(): void {
     unbindComposerDraftHost(RIG_ADDRESS, COMPUTER);
@@ -520,7 +862,7 @@ describe("an unsaved edit of a draft that is not open here", () => {
       rig.type(COMPUTER, "typed once open");
       await vi.advanceTimersByTimeAsync(60_000);
       expect(rig.held()).toMatchObject({
-        text: "typed once open",
+        text: rig === COMPOSER ? "newer typed once open" : "typed once open",
         hostRevision: 5,
         unsaved: false,
       });

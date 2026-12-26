@@ -1,3 +1,4 @@
+import { waitForDraftWord } from "@/components/chat/composer/composer-composition";
 import type { DraftTarget } from "@traycer/protocol/persistence/draft/schemas";
 import type { DraftDeleteSelection } from "./checked-draft-delete";
 import {
@@ -159,6 +160,7 @@ import {
   pendingSubmittedDraftDeleteHostId,
   submittedDraftReceiptsForHost,
   readComposerDraftSnapshot,
+  reconcileComposerDraft,
   renumberComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -717,6 +719,8 @@ export function bindComposerDraftHost(
   hostId: string,
 ): void {
   composerHostByDraftKey.set(chatDraftKey(address), hostId);
+  const { draftId } = readComposerDraftSnapshot(address);
+  if (draftId !== null) sessions.get(hostId)?.session.composerOpened(draftId);
 }
 
 /**
@@ -849,7 +853,51 @@ function collectHeldDraftIds(): ReadonlySet<string> {
   return ids;
 }
 
+// A keyboard may still be choosing the first character. The store is
+// clean until it commits, but applying a frame now would erase that word.
+function composingDraft(draftId: string): boolean {
+  const address = findComposerDraftAddressByDraftId(draftId);
+  if (!address) return false;
+  return waitForDraftWord(address, () => {
+    const hostId = composerBoundHostId(address);
+    if (hostId && !composerDraftIsDirty(draftId))
+      void sessions.get(hostId)?.session.refresh();
+  });
+}
+
 const sink: DraftMirrorSink = {
+  async reconcileComposer(draftId, document, hostId, stillCurrent) {
+    const address = findComposerDraftAddressByDraftId(draftId);
+    if (!address || composerBoundHostId(address) !== hostId) return;
+    if (
+      document &&
+      (document.kind !== "chat-composer" ||
+        document.ownerHostId !== hostId ||
+        document.origin !== "own" ||
+        document.target.chatId !== address.chatId ||
+        document.target.epicId !== address.epicId ||
+        predatesComposerDelete(document))
+    )
+      return;
+    const install = () => {
+      if (stillCurrent() && composerBoundHostId(address) === hostId)
+        reconcileComposerDraft(address, draftId, document);
+    };
+    if (!document) {
+      if (!waitForDraftWord(address, install)) install();
+      return;
+    }
+    const holder = holdDocumentBlobs(document);
+    try {
+      if (
+        (await prefetchDocumentBlobs(document, 0, stillCurrent)) !== "continue"
+      )
+        return;
+      if (!waitForDraftWord(address, install)) install();
+    } finally {
+      if (holder !== null) releasePendingIngestImageHashes(holder);
+    }
+  },
   heldDraftIds() {
     return collectHeldDraftIds();
   },
@@ -865,6 +913,7 @@ const sink: DraftMirrorSink = {
     return (
       landingDraftIsDirty(draftId) ||
       composerDraftIsDirty(draftId) ||
+      composingDraft(draftId) ||
       interviewDraftIsDirty(draftId) ||
       newChatDraftIsDirty(draftId)
     );
@@ -2147,6 +2196,13 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
       notOpenHere: boundTo === undefined,
+      composerGeneration: () => {
+        const live = readComposerDraftSnapshot(address);
+        return live.draftId === draft.draftId &&
+          live.generation > live.syncedGeneration
+          ? live.generation
+          : null;
+      },
       write: composerDraftWrite({
         draftId: draft.draftId,
         kind: "chat-composer",
