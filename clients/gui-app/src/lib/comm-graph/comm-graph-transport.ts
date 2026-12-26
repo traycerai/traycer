@@ -50,14 +50,15 @@
 import {
   commGraphCursorForEvent,
   commGraphEventKey,
+  commGraphRowsAround,
   commGraphUpperBoundIndex,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
-  compareCommGraphSortKeys,
-  type CommGraphEvent,
-} from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+  COMM_GRAPH_FIRST_POSITION,
+  type CommGraphHeldFeed,
+} from "@/lib/comm-graph/held-feed";
 
 /**
  * One playback step, in milliseconds - the tick the cursor advances a row on at
@@ -360,11 +361,28 @@ export function commGraphMoveToFraction(
 }
 
 /**
+ * The place `asked` names: itself, or for `COMM_GRAPH_FIRST_POSITION` the first
+ * message's own once that is held. Until then it stays the constant.
+ */
+export function commGraphKnownPlace(
+  rows: CommGraphHeldRows,
+  asked: CommGraphTimeCursor | null,
+): CommGraphTimeCursor | null {
+  if (asked !== COMM_GRAPH_FIRST_POSITION || rows.older === "more")
+    return asked;
+  const first = rows.events.at(0);
+  return first === undefined ? asked : commGraphCursorForEvent(first);
+}
+
+/**
  * Where one step on or back from `from` leads, or `null` where that is no held
  * message: before the first one, or beyond an end with more messages.
  *
  * LIVE IS A PLACE OF ITS OWN, after the newest message: a step on from that
  * message goes live, and a step back from live goes to it.
+ *
+ * THE NEAREST ROW ON THAT SIDE, never one counted from a neighbour: a position
+ * whose message was deleted steps onto the rows it stood between.
  */
 export function commGraphStep(
   rows: CommGraphHeldRows,
@@ -374,16 +392,15 @@ export function commGraphStep(
   const { events, newer, older } = rows;
   if (from === null && step === 1) return TO_LIVE;
   if (events.length === 0) return null;
+  const place = commGraphKnownPlace(rows, from);
+  const { after, before } =
+    place === null
+      ? { after: events.length, before: events.length }
+      : commGraphRowsAround(events, place);
   // Between the held messages and a place beyond them, others can be missing.
-  const isBeyond =
-    from === null
-      ? newer === "more"
-      : (newer === "more" &&
-          compareCommGraphSortKeys(from, events[events.length - 1]) > 0) ||
-        (older === "more" && compareCommGraphSortKeys(from, events[0]) < 0);
-  if (isBeyond) return null;
-  const index =
-    (from === null ? events.length : commGraphCursorIndex(events, from)) + step;
+  if (newer === "more" && before === events.length) return null;
+  if (older === "more" && after === 0) return null;
+  const index = step === 1 ? after : before - 1;
   if (index < 0) return null;
   if (index < events.length) {
     return { to: commGraphCursorForEvent(events[index]) };
@@ -392,16 +409,19 @@ export function commGraphStep(
 }
 
 /**
- * The cursor's position in the array, as an index - what the slider reports and
- * what the picture is drawn at.
+ * The cursor's position in the array, as an index: where the bar draws it and
+ * what the slider reports, and nothing else. The bar has no place before its
+ * first mark or between two of them, so a position there is put on a neighbour.
+ * What is drawn at a position, and a step from it, go by
+ * {@link commGraphRowsAround}.
  *
  * LIVE IS THE LAST INDEX, not a sentinel: it shows the same messages as the
  * newest row does. The two are still different positions, so nothing may read
  * live out of an index.
  *
- * A cursor naming a row that is not present (it never was, or the array has
- * been re-merged) resolves to the last row at or before it, matching the as-of
- * projection rather than reporting "not found".
+ * A cursor naming a row that is not present (it was deleted, or the array has
+ * been re-merged) resolves to the last row at or before it, and before every row
+ * to the first, rather than reporting "not found".
  */
 export function commGraphCursorIndex(
   events: ReadonlyArray<CommGraphEvent>,
@@ -410,6 +430,5 @@ export function commGraphCursorIndex(
   if (events.length === 0) return -1;
   if (cursor === null) return events.length - 1;
   const upper = commGraphUpperBoundIndex(events, cursor);
-  // Before every row: the graph is as-of the first row, never as-of nothing.
   return upper === 0 ? 0 : upper - 1;
 }

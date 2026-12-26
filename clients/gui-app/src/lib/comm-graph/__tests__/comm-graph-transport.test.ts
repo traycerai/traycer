@@ -504,6 +504,28 @@ describe("commGraphStep", () => {
   });
 
   it.each([
+    {
+      deleted: 0,
+      back: null,
+      on: 0,
+    },
+    { deleted: 1, back: 0, on: 1 },
+  ])(
+    "steps from deleted row $deleted onto the rows it stood between",
+    ({ deleted, back, on }) => {
+      const kept = EVENTS.filter((_row, index) => index !== deleted);
+      const from = at(EVENTS[deleted]);
+
+      expect(commGraphStep(held(kept, {}), from, 1)).toEqual({
+        to: at(kept[on]),
+      });
+      expect(commGraphStep(held(kept, {}), from, -1)).toEqual(
+        back === null ? null : { to: at(kept[back]) },
+      );
+    },
+  );
+
+  it.each([
     { where: "after", timestamp: 9_000, ends: { newer: "more" as const } },
     { where: "before", timestamp: 500, ends: { older: "more" as const } },
   ])(

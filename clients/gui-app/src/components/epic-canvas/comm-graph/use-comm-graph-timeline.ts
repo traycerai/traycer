@@ -46,9 +46,9 @@ import {
   commGraphEventKey,
   commGraphEventsAsOfCursor,
   commGraphPulseForEvent,
+  commGraphRowsAround,
   type CommGraphPulse,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
 import { useCommGraphPlaying } from "@/stores/epics/comm-graph-timeline-store";
 
 /**
@@ -129,18 +129,18 @@ export function useCommGraphTimelineProjection(
   const { namedOnlyIds, nodes } = agents;
   const playing = useCommGraphPlaying(epicId);
 
-  const index = commGraphCursorIndex(events, position);
-  const { end, start } = useMemo(
-    () => commGraphPictureBounds(events, index) ?? { start: 0, end: -1 },
-    [events, index],
-  );
+  const { after, end, start } = useMemo(() => {
+    const around = commGraphRowsAround(events, position);
+    const bounds = commGraphPictureBounds(events, around);
+    return { after: around.after, ...(bounds ?? { start: 0, end: -1 }) };
+  }, [events, position]);
   const asOfEvents = useMemo(
     () => commGraphEventsAsOfCursor(events, position),
     [events, position],
   );
   const drawnEvents = useMemo(
-    () => rowsBetween(events, start, index),
-    [events, index, start],
+    () => rowsBetween(events, start, after - 1),
+    [after, events, start],
   );
   const placedEvents = useMemo(
     () => rowsBetween(events, start, end),

@@ -17,6 +17,7 @@ import {
 } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphEventKey,
+  type CommGraphRowsAround,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
 
@@ -41,7 +42,9 @@ export interface CommGraphPictureBounds {
 }
 
 /**
- * The bounds of the picture at the message at `index`, or `null` without one.
+ * The bounds of the picture at the position `around` was counted for, or `null`
+ * without a message. A position whose own message was deleted has the bounds it
+ * had with it, or deleting one would redraw every picture near it.
  *
  * Each is the message of its band that sorts lowest by the random end of its
  * id. A band moves on with the position while the message picked from it stays
@@ -51,17 +54,18 @@ export interface CommGraphPictureBounds {
  */
 export function commGraphPictureBounds(
   events: ReadonlyArray<CommGraphEvent>,
-  index: number,
+  around: CommGraphRowsAround,
 ): CommGraphPictureBounds | null {
-  if (index < 0) return null;
-  const oldest = index - COMM_GRAPH_PICTURE_BEHIND;
+  if (events.length === 0) return null;
+  const { after, before } = around;
+  const oldest = before - COMM_GRAPH_PICTURE_BEHIND;
   return {
     start:
       oldest < 0 ? 0 : pickedIn(events, oldest, oldest + START_BAND_MESSAGES),
     end:
-      index + COMM_GRAPH_PICTURE_AHEAD >= events.length
+      after + COMM_GRAPH_PICTURE_AHEAD > events.length
         ? events.length - 1
-        : pickedIn(events, index + 1, index + 1 + COMM_GRAPH_PICTURE_AHEAD),
+        : pickedIn(events, after, after + COMM_GRAPH_PICTURE_AHEAD),
   };
 }
 

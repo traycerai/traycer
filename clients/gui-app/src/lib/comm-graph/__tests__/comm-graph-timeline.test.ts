@@ -10,6 +10,7 @@ import {
   commGraphEventsAsOfCursor,
   commGraphNodePulse,
   commGraphPulseForEvent,
+  commGraphRowsAround,
 } from "@/lib/comm-graph/comm-graph-timeline";
 
 function a2a(
@@ -109,6 +110,25 @@ describe("commGraphEventsAsOfCursor", () => {
     );
     expect(asOf).toHaveLength(1);
     expect(asOf[0]).toBe(events[0]);
+  });
+});
+
+describe("commGraphRowsAround", () => {
+  const ROWS = [10, 20, 30].map((timestamp) =>
+    a2a({ id: timestamp, timestamp }),
+  );
+
+  function placeAt(timestamp: number) {
+    return commGraphCursorForEvent(a2a({ id: timestamp, timestamp }));
+  }
+
+  it.each([
+    { where: "a held row", cursor: placeAt(20), before: 1, after: 2 },
+    { where: "a deleted row", cursor: placeAt(25), before: 2, after: 2 },
+    { where: "before every row", cursor: placeAt(5), before: 0, after: 0 },
+    { where: "live", cursor: null, before: 2, after: 3 },
+  ])("counts the rows on each side of $where", ({ cursor, before, after }) => {
+    expect(commGraphRowsAround(ROWS, cursor)).toEqual({ before, after });
   });
 });
 

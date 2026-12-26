@@ -11,6 +11,7 @@ import {
 import {
   commGraphCreationCursorByAgentId,
   commGraphCursorForEvent,
+  commGraphRowsAround,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
@@ -80,9 +81,17 @@ function randomRows(length: number, seed: number): CommGraphEvent[] {
   );
 }
 
+/** The bounds of the picture at the message at `index`. */
+function boundsAt(events: ReadonlyArray<CommGraphEvent>, index: number) {
+  return commGraphPictureBounds(
+    events,
+    commGraphRowsAround(events, commGraphCursorForEvent(events[index])),
+  );
+}
+
 describe("commGraphPictureBounds", () => {
   it("has none without a message", () => {
-    expect(commGraphPictureBounds([], -1)).toBeNull();
+    expect(commGraphPictureBounds([], { before: 0, after: 0 })).toBeNull();
   });
 
   it.each([
@@ -91,9 +100,7 @@ describe("commGraphPictureBounds", () => {
   ])(
     "draws from the first of few messages to the newest, at row $index",
     ({ index, bounds }) => {
-      expect(commGraphPictureBounds(rowsWithLow(10, [5]), index)).toEqual(
-        bounds,
-      );
+      expect(boundsAt(rowsWithLow(10, [5]), index)).toEqual(bounds);
     },
   );
 
@@ -103,9 +110,9 @@ describe("commGraphPictureBounds", () => {
   ])(
     "picks its START from the oldest band once 2,000 are up to row $index",
     ({ index, start }) => {
-      expect(
-        commGraphPictureBounds(rowsWithLow(2_000, [100]), index),
-      ).toMatchObject({ start });
+      expect(boundsAt(rowsWithLow(2_000, [100]), index)).toMatchObject({
+        start,
+      });
     },
   );
 
@@ -116,9 +123,10 @@ describe("commGraphPictureBounds", () => {
   ])(
     "takes the START of 2,001 messages from its band, the lowest $where",
     ({ lowAt, start }) => {
-      expect(
-        commGraphPictureBounds(rowsWithLow(2_001, [lowAt]), 2_000),
-      ).toEqual({ start, end: 2_000 });
+      expect(boundsAt(rowsWithLow(2_001, [lowAt]), 2_000)).toEqual({
+        start,
+        end: 2_000,
+      });
     },
   );
 
@@ -129,31 +137,26 @@ describe("commGraphPictureBounds", () => {
   ])(
     "ends on the newest until $following messages follow",
     ({ length, end }) => {
-      expect(
-        commGraphPictureBounds(rowsWithLow(length, [110]), 10),
-      ).toMatchObject({ end });
+      expect(boundsAt(rowsWithLow(length, [110]), 10)).toMatchObject({ end });
     },
   );
 
   it("picks an END no further than 250 messages on", () => {
-    expect(commGraphPictureBounds(rowsWithLow(400, [261]), 10)).toMatchObject({
+    expect(boundsAt(rowsWithLow(400, [261]), 10)).toMatchObject({
       end: 11,
     });
-    expect(commGraphPictureBounds(rowsWithLow(400, [260]), 10)).toMatchObject({
+    expect(boundsAt(rowsWithLow(400, [260]), 10)).toMatchObject({
       end: 260,
     });
   });
 
   it("takes the first of two messages with the same random part", () => {
     expect(
-      commGraphPictureBounds(
-        rowsWithLow(3_000, [700, 710, 2_100, 2_110]),
-        2_000,
-      ),
+      boundsAt(rowsWithLow(3_000, [700, 710, 2_100, 2_110]), 2_000),
     ).toEqual({ start: 1, end: 2_100 });
-    expect(
-      commGraphPictureBounds(rowsWithLow(3_000, [100, 110]), 2_050),
-    ).toMatchObject({ start: 100 });
+    expect(boundsAt(rowsWithLow(3_000, [100, 110]), 2_050)).toMatchObject({
+      start: 100,
+    });
   });
 
   it("reads a row without a cloud id by its host and number", () => {
@@ -163,14 +166,34 @@ describe("commGraphPictureBounds", () => {
       id: event.id === 7 ? 0 : event.id + 1_000_000,
     }));
 
-    expect(commGraphPictureBounds(events, 2_000)).toMatchObject({ start: 7 });
+    expect(boundsAt(events, 2_000)).toMatchObject({ start: 7 });
+  });
+
+  it("keeps its START where the position's own message was deleted", () => {
+    const all = rowsWithLow(2_750, [350]);
+    // 1,999 rows before the deleted one, then 2,249 once a page of 250 older
+    // ones is added: the band moves off the first row and keeps the same pick.
+    const deleted = all[2_249];
+    const kept = all.filter((event) => event !== deleted);
+    const startOf = (events: ReadonlyArray<CommGraphEvent>) => {
+      const around = commGraphRowsAround(
+        events,
+        commGraphCursorForEvent(deleted),
+      );
+      const bounds = commGraphPictureBounds(events, around);
+      if (bounds === null) throw new Error("expected bounds");
+      return events[bounds.start];
+    };
+
+    expect(startOf(kept.slice(250))).toBe(all[350]);
+    expect(startOf(kept)).toBe(all[350]);
   });
 
   it("moves its bounds rarely and never back as the position goes on", () => {
     const events = randomRows(6_000, 7);
     const bounds: CommGraphPictureBounds[] = [];
     for (let index = 0; index < events.length; index += 1) {
-      const at = commGraphPictureBounds(events, index);
+      const at = boundsAt(events, index);
       if (at === null) throw new Error("expected bounds");
       bounds.push(at);
     }
@@ -360,6 +383,36 @@ describe("useCommGraphTimelineProjection", () => {
     expect([...project(held, AGENTS).visibleAgentIds]).toEqual(shown);
   });
 
+  it("draws nothing of the rows after a position whose message was deleted", () => {
+    const [deleted, ...rest] = [1, 2, 3].map((index) =>
+      row(index, HIGH, {
+        senderAgentId: `sender-${String(index)}`,
+        receiverAgentId: "a",
+      }),
+    );
+    const senders = ["sender-2", "sender-3"];
+    useCommGraphTimelineStore.getState().setPlaying(EPIC, true);
+    useCommGraphTimelineStore
+      .getState()
+      .setCursor(EPIC, commGraphCursorForEvent(deleted));
+
+    const projected = project(
+      heldFeedOf({
+        events: rest,
+        position: commGraphCursorForEvent(deleted),
+      }),
+      { nodes: senders.map(botNode), namedOnlyIds: new Set(senders) },
+    );
+
+    expect(projected.drawnEvents).toEqual([]);
+    expect(projected.asOfEvents).toEqual([]);
+    expect(projected.pulse).toBeNull();
+    expect([...projected.visibleAgentIds]).toEqual([]);
+    // Both still have the places their messages give them.
+    expect(projected.placedEvents).toEqual(rest);
+    expect(projected.placedAgents.map(({ id }) => id)).toEqual(senders);
+  });
+
   it("draws at the held position, wherever the store's cursor is", () => {
     useCommGraphTimelineStore
       .getState()
@@ -418,7 +471,7 @@ describe("useCommGraphTimelineProjection", () => {
       "count only from the picture's first message, with a range $range",
       ({ events }) => {
         const index = events.length - 1;
-        const bounds = commGraphPictureBounds(events, index);
+        const bounds = boundsAt(events, index);
         if (bounds === null) throw new Error("expected bounds");
         expect(events[bounds.start]).toBe(LONG[600]);
 
