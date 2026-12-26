@@ -497,6 +497,50 @@ test("a subagent's reply seen before the count arrives keeps the chip gone", asy
   await expect(chip(page)).toHaveCount(0);
 });
 
+test("the chip stays gone over the work of an earlier reply when the host cannot tell the count", async ({
+  page,
+}) => {
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=detailed&turns=1&exactUnread=1&holdUnread=1&unknownUnread=1&botSends=60&botWork=8&unseenSends=59&tailBytes=22000&mountLater=1`,
+  );
+  await page.waitForFunction(
+    () =>
+      "__chatScrollProbe" in window &&
+      window.__chatScrollProbe.windowState()?.skeletonComplete,
+  );
+  await page.evaluate(() => {
+    window.__chatScrollProbe.holdRanges();
+    window.__chatScrollProbe.mountNow();
+  });
+  await expect(chip(page)).toBeVisible();
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  const later = await scrollToNewLine(page, "above");
+  const place = Number(/-(\d+)$/.exec(later ?? "")?.[1]);
+  const reply = (at: number) =>
+    page.getByText(`Update ${String(at)}, line 1.`, { exact: true });
+  await expect(async () => {
+    await page.mouse.wheel(0, 200);
+    await settle(page, 2);
+    await expect(reply(place)).toBeInViewport({ timeout: 1 });
+  }).toPass({ intervals: [0], timeout: 15_000 });
+
+  const earlier = `assistant:turn-bot-send-${String(place - 1)}`;
+  await loadRowsAround(page, earlier);
+  await expect(chip(page)).toBeVisible();
+  const first = Number(
+    /-(\d+)$/.exec((await scrollToNewLine(page, "above")) ?? "")?.[1],
+  );
+  expect(first).toBeLessThan(place);
+  await expect(chip(page)).toHaveCount(0);
+  await page.mouse.wheel(0, 300);
+  await settle(page, 12);
+  expect((await readNewLine(page))?.bottom ?? 0).toBeLessThanOrEqual(0);
+  await expect(reply(first)).not.toBeInViewport();
+
+  await answerUnread(page);
+  await expect(chip(page)).toHaveCount(0);
+});
+
 for (const unloaded of [false, true]) {
   test(`an earlier reply sent at the same time as the seen one brings the chip back when it loads${unloaded ? " after the seen one is unloaded" : ""}`, async ({
     page,

@@ -206,7 +206,14 @@ import {
 } from "@/components/chat/working-verb";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { useAnimationFrameThrottle } from "@/hooks/use-animation-frame-throttle";
-import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
+import {
+  isUnreadLineSeen,
+  lineStandsAtReply,
+  loadedReplyBlockId,
+  loadedUnreadReplyRowKey,
+  markUnreadLineSeen,
+  unreadLineRearmsChip,
+} from "@/components/chat/seen-unread-reply";
 import {
   isPlainBoundaryKey,
   isPlatformModifiedBoundaryKey,
@@ -916,134 +923,6 @@ function requestTargetKey(
     rows,
     closedOver,
   );
-}
-
-/** A first unread reply the reader has had in view. */
-interface SeenUnreadReply {
-  readonly blockId: string | null;
-  /** `null` once the host named it: no unread reply is before it. */
-  readonly at: number | null;
-  /** Its row's place in the transcript. */
-  readonly ordinal: number | null;
-}
-
-/** By the showing: Focused and Detailed each mount their own list over it, and
- * draw one reply in rows of different keys. */
-const seenUnreadReplies = new WeakMap<
-  CourierUnreadLine["showing"],
-  SeenUnreadReply
->();
-
-function unreadLineOrdinal(
-  line: CourierUnreadLine,
-  rows: readonly TranscriptListRow[],
-): number | null {
-  return rows.find((row) => row.key === line.rowKey)?.ordinal ?? null;
-}
-
-/**
- * Whether the reader has had the reply this line stands at in view, or a later
- * line stands in for it while its row is unloaded. The transcript's order
- * decides which is later: replies can share a send time, and a computer's
- * clock can be set back.
- */
-function isUnreadLineSeen(
-  line: CourierUnreadLine,
-  rows: readonly TranscriptListRow[],
-): boolean {
-  const seen = seenUnreadReplies.get(line.showing);
-  if (seen === undefined) return false;
-  if (line.target !== null) return line.target.firstBlockId === seen.blockId;
-  if (seen.at === null) return true;
-  if (line.loadedReply === null) return false;
-  if (line.loadedReply.blockId === seen.blockId) return true;
-  const ordinal = unreadLineOrdinal(line, rows);
-  if (ordinal !== null && seen.ordinal !== null && ordinal !== seen.ordinal)
-    return ordinal > seen.ordinal;
-  return line.loadedReply.at > seen.at;
-}
-
-function markUnreadLineSeen(
-  line: CourierUnreadLine,
-  rows: readonly TranscriptListRow[],
-): void {
-  const reply =
-    line.target === null
-      ? line.loadedReply
-      : { blockId: line.target.firstBlockId, at: null };
-  if (reply !== null)
-    seenUnreadReplies.set(line.showing, {
-      ...reply,
-      ordinal: unreadLineOrdinal(line, rows),
-    });
-}
-
-function loadedReplyBlockId(line: CourierUnreadLine): string | null {
-  return line.loadedReply?.blockId ?? null;
-}
-
-/**
- * The row that draws the reply a provisional line stands for. In Detailed the
- * line stands over its whole turn, which can open with rows of work alone.
- */
-function loadedUnreadReplyRowKey(
-  line: CourierUnreadLine,
-  rows: readonly TranscriptListRow[],
-): string | null {
-  const blockId = loadedReplyBlockId(line);
-  const from = rows.findIndex((row) => row.key === line.rowKey);
-  if (blockId === null || from === -1) return null;
-  const first = rows[from];
-  if (first.kind !== "hydrated") return null;
-  const fold = first.outsideFold?.head ?? null;
-  if (fold !== null && !fold.open)
-    return fold.sends.some((send) => send.blockId === blockId)
-      ? first.key
-      : null;
-  for (let at = from; at < rows.length; at++) {
-    const row = rows[at];
-    if (row.kind !== "hydrated" || row.model.id !== first.model.id) return null;
-    if (
-      assistantTurnPartSegments(row.model.segments, row.part).some((segment) =>
-        segmentContainsBlockId(segment, blockId),
-      )
-    )
-      return row.key;
-  }
-  return null;
-}
-
-/**
- * Whether seeing the line is seeing its reply: it stands at the reply, or over
- * work that opens the turn of a reply already in view (`passedBlockId`).
- */
-function lineStandsAtReply(
-  line: CourierUnreadLine,
-  rows: readonly TranscriptListRow[],
-  passedBlockId: string | null,
-): boolean {
-  return (
-    line.target !== null ||
-    (passedBlockId !== null && loadedReplyBlockId(line) === passedBlockId) ||
-    loadedUnreadReplyRowKey(line, rows) === line.rowKey
-  );
-}
-
-/** Whether a line that moved within its showing may bring the chip back. */
-function unreadLineRearmsChip(
-  previous: CourierUnreadLine,
-  line: CourierUnreadLine,
-  rows: readonly TranscriptListRow[],
-): boolean {
-  // The sync drops a line already seen.
-  if (seenUnreadReplies.has(line.showing)) return true;
-  // Only the line has been in view, not the reply the host now names.
-  if (line.target !== null)
-    return previous.target?.firstBlockId !== line.target.firstBlockId;
-  if (previous.rowKey === line.rowKey) return false;
-  const was = rows.findIndex((row) => row.key === previous.rowKey);
-  const now = rows.findIndex((row) => row.key === line.rowKey);
-  return now >= 0 && (was < 0 || now < was);
 }
 
 // A held screen contains only the bubbles still on screen. Compare the
@@ -6619,7 +6498,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const blockId = loadedReplyBlockId(line);
     unreadReplyPassedRef.current = blockId;
     if (unreadReplyOwedRef.current !== blockId) return;
-    markUnreadLineSeen(line, chatRowsRef.current);
+    markUnreadLineSeen(line);
     unreadReplyOwedRef.current = null;
   }, [isUnreadReplyWatched]);
   const syncUnreadChip = useCallback((): void => {
@@ -6632,7 +6511,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isUnreadLineSeen(line, rows)
     ) {
       unreadChipArmedRef.current = false;
-      if (line.target !== null) markUnreadLineSeen(line, rows);
+      if (line.target !== null) markUnreadLineSeen(line);
     }
     if (line === null || !unreadChipArmedRef.current) {
       setUnreadChipSide(null);
@@ -6649,7 +6528,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (row?.kind === "hydrated") {
         unreadChipArmedRef.current = false;
         if (lineStandsAtReply(line, rows, unreadReplyPassedRef.current))
-          markUnreadLineSeen(line, rows);
+          markUnreadLineSeen(line);
         else unreadReplyOwedRef.current = loadedReplyBlockId(line);
       }
     }

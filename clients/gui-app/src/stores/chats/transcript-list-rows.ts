@@ -147,10 +147,12 @@ const NO_PART_CUTS: readonly string[] = [];
  * the skeleton and the host's own row projection - is untouched.
  */
 
-/** A message the bot sent the person: the block it is, and when. */
+/** A message the bot sent the person. */
 export interface BotSend {
   readonly blockId: string;
   readonly at: number;
+  /** The row it is a message of, also when a closed fold draws it. */
+  readonly rowKey: string;
 }
 
 /** The divider an outside exchange folds into. */

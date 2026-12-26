@@ -1003,7 +1003,7 @@ function drawGroup(
 function sendsOf(row: HydratedRow): ReadonlyArray<BotSend> {
   return rowSegments(row).flatMap((segment) => {
     const at = courierReplyTime(segment, row.model);
-    return at === null ? [] : [{ blockId: segment.id, at }];
+    return at === null ? [] : [{ blockId: segment.id, at, rowKey: row.key }];
   });
 }
 

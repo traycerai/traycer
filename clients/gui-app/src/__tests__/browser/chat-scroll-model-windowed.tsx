@@ -2181,11 +2181,11 @@ async function firstUnread(
   request: ChatUnreadRepliesRequest,
 ): Promise<ChatUnreadRepliesResponse> {
   host.log.push("unreadReplies");
-  if (params.has("unknownUnread"))
-    return { count: null, firstRowId: null, firstBlockId: null };
   const offset = params.has("holdUnread")
     ? await new Promise<number>((resolve) => unreadAnswers.push(resolve))
     : 0;
+  if (params.has("unknownUnread"))
+    return { count: null, firstRowId: null, firstBlockId: null };
   const sends = Array.from(
     { length: BOT_SENDS * BOT_TURN_SENDS },
     (_unused, ordinal) => {

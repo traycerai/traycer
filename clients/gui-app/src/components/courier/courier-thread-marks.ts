@@ -121,9 +121,7 @@ const MARK_UNCHANGED: {
   otherPersonRows: (a, b) => shallow(a.otherPersonRows, b.otherPersonRows),
   cardRunTime: (a, b) => shallow(a.cardRunTime, b.cardRunTime),
   unreadFrom: (a, b) => a.unreadFrom === b.unreadFrom,
-  unreadReply: (a, b) =>
-    a.unreadReply?.blockId === b.unreadReply?.blockId &&
-    a.unreadReply?.at === b.unreadReply?.at,
+  unreadReply: (a, b) => shallow(a.unreadReply, b.unreadReply),
   unreadCount: (a, b) => a.unreadCount === b.unreadCount,
   unreadMore: (a, b) => a.unreadMore === b.unreadMore,
 };
@@ -531,7 +529,7 @@ function walkTurn(
     if (sentAt !== null)
       markUnread(
         walk.unseen,
-        { rowKey, send: { blockId: segment.id, at: sentAt } },
+        { rowKey, send: { blockId: segment.id, at: sentAt, rowKey } },
         marks,
       );
   }

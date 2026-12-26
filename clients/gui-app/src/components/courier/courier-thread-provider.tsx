@@ -1,3 +1,4 @@
+import { shallow } from "zustand/shallow";
 import {
   createContext,
   use,
@@ -237,10 +238,6 @@ function ThreadMarks(props: ThreadProps) {
   );
 }
 
-function sameSend(a: BotSend | null, b: BotSend | null): boolean {
-  return a?.blockId === b?.blockId && a?.at === b?.at;
-}
-
 function useReportUnreadLine(
   showing: CourierVisit | null,
   marks: Pick<
@@ -255,7 +252,7 @@ function useReportUnreadLine(
   const unreadFrom = marks?.unreadFrom ?? null;
   const unreadCount = marks?.unreadCount ?? 0;
   const unreadMore = marks?.unreadMore ?? false;
-  const loadedReply = useStableValue(marks?.unreadReply ?? null, sameSend);
+  const loadedReply = useStableValue(marks?.unreadReply ?? null, shallow);
   useLayoutEffect(() => {
     if (showing && unreadFrom === null && result === "pending") {
       onUnreadLineChange?.({ showing, pending: true, rowKey: null });

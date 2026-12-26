@@ -1,0 +1,135 @@
+import type { CourierUnreadLine } from "@/components/courier/courier-thread-provider";
+import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
+import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
+import type {
+  BotSend,
+  TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
+
+/**
+ * The first unread reply the reader has had in view: a loaded one, or the one
+ * the host named. By the showing, since Focused and Detailed each mount their
+ * own list over it, and draw one reply in rows of different keys.
+ */
+const seenUnreadReplies = new WeakMap<
+  CourierUnreadLine["showing"],
+  | { readonly named: false; readonly reply: BotSend }
+  | { readonly named: true; readonly blockId: string | null }
+>();
+
+/**
+ * Whether the reader has had the reply this line stands at in view, or the
+ * line stands at a later one while the row of the one they had is unloaded.
+ */
+export function isUnreadLineSeen(
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+): boolean {
+  const seen = seenUnreadReplies.get(line.showing);
+  if (seen === undefined) return false;
+  const seenBlockId = seen.named ? seen.blockId : seen.reply.blockId;
+  if (line.target !== null) return line.target.firstBlockId === seenBlockId;
+  // No unread reply is before the one the host named.
+  if (seen.named) return true;
+  if (line.loadedReply === null) return false;
+  return (
+    line.loadedReply.blockId === seenBlockId ||
+    isLaterReply(line.loadedReply, seen.reply, rows)
+  );
+}
+
+/**
+ * By their places among the rows, which also list the unloaded ones: replies
+ * can share a send time, and a computer's clock can be set back. By the time
+ * when a fold hides one of the rows, or both are of one row.
+ */
+function isLaterReply(
+  reply: BotSend,
+  than: BotSend,
+  rows: readonly TranscriptListRow[],
+): boolean {
+  const place = rows.findIndex((row) => row.key === reply.rowKey);
+  const thanPlace = rows.findIndex((row) => row.key === than.rowKey);
+  if (place !== -1 && thanPlace !== -1 && place !== thanPlace)
+    return place > thanPlace;
+  return reply.at > than.at;
+}
+
+export function markUnreadLineSeen(line: CourierUnreadLine): void {
+  if (line.target !== null)
+    seenUnreadReplies.set(line.showing, {
+      named: true,
+      blockId: line.target.firstBlockId,
+    });
+  else if (line.loadedReply !== null)
+    seenUnreadReplies.set(line.showing, {
+      named: false,
+      reply: line.loadedReply,
+    });
+}
+
+export function loadedReplyBlockId(line: CourierUnreadLine): string | null {
+  return line.loadedReply?.blockId ?? null;
+}
+
+/**
+ * The row that draws the reply a provisional line stands for. In Detailed the
+ * line stands over its whole turn, which can open with rows of work alone.
+ */
+export function loadedUnreadReplyRowKey(
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+): string | null {
+  const blockId = loadedReplyBlockId(line);
+  const from = rows.findIndex((row) => row.key === line.rowKey);
+  if (blockId === null || from === -1) return null;
+  const first = rows[from];
+  if (first.kind !== "hydrated") return null;
+  const fold = first.outsideFold?.head ?? null;
+  if (fold !== null && !fold.open)
+    return fold.sends.some((send) => send.blockId === blockId)
+      ? first.key
+      : null;
+  for (let at = from; at < rows.length; at++) {
+    const row = rows[at];
+    if (row.kind !== "hydrated" || row.model.id !== first.model.id) return null;
+    if (
+      assistantTurnPartSegments(row.model.segments, row.part).some((segment) =>
+        segmentContainsBlockId(segment, blockId),
+      )
+    )
+      return row.key;
+  }
+  return null;
+}
+
+/**
+ * Whether seeing the line is seeing its reply: it stands at the reply, or over
+ * work that opens the turn of a reply already in view (`passedBlockId`).
+ */
+export function lineStandsAtReply(
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+  passedBlockId: string | null,
+): boolean {
+  return (
+    line.target !== null ||
+    (passedBlockId !== null && loadedReplyBlockId(line) === passedBlockId) ||
+    loadedUnreadReplyRowKey(line, rows) === line.rowKey
+  );
+}
+
+/** Whether a line that moved within its showing may bring the chip back. */
+export function unreadLineRearmsChip(
+  previous: CourierUnreadLine,
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+): boolean {
+  // Only the line has been in view, not the reply the host now names.
+  if (line.target !== null)
+    return previous.target?.firstBlockId !== line.target.firstBlockId;
+  if (previous.rowKey === line.rowKey) return false;
+  const was = rows.findIndex((row) => row.key === previous.rowKey);
+  const now = rows.findIndex((row) => row.key === line.rowKey);
+  return now >= 0 && (was < 0 || now < was);
+}

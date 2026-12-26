@@ -67,7 +67,11 @@ function divider(
       count: 1,
       written: true,
       open,
-      sends: sentAt.map((at) => ({ blockId: `${eventId}-${String(at)}`, at })),
+      sends: sentAt.map((at) => ({
+        blockId: `${eventId}-${String(at)}`,
+        at,
+        rowKey: eventId,
+      })),
     },
     end: false,
     endsAtLine: false,
