@@ -112,13 +112,11 @@ export function pagedLinkTaskHeld(
  * ends in silence: whoever holds the click drops it then.
  *
  * A click on a link that names another task's artifact is not held to this
- * standing until its route asks for it.
+ * standing.
  */
 export interface PagedLinkClick {
   /** Aborted as the click ends. */
   readonly signal: AbortSignal;
-  /** Holds the click to the standing it was made on, unbroken since the press. */
-  readonly requiresStanding: () => void;
   /** Also holds the click to `condition`: it is reported once that is false. */
   readonly requires: (condition: () => boolean) => void;
   /**
@@ -140,8 +138,9 @@ export function beginPagedLinkClick(args: {
 }): PagedLinkClick {
   const { handle, session, namesOtherTask, reportFailure } = args;
   const ended = new AbortController();
-  const stands = captureLinkStanding(handle, session) ?? (() => false);
-  const conditions: (() => boolean)[] = namesOtherTask ? [] : [stands];
+  const conditions: (() => boolean)[] = namesOtherTask
+    ? []
+    : [captureLinkStanding(handle, session) ?? (() => false)];
   const holds = (): boolean => conditions.every((condition) => condition());
   const drop = (): void => ended.abort();
   const settle = (outcome: () => void): void => {
@@ -153,14 +152,12 @@ export function beginPagedLinkClick(args: {
   const check = (): void => {
     if (!holds()) settle(reportFailure);
   };
-  const requires = (condition: () => boolean): void => {
-    conditions.push(condition);
-    check();
-  };
   const click: PagedLinkClick = {
     signal: ended.signal,
-    requiresStanding: () => requires(stands),
-    requires,
+    requires: (condition) => {
+      conditions.push(condition);
+      check();
+    },
     settle,
     drop,
   };

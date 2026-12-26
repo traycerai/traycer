@@ -220,17 +220,17 @@ function readPinnedSourceFolder(
 }
 
 /**
- * Whether the artifact a link is drawn in is deleted, by the last answer its
- * index gave, which its tab keeps through a hold. One the index does not know
- * may only be new.
+ * Whether the artifact a link is drawn in is deleted, as answered under the
+ * present confirmation of its index. A deletion from before a hold says
+ * nothing: the artifact may have been restored since.
  */
 function linkSourceDeleted(epicId: string, artifactId: string): boolean {
-  const session =
-    getEpicSessionController().readArtifactIndexDisplaySession(epicId);
-  if (session === null) return false;
-  const pin = readArtifactPin(session, artifactId, "row");
-  const answer = pin.state === "pending" ? pin.previous : pin;
-  return answer?.state === "deleted";
+  const session = getEpicSessionController().readArtifactIndexSession(epicId);
+  return (
+    session !== null &&
+    session.pinAnswerConfirmed(artifactId) &&
+    readArtifactPin(session, artifactId, "row").state === "deleted"
+  );
 }
 
 /**
@@ -350,7 +350,7 @@ type ArtifactTreeLinkOpener = (
  * it refuses opens nothing. On a paged task it retires the earlier clicks and
  * says it did not open, as a relative one does on a whole list while the
  * artifact's place is unanswered. A paged task's link that names another
- * task's artifact does not ask it.
+ * task's artifact asks neither it nor the task's folders.
  */
 export function useArtifactLinkOpener(args: {
   readonly epicId: string;
@@ -427,10 +427,15 @@ function sameChain(
 
 /** The tab's deps and the latest-click-wins lifecycle. */
 interface TreeLinkRuntime {
-  /** `null` until the tab's host client is ready and the Epic's worktrees have loaded. */
-  readonly chatDeps: ChatLinkPolicyDeps | null;
-  readonly openFile: ChatLinkHandler | null;
-  /** Why a click finds `chatDeps` missing. */
+  readonly chatDeps: ChatLinkPolicyDeps;
+  readonly openFile: ChatLinkHandler;
+  /**
+   * Whether a link that may name a file of the Epic's worktrees can be looked
+   * up: the tab's host client is ready and they have loaded, or the index can
+   * answer without them.
+   */
+  readonly foldersReady: boolean;
+  /** Why the folders are not ready. */
   readonly unavailableMessage: string;
   readonly supersedePending: () => number;
   readonly newLifecycle: () => ChatLinkLifecycle;
@@ -514,12 +519,7 @@ function useTreeLinkRuntime(args: {
     [supersedePending, isCurrentView, isWorkspaceBindingCurrent],
   );
 
-  const chatDeps = useMemo<ChatLinkPolicyDeps | null>(() => {
-    if (
-      indexPathSource === null &&
-      (workspaceRoots === null || tabHostClient === null)
-    )
-      return null;
+  const chatDeps = useMemo<ChatLinkPolicyDeps>(() => {
     return {
       tabId: args.viewTabId,
       hostId: tabHostId,
@@ -561,14 +561,14 @@ function useTreeLinkRuntime(args: {
     workspaceRoots,
   ]);
 
-  const openFile = useMemo(
-    () => (chatDeps === null ? null : buildChatLinkPolicy(chatDeps)),
-    [chatDeps],
-  );
+  const openFile = useMemo(() => buildChatLinkPolicy(chatDeps), [chatDeps]);
 
   return {
     chatDeps,
     openFile,
+    foldersReady:
+      indexPathSource !== null ||
+      (workspaceRoots !== null && tabHostClient !== null),
     unavailableMessage: worktrees.isError
       ? "Couldn't open link"
       : "Folder links are still loading",
@@ -605,6 +605,7 @@ function useArtifactTreeLinkOpener(args: {
   const {
     chatDeps,
     openFile,
+    foldersReady,
     unavailableMessage,
     supersedePending,
     newLifecycle,
@@ -616,7 +617,7 @@ function useArtifactTreeLinkOpener(args: {
   });
   const { artifactId, epicId, canNavigate } = args;
   const epicHandle = useOpenEpicHandle();
-  const indexPathSource = chatDeps?.indexPathSource ?? null;
+  const indexPathSource = chatDeps.indexPathSource ?? null;
   const indexSession = indexPathSource?.session ?? null;
   // `isPending` guards the egress the way the anchors do: each call
   // fires a fresh bridge request, so a double click would open two OS tabs.
@@ -631,24 +632,36 @@ function useArtifactTreeLinkOpener(args: {
     },
     [supersedePending],
   );
+  // On a paged task, a link that names another task's artifact depends on
+  // nothing the tile waits for: its own body, its index or the task's folders.
+  // It goes on from any tile whose own task and artifact are not over.
+  const takesOtherTaskLink = useCallback(
+    (link: ArtifactFileLink): boolean => {
+      if (
+        !isPagedLinkTask(epicHandle) ||
+        !linkNamesOtherTask(epicId, link.path)
+      )
+        return false;
+      if (
+        linkSourceTaskOver(epicHandle) ||
+        linkSourceDeleted(epicId, artifactId)
+      )
+        report("Couldn't open link");
+      else
+        openRootedArtifactLink(
+          openFile,
+          markdownFileLink(link),
+          newLifecycle(),
+        );
+      return true;
+    },
+    [artifactId, epicHandle, epicId, newLifecycle, openFile, report],
+  );
   // A file link the tile may not open now opens nothing. On a paged task it
   // says so, and is still the newest click; on a whole list only a relative
   // one is, while the artifact's place is unanswered.
   const refuses = useCallback(
     (link: ArtifactFileLink, source: LinkSource): boolean => {
-      // The tile answers for its own body and index. A link that names another
-      // task's artifact depends on neither, so it goes on from any tile whose
-      // own task and artifact are not over.
-      if (
-        isPagedLinkTask(epicHandle) &&
-        linkNamesOtherTask(epicId, link.path)
-      ) {
-        const over =
-          linkSourceTaskOver(epicHandle) ||
-          linkSourceDeleted(epicId, artifactId);
-        if (over) report("Couldn't open link");
-        return over;
-      }
       if (pagedLinkTaskHeld(epicHandle, indexSession)) {
         report("Couldn't open link");
         return true;
@@ -663,7 +676,7 @@ function useArtifactTreeLinkOpener(args: {
         report("Folder links are still loading");
       return true;
     },
-    [artifactId, canNavigate, epicHandle, epicId, indexSession, report],
+    [canNavigate, epicHandle, indexSession, report],
   );
 
   return useCallback(
@@ -689,8 +702,8 @@ function useArtifactTreeLinkOpener(args: {
         report("Loading artifacts…");
         return;
       }
-      if (refuses(link, source)) return;
-      if (openFile === null || chatDeps === null) {
+      if (takesOtherTaskLink(link) || refuses(link, source)) return;
+      if (!foldersReady) {
         report(
           source.folder.kind === "pending" && !isRootedLinkPath(link.path)
             ? "Folder links are still loading"
@@ -735,6 +748,7 @@ function useArtifactTreeLinkOpener(args: {
       chatDeps,
       epicHandle,
       epicId,
+      foldersReady,
       indexPathSource,
       isCurrentView,
       newLifecycle,
@@ -743,6 +757,7 @@ function useArtifactTreeLinkOpener(args: {
       refuses,
       report,
       supersedePending,
+      takesOtherTaskLink,
       unavailableMessage,
       urlOpenPending,
     ],

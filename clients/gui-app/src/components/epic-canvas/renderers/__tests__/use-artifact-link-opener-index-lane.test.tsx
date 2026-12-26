@@ -115,9 +115,10 @@ const spies = vi.hoisted(() => ({
   tabClientAvailable: { current: false },
   worktrees: vi.fn<
     () => {
-      data: {
-        rows: { runningDir: string; disabledReason: null }[];
-      };
+      // `undefined` until the task's worktrees have loaded.
+      data:
+        | { rows: { runningDir: string; disabledReason: null }[] }
+        | undefined;
       isError: boolean;
     }
   >(),
@@ -980,6 +981,51 @@ describe("a relative link in a markdown artifact, on a task read through the ind
       },
     );
 
+    it.each([
+      { path: THEIRS, link: "an artifact's file" },
+      { path: THEIR_FOLDER, link: "an artifact's folder" },
+    ])(
+      "reports a miss of $link of another task once, with the index confirmed, reading nothing in the worktrees that hold it",
+      async ({ path }) => {
+        spies.legacy.resolveArtifactByPath.mockResolvedValue(null);
+        await mountView(FIRST_VIEW);
+
+        clickPath(path);
+        await settled();
+
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
+        expect(spies.openTile).not.toHaveBeenCalled();
+        expect(spies.probes.calls).toEqual([]);
+        expect(rig.questions.allRequests()).toEqual([]);
+        expect(spies.legacy.resolveArtifactByPath).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("opens another task's artifact in a hold without waiting for the task's worktrees", async () => {
+      spies.worktrees.mockReturnValue({ data: undefined, isError: false });
+      spies.legacy.resolveArtifactByPath.mockResolvedValue({
+        artifactId: "their-spec",
+        kind: "spec",
+      });
+      await mountView(FIRST_VIEW);
+      act(() => {
+        rig.lane.setIndexConfirmed(false);
+      });
+      navigable.current = false;
+
+      clickPath(THEIRS);
+      await settled();
+
+      expect(spies.navigate).toHaveBeenCalledOnce();
+      expect(spies.navigate.mock.calls[0][0]).toMatchObject({
+        epicId: "epic-other-task",
+        focus: { focusArtifactId: "their-spec" },
+      });
+      expect(spies.toast).not.toHaveBeenCalled();
+    });
+
     describe("a link that names another task's artifact, in a tile whose own task or artifact is over", () => {
       const loseAccess = (): void =>
         rig.task().statusCallbacks().onTransition(
@@ -1019,6 +1065,19 @@ describe("a relative link in a markdown artifact, on a task read through the ind
         });
       };
 
+      const mountInTab = async (): Promise<void> => {
+        render(
+          <>
+            {ui(FIRST_VIEW)}
+            <WhenSessionOpen>
+              <ArtifactTab />
+            </WhenSessionOpen>
+          </>,
+          { wrapper: rig.Wrapper },
+        );
+        await confirmedSession();
+      };
+
       const endSession = (): void => {
         const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
         handle?.store.setState({ writeSessionEnded: true });
@@ -1040,22 +1099,6 @@ describe("a relative link in a markdown artifact, on a task read through the ind
           end: deleteArtifact,
           says: REPORTED,
         },
-        {
-          over: "the artifact was deleted before a hold",
-          end: async () => {
-            await deleteArtifact();
-            rig.lane.setIndexConfirmed(false);
-          },
-          says: REPORTED,
-        },
-        {
-          over: "the artifact was deleted before its index lost its connection",
-          end: async () => {
-            await deleteArtifact();
-            rig.lane.session.drop();
-          },
-          says: REPORTED,
-        },
         // These also end the task's paged mode, and the tile alone refuses.
         { over: "the person has lost the task", end: loseAccess, says: [] },
         { over: "the task is deleted", end: deleteTask, says: [] },
@@ -1069,16 +1112,7 @@ describe("a relative link in a markdown artifact, on a task read through the ind
           artifactId: "their-spec",
           kind: "spec",
         });
-        render(
-          <>
-            {ui(FIRST_VIEW)}
-            <WhenSessionOpen>
-              <ArtifactTab />
-            </WhenSessionOpen>
-          </>,
-          { wrapper: rig.Wrapper },
-        );
-        await confirmedSession();
+        await mountInTab();
         await act(async () => {
           await end();
         });
@@ -1091,6 +1125,55 @@ describe("a relative link in a markdown artifact, on a task read through the ind
         expect(spies.legacy.resolveArtifactByPath).not.toHaveBeenCalled();
         expect(spies.navigate).not.toHaveBeenCalled();
       });
+
+      it.each<{
+        readonly when: string;
+        readonly after: () => void | Promise<void>;
+      }>([
+        {
+          when: "in a hold",
+          after: () => rig.lane.setIndexConfirmed(false),
+        },
+        {
+          when: "with the index's connection lost",
+          after: () => rig.lane.session.drop(),
+        },
+        {
+          when: "once a hold has ended and the artifact is not answered again",
+          after: async () => {
+            rig.lane.setIndexConfirmed(false);
+            rig.lane.mode = "queued";
+            rig.lane.setIndexConfirmed(true);
+            await confirmedIndex();
+            expect(readArtifactPin(taskSession(), SOURCE_ID, "row").state).toBe(
+              "deleted",
+            );
+            expect(taskSession().pinAnswerConfirmed(SOURCE_ID)).toBe(false);
+          },
+        },
+      ])(
+        "still opens $when, though the artifact was deleted before it",
+        async ({ after }) => {
+          spies.legacy.resolveArtifactByPath.mockResolvedValue({
+            artifactId: "their-spec",
+            kind: "spec",
+          });
+          await mountInTab();
+          await act(async () => {
+            await deleteArtifact();
+          });
+          await act(async () => {
+            await after();
+          });
+          navigable.current = false;
+
+          clickPath(THEIRS);
+          await settled();
+
+          expect(spies.navigate).toHaveBeenCalledOnce();
+          expect(spies.toast).not.toHaveBeenCalled();
+        },
+      );
 
       it("still opens from an artifact the index does not know yet, as one just created", async () => {
         spies.legacy.resolveArtifactByPath.mockResolvedValue({
@@ -1736,6 +1819,37 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       },
     );
   });
+
+  it.each([
+    { link: "an artifact", path: ROOTED },
+    { link: "a relative", path: LINK_PATH },
+  ])(
+    "says the artifacts are loading for $link link clicked as the index moves to another authority before the task does, and opens nothing once that one stands",
+    async ({ path }) => {
+      answerWith(artifactAt("child-spec"));
+      await mountView(FIRST_VIEW);
+      act(() => {
+        rig.lane.changeAuthorityEpoch("epoch-2");
+      });
+      expect(
+        getEpicSessionController().readArtifactIndexDisplaySession(EPIC_ID),
+      ).toBeNull();
+
+      clickPath(path);
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Loading artifacts…");
+      act(() => {
+        rig.serveCurrentEpoch();
+      });
+      await confirmedSession();
+      await settled();
+
+      expect(spies.toast).toHaveBeenCalledTimes(1);
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(rig.questions.allRequests()).toEqual([]);
+      expect(spies.probes.calls).toEqual([]);
+      expectNoLegacyAsk();
+    },
+  );
 
   it("never walks the projection for the source's folder chain", async () => {
     await mountView(FIRST_VIEW);

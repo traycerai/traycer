@@ -213,8 +213,6 @@ export interface ChatLinkClick extends ChatLinkLifecycle {
   readonly madeAtStart: boolean;
   /** Whether a paged task's click has yet to end. */
   readonly isLive: () => boolean;
-  /** Holds a paged task's click to its standing, whatever its link names. */
-  readonly requiresStanding: () => void;
   /** Holds a paged task's click to `condition` as well. */
   readonly requires: (condition: () => boolean) => void;
   readonly open: (openLink: () => void) => void;
@@ -242,18 +240,16 @@ export function beginLinkClick(
       token,
       madeAtStart,
       isLive: () => true,
-      requiresStanding: () => undefined,
       requires: () => undefined,
       open: (openLink) => openLink(),
     };
   }
-  const { signal, requiresStanding, requires, settle, drop } =
-    beginPagedLinkClick({
-      handle: deps.epicHandle,
-      session: deps.indexPathSource?.session ?? null,
-      namesOtherTask: linkNamesOtherTask(deps.epicHandle.epicId, path),
-      reportFailure: owner.onAsyncFailure,
-    });
+  const { signal, requires, settle, drop } = beginPagedLinkClick({
+    handle: deps.epicHandle,
+    session: deps.indexPathSource?.session ?? null,
+    namesOtherTask: linkNamesOtherTask(deps.epicHandle.epicId, path),
+    reportFailure: owner.onAsyncFailure,
+  });
   const isLive = (): boolean => !signal.aborted;
   let cancelLookup: (() => void) | null = null;
   if (isLive()) {
@@ -274,7 +270,6 @@ export function beginLinkClick(
     token,
     madeAtStart,
     isLive,
-    requiresStanding,
     requires,
     open: settle,
     isCurrent: (asked) => isLive() && owner.isCurrent(asked),
@@ -335,7 +330,6 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
     const lifecycle = beginLinkClick(deps, owner, link.path);
     const clickToken = lifecycle.token;
     if (!lifecycle.isLive()) return true;
-    const requiresWorkspace = captureClickWorkspace(deps, lifecycle);
 
     if (source !== null && artifactEpicId === deps.openEpicId) {
       void openIndexedChatArtifact(deps, lifecycle, {
@@ -351,22 +345,21 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
       return true;
     }
     if (artifactEpicId !== null) {
+      // A paged task's direct cross-task link ends on the destination's answer.
+      const missEnds = isPagedLinkTask(deps.epicHandle);
       resolveAndOpenArtifactLink(deps, lifecycle, {
         artifactEpicId,
         filePath: link.path,
         clickToken,
         onMiss: () => {
-          // The path is read in this chat's own folders from here, where it
-          // can lead back into this task's artifacts.
-          lifecycle.requiresStanding();
-          requiresWorkspace();
-          openAfterArtifactMiss(deps, lifecycle, link, clickToken);
+          if (missEnds) lifecycle.onAsyncFailure();
+          else openAfterArtifactMiss(deps, lifecycle, link, clickToken);
         },
       });
       return true;
     }
 
-    requiresWorkspace();
+    holdToClickWorkspace(deps, lifecycle);
     if (deps.computerOutOfReach) {
       if (!openWorkspaceFileUnprobed(deps, lifecycle, link, clickToken)) {
         lifecycle.onAsyncFailure();
@@ -684,7 +677,6 @@ function openAfterArtifactMiss(
   link: MarkdownFileLink,
   clickToken: number,
 ): void {
-  if (!lifecycle.isLive()) return;
   if (deriveArtifactPathLayoutRootAgnostic(link.path, null) !== null) {
     if (!openChatWorkspaceFilePreview(deps, lifecycle, link, false))
       lifecycle.onAsyncFailure();
@@ -872,21 +864,22 @@ export function captureWorkspaceFileAuthority(
 }
 
 /**
- * Holds a click, once it turns to the chat's folders, to those folders and
- * their computer as they are at the press: a file that no answer finds still
- * opens under them. A computer that is not ready at the press has nothing to
- * lose, so only the chat's own folders then count.
+ * Holds a click on a workspace path to the chat's folders and their computer
+ * as they are at the press: a file that no answer finds still opens under
+ * them. A computer that is not ready at the press has nothing to lose, so only
+ * the chat's own folders then count.
  */
-function captureClickWorkspace(
+function holdToClickWorkspace(
   deps: ChatLinkPolicyDeps,
   lifecycle: ChatLinkClick,
-): () => void {
+): void {
   const authority = captureWorkspaceFileAuthority(deps, lifecycle);
-  if (authority === null) return () => undefined;
-  const stands = authority()
-    ? authority
-    : () => lifecycle.isWorkspaceBindingCurrent?.() !== false;
-  return () => lifecycle.requires(stands);
+  if (authority === null) return;
+  lifecycle.requires(
+    authority()
+      ? authority
+      : () => lifecycle.isWorkspaceBindingCurrent?.() !== false,
+  );
 }
 
 export function openResolvedWorkspaceTarget(

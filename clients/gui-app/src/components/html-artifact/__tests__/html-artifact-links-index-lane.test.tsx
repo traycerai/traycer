@@ -570,6 +570,31 @@ describe("a link in an html artifact page, on a task read through the index lane
         await openedOnce();
       },
     );
+
+    it("says the artifacts are loading for a click made as the index moves to another authority before the task does, and opens nothing once that one stands", async () => {
+      answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
+      await mountPage();
+      act(() => {
+        rig.lane.changeAuthorityEpoch("epoch-2");
+      });
+      expect(
+        getEpicSessionController().readArtifactIndexDisplaySession(EPIC_ID),
+      ).toBeNull();
+
+      click(SIBLING_LINK);
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Loading artifacts…");
+      act(() => {
+        rig.serveCurrentEpoch();
+      });
+      await confirmedSession();
+      await waitFor(() => {
+        expect(rig.queryClient.isFetching()).toBe(0);
+      });
+
+      expect(spies.toast).toHaveBeenCalledTimes(1);
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(asked()).toEqual([]);
+    });
   });
 
   describe("failing closed", () => {
