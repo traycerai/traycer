@@ -16,6 +16,10 @@ declare global {
     readonly __resetTile: {
       start(): void;
       startRunning(): void;
+      workerPiece(append: boolean): void;
+      indexPiece(): void;
+      endSilent(): void;
+      hideSilent(): void;
       startSplit(): void;
       acceptSteer(): void;
       publishRunning(revision: 1 | 2 | 3 | 4): void;
@@ -661,3 +665,119 @@ test("a split keeps the day and spacing of the first retained Focused row", asyn
   for (const y of end)
     expect(Math.abs((y ?? 0) - (end[0] ?? 0))).toBeLessThanOrEqual(1);
 });
+
+test("worker changes keep their neighbours through a partial Focused index", async ({
+  page,
+}, info) => {
+  await page.goto(
+    fixture("courier-old-chat-eye") +
+      "?held=1&history=new&resetRows=40623&workerHistory=1",
+  );
+  await page.waitForFunction(() => "__resetTile" in window);
+  const track = await record(page);
+  await page.evaluate(() => window.__resetTile.start());
+  await ready(page, "focused");
+  await finish(page, "burst");
+  await interrupt(page, "beginReply");
+  await finish(page, "frame");
+  await interrupt(page, "providerKey");
+  await page.evaluate(() => window.__resetTile.remount());
+  await ready(page, "focused");
+  await finish(page, "burst");
+  const frames = await stop(track, info, "worker-lines");
+  const first = frames.findIndex(({ visible }) =>
+    visible.some((row) => row.text.includes("Updated")),
+  );
+  expect(first).toBeGreaterThanOrEqual(0);
+  const painted = frames.slice(first);
+  expect(
+    new Set(painted.filter((f) => f.index[3] === false).map((f) => f.epoch)),
+  ).toEqual(new Set([1, 2, 3]));
+  // Every frame, from the cold tail through both replacement streams:
+  // no old change borrowed this reply and the real one stayed below it.
+  const misplaced = painted.find(({ visible }) => {
+    const ordered = visible.toSorted((a, b) => a.y - b.y);
+    const index = ordered.findIndex(
+      (row) => row.id === "assistant:row-40559-turn",
+    );
+    return (
+      index < 0 ||
+      ordered.at(index + 1)?.id !== "row-40560" ||
+      !/^Transcript line 40559.*Updated\s+latest$/s.test(ordered[index].text) ||
+      ordered.some(
+        (row) => row.text.includes("old-") || row.text.includes("skills"),
+      )
+    );
+  });
+  expect(misplaced).toBeUndefined();
+});
+
+test("worker changes keep their place through a silent reply's empty answer", async ({
+  page,
+}, info) => {
+  await page.goto(
+    fixture("courier-old-chat-eye") +
+      "?held=1&history=new&resetRows=94&silentWorker=1",
+  );
+  await page.waitForFunction(() => "__resetTile" in window);
+  await page.evaluate(() => window.__resetTile.startRunning());
+  await ready(page, "focused");
+  const track = await record(page);
+  await nextFrames(page, 3);
+  await page.evaluate(() => window.__resetTile.endSilent());
+  await nextFrames(page, 4);
+  await page.evaluate(() => window.__resetTile.hideSilent());
+  await nextFrames(page, 4);
+  const frames = await stop(track, info, "silent-worker");
+  for (const { visible } of frames) {
+    const rows = visible.toSorted((a, b) => a.y - b.y);
+    const prompt = rows.findIndex((r) => r.id === "row-92");
+    expect(prompt).toBeGreaterThanOrEqual(0);
+    expect(rows.at(prompt + 1)?.text).toMatch(/Updated\s+during/);
+  }
+});
+
+for (const live of [true, false])
+  test(
+    "worker changes keep their place as a steer grows a second piece before its index entry, live delta " +
+      String(live),
+    async ({ page }, info) => {
+      await page.goto(
+        fixture("courier-old-chat-eye") +
+          "?held=1&history=new&resetRows=20262&workerSteer=1" +
+          (live ? "&livePiece=1" : ""),
+      );
+      await page.waitForFunction(() => "__resetTile" in window);
+      await page.evaluate(() => window.__resetTile.workerPiece(false));
+      await ready(page, "focused");
+      await finish(page, "burst");
+      await park(page, "end");
+      const track = await record(page);
+      await nextFrames(page, 3);
+      await page.evaluate(() => window.__resetTile.workerPiece(true));
+      await nextFrames(page, 4);
+      await page.evaluate(() => window.__resetTile.indexPiece());
+      await nextFrames(page, 4);
+      const frames = await stop(track, info, "worker-steer");
+      expect(
+        frames.some((f) => f.index[1] === 20263 && f.index[3] === false),
+      ).toBe(true);
+      for (const frame of frames) {
+        const rows = frame.visible.toSorted((a, b) => a.y - b.y);
+        expect(
+          rows
+            .filter((r) => r.text.includes("Updated"))
+            .map((r) => r.text.trim()),
+        ).toEqual([
+          expect.stringMatching(/Updated\s+latest/),
+          expect.stringMatching(/Updated\s+during/),
+        ]);
+        expect(rows.at(-2)?.id).toBe("row-20261");
+        expect(rows.at(-1)?.id).toBe(
+          live && frame.index[1] === 20263
+            ? "assistant:row-20260-turn:part:1"
+            : "worker-skills:row-20261",
+        );
+      }
+    },
+  );

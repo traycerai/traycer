@@ -46,7 +46,8 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
+import { hostQueryKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -705,6 +706,43 @@ const MODEL = guiAgentModelOptionSchema.parse({
 });
 
 const queryClient = createPageQueryClient();
+if (PARAMS.has("workerSteer") && resetHost) {
+  const at = resetHost.lastTime;
+  queryClient.setQueryData(
+    skillStoreQueryKeys.workerChanges(OWNER_ID, EPIC_ID, CHAT_ID),
+    [
+      ...Array.from({ length: 40 }, (_, i) =>
+        workerChange("notes-" + String(i), at - 27950 + i * 500),
+      ),
+      workerChange("latest", at - 350),
+      workerChange("during", at + 5),
+    ],
+  );
+}
+if (PARAMS.has("silentWorker") && resetHost) {
+  queryClient.setQueryData(
+    skillStoreQueryKeys.workerChanges(OWNER_ID, EPIC_ID, CHAT_ID),
+    [workerChange("during", resetHost.runningAt + 100)],
+  );
+}
+if (PARAMS.has("workerHistory") && resetHost) {
+  // Rows are 100 ms apart. These changes fall halfway through silent
+  // turns in the missing middle, and just after the first tail reply.
+  const at = resetHost.lastTime;
+  queryClient.setQueryData(
+    skillStoreQueryKeys.workerChanges(OWNER_ID, EPIC_ID, CHAT_ID),
+    [
+      ...Array.from({ length: 40 }, (_, i) => {
+        const change = workerChange("old-" + String(i), at - 49650 + i * 600);
+        return {
+          ...change,
+          worker: { ...change.worker, chatId: "worker-" + String(i) },
+        };
+      }),
+      workerChange("latest", at - 6250),
+    ],
+  );
+}
 
 // The mock host never reports ready, so the composer's catalog reads stay
 // disabled; seed the rows they would fetch, for a model to send with.

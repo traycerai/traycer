@@ -56,7 +56,12 @@ function project(
 
 // The old part of the index is immutable. Avoid making the fixture spend
 // the time under test projecting 34,000 old rows again on every reset.
-function history(options: Options, dense: boolean) {
+function history(
+  options: Options,
+  dense: boolean,
+  workerHistory: boolean,
+  workerSteer: boolean,
+) {
   const at = Date.now() - options.count * 100 - 60000;
   const stride = dense ? 1 : 6;
   const messages = Array.from({ length: options.count }, (_, i) => {
@@ -64,7 +69,13 @@ function history(options: Options, dense: boolean) {
     // between sends appears only in Detailed.
     const distance = options.count - 1 - i;
     let make = options.userMessage;
-    if (distance < 500) {
+    // The worker case opens on a reply followed by the next question.
+    if (workerSteer && distance < 286) {
+      if (distance === 1) make = options.assistantMessage;
+    } else if (workerHistory && distance < 64) {
+      if (distance === 63 || distance === 1) make = options.bubbleReply;
+      else if (distance > 1 && distance < 62) make = options.assistantMessage;
+    } else if (distance < 500) {
       if (distance % stride !== 0) make = options.assistantMessage;
       else if (distance % (2 * stride) === 0) make = options.bubbleReply;
     }
@@ -85,7 +96,13 @@ export function createResetHost(options: Options) {
   const common = { epicId, chatId, hasBinaryPayload: false as const };
   const params = new URLSearchParams(location.search);
   const splitAtEnd = params.has("splitAtEnd");
-  const { messages, rows, descriptors } = history(options, splitAtEnd);
+  const workerHistory = params.has("workerHistory");
+  const { messages, rows, descriptors } = history(
+    options,
+    splitAtEnd,
+    workerHistory,
+    params.has("workerSteer"),
+  );
   let lookup = buildTranscriptRecordLookup(messages, []);
   const subscribers = new Map<ChatStreamCallbacks, boolean>();
   let epoch = 1;
@@ -179,8 +196,27 @@ export function createResetHost(options: Options) {
   // the last assistant and adds the already accepted person message.
   const suffixStart = splitAtEnd ? options.count - 1 : options.count;
   function tailSize(bridge: boolean) {
+    if (params.has("workerSteer")) return 286;
+    if (workerHistory) return 64;
     if (!splitAtEnd) return 4;
     return bridge ? 2 : 21;
+  }
+  function indexSuffix(bridge: boolean, start: number) {
+    // Only the cold worker case needs a preview. Replacements have the
+    // previous index to draw from.
+    const preview = workerHistory && epoch === 1;
+    if (!suffixMode && !preview) return {};
+    const fromOrdinal = bridge
+      ? suffixStart
+      : Math.max(0, start - (preview ? 0 : 4));
+    return {
+      indexSuffix: {
+        base: bridge ? { epoch: epoch - 1, indexRevision: 0 } : null,
+        fromOrdinal,
+        entries: rows.slice(fromOrdinal),
+        indexRevision: 0,
+      },
+    };
   }
   function snapshot(
     receiver: ChatStreamCallbacks | undefined,
@@ -192,17 +228,7 @@ export function createResetHost(options: Options) {
       through = 0;
     }
     const start = aux?.start ?? rows.length - tailSize(bridge);
-    const fromOrdinal = bridge ? suffixStart : Math.max(0, start - 4);
-    const suffix = suffixMode
-      ? {
-          indexSuffix: {
-            base: bridge ? { epoch: epoch - 1, indexRevision: 0 } : null,
-            fromOrdinal,
-            entries: rows.slice(fromOrdinal),
-            indexRevision: 0,
-          },
-        }
-      : {};
+    const suffix = indexSuffix(bridge, start);
     trace.push(rows.slice(-5).map((r) => r.rowId));
     const tail = sliceTranscriptRange(
       descriptors,
@@ -240,7 +266,7 @@ export function createResetHost(options: Options) {
                 rowIds: [...tail.rowIds],
                 incompleteRowIds: [...tail.incompleteRowIds],
                 messages:
-                  aux && aux.revision >= 2
+                  aux && (aux.revision >= 2 || silent)
                     ? tail.messages.filter((m) => m.messageId !== "row-93")
                     : [...tail.messages],
                 events: [...tail.events],
@@ -605,12 +631,28 @@ export function createResetHost(options: Options) {
     );
   }
   const runningAt = Date.now() - 1000;
+  const silent = params.has("silentWorker");
   function startRunning() {
     epoch = 0;
     for (let i = 84; i < 94; i++) messages[i] = runningRow(i, 0);
+    if (silent) messages[93] = runningRow(93, 3);
     markRunning("row-93-turn", "row-92", runningAt + 93);
     replaceTail();
+    if (silent) rows[93] = { ...rows[93], focusedClass: "pending" };
     driver.start();
+  }
+  function endSilent() {
+    activeTurn = null;
+    for (const cb of subscribers.keys())
+      cb.onTurnStateChanged({
+        ...common,
+        kind: "turnStateChanged",
+        runStatus: "idle",
+        activeTurn: null,
+        turnInProgress: false,
+      });
+    blocked = true;
+    snapshot(undefined, false, { revision: 0, start: 93 });
   }
   // Publish the auxiliary tail at the held revision, followed by the new
   // index metadata. The last assistant is listed but silent in Focused.
@@ -624,6 +666,9 @@ export function createResetHost(options: Options) {
       revision: revision - 1,
       start: blocked ? ordinal : 0,
     });
+    updateRunning(ordinal, revision);
+  }
+  function updateRunning(ordinal: number, revision: number) {
     const entries = [{ ordinal, entry: rows[ordinal] }];
     for (const callbacks of subscribers.keys())
       callbacks.onIndexChanged({
@@ -635,8 +680,77 @@ export function createResetHost(options: Options) {
         changes: [{ type: "updated", entries }],
       });
   }
+  // A prompt steers a silent running turn. Its next piece arrives as a
+  // body first, then an index append, without replacing the earlier seats.
+  function workerPiece(append: boolean) {
+    const assistant = messages.at(-2);
+    const user = messages.at(-1);
+    if (
+      assistant?.role !== "assistant" ||
+      user?.role !== "user" ||
+      user.message.kind !== "user"
+    )
+      throw new Error("Missing worker steer");
+    const timestamp = user.timestamp;
+    const after = {
+      type: "tool_call.started" as const,
+      blockId: "after",
+      timestamp: timestamp + 10,
+      toolName: "Read",
+      agentMessageSend: null,
+    };
+    const blocks = append
+      ? accumulateEvent(assistant.blocks, after)
+      : accumulateEvent(assistant.blocks, {
+          type: "steer.submitted",
+          blockId: "steer",
+          timestamp,
+          queueItemId: "queue",
+          messageId: user.messageId,
+          content: user.message.content,
+          mode: "safe_point",
+          sender: null,
+        });
+    messages[messages.length - 2] = { ...assistant, blocks };
+    markRunning(
+      assistant.turnId ?? "",
+      "row-" + String(options.count - 3),
+      assistant.timestamp,
+    );
+    replaceTail();
+    for (let i = options.count - 2; i < rows.length; i++)
+      rows[i] = { ...rows[i], focusedClass: "pending" };
+    if (!append) driver.start();
+    else {
+      if (params.has("livePiece"))
+        for (const callbacks of subscribers.keys())
+          callbacks.onBlockDelta({
+            ...common,
+            kind: "blockDelta",
+            event: after,
+          });
+      snapshot(undefined, false, { revision: 0, start: options.count - 2 });
+    }
+  }
   const driver = {
+    workerPiece,
+    indexPiece() {
+      for (const callbacks of subscribers.keys())
+        callbacks.onIndexChanged({
+          ...common,
+          kind: "indexChanged",
+          epoch,
+          rowCount: rows.length,
+          indexRevision: 1,
+          changes: [{ type: "appended", entries: rows.slice(-1) }],
+        });
+    },
     startRunning,
+    endSilent,
+    hideSilent() {
+      rows[93] = { ...rows[93], focusedClass: "none", byteLength: 0 };
+      updateRunning(93, 1);
+    },
     startSplit,
     acceptSteer,
     publishRunning,
@@ -673,6 +787,8 @@ export function createResetHost(options: Options) {
     }),
   };
   return {
+    runningAt,
+    lastTime: rows[rows.length - 1].createdAt,
     attach(cb: ChatStreamCallbacks) {
       const focused =
         subscribers.size === 0 ? options.focused : !options.focused;
