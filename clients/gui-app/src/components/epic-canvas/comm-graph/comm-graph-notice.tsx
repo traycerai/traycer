@@ -25,29 +25,32 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
   const isBehind = held.state === "ready" && !commGraphIsShown(held, asked);
   const text = noticeText(isBehind ? "loading" : held.state, asked);
   return (
-    // Between the corners both canvases keep their controls in. The region stays
-    // mounted, so a screen reader hears the line change.
+    // The region stays mounted, so a screen reader hears the line change.
     <div
       role="status"
-      className="pointer-events-none absolute inset-x-12 bottom-2 z-10 flex justify-center"
+      className="@container pointer-events-none absolute inset-x-2 bottom-2 z-10"
     >
       {text === null ? null : (
-        <div
-          data-testid="comm-graph-notice"
-          className="flex items-center gap-2 rounded-md border border-border bg-popover px-2 py-1 text-ui-xs text-popover-foreground shadow-xs"
-        >
-          <span>{text}</span>
-          {held.state !== "failed" ? null : (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              className="pointer-events-auto shrink-0"
-              onClick={held.retry}
-            >
-              Try again
-            </Button>
-          )}
+        // Between the corners both canvases keep their controls in, and over
+        // them where a panel leaves the canvas too narrow for that.
+        <div className="flex justify-center @min-[12rem]:px-10">
+          <div
+            data-testid="comm-graph-notice"
+            className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover px-2 py-1 text-ui-xs text-popover-foreground shadow-xs"
+          >
+            <span className="min-w-0 wrap-break-word">{text}</span>
+            {held.state !== "failed" ? null : (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="pointer-events-auto shrink-0"
+                onClick={held.retry}
+              >
+                Try again
+              </Button>
+            )}
+          </div>
         </div>
       )}
     </div>
