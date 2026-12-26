@@ -3,12 +3,14 @@ import {
   hostChatRecordsSubscribeServerFrameSchemaV113,
   hostChatRecordsSubscribeServerFrameSchemaV114,
   hostChatRecordsSubscribeServerFrameSchemaV115,
+  hostChatRecordsSubscribeServerFrameSchemaV116,
   type ChatRecordRemovalReasonV112,
   type ChatRecordSummaryStreamV114,
-  type ChatRecordSummaryStreamV115,
+  type ChatRecordSummaryStreamV116,
   type ChatRecordWatermark,
   type HostChatRecordsSubscribeServerFrameV114,
   type HostChatRecordsSubscribeServerFrameV115,
+  type HostChatRecordsSubscribeServerFrameV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
@@ -51,10 +53,11 @@ export type ChatRecordDelta =
        * carries the same id with `false`.
        *
        * The parent kind comes from `@1.15`; on an older stream it is absent,
-       * and an absent parent kind reads as `unconfirmed`.
+       * and an absent parent kind reads as `unconfirmed`. `evicted` comes from
+       * `@1.16`; absent, the last list answer's value stands.
        */
       readonly record: ChatRecordSummaryStreamV114 &
-        Partial<Pick<ChatRecordSummaryStreamV115, "parentKind">>;
+        Partial<Pick<ChatRecordSummaryStreamV116, "parentKind" | "evicted">>;
     }
   | {
       readonly kind: "remove";
@@ -107,7 +110,8 @@ type ParsedFrame =
       readonly success: true;
       readonly data:
         | HostChatRecordsSubscribeServerFrameV114
-        | HostChatRecordsSubscribeServerFrameV115;
+        | HostChatRecordsSubscribeServerFrameV115
+        | HostChatRecordsSubscribeServerFrameV116;
     }
   | { readonly success: false };
 
@@ -122,7 +126,7 @@ type ParsedFrame =
  * package, and `prepareStreamSubscribeRequest` declares `min(mine, theirs)` off
  * the registry with no reference to this file.
  */
-export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 15;
+export const CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING = 16;
 
 function parseNegotiatedFrame(
   negotiated: SchemaVersion | null,
@@ -134,7 +138,8 @@ function parseNegotiatedFrame(
   // that old gets the older-Traycer notice instead (`hostRunsOlderTraycer`).
   // `@1.12` is `@1.13` without `firstMessageAt`, which its rows leave absent:
   // read as written. `@1.14` is `@1.15` without `parentKind`, which reads as
-  // `unconfirmed`. Above the ceiling, every schema here is a plain
+  // `unconfirmed`. `@1.15` is `@1.16` without `evicted` and the stamp of the
+  // list without agents. Above the ceiling, every schema here is a plain
   // (non-strict) object, so a newer frame parsed with an older arm would
   // SUCCEED with the new minor's fields stripped - the failure mode that has
   // no symptom. An unsettled handshake (`null`) states no minor at all. A drop
@@ -145,6 +150,9 @@ function parseNegotiatedFrame(
     return { success: false };
   }
   if (negotiated.minor === CHAT_RECORDS_STREAM_PARSED_MINOR_CEILING) {
+    return hostChatRecordsSubscribeServerFrameSchemaV116.safeParse(envelope);
+  }
+  if (negotiated.minor === 15) {
     return hostChatRecordsSubscribeServerFrameSchemaV115.safeParse(envelope);
   }
   if (negotiated.minor === 14) {

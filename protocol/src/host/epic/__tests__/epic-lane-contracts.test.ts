@@ -253,9 +253,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords through by-id minor 17", () => {
+  it("installs epic.listChatRecords through without-agents minor 18", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(17);
+    expect(majorLine.latestMinor).toBe(18);
     expect(Object.keys(majorLine.versions)).toEqual([
       "7",
       "8",
@@ -268,6 +268,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       "15",
       "16",
       "17",
+      "18",
     ]);
     expect(majorLine.versions[7]?.contract.schemaVersion).toEqual({
       major: 1,

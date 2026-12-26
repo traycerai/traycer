@@ -479,12 +479,12 @@ export type ListChatRecordsRequestV13 = z.infer<
  * Required rather than optional: an older host never evicts, so the
  * `@1.3 -> @1.4` upgrade can state `false` as a fact about that peer.
  *
- * LIST-ONLY, like `docResident`: the stream row
- * ({@link chatRecordSummaryStreamV13Schema}) does not carry it, so a consumer
- * keeps the value the last list answer stated across a stream upsert. A drop
- * or a bring-back writes no registry row, so the stream has nothing to say
- * about it; the list's stamp moves instead, and the next poll answers a
- * snapshot.
+ * LIST-ONLY below `host.chatRecords.subscribe@1.16`, like `docResident`: the
+ * stream row does not carry it, so a consumer keeps the value the last list
+ * answer stated across a stream upsert. A drop or a bring-back writes no
+ * registry row; the list's stamp moves instead, and the next poll answers a
+ * snapshot. From `@1.16` the stream row states it too
+ * ({@link chatRecordSummaryStreamV116Schema}).
  */
 export const chatRecordSummaryV14Schema = lazySchema(() =>
   chatRecordSummaryV12Schema.extend({
@@ -960,6 +960,11 @@ export type ChatRecordSummaryV115 = z.infer<typeof chatRecordSummaryV115Schema>;
  * - upsert the row on the stream under the next list revision, with the
  *   row's own `revision` unchanged and the new kind.
  *
+ * Both duties cover the rows of every list a client of the viewer polls, and
+ * an answer to one list does not end them for another's. A row read by id
+ * states the kind as it is when the answer is built, and a client that polls
+ * the list without agents is told nothing of a later change to an agent's.
+ *
  * A client must take `parentKind`, and only that field, from a row whose
  * `revision` equals the one it holds from the same `originHostId`, unless the
  * row says `unconfirmed`: an `unconfirmed` row at an equal revision never
@@ -1258,6 +1263,33 @@ export const chatRecordSummaryStreamV115Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryStreamV115 = z.infer<
   typeof chatRecordSummaryStreamV115Schema
+>;
+
+/**
+ * The `@1.15` stream row plus `evicted`, required, as on the list row
+ * ({@link chatRecordSummaryV14Schema}).
+ *
+ * The whole read's stamp moves when the serving computer drops a chat's
+ * records or brings them back, and tells the client to read that list again.
+ * The stamp of the list without agents does not move for an id all of whose
+ * rows state `agent`, so the computer upserts the agent's row instead, and the
+ * row's own `revision` need not move then.
+ *
+ * So `evicted` is ordered by the frames and not by `revision`. The computer
+ * sends the frames of one row in the order of its changes, and a frame it
+ * sends late carries the row as it is when it is sent. A client takes
+ * `evicted` from every such frame of the row it holds (same owner, id and
+ * `originHostId`), also when the frame's `revision` is equal or lower and the
+ * rest of the row is not taken. It takes it from an answer only when it has
+ * applied no frame of the row since the request left. Once a connection has
+ * ended, the client applies no frame of it any more: the read that follows the
+ * next connect is newer.
+ */
+export const chatRecordSummaryStreamV116Schema = lazySchema(() =>
+  chatRecordSummaryStreamV115Schema.safeExtend({ evicted: z.boolean() }),
+);
+export type ChatRecordSummaryStreamV116 = z.infer<
+  typeof chatRecordSummaryStreamV116Schema
 >;
 
 /**
@@ -1898,6 +1930,72 @@ export const hostChatRecordsSubscribeV115 = defineStreamRpcContract({
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
 
+/**
+ * `host.chatRecords.subscribe@1.16`: the `@1.15` frames, the chat row adding
+ * the required `evicted`, and `upsert` and `remove` adding
+ * `listRevisionWithoutAgents`.
+ *
+ * `listRevisionWithoutAgents` is the stamp of the list without agents
+ * ({@link listChatRecordsSelectV118Schema}) after the change the frame
+ * carries, as `listRevision` is the whole read's. Within one `epoch` it never
+ * goes back from one frame to the next. A client reads the one of the list it
+ * polls.
+ *
+ * What the client holds only through a read by id is not in its list. A frame
+ * concerns the list without agents when it is
+ *
+ * - an `upsert` whose row does not state `chatKind: "agent"`;
+ * - an `upsert` of an id that is in the list the client holds;
+ * - a `remove` of a row that is in that list: same owner, id and
+ *   `originHostId`. The id alone is not enough.
+ *
+ * Against the stamp the client holds:
+ *
+ * - a frame that concerns the list states the next stamp: same `epoch`,
+ *   `revision` one higher. The client applies it and moves its stamp. A row
+ *   that states `agent` takes its id out of the list, with every row of it;
+ * - a frame that does not concern the list states the same stamp. Nothing in
+ *   the list changed;
+ * - anything else is a gap, and the client reads the list again. So is a frame
+ *   that concerns the list and that the client did not apply.
+ *
+ * That a frame carries the next stamp is therefore not enough: when it does
+ * not concern the list, the client missed a change that does.
+ *
+ * This holds because the computer moves the stamp by one for nothing but a
+ * change that one frame carries whole. {@link listChatRecordsResponseV118Schema}
+ * says when it moves it by more. The epoch `"unstamped"` is always a gap: the
+ * computer can state no stamp, and no list answer carries it.
+ *
+ * A frame of an agent the client does not hold can make it read that chat by
+ * id. The client does not take the row from the frame.
+ */
+export const hostChatRecordsSubscribeServerFrameSchemaV116 = lazySchema(() => {
+  const [upsert, remove, pong] =
+    hostChatRecordsSubscribeServerFrameSchemaV115.options;
+  return z
+    .discriminatedUnion("kind", [
+      upsert.extend({
+        listRevisionWithoutAgents: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV116Schema,
+      }),
+      remove.extend({ listRevisionWithoutAgents: recordListRevisionSchema }),
+      pong,
+    ])
+    .superRefine(refineChatUpsertEnvelope);
+});
+export type HostChatRecordsSubscribeServerFrameV116 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV116
+>;
+
+export const hostChatRecordsSubscribeV116 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 16 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV116,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
 // ─── `epic.listChatRecords@1.17` - reading chats by id ──────────────────────
 //
 // The whole read (no `select`) is unchanged: every row, under its stamp. A
@@ -2012,22 +2110,7 @@ export const listChatRecordsResponseV117Schema = lazySchema(() =>
         undecided: listChatRecordsAnsweredIdsSchema,
       }),
     ])
-    .superRefine((response, context) => {
-      if (response.kind !== "rows") return;
-      const named = idsNamedByRows(response);
-      if (named.length > LIST_CHAT_RECORDS_MAX_IDS) {
-        context.addIssue({
-          code: "custom",
-          message: "A rows answer names at most as many ids as a request may.",
-        });
-      }
-      if (new Set(named).size !== named.length) {
-        context.addIssue({
-          code: "custom",
-          message: "A rows answer names each chat id once.",
-        });
-      }
-    }),
+    .superRefine(refineRowsAnswer),
 );
 export type ListChatRecordsResponseV117 = z.infer<
   typeof listChatRecordsResponseV117Schema
@@ -2039,18 +2122,41 @@ export type ChatRecordRowsAnswer = Extract<
   { kind: "rows" }
 >;
 
-function idsNamedByRows(answer: {
+interface RowsAnswerParts {
+  readonly kind: "rows";
   readonly chats: ReadonlyArray<{ readonly chatId: string }>;
   readonly absent: readonly string[];
   readonly notChat: readonly string[];
   readonly undecided: readonly string[];
-}): readonly string[] {
+}
+
+function idsNamedByRows(answer: RowsAnswerParts): readonly string[] {
   return [
     ...answer.chats.map((row) => row.chatId),
     ...answer.absent,
     ...answer.notChat,
     ...answer.undecided,
   ];
+}
+
+function refineRowsAnswer(
+  response: RowsAnswerParts | { readonly kind: "snapshot" | "unchanged" },
+  ctx: z.RefinementCtx,
+): void {
+  if (response.kind !== "rows") return;
+  const named = idsNamedByRows(response);
+  if (named.length > LIST_CHAT_RECORDS_MAX_IDS) {
+    ctx.addIssue({
+      code: "custom",
+      message: "A rows answer names at most as many ids as a request may.",
+    });
+  }
+  if (new Set(named).size !== named.length) {
+    ctx.addIssue({
+      code: "custom",
+      message: "A rows answer names each chat id once.",
+    });
+  }
 }
 
 /**
@@ -2074,3 +2180,152 @@ export function rowsAnswerForIds(
     ? parsed.data
     : null;
 }
+
+// ─── `epic.listChatRecords@1.18` - the list without agents ──────────────────
+//
+// A task can hold any number of agents. `without-agents` reads the list of its
+// other chats, under a stamp of its own, and a caller reads the agents it
+// shows by id.
+
+/**
+ * The first `epic.listChatRecords` minor that serves the `without-agents`
+ * select. A floor a caller compares the negotiated minor against, so it stays
+ * a literal.
+ */
+export const CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR = 18;
+
+/**
+ * The `@1.18` select: `ids` as at `@1.17`, or `without-agents`, the whole read
+ * without the task's agents.
+ *
+ * `without-agents` decides by id. An id is left out, with all its rows, when
+ * the row that wins it states `chatKind: "agent"`. Every other id keeps all
+ * the rows the whole read has of it, so a row that lost can be an agent's. A
+ * row that states no kind is not an agent's.
+ */
+export const listChatRecordsSelectV118Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...listChatRecordsSelectSchema.options,
+    z.object({ kind: z.literal("without-agents") }),
+  ]),
+);
+export type ListChatRecordsSelectV118 = z.infer<
+  typeof listChatRecordsSelectV118Schema
+>;
+
+/**
+ * The `@1.18` request. `without-agents` takes a `knownRevision`, the stamp of
+ * an earlier answer to the same select. `ids` still takes none.
+ *
+ * A caller sends `without-agents` only at
+ * {@link CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR} or above. The `@1.17` schema
+ * refuses it, and a peer below that never sees `select` and answers the whole
+ * read.
+ */
+export const listChatRecordsRequestV118Schema = lazySchema(() =>
+  listChatRecordsRequestV13Schema
+    .extend({ select: listChatRecordsSelectV118Schema.optional() })
+    .refine(
+      (request) =>
+        request.select?.kind !== "ids" || request.knownRevision === null,
+      {
+        path: ["knownRevision"],
+        message: "A request for ids carries `knownRevision: null`.",
+      },
+    ),
+);
+export type ListChatRecordsRequestV118 = z.infer<
+  typeof listChatRecordsRequestV118Schema
+>;
+
+const appliedSelectShape = {
+  appliedSelect: lazySchema(() => z.literal("without-agents").optional()),
+} as const;
+
+/**
+ * The `@1.18` response: the `@1.17` arms, `snapshot` and `unchanged` adding
+ * `appliedSelect`. It is `"without-agents"` on the answer to that select and
+ * absent on every other. Without it the answer is of the whole read, whatever
+ * the caller asked for.
+ *
+ * The stamp of the list without agents never equals one of the whole read, so
+ * a `knownRevision` of one list is never answered `unchanged` for the other. A
+ * quiet write sends no frame. To a row that states `agent` it moves no part of
+ * the stamp, and to any other it moves `touchRevision` alone, as on the whole
+ * read ({@link recordListStampSchema}). For any other change its `revision`:
+ *
+ * - moves by one for a change that one stream frame carries whole: a change to
+ *   an id that has at most one row, before and after, and that is in the list
+ *   before or after. A chat that moves to another computer is two such changes,
+ *   a `remove` and an `upsert`. The computer may drop a frame that a later one
+ *   overtook before it was sent: the later one is then a gap to the client. A
+ *   frame that makes its row an agent's is dropped only for a later frame of
+ *   the same row;
+ * - does not move for a change that a stream frame carries to an id all of
+ *   whose rows state `agent`, before and after;
+ * - moves by more than one, or takes a new epoch, for everything else. That is
+ *   every change that no frame carries, whatever it changed. It is also every
+ *   change to an id that has several rows, before or after, one of which does
+ *   not state `agent`: the frame of one row does not say which of them wins.
+ *   This holds while an agent's row wins and the id is outside the list, too.
+ *   Two rows are several when their owner or their `originHostId` differs.
+ *
+ * So a caller owes a read by id to every agent it holds, has a read out for, or
+ * still wants to show after an `absent`:
+ *
+ * - after a `snapshot` of this list whose `epoch` or `revision` is not that of
+ *   the answer before it;
+ * - after every connect of `host.chatRecords.subscribe`, since a frame lost
+ *   before it leaves no trace in the stamp, and after a frame it received and
+ *   could not parse;
+ * - with a poll of this list that brings any other `snapshot`, or while it has
+ *   no such stream open at `@1.16` or above with the server that answers it,
+ *   since nothing else tells it of every change. Such a poll adds nothing for
+ *   an id whose read is out, or that an earlier poll still owes one.
+ *
+ * And to every id it has a read out for when such a stream closes: a change
+ * after the answer was made may reach it in no frame. That read leaves with the
+ * next poll or after the next connect.
+ *
+ * And to an id outside the list that it wants to show:
+ *
+ * - after an `upsert` of the id that is not of a row it holds: it holds none,
+ *   or one of another owner or `originHostId`. The row, its `evicted` or which
+ *   row wins can have changed;
+ * - after a `remove` of the row it held. Another row of the id may win now, and
+ *   no frame says so.
+ *
+ * A read is owed until a request that left after its cause is answered. A
+ * request that failed is no answer: the caller sends those ids again after its
+ * next answered poll. `undecided` is one, since the server moves the stamp when
+ * it can say more ({@link listChatRecordsResponseV117Schema}).
+ *
+ * For an id outside the list, the row a read by id brings replaces every row
+ * the caller holds of it, and `absent` ends the row on the caller's screen: the
+ * chat can no longer be shown. That is not proof of deletion, so nothing stored
+ * changes, and a later frame or notice of the id reads it again. `undecided`
+ * and a failed read leave the row as it is.
+ *
+ * A frame that arrives after the request left is newer than the answer. The
+ * answer then neither ends a row the frame brought nor brings back one it
+ * removed. While the id is still owed a read, the caller takes the row an
+ * answer brings, and reads an `absent` or a `notChat` as `undecided`.
+ *
+ * `touched` names only rows that do not state `agent`, so the `updatedAt` a
+ * caller holds of an agent is the one its last frame or read by id brought. A
+ * patch names no `originHostId`, so one can match an agent's row by the id it
+ * shares: a caller applies a patch only to a row that does not state `agent`.
+ */
+export const listChatRecordsResponseV118Schema = lazySchema(() => {
+  const [snapshot, unchanged, rows] = listChatRecordsResponseV117Schema.options;
+  return z
+    .discriminatedUnion("kind", [
+      snapshot.extend(appliedSelectShape),
+      unchanged.extend(appliedSelectShape),
+      rows,
+    ])
+    .superRefine(refineRowsAnswer);
+});
+export type ListChatRecordsResponseV118 = z.infer<
+  typeof listChatRecordsResponseV118Schema
+>;
