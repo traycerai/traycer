@@ -1,5 +1,9 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { PendingSubmittedDraftDelete } from "@/stores/composer/composer-draft-store";
+import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
+import {
+  composerDraftIsDirty,
+  type PendingSubmittedDraftDelete,
+} from "@/stores/composer/composer-draft-store";
 import type { DraftsListResponseV22 } from "@traycer/protocol/host/drafts/schemas";
 import type { DraftTarget } from "@traycer/protocol/persistence/draft/schemas";
 import {
@@ -498,6 +502,14 @@ export class DraftMirrorSession {
   private readonly checkedComposers = new Set<string>();
   private readingComputer = false;
   private readonly unavailableComposers = new Set<string>();
+  /** An unanswered save may be the next row we read back from this store. */
+  private readonly unansweredComposers = new Map<
+    string,
+    {
+      readonly generation: number;
+      readonly write: Extract<DraftWrite, { kind: "chat-composer" }>;
+    }
+  >();
 
   composerOpened(draftId: string): void {
     this.checkedComposers.delete(draftId);
@@ -1269,6 +1281,15 @@ export class DraftMirrorSession {
   private forgetStore(): void {
     // The replacement store may have reused the same revision number.
     // Only a fresh listing or a create check can give this edit a new base.
+    if (this.listedStoreId !== null && !this.keptInCloud()) {
+      for (const { draftId, replica } of this.sink.heldDraftsForHost(
+        this.hostId,
+      )) {
+        if (!replica && composerDraftIsDirty(draftId))
+          this.unavailableComposers.add(draftId);
+      }
+    }
+    this.unansweredComposers.clear();
     for (const draftId of this.unavailableComposers) {
       if (this.sink.isDirty(draftId) && !this.writeIsRetired(draftId))
         this.countFrom(draftId, 0);
@@ -2133,6 +2154,47 @@ export class DraftMirrorSession {
     this.checkedComposers.add(draftId);
   }
 
+  private acknowledgeUnansweredSave(
+    draftId: string,
+    waiting: DraftDocument | DraftListTombstone,
+    current: () => boolean,
+  ): boolean {
+    const attempt = this.unansweredComposers.get(draftId);
+    if (attempt && waiting.revision > attempt.write.revision) {
+      this.unansweredComposers.delete(draftId);
+      // The person may have removed text since this save. Acknowledge only
+      // its generation so the retry sends the later edit without rejoining it.
+      if (
+        "kind" in waiting &&
+        waiting.kind === "chat-composer" &&
+        waiting.origin === "own" &&
+        waiting.ownerHostId === this.hostId &&
+        waiting.revision === attempt.write.revision + 1 &&
+        waiting.target.epicId === attempt.write.target.epicId &&
+        waiting.target.chatId === attempt.write.target.chatId &&
+        sameDraftHostContent(
+          waiting.portable.content,
+          attempt.write.portable.content,
+        ) &&
+        this.sink.rememberOwnComposer &&
+        current()
+      ) {
+        this.sink.rememberOwnComposer({
+          draftId,
+          savedContent: waiting.portable.content,
+          hostRevision: waiting.revision,
+          ownerHostId: waiting.ownerHostId,
+          collectedGeneration: attempt.generation,
+        });
+        this.savedHere.set(draftId, waiting.revision);
+        this.waitingComposers.delete(draftId);
+        if (this.sink.isDirty(draftId)) this.scheduleRetry(draftId);
+        return true;
+      }
+    }
+    return false;
+  }
+
   private async reconcileWaiting(
     draftId: string,
     signal: AbortSignal,
@@ -2141,6 +2203,7 @@ export class DraftMirrorSession {
     if (!waiting) return;
     const current = () =>
       this.isCurrentWrite(signal) && !this.writeIsRetired(draftId);
+    if (this.acknowledgeUnansweredSave(draftId, waiting, current)) return;
     await this.sink.reconcileComposer?.(
       draftId,
       "kind" in waiting ? waiting : null,
@@ -2224,12 +2287,43 @@ export class DraftMirrorSession {
       this.noteDirty(draftId);
       return null;
     }
-    return this.rpc.upsert(
-      prepared,
-      signal,
-      entry.supersedesRevision ?? null,
-      checkedStoreId,
-    );
+    return this.savePrepared(entry, prepared, signal, checkedStoreId);
+  }
+
+  private async savePrepared(
+    entry: CollectedWrite,
+    prepared: DraftWrite,
+    signal: AbortSignal,
+    checkedStoreId: string | null,
+  ): Promise<DraftsUpsertResponse> {
+    const { draftId } = prepared;
+    const storeId = this.listedStoreId;
+    try {
+      const response = await this.rpc.upsert(
+        prepared,
+        signal,
+        entry.supersedesRevision ?? null,
+        checkedStoreId,
+      );
+      if (storeId === this.listedStoreId)
+        this.unansweredComposers.delete(draftId);
+      return response;
+    } catch (error: unknown) {
+      if (
+        prepared.kind === "chat-composer" &&
+        (checkedStoreId !== null || this.keptInCloud()) &&
+        storeId === this.listedStoreId &&
+        this.isCurrentWrite(signal) &&
+        !this.writeIsRetired(draftId) &&
+        draftSaveRefusal(error, this.keptInCloud()) === null
+      ) {
+        this.unansweredComposers.set(draftId, {
+          write: prepared,
+          generation: entry.generation,
+        });
+      }
+      throw error;
+    }
   }
 
   /** No suspension between this check and dispatch of an allowed save. */
@@ -2350,7 +2444,19 @@ export class DraftMirrorSession {
           return;
         }
         if (this.isCurrentWrite(signal))
-          await this.acceptSaveRefusal(latest, refusal, signal);
+          await this.acceptSaveRefusal(latest, refusal, signal).catch(
+            (failure: unknown) => {
+              if (!this.isCurrentWrite(signal)) return;
+              appLogger.warn(
+                "[draft-mirror] could not reconcile refused save",
+                {
+                  error: describeLogError(failure),
+                },
+              );
+              if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId))
+                this.scheduleRetry(draftId);
+            },
+          );
         return;
       }
       appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {

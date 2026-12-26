@@ -28,6 +28,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
+import * as draftBlobTransport from "@/lib/drafts/draft-blob-transport";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import {
   draftKindRigs,
@@ -117,6 +118,7 @@ class FakeComputer {
   readonly deletes: string[] = [];
   readonly checkedDeletes: CheckedDraftCommand[] = [];
   refusesUpserts = false;
+  loseNextUpsertReply = false;
   /** What an upsert waits for before it is answered. */
   answersAfter: Promise<void> = Promise.resolve();
   private save(params: unknown, options: unknown) {
@@ -150,6 +152,10 @@ class FakeComputer {
       ...this.rows.filter((row) => row.draftId !== draft.draftId),
       draft,
     ];
+    if (this.loseNextUpsertReply) {
+      this.loseNextUpsertReply = false;
+      return Promise.reject(new Error("lost upsert reply"));
+    }
     return this.answersAfter.then(() => ({ draft }));
   }
   readonly client = withDraftTestRequestMethods({
@@ -691,6 +697,115 @@ describe("an open composer while its draft is being listed", () => {
     ]);
     expect(editor.state.doc.textContent).toBe("one new two three!");
   });
+
+  it.each([5, 2])(
+    "reconciles a dirty composer when a replacement store reuses revision %i",
+    async (revision) => {
+      negotiateComputerDraftMethods(1);
+      const draftId = "draft-edit-race";
+      computer.rows = [COMPOSER.document(draftId, revision, "one two three")];
+      const session = await openOnComputer();
+      const editor = await mountComposer();
+      typeAtEnd(editor, "!");
+
+      computer.storeId = "d67085dc-ba13-4c87-889b-391e70ef1523";
+      computer.rows = [
+        COMPOSER.document(draftId, revision, "one new two three"),
+      ];
+      await session.refresh();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(computer.upsertRequests[0]).toMatchObject({
+        storeId: computer.storeId,
+        expectedRevision: revision,
+      });
+      expect(computer.upserts.at(-1)).toMatchObject({
+        portable: { content: typed("one new two three!") },
+      });
+      expect(editor.state.doc.textContent).toBe("one new two three!");
+    },
+  );
+
+  it("retries a checked conflict after image prefetch throws without an unhandled rejection", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    await openOnComputer();
+    const editor = await mountComposer();
+    const incoming = COMPOSER.document(draftId, 2, "one new two three");
+    if (incoming.kind !== "chat-composer") throw new Error("fixture kind");
+    computer.rows = [
+      {
+        ...incoming,
+        portable: { ...incoming.portable, blobHashes: ["a".repeat(64)] },
+      },
+    ];
+    const prefetch = vi
+      .spyOn(draftBlobTransport, "readDraftBlobsIntoLocalStore")
+      .mockRejectedValueOnce(new Error("temporary image prefetch failure"))
+      .mockResolvedValue(new Map());
+
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(prefetch).toHaveBeenCalled();
+    expect(computer.upsertAttempts).toHaveLength(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(computer.upsertAttempts.length).toBeGreaterThan(1);
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    prefetch.mockRestore();
+  });
+
+  it.each([
+    {
+      label: "create hello then replace it with goodbye",
+      initial: "hello",
+      replacement: "goodbye",
+      existing: false,
+    },
+    {
+      label: "update one two three! then replace it with one two four",
+      initial: "one two three!",
+      replacement: "one two four",
+      existing: true,
+    },
+  ])(
+    "does not restore text from a lost save reply when the user replaces it: $label",
+    async ({ initial, replacement, existing }) => {
+      negotiateComputerDraftMethods(1);
+      const draftId = "draft-edit-race";
+      if (existing)
+        computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+      await openOnComputer();
+      const editor = await mountComposer();
+      computer.loseNextUpsertReply = true;
+      if (existing) typeAtEnd(editor, "!");
+      else
+        act(() => {
+          editor.commands.setContent(initial);
+        });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(computer.rows.map(COMPOSER.textOf)).toEqual([initial]);
+
+      act(() => {
+        editor.commands.setContent(replacement);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+
+      expect(editor.state.doc.textContent).toBe(replacement);
+      expect(computer.rows.map(COMPOSER.textOf)).toEqual([replacement]);
+    },
+  );
 
   async function openEditor() {
     cloud.put(COMPOSER.document("draft-edit-race", 1, "one two three"));
