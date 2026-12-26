@@ -345,6 +345,7 @@ test.describe("communication graph transport bar over part of a log", () => {
 
     await pressOn(page, 15);
     await expect(liveButton(page)).toHaveAccessibleName(/ Follow live$/);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await liveButton(page).hover();
     await expect(page.getByRole("tooltip")).toHaveText("Follow live");
   });
