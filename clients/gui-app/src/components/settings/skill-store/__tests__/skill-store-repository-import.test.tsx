@@ -129,7 +129,7 @@ describe("Add skill from a repository", () => {
     expect(findButton.hasAttribute("disabled")).toBe(false);
   });
 
-  it("scans a public branch repo, disables Already here and reserved traycer- skills, presets Applies to, starts the setting on Auto-update, and highlights all imported rows", async () => {
+  it("scans a public branch repo, ticks and locks Already here skills, disables reserved traycer- ones, presets Applies to, starts the setting on Auto-update, and highlights all imported rows", async () => {
     const shell = new SkillStoreShell();
     shell.newSkillsMode = "supervised";
     shell.onRepositoryScan = () =>
@@ -230,12 +230,34 @@ describe("Add skill from a repository", () => {
     expect(deployBox.getAttribute("aria-checked")).toBe("true");
     expect(deployBox.hasAttribute("disabled")).toBe(false);
     expect(prBox.getAttribute("aria-checked")).toBe("true");
-    expect(existingBox.getAttribute("aria-checked")).toBe("false");
+    expect(existingBox.getAttribute("aria-checked")).toBe("true");
     expect(existingBox.hasAttribute("disabled")).toBe(true);
     expect(within(dialog).getByText("Already here")).toBeTruthy();
     expect(reservedBox.getAttribute("aria-checked")).toBe("false");
     expect(reservedBox.hasAttribute("disabled")).toBe(true);
     expect(within(dialog).getByText("Reserved name")).toBeTruthy();
+    // jsdom draws no opacity, so the rows are compared: the one that is here is
+    // as strong as one that can be ticked, and the reserved one is not.
+    const opacityOf = (box: HTMLElement) =>
+      [...(box.closest("label")?.classList ?? [])].filter((name) =>
+        name.startsWith("opacity-"),
+      );
+    expect(opacityOf(existingBox)).toEqual(opacityOf(deployBox));
+    expect(opacityOf(reservedBox)).not.toEqual(opacityOf(deployBox));
+
+    // The one that is here is not counted, and the header's box leaves it be.
+    const found = within(dialog).getByRole("group", { name: "Skills found" });
+    expect(within(found).getByText("2 of 2")).toBeTruthy();
+    await user.click(
+      within(found).getByRole("checkbox", { name: "Clear selection" }),
+    );
+    expect(within(found).getByText("0 of 2")).toBeTruthy();
+    expect(existingBox.getAttribute("aria-checked")).toBe("true");
+    await user.click(
+      within(found).getByRole("checkbox", { name: "Select all" }),
+    );
+    expect(within(found).getByText("2 of 2")).toBeTruthy();
+    expect(existingBox.getAttribute("aria-checked")).toBe("true");
 
     // Applies to defaults to All of Acme, not Everywhere.
     expect(
@@ -293,6 +315,43 @@ describe("Add skill from a repository", () => {
     ).toBe(true);
     expect(
       (await findListRow("pr-checklist")).className.includes("skill-row-added"),
+    ).toBe(true);
+  });
+
+  it("shows every box ticked and locked, the header's too, where each skill found is here already", async () => {
+    const shell = new SkillStoreShell();
+    shell.onRepositoryScan = () =>
+      answered({
+        ...SCANNED_DEPLOY_CHECKS,
+        skills: SCANNED_DEPLOY_CHECKS.skills.map((skill) => ({
+          ...skill,
+          alreadyHere: true,
+        })),
+      });
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+
+    await submitRepoInput(user, dialog, "acme/skills");
+
+    const found = await within(dialog).findByRole("group", {
+      name: "Skills found",
+    });
+    expect(
+      within(found)
+        .getAllByRole("checkbox")
+        .map((box) => [
+          box.getAttribute("aria-checked"),
+          box.hasAttribute("disabled"),
+        ]),
+    ).toEqual([
+      ["true", true],
+      ["true", true],
+    ]);
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "Add 0 skills" })
+        .hasAttribute("disabled"),
     ).toBe(true);
   });
 

@@ -636,6 +636,7 @@ function SkillsFound(props: {
           <SelectAll
             tickedCount={ticked.size}
             tickableCount={Math.min(coming, MAX_IMPORT_SELECTION)}
+            allHere={skills.every(({ alreadyHere }) => alreadyHere)}
             disabled={props.disabled}
             onChange={(all) =>
               onTicked(all ? tickedAtFirst(skills) : new Set())
@@ -674,7 +675,9 @@ function SkillsFound(props: {
                 <FoundSkillWords skill={skill} />
               </div>
             );
-          const checked = ticked.has(skill.name);
+          // One that is here is ticked and stays so: it is not among the
+          // `ticked`, which are what the import adds.
+          const checked = skill.alreadyHere || ticked.has(skill.name);
           const disabled =
             !comes(skill) || props.disabled || (full && !checked);
           const checkboxId = `${baseId}-${skill.name}`;
@@ -685,8 +688,9 @@ function SkillsFound(props: {
               className={cn(
                 "flex items-start gap-2.5 px-3 py-2.5 text-left",
                 disabled
-                  ? "cursor-default opacity-65"
+                  ? "cursor-default"
                   : "cursor-pointer hover:bg-foreground/3",
+                disabled && !skill.alreadyHere && "opacity-65",
               )}
             >
               <Checkbox
@@ -725,6 +729,8 @@ function UnreadableSkills(props: {
 function SelectAll(props: {
   readonly tickedCount: number;
   readonly tickableCount: number;
+  /** Each of them is in the environment, so all are ticked and none can be. */
+  readonly allHere: boolean;
   readonly disabled: boolean;
   readonly onChange: (all: boolean) => void;
 }): ReactNode {
@@ -741,7 +747,9 @@ function SelectAll(props: {
       {/* The tooltip's own state would take the place of the box's, which draws its fill. */}
       <span className="flex shrink-0">
         <Checkbox
-          checked={headerCheckboxState(tickableCount, tickedCount)}
+          checked={
+            props.allHere || headerCheckboxState(tickableCount, tickedCount)
+          }
           disabled={props.disabled || tickableCount === 0}
           aria-label={label}
           onCheckedChange={() => props.onChange(!anyTicked)}
