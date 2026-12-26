@@ -35,9 +35,9 @@ interface FollowedArtifact {
 }
 
 /**
- * The artifact as this device draws it, or `null` once it is gone. Where the
- * tile reads the task through the index lane, that is the row pin the tile
- * holds, with this device's writes in flight drawn over it as the projection
+ * The current artifact, or `null` while withheld or gone. Where the tile
+ * reads the task through the index lane, that is its pin answered in the
+ * present confirmation, with this device's writes drawn over it as the projection
  * carries its overlay: a rename commits before the pin answers it, and the
  * follow must not take its own committed title for somebody else's. Every
  * reader below goes through this so the enqueue-time follow check and the
@@ -54,6 +54,7 @@ function readArtifact(
       state.artifacts.byId[artifactId];
     return { title, kind, createdManually, identity: { kind, createdAt } };
   }
+  if (!indexSession.pinAnswerConfirmed(artifactId)) return null;
   const view = readArtifactPin(indexSession, artifactId, "row");
   if (view.state !== "live") return null;
   const { title, kind, createdManually } = drawnIndexArtifact(

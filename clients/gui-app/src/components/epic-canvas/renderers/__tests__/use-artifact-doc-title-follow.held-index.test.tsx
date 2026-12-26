@@ -25,6 +25,7 @@ import {
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useArtifactDocTitleFollow } from "../use-artifact-doc-title-follow";
@@ -222,6 +223,54 @@ afterEach(() => {
 });
 
 describe("the title follow across a hold of the task's index", () => {
+  it("keeps the heading edit deferred when a transient title is the only pin after the hold", async () => {
+    const wire = vi.spyOn(MockHostMessenger.prototype, "request");
+    const editor = await openTile();
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("no index session");
+    vi.useFakeTimers();
+
+    hold();
+    act(() => rig.lane.upsert([specEntry("Transient peer title")]));
+    expect(readArtifactPin(session, "t", "row")).toMatchObject({
+      state: "live",
+      row: { artifact: { title: "Transient peer title" } },
+    });
+    const subscription = rig.lane.session;
+    const deliver = subscription.deliver.bind(subscription);
+    const delayed: Parameters<typeof deliver>[0][] = [];
+    vi.spyOn(subscription, "deliver").mockImplementation((frame) => {
+      if (frame.kind === "pins") delayed.push(frame);
+      else deliver(frame);
+    });
+    act(() => rig.lane.upsert([specEntry(DEFAULT_TITLE)]));
+    standAgain();
+    expect(session.pinAnswerConfirmed("t")).toBe(false);
+    expect(readArtifactPin(session, "t", "row")).toMatchObject({
+      state: "live",
+      row: { artifact: { title: "Transient peer title" } },
+    });
+    type(editor, "Hello");
+    expect(renamesSent(wire.mock.calls)).toEqual([]);
+
+    expect(delayed.length).toBeGreaterThan(0);
+    act(() => {
+      for (const frame of delayed.splice(0)) deliver(frame);
+    });
+    expect(session.pinAnswerConfirmed("t")).toBe(true);
+    expect(readArtifactPin(session, "t", "row")).toMatchObject({
+      state: "live",
+      row: { artifact: { title: DEFAULT_TITLE } },
+    });
+    await wait(2000);
+    vi.useRealTimers();
+
+    await waitFor(() =>
+      expect(renamesSent(wire.mock.calls)).toEqual([renameTo("Hello")]),
+    );
+  });
+
   it("sends one rename for a heading typed while the index stands", async () => {
     const wire = vi.spyOn(MockHostMessenger.prototype, "request");
     const editor = await openTile();

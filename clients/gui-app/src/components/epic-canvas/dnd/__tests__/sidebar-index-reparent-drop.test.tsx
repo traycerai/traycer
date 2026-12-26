@@ -440,6 +440,41 @@ describe("a sidebar move on a task read through the index lane", () => {
     ).toMatchObject({ artifact: { parentId: "k" } });
   }
 
+  it("admits a destination already listed at its new location before the Move receipt", async () => {
+    const { seam, sidebar } = await openTask();
+    const { session, lane } = seam.records;
+    const first = await queueMove(seam, "p2", "k");
+    await vi.waitFor(() => expect(seam.requests).toHaveLength(1));
+    act(() => {
+      lane.upsert([folderOf("p2", "k")]);
+      seam.records.settle();
+    });
+    sidebar.draw(WHOLE);
+    expect(session.pinAnswerConfirmed("p2")).toBe(true);
+    expect(
+      confirmedLevelArtifact(session.store.getState(), "p2")?.parentId,
+    ).toBe("k");
+    expect(
+      readSidebarIndexRow({ tabId: TAB, session, artifactId: "p2" }),
+    ).toMatchObject({ artifact: { parentId: "k" } });
+    expect(seam.commandOf(first).state).toBe("pending");
+
+    commitSidebarReparentDrop(dropOf("kd", "b"));
+    await settled(seam);
+
+    expect(seam.enqueued).toHaveLength(2);
+    expect(reparentRequests(seam)).toMatchObject([{ artifactId: "p2" }]);
+    seam.requests[0].answer(COMMITTED_AT_SEAM);
+    expect(
+      await seam.handle.store.getState().waitForWriteCommand(first),
+    ).toMatchObject({ state: "committed" });
+    await settled(seam);
+    expect(reparentRequests(seam)).toMatchObject([
+      { artifactId: "p2" },
+      { artifactId: "kd", parentId: "b" },
+    ]);
+  });
+
   it.each([
     { path: "destination", source: "kd", target: "b" },
     { path: "source", source: "s", target: "e" },

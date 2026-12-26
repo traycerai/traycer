@@ -1,7 +1,10 @@
 /** Going back to a closed artifact tab while the task's index is held. */
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
   InIndexLaneTask,
@@ -16,6 +19,7 @@ import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { queryClient } from "@/lib/query-client";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
@@ -149,6 +153,45 @@ afterEach(() => {
 });
 
 describe("going back to a closed artifact tab", () => {
+  it("reopens a preserved tab when the only deletion answer predates the current confirmation", async () => {
+    const lane = await openedTask();
+    const tab = closeOneArtifactTab();
+    const controller = getEpicSessionController();
+    const session = controller.readArtifactIndexSession(TASK_EPIC_ID);
+    if (session === null) throw new Error("the index has not opened");
+    const release = session.acquirePin(CLOSED.id, "row");
+    try {
+      await waitFor(() =>
+        expect(readArtifactPin(session, CLOSED.id, "row").state).toBe("live"),
+      );
+      onTheLane(() => lane.remove([markerOf(CLOSED.id)]));
+      await waitFor(() => {
+        expect(readArtifactPin(session, CLOSED.id, "row").state).toBe(
+          "deleted",
+        );
+        expect(session.pinAnswerConfirmed(CLOSED.id)).toBe(true);
+      });
+      await hold(lane);
+      const subscription = lane.session;
+      const deliver = subscription.deliver.bind(subscription);
+      vi.spyOn(subscription, "deliver").mockImplementation((frame) => {
+        if (frame.kind !== "pins") deliver(frame);
+      });
+      onTheLane(() => lane.upsert([entryOf(CLOSED.id, {})]));
+      await standAgain(lane);
+      expect(controller.readArtifactIndexSession(TASK_EPIC_ID)).toBe(session);
+      expect(session.pinAnswerConfirmed(CLOSED.id)).toBe(false);
+      expect(readArtifactPin(session, CLOSED.id, "row").state).toBe("deleted");
+      expect(tab.saved()).toEqual(CLOSED);
+
+      tab.back();
+
+      expect(tab.openTile()).toEqual(CLOSED);
+    } finally {
+      release();
+    }
+  });
+
   it("reopens it while the index stands", async () => {
     await openedTask();
     const tab = closeOneArtifactTab();

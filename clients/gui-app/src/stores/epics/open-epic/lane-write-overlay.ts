@@ -921,12 +921,20 @@ export function createLaneWriteOverlay(
       )
         continue;
       if (
-        path.some(
-          (link) =>
-            mutation.nodeId === link.artifactId &&
-            mutation.parentId === link.parentId &&
-            sameLaneIdentity(identity, link.identity),
-        )
+        path.some((link) => {
+          if (
+            mutation.nodeId !== link.artifactId ||
+            mutation.parentId !== link.parentId ||
+            !sameLaneIdentity(identity, link.identity)
+          )
+            return false;
+          const answer = records.identityAnswer(link.artifactId, link.identity);
+          return (
+            answer === null ||
+            answer === "refuted" ||
+            answer.parentId !== link.parentId
+          );
+        })
       )
         return true;
     }

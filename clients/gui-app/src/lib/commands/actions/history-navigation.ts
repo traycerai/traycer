@@ -378,11 +378,10 @@ function preservedTileIsLive(
   const isArtifact = isEpicArtifactKind(preserved.node.type);
   let hasLiveRecord: (id: string) => boolean = () => true;
   if (indexSession !== null && isArtifact) {
-    // Where the task is read through the index lane, an artifact's pin says
-    // whether it is gone. Only a deletion refuses the restore: refusing drops
-    // the preserved tile for good, while restoring one whose artifact no
-    // longer exists shows it saying so.
+    // A deletion from the present confirmation is the only pin answer that
+    // discards the preserved tile.
     hasLiveRecord = (id) =>
+      !indexSession.pinAnswerConfirmed(id) ||
       readArtifactPin(indexSession, id, "row").state !== "deleted";
   } else if (
     epicHandle !== null &&
