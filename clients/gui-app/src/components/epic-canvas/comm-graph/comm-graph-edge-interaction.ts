@@ -62,21 +62,24 @@ export interface CommGraphEdgeInteractionParts {
 
 export function commGraphEdgeInteraction(
   onOpen: (edgeId: string) => void,
-  agentNames: ReadonlyMap<string, string>,
+  nodeNames: ReadonlyMap<string, string>,
 ): CommGraphEdgeInteractionParts {
   return {
     onEdgeClick: (_event, edge) => onOpen(edge.id),
-    edgeInteraction: (edge) => ({
+    // The id alone reaches the handler: React Flow is handed the same edge
+    // object for as long as it draws alike, so an edge captured here would keep
+    // every message it had when it was built.
+    edgeInteraction: ({ agentAId, agentBId, id }) => ({
       className: "cursor-pointer",
       ariaRole: "button",
-      ariaLabel: `Open messages between ${commGraphAgentLabel(edge.agentAId, agentNames)} and ${commGraphAgentLabel(edge.agentBId, agentNames)}`,
+      ariaLabel: `Open messages between ${commGraphAgentLabel(agentAId, nodeNames)} and ${commGraphAgentLabel(agentBId, nodeNames)}`,
       domAttributes: {
         onKeyDown: (event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           // Space scrolls the canvas otherwise, and Enter would bubble out of
           // the tile.
           event.preventDefault();
-          onOpen(edge.id);
+          onOpen(id);
         },
       },
     }),

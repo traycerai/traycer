@@ -218,6 +218,7 @@ import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useStore } from "zustand";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -1047,7 +1048,6 @@ export function useEpicRouteSynchronization(
         landingAwaitsFirstRecords,
         chatRecordsAnswered: chatRecordListAuthoritative,
         chatRecordListFailed,
-        epicId,
         tabId,
         handle,
         session: { epicId, sessionHostId, directory },
@@ -1289,6 +1289,19 @@ export function useEpicRouteSynchronization(
     directory,
     census,
   ]);
+
+  // After the landing above, which opens the bot on a canvas with no layout.
+  useAssistantFixedChat({
+    tabId,
+    root: canvas.root,
+    ready: snapshotLoaded && chatRecordListAuthoritative,
+    records,
+    census,
+    handle,
+    epicId,
+    sessionHostId,
+    directory,
+  });
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
   useEffect(() => {
@@ -1917,7 +1930,6 @@ function holdForLandingBotTabs(args: {
   readonly landingAwaitsFirstRecords: boolean;
   readonly chatRecordsAnswered: boolean;
   readonly chatRecordListFailed: boolean;
-  readonly epicId: string;
   readonly tabId: string;
   readonly handle: OpenEpicStoreHandle;
   readonly session: Omit<LandingSession, keyof LandingChatRecords>;
@@ -1926,27 +1938,7 @@ function holdForLandingBotTabs(args: {
   if (args.hasExplicitFocus || !args.landingAwaitsFirstRecords) return false;
   if (args.chatRecordListFailed) return false;
   if (!args.chatRecordsAnswered) return true;
-  const epicState = args.handle.store.getState();
-  const session = {
-    ...args.session,
-    chats: epicState.chats,
-    chatRecordHeads: epicState.chatRecordHeads,
-    evictedChatIds: epicState.evictedChatIds,
-  };
-  // In a pool-served task a bot opens as the landing opens any chat there:
-  // its published copy while its owner is not live here.
-  const nodes = landingBotTiles({
-    taskId: args.epicId,
-    chats: landingChoosableChats(epicState, args.session.sessionHostId),
-    census: taskChatCensus(epicState),
-    sessionHostId: args.handle.hostId,
-  }).map(
-    (node) =>
-      poolChatLandingTileRef(
-        { id: node.id, type: node.type, name: node.name, hostId: node.hostId },
-        session,
-      ) ?? node,
-  );
+  const nodes = landingBotNodes(args.handle, args.session);
   if (nodes.length === 0) return false;
   const canvasStore = useEpicCanvasStore.getState();
   const before = canvasStore.canvasByTabId[args.tabId];
@@ -1959,6 +1951,36 @@ function holdForLandingBotTabs(args: {
   if (before === after) return false;
   args.spendKey();
   return true;
+}
+
+/**
+ * The bot chats a landing opens. In a pool-served task a bot opens as the
+ * landing opens any chat there: its published copy while its owner is not live
+ * here.
+ */
+function landingBotNodes(
+  handle: OpenEpicStoreHandle,
+  lane: Omit<LandingSession, keyof LandingChatRecords>,
+): ReadonlyArray<EpicCanvasTileRef> {
+  const epicState = handle.store.getState();
+  const session = {
+    ...lane,
+    chats: epicState.chats,
+    chatRecordHeads: epicState.chatRecordHeads,
+    evictedChatIds: epicState.evictedChatIds,
+  };
+  return landingBotTiles({
+    taskId: lane.epicId,
+    chats: landingChoosableChats(epicState, lane.sessionHostId),
+    census: taskChatCensus(epicState),
+    sessionHostId: handle.hostId,
+  }).map(
+    (node) =>
+      poolChatLandingTileRef(
+        { id: node.id, type: node.type, name: node.name, hostId: node.hostId },
+        session,
+      ) ?? node,
+  );
 }
 
 /**
@@ -2070,6 +2092,58 @@ function useLegacyTaskPaneRoles(args: {
       }),
     );
   }, [handle, ready, records, root, tabId, census]);
+}
+
+/**
+ * Keeps the chat of the assistant's bot in its canvas's fixed pane
+ * (`withFixedChatPane`), whatever the canvas held when the task's agent records
+ * named that bot. Every other task's canvas is left alone.
+ */
+function useAssistantFixedChat(args: {
+  readonly tabId: string;
+  readonly root: TileLayoutNode | null;
+  readonly ready: boolean;
+  /** Read again when they change: a bot can be named, or replaced, later. */
+  readonly records: ReadonlyArray<AutoOpenRecord>;
+  readonly census: TaskChatCensus;
+  readonly handle: OpenEpicStoreHandle;
+  readonly epicId: string;
+  readonly sessionHostId: string | null;
+  readonly directory: LandingSession["directory"];
+}): void {
+  const { tabId, root, ready, records, census, handle } = args;
+  const { epicId, sessionHostId, directory } = args;
+  const assistantTask = useIsAssistantTask(epicId);
+  useEffect(() => {
+    if (!assistantTask || !ready) return;
+    const bot = landingBotNodes(handle, {
+      epicId,
+      sessionHostId,
+      directory,
+    }).at(0);
+    if (bot === undefined) return;
+    const epicState = handle.store.getState();
+    useEpicCanvasStore
+      .getState()
+      .fixChatPaneInTab(
+        tabId,
+        bot,
+        (chatId) =>
+          isSettledBotChat(chatId, epicState) &&
+          epicState.chats.byId[chatId].archivedAt === null,
+      );
+  }, [
+    assistantTask,
+    ready,
+    root,
+    records,
+    census,
+    handle,
+    tabId,
+    epicId,
+    sessionHostId,
+    directory,
+  ]);
 }
 
 /**
