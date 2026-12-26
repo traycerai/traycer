@@ -164,6 +164,8 @@ interface Harness {
    */
   suspend(ms: number): void;
   now(): number;
+  scheduledTimers(): number;
+  pendingTimers(): readonly number[];
   /** Runs before any timer scheduled later for the same moment. */
   schedule(delayMs: number, run: () => void): void;
   command(commandId: string): CommandRecord<EpicWriteCommandIntent>;
@@ -474,6 +476,8 @@ function makeHarness(): Harness {
       now += ms;
     },
     now: () => now,
+    scheduledTimers: () => nextTimer,
+    pendingTimers: () => Array.from(timers.values(), (timer) => timer.dueAt),
     schedule: (delayMs, run) => {
       environment.scheduler.schedule(delayMs, run);
     },
@@ -1151,8 +1155,13 @@ describe("createLaneWriteOutcomes", () => {
         h.suspend(45_000);
         if (mode === "held") h.holdNext();
         h.queue.retry(head.commandId);
+        await nextMacrotask();
+        const scheduled = h.scheduledTimers();
+
         await h.advance(0);
 
+        expect(h.scheduledTimers()).toBe(scheduled);
+        expect(h.pendingTimers()).toEqual([]);
         expect(h.command(head.commandId).state).toBe("pending");
         expect(h.sent).not.toContain(`${tail.commandId}#1`);
         if (mode === "held") {
@@ -1167,6 +1176,23 @@ describe("createLaneWriteOutcomes", () => {
         expect(h.sent.at(-1)).toBe(`${tail.commandId}#1`);
       },
     );
+
+    it("cancels the armed expiry when Retry starts", async () => {
+      const h = makeHarness();
+      const head = h.enqueueRename("a", "t1", baselineAt("base"));
+      await h.loseOutcome(head.commandId);
+      await h.advance(0);
+      expect(h.pendingTimers()).toEqual([h.now() + SETTLE_MS]);
+
+      h.queue.retry(head.commandId);
+      await h.advance(0);
+
+      expect(h.pendingTimers()).toEqual([]);
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "sending",
+      });
+    });
 
     it("commits a write an answer had shown, though the worker was suspended past its 30 s", async () => {
       const h = makeHarness();
