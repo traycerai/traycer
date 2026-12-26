@@ -18,9 +18,7 @@ import {
   useRenderedConnectorServicesRead,
 } from "@/hooks/environment/use-connector-services";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
-import { useHostPlacing } from "@/hooks/environment/use-host-takes-connectors";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useContactedHostPlacement } from "@/hooks/environment/use-host-takes-connectors";
 
 const GITLAB = "gitlab";
 
@@ -43,20 +41,16 @@ interface ConnectPlace {
 
 /** The environment of a bot's own computer, and what this person may do there. */
 function useConnectPlace(hostId: string, enabled: boolean): ConnectPlace {
-  const client = useHostClientForHostId(hostId);
-  const placement = useHostOwnEnvironment(
-    client,
+  const { environmentId, placing } = useContactedHostPlacement(
     hostId,
     enabled ? "at-once" : false,
   );
-  const { environmentId } = placement;
   const environments = useEnvironmentListQuery(
     enabled && environmentId !== null ? "at-once" : false,
   );
   const descriptor = environments.data?.environments.find(
     (entry) => entry.environmentId === environmentId,
   );
-  const placing = useHostPlacing(hostId, placement);
   return {
     environmentId,
     environment: descriptor?.label ?? null,

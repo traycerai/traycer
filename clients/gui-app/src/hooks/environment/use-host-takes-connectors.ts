@@ -3,22 +3,44 @@ import {
   type HostPlacement,
 } from "@/hooks/environment/use-host-own-environment";
 import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
+import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 
-/**
- * Whether a computer has yet to say where it is. One that can't be reached
- * never says, so it is not waited for.
- */
-export function useHostPlacing(
+interface ContactedHostPlacement extends HostPlacement {
+  /**
+   * The computer has yet to say where it is. One that can't be reached, or
+   * doesn't answer, never says, so it is not waited for.
+   */
+  readonly placing: boolean;
+}
+
+/** Where a computer is, contacting it when nothing else has yet. */
+export function useContactedHostPlacement(
   hostId: string,
-  placement: Pick<HostPlacement, "resolved" | "failed">,
-): boolean {
+  enabled: boolean | "at-once",
+): ContactedHostPlacement {
+  const client = useHostClientForHostId(hostId);
+  const placement = useHostOwnEnvironment(client, hostId, enabled);
   const computers = useConnectableHostIds();
-  return (
-    !placement.resolved &&
-    !placement.failed &&
-    (!computers.resolved || computers.hostIds.includes(hostId))
-  );
+  const reachable = computers.hostIds.includes(hostId);
+  const supported = useHostMethodSupport(hostId, "environment.status");
+  // The placement read is off until a handshake says the computer has it, so
+  // it can't be the first to contact one.
+  const contact = useHostCapabilityProbe({
+    client,
+    stale: enabled !== false && reachable && supported !== true,
+    incarnation: [reachable],
+  });
+  const unanswered = supported === null && contact.isError;
+  return {
+    ...placement,
+    placing:
+      !placement.resolved &&
+      !placement.failed &&
+      !unanswered &&
+      (!computers.resolved || reachable),
+  };
 }
 
 /**
@@ -29,8 +51,6 @@ export function useHostTakesConnectors(
   hostId: string,
   enabled: boolean,
 ): boolean {
-  const client = useHostClientForHostId(hostId);
-  const placement = useHostOwnEnvironment(client, hostId, enabled);
-  const placing = useHostPlacing(hostId, placement);
-  return enabled && !placing && !placement.local;
+  const { placing, local } = useContactedHostPlacement(hostId, enabled);
+  return enabled && !placing && !local;
 }
