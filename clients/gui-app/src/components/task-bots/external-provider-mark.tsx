@@ -16,7 +16,12 @@ export function ExternalProviderMark(props: {
       className="flex size-4 shrink-0 items-center justify-center text-ui-xs font-semibold text-muted-foreground"
     >
       <ConnectorMarkImage
-        id={connectorCatalogueIdForProvider(provider) ?? provider}
+        // Jira has its own mark, though its connector is Atlassian's.
+        id={
+          provider === "jira"
+            ? provider
+            : (connectorCatalogueIdForProvider(provider) ?? provider)
+        }
         className="size-3.5"
         fallback={name.slice(0, 1)}
       />

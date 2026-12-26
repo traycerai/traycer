@@ -24,6 +24,7 @@ import {
 import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import {
   BOT,
+  DAN,
   DISABLED_SLACK,
   EDITABLE,
   createServer,
@@ -1022,15 +1023,6 @@ describe("a read that fails", () => {
 });
 
 describe("who can message", () => {
-  const DAN = {
-    person: "person-dan",
-    displayName: "Dan Kim",
-    username: "dan",
-    answer: "yes",
-    answeredAt: PLACE_STAMP,
-    version: "v1",
-  } as const;
-
   function peopleServer(places: readonly ConnectorPlaceRow[]): Server {
     const server = slackServer(places);
     server.state.people = [DAN];
@@ -1076,7 +1068,10 @@ describe("who can message", () => {
     const user = userEvent.setup();
     mount(server, EDITABLE);
     const panel = await loadedPanel(user);
-    await within(panel).findByRole("button", { name: "Remove Dan Kim" });
+    const people = await within(panel).findByRole("region", {
+      name: "People you answered about",
+    });
+    expect(within(people).getAllByRole("listitem")).toHaveLength(1);
 
     await user.click(
       await within(panel).findByRole("combobox", { name: "Who can message" }),

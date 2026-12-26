@@ -53,6 +53,7 @@ import {
   IN_USE_REMOVE,
   mountBotTask,
   nameOnly,
+  ownJiraApp,
   removedItems,
   rulesQueryClient,
   unaskedPress,
@@ -380,6 +381,36 @@ describe("<ArchiveBotDialog /> what it removes", () => {
       expect(server.removals()).toEqual([
         botWrite(BOT_ID, [nameOnly("releasebot")]),
       ]),
+    );
+  });
+
+  it("lists Jira's own name under Channels and each of its triggers", async () => {
+    // A rule on the shared connection that is limited to projects answers as a
+    // channel too, and is no app of the bot's own.
+    const shared: ConnectorInUseItem = {
+      ...nameOnly("Comment mentioning the bot"),
+      provider: "jira",
+      bindingId: "jira-shared",
+    };
+    const items = [
+      nameOnly("releasebot"),
+      shared,
+      ...ownJiraApp("@Reviewer", ["jira-1", "jira-2"]),
+    ];
+    const { server, onArchived } = mountDialog(createRulesServer(items), []);
+    await findTriggers();
+    await waitFor(() =>
+      expect(removedRows("Channels")).toEqual([
+        "Slackreleasebot",
+        "JiraComment mentioning the bot",
+        "Jira@Reviewer",
+      ]),
+    );
+    expect(removedRows("Triggers")).toEqual(["Jirajira-1", "Jirajira-2"]);
+    await confirm();
+    await waitFor(() => expect(onArchived).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(server.removals()).toEqual([botWrite(BOT_ID, items)]),
     );
   });
 

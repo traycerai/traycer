@@ -36,6 +36,8 @@ function besideReceiver(
   row: ConnectorPlaceRow,
   provider: PlacesProvider,
 ): string | null {
+  // An issue's key already says which project it is in.
+  if (provider === "jira") return null;
   const { posts } = row;
   const inPlace = threadPlace(row);
   if (inPlace !== null)
@@ -51,32 +53,36 @@ function setterOf({ setBy }: ConnectorPlaceRow, names: boolean): string | null {
 }
 
 /** Who gets the messages, by the name the task's own chat list has. */
-function Receiver(props: {
+export function Receiver(props: {
   readonly bot: ConnectorBotKey;
-  readonly provider: PlacesProvider;
-  readonly row: ConnectorPlaceRow;
+  /** Null for the bot itself. */
+  readonly receiverChatId: string | null;
+  /** In a thread, the place beside the receiver is cut before its name. */
+  readonly thread: boolean;
+  /** What a thread of the bot's is called. */
+  readonly threadWord: string;
+  readonly beside: string | null;
   /** Who set the level, where the service says it on this line. */
   readonly setter: string | null;
 }): ReactNode {
-  const { bot, provider, row, setter } = props;
-  const chatId = row.receiverChatId ?? bot.botChatId;
+  const { bot, thread, setter } = props;
+  const chatId = props.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
   const title = useMaybeEpicStore(
     (state) => chatRow(state.chats.byId, chatId)?.title ?? "",
     "",
   );
-  const beside = [besideReceiver(row, provider), setter]
+  const beside = [props.beside, setter]
     .filter((part) => part !== null)
     .join(" · ");
-  const thread = row.thread !== null;
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
       {role === null ? (
         <SharedReceiver
           bot={bot}
-          provider={provider}
           chatId={chatId}
           thread={thread}
+          threadWord={props.threadWord}
         />
       ) : (
         <>
@@ -91,7 +97,7 @@ function Receiver(props: {
             onOpen={() => openTaskChat(bot.taskId, chatId, null)}
           >
             {role === "thread"
-              ? listeningWords(provider).receiverThread
+              ? props.threadWord
               : displayTitle(title, role === "bot" ? "bot" : "agent")}
           </ReceiverLink>
         </>
@@ -138,11 +144,11 @@ function Title(props: {
  */
 function SharedReceiver(props: {
   readonly bot: ConnectorBotKey;
-  readonly provider: PlacesProvider;
   readonly chatId: string;
   readonly thread: boolean;
+  readonly threadWord: string;
 }): ReactNode {
-  const { bot, provider, chatId, thread } = props;
+  const { bot, chatId, thread } = props;
   const open = useOpenCloudTaskChat(bot.taskId, null);
   const chat = useTaskCloudChats(bot.taskId)?.find(
     ({ identity }) =>
@@ -164,7 +170,7 @@ function SharedReceiver(props: {
         thread={thread}
         onOpen={() => open(chat, name, kind === "bot" ? "bots" : "side")}
       >
-        {kind === "thread" ? listeningWords(provider).receiverThread : name}
+        {kind === "thread" ? props.threadWord : name}
       </ReceiverLink>
     </>
   );
@@ -238,8 +244,10 @@ export function ListeningRow(props: {
         {untouched ? null : (
           <Receiver
             bot={bot}
-            provider={provider}
-            row={row}
+            receiverChatId={row.receiverChatId}
+            thread={row.thread !== null}
+            threadWord={listeningWords(provider).receiverThread}
+            beside={besideReceiver(row, provider)}
             setter={oneLine ? setter : null}
           />
         )}

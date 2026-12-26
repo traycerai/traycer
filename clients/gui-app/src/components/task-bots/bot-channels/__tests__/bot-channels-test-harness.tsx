@@ -117,6 +117,7 @@ function Harness(props: HarnessOptions): ReactNode {
   return (
     <>
       <BotChannelsSection
+        hostId={props.hostId}
         slack={slack}
         discord={discord}
         form={form}

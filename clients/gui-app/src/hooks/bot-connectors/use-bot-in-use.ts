@@ -22,7 +22,7 @@ import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
 } from "@/lib/query-keys";
-import { countBotRules } from "@/lib/task-bots/bot-rules-copy";
+import { removedBotRuleParts } from "@/lib/task-bots/bot-rules-copy";
 
 /**
  * `GET /api/connector-bindings/in-use`: what services keep in this bot, which
@@ -64,6 +64,8 @@ export function awaitsBotRules(
   return query.isLoading && query.failureCount === 0;
 }
 
+const removedParts = new Intl.ListFormat("en", { type: "conjunction" });
+
 /** What a window has said it removes, and from which bot. */
 export interface BotRulesRemoval {
   readonly bot: ConnectorBotKey;
@@ -97,7 +99,7 @@ export function useBotRulesRemoval(): (removal: BotRulesRemoval) => () => void {
         retry: retryBotConnectorRead,
         onError: () => {
           toast.error(
-            `Couldn't remove ${countBotRules(rules)} from ${botName}.`,
+            `Couldn't remove ${removedParts.format(removedBotRuleParts(rules))} from ${botName}.`,
             {
               id: `bot-rules-removal:${bot.taskId}:${bot.botChatId}`,
               action: { label: "Try again", onClick: send },

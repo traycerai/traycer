@@ -27,6 +27,7 @@ import {
   githubUnlinkCost,
   GITHUB_UNLINK_COST,
   githubStandsConnected,
+  sharedJiraNeedsSignIn,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 
@@ -1400,6 +1401,45 @@ describe("naming the account to connect", () => {
     }).connectors;
     expect(read).toHaveProperty("github.accounts", [githubAccount]);
     expect(read).toEqual(summary);
+  });
+});
+
+describe("sharedJiraNeedsSignIn", () => {
+  const shared = (
+    status: "connected" | "awaiting_approval" | "disconnected",
+    statusReason: string | null,
+  ) =>
+    environmentConnectorSummarySchema.parse({
+      catalogueId: "atlassian",
+      tools: null,
+      events: {
+        status,
+        installs: [{ ...slackInstall, provider: "jira", status, statusReason }],
+      },
+      actionSnapshot: { tools: null, install: installSnapshot },
+    });
+  const withoutInstall = environmentConnectorSummarySchema.parse({
+    catalogueId: "atlassian",
+    tools: null,
+    events: { status: "disconnected", installs: [] },
+    actionSnapshot: noSnapshot,
+  });
+  const withoutEvents = environmentConnectorSummarySchema.parse({
+    catalogueId: "atlassian",
+    tools: { status: "disconnected", serverId: null },
+    events: null,
+    actionSnapshot: noSnapshot,
+  });
+
+  it.each([
+    ["a lost sign-in", shared("disconnected", "credential_revoked"), true],
+    ["an approval still waiting", shared("awaiting_approval", null), true],
+    ["an ended connection", shared("disconnected", null), false],
+    ["no install", withoutInstall, false],
+    ["a working connection", shared("connected", null), false],
+    ["no events", withoutEvents, false],
+  ])("answers for %s", (_name, connector, needed) => {
+    expect(sharedJiraNeedsSignIn(connector)).toBe(needed);
   });
 });
 

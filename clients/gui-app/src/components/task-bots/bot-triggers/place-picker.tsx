@@ -4,6 +4,7 @@ import {
   FailedLine,
   LoadingLine,
 } from "@/components/task-bots/bot-triggers/read-lines";
+import { useListCollisionPadding } from "@/components/task-bots/bot-triggers/use-list-collision-padding";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -60,6 +61,7 @@ export function PlacePicker(props: {
   readonly onScopeKey: (scopeKey: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const collisionPadding = useListCollisionPadding();
   const { provider, scope, scopeKey } = props;
   const labels = scopeLabels(props.kind);
   const listed = props.places.map(({ key, label }): Place => ({
@@ -97,6 +99,7 @@ export function PlacePicker(props: {
         layout="bare"
         aria-label={labels.prompt}
         className="w-(--radix-popover-trigger-width)"
+        collisionPadding={collisionPadding}
       >
         <PlaceList
           places={unlisted === null ? listed : [unlisted, ...listed]}

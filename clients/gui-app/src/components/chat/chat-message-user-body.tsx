@@ -659,10 +659,20 @@ function DetailedOutsideWriter(props: {
 function ExternalMessageHead(props: {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
 }): ReactNode {
-  const { place, number, detail } = externalHead(props.external);
+  const { place, isReference, number, detail } = externalHead(props.external);
   const writer = (
     <ExternalWriter name={externalSenderName(props.external.sender)} />
   );
+  if (isReference)
+    return (
+      <>
+        <span className="min-w-0 truncate">{writer}</span>
+        <span className="shrink-0 whitespace-pre">{place}</span>
+        <span className="min-w-0 shrink-9999 truncate whitespace-pre">
+          {detail}
+        </span>
+      </>
+    );
   if (number === null)
     return (
       <span className="min-w-0 truncate">

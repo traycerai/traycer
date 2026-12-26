@@ -37,7 +37,10 @@ interface ItemProps {
  */
 export function RemovedItemWords(props: ItemProps): ReactNode {
   const { item } = props;
-  if (item.provider === "webhook") return <ListedName item={item} />;
+  // A bot's own app answers to the name the server lists, whatever the shared
+  // connection's mention name is.
+  if (item.provider === "webhook" || item.ownApp === true)
+    return <ListedName item={item} />;
   if (item.kind === "trigger") return <TriggerWords {...props} />;
   if (item.provider === "telegram") return <TelegramWords {...props} />;
   if (item.provider === "gitlab") return <GitlabWords {...props} />;

@@ -2243,6 +2243,53 @@ describe("<UserMessageBody /> agent messages", () => {
     expect(screen.getByText("A human message")).not.toBeNull();
   });
 
+  it("names an outside comment's thread by its short name, not its project", () => {
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...plainUserMessage("A comment"),
+          externalMessage: {
+            sender: {
+              displayName: "Ada Lovelace",
+              provider: "jira",
+              detail: "in Acme's Jira",
+            },
+            replyable: true,
+            late: false,
+            place: {
+              id: "10000",
+              name: "KAN project",
+              kind: "project",
+              shared: false,
+              thread: "10042",
+              threadTitle: "KAN-9 Checkout is down",
+              threadReference: "KAN-9",
+              message: "10100",
+              asked: true,
+              botsInARow: null,
+              url: null,
+            },
+          },
+          structuredContent: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "A comment" }],
+              },
+            ],
+          },
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText("Ada Lovelace").closest("[data-chat-find-unit]")
+        ?.textContent,
+    ).toBe("Ada Lovelace · KAN-9 · in Acme's Jira");
+  });
+
   it("labels a blank-name external system event and renders and copies its unavailable file", async () => {
     const clipboard = installRichClipboardMock();
     try {
@@ -3460,6 +3507,49 @@ describe("<UserMessageBody /> a message from a place outside", () => {
         .queryAllByText("New words")
         .some((found) => head?.contains(found) !== true),
     ).toBe(words);
+  });
+
+  const ISSUE_THREAD: typeof PLACE = {
+    ...PLACE,
+    name: "KAN project",
+    kind: "project",
+    thread: "10042",
+    threadTitle: "KAN-12 Checkout is down",
+    threadReference: "KAN-12",
+  };
+
+  it.each<{
+    readonly note: NonNullable<
+      NonNullable<ChatMessageModel["externalMessage"]>["note"]
+    >;
+    readonly line: string;
+  }>([
+    {
+      note: { kind: "edited" },
+      line: "Priya Shah edited a message in KAN-12",
+    },
+    {
+      note: { kind: "deleted" },
+      line: "Priya Shah deleted a message in KAN-12",
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: false },
+      line: "Priya Shah reacted 👍 to the bot’s post in KAN-12",
+    },
+    {
+      note: { kind: "press", label: "Ship it" },
+      line: "Priya Shah pressed “Ship it” in KAN-12",
+    },
+    {
+      note: { kind: "stopped" },
+      line: "Priya Shah stopped the thread in KAN-12",
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      line: "Priya Shah set “KAN-12 Checkout is down” in KAN project to Everything",
+    },
+  ])("names the thread's short name: $line", ({ note, line }) => {
+    expect(headLine(outsideMessage({ note, place: ISSUE_THREAD }))).toBe(line);
   });
 
   describe("a connection's note, in the bot's own voice", () => {

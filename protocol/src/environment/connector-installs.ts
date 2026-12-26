@@ -591,6 +591,18 @@ const teamsAddUrl = lazySchema(() =>
     hasOrigin(value, "https://teams.microsoft.com"),
   ),
 );
+const jiraBots = lazySchema(() =>
+  z.strictObject({
+    /** Connected ones only, not one that waits for Install. */
+    count: z.number().int().nonnegative(),
+    /** The Jira sites they are in, each once. */
+    siteUrls: z
+      .array(
+        z.url({ protocol: /^https$/, hostname: /^[a-z0-9.-]+$/ }).max(2048),
+      )
+      .max(1_000),
+  }),
+);
 const connectorBaseSchema = lazySchema(() =>
   z.strictObject({
     catalogueId: z.string().min(1),
@@ -599,6 +611,11 @@ const connectorBaseSchema = lazySchema(() =>
     actionSnapshot: connectorServiceActionSnapshotSchema,
     /** Opens Microsoft Teams on adding the app to a team. Teams row only. */
     teamsAddUrl: teamsAddUrl.optional(),
+    /**
+     * Bots in Jira under their own names. Absent while this deployment can't
+     * put bots there. Atlassian row only.
+     */
+    jiraBots: jiraBots.optional(),
   }),
 );
 function hasConsistentConnector(connector: {
@@ -960,6 +977,7 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
         events: eventsReaderSchema.nullable(),
         actionSnapshot: connectorServiceActionSnapshotReaderSchema,
         teamsAddUrl: teamsAddUrl.optional().catch(undefined),
+        jiraBots: jiraBots.strip().optional().catch(undefined),
       })
       .refine(hasConsistentConnector),
     githubSummarySchema
@@ -1021,6 +1039,21 @@ export function endedToolsServerId(
   return ended && tools === null && catalogueId !== "slack"
     ? (actionSnapshot.tools?.serverId ?? null)
     : null;
+}
+
+/**
+ * Whether the connection to Jira that bots share is there and needs a sign-in.
+ * One that ended, or never was, also reads `disconnected`: only one whose
+ * sign-in was lost gives a reason.
+ */
+export function sharedJiraNeedsSignIn({
+  events,
+}: EnvironmentConnectorSummary): boolean {
+  if (events === null || events.status === "connected") return false;
+  return (
+    events.status === "awaiting_approval" ||
+    events.installs.some(({ statusReason }) => statusReason !== null)
+  );
 }
 
 export const environmentConnectorsResponseSchema = lazySchema(() =>

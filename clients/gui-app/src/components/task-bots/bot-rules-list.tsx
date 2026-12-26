@@ -59,20 +59,20 @@ export function BotRulesList(props: {
 }
 
 /**
- * A name chosen for several places is one channel, with a rule for each. Only
- * Slack can have two: its shared handle and an app of the bot's own.
+ * A name chosen for several places is one channel, with a rule for each. Slack
+ * and Jira can have two: the shared connection's and an app of the bot's own.
  */
 function oneOfEach(
   channels: readonly ConnectorInUseItem[],
 ): readonly ConnectorInUseItem[] {
   return [
-    ...new Map(
-      channels.map((item) => [
-        item.provider === "slack" ? `slack:${item.name}` : item.provider,
-        item,
-      ]),
-    ).values(),
+    ...new Map(channels.map((item) => [channelKey(item), item])).values(),
   ];
+}
+
+function channelKey({ provider, name, ownApp }: ConnectorInUseItem): string {
+  if (provider === "slack") return `slack:${name}`;
+  return ownApp === true ? `${provider}:own` : provider;
 }
 
 function RemovedGroup(props: {

@@ -89,6 +89,7 @@ import {
   subscribeReturns,
   type ReturnView,
 } from "./connector-return-broker";
+import { jiraBotsOf } from "./connector-selection";
 import {
   SettledConnector,
   type ConnectorListPage,
@@ -670,6 +671,16 @@ function listingAttempt(
   );
 }
 
+function tilePress(
+  listing: ConnectorListing,
+  page: ConnectorListPage,
+): Entry["connect"] {
+  if (!page.canEdit || page.environmentId === null) return null;
+  if (jiraBotsOf(listing.service) !== undefined)
+    return (opener) => page.onAddJiraBot(listing, opener);
+  return listing.blocked ? null : (opener) => page.onPress(listing, opener);
+}
+
 /** Teams as its bots' own apps have it, whatever the shared app's row says. */
 interface OwnTeams {
   readonly teams: TeamsListing;
@@ -727,10 +738,7 @@ function listingEntry(
     name,
     category: serviceCategory(catalogueId),
     words: listing.words,
-    connect:
-      page.canEdit && page.environmentId !== null && !listing.blocked
-        ? (opener: HTMLElement) => page.onPress(listing, opener)
-        : null,
+    connect: tilePress(listing, page),
     tile: null,
   };
   if (now.adding)

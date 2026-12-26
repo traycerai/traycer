@@ -298,7 +298,10 @@ function UsingBot(props: UsingBotProps): ReactNode {
       />
       <EditBotButton
         bot={props.bot}
-        catalogueId={props.catalogueId}
+        onChannels={
+          usesChannels(props.catalogueId) ||
+          props.usedBy.inChannels?.has(usageBotKey(props.bot)) === true
+        }
         label="Edit"
       />
       {props.catalogueId === "gitlab" ? (
@@ -371,7 +374,7 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
             <EditBotButton
               buttonRef={editButton}
               bot={bot}
-              catalogueId={props.catalogueId}
+              onChannels={false}
               label="Edit bot"
             />
           </BotActions>
@@ -413,10 +416,10 @@ function TriggerLine(props: { readonly children: ReactNode }): ReactNode {
 function EditBotButton(props: {
   readonly buttonRef?: Ref<HTMLButtonElement>;
   readonly bot: ConnectorUsageBot;
-  readonly catalogueId: string | null;
+  readonly onChannels: boolean;
   readonly label: string;
 }): ReactNode {
-  const { bot, catalogueId, label, buttonRef } = props;
+  const { bot, onChannels, label, buttonRef } = props;
   const { editing, opened, edit } = useUsageBotLinks();
   // An older server doesn't say who may change it; the editor does then.
   return bot.canEdit === false ? null : (
@@ -432,7 +435,7 @@ function EditBotButton(props: {
       onClick={(event) =>
         edit(
           bot,
-          usesChannels(catalogueId) ? "channels" : "triggers",
+          onChannels ? "channels" : "triggers",
           event.currentTarget,
           null,
         )

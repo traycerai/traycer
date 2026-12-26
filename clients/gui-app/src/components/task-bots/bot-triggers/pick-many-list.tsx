@@ -1,15 +1,24 @@
 import { ExternalLink, RefreshCw } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   FailedLine,
   LoadingLine,
 } from "@/components/task-bots/bot-triggers/read-lines";
+import { useListCollisionPadding } from "@/components/task-bots/bot-triggers/use-list-collision-padding";
+import {
+  Command,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent } from "@/components/ui/popover";
 import { SelectTrigger } from "@/components/ui/select";
 
 export type PickManyOption = {
@@ -33,16 +42,14 @@ export type PickManyRead =
     }
   | { readonly status: "ready"; readonly refresh: () => void };
 
-/**
- * A closed control that opens a list where any number of options can be
- * ticked. `values` is null while nothing is left out. With `any` a first row
- * says so; without it every option is ticked then, and the last one stays.
- */
-export function PickManyList(props: {
+type PickManyListProps = {
   readonly label: string;
   /** What the closed control says. */
   readonly summary: string;
   readonly any: string | null;
+  readonly emptiable: boolean;
+  /** What the box over the list says; null for a list with no box. */
+  readonly search: string | null;
   readonly options: readonly PickManyOption[];
   readonly values: readonly string[] | null;
   /** Null for a list that is always here. */
@@ -51,8 +58,18 @@ export function PickManyList(props: {
   readonly testId: string;
   readonly onOpen: (() => void) | null;
   readonly onValues: (values: readonly string[] | null) => void;
-}) {
+};
+
+/**
+ * A closed control that opens a list where any number of options can be
+ * ticked. `values` is null while nothing is left out. With `any` a first row
+ * says so; without it every option is ticked then, and the last one stays.
+ * With `emptiable`, unticking the last one leaves an empty list rather than
+ * nothing left out.
+ */
+export function PickManyList(props: PickManyListProps) {
   const { any, onOpen, options, values, read } = props;
+  const collisionPadding = useListCollisionPadding();
   const ticked = (value: string): boolean =>
     values === null ? any === null : values.includes(value);
   const toggle = (value: string): void => {
@@ -60,12 +77,21 @@ export function PickManyList(props: {
       .map((option) => option.value)
       .filter((item) => (item === value ? !ticked(item) : ticked(item)));
     if (next.length === 0) {
-      if (any !== null) props.onValues(null);
+      if (any !== null) props.onValues(props.emptiable ? next : null);
       return;
     }
     const complete = any === null && next.length === options.length;
     props.onValues(complete ? null : next);
   };
+  if (props.search !== null)
+    return (
+      <SearchedList
+        {...props}
+        search={props.search}
+        ticked={ticked}
+        onToggle={toggle}
+      />
+    );
   return (
     <DropdownMenu
       onOpenChange={(open) => {
@@ -82,7 +108,7 @@ export function PickManyList(props: {
       >
         <span className="min-w-0 truncate">{props.summary}</span>
       </SelectTrigger>
-      <DropdownMenuContent>
+      <DropdownMenuContent collisionPadding={collisionPadding}>
         {any === null ? null : (
           <DropdownMenuCheckboxItem
             indicator="box"
@@ -116,6 +142,186 @@ export function PickManyList(props: {
         {read === null ? null : <ReadRows read={read} />}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+type SearchedListProps = PickManyListProps & {
+  readonly search: string;
+  readonly ticked: (value: string) => boolean;
+  readonly onToggle: (value: string) => void;
+};
+
+/** A menu takes typing for itself, so a list with a search box is a popover. */
+function SearchedList(props: SearchedListProps) {
+  const collisionPadding = useListCollisionPadding();
+  return (
+    <Popover
+      onOpenChange={(open) => {
+        if (open) props.onOpen?.();
+      }}
+    >
+      <SelectTrigger
+        popup="dialog"
+        size="sm"
+        className="w-full pointer-coarse:min-h-11"
+        disabled={props.disabled}
+        aria-label={`${props.label}: ${props.summary}`}
+        data-testid={props.testId}
+      >
+        <span className="min-w-0 truncate">{props.summary}</span>
+      </SelectTrigger>
+      <PopoverContent
+        align="start"
+        layout="bare"
+        aria-label={props.label}
+        className="w-(--radix-popover-trigger-width)"
+        collisionPadding={collisionPadding}
+      >
+        <SearchedRows {...props} />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/** What is typed is forgotten as the list closes, which takes this away. */
+function SearchedRows(props: SearchedListProps) {
+  const { any, read, values } = props;
+  const [search, setSearch] = useState("");
+  const wanted = search.trim().toLowerCase();
+  const rows = props.options.filter(({ label }) =>
+    label.toLowerCase().includes(wanted),
+  );
+  return (
+    <Command
+      label={props.search}
+      variant="embedded"
+      selection="flat"
+      shouldFilter={false}
+    >
+      <CommandInput
+        value={search}
+        onValueChange={setSearch}
+        placeholder={props.search}
+      />
+      <CommandList label={props.label}>
+        <CommandGroup>
+          {/* Not while searching: Enter takes the first row. */}
+          {any === null || wanted !== "" ? null : (
+            <CommandItem
+              value="pick-many:any"
+              className="pointer-coarse:min-h-11"
+              data-checked={values === null}
+              aria-checked={values === null}
+              onSelect={() => props.onValues(null)}
+            >
+              {any}
+            </CommandItem>
+          )}
+          {rows.map((option) => (
+            <SearchedRow
+              key={option.value}
+              option={option}
+              checked={props.ticked(option.value)}
+              onToggle={props.onToggle}
+            />
+          ))}
+          {rows.length === 0 && wanted !== "" && read?.status !== "loading" ? (
+            <p
+              role="status"
+              className="px-2 py-1.5 text-ui-sm text-muted-foreground"
+            >
+              No matches
+            </p>
+          ) : null}
+          {read === null ? null : <SearchedRead read={read} />}
+        </CommandGroup>
+      </CommandList>
+    </Command>
+  );
+}
+
+function SearchedRow(props: {
+  readonly option: PickManyOption;
+  readonly checked: boolean;
+  readonly onToggle: (value: string) => void;
+}) {
+  const { option, checked } = props;
+  const fix = checked ? null : option.fix;
+  return (
+    <CommandItem
+      value={option.value}
+      className="pointer-coarse:min-h-11"
+      data-checked={checked}
+      aria-checked={checked}
+      onSelect={() => {
+        if (fix === null) props.onToggle(option.value);
+        else fix.open();
+      }}
+    >
+      <OptionText option={option} />
+      {option.detail === null ? null : (
+        <span className="text-muted-foreground tabular-nums">
+          {option.detail}
+        </span>
+      )}
+      {fix === null ? null : (
+        <span className="flex shrink-0 items-center gap-1 text-primary">
+          {fix.label}
+          <ExternalLink aria-hidden className="size-3.5" />
+        </span>
+      )}
+    </CommandItem>
+  );
+}
+
+function SearchedRead({ read }: { readonly read: PickManyRead }) {
+  switch (read.status) {
+    case "loading":
+      return (
+        <LoadingLine
+          text={read.text}
+          className="px-2 py-1.5 pointer-coarse:min-h-11"
+        />
+      );
+    case "failed":
+      return (
+        <>
+          <FailedLine
+            text={read.text}
+            className="px-2 py-1.5 pointer-coarse:min-h-11"
+          />
+          {read.retry === null ? null : (
+            <ReadAction value="pick-many:retry" onPress={read.retry}>
+              Try again
+            </ReadAction>
+          )}
+        </>
+      );
+    case "ready":
+      return (
+        <ReadAction value="pick-many:refresh" onPress={read.refresh}>
+          <RefreshCw aria-hidden className="size-3.5" />
+          Refresh
+        </ReadAction>
+      );
+  }
+}
+
+function ReadAction(props: {
+  readonly value: string;
+  readonly children: ReactNode;
+  readonly onPress: () => void;
+}) {
+  return (
+    <CommandItem
+      value={props.value}
+      className="pointer-coarse:min-h-11"
+      onSelect={props.onPress}
+    >
+      <span className="flex items-center gap-1.5 text-primary">
+        {props.children}
+      </span>
+    </CommandItem>
   );
 }
 

@@ -252,6 +252,11 @@ export function outsidePlaceLabel(
     : connectorHeaderLabel(place.name);
 }
 
+/** A thread's short name where its service has one, "KAN-9"; "" otherwise. */
+function threadReferenceLabel(place: ExternalMessagePlace): string {
+  return connectorHeaderLabel(place.threadReference ?? "");
+}
+
 /** Where a message stands: its place, and its thread where threads have names. */
 function messagePlaceLabel(
   place: Pick<ExternalMessagePlace, "kind" | "name" | "threadTitle">,
@@ -286,6 +291,7 @@ export function threadNumber(
 /** What a message's row says after the writer's name, in its order. */
 export interface ExternalHead {
   readonly place: string;
+  readonly isReference: boolean;
   /** Beside the place: one project has many. */
   readonly number: string | null;
   /** The service's line about the writer. */
@@ -297,12 +303,16 @@ function afterDot(part: string): string {
 }
 
 export function externalHead({ sender, place }: ExternalMessage): ExternalHead {
+  const reference = place === undefined ? "" : threadReferenceLabel(place);
   const name =
-    place === undefined ? "" : messagePlaceLabel(place, sender.provider);
+    place === undefined
+      ? ""
+      : reference || messagePlaceLabel(place, sender.provider);
   return {
     place: afterDot(name),
+    isReference: reference.length > 0,
     number:
-      place === undefined || name.length === 0
+      place === undefined || reference.length > 0 || name.length === 0
         ? null
         : threadNumber(sender.provider, place.thread),
     detail: afterDot(connectorHeaderLabel(sender.detail ?? "")),
@@ -383,12 +393,12 @@ export function externalNoteSentence(
     case "reaction":
       return {
         who,
-        words: reactionWords(note, botName, inPlace(place, provider)),
+        words: reactionWords(note, botName, inThread(place, provider)),
       };
     case "press": {
       const label = connectorHeaderLabel(note.label);
       const button = label.length === 0 ? "a button" : `“${label}”`;
-      return { who, words: `pressed ${button}${inPlace(place, provider)}` };
+      return { who, words: `pressed ${button}${inThread(place, provider)}` };
     }
     case "added":
       return {
@@ -401,7 +411,7 @@ export function externalNoteSentence(
         words: `removed ${botName} from ${heardPlace(place, provider)}`,
       };
     case "stopped":
-      return { who, words: `stopped the thread${inPlace(place, provider)}` };
+      return { who, words: `stopped the thread${inThread(place, provider)}` };
     case "level":
       return { who, words: levelWords(note, place, provider) };
   }
@@ -469,13 +479,25 @@ function inPlace(
   return ` in ${placeName(messagePlaceLabel(place, provider), place.kind)}`;
 }
 
+/**
+ * Where a line about one message or thread says it was: the thread's short name,
+ * " in KAN-12", where its service has one, else the place.
+ */
+function inThread(
+  place: ExternalMessagePlace | undefined,
+  provider: string,
+): string {
+  const reference = place === undefined ? "" : threadReferenceLabel(place);
+  return reference.length > 0 ? ` in ${reference}` : inPlace(place, provider);
+}
+
 function messageIn(
   place: ExternalMessagePlace | undefined,
   provider: string,
 ): string {
   return place?.kind === "direct"
     ? listeningWords(provider).directMessage
-    : `a message${inPlace(place, provider)}`;
+    : `a message${inThread(place, provider)}`;
 }
 
 /** What came in where a bot hears everything: "214 posts in 24 h". */

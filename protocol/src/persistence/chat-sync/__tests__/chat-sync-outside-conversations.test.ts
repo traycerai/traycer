@@ -11,6 +11,10 @@ import {
   approvalBlockSchemaPreOutsideConversations,
   toolCallBlockSchemaPreOutsideConversations,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  connectorPostStampSchema,
+  externalMessagePlaceSchema,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import { persistenceRecordRegistry } from "@traycer/protocol/persistence/registry";
 import {
   assistantRow,
@@ -108,4 +112,28 @@ describe("chat-sync and conversations outside Traycer", () => {
       minor: 22,
     });
   });
+
+  it.each([
+    {
+      record: "a message's place",
+      schema: externalMessagePlaceSchema,
+      stored: EXTERNAL_MESSAGE.place,
+    },
+    {
+      record: "a post",
+      schema: connectorPostStampSchema,
+      stored: STAMPS.connectorPost,
+    },
+  ])(
+    "reads $record without the thread's reference, and drops only one past its length",
+    ({ schema, stored }) => {
+      const { threadReference, ...older } = stored;
+
+      expect(threadReference).toBe("ENG-42");
+      expect(schema.parse(older)).toEqual(older);
+      expect(
+        schema.parse({ ...older, threadReference: "K".repeat(101) }),
+      ).toEqual(older);
+    },
+  );
 });

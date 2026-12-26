@@ -31,6 +31,7 @@ import type {
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-host";
 import { GitlabConnection } from "./gitlab-connection";
+import type { JiraAppWorld } from "./jira-app-world";
 
 export const ENVIRONMENT_ID = "env-a";
 export const HOST_ID = "connector-list-host";
@@ -186,6 +187,8 @@ export class ConnectorListWorld {
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
   differs: string | null = null;
+  /** Null on a server that can't put bots in Jira. */
+  jira: JiraAppWorld | null = null;
   /** The connection of bots' own Teams apps. Null: a server without them. */
   teams: TeamsConnection | null = null;
   readonly requests: string[] = [];
@@ -962,6 +965,8 @@ export class ConnectorListWorld {
       ...(id === "teams" && {
         teamsAddUrl: "https://teams.microsoft.com/l/app/fixture",
       }),
+      ...(id === "atlassian" &&
+        this.jira !== null && { jiraBots: this.jira.summary() }),
     };
   }
 
