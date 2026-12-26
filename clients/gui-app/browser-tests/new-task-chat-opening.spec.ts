@@ -316,6 +316,43 @@ test("the box keeps its node, text and caret when the task's session arrives aft
   expect(caret).toEqual({ collapsed: true, offset: 2 });
 });
 
+for (const width of [820, 375]) {
+  test.describe(`Focused view at ${String(width)}px`, () => {
+    test.use({ viewport: { width, height: 700 }, hasTouch: width === 375 });
+
+    test("the first bubble keeps its width and line breaks when the bot arrives", async ({
+      page,
+    }) => {
+      await openAtPress(page, "&prompt=long&view=focused");
+      const message = page.locator(BUBBLE);
+      const bubble = message.locator("[data-courier-bubble-box]");
+      await expect(bubble).toContainText("weekly-build-status");
+      await page.evaluate(() => document.fonts.ready);
+      await nextFrames(page, 2);
+
+      const measure = () =>
+        bubble.evaluate((frame) => {
+          const content = frame.querySelector("[data-chat-find-unit]");
+          if (!content) throw new Error("Missing first message");
+          const range = document.createRange();
+          range.selectNodeContents(content);
+          return {
+            width: frame.getBoundingClientRect().width,
+            fragments: Array.from(range.getClientRects(), (rect) => rect.width),
+          };
+        });
+
+      const opening = await measure();
+      await expect(message.locator("button[aria-label]")).toHaveCount(0);
+      await openTask(page);
+      await deliverFirstSnapshot(page);
+      await page.evaluate("window.__firstSendProbe.listBot()");
+      await nextFrames(page, 5);
+      expect(await measure()).toEqual(opening);
+    });
+  });
+}
+
 test("a long first message in a short pane holds still from the press through the first snapshot", async ({
   page,
 }) => {

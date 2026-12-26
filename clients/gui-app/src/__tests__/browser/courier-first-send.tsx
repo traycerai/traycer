@@ -59,7 +59,10 @@ import {
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
-import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  setCourierDetailedView,
+  setDefaultDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -81,6 +84,7 @@ import { createPageQueryClient } from "./page-query-client";
  * - `?start=full`: snapshot sent immediately with overflowing exchanges;
  *   `appendExchange()` adds another exchange.
  * - `?handoff=1`: the first message is the one Send saved.
+ * - `?view=focused`: this chat stays in Focused view when the record arrives.
  * - `?view=detailed`: this device's default view is Detailed.
  * - `?surface=1` (with `handoff=1`, `order=chat-first`): the chat is drawn by
  *   the stable surface host from the press, as the create is sent;
@@ -163,7 +167,7 @@ const PARENT_BOT_ID = "chat-courier-first-send-parent";
 const PROMPT_TEXT = LONG_PROMPT
   ? [
       PROMPT_FIRST_LINE,
-      "Verify that every pending migration has landed cleanly.",
+      "Investigate https://example.com/archives/engineering/releases/2026/december/weekly-build-status",
       "Confirm the changelog entries match the tagged commits.",
       "Review the desktop and mobile packaging steps for regressions.",
       "Check the signing certificates and notarization queue status.",
@@ -426,6 +430,7 @@ function acknowledgeCreate(): void {
 // `?handoff=1`: the first message is the one Send saved at the press.
 if (HANDOFF) {
   setDefaultDetailedView(PARAMS.get("view") === "detailed");
+  if (PARAMS.get("view") === "focused") setCourierDetailedView(CHAT_ID, false);
   registerInitialChatHandoff({
     ...HANDOFF_SCOPE,
     chatId: CHAT_ID,
