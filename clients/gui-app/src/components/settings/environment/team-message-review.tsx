@@ -25,11 +25,16 @@ import {
   useA2aScreeningPolicyQuery,
   useA2aScreeningStatusQuery,
 } from "@/hooks/environment/team/use-a2a-screening-policy-query";
+import { useArtifactSharingPolicyQuery } from "@/hooks/environment/team/use-artifact-sharing-policy-query";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { InlineReviewQueue } from "@/components/a2a-review/a2a-review-queue-dialog";
 import { useConfigurationSource } from "./configuration-source";
 import { ConfigurationConflict } from "./configuration-conflict";
+import {
+  SwitchToAutoDialog,
+  TeamArtifactSharing,
+} from "./team-artifact-sharing";
 import { ConfigurationReadFailed } from "./team-read-failed";
 import { useConfigurationName } from "./team-pick-label";
 
@@ -246,6 +251,7 @@ function instructionsView(
 }
 
 const UNAVAILABLE = "Message review is unavailable right now.";
+const AUTO_UNAVAILABLE = "Auto isn't available to turn on right now.";
 
 /**
  * One origin's read and what it shows. The editor, and with it every draft,
@@ -302,6 +308,11 @@ function MessageReviewBlock(props: {
       <div className="flex flex-col gap-4 rounded-xl border border-border/60 bg-card/40 p-4 @container">
         {body}
       </div>
+      {held?.standing === "held" ? (
+        <div className="flex flex-col gap-4 rounded-xl border border-border/60 bg-card/40 p-4">
+          <TeamArtifactSharing environmentId={environmentId} />
+        </div>
+      ) : null}
       <InlineReviewQueue environmentId={environmentId} />
     </SettingsPanelShell>
   );
@@ -326,6 +337,8 @@ function MessageReviewEditor(props: {
   const [state, setState] = useState<ReviewState>(INITIAL_REVIEW_STATE);
   // The saved instructions the open Reset confirmation would remove.
   const [resetting, setResetting] = useState<SavedInstructions | null>(null);
+  const [confirmingAuto, setConfirmingAuto] = useState(false);
+  const sharing = useArtifactSharingPolicyQuery(environmentId);
   const policy = newerPolicy(props.read, state.answered);
   const view = instructionsView(policy, state.draft);
   const pending = mutation.isPending;
@@ -342,6 +355,7 @@ function MessageReviewEditor(props: {
       {
         onSuccess: (answer) => {
           setResetting(null);
+          setConfirmingAuto(false);
           // A loss of standing retired the origin when the write completed,
           // which unmounts this editor.
           if (
@@ -355,6 +369,15 @@ function MessageReviewEditor(props: {
     );
   };
 
+  const chooseMode = (mode: EnvironmentA2aScreeningMode): void => {
+    // Only a current read that says sharing is off settles that Auto brings no
+    // link back; one a failed refresh left behind does not.
+    const sharingOff = sharing.isSuccess && !sharing.data.enabled;
+    if (mode === "auto" && policy.mode === "human" && !sharingOff)
+      setConfirmingAuto(true);
+    else send(policy.revision, { kind: "mode", mode });
+  };
+
   return (
     <>
       {state.conflict ? <ConfigurationConflict changedBy={null} /> : null}
@@ -365,7 +388,7 @@ function MessageReviewEditor(props: {
             options={modeOptions(policy.mode, props.canChooseAuto)}
             ariaLabel="Message review"
             disabled={pending}
-            onChange={(mode) => send(policy.revision, { kind: "mode", mode })}
+            onChange={chooseMode}
           />
           {pending && mutation.variables.change.kind === "mode" ? (
             <span
@@ -381,7 +404,7 @@ function MessageReviewEditor(props: {
           </p>
           {props.canChooseAuto ? null : (
             <p className="text-ui-xs text-muted-foreground">
-              Auto isn't available to turn on right now.
+              {AUTO_UNAVAILABLE}
             </p>
           )}
         </div>
@@ -429,6 +452,14 @@ function MessageReviewEditor(props: {
           if (resetting !== null)
             send(revisionFrom(policy, resetting), { kind: "reset_guide" });
         }}
+      />
+      <SwitchToAutoDialog
+        open={confirmingAuto}
+        sharingKnown={sharing.isSuccess}
+        isPending={pending}
+        blockedReason={props.canChooseAuto ? null : AUTO_UNAVAILABLE}
+        onOpenChange={setConfirmingAuto}
+        onConfirm={() => send(policy.revision, { kind: "mode", mode: "auto" })}
       />
     </>
   );

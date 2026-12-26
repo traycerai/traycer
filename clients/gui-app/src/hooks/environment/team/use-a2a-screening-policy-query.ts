@@ -29,6 +29,7 @@ import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useHostBinding } from "@/lib/host";
 import { environmentMutationKeys, hostQueryKeys } from "@/lib/query-keys";
+import { ARTIFACT_SHARING_POLICY_READ_METHOD } from "./use-artifact-sharing-policy-query";
 
 const READ_METHOD = "environment.configuration.a2aScreeningPolicy.get";
 
@@ -285,7 +286,8 @@ export function autoSelectable(
  * One change to the policy, from the editor of `generation` in one origin.
  * The origin and generation are taken at the press; a refusal that loses
  * standing retires that origin when the write completes, whether or not the
- * editor is still mounted. Every answer, or none, re-reads the policy.
+ * editor is still mounted. Every answer, or none, re-reads the policy, and the
+ * artifact sharing setting, whose verdict follows the mode.
  */
 export function useA2aScreeningPolicyMutation(
   environmentId: string,
@@ -297,7 +299,7 @@ export function useA2aScreeningPolicyMutation(
     method: "environment.configuration.a2aScreeningPolicy.put",
     mutationKey: environmentMutationKeys.configurationA2aScreeningPolicyPut(),
     errorMessage: "Couldn't save message review.",
-    invalidateMethods: [READ_METHOD],
+    invalidateMethods: [READ_METHOD, ARTIFACT_SHARING_POLICY_READ_METHOD],
     captureContext: () => ({ environmentId, session, generation }),
     onSuccess: (answer, _request, _hostId, pressed) => {
       const loss = putStandingLoss(answer);

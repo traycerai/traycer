@@ -224,6 +224,8 @@ describe("stream-owned family negotiation", () => {
 const CONFIGURATION_ACCOUNT_WIDE = [
   "environment.configuration.a2aScreeningPolicy.get",
   "environment.configuration.a2aScreeningPolicy.put",
+  "environment.configuration.artifactSharingPolicy.get",
+  "environment.configuration.artifactSharingPolicy.put",
   "environment.configuration.items",
   "environment.configuration.items.delete",
   "environment.configuration.items.put",

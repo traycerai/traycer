@@ -4,10 +4,14 @@
 import { z } from "zod";
 import {
   environmentA2aScreeningPolicySchema,
+  environmentArtifactSharingPolicySchema,
   environmentConfigurationRevisionResponseSchema,
   type EnvironmentA2aScreeningPolicy,
   type EnvironmentA2aScreeningPolicyPutRequest,
   type EnvironmentA2aScreeningPolicyPutResponse,
+  type EnvironmentArtifactSharingPolicy,
+  type EnvironmentArtifactSharingPolicyPutRequest,
+  type EnvironmentArtifactSharingPolicyPutResponse,
   type environmentConfigurationMcpServerDeleteRequestSchema,
   type environmentConfigurationMcpServerSetEnabledRequestSchema,
   type EnvironmentConfigurationItemDeleteRequest,
@@ -1144,6 +1148,76 @@ export async function putA2aScreeningPolicy(
   }
   if (answer.status === 403) return { outcome: "forbidden" };
   if (answer.status === 400 && code === "a2a_screening_policy_invalid")
+    return { outcome: "refused", reason: "invalid" };
+  if (answer.status === 404 && code === "environment_not_found")
+    return { outcome: "refused", reason: "environment_not_found" };
+  if (answer.status === 401)
+    return { outcome: "refused", reason: "unauthorized" };
+  throw settingsRefusal(answer);
+}
+
+function artifactSharingPolicyPath(environmentId: string): string {
+  return `${environmentPath(environmentId)}/artifact-sharing-policy`;
+}
+
+const artifactSharingPolicyStaleSchema = z.object({
+  code: z.literal("artifact_sharing_policy_stale"),
+  current: environmentArtifactSharingPolicySchema,
+});
+
+/**
+ * A team environment's artifact sharing setting, for any accepted member. An
+ * environment that no longer resolves is `not_readable`.
+ */
+export async function readArtifactSharingPolicy(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+): Promise<EnvironmentArtifactSharingPolicy> {
+  const answer = await sendSettings(
+    cloud,
+    "GET",
+    artifactSharingPolicyPath(environmentId),
+    null,
+  );
+  if (
+    answer.status === 404 &&
+    errorBodyCode(answer.body) === "environment_not_found"
+  ) {
+    throw new EnvironmentCloudError("not_readable", SETTINGS_REFUSED_MESSAGE);
+  }
+  return parseSettings(answer, environmentArtifactSharingPolicySchema);
+}
+
+/**
+ * The setting, against the revision the Admin read. A 200 is `saved` with the
+ * policy as it stands, whether or not its revision moved. Only authn's coded
+ * refusals are answers; any other failure is the caller's error.
+ */
+export async function putArtifactSharingPolicy(
+  cloud: EnvironmentCloud,
+  request: EnvironmentArtifactSharingPolicyPutRequest,
+): Promise<EnvironmentArtifactSharingPolicyPutResponse> {
+  const answer = await sendSettings(
+    cloud,
+    "PUT",
+    artifactSharingPolicyPath(request.environmentId),
+    { revision: request.revision, enabled: request.enabled },
+  );
+  if (isSuccess(answer)) {
+    return {
+      outcome: "saved",
+      policy: parseSettings(answer, environmentArtifactSharingPolicySchema),
+    };
+  }
+  const code = errorBodyCode(answer.body);
+  if (answer.status === 409) {
+    const stale = artifactSharingPolicyStaleSchema.safeParse(answer.body);
+    if (stale.success) return { outcome: "stale", current: stale.data.current };
+    if (code === "artifact_sharing_policy_team_only")
+      return { outcome: "refused", reason: "team_only" };
+  }
+  if (answer.status === 403) return { outcome: "forbidden" };
+  if (answer.status === 400 && code === "artifact_sharing_policy_invalid")
     return { outcome: "refused", reason: "invalid" };
   if (answer.status === 404 && code === "environment_not_found")
     return { outcome: "refused", reason: "environment_not_found" };

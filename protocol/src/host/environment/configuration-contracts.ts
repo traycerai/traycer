@@ -12,6 +12,9 @@
  * `environment.configuration.policy.put` - the approval policy.
  * `environment.configuration.a2aScreeningPolicy.get` / `.put` - a team's
  * review policy for screened messages to its bots, its Admins' alone.
+ * `environment.configuration.artifactSharingPolicy.get` / `.put` - whether a
+ * team's artifacts may be shared outside it, read by any member and set by its
+ * Admins.
  * `environment.configuration.guide.get` / `.set` / `.reset` - the agent
  * selection guide. `environment.plans.list` / `.unlinkPreview` / `.unlink` -
  * the plans linked into a configuration.
@@ -1002,6 +1005,116 @@ export const environmentConfigurationA2aScreeningPolicyPutV10 =
     schemaVersion: { major: 1, minor: 0 } as const,
     requestSchema: environmentA2aScreeningPolicyPutRequestSchema,
     responseSchema: environmentA2aScreeningPolicyPutResponseSchema,
+  });
+
+// ── artifactSharingPolicy.get / .put ────────────────────────────────────────
+
+/**
+ * Whether a team environment's artifacts may be shared outside it now.
+ * `human-review` wins over `disabled`: while the environment's screening mode
+ * is `human` nothing is shared, whatever the Admins' setting says.
+ */
+export const environmentArtifactSharingVerdictSchema = lazySchema(() =>
+  z.discriminatedUnion("allowed", [
+    z.object({ allowed: z.literal(true), reason: z.literal("allowed") }),
+    z.object({
+      allowed: z.literal(false),
+      reason: z.enum(["human-review", "disabled"]),
+    }),
+  ]),
+);
+
+/**
+ * A team environment's artifact sharing setting. `enabled` is what its Admins
+ * chose, on before any change, and `verdict` what it comes to with the
+ * screening mode. `revision` is a decimal string, `"0"` before any change, and
+ * moves only when `enabled` does, so a verdict can change under one revision.
+ */
+export const environmentArtifactSharingPolicySchema = lazySchema(() =>
+  z.object({
+    enabled: z.boolean(),
+    revision: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+    verdict: environmentArtifactSharingVerdictSchema,
+  }),
+);
+export type EnvironmentArtifactSharingPolicy = z.infer<
+  typeof environmentArtifactSharingPolicySchema
+>;
+
+/**
+ * `environment.configuration.artifactSharingPolicy.get@1.0`: authn's
+ * `artifact-sharing-policy` route, for any accepted member of a team
+ * environment.
+ */
+export const environmentArtifactSharingPolicyGetRequestSchema = lazySchema(() =>
+  z.object({ environmentId: environmentIdSchema }),
+);
+
+export const environmentConfigurationArtifactSharingPolicyGetV10 =
+  defineRpcContract({
+    method: "environment.configuration.artifactSharingPolicy.get",
+    schemaVersion: { major: 1, minor: 0 } as const,
+    requestSchema: environmentArtifactSharingPolicyGetRequestSchema,
+    responseSchema: environmentArtifactSharingPolicySchema,
+  });
+
+/**
+ * `environment.configuration.artifactSharingPolicy.put@1.0`: the setting,
+ * against the revision the Admin read.
+ */
+export const environmentArtifactSharingPolicyPutRequestSchema = lazySchema(() =>
+  z.object({
+    environmentId: environmentIdSchema,
+    revision: z.string().regex(/^(0|[1-9][0-9]{0,18})$/),
+    enabled: z.boolean(),
+  }),
+);
+export type EnvironmentArtifactSharingPolicyPutRequest = z.infer<
+  typeof environmentArtifactSharingPolicyPutRequestSchema
+>;
+
+/**
+ * A put's answer. `saved` with the policy as it now stands; the value it
+ * already had saves with the revision unchanged. `stale` when the setting moved
+ * since the Admin's revision, with the policy as it stands. `forbidden` for a
+ * member who is not a current Admin. `refused` for a Personal environment
+ * (`team_only`), a request authn does not take (`invalid`), an environment,
+ * team or seat that no longer resolves (`environment_not_found`), or a session
+ * it does not accept (`unauthorized`).
+ */
+export const environmentArtifactSharingPolicyPutResponseSchema = lazySchema(
+  () =>
+    z.discriminatedUnion("outcome", [
+      z.object({
+        outcome: z.literal("saved"),
+        policy: environmentArtifactSharingPolicySchema,
+      }),
+      z.object({
+        outcome: z.literal("stale"),
+        current: environmentArtifactSharingPolicySchema,
+      }),
+      z.object({ outcome: z.literal("forbidden") }),
+      z.object({
+        outcome: z.literal("refused"),
+        reason: z.enum([
+          "team_only",
+          "invalid",
+          "environment_not_found",
+          "unauthorized",
+        ]),
+      }),
+    ]),
+);
+export type EnvironmentArtifactSharingPolicyPutResponse = z.infer<
+  typeof environmentArtifactSharingPolicyPutResponseSchema
+>;
+
+export const environmentConfigurationArtifactSharingPolicyPutV10 =
+  defineRpcContract({
+    method: "environment.configuration.artifactSharingPolicy.put",
+    schemaVersion: { major: 1, minor: 0 } as const,
+    requestSchema: environmentArtifactSharingPolicyPutRequestSchema,
+    responseSchema: environmentArtifactSharingPolicyPutResponseSchema,
   });
 
 // ── environment.plans.* ─────────────────────────────────────────────────────

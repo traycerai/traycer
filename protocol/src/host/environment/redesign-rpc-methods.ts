@@ -18,6 +18,8 @@ import {
   environmentConfigurationPolicyPutV10,
   environmentConfigurationA2aScreeningPolicyGetV10,
   environmentConfigurationA2aScreeningPolicyPutV10,
+  environmentConfigurationArtifactSharingPolicyGetV10,
+  environmentConfigurationArtifactSharingPolicyPutV10,
   environmentConfigurationSkillsListUpgradeV10ToV11,
   environmentConfigurationSkillsListV10,
   environmentConfigurationSkillsListV11,
@@ -445,6 +447,32 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
       versions: {
         0: {
           contract: environmentConfigurationA2aScreeningPolicyPutV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.artifactSharingPolicy.get": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationArtifactSharingPolicyGetV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.configuration.artifactSharingPolicy.put": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentConfigurationArtifactSharingPolicyPutV10,
           upgradeFromPreviousVersion: null,
         },
       },

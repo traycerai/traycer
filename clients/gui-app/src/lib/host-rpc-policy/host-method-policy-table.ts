@@ -2724,6 +2724,17 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Beside the screening policy, on its cadence: another Admin's change to
+  // either one can change whether sharing is allowed.
+  "environment.configuration.artifactSharingPolicy.get": {
+    ...LATEST_SCHEDULING,
+    poll: CONFIGURATION_READ_POLL,
+  },
+  "environment.configuration.artifactSharingPolicy.put": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "environment.members.invite": {
     mode: "fifo",
     joinResponseTimeoutMs: null,

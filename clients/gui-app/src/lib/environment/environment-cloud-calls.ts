@@ -17,9 +17,11 @@ import {
   listConfigurationMcpServers,
   listConfigurationPlans,
   putA2aScreeningPolicy,
+  putArtifactSharingPolicy,
   putConfigurationItem,
   type ConfigurationItemPutRefusal,
   putConfigurationPolicy,
+  readArtifactSharingPolicy,
   readConfigurationRevision,
   setConfigurationMcpServerEnabled,
   unlinkConfigurationPlan,
@@ -59,6 +61,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 type EnvironmentCloudReadMethod =
   | "environment.configuration.revision"
   | "environment.configuration.mcpServers.list"
+  | "environment.configuration.artifactSharingPolicy.get"
   | "environment.members.seats"
   | "environment.plans.list"
   | "environment.secrets.list"
@@ -73,6 +76,7 @@ type EnvironmentCloudWriteMethod =
   | "environment.configuration.mcpServers.setEnabled"
   | "environment.configuration.policy.put"
   | "environment.configuration.a2aScreeningPolicy.put"
+  | "environment.configuration.artifactSharingPolicy.put"
   | "environment.members.invite"
   | "environment.members.setRole"
   | "environment.members.remove"
@@ -147,6 +151,8 @@ const READ_CALLS: {
     readConfigurationRevision(cloud, request.environmentId),
   "environment.configuration.mcpServers.list": (cloud, request) =>
     listConfigurationMcpServers(cloud, request.environmentId),
+  "environment.configuration.artifactSharingPolicy.get": (cloud, request) =>
+    readArtifactSharingPolicy(cloud, request.environmentId),
   "environment.members.seats": (cloud, request) =>
     readConfigurationSeats(cloud, request.environmentId),
   "environment.plans.list": (cloud, request) =>
@@ -177,6 +183,8 @@ const WRITE_CALLS: {
     setConfigurationMcpServerEnabled(cloud, request, null),
   "environment.configuration.policy.put": putConfigurationPolicy,
   "environment.configuration.a2aScreeningPolicy.put": putA2aScreeningPolicy,
+  "environment.configuration.artifactSharingPolicy.put":
+    putArtifactSharingPolicy,
   "environment.members.invite": inviteConfigurationMember,
   "environment.members.setRole": setConfigurationMemberRole,
   "environment.members.remove": removeConfigurationMember,

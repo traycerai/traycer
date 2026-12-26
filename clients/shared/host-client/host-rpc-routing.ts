@@ -718,6 +718,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.configuration.policy.put": "account-wide",
   "environment.configuration.a2aScreeningPolicy.get": "account-wide",
   "environment.configuration.a2aScreeningPolicy.put": "account-wide",
+  "environment.configuration.artifactSharingPolicy.get": "account-wide",
+  "environment.configuration.artifactSharingPolicy.put": "account-wide",
   "environment.configuration.skills.upload": "account-wide",
   // A sheet is read from the folder of the computer that is asked.
   "environment.configuration.spriteSheets.list": "target-host",
