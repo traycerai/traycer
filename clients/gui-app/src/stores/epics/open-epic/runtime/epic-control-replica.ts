@@ -1121,17 +1121,13 @@ export function createEpicControlReplica(
           migration: {
             status: "running",
             phase: migration.step,
+            ...(migration.waitingFor && { waitingFor: migration.waitingFor }),
             chunksDone: migration.chunksDone,
             chunksTotal: migration.chunksTotal > 0 ? migration.chunksTotal : 1,
           },
         });
         return;
       case "failed":
-        // Only the eraser can release this hold. The status lane stays live.
-        if (migration.reason === "ERASURE") {
-          publish({ migration: PREPARING_MIGRATION });
-          return;
-        }
         // Host kept the WS alive so the modal's Retry button can fire
         // `retryMigration` in-stream. The reason is a failure code or, on
         // the older subscribe, an exception's text, so the line carries it only

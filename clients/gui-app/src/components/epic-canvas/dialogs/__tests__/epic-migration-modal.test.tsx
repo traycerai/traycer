@@ -110,6 +110,50 @@ describe("<EpicMigrationModal />", () => {
     expect(screen.getByTestId("epic-shell").getAttribute("inert")).toBe("");
   });
 
+  it("gives work a fresh minute after removal and puts a lost connection first", () => {
+    vi.useFakeTimers();
+    const running = {
+      status: "running",
+      phase: "prepare",
+      chunksDone: 0,
+      chunksTotal: 1,
+    } as const;
+    const removal = { ...running, waitingFor: "removal" } as const;
+    const line = "Waiting for old data to be removed.";
+    epicSelectorsMockState.migration = running;
+    const { rerender } = render(<EpicMigrationModal tabId="tab-a" />);
+    const show = (migration: EpicMigrationSlice) => {
+      epicSelectorsMockState.migration = migration;
+      rerender(<EpicMigrationModal tabId="tab-a" />);
+    };
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(screen.getByText(/taking longer than usual/)).toBeTruthy();
+    show(removal);
+    act(() => {
+      vi.advanceTimersByTime(90_000);
+    });
+    expect(screen.getByText(line)).toBeTruthy();
+    expect(screen.getByText("Prepare")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    show({ ...removal, waitingForConnection: true });
+    expect(screen.getByText("Waiting for a connection")).toBeTruthy();
+    expect(screen.queryByText(line)).toBeNull();
+    show(removal);
+    expect(screen.getByText(line)).toBeTruthy();
+    show(running);
+    act(() => {
+      vi.advanceTimersByTime(59_999);
+    });
+    expect(screen.getByText("This usually takes under a minute.")).toBeTruthy();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.getByText(/taking longer than usual/)).toBeTruthy();
+  });
+
   it("says after a minute that it takes longer than usual, across its steps", () => {
     vi.useFakeTimers();
     const running = {

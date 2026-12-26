@@ -122,6 +122,7 @@ export interface EpicMigrationSlice {
   readonly status: EpicMigrationStatus;
   readonly failureCode?: string;
   readonly waitingForConnection?: boolean;
+  readonly waitingFor?: "removal";
   readonly phase: EpicMigrationPhase | null;
   readonly chunksDone: number;
   readonly chunksTotal: number;
