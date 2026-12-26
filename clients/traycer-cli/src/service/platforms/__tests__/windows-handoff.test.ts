@@ -240,10 +240,11 @@ import {
   selectWindowsHostStopWorker,
 } from "../windows-handoff";
 
-// A pid no machine runs, so a published host is never mistaken for a live one.
+// Every invented pid is one no machine runs, so it is never this test's own pid
+// and a published host is never mistaken for a live one.
 const HOST_PID = 2_000_000_001;
-const SHELL_PID = 7_002;
-const SCAN_PID = 7_003;
+const SHELL_PID = 2_000_000_002;
+const SCAN_PID = 2_000_000_003;
 const CALLER_IDENTITY = "133500000000000000";
 const label = serviceLabelFor(config.environment);
 /** This service's hand-off files: `handoff-<label id>-<uuid>.<suffix>`. */
@@ -284,7 +285,7 @@ const rowAt = (
   CallerStartIdentity: pid === process.pid ? CALLER_IDENTITY : null,
 });
 
-const OTHER_HOST_PID = 7_100;
+const OTHER_HOST_PID = 2_000_000_004;
 /** The published host started first and is this process's direct parent. */
 const DIRECT_HOST: readonly TableRow[] = [
   rowAt(HOST_PID, 1, true, 10),
@@ -321,8 +322,8 @@ const BESIDE_HOST: readonly TableRow[] = [
   rowAt(process.pid, 0, false, 30),
 ];
 /** A chain proved unrelated: validated up to an ancestor older than every slot process. */
-const ROOT_PID = 4_000;
-const MIDDLE_ANCESTOR_PID = 4_100;
+const ROOT_PID = 2_000_000_005;
+const MIDDLE_ANCESTOR_PID = 2_000_000_006;
 const UNRELATED_CHAIN: readonly TableRow[] = [
   rowAt(HOST_PID, 1, true, 10),
   rowAt(ROOT_PID, 0, false, 2),
@@ -333,12 +334,12 @@ const UNRELATED_CHAIN: readonly TableRow[] = [
 // The chain a live Windows run reported: three Bash shells that match no slot
 // path between the CLI and the published host, which a supervisor started
 // through a launcher under the Service Control Manager.
-const WININIT_PID = 500;
-const SERVICES_PID = 504;
-const SVCHOST_PID = 600;
-const WSCRIPT_PID = 700;
-const SUPERVISOR_PID = 800;
-const BASH_PIDS = [7_201, 7_202, 7_203] as const;
+const WININIT_PID = 2_000_000_007;
+const SERVICES_PID = 2_000_000_008;
+const SVCHOST_PID = 2_000_000_009;
+const WSCRIPT_PID = 2_000_000_010;
+const SUPERVISOR_PID = 2_000_000_011;
+const BASH_PIDS = [2_000_000_012, 2_000_000_013, 2_000_000_014] as const;
 const liveChain = (
   overrides: (rows: TableRow[]) => TableRow[],
 ): readonly TableRow[] =>
@@ -369,7 +370,7 @@ const LIVE_CHAIN_EQUAL_TIME = liveChain((rows) =>
 const LIVE_CHAIN_REUSED_LINK = liveChain((rows) =>
   rows.map((entry) =>
     entry.ProcessId === BASH_PIDS[2]
-      ? { ...entry, ClaimedParentProcessId: 9_999 }
+      ? { ...entry, ClaimedParentProcessId: 2_000_000_015 }
       : entry,
   ),
 );
@@ -381,7 +382,7 @@ const ONLY_THE_SCAN: readonly TableRow[] = [
 ];
 
 /** The worker's own snapshot: a Scheduler-started process under an ancestor older than every slot process. */
-const SCHEDULER_PID = 6_500;
+const SCHEDULER_PID = 2_000_000_016;
 const WORKER_CREATED = 50;
 const workerRow = (
   parent: number,
@@ -2258,9 +2259,9 @@ describe("the caller's exact start stamp", () => {
 describe("the worker proves the host's exit cannot end it, by ancestry", () => {
   const PFX = "Traycer could not continue this command outside the terminal.";
   const UNPROVEN = `${PFX} Traycer could not confirm the hidden worker runs outside this terminal. Nothing was changed.`;
-  const LAUNCHER_PID = 6_001;
-  const MIDDLE_PID = 6_600;
-  const MISSING_PID = 6_999;
+  const LAUNCHER_PID = 2_000_000_017;
+  const MIDDLE_PID = 2_000_000_018;
+  const MISSING_PID = 2_000_000_019;
 
   /** A workers' tables: a slot process at `created` times, and the worker with `chain`. */
   const slot = (pid: number, created: number): TableRow =>
