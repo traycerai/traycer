@@ -1,5 +1,3 @@
-import { LaunchContext, WindowLaunch } from "@/components/host/launch-position";
-import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -475,15 +473,16 @@ describe("<EpicShell />", () => {
       return { authority, lanes };
     }
 
-    it("keeps the launch mark through discovery and opens on Traycer cloud without Retry", async () => {
+    it("shows a quiet loading line through discovery and opens on Traycer cloud without Retry", async () => {
       const { authority, lanes } = restoreTask();
       expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
-      const mark = screen.getByTestId("brand-entrance-mark-shimmer");
+      expect(screen.getByText("Loading task…")).toBeTruthy();
       act(() => {
         authority.publishFleet([], null);
       });
       expect(authority.snapshot().noPeerPresentation).toBe("connecting");
-      expect(screen.getByTestId("brand-entrance-mark-shimmer")).toBe(mark);
+      expect(screen.getByText("Loading task…")).toBeTruthy();
+      expect(screen.queryByTestId("brand-entrance-mark-shimmer")).toBeNull();
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
       act(() => {
@@ -494,7 +493,7 @@ describe("<EpicShell />", () => {
       expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)?.hostId).toBe(
         POOL_HOST_ID,
       );
-      expect(screen.queryByTestId("task-launch-mark")).toBeNull();
+      expect(screen.queryByText("Loading task…")).toBeNull();
       expect(screen.getByTestId("tile-canvas-stub")).toBeTruthy();
     });
 
@@ -508,47 +507,7 @@ describe("<EpicShell />", () => {
         authority.advance(HOST_STARTING_BUDGET_MS);
       });
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-      expect(screen.queryByTestId("task-launch-mark")).toBeNull();
-    });
-
-    it("does not restart a consumed window launch when discovery is retried", () => {
-      vi.useFakeTimers();
-      const authority = mountTestSelectionAuthority({
-        hosts: [],
-        discovery: "pending",
-        pool: "offline",
-      });
-      installControlledFactory();
-      const launch = new WindowLaunch();
-      const view = render(
-        <LaunchContext value={launch}>
-          <HostBootSurface startup testId="host-runtime-boot-surface" />
-        </LaunchContext>,
-      );
-      const client = new QueryClient({
-        defaultOptions: { queries: { gcTime: 0 } },
-      });
-      view.rerender(
-        <LaunchContext value={launch}>{shell(client)}</LaunchContext>,
-      );
-      const shimmer = () => screen.queryByTestId("brand-entrance-mark-shimmer");
-      expect(shimmer()).toBeTruthy();
-      act(() => {
-        vi.advanceTimersByTime(14_999);
-        authority.publishFleet([], null);
-      });
-      expect(shimmer()).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-      act(() => {
-        vi.advanceTimersByTime(1);
-      });
-      expect(shimmer()).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      expect(
-        screen.getByText("Loading task…").classList.contains("sr-only"),
-      ).toBe(false);
-      expect(shimmer()).toBeNull();
-      expect(screen.queryByTestId("task-launch-mark")).toBeNull();
+      expect(screen.queryByText("Loading task…")).toBeNull();
     });
 
     it("keeps one deadline across discovery and connecting, then accepts Retry", () => {
@@ -558,12 +517,12 @@ describe("<EpicShell />", () => {
         vi.advanceTimersByTime(ESTABLISHING_DEADLINE_MS - 1);
         authority.publishFleet([], null);
       });
-      expect(screen.getByTestId("task-launch-mark")).toBeTruthy();
+      expect(screen.getByText("Loading task…")).toBeTruthy();
       act(() => {
         vi.advanceTimersByTime(1);
       });
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      expect(screen.getByTestId("task-launch-mark")).toBeTruthy();
+      expect(screen.getByText("Loading task…")).toBeTruthy();
     });
   });
 
@@ -1096,7 +1055,7 @@ describe("<EpicShell />", () => {
         const view = render(renderRestored(presentation, queryClient, false));
 
         expect(screen.queryByLabelText("Restored draft")).toBeNull();
-        expect(screen.queryByTestId("task-launch-mark")).toBeNull();
+        expect(screen.queryByText("Loading task…")).toBeNull();
         if (kind === "establishing") {
           expect(screen.getByText("Loading conversation…")).toBeTruthy();
           expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();

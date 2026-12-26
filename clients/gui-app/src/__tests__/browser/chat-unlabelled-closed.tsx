@@ -46,9 +46,6 @@ import {
   bindStartupKeysToChat,
   bindStartupKeysToAccount,
 } from "@/lib/composer/startup-keys";
-import { HostBootSurface } from "@/components/host/host-boot-surface";
-import { LaunchContext, WindowLaunch } from "@/components/host/launch-position";
-import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
 import { useLayoutEffect, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -1148,15 +1145,6 @@ function FirstTask() {
       window.__cancelOpen = undefined;
     };
   }, []);
-  if (!open && options.has("launch"))
-    return (
-      <div className="flex h-safe-dvh w-full flex-col">
-        <DesktopMenuHeader variant="boot" />
-        <div className="flex flex-1 items-center justify-center p-6">
-          <HostBootSurface startup testId="launch-boot" />
-        </div>
-      </div>
-    );
   if (!open)
     return (
       <button
@@ -1218,7 +1206,6 @@ function FirstTask() {
     </EpicSessionContext>
   );
 }
-const launch = options.has("launch") ? new WindowLaunch() : null;
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const rootRoute = createRootRoute({
@@ -1243,11 +1230,7 @@ const rootRoute = createRootRoute({
                         <CommandPaletteRouterContext
                           value={routerAdapterFor(router)}
                         >
-                          <LaunchContext value={launch}>
-                            <EpicSurfaceActiveContext value={launch !== null}>
-                              <FirstTask />
-                            </EpicSurfaceActiveContext>
-                          </LaunchContext>
+                          <FirstTask />
                         </CommandPaletteRouterContext>
                       ) : (
                         <RestoredPane>

@@ -1,4 +1,3 @@
-import { LaunchContext, WindowLaunch } from "@/components/host/launch-position";
 import { WindowReloadProvider } from "@/components/layout/bridges/window-reload-provider";
 import { CallController } from "@/components/layout/voice/call-controller";
 import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
@@ -117,7 +116,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useState,
   type ReactNode,
 } from "react";
 
@@ -194,15 +192,6 @@ export interface TraycerAppProps {
  * entry - this component is a plain React element.
  */
 export function TraycerApp(props: TraycerAppProps): ReactNode {
-  const [launch] = useState(() => new WindowLaunch());
-  return (
-    <LaunchContext value={launch}>
-      <AppWindow {...props} />
-    </LaunchContext>
-  );
-}
-
-function AppWindow(props: TraycerAppProps): ReactNode {
   useEffect(installOpenSelection, []);
   useEffect(installCaretRest, []);
   const desktopWindowId = readDesktopWindowId(props.runnerHost);
@@ -411,7 +400,10 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                             navigate={props.router.navigate}
                           >
                             <ChatServingWitnessProvider>
-                              <TraycerAppRuntimeSurface router={props.router} />
+                              <TraycerAppRuntimeSurface
+                                router={props.router}
+                                launchSurface={props.launchSurface}
+                              />
                             </ChatServingWitnessProvider>
                           </NotificationsSessionProvider>
                         </AccountPreferencesGate>
@@ -430,6 +422,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
 
 interface TraycerAppRuntimeSurfaceProps {
   readonly router: AppRouter;
+  readonly launchSurface: ReactNode;
 }
 
 function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
@@ -451,7 +444,10 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
       <HarnessCatalogPrefetcher />
       <RateLimitPollProvider />
       <HistoryPruneProvider router={props.router} />
-      <LaunchRouter router={props.router} />
+      <LaunchRouter
+        router={props.router}
+        launchSurface={props.launchSurface}
+      />
       {/*
         Ticket 12's chat cost line: mounted ONCE app-wide (not per-tab) since
         the tab strip's "Usage" context-menu item can target any open chat's
