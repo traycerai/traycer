@@ -1,10 +1,12 @@
 import { previousAccountHoldMayBePresent } from "../host/previous-account-probe";
 import { managedAccountNote } from "../internal/managed-host-auth";
 import {
+  rethrowTeamInstallError,
   withStagedTeamToken,
   withTeamTokenInstall,
   TEAM_INSTALL_RECEIPT_WAIT_MS,
   waitForTeamTokenInstall,
+  teamUseCommand,
   type PreparedTeamTokenInstall,
 } from "../host/team-install-token";
 import { readInstallToken } from "./host-join-token";
@@ -18,6 +20,7 @@ import type { HostStartOrigin } from "../host/lifecycle-origin";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import type { Environment } from "../runner/environment";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { probeHostHealth } from "../service/health-probe";
 import { formatServiceLifecycleWarning } from "../service";
 import {
   PREVIOUS_ACCOUNT_STILL_HERE,
@@ -157,8 +160,8 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           },
           beforeLifecycleMutation: beginCommit,
         });
-        // An ensure that touched nothing leaves the host that was already
-        // running to take the stage, so it is past cancelling too.
+        // A no-op has no lifecycle mutation. End its pre-commit signal
+        // handling here before the receipt wait takes over.
         beginCommit();
         // (A deliberate downgrade through `host ensure --release X` records its
         // version hold inside `provisionHost`, at the committed-install boundary
@@ -185,6 +188,31 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
           result,
           ctx.runtime.environment,
         );
+        // A service can acknowledge the spawn before the host publishes its
+        // pid. A transfer needs a reachable endpoint. A staged install instead
+        // waits below for the host's receipt, including across its restart.
+        const transferring =
+          args.team !== null &&
+          teamSession !== null &&
+          result.postSwapError === null;
+        if (transferring && !result.running) {
+          const health = await probeHostHealth({
+            environment: ctx.runtime.environment,
+            checkProcessAlive: null,
+            checkTcpReachable: null,
+            checkReadiness: null,
+            totalBudgetMs: null,
+            retryDelayMs: null,
+          });
+          if (!health.healthy) {
+            throw cliError({
+              code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+              message: `The host didn't start in time. Run \`traycer host status\`. Once it's running, run \`${teamUseCommand(args.team)}\`.`,
+              details: null,
+              exitCode: 1,
+            });
+          }
+        }
         const credentialProvision =
           preparedTeamToken === null
             ? await maybeProvisionCredential(
@@ -196,31 +224,36 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
                 authPreflight,
               )
             : null;
-        const teamResult =
-          args.team !== null &&
-          teamSession !== null &&
-          result.postSwapError === null &&
-          result.running
-            ? await completeTeamInstall(
-                args.team,
-                teamSession,
-                ctx.progress,
-              ).then(
-                (binding) => ({ binding, pending: null }),
-                (error: unknown) => {
-                  if (!(error instanceof TeamGivePending)) throw error;
-                  return { binding: null, pending: error };
-                },
-              )
-            : null;
+        const teamResult = transferring
+          ? await completeTeamInstall(
+              args.team,
+              teamSession,
+              ctx.progress,
+            ).then(
+              (binding) => ({ binding, pending: null }),
+              (error: unknown) => {
+                if (!(error instanceof TeamGivePending)) throw error;
+                return { binding: null, pending: error };
+              },
+            )
+          : null;
         const teamBinding = teamResult?.binding ?? null;
         const teamPending = teamResult?.pending ?? null;
         const waitingForTeamInstall =
           args.team !== null &&
           preparedTeamToken !== null &&
-          result.postSwapError === null &&
-          result.running;
-        if (waitingForTeamInstall) {
+          result.postSwapError === null;
+        // Arm cancellation before announcing the wait. A caller can interrupt
+        // as soon as the progress line appears.
+        const receiptWait = waitingForTeamInstall
+          ? waitForTeamTokenInstall(
+              ctx.runtime.environment,
+              preparedTeamToken,
+              TEAM_INSTALL_RECEIPT_WAIT_MS,
+              args.team,
+            )
+          : null;
+        if (receiptWait !== null) {
           ctx.progress({
             stage: "host-team",
             message: "Waiting for this computer to join the team…",
@@ -230,17 +263,12 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             workUnits: null,
           });
         }
-        const teamInstallReceipt = waitingForTeamInstall
-          ? await waitForTeamTokenInstall(
-              ctx.runtime.environment,
-              preparedTeamToken,
-              TEAM_INSTALL_RECEIPT_WAIT_MS,
-              args.team,
-            )
-          : null;
+        const teamInstallReceipt = await receiptWait;
+        const running =
+          result.running || teamInstallReceipt !== null || teamResult !== null;
         const held =
           args.lifecycleOrigin === "terminal" &&
-          result.running &&
+          running &&
           result.postSwapError === null &&
           (await previousAccountHoldMayBePresent(ctx.runtime.environment)) &&
           (await readPreviousAccount().catch(() => null))?.held === true;
@@ -266,7 +294,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             teamInstallReceipt,
             installed: result.installed,
             registered: result.registered,
-            running: result.running,
+            running,
             version: result.version,
             runtimeVersion: result.runtimeVersion,
             action: result.action,
@@ -353,7 +381,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             await warnIfTeamInstallSignInRemains(ctx, attended.session);
         }
       },
-    );
+    ).catch((error: unknown) => rethrowTeamInstallError(error, ctx.output));
   };
 }
 

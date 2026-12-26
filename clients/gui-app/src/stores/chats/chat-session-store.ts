@@ -1,3 +1,4 @@
+import { retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -207,6 +208,7 @@ import {
   classifyRewrittenRows,
   currentRangePart,
   EAGER_TAIL_ROW_COUNT,
+  MAX_HISTORY_READ_ROWS,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
   heldMessageCopy,
@@ -224,6 +226,8 @@ import {
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
   provenRangePart,
+  replacementOrdinal,
+  rangeCoveredByPrefix,
   reuseCachedRows,
   firstGapWithoutCarry,
   activeTurnOrdinalsOf,
@@ -2876,7 +2880,7 @@ export interface ChatSessionState {
    * same range are absorbed here, and an identical planned request is not
    * re-sent while the one in flight is unanswered.
    */
-  reportVisibleTranscriptRange: (range: OrdinalRange | null) => void;
+  reportVisibleTranscriptRange: (range: ViewportRange | null) => void;
   /**
    * Asks once more for the rows this transcript waits for, its newest above
    * all, without waiting out the answer that is overdue. That one still counts
@@ -3521,10 +3525,14 @@ const VIEWPORT_READ_CONCURRENCY = 2;
 const VIEWPORT_SETTLE_MS = 100;
 const VIEWPORT_PRESSURE_SETTLE_MS = 750;
 
+interface ViewportRange extends OrdinalRange {
+  /** Speculative rows above the gap never count as visible for eviction or retries. */
+  readonly readAheadFrom?: number | undefined;
+}
+
 // Leave several scroll steps for the next range to arrive. The host also
 // bounds each response by bytes, independently of the number of rows.
 const MIN_MOVING_HISTORY_READ_ROWS = 50;
-const MAX_HISTORY_READ_ROWS = 80;
 const HISTORY_READ_STEPS = 5;
 const UPCOMING_READ_SUPPRESS_MS = 750;
 
@@ -4984,6 +4992,19 @@ function chatStoreStanding(
     holderId: chatHolderId(options.hostId, options.epicId, options.chatId),
     timesOpen: true,
   };
+}
+
+// Process a completed index in the store, before a second reset can
+// overtake the renderer. Both snapshot and ordinary publications come here.
+function retireMissingScreenRows(window: TranscriptWindow): void {
+  if (window.skeletonComplete && !window.invalidated) {
+    retireDrawnRows(
+      window.screenScope,
+      (id) =>
+        replacementOrdinal(skeletonOrdinalByRowId(window.skeleton), id) ===
+          undefined || window.unavailableRowIds.includes(id),
+    );
+  }
 }
 
 function buildChatSessionStore(
@@ -8940,7 +8961,7 @@ function buildChatSessionStore(
      * not the connection), and the timeline re-reports on its next
      * viewability pass anyway.
      */
-    let visibleTranscriptRange: OrdinalRange | null = null;
+    let visibleTranscriptRange: ViewportRange | null = null;
     let suppressViewportReadAhead = false;
     let olderReadRows = 0;
     // Whether the page above the first view of a Focused index is still to be
@@ -9879,16 +9900,19 @@ function buildChatSessionStore(
     const botRunAbove = (
       transcript: TranscriptWindow,
       gap: OrdinalRange,
-      visible: OrdinalRange,
+      visible: ViewportRange,
     ): OrdinalRange | null => {
       if (
         transcript.skeletonComplete ||
         gap.fromOrdinal !== visible.fromOrdinal ||
-        gap.toOrdinal >= visible.toOrdinal
+        (visible.readAheadFrom === undefined &&
+          gap.toOrdinal >= visible.toOrdinal)
       )
         return null;
       const run = transcriptHydrationGaps(transcript, {
-        fromOrdinal: Math.max(0, gap.toOrdinal - EAGER_TAIL_ROW_COUNT),
+        fromOrdinal:
+          visible.readAheadFrom ??
+          Math.max(0, gap.toOrdinal - EAGER_TAIL_ROW_COUNT),
         toOrdinal: gap.toOrdinal,
       }).at(-1);
       return run !== undefined && run.fromOrdinal < gap.fromOrdinal
@@ -9911,7 +9935,8 @@ function buildChatSessionStore(
         visible === null ||
         planned === null ||
         required.includes(planned.fromOrdinal) ||
-        effectiveChatRole(state).kind !== "bot"
+        (visible.readAheadFrom === undefined &&
+          effectiveChatRole(state).kind !== "bot")
       )
         return planned;
       return (
@@ -12460,7 +12485,7 @@ function buildChatSessionStore(
     /** {@link ChatSessionState.reportVisibleTranscriptRange}'s implementation;
      *  hoisted beside the planner it drives rather than defined inline in the
      *  state object two thousand lines below. */
-    const applyVisibleTranscriptRange = (range: OrdinalRange | null): void => {
+    const applyVisibleTranscriptRange = (range: ViewportRange | null): void => {
       const unchanged =
         (range === null && visibleTranscriptRange === null) ||
         (range !== null &&
@@ -12643,6 +12668,7 @@ function buildChatSessionStore(
         >
       > | null,
     ): void => {
+      retireMissingScreenRows(window);
       const previousWindow = get().transcriptWindow;
       pruneFencedInterviewProgress(window);
       const records = hydratedRecords(window);
@@ -12709,6 +12735,8 @@ function buildChatSessionStore(
             ],
           };
         }
+        if (overBytes > 0)
+          releaseHiddenScreens(state.transcriptWindow.screenScope);
         const current = estimatedTranscriptWindowBytes(state.transcriptWindow);
         const { window, outcome } = evictChatWindowForAccountant(
           state.transcriptWindow,
@@ -13439,6 +13467,7 @@ function buildChatSessionStore(
       proof: SnapshotProof | null,
       aux: Partial<ChatSessionState>,
     ): void => {
+      retireMissingScreenRows(window);
       if (!isTailHydrated(window)) {
         const records = hydratedRecords(window);
         noteQueueEditContent(records.messages, null);
@@ -13594,20 +13623,29 @@ function buildChatSessionStore(
       retiredReads.hold(answer);
     };
 
-    const indexIsComplete = (): boolean => {
-      const { skeletonComplete, invalidated } = get().transcriptWindow;
-      return skeletonComplete && !invalidated;
+    // A restart can merge chunks into a populated array. Only a contiguous
+    // prefix from this connection can prove a body before the final chunk.
+    // Keep the original answer pinned if its peer slices are still to come.
+    const canJudgeAnswer = (answer: HeldRangeAnswer): boolean => {
+      const window = get().transcriptWindow;
+      if (window.invalidated) return false;
+      if (window.skeletonComplete) return true;
+      const through = window.skeletonStreamCoveredThrough;
+      if (
+        !through ||
+        answer.range.epoch > window.epoch ||
+        answer.reason === "untracked" ||
+        answer.reason === "partial-rewrite"
+      )
+        return false;
+      return rangeCoveredByPrefix(window, answer.range);
     };
 
-    /**
-     * Seat the rows of an answer that the complete index proves current.
-     *
-     * Nothing the request recorded is used: its ordinals and its age belong to
-     * an index that was replaced.
-     */
+    /** Coverage is known. A digest mismatch is final for this answer. */
     const seatProvenRows = (answer: HeldRangeAnswer): void => {
+      const current = get().transcriptWindow;
       const { part, seated, writing } = provenRangePart(
-        get().transcriptWindow,
+        current,
         answer.range,
         writingTurnId(),
       );
@@ -13647,12 +13685,11 @@ function buildChatSessionStore(
           heldAnswerLogFields(answer),
         );
         keepServedRecords(answer.range, false);
-      } else if (indexIsComplete()) {
-        keepServedRecords(answer.range, false);
-        seatProvenRows(answer);
       } else {
-        holdRangeAnswer(answer);
+        const ready = canJudgeAnswer(answer);
+        if (!ready) holdRangeAnswer(answer);
         keepServedRecords(answer.range, false);
+        if (ready) seatProvenRows(answer);
       }
     };
 
@@ -13702,8 +13739,7 @@ function buildChatSessionStore(
      * rows whether it lands before, during or after a rebuild.
      */
     const seatHeldAnswers = (): void => {
-      if (!indexIsComplete()) return;
-      const answers = retiredReads.takeHeld();
+      const answers = retiredReads.takeHeld(canJudgeAnswer);
       if (answers.length === 0) return;
       for (const answer of answers) seatProvenRows(answer);
       settleRangeRecordCache(
