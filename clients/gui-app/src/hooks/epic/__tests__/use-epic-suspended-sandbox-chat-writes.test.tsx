@@ -22,6 +22,9 @@ import {
 } from "@traycer/protocol/host/index";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type {
+  DeleteChatResponse,
+  RenameChatResponse,
+  SetChatArchivedResponse,
   RenameChatRequest,
   SetChatArchivedRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -65,12 +68,12 @@ import { toast } from "sonner";
 import { OWNER_HOST_UNREACHABLE_NOTICE } from "@/lib/owner-host-write-error-toast";
 
 vi.mock("sonner", () => ({
-  toast: {
+  toast: Object.assign(vi.fn(), {
     error: vi.fn(),
     success: vi.fn(),
     message: vi.fn(),
     warning: vi.fn(),
-  },
+  }),
 }));
 
 const LOCAL = mockLocalHostEntry;
@@ -145,11 +148,10 @@ interface Fixture {
   readonly dispose: () => void;
   failure: Error | null;
   archiveBehavior:
-    | ((request: SetChatArchivedRequest) => Promise<{
-        readonly updated: boolean;
-        readonly outcome: "applied";
-      }>)
+    | ((request: SetChatArchivedRequest) => Promise<SetChatArchivedResponse>)
     | null;
+  renameBehavior: (() => Promise<RenameChatResponse>) | null;
+  deleteBehavior: (() => Promise<DeleteChatResponse>) | null;
 }
 
 function row(overrides: Partial<ChatRecordSummaryV116>): ChatRecordSummaryV116 {
@@ -218,6 +220,7 @@ function createFixture(): Fixture {
     },
     "epic.deleteChat": () => {
       calls.push({ method: "epic.deleteChat", hostId: hostId() });
+      if (state.deleteBehavior !== null) return state.deleteBehavior();
       if (state.failure !== null) throw state.failure;
       return {
         deleted: true,
@@ -227,6 +230,7 @@ function createFixture(): Fixture {
     },
     "epic.renameChat": (_request: RenameChatRequest) => {
       calls.push({ method: "epic.renameChat", hostId: hostId() });
+      if (state.renameBehavior !== null) return state.renameBehavior();
       if (state.failure !== null) throw state.failure;
       return { updated: true };
     },
@@ -234,7 +238,14 @@ function createFixture(): Fixture {
   const state: {
     failure: Error | null;
     archiveBehavior: Fixture["archiveBehavior"];
-  } = { failure: null, archiveBehavior: null };
+    renameBehavior: Fixture["renameBehavior"];
+    deleteBehavior: Fixture["deleteBehavior"];
+  } = {
+    failure: null,
+    archiveBehavior: null,
+    renameBehavior: null,
+    deleteBehavior: null,
+  };
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => `suspended-write-${String(calls.length + 1)}`,
@@ -313,6 +324,18 @@ function createFixture(): Fixture {
     set archiveBehavior(value: Fixture["archiveBehavior"]) {
       state.archiveBehavior = value;
     },
+    get renameBehavior() {
+      return state.renameBehavior;
+    },
+    set renameBehavior(value: Fixture["renameBehavior"]) {
+      state.renameBehavior = value;
+    },
+    get deleteBehavior() {
+      return state.deleteBehavior;
+    },
+    set deleteBehavior(value: Fixture["deleteBehavior"]) {
+      state.deleteBehavior = value;
+    },
     dispose: () => {
       registry.disposeAll();
       handleHostIds.delete(handle);
@@ -356,6 +379,10 @@ beforeEach(() => {
   remoteSessions.ready.clear();
   vi.mocked(toast.message).mockClear();
   vi.mocked(toast.error).mockClear();
+  vi.mocked(toast).mockClear();
+  fixture.archiveBehavior = null;
+  fixture.renameBehavior = null;
+  fixture.deleteBehavior = null;
 });
 
 afterEach(() => {
@@ -740,5 +767,127 @@ describe("suspended sandbox chat writes", () => {
     expect(toast.error).toHaveBeenCalledWith("Couldn't unarchive thread.");
     expect(toast.error).toHaveBeenCalledWith("Couldn't rename thread.");
     expect(toast.error).toHaveBeenCalledWith("Couldn't delete thread.");
+  });
+
+  it("keeps the thread noun when the same chat becomes a bot before delayed write refusals", async () => {
+    sandboxState("awake");
+    remoteSessions.ready.add(SANDBOX_HOST_ID);
+    authority.connectComputer(SANDBOX_HOST_ID);
+
+    const archiveEntered = deferred<void>();
+    const renameEntered = deferred<void>();
+    const deleteEntered = deferred<void>();
+    const archiveWrite = deferred<SetChatArchivedResponse>();
+    const renameWrite = deferred<RenameChatResponse>();
+    const deleteWrite = deferred<DeleteChatResponse>();
+    fixture.archiveBehavior = () => {
+      archiveEntered.resolve(undefined);
+      return archiveWrite.promise;
+    };
+    fixture.renameBehavior = () => {
+      renameEntered.resolve(undefined);
+      return renameWrite.promise;
+    };
+    fixture.deleteBehavior = () => {
+      deleteEntered.resolve(undefined);
+      return deleteWrite.promise;
+    };
+
+    const archive = renderHook(() => useEpicArchiveChat(), {
+      wrapper: fixture.wrapper,
+    });
+    const rename = renderHook(() => useEpicRenameChat(), {
+      wrapper: fixture.wrapper,
+    });
+    const remove = renderHook(() => useEpicDeleteChat(), {
+      wrapper: fixture.wrapper,
+    });
+    let archivePending: Promise<void> | null = null;
+    let renamePending: Promise<void> | null = null;
+    let deletePending: Promise<void> | null = null;
+    await act(async () => {
+      archivePending = archive.result.current
+        .mutateAsync({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          hostId: SANDBOX_HOST_ID,
+          archived: true,
+        })
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+      renamePending = rename.result.current
+        .mutateAsync({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          hostId: SANDBOX_HOST_ID,
+          title: "Renamed thread",
+        })
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+      deletePending = remove.result.current
+        .mutateAsync({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          hostId: SANDBOX_HOST_ID,
+        })
+        .then(
+          () => undefined,
+          () => undefined,
+        );
+      await Promise.all([
+        archiveEntered.promise,
+        renameEntered.promise,
+        deleteEntered.promise,
+      ]);
+    });
+
+    fixture.handle.store.getState().applyChatRecords(
+      [
+        row({
+          chatId: CHAT_ID,
+          originHostId: LOCAL.hostId,
+          title: "Replaced bot",
+          parentChatId: null,
+          parentKind: "none",
+          chatKind: "bot",
+          threadOf: undefined,
+        }),
+      ],
+      fixture.handle.store.getState().peekChatIngestSeq(),
+    );
+    const refusal = (requestId: string, method: string): HostRpcError =>
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "unexpected failure",
+        requestId,
+        method,
+        fatalDetails: null,
+      });
+    await act(async () => {
+      archiveWrite.reject(refusal("delayed-archive", "epic.setChatArchived"));
+      renameWrite.reject(refusal("delayed-rename", "epic.renameChat"));
+      deleteWrite.reject(refusal("delayed-delete", "epic.deleteChat"));
+      if (
+        archivePending !== null &&
+        renamePending !== null &&
+        deletePending !== null
+      ) {
+        await Promise.all([archivePending, renamePending, deletePending]);
+      }
+    });
+
+    expect(toast.error).toHaveBeenCalledWith("Couldn't archive thread.");
+    expect(toast.error).toHaveBeenCalledWith("Couldn't rename thread.");
+    expect(toast.error).toHaveBeenCalledWith("Couldn't delete thread.");
+    expect(toast.error).not.toHaveBeenCalledWith("Couldn't archive bot.");
+    expect(toast.error).not.toHaveBeenCalledWith("Couldn't rename bot.");
+    expect(toast.error).not.toHaveBeenCalledWith("Couldn't delete bot.");
+    expect(toast.error).not.toHaveBeenCalledWith("Couldn't archive agent.");
+    expect(toast.error).not.toHaveBeenCalledWith("Couldn't rename agent.");
+    expect(toast.error).not.toHaveBeenCalledWith("Couldn't delete agent.");
   });
 });

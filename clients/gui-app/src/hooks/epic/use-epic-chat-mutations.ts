@@ -293,6 +293,12 @@ interface ChatRecordMutationContext {
   readonly viewerGeneration: number;
   /** Where the call went: the owner, or a live host standing in for it. */
   readonly servingHostId: string | null;
+  /** Captured at dispatch so a session swap or row removal cannot misname the row. */
+  readonly noun?: string;
+}
+
+interface RenameChatMutationContext extends EpicRecordMutationContext {
+  readonly noun?: string;
 }
 
 interface DeleteChatMutationContext extends ChatRecordMutationContext {
@@ -1006,12 +1012,28 @@ export function useThreadPlacement() {
 }
 
 function chatMutationNoun(
-  target: { readonly epicId: string; readonly chatId: string } | undefined,
+  target:
+    | {
+        readonly epicId: string;
+        readonly chatId: string;
+        readonly hostId: string | null;
+      }
+    | undefined,
 ): string {
   if (target === undefined) return "agent";
   const handle = getOpenEpicRegistry().peek(target.epicId);
   if (handle === null) return "agent";
-  return chatNoun(chatTitleKindIn(handle.store.getState(), target.chatId));
+  const state = handle.store.getState();
+  if (
+    target.hostId !== null &&
+    Object.hasOwn(state.chats.byId, target.chatId)
+  ) {
+    const rowHostId = state.chats.byId[target.chatId].hostId ?? handle.hostId;
+    if (rowHostId !== target.hostId) {
+      return "agent";
+    }
+  }
+  return chatNoun(chatTitleKindIn(state, target.chatId));
 }
 
 function renameOwnerHostId(
@@ -1029,16 +1051,17 @@ export function useEpicRenameChat() {
   return useHostMutation<
     HostRpcRegistry,
     "epic.renameChat",
-    EpicRecordMutationContext,
+    RenameChatMutationContext,
     RenameChatMutationInput
   >({
     client,
     method: "epic.renameChat",
     mapVariables: ({ epicId, chatId, title }) => ({ epicId, chatId, title }),
     options: {
-      onMutate: ({ hostId }) => ({
-        hostId,
+      onMutate: (variables) => ({
+        hostId: variables.hostId,
         viewerHostId: sessionClient?.getActiveHostId() ?? null,
+        noun: chatMutationNoun(variables),
       }),
       onSuccess: (_data, variables, ctx) => {
         const { epicId, chatId, title } = variables;
@@ -1065,7 +1088,7 @@ export function useEpicRenameChat() {
           toastOwnerSandboxAsleep();
           return;
         }
-        const noun = chatMutationNoun(variables);
+        const noun = ctx?.noun ?? chatMutationNoun(variables);
         toastFromHostError(error, `Couldn't rename ${noun}.`);
       },
     },
@@ -1169,6 +1192,7 @@ function useEpicArchiveChatMutation(
         viewerUserId: currentProfileUserId(),
         viewerGeneration: currentViewerGeneration(),
         servingHostId: route.servingHostId(variables),
+        noun: chatMutationNoun(variables),
       }),
       onSuccess: async (data, variables, ctx) => {
         // Every follow-up below is keyed to the host whose record changed.
@@ -1265,7 +1289,7 @@ function useEpicArchiveChatMutation(
           }
         }
         if (failurePresentation === "individual") {
-          const noun = chatMutationNoun(variables);
+          const noun = ctx?.noun ?? chatMutationNoun(variables);
           toastFromTargetedOwnerHostWriteError(
             error,
             variables.archived
@@ -1566,6 +1590,7 @@ function useEpicDeleteChatMutation(
           viewerGeneration: currentViewerGeneration(),
           ownerUserId,
           servingHostId: route.servingHostId(variables),
+          noun: chatMutationNoun(variables),
           cloudDeletionToken:
             hostId === null || ownerUserId === null
               ? null
@@ -1705,7 +1730,7 @@ function useEpicDeleteChatMutation(
           .getState()
           .unmarkArtifactSelfDeleted(variables.chatId);
         if (failurePresentation === "individual") {
-          const noun = chatMutationNoun(variables);
+          const noun = ctx?.noun ?? chatMutationNoun(variables);
           toastFromTargetedOwnerHostWriteError(
             error,
             `Couldn't delete ${noun}.`,
