@@ -33,6 +33,7 @@ import { poolSessionPresence } from "@traycer-clients/shared/host-transport/remo
 const windowNarrationBinding = vi.hoisted(() => ({
   directory: {
     hasConcludedDiscovery: () => true,
+    awaitsFirstListing: () => false,
     hasFailedDiscovery: () => false,
     getLocalHostId: () => null,
     onChange: () => ({ dispose: () => undefined }),

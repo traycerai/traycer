@@ -3,6 +3,13 @@
  * render path (`AgentReferenceMarkdown` over `TraycerMarkdown`), and the menu
  * beside it against a computer that keeps the environment's sheets.
  */
+import {
+  startEnvironmentListClock,
+  advanceEnvironmentTime,
+} from "@/hooks/environment/__tests__/environment-list-test-clock";
+import { createFakeEnvironmentCloudTransport } from "../../../../__tests__/create-fake-runner-host";
+import { useCanEditEnvironment } from "@/hooks/environment/use-can-edit-environment";
+import { SpriteSheetDraftReference } from "../sprite-sheet-draft-reference";
 import { useMemo, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -121,10 +128,11 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-can-edit-environment", () => ({
-  useCanEditEnvironment: () => bound.canEdit,
+  useCanEditEnvironment: vi.fn(() => bound.canEdit),
 }));
 
 interface Mounted {
+  readonly queryClient: QueryClient;
   readonly signIn: RealSignInBinding;
   readonly added: AddRequest[];
   readonly defaults: SetDefaultRequest[];
@@ -247,6 +255,7 @@ async function mountTask(options: {
     </QueryClientProvider>
   );
   return {
+    queryClient,
     signIn,
     added,
     defaults,
@@ -335,6 +344,7 @@ afterEach(() => {
   bound.binding = null;
   bound.source = null;
   bound.canEdit = true;
+  vi.mocked(useCanEditEnvironment).mockReset();
   pace.content = () => Promise.resolve(CONTENT);
   pace.additionAnswered = Promise.resolve();
   useTaskMoveDialogStore.setState(
@@ -508,6 +518,86 @@ describe("a drafted sheet's menu", () => {
       expect(told).toHaveBeenCalledWith('"Space Crew" is larger than 8 MB.'),
     );
     expect(held.added).toEqual([]);
+  });
+
+  it("re-enables the drafted sheet actions when the environment list recovers in the open menu", async () => {
+    const real = await vi.importActual<
+      typeof import("@/hooks/environment/use-can-edit-environment")
+    >("@/hooks/environment/use-can-edit-environment");
+    vi.mocked(useCanEditEnvironment).mockImplementation(
+      real.useCanEditEnvironment,
+    );
+    mounted = await mountTask({
+      held: [],
+      answer: { outcome: "saved" },
+      byteLength: CONTENT.length,
+    });
+    const auth = mounted.signIn.auth;
+    const environments = [
+      {
+        environmentId: ENVIRONMENT_ID,
+        label: "Personal",
+        ownerId: "user-a",
+        ownerKind: "user" as const,
+        roomId: "room-a",
+        kind: "personal" as const,
+        effectiveRole: "owner" as const,
+        hostCount: 1,
+        providerHandle: null,
+      },
+    ];
+    const reads = vi
+      .spyOn(auth, "listEnvironments")
+      .mockResolvedValueOnce({ kind: "no_response" })
+      .mockResolvedValue({ kind: "ok", list: { environments } });
+    const cloud = auth.environmentCloud();
+    vi.spyOn(auth, "environmentCloud").mockReturnValue({
+      ...cloud,
+      transport: createFakeEnvironmentCloudTransport({
+        environments: () => environments,
+      }),
+    });
+    startEnvironmentListClock();
+    render(
+      <SpriteSheetDraftReference
+        taskId={TASK_ID}
+        draft={{ fileName: CREW, title: "Space Crew" }}
+        file={() => null}
+      >
+        Sheet
+      </SpriteSheetDraftReference>,
+      { wrapper: mounted.wrapper },
+    );
+    await advanceEnvironmentTime(1_000);
+    expect(reads).toHaveBeenCalledTimes(1);
+    const trigger = () =>
+      screen.getByRole("button", { name: "Add avatar sheet Space Crew" });
+    const add = () =>
+      screen.getByRole("menuitem", { name: "Add as an avatar sheet" });
+    fireEvent.keyDown(trigger(), { key: "Enter" });
+    expect(add().getAttribute("aria-disabled")).toBe("true");
+    // Losing the sheet list removes the open menu without a close event.
+    const { queryClient } = mounted;
+    const sheetList = queryClient
+      .getQueryCache()
+      .getAll()
+      .find((query) => query.queryKey.includes(LIST));
+    if (!sheetList) throw new Error("Expected the task’s sheet list");
+    const listed = sheetList.state.data;
+    queryClient.setQueryData(sheetList.queryKey, { outcome: "not_served" });
+    await advanceEnvironmentTime(1_000);
+    expect(
+      screen.queryByRole("button", { name: "Add avatar sheet Space Crew" }),
+    ).toBeNull();
+    queryClient.setQueryData(sheetList.queryKey, listed);
+    await advanceEnvironmentTime(30_000);
+    expect(trigger().getAttribute("aria-expanded")).toBe("false");
+    expect(reads).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(trigger(), { key: "Enter" });
+    expect(add().getAttribute("aria-disabled")).toBe("true");
+    await advanceEnvironmentTime(1_000);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(add().getAttribute("aria-disabled")).not.toBe("true");
   });
 
   it("is shown, with nothing to press, to a person who cannot change the environment", async () => {

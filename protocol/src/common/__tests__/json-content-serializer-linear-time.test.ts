@@ -219,6 +219,17 @@ describe("artifact serializer: delimiter and whitespace scans grow linearly", ()
     });
   });
 
+  it.each([
+    ["none of the characters that may need an escape", "abcd"],
+    ["only such characters", "*\\_&"],
+  ])("writes a long text with %s in linear time", (_name, piece) => {
+    expectLinear(
+      (size) => docOf(paragraphOf(piece.repeat(size / 4), [])),
+      artifact,
+      STANDARD,
+    );
+  });
+
   it("trims a later-line run of blank lines that each hold a space, in linear time", () => {
     expectLinear(
       (size) => docOf(paragraphOf("a\n" + " \n".repeat(size / 2) + "x", [])),

@@ -226,6 +226,55 @@ describe("the app closes after a kept edit was placed in another document", () =
     });
   }, 20_000);
 
+  it.each(["commit", "timeout"])(
+    "waits for staged bytes, still sending from memory after a 250 ms storage timeout (%s)",
+    async (finish) => {
+      const faulty = installFaultyIndexedDb("cuts");
+      suite.faulty = faulty;
+      const world = await startWorld({
+        name: nextName(),
+        userId: FIRST_ACCOUNT,
+      });
+      await typeOnThePool(world, [world.edits.append(0, WORD_1)]);
+      await world.journalSettles();
+      const parked = Promise.withResolvers<{
+        readonly whenParked: Promise<void>;
+        readonly release: () => void;
+      }>();
+      const before = writesToServers(world.rig);
+      const seeding = seedSilentComputer(world, line(), () => {
+        // The first transaction announces the move. The second carries its bytes.
+        faulty.arm((n) => {
+          if (n === 2) parked.resolve(faulty.holdNextWrite());
+          return false;
+        });
+      });
+      const slow = await parked.promise;
+      try {
+        await slow.whenParked;
+        expect(faulty.durabilities()).toEqual(["strict", "strict"]);
+        expect(writesToServers(world.rig)).toBe(before);
+        if (finish === "timeout") {
+          await waitFor(async () => {
+            await world.rig.drive();
+            expect(world.rig.computerSaved()).toEqual(line(WORD_1));
+          });
+        }
+      } finally {
+        slow.release();
+      }
+      await seeding;
+      await waitFor(async () => {
+        await world.rig.drive();
+        expect(world.rig.computerSaved()).toEqual(line(WORD_1));
+      });
+      expect(writesToServers(world.rig)).toBe(before + 1);
+      await world.journalSettles();
+      expect(await knowsAPlace()).toBe(true);
+    },
+    20000,
+  );
+
   it("A deletion on an unchanged line applies even when the device cannot keep the note, and settles on the next start", async () => {
     const name = nextName();
     const faulty = installFaultyIndexedDb("cuts");

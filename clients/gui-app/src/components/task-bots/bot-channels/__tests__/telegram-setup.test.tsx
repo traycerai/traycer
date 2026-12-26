@@ -103,11 +103,9 @@ describe("setting Telegram up on a computer", () => {
 
     await user.click(button("Cancel"));
 
+    await screen.findByRole("button", { name: "Telegram" });
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(
-      await screen.findByRole("button", { name: "Telegram" }),
-    ).not.toBeNull();
     await waitFor(() =>
       expect(opsOf(server, "telegram.cancel")).toHaveLength(1),
     );

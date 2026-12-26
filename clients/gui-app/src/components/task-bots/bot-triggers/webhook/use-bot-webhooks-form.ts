@@ -72,6 +72,8 @@ export function useBotWebhooksForm(args: {
   /** Whether the server has yet to say if `canEdit` holds. */
   readonly canEditUnread: boolean;
   readonly removalsOnly: boolean;
+  /** Whether the bot's computer is known to take one. */
+  readonly takesConnectors: boolean;
   /** What the settings were opened at, or null for the list. */
   readonly opening: BotWebhookOpening | null;
   /** An added webhook is in the list, however late its answer came. */
@@ -101,7 +103,11 @@ export function useBotWebhooksForm(args: {
     onListed: args.onListed,
   });
   // A refresh that failed keeps the list, and with it what can be added.
-  const offered = canEdit && !args.removalsOnly && query.data !== undefined;
+  const offered =
+    canEdit &&
+    !args.removalsOnly &&
+    args.takesConnectors &&
+    query.data !== undefined;
   // The press that opened the settings waits, so a refused person adds nothing.
   useAddAtOpening(opening, offered && !args.canEditUnread, adding.add);
 

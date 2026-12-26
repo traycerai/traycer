@@ -233,13 +233,17 @@ export function deriveHostScopeStatus(input: {
    * {@link hostReadsAway}: away, whichever surface reads it.
    */
   readonly listedOffline: boolean;
+  /** `HostDirectoryService.awaitsFirstListing()`: nothing is known away yet. */
+  readonly awaitsFirstListing: boolean;
 }): HostScopeStatus {
   if (input.vanishedHostId !== null) return "vanished";
   // No host AND no answer yet from the lists is the one genuine pending state
   // this surface has: a cold Settings before either source has replied.
   // (`isFollowing` implies a host, so this order changes nothing for it.)
   if (input.host === null) {
-    return input.listsResolved ? "unreachable" : "connecting";
+    return input.listsResolved && !input.awaitsFirstListing
+      ? "unreachable"
+      : "connecting";
   }
   if (hostScopeNeedsUpdate(input.host)) return "unreachable";
   // No route exists and none is being built — this is terminal, not pending,
@@ -252,7 +256,8 @@ export function deriveHostScopeStatus(input: {
   // that case bypass the availability rule the model had just been fixed to
   // enforce: `connectable` was correctly false, and the active host alone
   // ignored it, mounting RPC panels on a route the transport refuses.
-  if (!input.host.connectable || input.listedOffline) return "unreachable";
+  if (!input.host.connectable || input.listedOffline)
+    return input.awaitsFirstListing ? "connecting" : "unreachable";
   if (input.isFollowing) return "following";
   if (input.overrideClient !== null) return "ready";
   // Connectable, but no client. The transient client is built SYNCHRONOUSLY

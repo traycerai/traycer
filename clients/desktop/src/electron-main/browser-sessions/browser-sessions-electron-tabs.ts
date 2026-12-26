@@ -114,7 +114,7 @@ export interface BrowserSessionsTabPort {
   ): Promise<string | null>;
   checkNativePicture?(
     input: BrowserViewNativeTabCapability,
-    proof: NativePictureCheck["proof"],
+    proof: Extract<NativePictureCheck["proof"], { kind: "touch" }>,
     signal: AbortSignal,
   ): Promise<(() => boolean) | null>;
   dispatchElectronTabCdp(
@@ -1081,8 +1081,17 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     const generation = connectionGeneration;
     const birth = findProvisionedBirthByTabId(birthByRequestId.values(), tabId);
     if (!birth || birth.provisioned?.registrationId !== registrationId) return;
+    if (proof.kind !== "touch") {
+      options.sendFrame({
+        kind: "nativePictureResult",
+        hasBinaryPayload: false,
+        requestId,
+        matched: false,
+      });
+      return;
+    }
     const deadline = performance.now() + remainingMs;
-    const key = registrationId + ":" + proof.kind;
+    const key = registrationId;
     const valid = () =>
       isCurrentConnection(generation) &&
       performance.now() < deadline &&
@@ -1170,23 +1179,17 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     };
     const command = request.command;
     const ingressGeneration = connectionGeneration;
-    const pictureKind =
+    const touchStart =
       command.kind === "cdpDispatchTouchEvent" &&
       command.type === "touchStart" &&
-      command.touchPoints.length === 1
-        ? "touch"
-        : command.kind === "cdpDispatchNativeKeyEvent" &&
-            command.type !== "keyUp"
-          ? "typing"
-          : null;
-    const key = request.registrationId + ":" + pictureKind;
+      command.touchPoints.length === 1;
+    const key = request.registrationId;
     const stamp = request.pictureStamp;
     const check =
-      stamp && request.target.kind === "root" && pictureKind !== null
+      stamp && request.target.kind === "root" && touchStart
         ? checks.get(key)
         : undefined;
-    if (check && stamp === check.stamp && pictureKind === "touch")
-      checks.delete(key);
+    if (check && stamp === check.stamp) checks.delete(key);
     // Check at send time: the guest can navigate or scroll while input waits.
     // Chromium keeps each finger on its original target while the view
     // moves. The document check applies to the entire gesture.
@@ -1198,10 +1201,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         return "The input expired before it was sent.";
       if (
         stamp !== undefined &&
-        (!check ||
-          check.stamp !== stamp ||
-          (pictureKind === "typing" && checks.get(key) !== check) ||
-          !check.current())
+        (!check || check.stamp !== stamp || !check.current())
       )
         return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
       if (!("frameDocument" in command) || command.frameDocument === null) {

@@ -8,13 +8,16 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
  * The environment a setup belongs to, as its card names it and opens it. Both
  * are `null` until it is found among the viewer's own.
  */
-export function useSandboxSetupEnvironment(environmentId: string): {
+export function useSandboxSetupEnvironment(
+  environmentId: string,
+  needsAction: boolean,
+): {
   readonly name: string | null;
   /** Opens its setup in Settings. */
   readonly openSetup: (() => void) | null;
 } {
   const environment = environmentReadData(
-    useEnvironmentListQuery(true),
+    useEnvironmentListQuery(needsAction ? "while-open" : true),
   )?.environments.find(
     (candidate) => candidate.environmentId === environmentId,
   );

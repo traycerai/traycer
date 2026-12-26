@@ -7868,7 +7868,7 @@ function useChatTileSessionViewModel(
   // not toggle it off and on and bypass the query's mount-retry pause.
   const [keepsReadingTeams, setKeepsReadingTeams] = useState(isAtRest);
   if (isAtRest && !keepsReadingTeams) setKeepsReadingTeams(true);
-  const readsTeams = isAtRest || keepsReadingTeams;
+  const readsTeams = isAtRest || (keepsReadingTeams && "retained");
   // This only chooses local capture while the read-only pool serves the chat.
   // The host's fresh access verdict still decides whether a captured send goes.
   const ownerAdmitsViewer = useChatOwnerAdmits(state.chat?.userId, readsTeams);
@@ -8491,9 +8491,11 @@ function useChatTileSessionViewModel(
           onBindingCommitted: clearMissingPathsAfterBindingCommit,
           onMoveToHost: picksHost ? moveToPickedHost : null,
           readOnly: inputClosed,
-          folderless: assistantTask || isFolderlessWorkspace,
+          folderless: assistantTask,
           inheritedFolder:
-            queueEditWorkspace === null && openingBinding === null
+            !isFolderlessWorkspace &&
+            queueEditWorkspace === null &&
+            openingBinding === null
               ? inheritedFolder
               : null,
         }}

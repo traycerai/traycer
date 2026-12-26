@@ -114,6 +114,8 @@ export type ServedBlock = (seed: {
 }) => boolean;
 
 interface Placing {
+  /** A previous translation may have targeted other items with identical text. */
+  readonly protectRetype?: boolean;
   readonly previous: BodyBlockTargets | undefined;
   readonly served: ServedBlock | undefined;
   /**
@@ -643,10 +645,10 @@ function keepUnanswered(
   placing: Placing,
 ): Block[] | null {
   if (
-    placing.unanswered === undefined ||
+    (placing.unanswered === undefined && !placing.protectRetype) ||
     base === undefined ||
     seed === undefined ||
-    seed.key === base.key ||
+    (seed.key === base.key && !placing.protectRetype) ||
     authored?.key === base.key ||
     placing.previous?.get(base.id)?.own === true
   )

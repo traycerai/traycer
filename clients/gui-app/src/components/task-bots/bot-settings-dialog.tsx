@@ -83,6 +83,7 @@ import {
   PortalConcealmentProvider,
   usePortalConcealed,
 } from "@/components/ui/portal-concealment-context";
+import { EnvironmentListRecoveryContext } from "@/hooks/environment/use-environment-list-query";
 import { BotWindowPlaceContext } from "@/components/task-bots/bot-window-place";
 import {
   ConnectorTrip,
@@ -162,6 +163,7 @@ import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appeara
 import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
+import { useHostTakesConnectors } from "@/hooks/environment/use-host-takes-connectors";
 import {
   useBotDiscordQuery,
   type DiscordRead,
@@ -598,6 +600,8 @@ interface BotConnectorForms {
   readonly webhooks: BotWebhooksForm;
   /** The bot's sandbox was destroyed: only removing a connection still works. */
   readonly sandboxRemoved: boolean;
+  /** Whether the bot's computer is known to take connectors. */
+  readonly takesConnectors: boolean;
 }
 
 interface BotSettingsFormProps {
@@ -855,6 +859,7 @@ function ConnectorSections(props: {
     props.connectors;
   const { visit, connect, tab, rows } = props;
   const visitAllowed = channels.editsBot;
+  const concealed = usePortalConcealed();
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);
@@ -870,6 +875,7 @@ function ConnectorSections(props: {
           mentions={mentions}
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
+          takesConnectors={props.connectors.takesConnectors}
           form={channels}
           disabled={props.busy}
           onRename={props.onRename}
@@ -882,40 +888,47 @@ function ConnectorSections(props: {
         forceMount
         className="min-w-0 data-[state=inactive]:hidden"
       >
-        {/* A trigger names who made it, on a team's task one of its members. */}
-        <HostTeamPeopleProvider hostId={props.hostId}>
-          <BotTriggersSection
-            {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
-            controller={{
-              ...triggers,
-              saving: props.busy,
-              canEdit: triggers.canEdit && !props.busy,
-            }}
-            webhooks={webhooks}
-            onLeave={props.leaveFor}
-            hostId={props.hostId}
-            bot={channels.bot}
-            sandboxRemoved={sandboxRemoved}
-            noRight={!props.connectors.mayChangeTriggers}
-            rightUnread={mentions.canEditUnread}
-            shown={tab === "triggers"}
-            projectOff={({ provider, scopeKey }) =>
-              provider === "gitlab" &&
-              isGitlabPlaceOff(rows.gitlab.answer?.connection ?? null, scopeKey)
-            }
-            startScope={(provider) =>
-              provider === "gitlab"
-                ? gitlabStartScope(rows.gitlab.answer?.bot ?? null)
-                : null
-            }
-            onConnectors={(provider) =>
-              connect(provider, () =>
-                triggers.setAdding({ provider, installKey: null }),
-              )
-            }
-            onReconnect={(provider) => connect(provider, () => undefined)}
-          />
-        </HostTeamPeopleProvider>
+        <EnvironmentListRecoveryContext
+          value={!concealed && tab === "triggers"}
+        >
+          {/* A trigger names who made it, on a team's task one of its members. */}
+          <HostTeamPeopleProvider hostId={props.hostId}>
+            <BotTriggersSection
+              {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
+              controller={{
+                ...triggers,
+                saving: props.busy,
+                canEdit: triggers.canEdit && !props.busy,
+              }}
+              webhooks={webhooks}
+              onLeave={props.leaveFor}
+              hostId={props.hostId}
+              bot={channels.bot}
+              sandboxRemoved={sandboxRemoved}
+              noRight={!props.connectors.mayChangeTriggers}
+              rightUnread={mentions.canEditUnread}
+              shown={tab === "triggers"}
+              projectOff={({ provider, scopeKey }) =>
+                provider === "gitlab" &&
+                isGitlabPlaceOff(
+                  rows.gitlab.answer?.connection ?? null,
+                  scopeKey,
+                )
+              }
+              startScope={(provider) =>
+                provider === "gitlab"
+                  ? gitlabStartScope(rows.gitlab.answer?.bot ?? null)
+                  : null
+              }
+              onConnectors={(provider) =>
+                connect(provider, () =>
+                  triggers.setAdding({ provider, installKey: null }),
+                )
+              }
+              onReconnect={(provider) => connect(provider, () => undefined)}
+            />
+          </HostTeamPeopleProvider>
+        </EnvironmentListRecoveryContext>
       </TabsContent>
       {rows.github.windows}
       <WebhookDiscardQuestion form={webhooks} />
@@ -955,6 +968,7 @@ function BotSettingsFormWithConnectors(
 ): ReactNode {
   const { bot, webhook, ...formProps } = props;
   const canEdit = useCanWriteOwn(props.chat);
+  const takesConnectors = useHostTakesConnectors(props.hostId, canEdit);
   const appearance = props.chat.appearance ?? null;
   // Only the task's own record proves a destroyed sandbox: a host list that is
   // still loading, or that lost another kind of computer, reads the same.
@@ -994,6 +1008,7 @@ function BotSettingsFormWithConnectors(
     canEdit: canEdit && mayChangeTriggers,
     canEditUnread: mentions.canEditUnread,
     removalsOnly: sandboxRemoved,
+    takesConnectors,
     opening: webhook,
     // The services to add stand in for the list it is in. A trigger's form
     // opened since the press stays, with what is typed in it.
@@ -1012,6 +1027,7 @@ function BotSettingsFormWithConnectors(
         webhooks,
         mentions,
         sandboxRemoved,
+        takesConnectors,
       }}
     />
   );
@@ -2097,22 +2113,26 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
         {connectors === null ? (
           surface(null)
         ) : (
-          <ConnectorsKept
-            hostId={props.hostId}
-            name={chat.title}
-            tab={tab}
-            busy={busy}
-            connectors={connectors}
-            triggersOn={props.triggersOn}
-            connect={connect}
-            onLeave={requestClose}
-            onRename={() => {
-              nameWanted.current = true;
-              showTab("profile");
-            }}
+          <EnvironmentListRecoveryContext
+            value={!concealed && !trip.aside && tab === "channels"}
           >
-            {surface}
-          </ConnectorsKept>
+            <ConnectorsKept
+              hostId={props.hostId}
+              name={chat.title}
+              tab={tab}
+              busy={busy}
+              connectors={connectors}
+              triggersOn={props.triggersOn}
+              connect={connect}
+              onLeave={requestClose}
+              onRename={() => {
+                nameWanted.current = true;
+                showTab("profile");
+              }}
+            >
+              {surface}
+            </ConnectorsKept>
+          </EnvironmentListRecoveryContext>
         )}
       </PortalConcealmentProvider>
       <TripUnderWay

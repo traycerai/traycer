@@ -1691,7 +1691,7 @@ export function registerBrowserViewIpc(
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewGuestViewportResult,
     (event, payload) => {
-      manager.viewport.reportPresentation(
+      return manager.viewport.reportPresentation(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.guestViewportResult.parse(payload),
       );
