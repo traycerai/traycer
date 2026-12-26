@@ -147,6 +147,27 @@ describe("the statuses of a Linear trigger", () => {
     ]);
   });
 
+  it.each<Record<string, string[]>>([{}, { stateTypes: ["completed"] }])(
+    "allows a team edit with an empty saved status list and %j",
+    async (kept) => {
+      const server = linearServer(STATUSES, [
+        linearRow("all", { statusNames: [], ...kept }),
+      ]);
+      const user = userEvent.setup();
+      mount(server, { ...BASE, services: [LINEAR_FORM] });
+      await openEdit(user, "All teams");
+      await openStatuses(user);
+      expect(isChecked(item("Any status"))).toBe(true);
+      closeMenu();
+      await choosePlace(user, "linear", "Design");
+      await user.click(saveButton());
+
+      expect(await sentTriggers(server, "bindings.update")).toStrictEqual([
+        { kind: "issue.status_changed", parameters: kept },
+      ]);
+    },
+  );
+
   it("offers a trigger on one team the statuses of that team", async () => {
     const engineering = { key: "team:1", name: "Engineering" };
     const design = { key: "team:2", name: "Design" };
