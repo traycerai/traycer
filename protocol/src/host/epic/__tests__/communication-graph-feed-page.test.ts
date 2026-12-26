@@ -198,10 +198,18 @@ describe("communication graph feed page responses", () => {
   });
 
   it("parses unknown chats without a task, for a row that does not place its ends", () => {
-    // It names a peer task and no peer end, so neither end has a task.
+    // A notice that names a peer task places no end, so neither has a task.
     const unplaced = {
       ...page,
-      events: [{ ...event, peerEpicId: "epic-peer", peerEnd: null }],
+      events: [
+        {
+          ...event,
+          kind: "a2a_notice",
+          noticeReason: "turn-ended",
+          peerEpicId: "epic-peer",
+          peerEnd: null,
+        },
+      ],
       chats: [
         { result: "unknown", taskId: null, chatId: "bot-a", named: true },
         { result: "unknown", taskId: null, chatId: "bot-b", named: true },

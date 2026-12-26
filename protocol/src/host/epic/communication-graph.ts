@@ -902,13 +902,15 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * ## Joining the live feed
  *
  * The page read from the head (`before` with a null cursor) always returns
- * `resumeCursor`, read in one statement with its rows. Opening
+ * `resumeCursor`. It is of the snapshot in which the page's rows were picked,
+ * not of the moment the answer is sent. Opening
  * `host.communicationGraph.subscribe` with it as `sinceCursor` delivers, each
- * once, exactly the rows ingested after the page that the caller may read and
- * the stream's negotiated version can represent. The stream moves its cursor
- * past any other row without a frame. On a feed with no rows yet
- * `resumeCursor` is a position before the first one. No other page returns
- * one, and none moves a live cursor.
+ * once, exactly the rows ingested after that snapshot that the caller may read
+ * and the stream's negotiated version can represent. A row uploaded while the
+ * page is still being read is one of them. The stream moves its cursor past
+ * any other row without a frame. On a feed with no rows yet `resumeCursor` is
+ * a position before the first one. No other page returns one, and none moves a
+ * live cursor.
  *
  * Any number of those rows can be uploaded between the page and the open. They
  * arrive oldest first, so a reader must hold a bounded number of them. Never
