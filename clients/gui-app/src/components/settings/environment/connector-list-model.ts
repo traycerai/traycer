@@ -10,6 +10,7 @@ import {
 import {
   GITHUB_ACCOUNT_COPY,
   connectorServiceConnection,
+  endedToolsServerId,
   sharedJiraNeedsSignIn,
   type EnvironmentConnectorSummary,
   type GithubConnectorAccount,
@@ -43,6 +44,7 @@ import type {
   GuardedConnectorFence,
 } from "@/hooks/environment/team/use-mcp-servers";
 import {
+  connectorAccessEnded,
   connectorShownAccount,
   hasBotsInJira,
   isManagedElsewhere,
@@ -51,9 +53,9 @@ import {
   unifiedConnectStep,
 } from "./connector-selection";
 import {
-  connectorAccessEnded,
   connectorApprovalEnded,
   connectorApprovalWait,
+  connectorLost,
   connectorWebhookStopped,
 } from "./connector-approval";
 import type { ConnectorTone } from "./connector-list-row";
@@ -223,7 +225,7 @@ function catalogueConnection(
   if (connectorSwitchedOff(server)) return "off";
   return connectorSignedIn(server) ||
     connectorServiceConnection(service) !== "not_connected" ||
-    connectorAccessEnded(service)
+    connectorLost(service)
     ? "on"
     : null;
 }
@@ -447,6 +449,8 @@ type ConnectorStanding =
   | "stopped"
   /** It waits for the service's own admin. */
   | "approval"
+  /** The service ended the access. Only a Reconnect lets anything change. */
+  | "ended"
   | "signed-out"
   | "off"
   /** The two reads don't agree on it, or one of them failed. */
@@ -524,6 +528,7 @@ function serverStanding(
   if (model.uncertain) return "unsure";
   const interrupted = interruptedStanding(model.service);
   if (interrupted !== null) return interrupted;
+  if (connectorAccessEnded(model.owned)) return "ended";
   if (connectorSwitchedOff(server)) return "off";
   if (need !== null) return needStanding(need);
   if (model.owned !== undefined && (model.connected || model.partly))
@@ -538,7 +543,7 @@ function interruptedStanding(
 ): "lost" | "stopped" | "approval" | null {
   if (connectorApprovalWait(service) !== null) return "approval";
   if (connectorWebhookStopped(service) !== null) return "stopped";
-  return connectorAccessEnded(service) ? "lost" : null;
+  return connectorLost(service) ? "lost" : null;
 }
 
 /** Stands in for the item a Turn on is still writing. */
@@ -588,6 +593,7 @@ function serviceStanding(
   // Its connection is a server's, and that server isn't in the list yet.
   if (ownedCatalogueId(service.catalogueId) === null)
     return connection === "not_connected" ? "absent" : "unsure";
+  if (connectorAccessEnded(service)) return "ended";
   switch (connection) {
     case "connected":
       return "connected";
@@ -609,6 +615,28 @@ export function serverListingKey(serverId: string): string {
   return `server:${serverId}`;
 }
 
+/**
+ * A listed server without the sign-in that the combined read, being the newer
+ * one, shows ended. After a Disconnect the list can be the last to answer.
+ */
+function withoutEndedSignIn(
+  server: ConfigurationConnectorServer,
+  rows: readonly EnvironmentConnectorSummary[],
+): ConfigurationConnectorServer {
+  const service = rows.find(
+    ({ actionSnapshot }) => actionSnapshot.tools?.serverId === server.serverId,
+  );
+  const stamp = service?.actionSnapshot.tools?.updatedAt;
+  return service !== undefined &&
+    stamp !== undefined &&
+    server.oauthConnected &&
+    server.updatedAt !== undefined &&
+    Date.parse(stamp) > server.updatedAt &&
+    connectorServiceConnection(service) === "not_connected"
+    ? { ...server, oauthConnected: false }
+    : server;
+}
+
 const LISTED_SERVICE_IDS: ReadonlySet<string> = new Set(
   CONNECTOR_LIST_SERVICES.map(({ id }) => id),
 );
@@ -624,7 +652,15 @@ export function connectorListings(input: {
   readonly environmentId: string | null;
   readonly combinedUnavailable: boolean;
 }): readonly ConnectorListing[] {
-  const { servers, listed, rows, environmentId, combinedUnavailable } = input;
+  const { listed, rows, environmentId, combinedUnavailable } = input;
+  const ended = new Set(rows.map(endedToolsServerId));
+  const servers = input.servers.flatMap((server) =>
+    ended.has(server.serverId) &&
+    server.authType === "OAUTH" &&
+    !server.ownCredential
+      ? []
+      : [withoutEndedSignIn(server, rows)],
+  );
   const folded = new Map<string, ConfigurationConnectorServer>();
   const own: ConnectorListing[] = [];
   const named = new Map<string, ConnectorListing>();
@@ -755,7 +791,9 @@ function accountShown(
 ): string | null {
   if (standing === "approval")
     return connectorApprovalWait(service)?.place ?? null;
-  return standing === "connected" ? connectorShownAccount(service) : null;
+  return standing === "connected" || standing === "ended"
+    ? connectorShownAccount(service)
+    : null;
 }
 
 /** An account is found by its name only while the row shows it. */

@@ -10,7 +10,9 @@ import {
   canRetryPost,
   postFailureText,
   postPlaceName,
+  postPlaceNumber,
 } from "@/components/chat/segments/connector-post-words";
+import { NumberedPlace } from "@/components/chat/numbered-place";
 import { useCanEditProposals } from "@/components/chat/segments/trigger-proposal-context";
 import { useConnectorPostAction } from "@/components/chat/segments/use-connector-post-action";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
@@ -42,6 +44,7 @@ export function ConnectorPostMark(props: {
   readonly post: ConnectorPostStamp;
 }): ReactNode {
   const { blockId, post } = props;
+  const number = postPlaceNumber(post);
   switch (post.status) {
     case "posted":
       return <PostedMark post={post} />;
@@ -57,7 +60,8 @@ export function ConnectorPostMark(props: {
             variant={undefined}
           />
           <span className="min-w-0 truncate">
-            Checking that {postPlaceName(post)} got this
+            Checking that {postPlaceName(post)}
+            {number === null ? "" : ` ${number}`} got this
           </span>
         </p>
       );
@@ -74,9 +78,9 @@ function PostedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
   const words = (
     <>
       <ExternalProviderMark provider={provider} />
-      <span className="min-w-0 truncate">
+      <NumberedPlace number={postPlaceNumber(props.post)}>
         Sent to {postPlaceName(props.post)}
-      </span>
+      </NumberedPlace>
     </>
   );
   if (url === null) {

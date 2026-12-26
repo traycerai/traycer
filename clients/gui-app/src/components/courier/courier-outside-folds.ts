@@ -84,6 +84,8 @@ interface Exchange {
   /** Its messages from outside, by id: more than one only for incidents. */
   readonly messages: Set<string>;
   readonly label: string;
+  /** Of the merge request or issue the message is in. */
+  readonly number: string | null;
   /** What it counts, where the label does not say it. */
   readonly noun?: string;
   readonly placeKey: string;
@@ -429,6 +431,7 @@ function newExchange(
       external.sender.provider,
       external.place?.id ?? null,
       named.label,
+      named.number,
     ]),
     asked: external.place?.asked !== false,
     items: [],
@@ -448,6 +451,7 @@ function newRequestExchange(
     incidents: [],
     messages: new Set(),
     label,
+    number: null,
     placeKey: JSON.stringify(["webhook", bindingId, webhookName]),
     asked: false,
     items: [],
@@ -478,12 +482,16 @@ function begunExchange(
 function nameOf(
   row: ChatMessage,
   external: NonNullable<ChatMessage["externalMessage"]>,
-): Pick<Exchange, "label" | "noun"> {
+): Pick<Exchange, "label" | "number" | "noun"> {
   const { event, sender } = external;
-  if (event === undefined) return { label: externalWriterAndPlace(external) };
+  if (event === undefined) return externalWriterAndPlace(external);
   return courierIncidentsOf(row)?.service === null
-    ? { label: connectorProviderLabel(sender.provider), noun: "incidents" }
-    : { label: externalEventName(sender, event) };
+    ? {
+        label: connectorProviderLabel(sender.provider),
+        noun: "incidents",
+        number: null,
+      }
+    : { label: externalEventName(sender, event), number: null };
 }
 
 /** The messages a row stands for. */
@@ -848,6 +856,7 @@ function sharesDivider(earlier: Exchange, later: Exchange): boolean {
 interface FoldDivider {
   readonly exchanges: ReadonlyArray<Exchange>;
   readonly label: string;
+  readonly number: string | null;
   /** It counts a webhook's requests under the webhook's name alone. */
   readonly requests: boolean;
 }
@@ -862,7 +871,8 @@ function dividersOver(
 ): ReadonlyArray<FoldDivider> {
   if (group.length === 0) return [];
   if (group[0].webhook === null) {
-    return [{ exchanges: group, label: group[0].label, requests: false }];
+    const { label, number } = group[0];
+    return [{ exchanges: group, label, number, requests: false }];
   }
   const dividers: FoldDivider[] = [];
   for (const exchanges of webhookTurns(group)) {
@@ -873,7 +883,12 @@ function dividersOver(
       exchanges.length > 1 &&
       !(equal && webhook.titled)
     ) {
-      dividers.push({ exchanges, label: webhook.name, requests: true });
+      dividers.push({
+        exchanges,
+        label: webhook.name,
+        number: null,
+        requests: true,
+      });
       continue;
     }
     const last = dividers.at(-1);
@@ -881,7 +896,7 @@ function dividersOver(
       dividers.pop();
       dividers.push({ ...last, exchanges: [...last.exchanges, ...exchanges] });
     } else {
-      dividers.push({ exchanges, label, requests: false });
+      dividers.push({ exchanges, label, number: null, requests: false });
     }
   }
   return dividers;
@@ -936,6 +951,7 @@ function drawGroup(
   const head = {
     events,
     label: divider.label,
+    number: divider.number,
     ...(group[0].noun === undefined ? {} : { noun: group[0].noun }),
     count: messages.flatMap(({ event }) => messagesOf(event)).length,
     // Nobody writes a webhook's request.

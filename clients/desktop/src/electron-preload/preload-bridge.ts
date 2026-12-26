@@ -8,6 +8,7 @@ import {
   buildHostTokensBridge,
 } from "./auth-bridge";
 import { buildConnectorAppLinkBridge } from "./connector-app-link-bridge";
+import { buildConnectorLinkBridge } from "./connector-link-bridge";
 import { buildConnectorReturnBridge } from "./connector-return-bridge";
 import { buildDeviceFlowBridge } from "./device-flow-bridge";
 import { buildHostBridge } from "./host-bridge";
@@ -91,6 +92,7 @@ contextBridge.exposeInMainWorld("runnerHostTransport", {
   ...buildAuthBridge(),
   ...buildConnectorReturnBridge(),
   ...buildConnectorAppLinkBridge(),
+  ...buildConnectorLinkBridge(),
   ...buildWebhookLinkBridge(),
   tokenStore: buildAuthTokenStoreBridge(),
   hostTokens: buildHostTokensBridge(),

@@ -74,6 +74,8 @@ export interface ConnectorReturnAdmission {
   readonly provider: ConnectorReturnProvider;
   /** The server can collect this service's tools and events approvals in one trip. */
   readonly continuesToEvents: boolean;
+  /** The start may name the bot that goes on the service once it ends. */
+  readonly startsForBot: boolean;
   /** The service connects one Discord server beside another, for a named bot. */
   readonly discordBots: boolean;
   /** A Teams trip can connect bots' own apps. */
@@ -193,6 +195,7 @@ export async function requireConnectorReturnCapability(
       capabilities.continuesToEvents === true &&
       eventsProvider !== null &&
       capabilities.providers.includes(eventsProvider),
+    startsForBot: capabilities.startsForBot === true,
     discordBots: capabilities.discordBots === true,
     teamsOwnApps: provider === "teams" && capabilities.teamsOwnApps === true,
   };

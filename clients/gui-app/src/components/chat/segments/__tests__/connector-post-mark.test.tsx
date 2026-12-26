@@ -88,6 +88,50 @@ describe("ConnectorPostMark", () => {
     ]);
   });
 
+  it.each([
+    { thread: "!42", number: " !42" },
+    { thread: "#7", number: " #7" },
+    // An answer goes under the comment it answers.
+    { thread: "!42#note_1007", number: " !42" },
+    { thread: null, number: "" },
+  ])(
+    "names the merge request or issue of a post to GitLab: $thread",
+    ({ thread, number }) => {
+      const post: ConnectorPostStamp = {
+        ...POSTED,
+        provider: "gitlab",
+        place: { id: "42", name: "acme/web", kind: "project" },
+        thread,
+      };
+      const { rerender } = render(
+        <ConnectorPostMark blockId="block-1" post={post} />,
+      );
+      expect(screen.getByRole("button").textContent).toBe(
+        `Sent to acme/web${number}`,
+      );
+
+      rerender(
+        <ConnectorPostMark
+          blockId="block-1"
+          post={{ ...post, status: "checking" }}
+        />,
+      );
+      expect(screen.getByRole("status").textContent).toContain(
+        `Checking that acme/web${number} got this`,
+      );
+    },
+  );
+
+  it("shows no number for a post into a thread in Slack", () => {
+    render(
+      <ConnectorPostMark
+        blockId="block-1"
+        post={{ ...POSTED, thread: "1718.42" }}
+      />,
+    );
+    expect(screen.getByRole("button").textContent).toBe("Sent to #eng");
+  });
+
   it("is no button for a sent post with nothing to open", () => {
     const { container } = render(
       <ConnectorPostMark blockId="block-1" post={{ ...POSTED, url: null }} />,

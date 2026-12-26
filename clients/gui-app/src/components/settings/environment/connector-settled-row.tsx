@@ -18,6 +18,7 @@ import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
+import { useGitlabLinkQuery } from "@/hooks/environment/use-gitlab-link";
 import { AddToTeamButton } from "./add-to-team-button";
 import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { useConfigurationIsPersonal } from "./configuration-source";
@@ -74,16 +75,22 @@ import type {
   ConnectorDifference,
   EnvironmentOverrideHost,
 } from "./environment-host-controls-model";
+import { GitlabAddBot } from "./gitlab-add-bot";
 import { GitlabProjects } from "./gitlab-projects";
+import { GitlabUnlinkDialog } from "./gitlab-unlink-dialog";
 import { LinearActions } from "./linear-row-actions";
 import { LinearMenu } from "./linear-unnamed-bot";
-import { useKnownConfigurationName } from "./mcp-servers-model";
+import {
+  useConfigurationName,
+  useKnownConfigurationName,
+} from "./mcp-servers-model";
 import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { useJiraBotsMenu } from "./use-jira-bots-menu";
 import { useRowBots } from "./use-row-bots";
 import { onlySharedTeams } from "./teams-connection-model";
 import type { TeamsListing } from "./use-teams-listing";
+import type { FirstBotPicker } from "./use-first-bot-picker";
 import { AddBotToSlackButton, SlackPickItems } from "./slack-bot-pick";
 import { focusConnectorMenu } from "./use-connector-focus";
 import { connectorApprovalLine } from "./use-connector-approval";
@@ -109,6 +116,7 @@ export interface ConnectorListPage extends ConnectorRowPage {
   readonly environmentId: string | null;
   readonly rows: RenderedConnectorRows;
   readonly slack: SlackServiceResponse | null;
+  readonly firstBotPicker: FirstBotPicker;
   /** The connector whose disconnect is on its way. */
   readonly disconnectingKey: string | null;
   /** Connects or reconnects it, or disconnects one that is connected. */
@@ -223,6 +231,14 @@ function standingLine(
       return { tone: "waiting", line: COPY.unfinished };
     case "lost":
       return { tone: "failed", line: COPY.notConnected };
+    case "ended":
+      return {
+        tone: "attention",
+        line: COPY.accessEnded(
+          listing.name,
+          connectorShownAccount(listing.service),
+        ),
+      };
     case "stopped":
       return { tone: "failed", line: stoppedLine(listing) };
     case "signed-out":
@@ -349,7 +365,12 @@ function serverMenu(
     label: string,
     destructive: boolean,
     onSelect: MenuPress,
-  ): ConnectorMenuItem => ({ label, destructive, opensPanel: false, onSelect });
+  ): ConnectorMenuItem => ({
+    label,
+    destructive,
+    opensPanel: false,
+    onSelect,
+  });
   const own = can.own
     ? [
         item(COPY.edit, false, on.edit),
@@ -455,6 +476,7 @@ function SettledServer(
               : false
           }
           bots={removal.bots}
+          effect={null}
           pending={removing}
           returnFocusTo={removal.opener}
           onOpenChange={() => setRemoval(null)}
@@ -555,6 +577,7 @@ function hasWideButton(
     difference !== undefined ||
     addToTeam !== undefined ||
     shownNeed(listing) !== null ||
+    listing.standing === "ended" ||
     jiraBotsOf(listing.service) !== undefined ||
     listing.standing === "stopped" ||
     slackStanding(listing, page.slack).request !== null
@@ -570,13 +593,131 @@ function connectVariant(
     : "outline";
 }
 
-function SettledRow(
-  props: SettledRowProps & {
-    readonly toolsServer: ConfigurationConnectorServer | null;
-    readonly rowBusy: boolean;
-    readonly turnOn: TurnOn | null;
-    readonly items: readonly ConnectorMenuItem[];
-    readonly pending: boolean;
+interface RowParts extends SettledRowProps {
+  readonly toolsServer: ConfigurationConnectorServer | null;
+  readonly rowBusy: boolean;
+  readonly turnOn: TurnOn | null;
+  readonly items: readonly ConnectorMenuItem[];
+  readonly pending: boolean;
+}
+
+function SettledRow(props: RowParts): ReactNode {
+  const { page } = props;
+  const { service } = props.listing;
+  if (page.environmentId !== null && service?.catalogueId === "gitlab")
+    return (
+      <GitlabRow
+        // An open question belongs to one environment.
+        key={page.environmentId}
+        {...props}
+        service={service}
+        environmentId={page.environmentId}
+      />
+    );
+  return <RowFrame {...props} addBot={null} details={null} />;
+}
+
+/**
+ * GitLab's row. Its projects stand under it, and the person's own link to
+ * GitLab ends in its menu.
+ */
+function GitlabRow(
+  props: RowParts & {
+    readonly service: EnvironmentConnectorSummary;
+    readonly environmentId: string;
+  },
+): ReactNode {
+  const { listing, page, service, environmentId } = props;
+  const { standing } = listing;
+  const held = page.held || props.rowBusy;
+  const place = useConfigurationName();
+  const link = useGitlabLinkQuery(environmentId).data ?? null;
+  const [unlinkFrom, setUnlinkFrom] = useState<HTMLElement | null>(null);
+  // The bots hear the projects also while GitLab's tools are off.
+  const covers = service.events?.status === "connected";
+  const changeable = page.canEdit && standing !== "ended";
+  // Reads that agree again must not bring back a question they took away.
+  if (unlinkFrom !== null && (link === null || !page.canEdit))
+    setUnlinkFrom(null);
+  return (
+    <>
+      <RowFrame
+        {...props}
+        addBot={
+          <GitlabAddBot
+            listing={listing}
+            service={service}
+            environmentId={environmentId}
+            page={page}
+            held={held}
+          />
+        }
+        details={
+          covers ? (
+            <GitlabProjects
+              environmentId={environmentId}
+              changeable={changeable}
+              held={held}
+              onIssue={page.onIssue}
+            />
+          ) : null
+        }
+        items={gitlabMenu(
+          props.items,
+          place,
+          link !== null && page.canEdit
+            ? { whose: link.username ?? listing.name, onSelect: setUnlinkFrom }
+            : null,
+        )}
+      />
+      {unlinkFrom === null ? null : (
+        <GitlabUnlinkDialog
+          environmentId={environmentId}
+          name={listing.name}
+          returnFocusTo={unlinkFrom}
+          onClose={() => setUnlinkFrom(null)}
+        />
+      )}
+    </>
+  );
+}
+
+/** GitLab's Disconnect says whom it is for, beside an Unlink that is one's own. */
+function gitlabMenu(
+  items: readonly ConnectorMenuItem[],
+  place: string,
+  unlink: { readonly whose: string; readonly onSelect: MenuPress } | null,
+): readonly ConnectorMenuItem[] {
+  const own =
+    unlink === null
+      ? []
+      : [
+          {
+            label: COPY.unlink(unlink.whose),
+            opensPanel: false,
+            destructive: false,
+            onSelect: unlink.onSelect,
+          },
+        ];
+  const ends = ({ label }: ConnectorMenuItem): boolean =>
+    label === COPY.disconnect;
+  return [
+    ...items.filter((item) => !ends(item)),
+    ...own,
+    ...items.filter(ends).map((item) => ({
+      ...item,
+      label: COPY.disconnectFor(place),
+      apart: true,
+    })),
+  ];
+}
+
+function RowFrame(
+  props: RowParts & {
+    /** The way to its first bot, where the row has none. */
+    readonly addBot: ReactNode;
+    /** What always stands under the row. */
+    readonly details: ReactNode;
   },
 ): ReactNode {
   const { listing, page, slackBots } = props;
@@ -656,6 +797,7 @@ function SettledRow(
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
+            {props.addBot}
             {addToTeam === undefined ? null : (
               <AddToTeamButton
                 url={addToTeam}
@@ -702,6 +844,7 @@ function SettledRow(
           </>
         }
       />
+      {props.details}
       <SettledRowPanel
         listing={listing}
         page={page}
@@ -710,7 +853,6 @@ function SettledRow(
         adding={adding}
         refusal={webhook.refusal}
         rowBusy={props.rowBusy}
-        held={held}
         toolsServer={toolsServer}
         open={open}
         onClose={() => setOpen(null)}
@@ -728,7 +870,6 @@ function SettledRowPanel(
     /** What Switch on was just refused for. */
     readonly refusal: ConnectorFailureLine | null;
     readonly rowBusy: boolean;
-    readonly held: boolean;
     readonly toolsServer: ConfigurationConnectorServer | null;
     readonly open: "bots" | "tools" | null;
     readonly onClose: () => void;
@@ -741,12 +882,6 @@ function SettledRowPanel(
   return (
     <ConnectorRowPanel>
       <FailureNote failure={props.refusal} />
-      <GitlabProjects
-        service={listing.service}
-        environmentId={page.environmentId}
-        canEdit={page.canEdit}
-        held={props.held}
-      />
       {listed === null ? null : (
         <ConnectorBotList
           usedBy={listed}
@@ -1026,6 +1161,7 @@ function offersConnect(listing: ConnectorListing): boolean {
   return (
     standing === "unfinished" ||
     standing === "lost" ||
+    standing === "ended" ||
     standing === "absent" ||
     (standing === "signed-out" && serverActionOffered(listing))
   );
@@ -1111,7 +1247,7 @@ function ConnectButton(
   if (need?.kind === "admin" || (!live && !shared && !offersConnect(listing)))
     return null;
   const reconnects =
-    live || shared || ["unfinished", "lost"].includes(standing);
+    ["unfinished", "lost", "ended"].includes(standing) || live || shared;
   return (
     <Button
       type="button"

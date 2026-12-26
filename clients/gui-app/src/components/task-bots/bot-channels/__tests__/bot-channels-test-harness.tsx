@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import { useGitlabChannel } from "@/components/task-bots/bot-channels/gitlab/use-gitlab-channel";
 import { useDiscordRows } from "@/components/task-bots/bot-channels/discord/use-discord-rows";
 import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
 import { useBotMentions } from "@/components/task-bots/bot-channels/use-bot-mentions";
@@ -20,6 +21,14 @@ import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-co
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
+// No computer runs here, so the bot's own is one the app cannot reach.
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
+  useHostClientForHostId: () => null,
+  useHostDirectoryEntryForHostId: () => null,
+}));
 // The rows' way to a service's own page needs the host runtime, which this
 // tree does not mount.
 vi.mock(
@@ -75,6 +84,22 @@ function Harness(props: HarnessOptions): ReactNode {
     onRename: () => undefined,
     onHandle: () => form.setPanel("slack"),
   });
+  const connect: NonNullable<HarnessOptions["onConnect"]> = (
+    provider,
+    success,
+  ) => {
+    connectRequests.push(provider);
+    if (props.onConnect !== undefined) props.onConnect(provider, success);
+    else success();
+  };
+  const gitlab = useGitlabChannel({
+    bot: form.bot,
+    hostId: props.hostId,
+    writable: form.editsBot && !props.saving,
+    mayChange: form.canEdit && mentions.canEdit,
+    sandboxRemoved: removed,
+    openConnectors: (connected) => connect("gitlab", connected),
+  });
   const discord = useDiscordRows({
     bot: form.bot,
     botName: props.botName,
@@ -100,15 +125,9 @@ function Harness(props: HarnessOptions): ReactNode {
         profile={props.botName}
         disabled={props.saving}
         sandboxRemoved={removed}
+        gitlab={gitlab}
         onRename={props.onRename}
-        onConnect={(provider, success) => {
-          connectRequests.push(provider);
-          if (props.onConnect !== undefined) {
-            props.onConnect(provider, success);
-            return;
-          }
-          success();
-        }}
+        onConnect={connect}
       />
       <span>{read}</span>
       <span>{`list ${form.channelList}`}</span>

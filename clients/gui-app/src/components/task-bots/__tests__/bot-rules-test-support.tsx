@@ -15,6 +15,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type {
+  BotConnectorSettingsAnswer,
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -29,6 +30,7 @@ import type {
 } from "@traycer/protocol/environment/connector-in-use";
 import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -207,6 +209,7 @@ export interface RulesServer {
   descriptors: ConnectorTriggerDescriptors | null;
   mentions: ConnectorMentionChoice[] | null;
   channels: BotChannel[] | null;
+  gitlab: GitlabBotResponse | null;
   places: Array<{ key: string; label: string }> | null;
   readonly requests: BotConnectorSettingsRequest[];
   /** Calls in the order they arrived; a suite appends the host's own. */
@@ -215,6 +218,16 @@ export interface RulesServer {
   /** What each removal wrote, in the order sent. */
   removals(): ReadonlyArray<ConnectorInUseRemove>;
   count(op: string): number;
+}
+
+/** `answer` with what the server holds; holding null leaves the read unanswered. */
+function answered<T>(
+  held: T | null,
+  answer: (held: T) => BotConnectorSettingsAnswer,
+): BotConnectorSettingsResult {
+  return held === null
+    ? { kind: "unavailable" }
+    : { kind: "ok", answer: answer(held) };
 }
 
 export function createRulesServer(rules: ConnectorInUseItem[]): RulesServer {
@@ -268,20 +281,21 @@ export function createRulesServer(rules: ConnectorInUseItem[]): RulesServer {
               answer: {
                 op: request.op,
                 mentions: server.mentions,
-                gitlabProjects: null,
                 chatMentions: null,
-                gitlabConnected: null,
                 waitingNames: [],
                 canEdit: true,
               },
             };
       case "channels.list":
-        return server.channels === null
-          ? { kind: "unavailable" }
-          : {
-              kind: "ok",
-              answer: { op: request.op, channels: server.channels },
-            };
+        return answered(server.channels, (channels) => ({
+          op: "channels.list",
+          channels,
+        }));
+      case "gitlab.get":
+        return answered(server.gitlab, (gitlab) => ({
+          op: "gitlab.get",
+          gitlab,
+        }));
       case "options.list":
         return server.places === null
           ? { kind: "unavailable" }
@@ -306,6 +320,7 @@ export function createRulesServer(rules: ConnectorInUseItem[]): RulesServer {
     descriptors: null,
     mentions: null,
     channels: null,
+    gitlab: null,
     places: null,
     requests,
     events,

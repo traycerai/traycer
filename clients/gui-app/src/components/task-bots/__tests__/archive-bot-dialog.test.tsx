@@ -27,6 +27,11 @@ import type {
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
+  GITLAB_NAME,
+  gitlabBot,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { onGitlab } from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
+import {
   GITHUB_ROW,
   PUSH_WITH_MENTION_DESCRIPTOR,
   signIn,
@@ -723,6 +728,40 @@ describe("<ArchiveBotDialog /> the words of each removed item", () => {
     mountDialog(server, []);
     await screen.findByText("@release_helper_bot");
     expect(removedRows("Channels")).toEqual(["Telegram@release_helper_bot"]);
+  });
+
+  it.each([
+    {
+      read: "each of its names once",
+      gitlab: onGitlab(
+        gitlabBot({
+          names: [
+            GITLAB_NAME,
+            { ...GITLAB_NAME, scopeId: "8", scopeLabel: "acme-labs" },
+            { ...GITLAB_NAME, scopeId: "9", username: "reviewer-ops" },
+          ],
+        }),
+      ),
+      row: "GitLab@reviewer-acme@reviewer-ops",
+    },
+    {
+      read: "the server's name where they can't be read",
+      gitlab: null,
+      row: "GitLabRelease bot",
+    },
+  ])("shows GitLab by $read", async ({ gitlab, row }) => {
+    const server = createRulesServer([
+      {
+        botChatId: BOT_ID,
+        provider: "gitlab",
+        bindingId: null,
+        name: "Release bot",
+        kind: "channel",
+      },
+    ]);
+    server.gitlab = gitlab;
+    mountDialog(server, []);
+    await waitFor(() => expect(removedRows("Channels")).toEqual([row]));
   });
 });
 

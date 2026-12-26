@@ -3,6 +3,7 @@ import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
+  mentionListing,
   mentionServices,
   type MentionListing,
 } from "@/components/task-bots/bot-channels/mention-model";
@@ -38,10 +39,11 @@ export function useBotServiceRereads(
   const mentionsKey = botConnectorQueryKeys.mentions(viewer, bot);
   const place = hashAppQueryKey(mentionsKey);
   const read = useEffectEvent(async () => {
-    const [{ descriptors }, mentions] = await Promise.all([
+    const [{ descriptors }, answer] = await Promise.all([
       sendBotConnectorRead(viewer, { op: "descriptors.list", bot }),
       sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
     ]);
+    const mentions = mentionListing(answer);
     const fits = mentionServices(descriptors.providers, mentions) !== null;
     return fits ? { descriptors, mentions } : null;
   });

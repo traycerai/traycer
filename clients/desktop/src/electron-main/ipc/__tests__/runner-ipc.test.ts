@@ -41,7 +41,7 @@ import type {
 } from "../../../ipc-contracts/host-types";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
-import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import type { AddToBotLink } from "@traycer-clients/shared/platform/add-to-bot-link";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
 import type {
   IpcHostLifecycle,
@@ -9017,7 +9017,7 @@ exit 1
       },
     );
 
-    const connectorLink = (catalogueId: string): ConnectorLink => ({
+    const connectorLink = (catalogueId: string): AddToBotLink => ({
       kind: "connectorLink",
       environmentId: "env_01M58F897MYSJ077J7VCBWSRW2",
       catalogueId,

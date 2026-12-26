@@ -62,6 +62,7 @@ export async function connectUnifiedConnectorService(
               reconnect:
                 input.again === true || connectorApprovalEnded(input.row),
             },
+      ...input.forBot,
       name,
       current: input.current,
       lifetime: input.lifetime,

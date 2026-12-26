@@ -69,7 +69,10 @@ export function ConnectorListControls(props: {
   );
 }
 
-/** Speaks a connector's name and standing whenever its standing changes. */
+/**
+ * Speaks a connector's name and standing whenever its standing changes, and
+ * keeps no words that the list doesn't show any more.
+ */
 function ConnectorAnnouncements(props: {
   readonly section: RefObject<HTMLElement | null>;
 }): ReactNode {
@@ -79,27 +82,33 @@ function ConnectorAnnouncements(props: {
     const root = section.current;
     if (root === null) return;
     const heard = new Map<string, string>();
-    const listen = (): string[] => {
+    let spoken: readonly string[] = [];
+    const listen = () => {
       const seen = new Set<string>();
-      const news = [
-        ...root.querySelectorAll<HTMLElement>("[data-connector-status]"),
-      ].flatMap((line) => {
+      const shown = new Set<string>();
+      const news: string[] = [];
+      for (const line of root.querySelectorAll<HTMLElement>(
+        "[data-connector-status]",
+      )) {
         const connector =
           line.closest<HTMLElement>("[data-connector]")?.dataset.connector ??
           "";
         seen.add(connector);
         const text = `${line.dataset.connectorStatus ?? ""}: ${line.textContent}`;
-        if (heard.get(connector) === text) return [];
+        shown.add(text);
+        if (heard.get(connector) === text) continue;
         heard.set(connector, text);
-        return [text];
-      });
+        news.push(text);
+      }
       for (const key of heard.keys()) if (!seen.has(key)) heard.delete(key);
-      return news;
+      return { shown, news };
     };
     listen();
     const changes = new MutationObserver(() => {
-      const news = listen();
-      if (news.length > 0) setSaid(news.join(". "));
+      const { shown, news } = listen();
+      if (news.length === 0 && spoken.every((text) => shown.has(text))) return;
+      spoken = news;
+      setSaid(news.join(". "));
     });
     changes.observe(root, {
       childList: true,

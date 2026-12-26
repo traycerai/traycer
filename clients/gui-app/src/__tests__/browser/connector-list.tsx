@@ -28,6 +28,7 @@ import {
 } from "./connector-list-world";
 import { ConnectorListDiscord } from "./connector-list-discord";
 import { ConnectorPageHarness } from "./connector-page-harness";
+import { gitlabScenes } from "./gitlab-scenes";
 import { ConnectorPageRunner } from "./connector-page-runner";
 import { JiraAppWorld } from "./jira-app-world";
 import { connectorReturnRunner } from "./connector-return-runner";
@@ -152,6 +153,7 @@ function listening(lastEvent: ConnectorUsageBot["lastEvent"]): void {
 
 /** What is connected, by the name the page's address gives. */
 const SCENES: Readonly<Record<string, () => void>> = {
+  ...gitlabScenes(world),
   teamsAsked: () =>
     teams({ state: "asked", answer: "waiting", request: TEAMS_REQUEST }),
   teamsFullAsked: () =>
@@ -495,6 +497,19 @@ const base = new ConnectorPageRunner({
     displayName: "Sam's Mac",
     availability: "available",
   },
+  environments: [
+    {
+      environmentId: ENVIRONMENT_ID,
+      ownerKind: "organization",
+      ownerId: "team-a",
+      roomId: "room-a",
+      label: "Acme Team",
+      effectiveRole: viewer ? "viewer" : "editor",
+      kind: "team",
+      hostCount: 1,
+      providerHandle: "handle-a",
+    },
+  ],
   onRequest: (request) => discord.respond(request) ?? world.respond(request),
   answerBots: (request) => {
     const jira = world.jira?.answer(request) ?? null;

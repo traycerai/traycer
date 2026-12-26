@@ -69,11 +69,15 @@ import {
   ChannelTitle,
   TypedText,
   type ChannelRowMenu,
+  type ChannelService,
 } from "./channel-row";
 import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
 import { useLinearChannel } from "./use-linear-channel";
 import type { MentionProvider, MentionService } from "./mention-model";
+import { GitlabRow } from "./gitlab/gitlab-channel";
+import { hasGitlabRow, isGitlabUnsettled } from "./gitlab/gitlab-channel-model";
+import type { GitlabChannel } from "./gitlab/use-gitlab-channel";
 import { ChannelSubmenu } from "./channel-submenu";
 import { AddServices, type AddableService } from "./add-services";
 import { DiscordServerDialog } from "./discord/discord-choice-dialog";
@@ -521,6 +525,7 @@ interface ChannelSectionProps {
   readonly hostId: string;
   /** The bot's own app in Slack. */
   readonly slack: SlackRow;
+  readonly gitlab: GitlabChannel;
   /** The bot in its Discord servers. */
   readonly discord: DiscordRows;
   readonly mentions: BotMentionsForm;
@@ -627,12 +632,13 @@ function jiraUnreadRow(
 
 /** Whether a read other than the channels one has something to draw. */
 function drawsOtherChats(
-  { form, discord, mentions }: ChannelSectionProps,
+  { form, discord, gitlab, mentions }: ChannelSectionProps,
   mentionsUnread: boolean,
 ): boolean {
   return (
     discord.read.kind === "answered" ||
     discord.read.kind === "failed" ||
+    gitlab.view.kind !== "none" ||
     mentions.services.length > 0 ||
     mentions.unavailable ||
     mentionsUnread ||
@@ -785,7 +791,7 @@ function ownSlackShown(
 }
 
 interface ListedService {
-  readonly provider: BotChannelProvider | MentionProvider;
+  readonly provider: ChannelService;
   readonly row: ReactNode;
 }
 
@@ -904,10 +910,10 @@ function inAnyChat(
 }
 
 function ChannelList(props: ChannelListProps): ReactNode {
-  const { form, slack, discord, telegram, channels, mentions, chatsRead } =
-    props;
-  const { mentionsUnread } = props;
+  const { form, slack, discord, gitlab, telegram } = props;
+  const { channels, mentions, chatsRead, mentionsUnread } = props;
   const { panel } = form;
+  const botName = props.profile ?? "";
   useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const section = useRef<HTMLElement>(null);
@@ -918,7 +924,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
   const mentionRowLocked = locked || mentions.pending;
   const mentionProps = {
     bot: form.bot,
-    profile: props.profile ?? "",
+    profile: botName,
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
@@ -953,7 +959,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
   });
   const linear = useLinearChannel({
     bot: form.bot,
-    botName: props.profile ?? "",
+    botName,
     hostId: props.hostId,
     mentions,
     disabled: props.disabled,
@@ -1161,6 +1167,16 @@ function ChannelList(props: ChannelListProps): ReactNode {
     };
   }
   useAskedSlackAdd(slack, form, chatsRead && !locked);
+  function onGitlab(): ListedService | AddableService | null {
+    const { view, add } = gitlab;
+    if (view.kind === "tile")
+      return addable("gitlab", add === null, () => add?.());
+    if (!hasGitlabRow(view)) return null;
+    return {
+      provider: "gitlab",
+      row: <GitlabRow channel={gitlab} name={botName} />,
+    };
+  }
   function ownDiscord(): ListedService | AddableService | null {
     const { read, rows, tile } = discord;
     if (read.kind === "failed")
@@ -1178,7 +1194,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
           key={row.id}
           bot={form.bot}
           row={row}
-          botName={props.profile ?? ""}
+          botName={botName}
           disabled={props.disabled}
           locked={locked}
           removeLocked={removeLocked}
@@ -1229,6 +1245,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
         service.provider === "jira" ? null : mentionRow(service, null),
       ),
     jiraRow(),
+    onGitlab(),
   ].filter((service) => service !== null);
   const services = [...ownApps, ...others];
   // A bot can have its own app in a service beside the one all bots share.
@@ -1262,7 +1279,11 @@ function ChannelList(props: ChannelListProps): ReactNode {
         />
       )}
       <AddServices
-        services={services.filter((service) => "onPress" in service)}
+        services={
+          isGitlabUnsettled(gitlab.view)
+            ? []
+            : services.filter((service) => "onPress" in service)
+        }
         inChatService={inAnyChat(props, ownApps)}
       >
         {rows.map(({ key, row }) => (

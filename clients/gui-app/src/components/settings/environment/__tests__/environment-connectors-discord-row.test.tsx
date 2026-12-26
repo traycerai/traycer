@@ -252,6 +252,7 @@ function failedTrip(
     copyLimit: false,
     line: null,
     workspace: null,
+    bots: [],
     discord: null,
     teamsApproval: null,
     discordInstall: null,
@@ -406,6 +407,7 @@ function serverRowUnder(): { readonly hold: () => void } {
     onEdit: vi.fn(),
     onAddToTeam: vi.fn(),
     teams: null,
+    firstBotPicker: { openFor: null, onOpenFor: vi.fn() },
   };
   const row = (held: boolean) => (
     <DiscordServerRow

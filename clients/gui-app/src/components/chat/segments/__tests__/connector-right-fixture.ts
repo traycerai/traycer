@@ -6,9 +6,7 @@ export function mentionsAnswer(canEdit: boolean): BotConnectorSettingsResult {
     answer: {
       op: "mentions.list",
       mentions: [],
-      gitlabProjects: null,
       chatMentions: null,
-      gitlabConnected: null,
       waitingNames: [],
       canEdit,
     },

@@ -4,6 +4,7 @@ import type { ListedIncident } from "@traycer/protocol/persistence/epic/outside-
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { mountFixturePage } from "./chat-tree-fixture-session";
 import { OutsideEventBot } from "./outside-event-bot";
+import { SENTRY_ISSUES } from "./outside-service";
 import { SavedConversation } from "./saved-conversation";
 import {
   SAVED_CONVERSATION_VIEWER_ID,
@@ -376,7 +377,12 @@ const scene = search.get("scene");
 const steps = STEPS.get(scene);
 const worker = scene === "worker";
 mountFixturePage(() => (
-  <OutsideEventBot bindingId={TRIGGER_ID} paused={scene === "paused"} added>
+  <OutsideEventBot
+    service={SENTRY_ISSUES}
+    bindingId={TRIGGER_ID}
+    paused={scene === "paused"}
+    added
+  >
     {steps !== undefined ? (
       <SteppedConversation botName={BOT_NAME} steps={steps} />
     ) : (

@@ -771,6 +771,7 @@ function Harness(props: MountOptions) {
         noRight={props.noRight}
         shown={props.shown ?? true}
         projectOff={props.projectOff ?? (() => false)}
+        startScope={() => null}
         onConnectors={props.onConnectors}
         onReconnect={props.onReconnect ?? (() => undefined)}
       />

@@ -292,6 +292,7 @@ const base = new ConnectorPageRunner({
     displayName: "Sam's Mac",
     availability: "available",
   },
+  environments: [],
   onRequest: (request) => {
     const { pathname } = new URL(request.url);
     if (

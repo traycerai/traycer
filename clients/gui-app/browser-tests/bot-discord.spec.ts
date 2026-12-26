@@ -61,7 +61,7 @@ async function openChannels(page: Page, scene: string): Promise<Locator> {
     .getByTestId(`epic-sidebar-more-${BOT_ID}`)
     .click();
   await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-  const dialog = page.getByRole("dialog", { name: "Chat settings" });
+  const dialog = page.getByRole("dialog", { name: "Release helper settings" });
   await dialog.getByRole("tab", { name: "Channels" }).click();
   return dialog;
 }

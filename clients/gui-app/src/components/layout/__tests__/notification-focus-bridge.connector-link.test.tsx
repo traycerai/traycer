@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import type { AddToBotLink } from "@traycer-clients/shared/platform/add-to-bot-link";
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
@@ -41,7 +41,7 @@ vi.mock("@/hooks/notifications/use-notification-host", () => ({
 
 const ENVIRONMENT_ID = "env_01M58F897MYSJ077J7VCBWSRW2";
 
-function connectorLink(catalogueId: string): ConnectorLink {
+function connectorLink(catalogueId: string): AddToBotLink {
   return {
     kind: "connectorLink",
     environmentId: ENVIRONMENT_ID,

@@ -9,11 +9,19 @@ import {
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
 import {
+  TriggerProposalContext,
   useCanDismissConnect,
   useCanEditProposals,
   useCanWriteBesideProposals,
 } from "./trigger-proposal-context";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { taskChatRowOf } from "@/components/task-bots/task-panel/task-bots-model";
+import { startedByViewer } from "@/components/task-bots/task-panel/task-thread-state";
+import { useGitlabForBot } from "@/hooks/bot-connectors/use-bot-gitlab";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -104,6 +112,7 @@ import { useConnectedBy } from "./use-connected-by";
 import { useServicesSinceEnded } from "./use-services-since-ended";
 import {
   useUnifiedConnectorConnect,
+  type ConnectorForBot,
   type UnifiedConnectorConnect,
 } from "./connector-proposal-connect";
 import {
@@ -286,6 +295,7 @@ interface CapturedConnectPress {
   /** The card is still on screen for the same person and proposal. */
   readonly lifetime: () => boolean;
   readonly refused: (code: string, failed: ReturnView | null) => void;
+  readonly forBot: ConnectorForBot | null;
 }
 
 /**
@@ -309,6 +319,7 @@ async function runConnectPress(
         row,
         again: captured.again,
         refused: captured.refused,
+        forBot: captured.forBot,
         ...("github" in row
           ? { githubConnected: captured.githubConnected }
           : {}),
@@ -821,6 +832,41 @@ function GithubProposal(props: ProposalProps) {
   return <LiveCard {...props} restrictPersonal={ownership !== "not-team"} />;
 }
 
+/**
+ * The chat's bot goes on GitLab once the card's Connect ends. The server lets
+ * only the person whose bot it is add it, so anybody else's Connect leaves
+ * that to them.
+ */
+function useCardForBot(
+  catalogueId: string,
+  reader: ProposalReader,
+): ConnectorForBot | null {
+  const bot = useContext(TriggerProposalContext)?.bot ?? null;
+  const somebodyElses = useStartedBySomebodyElse(bot);
+  return useGitlabForBot(
+    catalogueId === "gitlab" && reader === "answer" && !somebodyElses
+      ? bot
+      : null,
+  );
+}
+
+/**
+ * On the team's own computer every member answers a team bot's cards, so whose
+ * bot it is takes the chat's record. One that names nobody leaves it to the
+ * server.
+ */
+function useStartedBySomebodyElse(bot: ConnectorBotKey | null): boolean {
+  const viewerId = useAuthStore((state) => state.profile?.userId ?? null);
+  return useMaybeEpicStore((state) => {
+    if (bot === null || !bot.botOwnerKey.startsWith("env_")) return false;
+    const chat = chatRow(state.chats.byId, bot.botChatId);
+    return (
+      chat !== null &&
+      !startedByViewer(taskChatRowOf(chat, state.chatRecordStarters), viewerId)
+    );
+  }, false);
+}
+
 function LiveCard(
   props: ProposalProps & { readonly restrictPersonal: boolean },
 ) {
@@ -832,6 +878,7 @@ function LiveCard(
     authorizesCloudCapability(state.status),
   );
   const registeredConnect = useUnifiedConnectorConnect();
+  const forBot = useCardForBot(props.catalogueId, reader);
   const [connecting, setConnecting] = useState(false);
   const connectingRef = useRef(false);
   const connect =
@@ -1011,6 +1058,7 @@ function LiveCard(
       row,
       again: view.kind === "connect" && view.forNotes,
       githubConnected: setGithub,
+      forBot,
       connect,
       current: () => renderedRead.accessCurrent() && lifetime(),
       lifetime,

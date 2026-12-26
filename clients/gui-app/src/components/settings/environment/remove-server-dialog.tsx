@@ -49,6 +49,8 @@ interface RemoveServerDialogProps {
   readonly linear: boolean;
   /** The bots a Disconnect stops, as read at the press. Null: not known. */
   readonly bots: readonly ConnectorUsageBot[] | null;
+  /** What it costs, in the service's own words. Null: the usual words. */
+  readonly effect: string | null;
   readonly pending: boolean;
   /** The button pressed, where its caller knows it. */
   readonly returnFocusTo: HTMLElement | null;
@@ -63,18 +65,20 @@ function useQuestion(props: RemoveServerDialogProps): {
 } {
   const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
-  const { displayName, bots } = props;
+  const { displayName, bots, effect } = props;
   if (props.linear)
     return linearDisconnectQuestion(personal ? null : name, bots);
   return props.disconnects
     ? {
         title: disconnectTitle(displayName),
-        reach: disconnectReach(
-          { personal, name },
-          displayName,
-          catalogueEntry(props.server.url)?.id ?? null,
-          bots?.length ?? null,
-        ),
+        reach:
+          effect ??
+          disconnectReach(
+            { personal, name },
+            displayName,
+            catalogueEntry(props.server.url)?.id ?? null,
+            bots?.length ?? null,
+          ),
       }
     : {
         title: removeTitle(displayName),

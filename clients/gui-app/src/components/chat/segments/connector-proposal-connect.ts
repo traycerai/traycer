@@ -1,8 +1,13 @@
-import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
+import type {
+  ConnectorPress,
+  ReturnView,
+} from "@/components/settings/environment/connector-return-broker";
 import type { GithubChoice } from "@/components/settings/environment/connector-selection";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { useSyncExternalStore } from "react";
 import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
+
+export type ConnectorForBot = Required<Pick<ConnectorPress, "bot" | "ended">>;
 
 /** What Connect receives. A vendor URL or a credential is never part of it. */
 export interface UnifiedConnectorConnectInput {
@@ -23,6 +28,8 @@ export interface UnifiedConnectorConnectInput {
   /** Connects a connected service again, for more than it may do now. */
   readonly again?: boolean | undefined;
   readonly githubConnected?: (choice: GithubChoice) => void;
+  /** The bot it was pressed for, told how it ended. */
+  readonly forBot: ConnectorForBot | null;
   /** Why the press did not connect. `failed` is the attempt's own view, when it left one. */
   readonly refused: (code: string, failed: ReturnView | null) => void;
 }

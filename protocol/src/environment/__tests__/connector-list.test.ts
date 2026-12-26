@@ -6,6 +6,8 @@ import {
   connectorAddress,
   connectorComputersOff,
   connectorFailureLine,
+  connectorTileParts,
+  gitlabAccountsStay,
   connectRequestMessage,
   jiraSiteName,
   sentryAdminMessage,
@@ -413,6 +415,15 @@ describe("CONNECTOR_LIST_SERVICES", () => {
     expect(
       CONNECTOR_LIST_SERVICES.find(({ id }) => id === "webhook")?.category,
     ).toBe("Development");
+  });
+});
+
+describe("the line of a connector whose access ended", () => {
+  it.each([
+    ["acme", "GitLab ended the access · acme"],
+    [null, "GitLab ended the access"],
+  ])("names the service, with the place %s", (place, line) => {
+    expect(CONNECTOR_LIST_COPY.accessEnded("GitLab", place)).toBe(line);
   });
 });
 
@@ -867,6 +878,59 @@ describe("connectorAddress", () => {
 
   it("is empty for a server with no address", () => {
     expect(http(null)).toBe("");
+  });
+});
+
+describe("gitlabAccountsStay", () => {
+  it.each([
+    {
+      title: "one bot",
+      bots: 1,
+      groups: ["acme"],
+      line: "Its account stays in acme on GitLab, so old answers keep its name.",
+    },
+    {
+      title: "bots in two root groups",
+      bots: 3,
+      groups: ["acme", "beta"],
+      line: "Their accounts stay in acme and beta on GitLab, so old answers keep their names.",
+    },
+    {
+      title: "bots in more than two root groups",
+      bots: 3,
+      groups: ["acme", "beta", "gamma"],
+      line: "Their accounts stay on GitLab, so old answers keep their names.",
+    },
+    {
+      title: "an unknown number of bots",
+      bots: null,
+      groups: ["acme"],
+      line: "Their accounts stay in acme on GitLab, so old answers keep their names.",
+    },
+  ])("says what stays of $title", ({ bots, groups, line }) => {
+    expect(gitlabAccountsStay(bots, groups)).toBe(line);
+  });
+
+  it.each([
+    { title: "there is no bot", bots: 0, groups: ["acme"] },
+    { title: "no group holds an account", bots: 3, groups: [] },
+  ])("says nothing where $title", ({ bots, groups }) => {
+    expect(gitlabAccountsStay(bots, groups)).toBeNull();
+  });
+});
+
+describe("connectorTileParts", () => {
+  it("says which GitLab connects", () => {
+    expect(connectorTileParts("gitlab", "GitLab")).toEqual({
+      name: "GitLab",
+      detail: "gitlab.com",
+    });
+  });
+
+  it("splits any other connector's name", () => {
+    expect(
+      connectorTileParts("atlassian", "Atlassian (Jira, Confluence)"),
+    ).toEqual({ name: "Atlassian", detail: "Jira, Confluence" });
   });
 });
 

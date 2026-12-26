@@ -62,6 +62,8 @@ interface SectionProps {
   readonly shown: boolean;
   /** Whether a trigger's GitLab project is off the Connectors list. */
   readonly projectOff: (binding: ConnectorBindingDetails) => boolean;
+  /** Where a new trigger starts, for a bot that is kept to one place. */
+  readonly startScope: (provider: ConnectorProviderId) => string | null;
   readonly onConnectors: (provider: ConnectorProviderId) => void;
   /** Connects a service again whose access ended. */
   readonly onReconnect: (provider: ConnectorProviderId) => void;
@@ -157,6 +159,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
         <ServiceChooser
           controller={controller}
           webhooks={webhooks}
+          startScope={props.startScope}
           onConnectors={props.onConnectors}
         />
       ) : null}
@@ -324,6 +327,7 @@ function SectionNotices(props: {
 function ServiceChooser(props: {
   readonly controller: BotTriggersController;
   readonly webhooks: BotWebhooksForm | null;
+  readonly startScope: SectionProps["startScope"];
   readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
   const { controller } = props;
@@ -336,7 +340,16 @@ function ServiceChooser(props: {
         controller.canEdit || controller.saving ? controller.services : []
       }
       disabled={controller.saving}
-      onPick={controller.setAdding}
+      onPick={(picked) => {
+        const { provider, installKey } = picked;
+        const scopeKey = props.startScope(provider);
+        if (scopeKey !== null && installKey !== null)
+          controller.setNewScopeKey(
+            serviceDraftKey(provider, installKey),
+            scopeKey,
+          );
+        controller.setAdding(picked);
+      }}
       onAdd={controller.addAtOnce}
       onConnect={props.onConnectors}
     />

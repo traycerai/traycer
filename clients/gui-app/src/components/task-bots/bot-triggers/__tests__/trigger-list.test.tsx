@@ -38,6 +38,7 @@ import {
   UNRESOLVED_MEMBERS,
   type MemberResolver,
 } from "@/lib/identity/member-directory";
+import type { BotTriggerServiceAdvertisement } from "@/hooks/bot-triggers/bot-trigger-model";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -261,6 +262,56 @@ function rowSummaries(): string[] {
 }
 
 let transport: OwnEnvironmentTransport | null = null;
+/** Why the Connectors list says GitLab is off. Null: the list has no GitLab. */
+let gitlabOff: { readonly statusReason: string | null } | null = null;
+
+const GITLAB_OFF: BotTriggerServiceAdvertisement = {
+  ...LINEAR_DISCONNECTED,
+  provider: "gitlab",
+};
+const GITLAB_ROW = stored({
+  id: "gl1",
+  provider: "gitlab",
+  installKey: "GL1",
+  scopeKey: "repo:1",
+  triggers: [{ kind: "push", parameters: { branch: "main" } }],
+});
+
+function connectorServices(environmentId: string): Response {
+  if (gitlabOff === null) return jsonResponse(200, { connectors: [] });
+  const installKey = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  return jsonResponse(200, {
+    connectors: [
+      {
+        catalogueId: "gitlab",
+        tools: null,
+        events: {
+          status: "disconnected",
+          installs: [
+            {
+              id: installKey,
+              environmentId,
+              provider: "gitlab",
+              vendorAccountId: "42",
+              vendorAccountLabel: "Acme",
+              botAddress: null,
+              status: "disconnected",
+              statusReason: gitlabOff.statusReason,
+            },
+          ],
+        },
+        actionSnapshot: {
+          tools: null,
+          install: {
+            installKey,
+            ownershipGeneration: "1c2d3e4f-5a6b-4c5d-8e6f-708192a3b4c5",
+            credentialRevision: 1,
+          },
+        },
+      },
+    ],
+  });
+}
 
 async function installEnvironmentRole(
   effectiveRole: "editor" | "viewer",
@@ -292,6 +343,8 @@ async function installEnvironmentRole(
     if (path.endsWith("/members")) {
       return jsonResponse(200, { viewer: { effectiveRole } });
     }
+    if (path.endsWith("/connector-services"))
+      return connectorServices(environmentId);
     return undefined;
   }, directory);
   await signInOwnEnvironment(botComputer().runtime);
@@ -307,6 +360,7 @@ afterEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
   transport?.restore();
   transport = null;
+  gitlabOff = null;
   resetNegotiatedManifests();
   endTriggersTest();
 });
@@ -748,6 +802,51 @@ describe("Trigger list access ended and layout", () => {
     expect(reconnected).toEqual(["linear"]);
     await user.click(reconnectSentry);
     expect(reconnected).toEqual(["linear", "sentry"]);
+  });
+
+  it("offers Connect, and names no failure, after a person's own Disconnect", async () => {
+    gitlabOff = { statusReason: null };
+    await installEnvironmentRole("editor");
+    const reconnected: ConnectorProviderId[] = [];
+    mountSection(createServer({ bindings: [GITLAB_ROW] }), {
+      ...BASE,
+      services: [GITLAB_OFF],
+      onReconnect: (provider) => {
+        reconnected.push(provider);
+      },
+    });
+
+    expect(await screen.findByText("GitLab isn't connected")).toBeTruthy();
+    expect(screen.queryByText("GitLab access ended")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(rowSummaries()).toHaveLength(1);
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Connect GitLab" }));
+    expect(reconnected).toEqual(["gitlab"]);
+  });
+
+  it("offers Reconnect when the service ended the access", async () => {
+    gitlabOff = { statusReason: "credential_revoked" };
+    await installEnvironmentRole("editor");
+    const queryClient = mountSection(createServer({ bindings: [GITLAB_ROW] }), {
+      ...BASE,
+      services: [GITLAB_OFF],
+    });
+
+    await screen.findByRole("button", { name: "Reconnect GitLab" });
+    await waitFor(() => {
+      expect(
+        transport?.requests.some(({ url }) =>
+          url.pathname.endsWith("/connector-services"),
+        ),
+      ).toBe(true);
+      expect(queryClient.isFetching()).toBe(0);
+    });
+
+    expect(screen.getByRole("alert").textContent).toBe("GitLab access ended");
+    expect(screen.queryByText("GitLab isn't connected")).toBeNull();
   });
 
   it("omits Reconnect when the viewer may not change the environment's connectors", async () => {

@@ -1,6 +1,9 @@
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
-import { capitalized } from "@/components/chat/external-sender-label";
+import {
+  capitalized,
+  threadNumber,
+} from "@/components/chat/external-sender-label";
 import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
 
 /**
@@ -31,6 +34,13 @@ function notInLinear(
   const unnamed = kind === "issue" ? "this issue" : "this team";
   const place = name === "" || name === id ? unnamed : name;
   return `${capitalized(botName)} can’t post in ${place}.`;
+}
+
+/** The merge request or issue beside that name, where the service has one. */
+export function postPlaceNumber(post: ConnectorPostStamp): string | null {
+  return post.place.name.length === 0
+    ? null
+    : threadNumber(post.provider, post.thread);
 }
 
 /** Why a post did not go out, as its line says it. */

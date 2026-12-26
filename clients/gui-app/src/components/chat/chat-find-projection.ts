@@ -65,9 +65,8 @@ import {
   drawnTriedEvent,
   externalBatchLine,
   externalEventLines,
-  externalHeadDetail,
+  externalHeadText,
   externalNoteSentence,
-  externalSenderName,
   isExternalNoteLine,
   omittedSlackFileNames,
   slackSenderName,
@@ -1111,7 +1110,7 @@ function externalSenderText(
   const { note, webhook } = external;
   if (webhook !== undefined) return webhookRequestParts(webhook).name;
   return note === undefined
-    ? `${externalSenderName(external.sender)}${externalHeadDetail(external)}`
+    ? externalHeadText(external)
     : (externalNoteSentence(external, note, "", "").who ?? "");
 }
 

@@ -154,7 +154,7 @@ import {
   drawnExternalEvent,
   drawnTriedEvent,
   externalBatchLine,
-  externalHeadParts,
+  externalHead,
   externalNoteSentence,
   externalSenderName,
   isOutsidePerson,
@@ -165,6 +165,7 @@ import {
   type ExternalEvent,
   userMessageShownSentAt,
 } from "@/components/chat/external-sender-label";
+import { NumberedPlace } from "@/components/chat/numbered-place";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
@@ -589,11 +590,12 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
       >
         <ExternalProviderMark provider={external.sender.provider} />
         {note === undefined ? (
-          <ExternalHead
-            external={external}
-            findUnitId={senderUnitId}
-            fills={!courierSkin}
-          />
+          <span
+            data-chat-find-unit={senderUnitId}
+            className={cn("flex min-w-0", !courierSkin && "flex-1")}
+          >
+            <ExternalMessageHead external={external} />
+          </span>
         ) : (
           <span
             className={cn("min-w-0 wrap-anywhere", !courierSkin && "flex-1")}
@@ -653,46 +655,49 @@ function DetailedOutsideWriter(props: {
   );
 }
 
-function ExternalWriter(props: { readonly name: string }): ReactNode {
-  return <span className="font-medium text-foreground">{props.name}</span>;
-}
-
-/**
- * The writer and where they wrote, on one line. A thread's short name keeps its
- * room on a narrow one: the name and the service's line are cut around it.
- */
-function ExternalHead(props: {
+/** Who wrote a message, and where. Cut short, it keeps the place's number. */
+function ExternalMessageHead(props: {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
-  readonly findUnitId: string;
-  readonly fills: boolean;
 }): ReactNode {
-  const { external, findUnitId, fills } = props;
-  const writer = <ExternalWriter name={externalSenderName(external.sender)} />;
-  const { reference, rest } = externalHeadParts(external);
-  if (reference.length === 0) {
+  const { place, isReference, number, detail } = externalHead(props.external);
+  const writer = (
+    <ExternalWriter name={externalSenderName(props.external.sender)} />
+  );
+  if (isReference)
     return (
-      <span
-        data-chat-find-unit={findUnitId}
-        className={cn("min-w-0 truncate", fills && "flex-1")}
-      >
+      <>
+        <span className="min-w-0 truncate">{writer}</span>
+        <span className="shrink-0 whitespace-pre">{place}</span>
+        <span className="min-w-0 shrink-9999 truncate whitespace-pre">
+          {detail}
+        </span>
+      </>
+    );
+  if (number === null)
+    return (
+      <span className="min-w-0 truncate">
         {writer}
-        {rest}
+        {place}
+        {detail}
       </span>
     );
-  }
   return (
-    <span
-      data-chat-find-unit={findUnitId}
-      className={cn("flex min-w-0", fills && "flex-1")}
-    >
-      <span className="min-w-0 truncate">{writer}</span>
-      <span className="shrink-0 whitespace-pre">{reference}</span>
-      {/* Gives up its room long before the name does. */}
-      <span className="min-w-0 shrink-9999 truncate whitespace-pre">
-        {rest}
-      </span>
-    </span>
+    <>
+      <NumberedPlace number={number}>
+        {writer}
+        {place}
+      </NumberedPlace>
+      {detail === "" ? null : (
+        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
+          {detail}
+        </span>
+      )}
+    </>
   );
+}
+
+function ExternalWriter(props: { readonly name: string }): ReactNode {
+  return <span className="font-medium text-foreground">{props.name}</span>;
 }
 
 /** A note's sentence. Find reads who did it, not the words around them. */

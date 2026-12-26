@@ -92,7 +92,7 @@ import "@/index.css";
 /**
  * A BOT'S CONVERSATION WITH PEOPLE IN SLACK, in real Chrome: the real
  * `ChatMessages` under the bubble view's skin. `?view=` picks what it shows:
- * `rows`, `fold`, `ask-<state>` (`asked`, `waiting`, `approval`, `failed`,
+ * `rows`, `fold`, `m-mention` (GitLab's approved board), `ask-<state>` (`asked`, `waiting`, `approval`, `failed`,
  * `cant`, `added`, `dismissed`), `lines`, `lines-permissions`,
  * `lines-teams-<state>` (a key of `TEAMS_NEEDS`), `raise`, and Discord's `hears`
  * and, in the Detailed view, `allow` with `&service=discord`.
@@ -299,6 +299,96 @@ function rowsTranscript(): ChatMessage[] {
       },
     ]),
   ];
+}
+
+/** Two discussions of one GitLab project, told apart by their numbers. */
+/** `finished` ones fold: one with an answer, then two of one issue without. */
+function gitlabTranscript(finished: boolean): ChatMessage[] {
+  const project = {
+    id: "42",
+    name: LONG
+      ? "acme-platform-engineering/web-storefront-checkout"
+      : "acme/web",
+    kind: "project",
+  } as const;
+  const asked = (index: number, thread: string, text: string): ChatMessage => {
+    const row = outside(index, said("Sam Rivera", text));
+    return {
+      ...row,
+      // As the host stores it: an "@name" from outside is text, not a file.
+      structuredContent: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+      externalMessage: {
+        sender: { displayName: "Sam Rivera", provider: "gitlab" },
+        replyable: true,
+        late: false,
+        place: {
+          ...place(`${thread}#note_${String(index)}`),
+          ...project,
+          thread,
+        },
+        ...(finished ? { ended: true as const } : {}),
+      },
+    };
+  };
+  const answer = (index: number, thread: string, text: string): ChatMessage => {
+    const sent = post(`gitlab-${String(index)}`, text, POSTED);
+    return turn(index, [
+      {
+        ...sent,
+        toolName: "traycer_post",
+        // Its turn holds the person's own message too, so the post names whose
+        // answer it is.
+        answersEvent: { messageId: `message-${String(index - 1)}` },
+        connectorPost: {
+          sendId: `send-gitlab-${String(index)}`,
+          provider: "gitlab",
+          place: project,
+          thread: `${thread}#note_${String(index - 1)}`,
+          text,
+          files: [],
+          url: "https://gitlab.com/acme/web",
+          dismissed: false,
+          ...POSTED,
+        },
+      },
+    ]);
+  };
+  const silent = (index: number): ChatMessage =>
+    turn(index, [
+      {
+        id: `silent-${String(index)}`,
+        kind: "text",
+        markdown: "Somebody is on it already.",
+        isStreaming: false,
+        answersEvent: { messageId: `message-${String(index - 1)}` },
+      },
+    ]);
+  const asks = "@reviewer-acme can you reproduce this?";
+  return [
+    written(0, "Review the open merge requests in acme/web."),
+    asked(
+      1,
+      "!42",
+      "@reviewer-acme is the retry safe if the first charge went through?",
+    ),
+    answer(
+      2,
+      "!42",
+      "Not yet. The retry sends a new request without the first one’s idempotency key, so a charge that went through but timed out is taken twice. Pass the same key on the retry.",
+    ),
+    asked(3, "#7", asks),
+    ...(finished
+      ? [silent(4), asked(5, "#7", asks), silent(6)]
+      : [answer(4, "#7", "Yes, with an empty cart.")]),
+  ];
+}
+
+/** What the bot's own person wrote in Traycer. */
+function written(index: number, content: string): ChatMessage {
+  return { ...makeMessageAt(index, "user", START + index * MINUTE), content };
 }
 
 function foldTranscript(): ChatMessage[] {
@@ -629,6 +719,8 @@ function transcript(): ChatMessage[] {
   if (VIEW === "allow") return allowTranscript();
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
   if (VIEW === "fold") return foldTranscript();
+  if (VIEW === "m-mention") return gitlabTranscript(false);
+  if (VIEW === "m-mention-fold") return gitlabTranscript(true);
   if (VIEW === "incidents") return incidentsTranscript();
   if (VIEW === "incidents-resolved") return resolvedIncidentsTranscript();
   if (VIEW === "notes") return notesTranscript();

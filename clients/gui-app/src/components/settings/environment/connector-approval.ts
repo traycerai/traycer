@@ -65,7 +65,7 @@ export function connectorApprovalWait(
 }
 
 /** The service ended this connection. Its bots wait for a Reconnect. */
-export function connectorAccessEnded(
+export function connectorLost(
   service: EnvironmentConnectorSummary | undefined,
 ): boolean {
   const install = service?.events?.installs[0];

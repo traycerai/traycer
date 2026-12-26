@@ -3,6 +3,7 @@ import type { ConnectorUsageResponse } from "@traycer/protocol/environment/conne
 import type {
   ConnectorBindingDetails,
   ConnectorBotKey,
+  ConnectorEditableBot,
   ConnectorReceivedEvent,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
@@ -14,6 +15,7 @@ import {
   type SentryWaitingReason,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
 import {
   TEAMS_OWN_APPS_USAGE_KEY,
@@ -28,11 +30,13 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-host";
+import { GitlabConnection } from "./gitlab-connection";
 import type { JiraAppWorld } from "./jira-app-world";
 
 export const ENVIRONMENT_ID = "env-a";
 export const HOST_ID = "connector-list-host";
 const ENVIRONMENT_PATH = `/api/v3/environments/${ENVIRONMENT_ID}/`;
+const GITLAB_ROUTE = "connector-services/gitlab/";
 const GENERATION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PHASE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb";
 const TEAMS_CONNECTION = "connector-installs/teams/connection";
@@ -67,6 +71,8 @@ interface ServiceState {
   reason: string | null;
   approval: ConnectorApproval | undefined;
   account: string | null;
+  /** The service ended the sign-in, and what is set up works on. */
+  ended: boolean;
   /** Its tools server is saved, whether or not it is signed in. */
   saved: boolean;
   on: boolean;
@@ -155,6 +161,7 @@ export class ConnectorListWorld {
   private phase = 1;
   private links = 1;
   accounts: GithubConnectorAccount[] = [];
+  readonly gitlab = new GitlabConnection();
   countsBots = true;
   /** Whether the services can be read, so any can be offered. */
   readsServices = true;
@@ -162,6 +169,8 @@ export class ConnectorListWorld {
   firstBotName: string | null = null;
   /** What the server also says of each bot, where a scene has it say more. */
   botDetails: Partial<ConnectorUsageBot> = {};
+  /** How each bot stands on GitLab, in their order. */
+  gitlabBots: readonly GitlabBotResponse["bot"][] = [];
   /** What a service sent the first bot, where a scene opens that list. */
   received: ConnectorReceivedEvent[] = [];
   /** The trigger the page added last, on the bot of that number. */
@@ -198,6 +207,7 @@ export class ConnectorListWorld {
         reason: null,
         approval: undefined,
         account: null,
+        ended: false,
         saved: false,
         on: true,
       });
@@ -328,6 +338,20 @@ export class ConnectorListWorld {
     });
   }
 
+  private changeBindingState(
+    request: Extract<BotConnectorSettingsRequest, { op: "bindings.state" }>,
+  ): BotConnectorSettingsResult {
+    const { bindingId, paused } = request.write;
+    const { paused: _paused, ...running } = this.botDetails;
+    this.botDetails = paused ? { ...running, paused } : running;
+    const binding = this.bindingsOf(request.write).find(
+      ({ id }) => id === bindingId,
+    );
+    return binding === undefined
+      ? { kind: "not_found" }
+      : { kind: "ok", answer: { op: request.op, binding } };
+  }
+
   respondToBots(
     request: BotConnectorSettingsRequest,
   ): BotConnectorSettingsResult {
@@ -361,17 +385,8 @@ export class ConnectorListWorld {
           },
         };
       }
-      case "bindings.state": {
-        const { bindingId, paused } = request.write;
-        const { paused: _paused, ...running } = this.botDetails;
-        this.botDetails = paused ? { ...running, paused } : running;
-        const binding = this.bindingsOf(request.write).find(
-          ({ id }) => id === bindingId,
-        );
-        return binding === undefined
-          ? { kind: "not_found" }
-          : { kind: "ok", answer: { op: request.op, binding } };
-      }
+      case "bindings.state":
+        return this.changeBindingState(request);
       case "bindings.create": {
         const { binding } = request;
         const bot = this.bots.get(binding.provider) ?? 0;
@@ -395,6 +410,19 @@ export class ConnectorListWorld {
           answer: {
             op: request.op,
             page: { received: this.received, next: null },
+          },
+        };
+      case "gitlab.get":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            gitlab: {
+              connection: null,
+              bot:
+                this.gitlabBots[Number(request.bot.taskId.split("-")[1])] ??
+                null,
+            },
           },
         };
       case "counts.list":
@@ -492,6 +520,16 @@ export class ConnectorListWorld {
     };
   }
 
+  editableBots(): readonly ConnectorEditableBot[] {
+    return ["Reviewer", "Release notes", "Triage"].map((title, bot) => ({
+      taskId: `task-${String(bot)}`,
+      botOwnerKey: `owner-${String(bot)}`,
+      botChatId: `chat-${String(bot)}`,
+      title,
+      taskTitle: "",
+    }));
+  }
+
   /** Makes every `method /route` like this from now wait for `release`. */
   hold(request: string): void {
     this.holding = request;
@@ -523,14 +561,29 @@ export class ConnectorListWorld {
   private answerNow(
     request: EnvironmentTransportRequest,
   ): EnvironmentTransportAnswer | null | Promise<EnvironmentTransportAnswer> {
-    const { pathname } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     if (!pathname.startsWith(ENVIRONMENT_PATH)) return null;
     const route = pathname.slice(ENVIRONMENT_PATH.length);
     if (route.startsWith("connector-returns/"))
       return this.respondToReturn(route.split("/").slice(1), request);
     if (route === TEAMS_CONNECTION) return this.respondToTeams(request);
+    if (request.method !== "GET")
+      this.requests.push(`${request.method} ${route}`);
+    if (route.startsWith(GITLAB_ROUTE))
+      return this.gitlab.respond(
+        request.method,
+        route.slice(GITLAB_ROUTE.length),
+        searchParams,
+        request.body,
+      );
     if (request.method === "GET") return this.read(route);
-    this.requests.push(`${request.method} ${route}`);
+    return this.writeService(route, request);
+  }
+
+  private writeService(
+    route: string,
+    request: EnvironmentTransportRequest,
+  ): EnvironmentTransportAnswer | Promise<EnvironmentTransportAnswer> {
     if (route === "mcp-servers") return this.saveServer(request.body);
     if (route === "mcp-servers/check") return this.check(request.body);
     if (route === "connector-services/gitlab/projects")
@@ -739,19 +792,6 @@ export class ConnectorListWorld {
             ),
           ],
         });
-      case "connector-services/gitlab/projects":
-        return jsonEnvironmentAnswer({ all: false, count: 3 });
-      case "connector-services/gitlab/projects/choices":
-        return jsonEnvironmentAnswer({
-          handle: "h".repeat(43),
-          all: false,
-          more: false,
-          projects: ["acme/app", "acme/web", "acme/docs"].map((name, at) => ({
-            id: String(at + 1),
-            name,
-            selected: true,
-          })),
-        });
       case "mcp-servers":
         return jsonEnvironmentAnswer({
           servers: [
@@ -917,6 +957,7 @@ export class ConnectorListWorld {
                         ...(service.approval !== undefined && {
                           approval: service.approval,
                         }),
+                        ...(service.ended && { access: "ended" }),
                       },
                     ],
             },

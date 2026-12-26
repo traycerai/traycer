@@ -252,6 +252,7 @@ function waitingAtDiscord(): ReturnView {
     copyLimit: false,
     line: null,
     workspace: null,
+    bots: [],
     teamsApproval: null,
     discordInstall: null,
     discord: {

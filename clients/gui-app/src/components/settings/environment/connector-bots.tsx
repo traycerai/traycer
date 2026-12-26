@@ -29,6 +29,7 @@ import {
   type ConnectorBots,
   type ConnectorUse,
 } from "./connector-list-model";
+import { GitlabUsingBotLine, GitlabUsingBotMenu } from "./gitlab-using-bot";
 import {
   AddedBotActions,
   BotActions,
@@ -279,9 +280,16 @@ function UsingBot(props: UsingBotProps): ReactNode {
   ) : (
     <BotRow
       bot={props.bot}
-      lines={props.bot.triggers?.map(({ bindingId, line }) => (
-        <TriggerLine key={bindingId}>{line}</TriggerLine>
-      ))}
+      lines={
+        <>
+          {props.catalogueId === "gitlab" ? (
+            <GitlabUsingBotLine bot={props.bot} />
+          ) : null}
+          {props.bot.triggers?.map(({ bindingId, line }) => (
+            <TriggerLine key={bindingId}>{line}</TriggerLine>
+          ))}
+        </>
+      }
     >
       <BotTriggerActivity
         bot={props.bot}
@@ -296,6 +304,9 @@ function UsingBot(props: UsingBotProps): ReactNode {
         }
         label="Edit"
       />
+      {props.catalogueId === "gitlab" ? (
+        <GitlabUsingBotMenu bot={props.bot} />
+      ) : null}
     </BotRow>
   );
 }

@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { focusReturnTarget } from "@/components/ui/overlay-focus-return";
+import { PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import { cn } from "@/lib/utils";
 
 export interface ConfirmDestructiveDialogProps {
@@ -73,6 +74,8 @@ export interface ConfirmDestructiveDialogProps {
    * hold a modal over the app until it settles.
    */
   dismissableWhilePending?: boolean;
+  /** On a phone it is a bottom sheet, its two buttons side by side. */
+  phoneSheet?: boolean;
   /**
    * Why this action cannot be performed at all, or `null` when it can.
    *
@@ -91,6 +94,21 @@ export interface ConfirmDestructiveDialogProps {
   blockedReason: string | null;
   onConfirm: () => void;
 }
+
+/** What a caller's `phoneSheet` adds to the dialog's parts. */
+const SHEET = {
+  mark: "",
+  content: PHONE_SHEET_CLASSES,
+  buttons:
+    "max-[28rem]:pb-safe-bottom-gutter max-[28rem]:*:min-h-11 max-[28rem]:*:flex-1",
+  cancel: "max-[28rem]:border-border",
+} as const;
+const NO_SHEET = {
+  mark: undefined,
+  content: undefined,
+  buttons: undefined,
+  cancel: undefined,
+} as const;
 
 /** Whether the dialog has nothing to draw between its title and its buttons. */
 function asksInTitleAlone(props: ConfirmDestructiveDialogProps): boolean {
@@ -114,6 +132,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
   } = props;
   const closeLocked = isPending && props.dismissableWhilePending !== true;
   const titleOnly = asksInTitleAlone(props);
+  const sheet = props.phoneSheet === true ? SHEET : NO_SHEET;
   const inLists = props.asksInLists === true;
 
   /**
@@ -147,9 +166,11 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
         showCloseButton={false}
         className={cn(
           "flex w-[min(92vw,28rem)] flex-col sm:max-w-md",
+          sheet.content,
           inLists &&
             "max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)]",
         )}
+        data-phone-sheet={sheet.mark}
         data-testid="confirm-destructive-dialog"
         returnFocusTo={props.returnFocusTo}
         onOpenAutoFocus={(event) => {
@@ -225,6 +246,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
         <div
           className={cn(
             "flex shrink-0 justify-end gap-2 border-t border-border/60 bg-foreground/3 px-5 py-3",
+            sheet.buttons,
             inLists &&
               "max-sm:*:h-11 max-sm:*:flex-1 max-sm:*:data-[variant=ghost]:border-border",
           )}
@@ -235,6 +257,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
             variant="ghost"
             size="sm"
             disabled={closeLocked}
+            className={sheet.cancel}
             onClick={() => {
               onOpenChange(false);
             }}

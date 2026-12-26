@@ -59,6 +59,7 @@ import type {
   ConnectorReturnPurpose,
   ConnectorReturnResult,
   ConnectorReturnSelection,
+  ConnectorReturnStartBody,
   TeamsApproval,
 } from "@traycer/protocol/environment/connector-returns";
 import {
@@ -85,6 +86,7 @@ import {
   wantsSharedConnection,
 } from "./connector-selection";
 import { runConnectorOperation } from "./connector-return-operation";
+import { sameConnectorBot } from "@/hooks/bot-connectors/connector-bot-key";
 
 /**
  * What a refresh does with the bots' own reads: nothing, start them again, or
@@ -167,9 +169,12 @@ export interface ConnectorPress {
       }
     | { kind: "custom"; serverId: string; updatedAt: string }
     | TeamsTarget;
+  /** The bot it was pressed for, which the server can put on by itself. */
+  readonly bot?: ConnectorBotKey;
   /**
-   * Told once, while the page that pressed is still there. `cancelledHere`: in
-   * the app, and not on the service's own page.
+   * Told once: while the page that pressed is still there, or whatever became
+   * of the page where the press names its bot. `cancelledHere`: in the app, and
+   * not on the service's own page.
    */
   readonly ended?: (end: ReturnEnd, cancelledHere: boolean) => void;
   /**
@@ -267,6 +272,8 @@ export interface ReturnView {
   readonly workspace: string | null;
   /** What the browser has approved, while it asks once more. */
   readonly approvedPlace: string | null;
+  /** The bots it was pressed for. */
+  readonly bots: readonly ConnectorBotKey[];
   /** The server's lists don't have it. Null for a trip an earlier run of the app began. */
   readonly discord: DiscordTrip | null;
   /** The install of the Discord server it is for. Null: the person picks one. */
@@ -992,7 +999,10 @@ interface ConnectionSubject {
   readonly origin: Origin;
 }
 
-type Follower = Pick<ConnectorPress, "ended" | "lifetime" | "needsBots">;
+type Follower = Pick<
+  ConnectorPress,
+  "bot" | "ended" | "lifetime" | "needsBots" | "refused"
+>;
 
 class Connection {
   view: ReturnView;
@@ -1078,6 +1088,7 @@ class Connection {
       line: null,
       workspace: null,
       approvedPlace: null,
+      bots: press.bot === undefined ? [] : [press.bot],
       discord: discord?.trip ?? null,
       discordInstall: discord?.server?.install.installKey ?? null,
       teamsApproval: origin.kind === "teams" ? origin.approval : null,
@@ -1256,7 +1267,7 @@ class Connection {
             lifetime: session,
             read: null,
             refused: () => {},
-            ended: undefined,
+            ended: press.bot === undefined ? undefined : press.ended,
           },
       app,
     );
@@ -1328,7 +1339,22 @@ class Connection {
     await this.start(target, false);
   }
   follow(press: Follower): void {
+    // An attempt that already failed and is only rereading takes no new press.
+    if (this.view.state.kind === "rereading") return;
+    const { bot } = press;
+    if (bot === undefined) {
+      this.followers.push(press);
+      return;
+    }
+    const { bots } = this.view;
+    if (bots.some((waiting) => sameConnectorBot(waiting, bot))) {
+      // A bot goes on once, however often it was pressed for.
+      this.followers.push({ ...press, ended: undefined });
+      return;
+    }
     this.followers.push(press);
+    this.view = { ...this.view, bots: [...bots, bot] };
+    publish();
   }
   /** Over, with nothing for its row to say: only its presses are told. */
   private end(how: ReturnEnd): void {
@@ -1336,7 +1362,13 @@ class Connection {
     const told = this.cancelling ? "cancelled" : how;
     this.remove();
     for (const press of [this.press, ...this.followers])
-      if (press.lifetime()) press.ended?.(told, this.cancelling);
+      if (press.bot !== undefined || press.lifetime())
+        press.ended?.(told, this.cancelling);
+  }
+  /** Tells every press whose page is still there why the attempt failed. */
+  private tellRefused(code: string, serverId: string | null): void {
+    for (const press of [this.press, ...this.followers])
+      if (press.lifetime()) press.refused(code, serverId, this.view);
   }
   remove(): void {
     if (owners.get(this.key) !== this) return;
@@ -1384,7 +1416,7 @@ class Connection {
     };
     if (code !== "revision_conflict" && code !== "connector_not_ready") {
       this.update({ kind: "failed" }, null, line);
-      if (this.press.lifetime()) this.press.refused(code, serverId, this.view);
+      this.tellRefused(code, serverId);
       void this.app
         .refresh(this.environmentId, this.botsReread, false, false)
         .then(retire);
@@ -1399,8 +1431,7 @@ class Connection {
       .then(async () => {
         if (!this.live() || epoch !== this.epoch || this.gaveWay()) return;
         this.update({ kind: "failed" }, null, line);
-        if (this.press.lifetime())
-          this.press.refused(code, serverId, this.view);
+        this.tellRefused(code, serverId);
         await retire();
       })
       .catch(() => undefined);
@@ -1590,6 +1621,7 @@ class Connection {
       const answer = await startConnectorReturn(admission, {
         attemptId: attempt.attemptId,
         verifier: attempt.verifier,
+        ...this.startedFor(admission),
       });
       if (!owned()) return;
       if (!current() && answer.result.kind === "authorize") {
@@ -1609,6 +1641,13 @@ class Connection {
         this.remove();
       else await this.recoverStartError(error, starting, selection, epoch);
     }
+  }
+
+  /** Names the bot to a server that can put it on by itself. */
+  private startedFor(
+    admission: ConnectorReturnAdmission,
+  ): Pick<ConnectorReturnStartBody, "forBot"> {
+    return admission.startsForBot ? { forBot: this.view.bots.at(0) } : {};
   }
 
   /** Ends on the server what was cancelled here before it had answered. */
@@ -1886,7 +1925,10 @@ class Connection {
     const { result, phaseId, expiresAtMs } = envelope;
     const samePhase = attempt.phaseId === phaseId;
     if (!samePhase) {
-      this.view = { ...this.view, phase: ++sequence };
+      // A browser that went on to its next approval takes no code field from
+      // the person who has it open.
+      if (result.kind !== "waiting" || !this.standsWaiting(expiresAtMs))
+        this.view = { ...this.view, phase: ++sequence };
       attempt.phaseId = phaseId;
     }
     const deadlineMoved = attempt.expiresAtMs !== expiresAtMs;
@@ -1968,13 +2010,23 @@ class Connection {
     this.drainReceipt();
   }
 
+  /** Whether the person sees a wait that is still on, with nothing under way. */
+  private standsWaiting(expiresAtMs: number): boolean {
+    return (
+      this.view.state.kind === "waiting" &&
+      !this.view.busy &&
+      expiresAtMs > Date.now()
+    );
+  }
+
   private showWaiting(samePhase: boolean, expiresAtMs: number): void {
     if (this.cancelling || expiresAtMs <= Date.now()) {
       this.update({ kind: "pending" }, null, null);
       return;
     }
     const { state, busy, exhausted } = this.view;
-    const shown = samePhase && state.kind === "waiting";
+    // A browser that went on to its next approval changes nothing here.
+    const shown = state.kind === "waiting" && (samePhase || !busy);
     // A read that finds the same step open, with nothing new approved, leaves
     // what the row says of it.
     if (shown && !busy && this.approvedPlace === this.view.approvedPlace)
@@ -2111,7 +2163,7 @@ class Connection {
         this.againOnceEnded = false;
     } catch (error) {
       if (this.live() && epoch === this.epoch && this.attempt === attempt)
-        this.readFailed(error);
+        this.readFailed(error, attempt.expiresAtMs);
     } finally {
       if (this.checking === epoch) {
         this.checking = null;
@@ -2119,7 +2171,7 @@ class Connection {
       }
     }
   }
-  private readFailed(error: unknown): void {
+  private readFailed(error: unknown, expiresAtMs: number): void {
     if (
       error instanceof ConnectorReturnRefusal &&
       [
@@ -2131,11 +2183,7 @@ class Connection {
       this.fail(error.code, null);
     // The next read of a watched browser trip makes up for a lost one.
     else if (this.watchesBrowser()) this.update(this.view.state, null, null);
-    else if (
-      this.view.state.kind === "waiting" &&
-      !this.view.busy &&
-      !this.againOnceEnded
-    )
+    else if (this.standsWaiting(expiresAtMs) && !this.againOnceEnded)
       // A lost read says nothing of the open step, so it still stands.
       this.watch();
     else this.update({ kind: "pending" }, null, null);

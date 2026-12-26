@@ -25,6 +25,7 @@ import {
   isFailing,
   untilAnswered,
 } from "./held-connector-reads";
+import type { OutsideService } from "./outside-service";
 import { SAVED_CONVERSATION_VIEWER_ID } from "./saved-conversation-messages";
 
 const BOT: ConnectorBotKey = {
@@ -34,30 +35,6 @@ const BOT: ConnectorBotKey = {
 };
 const HOST_ID = "saved-conversation-host";
 const STAMP = "2026-12-25T08:30:00.000Z";
-const INSTALL_KEY = "sentry-install";
-const SENTRY_DESCRIPTORS: ConnectorTriggerDescriptors = {
-  providers: [
-    {
-      provider: "sentry",
-      bindingSchema: {
-        scopeKinds: ["all", "project"],
-        triggers: [
-          {
-            kind: "issue.created",
-            label: "Issue created",
-            sender: "system",
-            requiresExistingConversation: false,
-            addressesBot: false,
-            parameters: [
-              { key: "levels", type: "string-list", required: false },
-            ],
-          },
-        ],
-      },
-      installs: [{ installKey: INSTALL_KEY, accountDisplayName: "Acme" }],
-    },
-  ],
-};
 
 // The computer can keep a "Not now".
 recordNegotiatedHostManifest(HOST_ID, {
@@ -77,15 +54,23 @@ class PageConnectorClient implements BotConnectorSettingsClient {
   /** Whether the bot has its trigger, or a card in the chat still offers it. */
   #added: boolean;
 
-  constructor(bindingId: string, paused: boolean, added: boolean) {
+  readonly #descriptors: ConnectorTriggerDescriptors;
+
+  constructor(
+    service: OutsideService,
+    bindingId: string,
+    paused: boolean,
+    added: boolean,
+  ) {
+    this.#descriptors = service.descriptors;
     this.#added = added;
     this.#binding = {
       ...BOT,
       id: bindingId,
-      provider: "sentry",
-      installKey: INSTALL_KEY,
-      scopeKey: "all",
-      triggers: [{ kind: "issue.created", parameters: {} }],
+      provider: service.provider,
+      installKey: service.installKey,
+      scopeKey: service.scopeKey,
+      triggers: [{ kind: service.eventKind, parameters: {} }],
       createdByUserId: SAVED_CONVERSATION_VIEWER_ID,
       createdAt: STAMP,
       updatedAt: STAMP,
@@ -156,7 +141,7 @@ class PageConnectorClient implements BotConnectorSettingsClient {
       case "descriptors.list":
         return {
           kind: "ok",
-          answer: { op: request.op, descriptors: SENTRY_DESCRIPTORS },
+          answer: { op: request.op, descriptors: this.#descriptors },
         };
       case "mentions.list":
         return connectorRightAnswer();
@@ -168,7 +153,7 @@ class PageConnectorClient implements BotConnectorSettingsClient {
           answer: {
             op: request.op,
             row: {
-              provider: "sentry",
+              provider: request.write.provider,
               action: CONNECTOR_SET_UP_ACTION,
               label: "Set up triggers",
               allowedBy: SAVED_CONVERSATION_VIEWER_ID,
@@ -186,13 +171,20 @@ class PageConnectorClient implements BotConnectorSettingsClient {
  * in the chat still offers when it isn't `added`.
  */
 export function OutsideEventBot(props: {
+  readonly service: OutsideService;
   readonly bindingId: string;
   readonly paused: boolean;
   readonly added: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const [client] = useState(
-    () => new PageConnectorClient(props.bindingId, props.paused, props.added),
+    () =>
+      new PageConnectorClient(
+        props.service,
+        props.bindingId,
+        props.paused,
+        props.added,
+      ),
   );
   const [session] = useState(() => ({
     bot: BOT,

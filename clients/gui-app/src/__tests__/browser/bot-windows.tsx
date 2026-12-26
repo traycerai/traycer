@@ -7,6 +7,7 @@ import type {
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ConnectorInUseItem } from "@traycer/protocol/environment/connector-in-use";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
@@ -53,8 +54,9 @@ import { triggerFormWorld } from "./trigger-form-world";
  * The real Archive bot and Delete bot windows, open over their task, with a
  * stand-in for the connector server: the bot answers in Slack and GitHub, has
  * two Sentry triggers, one thread and one worker. `?mode=` is `archive`, `busy`
- * (its worker is working) or `delete`; `&list=long` adds sixteen webhooks;
- * `&theme=light` draws it light.
+ * (its worker is working) or `delete`; `&list=long` adds sixteen webhooks, and
+ * `&list=gitlab` puts the bot on GitLab under two names; `&theme=light` draws
+ * it light.
  *
  * `?mode=menu` is the task's real Bots list instead, with the windows its row
  * menus open: "Incident triage", "Release helper" with one Sentry trigger, and
@@ -225,6 +227,9 @@ const IN_USE = [
     ...inUse("sentry", "77777777-7777-4777-8777-777777777777", "release"),
     botChatId: RELEASE_BOT_ID,
   },
+  ...(PARAMS.get("list") === "gitlab"
+    ? [inUse("gitlab", null, BOT_TITLE)]
+    : []),
   ...(PARAMS.get("list") === "long"
     ? Array.from({ length: 16 }, (_, index) =>
         inUse(
@@ -235,6 +240,26 @@ const IN_USE = [
       )
     : []),
 ];
+
+const ON_GITLAB: GitlabBotResponse = {
+  connection: null,
+  bot: {
+    state: "on",
+    base: "incident-triage",
+    ending: "-acme",
+    version: "00000000-0000-4000-8000-000000000072",
+    names: ["acme", "northwind"].map((group, index) => ({
+      username: `incident-triage-${group}`,
+      scope: "group",
+      scopeId: String(index + 1),
+      scopeLabel: group,
+      url: `https://gitlab.com/${group}`,
+    })),
+    mentions: "all",
+    missing: [],
+    failure: null,
+  },
+};
 
 function answer(
   request: BotConnectorSettingsRequest,
@@ -274,12 +299,15 @@ function answer(
               ],
             },
           ],
-          gitlabProjects: null,
           chatMentions: null,
-          gitlabConnected: null,
           waitingNames: [],
           canEdit: true,
         },
+      });
+    case "gitlab.get":
+      return Promise.resolve({
+        kind: "ok",
+        answer: { op: request.op, gitlab: ON_GITLAB },
       });
     default:
       return sentry.answer(request) ?? Promise.resolve({ kind: "unavailable" });

@@ -376,6 +376,7 @@ const runnerOptions: MobileRunnerHostOptions = {
   webhookLinks: null,
   connectorReturns: null,
   connectorAppLinks: null,
+  connectorLinks: null,
   // The native save leg has its own suite (`file-save.test.ts`); `null` is
   // the dev-web answer, and keeps the plugin pair out of these tests.
   fileSave: null,
@@ -570,6 +571,7 @@ function runnerAround(
     webhookLinks: null,
     connectorReturns: null,
     connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
@@ -654,6 +656,7 @@ function runnerWithAuthSheet(
     webhookLinks: null,
     connectorReturns: null,
     connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
@@ -737,6 +740,7 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     webhookLinks: null,
     connectorReturns: null,
     connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,

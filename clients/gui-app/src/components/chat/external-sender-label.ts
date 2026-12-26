@@ -276,55 +276,64 @@ function messagePlaceLabel(
       );
 }
 
-/** A message's place as its writer's row names it: the thread's short name first. */
-function writerPlaceLabel(
-  place: ExternalMessagePlace,
-  provider: string,
-): string {
-  return threadReferenceLabel(place) || messagePlaceLabel(place, provider);
-}
-
-/** The writer and the place, "Priya Shah · #eng". */
-export function externalWriterAndPlace(external: ExternalMessage): string {
-  const { sender, place } = external;
-  return [
-    externalSenderName(sender),
-    place === undefined ? "" : writerPlaceLabel(place, sender.provider),
-  ]
-    .filter((part) => part.length > 0)
-    .join(" · ");
-}
+const GITLAB_THREAD = /^([!#]\d+)(?:#note_\d+)?$/;
 
 /**
- * What follows the writer's name on a message's row: the place, then the
- * service's line about the writer, each with the dot before it. A thread's
- * short name is apart from the line, which a narrow row cuts before it.
+ * The merge request or issue a thread in GitLab is, "!42" or "#7", also from a
+ * comment on it. `null` elsewhere: other services' ids say nothing to a person.
  */
-export function externalHeadParts(external: ExternalMessage): {
-  readonly reference: string;
-  readonly rest: string;
-} {
-  const { place } = external;
+export function threadNumber(
+  provider: string,
+  thread: string | null,
+): string | null {
+  return provider === "gitlab"
+    ? (GITLAB_THREAD.exec(thread ?? "")?.[1] ?? null)
+    : null;
+}
+
+/** What a message's row says after the writer's name, in its order. */
+export interface ExternalHead {
+  readonly place: string;
+  readonly isReference: boolean;
+  /** Beside the place: one project has many. */
+  readonly number: string | null;
+  /** The service's line about the writer. */
+  readonly detail: string;
+}
+
+function afterDot(part: string): string {
+  return part.length === 0 ? "" : ` · ${part}`;
+}
+
+export function externalHead({ sender, place }: ExternalMessage): ExternalHead {
   const reference = place === undefined ? "" : threadReferenceLabel(place);
-  const dotted = (parts: readonly string[]) =>
-    parts
-      .filter((part) => part.length > 0)
-      .map((part) => ` · ${part}`)
-      .join("");
+  const name =
+    place === undefined
+      ? ""
+      : reference || messagePlaceLabel(place, sender.provider);
   return {
-    reference: dotted([reference]),
-    rest: dotted([
-      place === undefined || reference.length > 0
-        ? ""
-        : messagePlaceLabel(place, external.sender.provider),
-      connectorHeaderLabel(external.sender.detail ?? ""),
-    ]),
+    place: afterDot(name),
+    isReference: reference.length > 0,
+    number:
+      place === undefined || reference.length > 0 || name.length === 0
+        ? null
+        : threadNumber(sender.provider, place.thread),
+    detail: afterDot(connectorHeaderLabel(sender.detail ?? "")),
   };
 }
 
-export function externalHeadDetail(external: ExternalMessage): string {
-  const { reference, rest } = externalHeadParts(external);
-  return `${reference}${rest}`;
+/** The writer and the place, "Priya Shah · #eng", and the place's number. */
+export function externalWriterAndPlace(
+  external: ExternalMessage,
+): Pick<ExternalHead, "number"> & { readonly label: string } {
+  const { place, number } = externalHead(external);
+  return { label: `${externalSenderName(external.sender)}${place}`, number };
+}
+
+/** The whole head of a message's row, as one text. */
+export function externalHeadText(external: ExternalMessage): string {
+  const { label, number } = externalWriterAndPlace(external);
+  return `${label}${number === null ? "" : ` ${number}`}${externalHead(external).detail}`;
 }
 
 /** Whether a row is one quiet line: a note with no words of a person's under it. */

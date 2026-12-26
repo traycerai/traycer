@@ -64,15 +64,9 @@ import {
   waitForOffer,
 } from "./connector-list-test-support";
 
-/** A service whose tools are signed in has their switches to read too. */
-const TOOLS_PARTLY_ACTIONS = ["Reconnect", "Tools", "Disconnect"];
-/** The same for Linear, whose Disconnect names the team. */
+/** Linear and GitLab name the environment in the Disconnect action. */
 const LINEAR_PARTLY_ACTIONS = ["Reconnect", "Disconnect for Acme"];
-const LINEAR_TOOLS_PARTLY_ACTIONS = [
-  "Reconnect",
-  "Tools",
-  "Disconnect for Acme",
-];
+const TOOLS_PARTLY_ACTIONS = ["Reconnect", "Tools", "Disconnect for Acme"];
 const INSTALL = {
   installKey: SLACK_INSTALL_KEY,
   ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
@@ -291,7 +285,7 @@ describe("Reconnect on a partly connected service", () => {
       "signed_out",
       {},
     );
-    const before = await partlyRow(name, LINEAR_TOOLS_PARTLY_ACTIONS);
+    const before = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     await within(before).findByRole("button", { name: "1 bot" });
     const start = sentSoFar(harness);
 
@@ -302,7 +296,7 @@ describe("Reconnect on a partly connected service", () => {
     });
     await press(name, "Cancel");
 
-    const row = await partlyRow(name, LINEAR_TOOLS_PARTLY_ACTIONS);
+    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     await settled(harness);
     expect(isTile(row)).toBe(false);
     expect(within(row).getByRole("button", { name: "1 bot" })).toBeTruthy();
@@ -333,7 +327,7 @@ describe("Reconnect on a partly connected service", () => {
     await settled(harness);
     await press(name, "Cancel");
 
-    const row = await partlyRow(name, LINEAR_TOOLS_PARTLY_ACTIONS);
+    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     await settled(harness);
     expect(isTile(row)).toBe(false);
     expect(within(row).getByRole("button", { name: "1 bot" })).toBeTruthy();
@@ -361,7 +355,7 @@ describe("Reconnect on a partly connected service", () => {
         },
       },
     );
-    await partlyRow(name, LINEAR_TOOLS_PARTLY_ACTIONS);
+    await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     await within(connectorNamed(name)).findByRole("button", {
       name: "1 bot",
     });
@@ -377,7 +371,7 @@ describe("Reconnect on a partly connected service", () => {
 
     await press(name, "Dismiss");
 
-    const row = await partlyRow(name, LINEAR_TOOLS_PARTLY_ACTIONS);
+    const row = await partlyRow(name, TOOLS_PARTLY_ACTIONS);
     expect(within(row).getByRole("button", { name: "1 bot" })).toBeTruthy();
     expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
 

@@ -183,6 +183,7 @@ class TriggerRunner extends ConnectorPageRunner {
         displayName: "This computer",
         availability: "available",
       },
+      environments: [],
       onRequest: ({ url }) => {
         const answer = connectorAnswer(new URL(url).pathname);
         return answer && { status: 200, text: JSON.stringify(answer) };

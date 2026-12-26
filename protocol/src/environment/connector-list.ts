@@ -95,6 +95,9 @@ export const CONNECTOR_LIST_COPY = {
   openLinear: "Open Linear",
   unnamedBot: "When no bot is named",
   nobody: "Nobody",
+  /** Its sign-in ended there. Only a Reconnect brings it back. */
+  accessEnded: (name: string, place: string | null) =>
+    withPlace(`${name} ended the access`, place),
   opening: (name: string) => `Opening ${name}`,
   waiting: (name: string) => `Waiting for ${name}`,
   checking: (name: string) => `Checking ${name}`,
@@ -137,8 +140,19 @@ export const CONNECTOR_LIST_COPY = {
   turnOff: "Turn off",
   switchOn: "Switch on",
   disconnect: "Disconnect",
-  disconnectFor: (team: string) => `Disconnect for ${team}`,
+  disconnectFor: (environment: string) => `Disconnect for ${environment}`,
   remove: "Remove",
+  addBot: "Add a bot",
+  addBotTo: (name: string) => `Add a bot to ${name}`,
+  addBotFailed: (bot: string, name: string) =>
+    `Couldn't add ${bot} to ${name}. Try again.`,
+  /** `whose` is the person's own account there, or the service's name. */
+  unlink: (whose: string) => `Unlink ${whose}`,
+  unlinkTitle: (name: string) => `Unlink ${name}?`,
+  unlinkEffect: (name: string) =>
+    `Bots in this environment will no longer recognize you on ${name}.`,
+  unlinkAction: "Unlink",
+  unlinkFailed: "Couldn't unlink. Try again.",
   ownerApproved: "Approved on GitHub",
   webhookOff: (name: string) => `Webhook switched off in ${name}`,
   webhookDeleted: (name: string) => `Webhook deleted in ${name}`,
@@ -148,6 +162,25 @@ export const CONNECTOR_LIST_COPY = {
 
 function withPlace(line: string, place: string | null): string {
   return place === null ? line : `${line} · ${place}`;
+}
+
+/**
+ * What a Disconnect of GitLab leaves there: the bots' accounts, in the root
+ * groups `accountsIn` names. Null where no bot has one. `bots` is null while
+ * nobody knows how many there are.
+ */
+export function gitlabAccountsStay(
+  bots: number | null,
+  accountsIn: readonly string[],
+): string | null {
+  if (bots === 0 || accountsIn.length === 0) return null;
+  const place =
+    accountsIn.length > 2
+      ? "on GitLab"
+      : `in ${accountsIn.join(" and ")} on GitLab`;
+  return bots === 1
+    ? `Its account stays ${place}, so old answers keep its name.`
+    : `Their accounts stay ${place}, so old answers keep their names.`;
 }
 
 /** A Jira site as people know it: "acme" of acme.atlassian.net. */
@@ -228,6 +261,16 @@ export function connectorNameParts(name: string): {
     name: short,
     detail: detail.charAt(0).toUpperCase() + detail.slice(1),
   };
+}
+
+/** The two lines of a tile. GitLab's says which GitLab: only gitlab.com connects. */
+export function connectorTileParts(
+  catalogueId: string,
+  name: string,
+): { readonly name: string; readonly detail: string | null } {
+  return catalogueId === "gitlab"
+    ? { name, detail: "gitlab.com" }
+    : connectorNameParts(name);
 }
 
 /** A connector as a sentence names it. Atlassian's login and events are Jira's. */

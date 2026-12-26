@@ -86,6 +86,7 @@ const OPEN_TRIP: ReturnView = {
   line: null,
   workspace: null,
   approvedPlace: null,
+  bots: [],
   teamsApproval: null,
 };
 const FAILED_TRIP: ReturnView = { ...OPEN_TRIP, state: { kind: "failed" } };

@@ -677,6 +677,7 @@ describe("a request to add the bot to Slack", () => {
       key: "slack",
       name: "Slack",
       catalogueId: "slack",
+      bots: [],
       phase: 1,
       state: { kind: "waiting", copied: false },
       busy: false,

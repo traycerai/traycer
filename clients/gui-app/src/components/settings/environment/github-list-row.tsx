@@ -521,6 +521,7 @@ function HandAddedLine(props: {
               disconnects
               linear={false}
               bots={null}
+              effect={null}
               pending={removing}
               returnFocusTo={opener}
               onOpenChange={() => setOpener(null)}

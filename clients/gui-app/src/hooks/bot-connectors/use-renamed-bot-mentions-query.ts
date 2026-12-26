@@ -7,6 +7,7 @@ import {
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
+  mentionListing,
   mentionNamesFollow,
   mentionServices,
   type MentionListing,
@@ -56,7 +57,9 @@ async function readMentionsAgain(
   const cached = client.getQueryData<MentionListing>(mentionsKey);
   let listing: MentionListing;
   try {
-    listing = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
+    listing = mentionListing(
+      await sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
+    );
   } catch (error) {
     // After a rename the new name is still to come: the reads go on.
     if (rename !== null || signal.aborted || cached === undefined) throw error;

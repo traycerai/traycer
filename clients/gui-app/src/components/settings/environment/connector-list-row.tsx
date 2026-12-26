@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import {
   CONNECTOR_LIST_COPY as COPY,
-  connectorNameParts,
+  connectorTileParts,
 } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -180,6 +180,7 @@ export type ConnectorTone =
   | "busy"
   | "waiting"
   | "asked"
+  /** Something ended or was left out, and a press here settles it. */
   | "attention"
   | "failed";
 
@@ -546,7 +547,7 @@ export function ConnectorTileButton({
   ComponentProps<"button">,
   "name" | "type" | "className" | "children"
 >): ReactNode {
-  const parts = connectorNameParts(name);
+  const parts = connectorTileParts(connector, name);
   return (
     <button
       {...button}
