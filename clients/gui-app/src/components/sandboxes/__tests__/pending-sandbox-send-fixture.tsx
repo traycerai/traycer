@@ -81,6 +81,7 @@ import type {
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   SandboxCreateFetchResult,
+  SandboxFetchResult,
   SandboxListFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
@@ -499,6 +500,7 @@ const mocks = vi.hoisted(() => ({
     error: Error | null;
   },
   listSandboxes: vi.fn<() => Promise<SandboxListFetchResult>>(),
+  getSandbox: vi.fn<(sandboxId: string) => Promise<SandboxFetchResult>>(),
   findById: vi.fn<(hostId: string) => HostDirectoryEntry | null>(),
   /** The account's host directory, as the host chips and "Use <host>" read it. */
   directoryRows: [] as HostDirectoryEntry[],
@@ -1039,6 +1041,7 @@ const hostBinding = vi.hoisted(() => {
         environmentId: "env-acme",
       }),
     listSandboxes: mocks.listSandboxes,
+    getSandbox: mocks.getSandbox,
     runSandboxVerb: mocks.runSandboxVerb,
   } satisfies StagedSandboxRunDeps["auth"];
 
@@ -1231,6 +1234,31 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => {
       if (sandboxListState.realRows) return actual.useSandboxRow(...args);
       const [field, id] = args;
       return answer?.sandboxes.find((row) => row[field] === id);
+    },
+    useSandboxSingleRow: (
+      ...args: Parameters<typeof actual.useSandboxSingleRow>
+    ) => {
+      const answer = useFixtureAnswer();
+      if (sandboxListState.realRows) return actual.useSandboxSingleRow(...args);
+      const [sandboxId] = args;
+      return {
+        data:
+          answer === undefined
+            ? undefined
+            : {
+                kind: "list" as const,
+                row:
+                  sandboxId === null
+                    ? null
+                    : (answer.sandboxes.find((row) => row.id === sandboxId) ??
+                      null),
+                sentAt: mocks.listReadSentAt ?? mocks.listReadAt,
+                sequence: actual.sandboxListReadSequence(answer),
+              },
+        dataUpdatedAt: mocks.listReadAt,
+        refetch: mocks.refetchSandboxes,
+        isError: sandboxListState.failed,
+      };
     },
     sandboxListReadSentAt: (
       ...args: Parameters<typeof actual.sandboxListReadSentAt>
@@ -2198,6 +2226,17 @@ beforeEach(() => {
   useSetupAfter.setState(new Map(), true);
   mocks.verbState = { isPending: false, error: null };
   mocks.listSandboxes.mockReset();
+  mocks.getSandbox.mockReset();
+  mocks.getSandbox.mockResolvedValue({
+    kind: "refused",
+    status: 404,
+    code: "sandbox_not_found",
+    reason: null,
+    shortfallMc: null,
+    newRateMcPerHour: null,
+    currentAwakeBurnMcPerHour: null,
+    message: null,
+  });
   mocks.findById.mockReset();
   // The task's new-agent composer and the Start Page each pin a host the
   // directory names, so "Use <host>" says whose chip the message goes back to.
