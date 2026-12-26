@@ -1219,7 +1219,7 @@ function EditFooterActions(props: {
         />
       )}
       <div className="mr-auto flex items-center gap-2">
-        {/* The assistant's screen is this bot's chat. */}
+        {/* The assistant task never loses its bot. */}
         {assistantTask ? null : (
           <>
             <ArchiveBotButton

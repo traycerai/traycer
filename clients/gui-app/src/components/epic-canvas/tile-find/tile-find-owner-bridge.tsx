@@ -16,7 +16,6 @@ import {
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useTileFindStore } from "@/stores/tile-find";
 import { resolveTileFindOwnerBlocker } from "@/components/epic-canvas/tile-find/tile-find-owner-blocker";
-import { TILE_MODAL_SELECTOR } from "@/lib/canvas/tile-modal-dom";
 import {
   openDialogSurfaces,
   subscribeDialogSurfaces,
@@ -97,15 +96,11 @@ function useBlockingDomDialogActive(): boolean {
   );
 }
 
-/**
- * An open `role="dialog"` outside a find scope; the native `<dialog>` is not
- * one, nor is the modal that holds a tile, whose find bar is the tile's.
- */
+/** An open `role="dialog"` outside a find scope; the native `<dialog>` is not one. */
 function hasBlockingDomDialog(): boolean {
   return openDialogSurfaces().some(
     (dialog) =>
       dialog.getAttribute("role") === "dialog" &&
-      !dialog.matches(TILE_MODAL_SELECTOR) &&
       dialog.closest("[data-tile-find-scope]") === null,
   );
 }

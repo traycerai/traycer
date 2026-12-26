@@ -136,7 +136,6 @@ type CanvasStoreSlice = Pick<
   | "pendingCreateArtifactIds"
   | "stampLegacyTaskPanesInTab"
   | "canvasByTabId"
-  | "modalCanvasByTabId"
   | "tabsById"
 >;
 
@@ -293,7 +292,6 @@ const testState = vi.hoisted<TestState>(() => ({
     pendingCreateArtifactIds: new Set<string>(),
     stampLegacyTaskPanesInTab: vi.fn(),
     canvasByTabId: {},
-    modalCanvasByTabId: {},
     tabsById: {},
   },
   openEpicState: {

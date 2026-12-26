@@ -10,14 +10,9 @@
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
-  tileChatId,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
-import { assistantChatRole } from "@/lib/bots-in-tasks/assistant-screen";
-import { closeTileModal } from "@/lib/canvas/close-tile-modal";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { isMobileApp } from "@/lib/mobile-app";
 import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import type {
   NavigateNestedFocus,
@@ -36,10 +31,7 @@ import {
   TILE_NOT_PLACED,
   type TilePlacement,
 } from "@/stores/epics/canvas/actions";
-import {
-  tilePlacementForCategory,
-  useSettingsStore,
-} from "@/stores/settings/settings-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   releasePipForCanvas,
   type PipOrigin,
@@ -52,11 +44,9 @@ import {
 import {
   isBrowserSessionTileRef,
   type EpicCanvasState,
-  type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type {
   MobileTileOpenSlots,
-  OneChatOpen,
   TileOpenIntent,
   TileOpenPlan,
 } from "./intent";
@@ -215,59 +205,10 @@ export function openTileExistingInstanceId(
   if (tabId === null) return null;
   const state = useEpicCanvasStore.getState();
   if (!state.openTabOrder.includes(tabId)) return null;
-  const { canvas } = openScreen(tabId, intent, true);
-  return openTileHit(intent, canvas)?.instanceId ?? null;
-}
-
-/**
- * The canvas an open is decided on, and what the open is on a screen of one
- * chat (`null` for every task but the assistant's).
- */
-function openScreen(
-  tabId: string,
-  intent: TileOpenIntent,
-  byPerson: boolean,
-): { readonly canvas: EpicCanvasState; readonly oneChat: OneChatOpen | null } {
-  const state = useEpicCanvasStore.getState();
-  const canvas = state.canvasByTabId[tabId] ?? createEmptyCanvas();
-  const epicId = state.tabsById[tabId]?.epicId;
-  if (epicId === undefined || epicId !== readAssistantTaskId()) {
-    return { canvas, oneChat: null };
-  }
-  const oneChat = oneChatOpen(epicId, intent.node, byPerson);
-  return {
-    canvas:
-      oneChat === "modal"
-        ? (state.modalCanvasByTabId[tabId] ?? createEmptyCanvas())
-        : canvas,
-    oneChat,
-  };
-}
-
-function oneChatOpen(
-  epicId: string,
-  node: EpicCanvasTileRef,
-  byPerson: boolean,
-): OneChatOpen {
-  const chatId = tileChatId(node);
-  if (chatId !== null && assistantChatRole(epicId, chatId) === "own") {
-    return "chat";
-  }
-  // The installed mobile app draws a computer's browser itself. Anywhere else
-  // the live page is painted under the app's dialogs, so a modal cannot hold it.
-  if (isBrowserSessionTileRef(node) && !isMobileApp()) {
-    const floats =
-      byPerson ||
-      tilePlacementForCategory(
-        useSettingsStore.getState().tilePlacement,
-        "browser",
-      ) === "pip";
-    return floats ? "float" : "nothing";
-  }
-  if (!byPerson || node.type === "blank" || node.type === "chat-draft") {
-    return "nothing";
-  }
-  return "modal";
+  const canvas = state.canvasByTabId[tabId];
+  return canvas === undefined
+    ? null
+    : (openTileHit(intent, canvas)?.instanceId ?? null);
 }
 
 function maybeDedupeStaleMovedChat(
@@ -328,8 +269,7 @@ function openTileThrough(
   // tabs on different hosts, and a saved published copy of the chat likewise.
   maybeDedupeStaleMovedChat(epicId, tabId, intent);
   const latestStore = useEpicCanvasStore.getState();
-  const byPerson = options.provenance === "user" || intent.followed === true;
-  const { canvas, oneChat } = openScreen(tabId, intent, byPerson);
+  const canvas = latestStore.canvasByTabId[tabId] ?? createEmptyCanvas();
   const plan = resolveTileOpen({
     intent,
     settings: useSettingsStore.getState().tilePlacement,
@@ -340,17 +280,7 @@ function openTileThrough(
     // into a single pane, so opens never create intra-task splits there either.
     singleTileViewport: isSingleTileCanvas(tabId),
     mobileSlots: mobileSlotsForOpen(canvas, tabId, options.mobileTarget),
-    oneChat,
   });
-  // A float is painted under the app's dialogs, so the modal it was opened
-  // from makes way for it too.
-  if (
-    (oneChat === "chat" || oneChat === "float") &&
-    byPerson &&
-    !closeTileModal(tabId)
-  ) {
-    return null;
-  }
   if (intent.addressAuthority === undefined) markExistingOpenRequested(plan);
   releaseFloatClaimedByCanvas(intent, epicId);
   const target = execute({

@@ -21,7 +21,6 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tabTile } from "@/stores/epics/canvas/tile-modal";
 import {
   flushDesktopTabsPersistence,
   hasPendingDesktopTabsWrite,
@@ -87,9 +86,10 @@ function mayLeaveWindow({ epicId, tabId }: EpicNewWindowRequest): boolean {
   if (!mayCloseTaskTab(tabId)) return false;
   const { byEpicId, clearDraft } = useAnchoredDraftStore.getState();
   const draft = byEpicId[epicId];
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (
     draft !== undefined &&
-    tabTile(useEpicCanvasStore.getState(), tabId, draft.tileId) !== undefined
+    canvas?.tilesByInstanceId[draft.tileId] !== undefined
   )
     clearDraft(epicId, draft.draftId);
   return true;
