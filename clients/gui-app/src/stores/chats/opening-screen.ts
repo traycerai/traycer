@@ -41,6 +41,7 @@ export interface ViewOpening {
 
 interface OpeningScreenInput {
   readonly window: TranscriptWindow;
+  readonly replaces?: boolean;
   /** The view that opens. */
   readonly index: TranscriptIndex;
   readonly opening: ViewOpening;
@@ -66,7 +67,7 @@ const FULL_INDEX_FOCUSED_ROW_MAX_PX = 160;
 function omittedBeforeIndex(
   window: TranscriptWindow,
   span: HydratedSpan,
-): ReadonlySet<string> {
+): ReadonlySet<number> {
   const messages = spanMessages(window, span);
   const events = spanEvents(window, span);
   const rows = projectTranscriptRows({
@@ -90,7 +91,14 @@ function omittedBeforeIndex(
     )
       omitted.add(rowId);
   });
-  return omitted;
+  // Older hosts send a positional tail before the index names the rows.
+  // Use projection order only when it accounts for that exact extent.
+  const offsets = new Set<number>();
+  span.rowIds.forEach((id, at) => {
+    const projected = rows.length === span.rowIds.length ? rows[at].rowId : "";
+    if (omitted.has(id || projected)) offsets.add(at);
+  });
+  return offsets;
 }
 
 // Skeleton chunks replace the index without replacing the served records.
@@ -100,7 +108,7 @@ const beforeIndex = new WeakMap<
   TranscriptWindow["records"],
   WeakMap<
     HydratedSpan,
-    { peers: ExchangePeerIds; omitted: ReadonlySet<string> }
+    { peers: ExchangePeerIds; omitted: ReadonlySet<number> }
   >
 >();
 
@@ -108,11 +116,11 @@ function pendingClassifications({
   window,
   index,
   opening,
+  replaces,
 }: OpeningScreenInput) {
   if (
     index !== "focused" ||
-    !window.focused ||
-    window.skeletonComplete ||
+    (window.focused ? window.skeletonComplete : !replaces) ||
     opening.oldHistory?.state === "unfolded"
   )
     return null;
@@ -134,7 +142,7 @@ function pendingClassifications({
       };
       classified.set(span, entry);
     }
-    return entry.omitted.has(span.rowIds[at - span.fromOrdinal]);
+    return entry.omitted.has(at - span.fromOrdinal);
   };
 }
 
@@ -164,7 +172,14 @@ export function openingScreenOrdinals(
     height < screenHeightPx && ordinals.length < EAGER_TAIL_ROW_COUNT;
   const place = (ordinal: number): void => {
     const entry = window.skeleton[ordinal] ?? null;
-    if (entry === null && ordinal !== row.needed && omitted?.(ordinal)) return;
+    // A full index can stand in for Focused during a switch. Its loaded
+    // work rows have bodies but disappear when the view changes.
+    if (
+      (entry === null || !window.focused) &&
+      ordinal !== row.needed &&
+      omitted?.(ordinal)
+    )
+      return;
     if (
       window.focused !== null &&
       entry !== null &&
