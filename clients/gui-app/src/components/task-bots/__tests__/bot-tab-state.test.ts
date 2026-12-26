@@ -69,7 +69,6 @@ function summary(
     },
     state: botState,
     threads: [],
-    archivedThreadIds: [],
     failedHostIds: [],
     archivedThreads: [],
   };

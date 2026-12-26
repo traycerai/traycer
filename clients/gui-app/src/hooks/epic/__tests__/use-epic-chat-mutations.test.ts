@@ -1996,7 +1996,6 @@ describe("useEpicArchiveChats", () => {
             coveredRows: () => 1,
           },
         ],
-        archived: true,
       });
     });
 
@@ -2062,7 +2061,6 @@ describe("useEpicArchiveChats", () => {
             coveredRows: () => 1,
           },
         ],
-        archived: true,
       });
     });
 
@@ -2098,7 +2096,6 @@ describe("useEpicArchiveChats", () => {
 
     async function settleBatch(
       answers: Readonly<Record<string, () => Promise<SetChatArchivedResponse>>>,
-      archived: boolean,
     ): Promise<void> {
       vi.mocked(toast).mockClear();
       vi.mocked(toast.error).mockClear();
@@ -2124,7 +2121,6 @@ describe("useEpicArchiveChats", () => {
             selectedRows: 2,
             coveredRows: () => 2,
           })),
-          archived,
         });
       });
       await waitFor(() => {
@@ -2133,32 +2129,22 @@ describe("useEpicArchiveChats", () => {
       unmount();
     }
 
-    it.each([true, false])(
-      "says nothing about confirmation when every row was accepted (archived=%s)",
-      async (archived) => {
-        await settleBatch(
-          {
-            "chat-1": () =>
-              Promise.resolve({ updated: false, outcome: "requested" }),
-            "chat-2": () =>
-              Promise.resolve({ updated: true, outcome: "applied" }),
-          },
-          archived,
-        );
+    it("says nothing about confirmation when every row was accepted", async () => {
+      await settleBatch({
+        "chat-1": () =>
+          Promise.resolve({ updated: false, outcome: "requested" }),
+        "chat-2": () => Promise.resolve({ updated: true, outcome: "applied" }),
+      });
 
-        expect(allNotices()).toEqual([]);
-      },
-    );
+      expect(allNotices()).toEqual([]);
+    });
 
     it("counts the requested no-op's rows as applied beside a failure", async () => {
-      await settleBatch(
-        {
-          "chat-1": () =>
-            Promise.resolve({ updated: false, outcome: "requested" }),
-          "chat-2": () => Promise.reject(makeError("RPC_ERROR")),
-        },
-        true,
-      );
+      await settleBatch({
+        "chat-1": () =>
+          Promise.resolve({ updated: false, outcome: "requested" }),
+        "chat-2": () => Promise.reject(makeError("RPC_ERROR")),
+      });
 
       expect(allNotices()).toEqual([
         "Archived 2 of 4 selected agents. 2 couldn't be archived.",
@@ -2169,7 +2155,7 @@ describe("useEpicArchiveChats", () => {
   // traycerai/traycer thread taE7F. `updated: false` is an already-satisfied
   // no-op, or a chat deleted while its archive write waited its turn: neither
   // applied nor failed as far as the batch can tell. Every mix of two and
-  // three rows, for archive and unarchive, holds four invariants:
+  // three rows holds four invariants:
   //  1. a count names the whole selection;
   //  2. a not-updated row is never counted as applied or as failed;
   //  3. every guidance sentence the same mix shows without its not-updated
@@ -2197,15 +2183,8 @@ describe("useEpicArchiveChats", () => {
     );
   }
 
-  const ARCHIVE_MIXES = [
-    ...archiveMixesOf(2, 0),
-    ...archiveMixesOf(3, 0),
-  ].flatMap((mix) =>
-    [true, false].map((archived) => ({
-      name: `${archived ? "archive" : "unarchive"} [${mix.join(", ")}]`,
-      mix,
-      archived,
-    })),
+  const ARCHIVE_MIXES = [...archiveMixesOf(2, 0), ...archiveMixesOf(3, 0)].map(
+    (mix) => ({ name: `[${mix.join(", ")}]`, mix }),
   );
 
   const GUIDANCE_SENTENCES = [
@@ -2252,7 +2231,6 @@ describe("useEpicArchiveChats", () => {
   /** Every notice the batch raised, as text. */
   async function archiveBatchNotices(
     rows: readonly SelectedArchiveRow[],
-    archived: boolean,
   ): Promise<string[]> {
     vi.mocked(toast).mockClear();
     vi.mocked(toast.error).mockClear();
@@ -2277,7 +2255,6 @@ describe("useEpicArchiveChats", () => {
           selectedRows: 1,
           coveredRows: () => 1,
         })),
-        archived,
       });
     });
     await waitFor(() => {
@@ -2291,13 +2268,13 @@ describe("useEpicArchiveChats", () => {
     ].map(noticeText);
   }
 
-  it.each(ARCHIVE_MIXES)("$name", async ({ mix, archived }) => {
+  it.each(ARCHIVE_MIXES)("$name", async ({ mix }) => {
     const rows = mix.map((row, index) => ({
       row,
       chatId: `chat-${String(index)}`,
       hostId: `host-${String(index)}`,
     }));
-    const notices = await archiveBatchNotices(rows, archived);
+    const notices = await archiveBatchNotices(rows);
     const said = notices.join(" | ");
 
     // 4. Only applied and not-updated rows: nothing to report.
@@ -2311,18 +2288,18 @@ describe("useEpicArchiveChats", () => {
     }
     if (!mix.includes("not-updated")) return;
     // 2. Never counted as applied, and never as failed.
-    expect(said).not.toMatch(/(?:Archived|Unarchived) \d+ of/);
+    expect(said).not.toMatch(/Archived \d+ of/);
     expect(said).not.toContain("any of the");
-    expect(said).not.toMatch(/couldn't be (?:un)?archived/);
-    expect(said).not.toMatch(/Couldn't (?:un)?archive agent\./);
+    expect(said).not.toContain("couldn't be archived");
+    expect(said).not.toContain("Couldn't archive agent.");
     // 3. The guidance the mix gives without its not-updated rows survives.
     const withoutNotUpdated = rows.filter(
       (entry) => entry.row !== "not-updated",
     );
     if (withoutNotUpdated.length === 0) return;
-    const saidWithout = (
-      await archiveBatchNotices(withoutNotUpdated, archived)
-    ).join(" | ");
+    const saidWithout = (await archiveBatchNotices(withoutNotUpdated)).join(
+      " | ",
+    );
     for (const sentence of GUIDANCE_SENTENCES) {
       if (saidWithout.includes(sentence)) expect(said).toContain(sentence);
     }
@@ -2353,7 +2330,6 @@ describe("useEpicArchiveChats", () => {
             coveredRows: () => 1,
           },
         ],
-        archived: true,
       });
     });
 
@@ -2392,7 +2368,6 @@ describe("useEpicArchiveChats", () => {
             coveredRows: () => 1,
           },
         ],
-        archived: true,
       });
     });
 
@@ -2436,7 +2411,6 @@ describe("useEpicArchiveChats", () => {
             coveredRows: () => 1,
           },
         ],
-        archived: true,
       });
     });
 
@@ -2465,7 +2439,6 @@ describe("useEpicArchiveChats", () => {
       readonly selectedRows: number;
       readonly coveredRows: number;
     }[],
-    archived: boolean,
   ): Promise<unknown> {
     archiveChatMutateAsync.mockImplementation(
       (input: ArchiveChatMutationInput) => {
@@ -2490,7 +2463,6 @@ describe("useEpicArchiveChats", () => {
           selectedRows: entry.selectedRows,
           coveredRows: () => entry.coveredRows,
         })),
-        archived,
       });
     });
 
@@ -2502,25 +2474,19 @@ describe("useEpicArchiveChats", () => {
 
   it("counts an unreachable parent with its selected child as two of three selected", async () => {
     await expect(
-      weightedArchiveNotice(
-        [
-          { row: "unreachable", selectedRows: 2, coveredRows: 2 },
-          { row: "updated", selectedRows: 1, coveredRows: 1 },
-        ],
-        true,
-      ),
+      weightedArchiveNotice([
+        { row: "unreachable", selectedRows: 2, coveredRows: 2 },
+        { row: "updated", selectedRows: 1, coveredRows: 1 },
+      ]),
     ).resolves.toBe("Archived 1 of 3 selected agents. 2 couldn't be archived.");
   });
 
   it("counts an archived parent with its selected child as two of three selected", async () => {
     await expect(
-      weightedArchiveNotice(
-        [
-          { row: "updated", selectedRows: 2, coveredRows: 2 },
-          { row: "refused", selectedRows: 1, coveredRows: 1 },
-        ],
-        true,
-      ),
+      weightedArchiveNotice([
+        { row: "updated", selectedRows: 2, coveredRows: 2 },
+        { row: "refused", selectedRows: 1, coveredRows: 1 },
+      ]),
     ).resolves.toBe(
       "Archived 2 of 3 selected agents. 1 couldn't be archived. You don't have permission to do that.",
     );
@@ -2528,13 +2494,10 @@ describe("useEpicArchiveChats", () => {
 
   it("keeps a not-updated parent's selected child in the selection's count", async () => {
     await expect(
-      weightedArchiveNotice(
-        [
-          { row: "not-updated", selectedRows: 2, coveredRows: 2 },
-          { row: "refused", selectedRows: 1, coveredRows: 1 },
-        ],
-        true,
-      ),
+      weightedArchiveNotice([
+        { row: "not-updated", selectedRows: 2, coveredRows: 2 },
+        { row: "refused", selectedRows: 1, coveredRows: 1 },
+      ]),
     ).resolves.toBe(
       "Couldn't confirm all 3 selected agents were archived. Check them and archive any that weren't. You don't have permission to do that.",
     );
@@ -2546,29 +2509,12 @@ describe("useEpicArchiveChats", () => {
   // covers are unconfirmed - never archived, never failed.
   it("counts a selected child moved out of an archived parent as unconfirmed", async () => {
     await expect(
-      weightedArchiveNotice(
-        [
-          { row: "updated", selectedRows: 2, coveredRows: 1 },
-          { row: "refused", selectedRows: 1, coveredRows: 1 },
-        ],
-        true,
-      ),
+      weightedArchiveNotice([
+        { row: "updated", selectedRows: 2, coveredRows: 1 },
+        { row: "refused", selectedRows: 1, coveredRows: 1 },
+      ]),
     ).resolves.toBe(
       "Couldn't confirm all 3 selected agents were archived. Check them and archive any that weren't. You don't have permission to do that.",
-    );
-  });
-
-  it("counts an unarchive the same way", async () => {
-    await expect(
-      weightedArchiveNotice(
-        [
-          { row: "unreachable", selectedRows: 2, coveredRows: 2 },
-          { row: "updated", selectedRows: 1, coveredRows: 1 },
-        ],
-        false,
-      ),
-    ).resolves.toBe(
-      "Unarchived 1 of 3 selected agents. 2 couldn't be unarchived.",
     );
   });
 });

@@ -1224,7 +1224,6 @@ export interface ArchiveChatsTarget extends ChatMutationTarget {
 export interface ArchiveChatsMutationInput {
   readonly epicId: string;
   readonly chats: readonly ArchiveChatsTarget[];
-  readonly archived: boolean;
 }
 
 const ARCHIVE_BATCH_COPY: OwnerHostBatchWriteCopy = {
@@ -1235,16 +1234,6 @@ const ARCHIVE_BATCH_COPY: OwnerHostBatchWriteCopy = {
     `Couldn't archive any of the ${attempted} selected agents.`,
   unconfirmed: (attempted) =>
     `Couldn't confirm all ${attempted} selected agents were archived. Check them and archive any that weren't.`,
-};
-
-const UNARCHIVE_BATCH_COPY: OwnerHostBatchWriteCopy = {
-  single: "Couldn't unarchive agent.",
-  partial: (applied, failed) =>
-    `Unarchived ${applied} of ${applied + failed} selected agents. ${failed} couldn't be unarchived.`,
-  none: (attempted) =>
-    `Couldn't unarchive any of the ${attempted} selected agents.`,
-  unconfirmed: (attempted) =>
-    `Couldn't confirm all ${attempted} selected agents were unarchived. Check them and unarchive any that weren't.`,
 };
 
 export type ArchiveChatsMutationResult =
@@ -1277,7 +1266,7 @@ export function useEpicArchiveChats(): UseMutationResult<
             epicId: variables.epicId,
             chatId: chat.chatId,
             hostId: chat.hostId,
-            archived: variables.archived,
+            archived: true,
           }),
         ),
       ),
@@ -1322,7 +1311,7 @@ export function useEpicArchiveChats(): UseMutationResult<
       toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
         outcomes,
         { beforeDispatch: unconfirmedRows, afterDispatch: 0 },
-        variables.archived ? ARCHIVE_BATCH_COPY : UNARCHIVE_BATCH_COPY,
+        ARCHIVE_BATCH_COPY,
       );
     },
   });

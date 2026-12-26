@@ -12,12 +12,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
-  fireEvent,
   render,
   renderHook,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -773,14 +771,20 @@ function createRoutingFixture(): RoutingFixture {
 
 let fixture: RoutingFixture;
 
-function RestoreBotsTab(): ReactNode {
+async function unarchiveFromMenu(chatId: string): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(screen.getByTestId(`epic-sidebar-more-${chatId}`));
+  await user.click(await screen.findByRole("menuitem", { name: "Unarchive" }));
+}
+
+function OpenTaskBotsTab(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
   return (
     <TooltipProvider>
       <TeammateTaskBotsContext value={[]}>
         <TaskPanelBotsTab
           epicId={EPIC_ID}
-          tabId="restore-integration-tab"
+          tabId="bots-integration-tab"
           sessionHostId={LOCAL.hostId}
           bots={bots}
           frontBotId={null}
@@ -816,8 +820,8 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
 });
 
-describe("task panel Restore through the archive hook", () => {
-  it("holds the real Restore through scrolling and a tab remount until its host responds", async () => {
+describe("an archived bot's Unarchive through the archive hook", () => {
+  it("keeps the row through scrolling until its host responds, then lists the bot as live", async () => {
     const chats = Array.from({ length: 100 }, (_, index) =>
       chatProjection(`archived-${String(index).padStart(3, "0")}`, {
         title: `Archived ${String(index).padStart(3, "0")}`,
@@ -867,7 +871,7 @@ describe("task panel Restore through the archive hook", () => {
       .getAllByTestId("task-panel-archived-bot-row")
       .find((element) => element.dataset.chatId === "archived-040");
     if (row === undefined) throw new Error("archived bot was not mounted");
-    fireEvent.click(within(row).getByRole("button", { name: "Restore" }));
+    await unarchiveFromMenu("archived-040");
     await waitFor(() =>
       expect(fixture.archiveCalls).toEqual([
         {
@@ -876,31 +880,9 @@ describe("task panel Restore through the archive hook", () => {
         },
       ]),
     );
-    expect(
-      within(row).getByRole<HTMLButtonElement>("button", { name: "Restore" })
-        .disabled,
-    ).toBe(true);
     screen.getByTestId("task-panel-bots-search-input").focus();
     taskPanelLayout.scrollTo(0);
     expect(row.isConnected).toBe(true);
-    fireEvent.mouseDown(screen.getByTestId("mobile-switcher-tab-artifacts"), {
-      button: 0,
-    });
-    expect(row.isConnected).toBe(false);
-    fireEvent.mouseDown(screen.getByTestId("mobile-switcher-tab-bots"), {
-      button: 0,
-    });
-    taskPanelLayout.scrollTo(2_000);
-    const returned = screen
-      .getAllByTestId("task-panel-archived-bot-row")
-      .find((element) => element.dataset.chatId === "archived-040");
-    if (returned === undefined) throw new Error("pending bot did not remount");
-    expect(returned).not.toBe(row);
-    expect(
-      within(returned).getByRole<HTMLButtonElement>("button", {
-        name: "Restore",
-      }).disabled,
-    ).toBe(true);
     if (response.release === null)
       throw new Error("host response was not held");
     await act(async () => {
@@ -922,131 +904,29 @@ describe("task panel Restore through the archive hook", () => {
     );
   });
 
-  it("pins the archived-threads row while its host restores the threads", async () => {
-    const bots = Array.from({ length: 100 }, (_, index) =>
-      chatProjection(`bot-${String(index).padStart(3, "0")}`, {
-        title: `Bot ${String(index).padStart(3, "0")}`,
-        userId: VIEWER_ID,
-        hostId: LOCAL.hostId,
-        chatKind: "bot",
-        createdAt: index + 1,
-      }),
-    );
-    const thread = chatProjection("archived-thread-040", {
-      title: "Archived thread",
-      userId: VIEWER_ID,
-      hostId: LOCAL.hostId,
-      chatKind: "thread",
-      threadOf: "bot-040",
-      parentId: "bot-040",
-      archivedAt: 1,
-    });
-    const chats = [...bots, thread];
-    fixture.handle.store.setState({
-      permissionRole: "owner",
-      snapshotLoaded: true,
-      chats: {
-        allIds: chats.map((chat) => chat.id),
-        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
-      },
-    });
-    recordNegotiatedHostManifest(LOCAL.hostId, {
-      "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
-    });
-    useLeftPanelStore
-      .getState()
-      .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
-    const response: { release: (() => void) | null } = { release: null };
-    fixture.holdLocalArchive = new Promise<void>((resolve) => {
-      response.release = resolve;
-    });
-    const canvas = useEpicCanvasStore.getState();
-    const tabId =
-      canvas.resolveTabIdForEpic(EPIC_ID) ??
-      canvas.openEpicTab(EPIC_ID, "Task");
-    render(
-      <TooltipProvider>
-        <EpicViewTabContext.Provider value={tabId}>
-          <SnapshotLoadingProvider
-            value={{ snapshotLoaded: true, snapshotFetchError: null }}
-          >
-            <TaskPanel epicId={EPIC_ID} tabId={tabId} />
-          </SnapshotLoadingProvider>
-        </EpicViewTabContext.Provider>
-      </TooltipProvider>,
-      { wrapper: fixture.wrapper },
-    );
-    let row: HTMLElement | undefined;
-    for (let offset = 0; offset <= 5_000; offset += 240) {
-      taskPanelLayout.scrollTo(offset);
-      row = screen
-        .queryAllByTestId("task-panel-archived-threads-row")
-        .find(
-          (element) =>
-            element.closest('[data-row-key="archived-threads:bot-040"]') !==
-            null,
-        );
-      if (row !== undefined) break;
-    }
-    if (row === undefined)
-      throw new Error("archived threads did not enter the list");
-    fireEvent.click(within(row).getByRole("button", { name: "Restore" }));
-    await waitFor(() =>
-      expect(fixture.archiveCalls).toEqual([
-        {
-          hostId: LOCAL.hostId,
-          params: {
-            epicId: EPIC_ID,
-            chatId: "archived-thread-040",
-            archived: false,
-          },
-        },
-      ]),
-    );
-    expect(
-      within(row).getByRole<HTMLButtonElement>("button", { name: "Restore" })
-        .disabled,
-    ).toBe(true);
-    screen.getByTestId("task-panel-bots-search-input").focus();
-    taskPanelLayout.scrollTo(0);
-    expect(row.isConnected).toBe(true);
-    if (response.release === null)
-      throw new Error("host response was not held");
-    await act(async () => {
-      response.release?.();
-      await fixture.holdLocalArchive;
-    });
-    await waitFor(() =>
-      expect(
-        fixture.handle.store.getState().chats.byId["archived-thread-040"]
-          ?.archivedAt,
-      ).toBeNull(),
-    );
-  });
-
-  it("restores an archived bot and its descendants through the host and updates the rows", async () => {
+  it("brings back the bot alone, leaving its archived thread and agent archived", async () => {
     const chats = [
-      chatProjection("restore-bot", {
+      chatProjection("old-bot", {
         title: "Archived helper",
         userId: VIEWER_ID,
         hostId: LOCAL.hostId,
         chatKind: "bot",
         archivedAt: 9,
       }),
-      chatProjection("restore-thread", {
+      chatProjection("old-thread", {
         title: "Archived thread",
         userId: VIEWER_ID,
         hostId: LOCAL.hostId,
         chatKind: "thread",
-        threadOf: "restore-bot",
+        threadOf: "old-bot",
         archivedAt: 8,
       }),
-      chatProjection("restore-agent", {
+      chatProjection("old-agent", {
         title: "Archived agent",
         userId: VIEWER_ID,
         hostId: LOCAL.hostId,
         chatKind: "agent",
-        parentId: "restore-bot",
+        parentId: "old-bot",
         archivedAt: 7,
       }),
     ];
@@ -1064,32 +944,22 @@ describe("task panel Restore through the archive hook", () => {
     useLeftPanelStore
       .getState()
       .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Archived);
-    render(<RestoreBotsTab />, { wrapper: fixture.wrapper });
+    render(<OpenTaskBotsTab />, { wrapper: fixture.wrapper });
 
-    const archivedBot = await screen.findByTestId(
-      "task-panel-archived-bot-row",
-    );
-    await userEvent
-      .setup()
-      .click(within(archivedBot).getByRole("button", { name: "Restore" }));
+    await unarchiveFromMenu("old-bot");
 
     await waitFor(() => {
       expect(screen.queryByTestId("task-panel-archived-bot-row")).toBeNull();
       expect(
         screen.getByTestId("task-panel-bot-row").getAttribute("data-chat-id"),
-      ).toBe("restore-bot");
-      expect(screen.getByTestId("task-panel-thread-row").textContent).toContain(
-        "Archived thread",
-      );
-      expect(
-        fixture.handle.store.getState().chats.byId["restore-agent"]?.archivedAt,
-      ).toBeNull();
-      expect(fixture.archiveCalls).toHaveLength(3);
+      ).toBe("old-bot");
     });
+    expect(screen.queryByTestId("task-panel-thread-row")).toBeNull();
+    const { byId } = fixture.handle.store.getState().chats;
+    expect(byId["old-thread"]?.archivedAt).toBe(8);
+    expect(byId["old-agent"]?.archivedAt).toBe(7);
     expect(fixture.archiveCalls.map((call) => call.params)).toEqual([
-      { epicId: EPIC_ID, chatId: "restore-bot", archived: false },
-      { epicId: EPIC_ID, chatId: "restore-thread", archived: false },
-      { epicId: EPIC_ID, chatId: "restore-agent", archived: false },
+      { epicId: EPIC_ID, chatId: "old-bot", archived: false },
     ]);
   });
 });
@@ -1275,8 +1145,8 @@ describe("remote archive and unarchive", () => {
         .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
       useTaskPanelStore
         .getState()
-        .setThreadFilter("restore-integration-tab", "all");
-      render(<RestoreBotsTab />, { wrapper: fixture.wrapper });
+        .setThreadFilter("bots-integration-tab", "all");
+      render(<OpenTaskBotsTab />, { wrapper: fixture.wrapper });
       const { result } = renderHook(() => useEpicArchiveChat(), {
         wrapper: fixture.wrapper,
       });
@@ -1736,7 +1606,6 @@ describe("mixed-host bulk archive", () => {
             coveredRows: () => 1,
           },
         ],
-        archived: true,
       });
     });
 
@@ -2395,7 +2264,6 @@ describe("a write enacted by a stand-in", () => {
         settle(() =>
           archiveMany.result.current.mutateAsync({
             epicId: EPIC_ID,
-            archived: true,
             chats: [
               {
                 chatId: REMOTE_CHAT_ID,

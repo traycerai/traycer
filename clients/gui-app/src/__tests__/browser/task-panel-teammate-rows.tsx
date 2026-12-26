@@ -92,7 +92,6 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
       activeWorkers: 0,
     },
     threads: [],
-    archivedThreadIds: [OWN_ARCHIVED_THREAD_ID],
     failedHostIds: [],
     archivedThreads: [
       {
