@@ -55,6 +55,7 @@ import {
   openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const served = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
@@ -75,8 +76,8 @@ type WidgetOf<Source extends FactoryWidgetV2["source"]> = Extract<
 export const host: {
   usage: (answer: UsageSummaryResponse) => UsageSummaryResponse;
   agents: readonly AgentRowAnswer[] | null;
-  /** The bot each thread's record names, by thread. */
-  threadOf: Readonly<Record<string, string>>;
+  /** What a chat's record says beyond its title and computer, by chat. */
+  chatOf: Readonly<Record<string, Partial<ChatProjection>>>;
   /** The charge of `sandbox-N` in dollars, by N. */
   charges: readonly number[];
   sandboxes: (
@@ -85,7 +86,7 @@ export const host: {
 } = {
   usage: (answer) => answer,
   agents: null,
-  threadOf: {},
+  chatOf: {},
   charges: [],
   sandboxes: (answer) => answer,
 };
@@ -95,7 +96,7 @@ const sessions: OpenedStoreForTest[] = [];
 beforeEach(() => {
   host.usage = (answer) => answer;
   host.agents = null;
-  host.threadOf = {};
+  host.chatOf = {};
   host.charges = [];
   host.sandboxes = (answer) => answer;
 });
@@ -252,7 +253,7 @@ export function serve(tabs: readonly FactoryDashboardTab[]) {
           chatProjection(agent.agentId, {
             title: agent.title,
             hostId: DASHBOARD_HOST_ID,
-            threadOf: host.threadOf[agent.agentId],
+            ...host.chatOf[agent.agentId],
           }),
         ]),
       ),
