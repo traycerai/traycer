@@ -102,7 +102,7 @@ export function GithubListening(
         phone ? null : "-m-3",
       )}
     >
-      <WhoCanMessage bot={bot} />
+      <WhoCanMessage bot={bot} locked={props.locked} />
       {named ? (
         <section
           aria-label={COPY.names}
@@ -187,11 +187,15 @@ export function GithubListening(
 }
 
 /** Both parts draw nothing for someone who may not read them. */
-function WhoCanMessage({ bot }: { readonly bot: ConnectorBotKey }): ReactNode {
+function WhoCanMessage(props: {
+  readonly bot: ConnectorBotKey;
+  readonly locked: boolean;
+}): ReactNode {
+  const { bot, locked } = props;
   return (
     <div className="flex min-w-0 flex-col px-3.5 empty:hidden">
-      <BotServiceAudience bot={bot} provider="github" />
-      <BotKnownPeople bot={bot} provider="github" />
+      <BotServiceAudience bot={bot} provider="github" locked={locked} />
+      <BotKnownPeople bot={bot} provider="github" locked={locked} />
     </div>
   );
 }

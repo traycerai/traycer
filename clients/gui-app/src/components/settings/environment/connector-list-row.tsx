@@ -308,7 +308,9 @@ export function ConnectorMenu(props: {
           <Fragment key={item.label}>
             {"list" in item ? (
               <DropdownMenuSub>
-                <DropdownMenuSubTrigger>{item.label}</DropdownMenuSubTrigger>
+                <DropdownMenuSubTrigger disabled={inert}>
+                  {item.label}
+                </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent>{item.list}</DropdownMenuSubContent>
               </DropdownMenuSub>
             ) : (
@@ -318,6 +320,7 @@ export function ConnectorMenu(props: {
                 ) : null}
                 <DropdownMenuItem
                   variant={item.destructive ? "destructive" : "default"}
+                  disabled={inert}
                   onSelect={() => {
                     openedPanel.current = item.opensPanel;
                     if (trigger.current !== null)

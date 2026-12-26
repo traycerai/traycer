@@ -325,6 +325,15 @@ describe("the bot's names", () => {
 });
 
 describe("the rest of the panel", () => {
+  const sam = {
+    person: "person-sam",
+    displayName: "Sam Lee",
+    username: null,
+    answer: "yes" as const,
+    answeredAt: null,
+    version: "version-sam",
+  };
+
   it("tells of an account that stopped, and not of one only installed", async () => {
     const suspended: GithubConnectorAccount = {
       ...LABS,
@@ -369,16 +378,7 @@ describe("the rest of the panel", () => {
 
   it("lists someone who only linked their account, and takes them off on Remove", async () => {
     const server = githubServer([ACME], {
-      people: [
-        {
-          person: "person-sam",
-          displayName: "Sam Lee",
-          username: null,
-          answer: "yes",
-          answeredAt: null,
-          version: "version-sam",
-        },
-      ],
+      people: [sam],
     });
     const user = userEvent.setup();
     const panel = await openPanel(world, user, server, ADDRESS);
@@ -401,5 +401,23 @@ describe("the rest of the panel", () => {
         version: "version-sam",
       }),
     ]);
+  });
+
+  it("locks who can message and Remove for a known person when the bot is locked", async () => {
+    const server = githubServer([ACME], {
+      canEditMentions: false,
+      people: [sam],
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(world, user, server, ADDRESS);
+    const whoCanMessage = await within(panel).findByRole("combobox", {
+      name: "Who can message",
+    });
+    const remove = await within(panel).findByRole("button", {
+      name: "Remove Sam Lee",
+    });
+
+    expect(whoCanMessage).toHaveProperty("disabled", true);
+    expect(remove).toHaveProperty("disabled", true);
   });
 });

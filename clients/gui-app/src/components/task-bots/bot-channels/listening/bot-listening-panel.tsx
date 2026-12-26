@@ -130,7 +130,12 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   ) : (
     <>
       {about ? null : (
-        <WhoCanMessage bot={bot} provider={provider} last={false} />
+        <WhoCanMessage
+          bot={bot}
+          provider={provider}
+          locked={props.locked}
+          last={false}
+        />
       )}
       <SetPlaces
         {...places}
@@ -139,7 +144,14 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
         returned={view === "returned"}
         onAll={() => setView("all")}
       />
-      {about ? <WhoCanMessage bot={bot} provider={provider} last /> : null}
+      {about ? (
+        <WhoCanMessage
+          bot={bot}
+          provider={provider}
+          locked={props.locked}
+          last
+        />
+      ) : null}
     </>
   );
   if (phone)
@@ -174,10 +186,11 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
 function WhoCanMessage(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
+  readonly locked: boolean;
   /** It comes after the places, set apart by a line. */
   readonly last: boolean;
 }): ReactNode {
-  const { bot, provider } = props;
+  const { bot, provider, locked } = props;
   return (
     <div
       className={cn(
@@ -185,8 +198,8 @@ function WhoCanMessage(props: {
         props.last ? "border-t" : "border-b",
       )}
     >
-      <BotServiceAudience bot={bot} provider={provider} />
-      <BotKnownPeople bot={bot} provider={provider} />
+      <BotServiceAudience bot={bot} provider={provider} locked={locked} />
+      <BotKnownPeople bot={bot} provider={provider} locked={locked} />
     </div>
   );
 }
