@@ -158,6 +158,11 @@ interface Harness {
   /** Lets the queue's promises and every due zero-delay timer run. */
   settle(): Promise<void>;
   advance(ms: number): Promise<void>;
+  /**
+   * The worker is suspended: its clock moves on, and its due timers run late,
+   * at the next `advance`.
+   */
+  suspend(ms: number): void;
   now(): number;
   /** Runs before any timer scheduled later for the same moment. */
   schedule(delayMs: number, run: () => void): void;
@@ -465,6 +470,9 @@ function makeHarness(): Harness {
       await advance(0);
     },
     advance,
+    suspend: (ms) => {
+      now += ms;
+    },
     now: () => now,
     schedule: (delayMs, run) => {
       environment.scheduler.schedule(delayMs, run);
@@ -1098,6 +1106,53 @@ describe("createLaneWriteOutcomes", () => {
       expect(h.command(head.commandId).state).toBe("pending");
       await h.advance(1);
       expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+    });
+
+    it("ends a write at once when the worker was suspended past its 30 s before it could arm them", async () => {
+      const h = makeHarness();
+      const head = h.enqueueRename("a", "t1", baselineAt("base"));
+      const tail = h.enqueueRename("b", "t2", baselineAt("base"));
+      await h.loseOutcome(head.commandId);
+      expect(h.command(head.commandId).delivery).toBe("unknown-outcome");
+
+      h.suspend(45_000);
+      await h.advance(0);
+
+      expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+      expect(h.sent).toEqual([`${head.commandId}#1`, `${tail.commandId}#1`]);
+    });
+
+    it("ends a write 30 s after it became unknown when the worker was suspended before it could arm them", async () => {
+      const h = makeHarness();
+      const head = h.enqueueRename("a", "t1", baselineAt("base"));
+      await h.loseOutcome(head.commandId);
+
+      h.suspend(10_000);
+      await h.advance(0);
+      await h.advance(SETTLE_MS - 10_000 - 1);
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "unknown-outcome",
+      });
+      await h.advance(1);
+
+      expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+    });
+
+    it("commits a write an answer had shown, though the worker was suspended past its 30 s", async () => {
+      const h = makeHarness();
+      const head = h.enqueueRename("a", "t1", baselineAt("base"));
+      await h.settle();
+      h.observe([titled("a", "t1")]);
+      await h.loseOutcome(head.commandId);
+
+      h.suspend(45_000);
+      await h.advance(0);
+
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "committed",
+        resolution: { kind: "committed", hostId: "host-1" },
+      });
     });
 
     it("ends a write that lost no reply 30 s after its replay window leaves it unknown, then sends the queued tail", async () => {

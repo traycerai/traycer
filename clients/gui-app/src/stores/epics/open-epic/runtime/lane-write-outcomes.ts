@@ -184,6 +184,15 @@ interface EndedWrite {
   timer: RuntimeTimer | null;
 }
 
+/** A write left unknown, waiting for its 30 s end. */
+interface UnknownWait {
+  readonly attempt: number;
+  /** When the queue listed the attempt as unknown: the 30 s run from here. */
+  readonly sinceMs: number;
+  /** Its end, `null` until the next `follow` arms it. */
+  timer: RuntimeTimer | null;
+}
+
 function isAdmitted(
   command: CommandRecord<EpicWriteCommandIntent>,
 ): command is AdmittedCommand {
@@ -262,11 +271,8 @@ export function createLaneWriteOutcomes(
   let heardScope: LaneRecordScope | null = null;
   /** Each command's latest attempt main marked as taken by the transport. */
   const marks = new Map<string, LaneDispatchMark>();
-  /** The end of each write now unknown, armed, by the attempt it is on. */
-  const expiries = new Map<
-    string,
-    { readonly attempt: number; readonly timer: RuntimeTimer }
-  >();
+  /** Each write now unknown, by its command. */
+  const expiries = new Map<string, UnknownWait>();
   /** Each command's attempt an answer has shown. */
   const shown = new Map<string, number>();
   /**
@@ -293,6 +299,7 @@ export function createLaneWriteOutcomes(
     // write out of the list or the next one's turn comes; it settles nothing.
     noteEnds();
     noteCommittedMoves();
+    noteUnknowns();
     // The queue publishes inside its own transitions; settling there would
     // resolve, and pump, from inside one.
     followScheduled ??= environment.scheduler.schedule(0, () => {
@@ -607,18 +614,38 @@ export function createLaneWriteOutcomes(
     }
   }
 
-  function armExpiry(command: AdmittedCommand): void {
-    const { commandId, attempts } = command;
-    const armed = expiries.get(commandId);
-    if (armed?.attempt === attempts) return;
-    armed?.timer.cancel();
-    const timer = environment.scheduler.schedule(LANE_WRITE_SETTLE_MS, () => {
-      if (disposed || expiries.get(commandId)?.timer !== timer) return;
+  /**
+   * Notes when each write became unknown, as the queue publishes it: a
+   * suspended worker may run the `follow` that arms its end much later.
+   */
+  function noteUnknowns(): void {
+    for (const command of queue.list()) {
+      const { commandId, attempts } = command;
+      if (!isAdmitted(command) || !isUnknownAttempt(command, attempts)) {
+        continue;
+      }
+      const held = expiries.get(commandId);
+      if (held?.attempt === attempts) continue;
+      held?.timer?.cancel();
+      expiries.set(commandId, {
+        attempt: attempts,
+        sinceMs: environment.clock.now(),
+        timer: null,
+      });
+    }
+  }
+
+  /** Arms what is left of the write's 30 s, none of it if they have passed. */
+  function armExpiry(commandId: string, wait: UnknownWait): void {
+    const endsAtMs = wait.sinceMs + LANE_WRITE_SETTLE_MS;
+    const leftMs = Math.max(0, endsAtMs - environment.clock.now());
+    wait.timer = environment.scheduler.schedule(leftMs, () => {
+      if (disposed || expiries.get(commandId) !== wait) return;
       expiries.delete(commandId);
       const current = queue
         .list()
         .find((candidate) => candidate.commandId === commandId);
-      if (!isUnknownAttempt(current, attempts)) return;
+      if (!isUnknownAttempt(current, wait.attempt)) return;
       queue.resolveAll([
         {
           commandId,
@@ -630,7 +657,6 @@ export function createLaneWriteOutcomes(
         },
       ]);
     });
-    expiries.set(commandId, { attempt: attempts, timer });
   }
 
   /** Forgets attempts, marks and facts the queue has moved past. */
@@ -656,7 +682,7 @@ export function createLaneWriteOutcomes(
     }
     for (const [commandId, armed] of [...expiries]) {
       if (!isUnknownAttempt(listed.get(commandId), armed.attempt)) {
-        armed.timer.cancel();
+        armed.timer?.cancel();
         expiries.delete(commandId);
       }
     }
@@ -670,10 +696,8 @@ export function createLaneWriteOutcomes(
   /** Brings attempts and expiries up to the queue. */
   function follow(): void {
     forgetSettled();
-    for (const command of queue.list()) {
-      if (isAdmitted(command) && isUnknownAttempt(command, command.attempts)) {
-        armExpiry(command);
-      }
+    for (const [commandId, wait] of expiries) {
+      if (wait.timer === null) armExpiry(commandId, wait);
     }
     settleShown();
   }
@@ -753,7 +777,7 @@ export function createLaneWriteOutcomes(
       disposed = true;
       unsubscribe();
       followScheduled?.cancel();
-      for (const { timer } of expiries.values()) timer.cancel();
+      for (const { timer } of expiries.values()) timer?.cancel();
       for (const { timer } of ended.values()) timer?.cancel();
       moveVetoes.dispose();
       expiries.clear();
