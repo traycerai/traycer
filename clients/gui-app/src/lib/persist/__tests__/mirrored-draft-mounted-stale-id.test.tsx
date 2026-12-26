@@ -274,8 +274,8 @@ it("refuses end typing on a retired id and preserves the live replacement", asyn
       view.dispatch(
         state.tr.setSelection(Selection.atEnd(state.doc)).insertText("!"),
       );
+      mounted.result.current.submitDraft("enter");
     });
-    act(() => mounted.result.current.submitDraft("enter"));
     expect(mounted.sentContents.at(-1)).toBe("base!");
     expect(mounted.results.at(-1)).toBeNull();
     projections.release();
@@ -283,6 +283,40 @@ it("refuses end typing on a retired id and preserves the live replacement", asyn
     expectDraft(one, lines("new base!"));
     expectDraft(two, lines("new base!"));
     expect(mounted.box.textContent).toBe("new base!");
+  } finally {
+    projections.release();
+    cleanup();
+  }
+});
+
+it("submits the successor content when end typing draws before Enter", async () => {
+  const { main, one, two, projections } = await openWindows();
+  const { EMPTY_COMPOSER_DRAFT } =
+    await import("@/stores/composer/composer-draft-store");
+  const mounted = await mountSubmit(two);
+  try {
+    projections.hold();
+    await sendBaseThenType(main, one, "new base");
+    const { view, state } = mounted.editor;
+    act(() => {
+      mounted.beginComposerInput(view);
+      view.dispatch(
+        state.tr.setSelection(Selection.atEnd(state.doc)).insertText("!"),
+      );
+    });
+    await act(async () => main.flush());
+    expect(mounted.box.textContent).toBe("new base!");
+    act(() => mounted.result.current.submitDraft("enter"));
+    expect(mounted.sentContents.at(-1)).toBe("new base!");
+    const messageId = mounted.results.at(-1);
+    if (messageId === null || messageId === undefined)
+      throw new Error("expected successor send to succeed");
+    projections.release();
+    confirmTaskMessage(two, messageId);
+    await act(async () => main.flush());
+    expectDraft(one, EMPTY_COMPOSER_DRAFT.content);
+    expectDraft(two, EMPTY_COMPOSER_DRAFT.content);
+    expect(mounted.box.textContent).toBe("");
   } finally {
     projections.release();
     cleanup();

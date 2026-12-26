@@ -882,7 +882,7 @@ const sink: DraftMirrorSink = {
     draftId,
     document,
     hostId,
-    { stillCurrent, settled },
+    { stillCurrent, settled, deletedRevision },
   ) {
     const address = findComposerDraftAddressByDraftId(draftId);
     if (!address) return "rejected";
@@ -901,7 +901,14 @@ const sink: DraftMirrorSink = {
       return "rejected";
     const install = () => {
       if (stillCurrent() && composerBoundHostId(address) === hostId)
-        reconcileComposerDraft(address, draftId, document);
+        reconcileComposerDraft(
+          address,
+          draftId,
+          document ??
+            (deletedRevision === undefined
+              ? null
+              : { deletedRevision, hostId }),
+        );
     };
     const holder = document && holdDocumentBlobs(document);
     const release = () => {
@@ -2266,17 +2273,16 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       supersedesRevision: draft.supersedesRevision,
       notOpenHere: boundTo === undefined,
       composerEditId: draft.draftEditId,
-      claimComposerSave: () => {
-        if (!desktopLandingSends() || !draft.draftEditId || !draft.draftId)
-          return undefined;
+      claimComposerSave: (revision, cloud) => {
+        if (!desktopLandingSends() || !draft.draftId) return undefined;
         const owner = currentDraftBlobOwnerId();
         return owner === null
           ? "stale"
           : claimDesktopComposerSave(
               owner,
               chatDraftKey(address),
-              draft.draftId,
-              draft.draftEditId,
+              { draftId: draft.draftId, editId: draft.draftEditId ?? null },
+              { hostId, revision, cloud },
             );
       },
       composerGeneration: () => {

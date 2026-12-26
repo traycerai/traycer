@@ -252,30 +252,48 @@ it.each([
   "sends mounted typing at the $name against the held projection",
   async (insertion) => {
     const { main, one, two, projections } = await openWindows();
+    const { EMPTY_COMPOSER_DRAFT } =
+      await import("@/stores/composer/composer-draft-store");
     const mounted = await mountSubmit(two);
     try {
       projections.hold();
       typeInWindow(one, lines("new base"));
       await main.flush();
       const { view, state } = mounted.editor;
-      act(() => {
-        mounted.beginComposerInput(view);
-        const selection =
-          insertion.position === null
-            ? Selection.atEnd(state.doc)
-            : Selection.near(state.doc.resolve(insertion.position));
-        view.dispatch(state.tr.setSelection(selection).insertText("!"));
-      });
-      if (insertion.splitFlush) await main.flush();
-      act(() => mounted.result.current.submitDraft("enter"));
-      expect(mounted.sentContents.at(-1)).toBe(insertion.expected);
+      if (insertion.splitFlush) {
+        act(() => {
+          mounted.beginComposerInput(view);
+          view.dispatch(
+            state.tr.setSelection(Selection.atEnd(state.doc)).insertText("!"),
+          );
+        });
+        await act(async () => main.flush());
+        expect(mounted.box.textContent).toBe("new base!");
+        act(() => mounted.result.current.submitDraft("enter"));
+      } else {
+        act(() => {
+          mounted.beginComposerInput(view);
+          const selection =
+            insertion.position === null
+              ? Selection.atEnd(state.doc)
+              : Selection.near(state.doc.resolve(insertion.position));
+          view.dispatch(state.tr.setSelection(selection).insertText("!"));
+          mounted.result.current.submitDraft("enter");
+        });
+      }
+      expect(mounted.sentContents.at(-1)).toBe(
+        insertion.splitFlush ? "new base!" : insertion.expected,
+      );
       projections.release();
       const messageId = mounted.messageIds.at(-1);
       if (messageId !== undefined) confirmTaskMessage(two, messageId);
       await act(async () => main.flush());
-      expectDraft(one, lines("new "));
-      expectDraft(two, lines("new "));
-      expect(mounted.box.textContent).toBe("new ");
+      const remaining = insertion.splitFlush
+        ? EMPTY_COMPOSER_DRAFT.content
+        : lines("new ");
+      expectDraft(one, remaining);
+      expectDraft(two, remaining);
+      expect(mounted.box.textContent).toBe(insertion.splitFlush ? "" : "new ");
     } finally {
       projections.release();
       cleanup();

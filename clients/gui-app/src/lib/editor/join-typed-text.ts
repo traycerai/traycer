@@ -36,14 +36,126 @@ export function textChanges(
   let tail = 0;
   while (tail < limit - lead && base.at(-1 - tail) === side.at(-1 - tail))
     tail++;
+  return changedMiddle(base, side, lead, tail);
+}
+
+// Budget comparisons rather than document length or the number of edits.
+// Allow a linear pass through matching runs even on a very long line.
+function boundedDiff(before: string[], after: string[]) {
+  let work = before.length + after.length + 8192;
+  const exhausted = new Error("Draft alignment budget exhausted");
+  try {
+    return diffArrays(before, after, {
+      comparator: (a, b) => {
+        if (--work < 0) throw exhausted;
+        return a === b;
+      },
+    });
+  } catch (error) {
+    if (error !== exhausted) throw error;
+    return null;
+  }
+}
+
+function occurrences(tokens: string[]) {
+  const positions = new Map<string, number>();
+  for (const [index, token] of tokens.entries())
+    positions.set(token, positions.has(token) ? -1 : index);
+  return positions;
+}
+
+function alignedSeparator(
+  before: string[],
+  after: string[],
+  i: number,
+  j: number,
+) {
+  if (before[i] !== after[j] || !isSpace(before[i])) return false;
+  const related = (left: string | undefined, right: string | undefined) =>
+    left !== undefined &&
+    right !== undefined &&
+    (left.includes(right) || right.includes(left));
+  return (
+    related(before[i - 1], after[j - 1]) || related(before[i + 1], after[j + 1])
+  );
+}
+
+// Unique unchanged words give the two documents unambiguous points of
+// agreement. Keep separators between corresponding edits too, even if
+// every word changed. Only an unmatched gap is a whole replacement.
+function anchoredChanges(
+  before: string[],
+  after: string[],
+  offset: number,
+): Hunk[] {
+  const left = occurrences(before);
+  const right = occurrences(after);
+  const changes: Hunk[] = [];
+  let base = 0;
+  let side = 0;
+  function gap(baseTo: number, to: number) {
+    while (base < baseTo && side < to && before[base] === after[side]) {
+      base++;
+      side++;
+    }
+    while (base < baseTo && side < to && before[baseTo - 1] === after[to - 1]) {
+      baseTo--;
+      to--;
+    }
+    if (baseTo - base === to - side && baseTo - base > 1) {
+      for (let i = base; i < baseTo; i++) {
+        const j = side + i - base;
+        if (!alignedSeparator(before, after, i, j)) continue;
+        if (base < i)
+          changes.push({
+            baseFrom: base + offset,
+            baseTo: i + offset,
+            from: side + offset,
+            to: j + offset,
+          });
+        base = i + 1;
+        side = j + 1;
+      }
+    }
+    if (base < baseTo || side < to)
+      changes.push({
+        baseFrom: base + offset,
+        baseTo: baseTo + offset,
+        from: side + offset,
+        to: to + offset,
+      });
+  }
+  for (const [token, i] of left) {
+    const j = right.get(token);
+    if (i < base || j === undefined || j < side) continue;
+    gap(i, j);
+    base = i + 1;
+    side = j + 1;
+  }
+  gap(before.length, after.length);
+  return changes;
+}
+
+function changedMiddle(
+  base: readonly string[],
+  side: readonly string[],
+  lead: number,
+  tail: number,
+): Hunk[] {
   const hunks: Hunk[] = [];
   let baseAt = lead;
   let at = lead;
   let open: Hunk | null = null;
-  for (const part of diffArrays(
-    base.slice(lead, base.length - tail),
-    side.slice(lead, side.length - tail),
-  )) {
+  const baseTo = base.length - tail;
+  const to = side.length - tail;
+  if (lead === baseTo && lead === to) return [];
+  if (lead === baseTo || lead === to)
+    return [{ baseFrom: lead, baseTo, from: lead, to }];
+  const left = base.slice(lead, baseTo);
+  const right = side.slice(lead, to);
+  const parts = boundedDiff(left, right);
+  if (!parts) return anchoredChanges(left, right, lead);
+  for (const part of parts) {
     const before: Hunk = open ?? {
       baseFrom: baseAt,
       baseTo: baseAt,
@@ -86,6 +198,8 @@ function* walk(
   }
 }
 
+const wordCharacter = (character: string | undefined) =>
+  character !== undefined && /[\p{L}\p{M}\p{N}\p{Pc}]/u.test(character);
 const isSpace = (character: string | undefined): boolean =>
   character === undefined || /\s/u.test(character);
 
@@ -197,7 +311,11 @@ class Join {
       this.additions(
         { from: savedAt, to: savedAt + peer },
         { from: localAt, to: localAt + own },
-        { previous: at === 0 ? null : before[at - 1], next: before[at] },
+        {
+          previous:
+            at === 0 ? (this.base[base.from - 1] ?? null) : before[at - 1],
+          next: this.base[base.from + at],
+        },
       );
       savedAt += peer;
       localAt += own;
@@ -240,7 +358,7 @@ class Join {
       this.add(local.from, local.to);
       return;
     }
-    const newWords = place.previous !== null && isSpace(place.previous);
+    const newWords = place.previous === null || isSpace(place.previous);
     const lettersOf = (run: readonly string[]): number => {
       const end = run.findIndex(isSpace);
       return isSpace(place.next) && !newWords && end !== -1 ? end : run.length;
@@ -251,8 +369,9 @@ class Join {
     if (
       newWords &&
       isSpace(place.next) &&
-      !isSpace(theirs.at(-1)) &&
-      !isSpace(ours[0])
+      (this.base.length === 0
+        ? wordCharacter(theirs.at(-1)) && wordCharacter(ours[0])
+        : !isSpace(theirs.at(-1)) && !isSpace(ours[0]))
     )
       this.steps.push({ kind: "space" });
     this.add(local.from, local.from + ourLetters);
@@ -385,8 +504,26 @@ const comesFirst = (peer: Hunk, mine: Hunk): boolean =>
   (peer.baseFrom === mine.baseFrom && peer.baseTo <= mine.baseTo);
 
 /** A text's words, and the characters a run of them takes up. */
-function readWords(text: readonly string[]) {
-  const words = wordsOf(text.join(""));
+const segments = new Intl.Segmenter("und", { granularity: "word" });
+
+export function composerWords(text: string): string[] {
+  if (!/\P{ASCII}/u.test(text))
+    return text.match(/[a-zA-Z0-9_]+|[^\S\n]+|[\s\S]/gu) ?? [];
+  const words: string[] = [];
+  for (const { segment } of segments.segment(text)) {
+    // A segment can contain apostrophes, number separators, or a chip.
+    words.push(
+      ...(segment.match(/[\p{L}\p{M}\p{N}\p{Pc}]+|[^\S\n]+|[\s\S]/gu) ?? []),
+    );
+  }
+  return words;
+}
+
+function readWords(
+  text: readonly string[],
+  tokenize: (text: string) => string[],
+) {
+  const words = tokenize(text.join(""));
   const starts = [0];
   for (const word of words)
     starts.push(starts[starts.length - 1] + Array.from(word).length);
@@ -410,12 +547,69 @@ export function joinTypedText(
   local: readonly string[],
   saved: readonly string[],
 ): JoinStep[] {
+  return joinWords(base, local, saved, wordsOf);
+}
+
+// Spaces between unrelated replacements are not evidence of shared
+// wording. Keep each replacement intact instead of alternating its words.
+function wordEdits(
+  before: string[],
+  after: string[],
+  composer: boolean,
+): Hunk[] {
+  const changes = textChanges(before, after);
+  if (!composer) return changes;
+  const result: Hunk[] = [];
+  for (const change of changes) {
+    const previous = result.at(-1);
+    if (
+      previous &&
+      (removes(previous) || removes(change)) &&
+      before.slice(previous.baseTo, change.baseFrom).every(isSpace)
+    ) {
+      result[result.length - 1] = {
+        ...previous,
+        baseTo: change.baseTo,
+        to: change.to,
+      };
+    } else result.push(change);
+  }
+  return result;
+}
+
+function canJoinLetters(
+  tokenize: (text: string) => string[],
+  base: number,
+  ours: number,
+  theirs: number,
+) {
+  return (
+    tokenize === wordsOf ||
+    base === 0 ||
+    (base === 1 && ours <= 1 && theirs <= 1)
+  );
+}
+
+export function joinWords(
+  base: readonly string[],
+  local: readonly string[],
+  saved: readonly string[],
+  tokenize: (text: string) => string[],
+): JoinStep[] {
   const join = new Join(base, local, saved);
-  const before = readWords(base);
-  const current = readWords(local);
-  const published = readWords(saved);
-  const ours = textChanges(before.words, current.words);
-  const theirs = textChanges(before.words, published.words);
+  const before = readWords(base, tokenize);
+  const current = readWords(local, tokenize);
+  const published = readWords(saved, tokenize);
+  const ours = wordEdits(
+    before.words,
+    current.words,
+    tokenize === composerWords,
+  );
+  const theirs = wordEdits(
+    before.words,
+    published.words,
+    tokenize === composerWords,
+  );
   let i = 0;
   let j = 0;
   let at = 0;
@@ -451,7 +645,15 @@ export function joinTypedText(
       at = to;
       const localRange = current.range(start.local, localAt);
       const savedRange = published.range(start.saved, savedAt);
-      if (join.letters(before.range(from, to), localRange, savedRange))
+      if (
+        canJoinLetters(
+          tokenize,
+          to - from,
+          localAt - start.local,
+          savedAt - start.saved,
+        ) &&
+        join.letters(before.range(from, to), localRange, savedRange)
+      )
         continue;
       // A word alone can align with a later copy of itself, which reads as a
       // deletion nobody made. The whole text settles it, unless both changed
@@ -463,9 +665,10 @@ export function joinTypedText(
             (other) => hunk.baseFrom === other.baseFrom || overlap(hunk, other),
           ),
       );
-      const whole = changedElsewhere
-        ? null
-        : joinAddedLetters(base, local, saved);
+      const whole =
+        changedElsewhere || tokenize !== wordsOf
+          ? null
+          : joinAddedLetters(base, local, saved);
       if (whole !== null) return whole;
       join.bothVersions(
         savedRange,
