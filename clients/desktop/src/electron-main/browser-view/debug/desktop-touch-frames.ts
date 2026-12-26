@@ -713,7 +713,16 @@ export class DesktopTouchFrames implements WindowTouchTab {
    * are still down (on swap, viewport hand-back, or attachment renewal), then
    * clears local state. Never falls back to root for a dead OOPIF.
    */
-  async cancelActiveTouch(): Promise<void> {
+  cancelActiveTouch(): Promise<void> {
+    return this.cancelContact(false);
+  }
+
+  /** The compositor must finish the child's queued moves at the old scale. */
+  async cancelBeforeFitShrink(): Promise<void> {
+    if (this.hasFinger()) await this.cancelContact(true);
+  }
+
+  private async cancelContact(waitForChild: boolean): Promise<void> {
     this.contactGeneration += 1;
     this.lone = null;
     this.embedScroll.dropWait();
@@ -737,11 +746,11 @@ export class DesktopTouchFrames implements WindowTouchTab {
     this.active = new Map();
     if (!hadContacts || recipient === null) return;
     if (recipient.kind === "oopif") {
-      // Not waited for: an embedded page whose process is busy acknowledges
-      // only when it yields, and what follows a cancel is the tab's own.
-      if (recipient.session.isLive())
-        void this.sendCancel(recipient.session.sessionId);
-      else {
+      if (recipient.session.isLive()) {
+        const answer = this.sendCancel(recipient.session.sessionId);
+        // Ordinary hand-back can proceed while a busy child is unresponsive.
+        if (waitForChild) await answer;
+      } else {
         this.fingers.take("touchCancel", []);
         this.leaveWindow();
       }

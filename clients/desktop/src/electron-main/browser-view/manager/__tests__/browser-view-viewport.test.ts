@@ -2142,6 +2142,12 @@ function createPhoneDensityViewportHarness(input: {
   readonly webContents: PhoneDensityWebContents;
   readonly viewport: BrowserViewViewport;
   readonly presentations: PhoneDensityPresentation[];
+  readonly fitBlocks: boolean[];
+  readonly scaleHolds: Array<{
+    readonly registrationId: string;
+    readonly requestId: string;
+    readonly holdScale: boolean;
+  }>;
   readonly setDisplayScale: (scale: number) => void;
   readonly onPresentation: (
     callback: ((presentation: PhoneDensityPresentation) => void) | null,
@@ -2200,6 +2206,12 @@ function createPhoneDensityViewportHarness(input: {
     input.pageKind,
   );
   const presentations: PhoneDensityPresentation[] = [];
+  const fitBlocks: boolean[] = [];
+  const scaleHolds: Array<{
+    readonly registrationId: string;
+    readonly requestId: string;
+    readonly holdScale: boolean;
+  }> = [];
   let presentationCallback:
     | ((presentation: PhoneDensityPresentation) => void)
     | null = null;
@@ -2215,6 +2227,31 @@ function createPhoneDensityViewportHarness(input: {
       return true;
     }),
     (windowId, channel, payload) => {
+      if (
+        channel === RunnerHostEvent.browserViewGuestViewportRequested &&
+        isRecord(payload) &&
+        typeof payload.registrationId === "string" &&
+        typeof payload.requestId === "string" &&
+        typeof payload.fitBlocked === "boolean" &&
+        !("width" in payload)
+      ) {
+        fitBlocks.push(payload.fitBlocked);
+        return true;
+      }
+      if (
+        channel === RunnerHostEvent.browserViewGuestViewportRequested &&
+        isRecord(payload) &&
+        typeof payload.registrationId === "string" &&
+        typeof payload.requestId === "string" &&
+        typeof payload.holdScale === "boolean"
+      ) {
+        scaleHolds.push({
+          registrationId: payload.registrationId,
+          requestId: payload.requestId,
+          holdScale: payload.holdScale,
+        });
+        return true;
+      }
       if (
         channel !== RunnerHostEvent.browserViewGuestViewportRequested ||
         !isRecord(payload) ||
@@ -2288,6 +2325,8 @@ function createPhoneDensityViewportHarness(input: {
     webContents,
     viewport,
     presentations,
+    scaleHolds,
+    fitBlocks,
     setDisplayScale: (scale: number) => {
       displayScale = scale;
     },
@@ -3353,6 +3392,248 @@ describe("BrowserViewViewport phone density", () => {
       },
     );
   }
+
+  it("keeps the phone density when a person moves over a clipped phone Fit", async () => {
+    const tab = await phoneHeldTab(false);
+    const request = tab.harness.presentations.at(-1);
+    if (request === undefined)
+      throw new Error("expected the phone Fit request");
+    const presentationsBefore = tab.harness.presentations.length;
+    const sameAck = {
+      requestId: request.requestId,
+      registrationId: request.registrationId,
+      revision: request.revision,
+      applied: true,
+      squeeze: 1,
+      corner: { x: 0, y: 0 },
+    };
+
+    tab.harness.viewport.reportPresentation("window-1", {
+      ...sameAck,
+      clipped: true,
+    });
+    tab.move();
+    await tab.settled();
+
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+    expect(tab.harness.presentations).toHaveLength(presentationsBefore);
+  });
+
+  it("keeps a superseded density drawing out of the replacement capture proof", async () => {
+    const { viewport, entry, webContents, presentations, fitBlocks } = (
+      await phoneHeldTab(false)
+    ).harness;
+    const debug = entry.debugSession;
+    if (!debug) throw new Error("missing density session");
+    const capture = viewport.attachPhoneFit(entry);
+    const override = debug.setViewportDensityOverride.bind(debug);
+    const asked = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    vi.spyOn(debug, "setViewportDensityOverride").mockImplementationOnce(
+      async (input) => {
+        await override(input);
+        asked.resolve();
+        await done.promise;
+      },
+    );
+    const first = viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: PHONE_INPUT.revision + 1,
+    });
+    const superseded = expect(first).rejects.toThrow("superseded");
+    await asked.promise;
+    const read = holdNextRead(webContents);
+    const next = viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: PHONE_INPUT.revision + 2,
+    });
+    done.resolve();
+    await read.asked;
+    const request = presentations.at(-1);
+    if (!request) throw new Error("missing drawing");
+    expect(request.revision).toBe(PHONE_INPUT.revision + 1);
+    viewport.reportPresentation("window-1", {
+      requestId: request.requestId,
+      revision: request.revision,
+      registrationId: request.registrationId,
+      corner: { x: 0, y: 0 },
+      applied: true,
+      clipped: true,
+      squeeze: 1,
+    });
+    capture.probe(
+      "window.__traycerCaptureHelper.matchesViewport(390, 844)",
+    )?.();
+    read.letGo();
+    await superseded;
+    await next;
+    expect(fitBlocks).toEqual([]);
+  });
+
+  it("returns to ordinary Fit once per capture and rejects late size checks", async () => {
+    const { viewport, entry, presentations, fitBlocks } = (
+      await phoneHeldTab(false)
+    ).harness;
+    const markClipped = () => {
+      const request = presentations.at(-1);
+      if (!request) throw new Error("missing presentation");
+      viewport.reportPresentation("window-1", {
+        requestId: request.requestId,
+        revision: request.revision,
+        registrationId: request.registrationId,
+        corner: { x: 0, y: 0 },
+        applied: true,
+        clipped: true,
+        squeeze: 1,
+      });
+    };
+    markClipped();
+    const check = "window.__traycerCaptureHelper.matchesViewport(390, 844)";
+    const first = viewport.attachPhoneFit(entry);
+    expect(
+      first.probe("window.__traycerCaptureHelper.matchesViewport(391, 844)"),
+    ).toBeNull();
+    const old = first.probe(check);
+    if (!old) throw new Error("missing original probe");
+    const second = viewport.attachPhoneFit(entry);
+    first.detach();
+    old();
+    expect(fitBlocks).toEqual([]);
+    const current = second.probe(check);
+    if (!current) throw new Error("missing current probe");
+    current();
+    expect(second.probe(check)).toBeNull();
+    expect(fitBlocks).toEqual([true]);
+    second.detach();
+    const third = viewport.attachPhoneFit(entry);
+    expect(fitBlocks).toEqual([true, false]);
+    const replaced = third.probe(check);
+    if (!replaced) throw new Error("missing fresh probe");
+    const next = viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: PHONE_INPUT.revision + 1,
+    });
+    expect(third.probe(check)).toBeNull();
+    replaced();
+    await next;
+    markClipped();
+    expect(third.probe(check)).not.toBeNull();
+    expect(fitBlocks).toEqual([true, false]);
+  });
+
+  it("keeps hover rescale pending until a held scroll gesture ends", async () => {
+    const tab = await phoneHeldTab(false);
+    const { entry, viewport, presentations, webContents, scaleHolds } =
+      tab.harness;
+    const request = presentations.at(-1);
+    if (request === undefined)
+      throw new Error("expected the phone Fit request");
+    const hold = {
+      registrationId: request.registrationId,
+      requestId: request.requestId,
+    };
+    const before = presentations.length;
+    const metricsBefore = webContents.debugger.commands.filter(
+      ({ method }) => method === "Emulation.setDeviceMetricsOverride",
+    ).length;
+
+    tab.finger.land();
+    viewport.observeGuestTouch(entry, "touchStart");
+    viewport.observeGuestTouch(entry, "gestureScrollBegin");
+    tab.move();
+    await tab.settled();
+    expect(presentations).toHaveLength(before);
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+
+    await tab.finger.lift();
+    await tab.settled();
+    expect(presentations).toHaveLength(before);
+    expect(tab.scale()).toBeCloseTo(ENLARGED, 6);
+    expect(
+      webContents.debugger.commands.filter(
+        ({ method }) => method === "Emulation.setDeviceMetricsOverride",
+      ),
+    ).toHaveLength(metricsBefore);
+
+    viewport.observeGuestTouch(entry, "gestureScrollEnd");
+    await tab.settled();
+    expect(presentations).toHaveLength(before + 1);
+    expect(tab.scale()).toBe(1);
+    expect(scaleHolds).toEqual([
+      { ...hold, holdScale: true },
+      { ...hold, holdScale: false },
+    ]);
+  });
+
+  it("releases a cancelled scroll without a gestureScrollEnd", async () => {
+    const tab = await phoneHeldTab(false);
+    const { entry, viewport, presentations, scaleHolds } = tab.harness;
+    const request = presentations.at(-1);
+    if (request === undefined)
+      throw new Error("expected the phone Fit request");
+    const hold = {
+      registrationId: request.registrationId,
+      requestId: request.requestId,
+    };
+
+    tab.finger.land();
+    viewport.observeGuestTouch(entry, "touchStart");
+    viewport.observeGuestTouch(entry, "gestureScrollBegin");
+    viewport.observeGuestTouch(entry, "touchCancel");
+    await tab.settled();
+    expect(scaleHolds).toEqual([{ ...hold, holdScale: true }]);
+
+    await tab.finger.lift();
+    await tab.settled();
+    expect(scaleHolds).toEqual([
+      { ...hold, holdScale: true },
+      { ...hold, holdScale: false },
+    ]);
+  });
+
+  it("ignores a pending release after a newer viewport", async () => {
+    const tab = await phoneHeldTab(false);
+    const { entry, viewport, presentations, scaleHolds } = tab.harness;
+    const request = presentations.at(-1);
+    if (request === undefined)
+      throw new Error("expected the phone Fit request");
+    viewport.reportPresentation("window-1", {
+      requestId: request.requestId,
+      registrationId: request.registrationId,
+      revision: request.revision,
+      applied: true,
+      squeeze: 1,
+      corner: { x: 0, y: 0 },
+      clipped: true,
+    });
+    const hold = {
+      registrationId: request.registrationId,
+      requestId: request.requestId,
+    };
+
+    tab.finger.land();
+    viewport.observeGuestTouch(entry, "touchStart");
+    viewport.observeGuestTouch(entry, "gestureScrollBegin");
+    viewport.observeGuestTouch(entry, "gestureScrollEnd");
+    await tab.settled();
+    expect(scaleHolds).toEqual([{ ...hold, holdScale: true }]);
+
+    await viewport.apply(entry, {
+      ...PHONE_INPUT,
+      revision: request.revision + 1,
+      geometry: { ...PHONE_INPUT.geometry, width: 391 },
+      touch: true,
+    });
+    const newerRequest = presentations.at(-1);
+    if (newerRequest === undefined)
+      throw new Error("expected the newer viewport");
+    expect(newerRequest.revision).toBe(request.revision + 1);
+    expect(newerRequest.width).not.toBe(request.width);
+
+    await tab.finger.lift();
+    await tab.settled();
+    expect(scaleHolds).toEqual([{ ...hold, holdScale: true }]);
+  });
 
   it("takes the enlargement off in one step for the person's move, keeping the phone's layout", async () => {
     const tab = await phoneHeldTab(false);
@@ -4618,7 +4899,7 @@ describe("BrowserViewViewport phone density", () => {
       let asked = 0;
       vi.spyOn(viewport, "reportPresentation").mockImplementation(
         (windowId, result) => {
-          const answer = (applied: boolean): void =>
+          const answer = (applied: boolean): void | Promise<void> =>
             report(windowId, { ...result, applied });
           asked += 1;
           if (asked === 1) first.resolve(() => answer(false));
@@ -5857,6 +6138,7 @@ describe("BrowserViewViewport phone density", () => {
         noteCrashedGuest: () => undefined,
         observeDesktopInput: (_entry, trigger) => observed.push(trigger),
         observeGuestScroll: () => undefined,
+        observeGuestTouch: () => undefined,
         takeGuestMouse: (_entry, mouse, pressSender) =>
           viewport.takeGuestMouse(entry, mouse, pressSender),
         findClosedFrames: (tabEntry) => viewport.findClosedFrames(tabEntry),
