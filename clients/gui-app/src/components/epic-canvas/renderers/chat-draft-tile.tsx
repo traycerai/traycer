@@ -1,3 +1,5 @@
+import { withChatLock } from "./chat-operation-lock";
+import { useChatTargetAttachment } from "@/hooks/epic/use-chat-target-attachment";
 import {
   useCallback,
   useEffect,
@@ -78,6 +80,7 @@ import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pen
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
+import { readHostOwner } from "@/lib/host/host-owner";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { readFileBytes } from "@/lib/composer/file-attachment-upload";
 import { sendableContent, suppliedOrTold } from "@/lib/composer/message-files";
@@ -1682,13 +1685,11 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
     // Another window may still be sending the message, and holds the draft
     // until its send has an answer.
     const waiting = new AbortController();
-    void navigator.locks
-      .request(initial.id, { signal: waiting.signal }, () =>
-        foldLaterText(initial),
-      )
-      .catch(() => {
-        if (!waiting.signal.aborted) saveFailed();
-      });
+    void withChatLock(initial.id, { signal: waiting.signal }, async () => {
+      await foldLaterText(initial);
+    }).catch(() => {
+      if (!waiting.signal.aborted) saveFailed();
+    });
     return () => waiting.abort();
   }, [initial, saveFailed]);
   return {
@@ -2343,6 +2344,11 @@ function DraftEditor(props: {
   });
   const supplyMessageFiles = useSupplyMessageFiles();
   const create = useEpicSendChatDraft(hostClient, userId);
+  const attachTarget = useChatTargetAttachment(
+    epicId,
+    choosesPlace(draft) ? activeHostId : null,
+    "modal",
+  );
   const takePress = useWritePress();
   const held = composerAttachmentsHoldSend(
     paste,
@@ -2448,6 +2454,11 @@ function DraftEditor(props: {
     // Heard again below, unless another window holds the draft.
     saving.catch(() => undefined);
     showAsSent(started?.chatId ?? draft.chatId);
+    const currentTarget = (targetHostId: string) =>
+      !writePressEnded(press) &&
+      hostClient?.getActiveHostId() === targetHostId &&
+      sendsAsQueueOwner(hostClient, userId);
+    let preparing: ChatDraft | null = null;
     const submitDraft = async () => {
       await saving;
       await flushHostSwitch();
@@ -2476,17 +2487,30 @@ function DraftEditor(props: {
       const preparesWorkspace = [!current.submission, ownsWorkspace].every(
         Boolean,
       );
-      if (preparesWorkspace) {
-        if (
-          !settings.model ||
-          carriedSettingsPending ||
-          hostHold.held ||
-          !workspaceCanStart
-        ) {
-          setProblem("Check the model and task folders before sending.");
-          return;
-        }
+      if (preparesWorkspace && (!settings.model || !launchReady)) {
+        setProblem("Check the model and task folders before sending.");
+        return;
       }
+      // A refused attachment must leave a draft, without sending its files
+      // or recording a first-send attempt.
+      const prepareTarget = async (
+        attach: NonNullable<typeof attachTarget>,
+      ) => {
+        preparing = current;
+        const team = readHostOwner(submitHostId);
+        const stillSelected = () =>
+          currentTarget(submitHostId) &&
+          team?.kind === "team" &&
+          readHostOwner(submitHostId)?.id === team.id;
+        const attached = await attach(stillSelected);
+        if (!stillSelected()) {
+          if (!writePressEnded(press))
+            setProblem("Reconnect to this computer and retry.");
+          return false;
+        }
+        return attached;
+      };
+      if (attachTarget !== null && !(await prepareTarget(attachTarget))) return;
       const written = buildSubmittedChatJSONContent(
         current.content,
         pickerStore.getState().knownSlashCommands,
@@ -2523,6 +2547,7 @@ function DraftEditor(props: {
           queryClient,
         });
       }
+      preparing = null;
       await sendChatDraft(current, {
         content: written,
         settings,
@@ -2539,11 +2564,7 @@ function DraftEditor(props: {
         onFlushError: saveFailed,
         dispatch: async (request) => {
           const targetHostId = request.hostId;
-          const currentTarget = () =>
-            !writePressEnded(press) &&
-            hostClient?.getActiveHostId() === targetHostId &&
-            sendsAsQueueOwner(hostClient, userId);
-          if (!hostClient || !currentTarget())
+          if (!hostClient || !currentTarget(targetHostId))
             throw new Error("Reconnect to this computer and retry.");
           if (!request.initialMessage)
             throw new Error("The draft has no opening message.");
@@ -2554,7 +2575,7 @@ function DraftEditor(props: {
           const content = sendableContent(resent.content, files);
           if (resent.unresolved.length > 0 || content === null)
             throw new Error("An attachment isn't available. Try again.");
-          if (!currentTarget())
+          if (!currentTarget(targetHostId))
             throw new Error(
               "Reconnect to the computer and account that started this draft.",
             );
@@ -2576,23 +2597,27 @@ function DraftEditor(props: {
         }
       });
     };
+    const sendFailed = (error: unknown) =>
+      setProblem(
+        error instanceof FirstSendValidationError
+          ? error.message
+          : "Couldn't confirm the send. Try again.",
+      );
     let held = false;
-    void navigator.locks
-      .request(draft.id, { ifAvailable: true }, async (lock) => {
-        held = lock !== null;
-        if (held) await submitDraft();
-        else setProblem("This draft is already being sent.");
-      })
-      .catch((error: unknown) =>
-        setProblem(
-          error instanceof FirstSendValidationError
-            ? error.message
-            : "Couldn't confirm the send. Try again.",
-        ),
-      )
+    void withChatLock(draft.id, { ifAvailable: true }, async (granted) => {
+      held = granted;
+      if (!held) {
+        setProblem("This draft is already being sent.");
+        return;
+      }
+      await submitDraft().catch(sendFailed);
+      if (preparing !== null)
+        await restoreUnsentDraft(preparing).catch(saveFailed);
+    })
+      .catch(sendFailed)
       .finally(() => {
         started?.close();
-        if (held) settleSentDraft(draft, saveFailed);
+        if (held && preparing === null) settleSentDraft(draft, saveFailed);
         else returnSentText(draft.id);
         release();
       });
@@ -2780,6 +2805,26 @@ const THREAD_PLACEHOLDER = {
   wide: CHAT_PLACEHOLDER,
   narrow: NARROW_THREAD_PLACEHOLDER,
 };
+
+// Attachment can end before sendChatDraft folds pending edits. Another
+// window can still edit under the Send lock, so merge in the write transaction.
+async function restoreUnsentDraft(pressed: ChatDraft): Promise<void> {
+  const folded: { edit: PendingLocalDraftEdit | null } = { edit: null };
+  const saved = await changeChatDraft(pressed, (current) => {
+    if (current.destination !== null || current.attempt !== pressed.attempt)
+      return current;
+    folded.edit = laterEdit(pressed, current, null);
+    if (folded.edit === null) return current;
+    return {
+      ...current,
+      content: folded.edit.content,
+      selection: folded.edit.selection,
+      later: null,
+      revision: current.revision + 1,
+    };
+  });
+  if (saved !== undefined) folded.edit?.markSaved(saved);
+}
 
 /** Puts a message that did not go back in the box, and says what it now holds. */
 function returnSentText(draftId: string): JsonContent | null {
