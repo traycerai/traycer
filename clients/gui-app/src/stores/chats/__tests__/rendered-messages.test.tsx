@@ -881,6 +881,28 @@ describe("useRenderedMessages", () => {
       detail: () => driver.result.current[0].segments[0],
       replace: (next: ContentBlock) =>
         driver.patch({ messages: [{ ...assistant, blocks: [next] }] }),
+      endTurn: () =>
+        driver.patch({
+          activeTurn: null,
+          runStatus: "idle",
+          events: [
+            {
+              eventId: `event:turn.completed:${turnId}`,
+              type: "turn.completed",
+              timestamp: 1002,
+              clientActionId: null,
+              actor: null,
+              message: "Turn completed.",
+              turnId,
+              messageId: null,
+              queueItemId: null,
+              approvalId: null,
+              blockId: null,
+              severity: "info",
+              metadata: null,
+            },
+          ],
+        }),
     };
   }
 
@@ -1006,6 +1028,14 @@ describe("useRenderedMessages", () => {
         code: RETRY_RECOVERED_ERROR_CODE,
       });
       expect(bot.step()).toBe("working");
+
+      const endedBot = renderBotStep(harnessId, block);
+      endedBot.endTurn();
+      expect(endedBot.detail()).toMatchObject({
+        kind: "error",
+        code: RETRY_IN_PROGRESS_ERROR_CODE,
+      });
+      expect(endedBot.step()).toBe("working");
     },
   );
 
