@@ -571,8 +571,12 @@ export const hostFileTransferReadChunkV10 = defineRpcContract({
 export const HOST_FILE_TRANSFER_MAX_BATCH_READS = 64;
 export const HOST_FILE_TRANSFER_MAX_BATCH_BYTES = 256 * 1024;
 
-export const hostFileTransferReadRequestSchema = lazySchema(() =>
-  z.object({
+// Digests return one short checksum per range instead of the file bytes.
+// Bound the source work per call even when the file spans many lists.
+export const HOST_FILE_TRANSFER_MAX_DIGEST_BYTES = 4 * 1024 * 1024;
+
+function fileTransferRangeRequest(maxBytes: number) {
+  return z.object({
     epicId: z.string().min(1),
     sourcePath: z.string().min(1),
     reads: z
@@ -591,11 +595,14 @@ export const hostFileTransferReadRequestSchema = lazySchema(() =>
       .max(HOST_FILE_TRANSFER_MAX_BATCH_READS)
       .refine(
         (reads) =>
-          reads.reduce((total, read) => total + read.length, 0) <=
-          HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+          reads.reduce((total, read) => total + read.length, 0) <= maxBytes,
         { message: "Requested ranges exceed the batch byte limit" },
       ),
-  }),
+  });
+}
+
+export const hostFileTransferReadRequestSchema = lazySchema(() =>
+  fileTransferRangeRequest(HOST_FILE_TRANSFER_MAX_BATCH_BYTES),
 );
 export type HostFileTransferReadRequest = z.infer<
   typeof hostFileTransferReadRequestSchema
@@ -640,7 +647,7 @@ export const hostFileTransferReadV10 = defineRpcContract({
 });
 
 /**
- * Digest the same bounded ranges as a read. A file can span many calls.
+ * Digest up to 64 ranges of at most 256 KiB each, up to 4 MiB per call.
  * Compare ordered range digests from independent passes before and after
  * transfer with the same ranges of the received bytes under one file pin.
  *
@@ -649,8 +656,9 @@ export const hostFileTransferReadV10 = defineRpcContract({
  * both digest passes. A legacy open reply cannot establish that binding.
  * Once digest is negotiated, never fall back to an unverified transfer.
  */
-export const hostFileTransferDigestRequestSchema =
-  hostFileTransferReadRequestSchema;
+export const hostFileTransferDigestRequestSchema = lazySchema(() =>
+  fileTransferRangeRequest(HOST_FILE_TRANSFER_MAX_DIGEST_BYTES),
+);
 export type HostFileTransferDigestRequest = z.infer<
   typeof hostFileTransferDigestRequestSchema
 >;

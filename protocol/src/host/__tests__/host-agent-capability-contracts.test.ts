@@ -8,6 +8,7 @@ import {
   HOST_FILE_TRANSFER_MAX_CHUNK_BYTES,
   HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
   HOST_FILE_TRANSFER_MAX_BATCH_READS,
+  HOST_FILE_TRANSFER_MAX_DIGEST_BYTES,
   HOST_FILE_TRANSFER_UNREADABLE_MESSAGE_MAX_LENGTH,
   hostAgentCreateFromRemoteSenderV13,
   hostFileCopyCancelV10,
@@ -79,52 +80,96 @@ describe("host-agent capability contracts", () => {
     const source = { epicId: "epic-1", sourcePath: "/source" };
     const range = { relativePath: "", offset: 0, length: 4 * 1024 };
 
-    it("uses the read request schema and accepts a root-relative range", () => {
-      expect(hostFileTransferDigestRequestSchema).toBe(
-        hostFileTransferReadRequestSchema,
-      );
+    it("uses the shared range fields and accepts a root-relative range", () => {
       const request = { ...source, reads: [range] };
       expect(hostFileTransferDigestRequestSchema.parse(request)).toEqual(
         request,
       );
     });
 
-    it("enforces 1..64 ranges and the 256 KiB aggregate bound", () => {
+    it("caps digest work at 4 MiB while keeping each range capped at 256 KiB", () => {
       expect(HOST_FILE_TRANSFER_MAX_BATCH_BYTES).toBe(256 * 1024);
       expect(HOST_FILE_TRANSFER_MAX_BATCH_READS).toBe(64);
-
-      for (const count of [1, 64]) {
-        const reads = Array.from({ length: count }, () => range);
-        expect(
-          hostFileTransferDigestRequestSchema.safeParse({
-            ...source,
-            reads,
-          }).success,
-        ).toBe(true);
-      }
-      for (const count of [0, 65]) {
-        const reads = Array.from({ length: count }, () => range);
-        expect(
-          hostFileTransferDigestRequestSchema.safeParse({
-            ...source,
-            reads,
-          }).success,
-        ).toBe(false);
-      }
+      expect(HOST_FILE_TRANSFER_MAX_DIGEST_BYTES).toBe(4 * 1024 * 1024);
 
       expect(
         hostFileTransferDigestRequestSchema.safeParse({
           ...source,
-          reads: [{ ...range, length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES }],
+          reads: Array.from({ length: 64 }, () => ({
+            ...range,
+            length: 64 * 1024,
+          })),
+        }).success,
+      ).toBe(true);
+      const fullRange = {
+        ...range,
+        length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+      };
+      const fullList = Array.from(
+        {
+          length:
+            HOST_FILE_TRANSFER_MAX_DIGEST_BYTES /
+            HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+        },
+        () => fullRange,
+      );
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: fullList,
         }).success,
       ).toBe(true);
       expect(
         hostFileTransferDigestRequestSchema.safeParse({
           ...source,
+          reads: [...fullList, { ...range, length: 1 }],
+        }).success,
+      ).toBe(false);
+
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: Array.from({ length: 65 }, () => range),
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: [{ ...range, length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES + 1 }],
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: [],
+        }).success,
+      ).toBe(false);
+    });
+
+    it("keeps ordinary reads capped at 256 KiB total", () => {
+      const readRange = { ...range, length: 4 * 1024 };
+      expect(
+        hostFileTransferReadRequestSchema.safeParse({
+          ...source,
+          reads: Array.from(
+            { length: HOST_FILE_TRANSFER_MAX_BATCH_READS },
+            () => readRange,
+          ),
+        }).success,
+      ).toBe(true);
+      expect(
+        hostFileTransferReadRequestSchema.safeParse({
+          ...source,
           reads: [
             { ...range, length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES },
             { ...range, length: 1 },
           ],
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferReadRequestSchema.safeParse({
+          ...source,
+          reads: [{ ...range, length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES + 1 }],
         }).success,
       ).toBe(false);
     });
