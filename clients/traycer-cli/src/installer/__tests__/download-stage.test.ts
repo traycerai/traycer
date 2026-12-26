@@ -206,7 +206,11 @@ vi.mock("@traycer/protocol/config/installation", async (importOriginal) => {
   };
 });
 
-const stageFloorMock = vi.hoisted(() => ({ failure: null as Error | null }));
+const stageFloorMock = vi.hoisted(() => ({
+  failure: null as Error | null,
+  failOnCall: 1 as 1 | 2,
+  calls: 0,
+}));
 vi.mock("../apply", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../apply")>();
   return {
@@ -214,7 +218,13 @@ vi.mock("../apply", async (importOriginal) => {
     checkStagedHostFloor: async (
       ...args: Parameters<typeof actual.checkStagedHostFloor>
     ) => {
-      if (stageFloorMock.failure !== null) throw stageFloorMock.failure;
+      stageFloorMock.calls += 1;
+      if (
+        stageFloorMock.failure !== null &&
+        stageFloorMock.calls === stageFloorMock.failOnCall
+      ) {
+        throw stageFloorMock.failure;
+      }
       return actual.checkStagedHostFloor(...args);
     },
   };
@@ -744,6 +754,7 @@ describe("downloadAndStageHost", () => {
     updateOriginMock.byDesktop = false;
     heldVersionMock.value = null;
     stageFloorMock.failure = null;
+    stageFloorMock.calls = 0;
   });
 
   afterEach(() => {
@@ -753,6 +764,7 @@ describe("downloadAndStageHost", () => {
     updateOriginMock.byDesktop = false;
     heldVersionMock.value = null;
     stageFloorMock.failure = null;
+    stageFloorMock.calls = 0;
   });
 
   // The fake's archive is a bare executable, which needs no unpacking room.
@@ -2953,33 +2965,40 @@ describe("downloadAndStageHost", () => {
       });
     });
 
-    it("a store-format floor refusal leaves the park intact, then the same candidate can replace it after clearance", async () => {
-      const { stage, park } = await setupParkedStage("6.5.7", {});
-      const failure = cliError({
-        code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
-        message: "candidate cannot read the stored format",
-        details: { targetVersion: "6.6.9" },
-        exitCode: 1,
-      });
-      stageFloorMock.failure = failure;
+    it.each([1, 2] as const)(
+      "a store-format floor refusal on check %i leaves the park intact",
+      async (failOnCall) => {
+        const { stage, park } = await setupParkedStage("6.5.7", {});
+        const failure = cliError({
+          code: CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
+          message: "candidate cannot read the stored format",
+          details: { targetVersion: "6.6.9" },
+          exitCode: 1,
+        });
+        stageFloorMock.failure = failure;
+        stageFloorMock.failOnCall = failOnCall;
+        stageFloorMock.calls = 0;
 
-      await expect(downloadAutomatic("6.6.9", versions, {})).rejects.toBe(
-        failure,
-      );
-      expect(await readHostStagedRecord(ENV)).toEqual(stage);
-      expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toMatchObject({
-        kind: "valid",
-        value: { attemptId: park.attemptId, targetVersion: stage.version },
-      });
+        await expect(downloadAutomatic("6.6.9", versions, {})).rejects.toBe(
+          failure,
+        );
+        expect(stageFloorMock.calls).toBe(failOnCall);
+        expect(await readHostStagedRecord(ENV)).toEqual(stage);
+        expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toMatchObject({
+          kind: "valid",
+          value: { attemptId: park.attemptId, targetVersion: stage.version },
+        });
 
-      stageFloorMock.failure = null;
-      await expect(
-        downloadAutomatic("6.6.9", versions, {}),
-      ).resolves.toMatchObject({
-        outcome: "promoted",
-        stagedVersion: "6.6.9",
-      });
-    });
+        stageFloorMock.failure = null;
+        stageFloorMock.calls = 0;
+        await expect(
+          downloadAutomatic("6.6.9", versions, {}),
+        ).resolves.toMatchObject({
+          outcome: "promoted",
+          stagedVersion: "6.6.9",
+        });
+      },
+    );
 
     it("the app replaces with its exact pin while a terminal request keeps ordinary admission", async () => {
       await setupParkedStage("6.5.7", {});

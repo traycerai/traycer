@@ -8,7 +8,7 @@ import {
   downloadAndStageHost,
   type HostDownloadOutcome,
 } from "../installer/download-stage";
-import { CLI_ERROR_CODES } from "../runner/errors";
+import { CLI_ERROR_CODES, CliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { hostHomeDir } from "../store/paths";
 
@@ -59,18 +59,22 @@ export function buildHostDownloadCommand(args: HostDownloadArgs): CommandFn {
       });
     } catch (err) {
       const failure = errorFacts(err);
-      // Force, Continue or Defer can win while a replacement downloads.
-      // Losing promotion is still a refusal, even after a successful transfer.
-      const downloadOutcome =
-        failure.code === CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE
-          ? "refused"
-          : outcomeOfThrow(err, target.transferring);
+      // The winner may still hold the attempt lock when promotion times
+      // out. A lost capability uses the same code but carries a verdict.
+      const attemptLockBusy =
+        err instanceof CliError &&
+        err.code === CLI_ERROR_CODES.CLI_LOCK_BUSY &&
+        err.details?.reason === "host-download" &&
+        "holder" in err.details;
+      const lostRace =
+        attemptLockBusy ||
+        failure.code === CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE;
       await writeHostUpdateLastAttempt(
         home,
         {
           command: "host download",
           initiator: runByDesktop() ? "desktop" : "manual",
-          outcome: downloadOutcome,
+          outcome: outcomeOfThrow(err, target.transferring && !lostRace),
           targetVersion: target.version,
           attemptId: null,
           ...failure,
