@@ -26,6 +26,7 @@
 
 /* Too little room for the legend at its full height, above its button and beside
    the other buttons. It opens outside the canvas instead. */
+/* 28rem is chosen, not measured: the popover's 24rem and 4rem for the buttons. */
 @custom-variant comm-graph-legend-apart (@container comm-graph-room (height < 23rem) or (width < 28rem));
 
 /* A tile whose half is narrower than the narrowest panel, so that an open panel,

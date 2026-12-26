@@ -152,6 +152,9 @@ export async function menuFaults(
     .map((item) => `${item}: no button and not in More`);
 }
 
+/** What the legend's last entry reads. */
+const LAST_ENTRY = "Envelope: created";
+
 /** Whether the office's legend opens, and its last entry can be read. */
 export async function legendFaults(page: Page): Promise<string[]> {
   const hasButton = await isShown(page, LEGEND.button);
@@ -167,9 +170,9 @@ export async function legendFaults(page: Page): Promise<string[]> {
   }
   const card = page.getByTestId("comm-graph-office-legend-card");
   if (!(await comes(card))) return ["legend: does not open"];
-  const isRead = await card.evaluate((element) => {
+  const isRead = await card.evaluate((element, wanted) => {
     const last = [...element.querySelectorAll("li")].at(-1);
-    if (last === undefined) return false;
+    if (last?.textContent.trim() !== wanted) return false;
     // A script scrolls what a person cannot.
     const isTooTall = element.scrollHeight > element.clientHeight + 1;
     const { overflowY } = getComputedStyle(element);
@@ -191,7 +194,7 @@ export async function legendFaults(page: Page): Promise<string[]> {
       entry.bottom <= around.bottom + 0.5 &&
       last.contains(hit)
     );
-  });
+  }, LAST_ENTRY);
   // A card on the canvas closes by its button, and a popover by Escape.
   const isOnCanvas =
     (await page

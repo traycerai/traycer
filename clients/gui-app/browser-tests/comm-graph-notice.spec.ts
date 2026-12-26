@@ -2017,10 +2017,18 @@ test.describe("a wheel and a drag in the office's legend", () => {
       // Past the wait before a camera is kept.
       await page.clock.runFor(2_000);
       const before = await cameraText(page).innerText();
+      expect(
+        await legend.evaluate(
+          (element) => element.scrollHeight - element.clientHeight,
+        ),
+      ).toBeGreaterThan(1);
 
       const box = await boxOf(legend);
       await pointAt(page, box);
       await page.mouse.wheel(30, 60);
+      await expect
+        .poll(() => legend.evaluate((element) => element.scrollTop))
+        .toBeGreaterThan(0);
       await page.mouse.down();
       await page.mouse.move(box.x + 4, box.y + 4, { steps: 5 });
       await page.mouse.up();
