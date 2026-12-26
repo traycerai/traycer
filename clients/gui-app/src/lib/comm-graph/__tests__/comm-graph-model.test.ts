@@ -6,13 +6,14 @@ import {
   commGraphAgentNodeId,
   commGraphEventNodes,
   commGraphPairId,
+  commGraphPairRows,
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
 } from "@/lib/comm-graph/comm-graph-model";
 import {
+  commGraphLayoutCovers,
   commGraphTopology,
   layoutCommGraphNodes,
-  sameCommGraphTopology,
   type CommGraphLayoutNode,
 } from "@/lib/comm-graph/comm-graph-layout";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
@@ -42,6 +43,25 @@ function a2a(
 }
 
 const AGENT_IDS = new Set(["a", "b"]);
+
+describe("commGraphPairRows", () => {
+  it.each([
+    { what: "a pair without a row", pairId: commGraphPairId("a", "c") },
+    {
+      what: "a pair with an agent the task has no record of",
+      pairId: commGraphPairId("a", "stranger"),
+    },
+  ])("has nothing for $what", ({ pairId }) => {
+    const events = [
+      a2a({ id: 1, timestamp: 10 }),
+      a2a({ id: 2, timestamp: 20, receiverAgentId: "stranger" }),
+    ];
+
+    expect(
+      commGraphPairRows(events, new Set(["a", "b", "c"]), pairId),
+    ).toBeNull();
+  });
+});
 
 describe("aggregateCommGraphEdges", () => {
   it("draws exactly ONE edge for a pair with traffic in both directions", () => {
@@ -784,10 +804,10 @@ describe("commGraphTopology", () => {
     ]);
   });
 
-  it("is the same for the same nodes and pairs in another order", () => {
+  it("covers the same nodes and pairs in another order", () => {
     const swapped = commGraphTopology([OTHER, CHILD, ROOT], [], [AC, AB]);
 
-    expect(sameCommGraphTopology(HELD, swapped)).toBe(true);
+    expect(commGraphLayoutCovers(HELD, swapped)).toBe(true);
   });
 
   it.each([
@@ -808,19 +828,32 @@ describe("commGraphTopology", () => {
       ),
     ],
     ["a new pair", commGraphTopology(NODES, [], [AB, AC, BC])],
-    ["a pair gone", commGraphTopology(NODES, [], [AB])],
     ["another pair in place of one", commGraphTopology(NODES, [], [AB, BC])],
-  ])("differs on %s", (_change, next) => {
-    expect(sameCommGraphTopology(HELD, next)).toBe(false);
+  ])("does not cover %s", (_change, next) => {
+    expect(commGraphLayoutCovers(HELD, next)).toBe(false);
   });
 
-  it("differs on a node gone", () => {
+  it("does not cover a new node", () => {
+    const smaller = commGraphTopology([ROOT, CHILD], [], [AB]);
+
+    expect(
+      commGraphLayoutCovers(smaller, commGraphTopology(NODES, [], [AB])),
+    ).toBe(false);
+  });
+
+  it("covers a pair gone", () => {
+    expect(
+      commGraphLayoutCovers(HELD, commGraphTopology(NODES, [], [AB])),
+    ).toBe(true);
+  });
+
+  it("covers a node gone", () => {
     // `OTHER` is in no pair here, so the pairs are alike and only the nodes
     // differ.
     const withOther = commGraphTopology(NODES, [], [AB]);
     const without = commGraphTopology([ROOT, CHILD], [], [AB]);
 
-    expect(sameCommGraphTopology(withOther, without)).toBe(false);
+    expect(commGraphLayoutCovers(withOther, without)).toBe(true);
   });
 });
 

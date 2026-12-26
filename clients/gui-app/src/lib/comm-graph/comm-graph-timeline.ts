@@ -6,14 +6,10 @@
  * there is no second data path and nothing here mutates, reorders, or collapses
  * a row.
  *
- * THE CURSOR IS AN EVENT'S SORT KEY, NOT AN ARRAY INDEX. An index would look
- * simpler, but rows can legally land in the MIDDLE of the merged array: an
- * `event` frame carries snapshot overflow and reconnect gap-fill as well as
- * genuinely new rows (frame kind carries no activity semantics - see the
- * contract), and a second host's frames interleave by timestamp. An index would
- * silently slide onto a different row when that happens; the `(timestamp,
- * hostId, id)` key names one row for good and reuses the array's own total
- * order (`compareCommGraphEvents`).
+ * THE CURSOR NAMES A ROW, NOT AN ARRAY INDEX. Rows can land in the middle of
+ * the array when two feeds are put together, and an index would silently slide
+ * onto a different one. It is not a moment either: the array is in the order
+ * its rows reached the cloud, so a row can be older than the one before it.
  *
  * `null` is LIVE: the cursor tracks the newest row as rows arrive. Live and
  * playback are the same projection - one cursor moves by itself, the other is
@@ -21,7 +17,6 @@
  */
 import {
   commGraphEventDirection,
-  compareCommGraphSortKeys,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
@@ -30,11 +25,7 @@ import {
   commGraphPairId,
 } from "@/lib/comm-graph/comm-graph-model";
 
-/**
- * A cursor is the full sort key of the row it sits on, so it stays comparable
- * against the merged array under `compareCommGraphEvents` even when rows are
- * inserted before it.
- */
+/** The row a cursor sits on: its identity, and the time it was captured. */
 export interface CommGraphTimeCursor {
   readonly timestamp: number;
   readonly hostId: string;
@@ -42,9 +33,11 @@ export interface CommGraphTimeCursor {
   readonly eventId?: string;
 }
 
+type CommGraphRowIdentity = Pick<CommGraphEvent, "hostId" | "id" | "eventId">;
+
 /** Cloud rows use their canonical event id; local ids are scoped per host. */
-export function commGraphEventKey(event: CommGraphEvent): string {
-  return event.eventId ?? `${event.hostId}:${event.id}`;
+export function commGraphEventKey(row: CommGraphRowIdentity): string {
+  return row.eventId ?? `${row.hostId}:${row.id}`;
 }
 
 /** Stable event identity formatted for the existing row test-id grammar. */
@@ -76,105 +69,42 @@ export function commGraphCursorMatchesEvent(
   );
 }
 
+const indexByKeyOf = new WeakMap<
+  ReadonlyArray<CommGraphEvent>,
+  ReadonlyMap<string, number>
+>();
+
 /**
- * Compared through the SAME comparator the merged array is sorted by, so a
- * prefix taken here is always exactly a prefix of what the list displays.
+ * Where `row` stands in `events`, or -1 when it is not among them. The places
+ * of one array are worked out once, because playback asks on every step: an
+ * array of events is replaced when rows come or go, never changed.
  */
-function compareEventToCursor(
-  event: CommGraphEvent,
-  cursor: CommGraphTimeCursor,
+export function commGraphRowIndex(
+  events: ReadonlyArray<CommGraphEvent>,
+  row: CommGraphRowIdentity,
 ): number {
-  return compareCommGraphSortKeys(event, cursor);
+  let indexByKey = indexByKeyOf.get(events);
+  if (indexByKey === undefined) {
+    indexByKey = new Map(
+      events.map((event, index) => [commGraphEventKey(event), index]),
+    );
+    indexByKeyOf.set(events, indexByKey);
+  }
+  return indexByKey.get(commGraphEventKey(row)) ?? -1;
 }
 
 /**
- * The prefix of `events` at or before `cursor` - the graph "as of t".
- *
- * Binary search + `slice` rather than `filter`: a chatty epic's array runs to
- * tens of thousands of rows and playback re-derives this on every step.
- * `events` is already sorted by `compareCommGraphEvents`, which is the same
- * order this searches in.
+ * The prefix of `events` up to the cursor's row - the graph "as of" it. All of
+ * them while live, or while the cursor's row has not been handed over yet.
  */
 export function commGraphEventsAsOfCursor(
   events: ReadonlyArray<CommGraphEvent>,
   cursor: CommGraphTimeCursor | null,
 ): ReadonlyArray<CommGraphEvent> {
   if (cursor === null) return events;
-  const upper = commGraphUpperBoundIndex(events, cursor);
-  if (upper === events.length) return events;
-  return events.slice(0, upper);
-}
-
-/**
- * Index of the first row strictly AFTER `cursor` in an array sorted by
- * `compareCommGraphEvents` (`events.length` when no such row exists). THE one
- * upper-bound search: the as-of slice, the playback "next" step, and the
- * transport's cursor index all step through this - the rationale above (tens
- * of thousands of rows, re-derived every playback tick) applies to each of
- * them equally, so none may fall back to a linear scan or fork its own copy.
- */
-export function commGraphUpperBoundIndex(
-  events: ReadonlyArray<CommGraphEvent>,
-  cursor: CommGraphTimeCursor,
-): number {
-  let low = 0;
-  let high = events.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (compareEventToCursor(events[mid], cursor) <= 0) low = mid + 1;
-    else high = mid;
-  }
-  return low;
-}
-
-/**
- * The first captured creation row for each agent. The timeline array is already
- * in its canonical total order, so keeping the first row makes the map an exact
- * event-position boundary even when multiple rows share a millisecond.
- */
-export function commGraphCreationCursorByAgentId(
-  events: ReadonlyArray<CommGraphEvent>,
-): ReadonlyMap<string, CommGraphTimeCursor> {
-  const creationCursorByAgentId = new Map<string, CommGraphTimeCursor>();
-  for (const event of events) {
-    if (event.kind !== "agent_created") continue;
-    if (event.receiverAgentId === null) continue;
-    if (creationCursorByAgentId.has(event.receiverAgentId)) continue;
-    creationCursorByAgentId.set(
-      event.receiverAgentId,
-      commGraphCursorForEvent(event),
-    );
-  }
-  return creationCursorByAgentId;
-}
-
-/**
- * Agent ids that exist as of the cursor. A captured `agent_created` row is the
- * authoritative reveal boundary because the cursor names an ordered event, not
- * merely a millisecond. Older histories may have no such row, so those agents
- * retain the `createdAt` fallback instead of disappearing from playback.
- *
- * Only the RENDERED set is narrowed; the layout keeps working from the full
- * agent list so positions do not jump around as playback reveals nodes.
- */
-export function commGraphAgentIdsAsOfCursor(
-  agents: ReadonlyArray<{ readonly id: string; readonly createdAt: number }>,
-  cursor: CommGraphTimeCursor | null,
-  creationCursorByAgentId: ReadonlyMap<string, CommGraphTimeCursor>,
-): ReadonlySet<string> {
-  if (cursor === null) return new Set(agents.map((agent) => agent.id));
-  const visible = new Set<string>();
-  for (const agent of agents) {
-    const creationCursor = creationCursorByAgentId.get(agent.id);
-    if (
-      creationCursor === undefined
-        ? agent.createdAt <= cursor.timestamp
-        : compareCommGraphSortKeys(creationCursor, cursor) <= 0
-    ) {
-      visible.add(agent.id);
-    }
-  }
-  return visible;
+  const index = commGraphRowIndex(events, cursor);
+  if (index === -1 || index === events.length - 1) return events;
+  return events.slice(0, index + 1);
 }
 
 /** Every row an agent takes part in, at either end. */
@@ -186,7 +116,7 @@ export function commGraphEventTouchesAgent(
 }
 
 /**
- * The next row strictly after `cursor`, or null at the end.
+ * The row after `cursor`'s, or null at the end.
  *
  * There is no filtered variant any more: the log is A2A-only and the density
  * controls are gone with the sidebar panel, so playback steps through exactly
@@ -196,9 +126,10 @@ export function nextCommGraphTimelineEvent(
   events: ReadonlyArray<CommGraphEvent>,
   cursor: CommGraphTimeCursor | null,
 ): CommGraphEvent | null {
-  if (events.length === 0) return null;
   if (cursor === null) return null;
-  return events[commGraphUpperBoundIndex(events, cursor)] ?? null;
+  const index = commGraphRowIndex(events, cursor);
+  if (index === -1) return null;
+  return events.at(index + 1) ?? null;
 }
 
 /**

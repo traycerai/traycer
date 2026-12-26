@@ -156,10 +156,14 @@ function renderCanvasOf(
         <CommGraphCanvas
           epicId="epic-1"
           tileInstanceId="comm-graph-instance-1"
+          epicAgents={agents}
           agents={agents}
           agentIds={new Set(agents.map((agent) => agent.id))}
           events={events}
-          allEvents={events}
+          placedEvents={events}
+          asOfEvents={events}
+          asOfMs={null}
+          cursorIndex={null}
           hosts={[]}
           initialHistoryCaughtUp={false}
           playing={false}

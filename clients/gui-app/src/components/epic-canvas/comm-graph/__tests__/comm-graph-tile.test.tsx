@@ -128,6 +128,8 @@ import {
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import * as commGraphCanvasModule from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import * as officeCanvasModule from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
+import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
+import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
@@ -188,7 +190,6 @@ import {
   parseTileRef,
   serializeTileRef,
 } from "@/stores/epics/canvas/tile-schema";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type {
   OfficeLayout,
@@ -2311,8 +2312,8 @@ describe("CommGraphTile", () => {
     });
   });
 
-  describe("readiness classification (F3, revised by fixup 8/H1)", () => {
-    it("plans a restored Building before replay is ready (fixup 8 draws it), and still classifies its cold arrival as hot once replay confirms it awaiting", async () => {
+  describe("an office planned before the feed is in", () => {
+    it("plans a restored Building before replay is ready, and names its sender once replay brings the message", async () => {
       const sync = vi.spyOn(OfficeScene.prototype, "sync");
       const plan = vi.spyOn(OFFICE_VIEWS.building, "plan");
       await renderSeededOffice({
@@ -2321,11 +2322,8 @@ describe("CommGraphTile", () => {
       });
       setOfficeCanvasSize(OFFICE_CANVAS);
       setIntersecting(true);
-      // The previous test asserted the planner had NOT run here; H1 is exactly the
-      // reversal of that gate for an explicit view - the caught-up feed is
-      // no longer an input to the first plan, only to what gets classified
-      // and committed as the settled partition (proven below via
-      // `hotAtArrival`). Measurement and eligibility alone are enough.
+      // Measurement and eligibility alone are enough for an explicit view: the
+      // feed is no input to whether it plans.
       expect(plan).toHaveBeenCalled();
 
       const event: CommGraphEvent = {
@@ -2362,40 +2360,20 @@ describe("CommGraphTile", () => {
       });
       const last = sync.mock.calls.at(-1)?.[0];
       if (last === undefined) throw new Error("scene never synced");
-      const fresh = partitionOfficePopulation({
-        agents: last.agents,
-        statusById: last.statusById,
-        previous: null,
-      });
-      const actual = last.partition.members.get(ARCHIVED_CHAT_ID);
       expect(last.statusById.get(ARCHIVED_CHAT_ID)).toBe("awaiting");
-      // The classification a FRESH partition of this same finished input
-      // reaches, not the provisional one a half-replayed snapshot would
-      // have frozen.
-      expect(actual?.hotAtArrival).toBe(
-        fresh.members.get(ARCHIVED_CHAT_ID)?.hotAtArrival,
-      );
-      expect(actual?.hotAtArrival).toBe(true);
+      expect(last.partition.members.get(ARCHIVED_CHAT_ID)?.named).toBe(true);
     });
   });
 
-  describe("the plan the settled feed owes (fixup 8c, P2)", () => {
+  describe("the plan the settled feed owes", () => {
     /**
-     * THE OFFICE WAS DRAWN EARLY AND THEN LEFT THERE.
-     *
      * The floor an explicit view draws while the feed is behind is planned
-     * from statuses that are still arriving, so nobody is busy and the woken
-     * agent's desk does not exist yet. The case above proves the PARTITION
-     * settles - and it passed all along - while this one
-     * proves the drawn floor does too, which it did not: the agent set does
-     * not change when a status finally arrives, and a status flip alone
-     * deliberately never re-plans, so the rendered plan stayed the draft for
-     * the life of the mount. That is reproduced here
-     * through the real tile.
+     * before any message names anybody, so the sender's desk does not exist
+     * yet. The agent set does not change when the message arrives, and a status
+     * flip alone never re-plans: the name is what owes the plan.
      *
-     * Read off the PLANNER's own calls rather than the store or the frame:
-     * the claim is about the plan the canvas is drawing, and the last plan the
-     * view was asked for is exactly that.
+     * Read off the planner's own calls: the last plan the view was asked for is
+     * the plan the canvas is drawing.
      */
     it("re-plans the rendered floor from the settled partition, so the woken agent's seat is the desk a settled plan gives it", async () => {
       const sync = vi.spyOn(OfficeScene.prototype, "sync");
@@ -2478,16 +2456,79 @@ describe("CommGraphTile", () => {
         settledPlan.desks.get(ARCHIVED_CHAT_ID)?.kind,
       );
       expect(rendered.layout.desks.get(ARCHIVED_CHAT_ID)?.kind).toBe("desk");
-      // And it was planned from the settled population, not merely re-planned
-      // from the provisional one: the classification the rendered floor was
-      // built on is the classification the sync is carrying.
+      // The rendered floor was planned from the population that names the
+      // sender.
       expect(
-        rendered.input.partition.members.get(ARCHIVED_CHAT_ID)?.hotAtArrival,
-      ).toBe(last.partition.members.get(ARCHIVED_CHAT_ID)?.hotAtArrival);
-      expect(
-        rendered.input.partition.members.get(ARCHIVED_CHAT_ID)?.hotAtArrival,
+        rendered.input.partition.members.get(ARCHIVED_CHAT_ID)?.named,
       ).toBe(true);
     });
+  });
+
+  it("hands the canvas the picture at the cursor, and every agent of the task", async () => {
+    const WORKER_ID = "chat-worker";
+    harness.teardown();
+    harness.install(
+      {
+        ...SEED,
+        chats: [
+          ...SEED.chats,
+          {
+            ...listedChatRecord({
+              chatId: WORKER_ID,
+              title: "Worker",
+              parentChatId: CHAT_ID,
+              ownerUserId: PROFILE.userId,
+              originHostId: HOST_A,
+              docResident: true,
+            }),
+            chatKind: "agent",
+          },
+        ],
+      },
+      "owner",
+    );
+    const office = vi.spyOn(officeCanvasModule, "CommGraphOfficeCanvas");
+    await renderSeededOffice(DEFAULT_COMM_GRAPH_VIEW);
+    // The worker talks once, before anything the picture reaches back to.
+    const events = Array.from(
+      { length: 2_300 },
+      (_unused, index): CommGraphEvent => ({
+        id: index + 1,
+        timestamp: (index + 1) * 10,
+        hostId: HOST_A,
+        kind: "a2a_message",
+        senderAgentId: index === 0 ? WORKER_ID : ARCHIVED_CHAT_ID,
+        receiverAgentId: CHAT_ID,
+        responseId: null,
+        inReplyTo: null,
+        expectReply: false,
+        messageText: "hi",
+        noticeReason: null,
+        originKind: null,
+        originChatId: null,
+        originRefId: null,
+        peerEpicId: null,
+      }),
+    );
+    act(() => {
+      openedByHost.get(HOST_A)?.onSnapshot(events, events.length);
+    });
+
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC_ID, commGraphCursorForEvent(events[2_150]));
+    });
+
+    const props = office.mock.calls.at(-1)?.[0];
+    if (props === undefined) throw new Error("the office never rendered");
+    expect(props.asOfEvents).toHaveLength(2_151);
+    expect(props.events).toHaveLength(2_000);
+    expect(props.placedEvents).toHaveLength(2_149);
+    expect(props.asOfMs).toBe(21_510);
+    expect(props.cursorIndex).toBe(2_150);
+    expect(props.epicAgents.map((agent) => agent.id)).toContain(WORKER_ID);
+    expect(props.agents.map((agent) => agent.id)).not.toContain(WORKER_ID);
   });
 
   describe("an explicit view draws while the feed is behind (fixup 8, H1)", () => {

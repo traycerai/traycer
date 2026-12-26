@@ -597,6 +597,32 @@ describe("the scrubber's own time readout", () => {
     expect(screen.queryByTestId("comm-graph-transport-cursor-time")).toBeNull();
   });
 
+  it("reads each row's own time while the steps follow the play order", () => {
+    const swapped = [event(1), event(5), event(2), event(6)];
+    render(<CommGraphTransportBar epicId={EPIC} events={swapped} />);
+
+    expect(
+      screen
+        .getAllByTestId(/^comm-graph-transport-marker-host-a:/u)
+        .map((marker) => marker.dataset.testid),
+    ).toEqual([
+      "comm-graph-transport-marker-host-a:1",
+      "comm-graph-transport-marker-host-a:5",
+      "comm-graph-transport-marker-host-a:2",
+      "comm-graph-transport-marker-host-a:6",
+    ]);
+    for (const row of swapped) {
+      act(() => {
+        useCommGraphTimelineStore
+          .getState()
+          .setCursor(EPIC, commGraphCursorForEvent(row));
+      });
+      expect(
+        screen.getByTestId("comm-graph-transport-cursor-time").textContent,
+      ).toBe(expectedClock(row.timestamp));
+    }
+  });
+
   it("holds the same footprint whether or not there is a cursor", () => {
     // WHAT THE TRACK IS STANDING NEXT TO. The reading sits in the bar's flex
     // row beside a `flex-1 min-w-0` track, so one that mounts on the first

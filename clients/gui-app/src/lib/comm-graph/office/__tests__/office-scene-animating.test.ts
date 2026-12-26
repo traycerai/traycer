@@ -1,3 +1,4 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { layoutOffice } from "@/lib/comm-graph/office/office-layout";
 import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
@@ -69,8 +70,7 @@ function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
     statusById,
     partition: partitionOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: { width: 1000, height: 700 },
@@ -78,6 +78,7 @@ function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
+    cursorIndex: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
@@ -209,9 +210,9 @@ function paperBallCount(frame: OfficeFrame): number {
  * `input` resolves one status map and hands that same map to the partitioner.
  * Nothing else in this file would notice if the partition were built from an
  * empty map instead: every case below asserts on motion, and a partition with
- * nobody hot in it still produces a floor that moves for other reasons. So the
+ * nobody named in it still produces a floor that moves for other reasons. So the
  * agreement is asserted directly - the members this fixture marks working and
- * attention have to come back hot from the partition it produced.
+ * attention have to come back named from the partition it produced.
  */
 describe("the animating fixture", () => {
   it("partitions the statuses the case passed in, not an empty map", () => {
@@ -222,8 +223,8 @@ describe("the animating fixture", () => {
 
     const { partition } = input({ statusById });
 
-    expect(partition.members.get("alpha")?.hot).toBe(true);
-    expect(partition.members.get("beta")?.hot).toBe(true);
+    expect(partition.members.get("alpha")?.named).toBe(true);
+    expect(partition.members.get("beta")?.named).toBe(true);
   });
 });
 

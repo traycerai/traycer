@@ -8,9 +8,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { civicCapacityFor } from "@/lib/comm-graph/office/office-layout";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
+import { isOfficeHotStatus } from "@/lib/comm-graph/office/office-status";
 import type { OfficeAgentStatus } from "@/lib/comm-graph/office/office-types";
 import {
   officeBench,
+  officeBenchNamedAgentIds,
   officeBenchStatuses,
   parseOfficeBenchSearch,
   OFFICE_BENCH_MAX_AGENTS,
@@ -540,6 +542,32 @@ describe("officeBench", () => {
     const chairs = civicCapacityFor(request.agents).chairs;
     expect(chairs).toBeGreaterThan(0);
     expect(statusCount(bench.steps[1], "awaiting")).toBeGreaterThan(chairs);
+  });
+
+  it("plans as if messages named the agents the bench opens busy", () => {
+    window.history.replaceState({}, "", "?officeBench=12");
+    expect(officeBenchNamedAgentIds()).toEqual(
+      officeBench({ shape: "triage", agents: 12, ...STILL_OFFICE })
+        .namedAgentIds,
+    );
+
+    const bench = officeBench({
+      shape: "triage",
+      agents: 60,
+      ...STILL_OFFICE,
+    });
+    const busy = bench.agents
+      .map((one) => one.id)
+      .filter((id) => isOfficeHotStatus(bench.statusById.get(id)));
+    expect(busy.length).toBeGreaterThan(0);
+    expect(busy.length).toBeLessThan(60);
+    expect([...bench.namedAgentIds]).toEqual(busy);
+  });
+
+  it("names nobody where the address asks for no bench", () => {
+    window.history.replaceState({}, "", "?other=1");
+
+    expect(officeBenchNamedAgentIds()).toBeNull();
   });
 
   it("has exactly one step with no script, and clamps a step index into that range", () => {

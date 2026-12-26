@@ -18,6 +18,7 @@ import {
 } from "@traycer/protocol/host/environment/arm-streams";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { PlainTerminalRecord } from "@traycer/protocol/host/terminal/plain-schemas";
+import { interleaveCommGraphFeeds } from "@/lib/comm-graph/comm-graph-events";
 import type { EnvironmentArmGraph } from "@/lib/comm-graph/compose-comm-graph-events";
 import {
   createEnvironmentArmLanes,
@@ -484,7 +485,10 @@ export function useEnvironmentArmGraphEvents(
   const states = useEnvironmentArmStates(graphLanes, specs, NO_GRAPH);
   return useMemo(
     () => ({
-      events: states.flatMap((state) => state.events),
+      events: interleaveCommGraphFeeds(
+        states.map((state) => state.events),
+        (event) => event.capturedAt,
+      ),
       historySettled: states.every((state) => state.history !== "pending"),
     }),
     [states],

@@ -1,3 +1,4 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
 import { OBLIQUE_CIVIC_KINDS } from "@/lib/comm-graph/office/__tests__/civic-rooms-expected";
@@ -105,8 +106,7 @@ const VIEWPORTS: ReadonlyArray<OfficeSize> = [
 function populationFor(epic: OfficeTestEpic): OfficePopulation {
   return partitionOfficePopulation({
     agents: epic.agents,
-    statusById: epic.statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(epic.statusById),
   });
 }
 
@@ -161,6 +161,7 @@ function sceneInputFor(args: {
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
+    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion: false,
@@ -673,8 +674,7 @@ describe("Building packing", () => {
       }));
       const renamedPartition = partitionOfficePopulation({
         agents: renamedAgents,
-        statusById: epic.statusById,
-        previous: partition,
+        namedAgentIds: busyAgentIds(epic.statusById),
       });
       scene.sync(
         sceneInputFor({
@@ -704,7 +704,6 @@ describe("Building packing", () => {
         source.agents.map((agent) => [agent.id, "working" as const]),
       ),
     };
-    const firstPartition = populationFor(base);
     const before = planBuilding(initialInput(base, VIEWPORTS[0]));
     const occupancy = new Map(
       [...before.desks.values()].map((desk) => [desk.seatId, desk.agentId]),
@@ -746,8 +745,7 @@ describe("Building packing", () => {
     };
     const afterPartition = partitionOfficePopulation({
       agents: grown.agents,
-      statusById: grown.statusById,
-      previous: firstPartition,
+      namedAgentIds: busyAgentIds(grown.statusById),
     });
     const after = planBuilding(
       inputForPartition(grown, afterPartition, VIEWPORTS[0], {
@@ -797,7 +795,7 @@ describe("Building packing", () => {
           if (!team.live) expectedCubbies.push(...team.memberAgentIds);
         }
         for (const solo of host.solos) {
-          if (!solo.hot) expectedCubbies.push(solo.agentId);
+          if (!solo.named) expectedCubbies.push(solo.agentId);
         }
       }
       const cubbies = [...layout.desks.values()]
@@ -892,47 +890,53 @@ describe("Building packing", () => {
     expect(after.stable).toBe(true);
   });
 
-  it("keeps cubby geometry across status flips and seats a hot child of a cold team", () => {
-    const base = makeTestEpic("one-team", 12, 1);
+  it("keeps cubby geometry across a status flip and takes a team a message names into a room", () => {
+    const base = makeTestEpic("one-team", 6, 1);
     const coldEpic: OfficeTestEpic = {
       agents: base.agents,
       statusById: new Map(base.agents.map((agent) => [agent.id, "idle"])),
     };
     const before = planBuilding(initialInput(coldEpic, VIEWPORTS[0]));
-    const flippedStatuses = new Map(coldEpic.statusById).set(
-      coldEpic.agents[2]?.id ?? "",
-      "working",
-    );
     const flipped: OfficeTestEpic = {
       agents: coldEpic.agents,
-      statusById: flippedStatuses,
+      statusById: new Map(coldEpic.statusById).set(
+        coldEpic.agents[2]?.id ?? "",
+        "working",
+      ),
     };
     const afterFlip = planBuilding(
-      inputFor(flipped, VIEWPORTS[0], {
+      inputForPartition(flipped, populationFor(coldEpic), VIEWPORTS[0], {
         previous: before,
         needsCapacity: [],
         occupancy: new Map(),
       }),
     );
     expectExistingDesksStable(before, afterFlip, 0);
+    const hqId = base.agents[0]?.id;
     for (const [agentId, desk] of before.desks) {
+      expect(desk.kind).toBe(agentId === hqId ? "desk" : "cubby");
       expect(afterFlip.desks.get(agentId)?.kind).toBe(desk.kind);
     }
 
     const appended = appendIdleAgent(coldEpic, coldEpic.agents[1]?.id ?? null);
-    const hotChild: OfficeTestEpic = {
+    const named: OfficeTestEpic = {
       agents: appended.agents,
-      statusById: new Map(appended.statusById).set("growth-12", "working"),
+      statusById: new Map(appended.statusById).set("growth-6", "working"),
     };
     const afterChild = planBuilding(
-      inputFor(hotChild, VIEWPORTS[0], {
+      inputFor(named, VIEWPORTS[0], {
         previous: before,
         needsCapacity: [],
         occupancy: new Map(),
       }),
     );
-    expectExistingDesksStable(before, afterChild, 0);
-    expect(afterChild.desks.get("growth-12")?.kind).toBe("desk");
+    const desks = [...afterChild.desks.values()];
+    expect(desks).toHaveLength(7);
+    expect(desks.every((desk) => desk.kind === "desk")).toBe(true);
+    const teamRooms = new Set(
+      desks.filter((desk) => desk.agentId !== hqId).map((desk) => desk.roomId),
+    );
+    expect(teamRooms.has(null)).toBe(false);
   });
 
   it("places a second host in an adjacent building and marks the skybridge", () => {

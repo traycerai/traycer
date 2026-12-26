@@ -2,6 +2,7 @@
  * Mission control plan: amphitheatre packing, growth, hosts, and the shared
  * layout invariants at the scales the fit estimates are quoted at.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import {
@@ -435,8 +436,7 @@ function planOffice(args: {
 }): Planned {
   const partition = partitionOfficePopulation({
     agents: args.agents,
-    statusById: args.statusById,
-    previous: args.previousPartition,
+    namedAgentIds: busyAgentIds(args.statusById),
   });
   const input: OfficePlanInput = {
     agents: args.agents,
@@ -982,6 +982,7 @@ function sceneInputFor(input: OfficePlanInput): OfficeSceneInput {
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
+    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion: false,
@@ -1072,8 +1073,7 @@ function grownFrom(
     agents,
     partition: partitionOfficePopulation({
       agents,
-      statusById: statuses,
-      previous: input.partition,
+      namedAgentIds: busyAgentIds(statuses),
     }),
     occupancy,
     needsCapacity: [],
@@ -1206,8 +1206,7 @@ function sceneAdvance(
     agents,
     partition: partitionOfficePopulation({
       agents,
-      statusById: statuses,
-      previous: input.partition,
+      namedAgentIds: busyAgentIds(statuses),
     }),
     occupancy: occupancyOf(previous),
     previous,
@@ -1260,7 +1259,7 @@ class CountingSeatMap extends Map<string, OfficeSeat> {
 }
 
 describe("mission-control cold-review findings", () => {
-  it("keeps the incumbent on the podium when an earlier HQ arrives from another host", () => {
+  it("gives the podium to an earlier HQ arriving from another host", () => {
     const fixture = makeTestEpic("many-roots", 2, 1);
     const agents = fixture.agents.map((agent, index) => ({
       ...agent,
@@ -1284,10 +1283,10 @@ describe("mission-control cold-review findings", () => {
     scene.sync({ ...sceneInputFor(next), reducedMotion: true });
     const layout = requireLayout(scene);
     expect(layout.desks.size).toBe(3);
-    expect(layout.desks.get(incumbent.id)?.seatId).toBe(
-      prior.desks.get(incumbent.id)?.seatId,
-    );
-    expect(layout.desks.get(arrival.id)?.seatId).not.toBe("-/0/hall/podium");
+    expect(prior.desks.get(incumbent.id)?.seatId).toBe("-/0/hall/podium");
+    expect(layout.desks.get(arrival.id)?.seatId).toBe("-/0/hall/podium");
+    expect(layout.desks.get(incumbent.id)?.kind).toBe("console");
+    expect(layout.desks.get(incumbent.id)?.seatId).not.toBe("-/0/hall/podium");
     expect(scene.locate(incumbent.id)).not.toEqual(scene.locate(arrival.id));
     expect(scene.locate(arrival.id)).not.toBeNull();
   });
@@ -1675,8 +1674,7 @@ describe("mission-control cold-review findings", () => {
       occupancy: new Map(),
       partition: partitionOfficePopulation({
         agents: next.agents,
-        statusById: statuses,
-        previous: next.partition,
+        namedAgentIds: busyAgentIds(statuses),
       }),
     });
     expect(statusOnly.seats.size).toBe(consumed.seats.size);

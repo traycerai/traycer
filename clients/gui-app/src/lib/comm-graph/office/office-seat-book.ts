@@ -192,10 +192,10 @@ export class OfficeSeatBook {
   /**
    * Take up a new layout.
    *
-   * An agent the book already knows keeps the seat it had, as long as that
-   * seat still exists - the plan was given `occupancy` and honoured it, so
-   * moving anybody here would be the book contradicting the plan it asked for.
-   * An agent it does not know takes the desk the plan assigned it.
+   * An agent keeps the seat it had unless the plan, which was given
+   * `occupancy`, moved it: out of the quiet stack and into its team's room, say,
+   * or into the corner office. An agent the book does not know takes the desk
+   * the plan assigned it.
    *
    * An UNSTABLE layout is the exception: Floor and Campus re-pack from
    * scratch, so `layout.desks` is the truth for everybody and the return value
@@ -604,11 +604,13 @@ export class OfficeSeatBook {
   }
 
   /**
-   * Known agents first, so an agent that stayed keeps its chair and an
-   * arrival is the one that has to go somewhere else. An arrival whose desk
-   * is already somebody's keeps no seat at all and lands in `needsCapacity`,
-   * which is the honest reading: the plan and the book disagreed, and the
-   * plan gets asked again rather than two people being sat in one chair.
+   * Whoever stays put first, so an agent that stayed keeps its chair and an
+   * arrival is the one that has to go somewhere else; then the desks the plan
+   * gives out, to arrivals and to the agents it moved. An arrival whose desk is
+   * already somebody's keeps no seat at all and lands in `needsCapacity`, which
+   * is the honest reading: the plan and the book disagreed, and the plan gets
+   * asked again rather than two people being sat in one chair. An agent the
+   * plan moved to such a desk stays where it is.
    *
    * A CLAIMED seat counts as taken before anything else is handed out, on an
    * unstable layout too. The plan was given `occupancy` and should not have
@@ -619,24 +621,27 @@ export class OfficeSeatBook {
   private reassign(layout: OfficeLayout): void {
     const taken = new Set<string>();
     for (const claim of this.claims.values()) taken.add(claim.seatId);
-    if (layout.stable) {
-      for (const agentId of this.known) {
-        const current = this.seatIdOf.get(agentId);
-        if (current !== undefined && layout.seats.has(current)) {
-          taken.add(current);
-          continue;
-        }
-        this.seatIdOf.delete(agentId);
-      }
-    } else {
-      this.seatIdOf.clear();
+    const before = new Map(layout.stable ? this.seatIdOf : []);
+    this.seatIdOf.clear();
+    const sit = (agentId: string, seatId: string | undefined): void => {
+      if (seatId === undefined || !layout.seats.has(seatId)) return;
+      this.seatIdOf.set(agentId, seatId);
+      taken.add(seatId);
+    };
+    for (const agentId of this.known) {
+      const current = before.get(agentId);
+      const desk = layout.desks.get(agentId);
+      if (desk === undefined || desk.seatId === current) sit(agentId, current);
     }
     for (const agentId of this.known) {
-      if (this.seatIdOf.has(agentId)) continue;
       const desk = layout.desks.get(agentId);
-      if (desk === undefined || taken.has(desk.seatId)) continue;
-      this.seatIdOf.set(agentId, desk.seatId);
-      taken.add(desk.seatId);
+      if (this.seatIdOf.has(agentId) || desk === undefined) continue;
+      if (!taken.has(desk.seatId)) sit(agentId, desk.seatId);
+    }
+    for (const agentId of this.known) {
+      const current = before.get(agentId);
+      if (this.seatIdOf.has(agentId) || current === undefined) continue;
+      if (!taken.has(current)) sit(agentId, current);
     }
   }
 
@@ -656,12 +661,18 @@ export class OfficeSeatBook {
     }
   }
 
-  /** A claim survives a re-plan only while its seat is still free to hold. */
+  /**
+   * A claim survives a re-plan only while its seat is still free to hold, and a
+   * wake's only while its agent has no desk of its own to work at.
+   */
   private dropStaleClaims(layout: OfficeLayout): void {
     const owners = new Map<string, string>();
     for (const [agentId, seatId] of this.seatIdOf) owners.set(seatId, agentId);
     for (const [agentId, claim] of Array.from(this.claims)) {
-      if (!layout.seats.has(claim.seatId)) {
+      const seat = layout.seats.get(claim.seatId);
+      const home = this.assignedSeat(agentId);
+      const housed = home !== null && home.kind !== "cubby";
+      if (seat === undefined || (housed && wantOfSeat(seat) === "desk")) {
         this.claims.delete(agentId);
         continue;
       }

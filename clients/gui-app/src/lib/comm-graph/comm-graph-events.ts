@@ -16,7 +16,7 @@ export type CommGraphEvent = EpicCommunicationGraphEvent & {
   readonly hostId: string;
   /** Canonical cloud identity. Absent only on the host-local plane. */
   readonly eventId?: string;
-  /** Cloud ingestion order. Timeline order remains capture time/origin/id. */
+  /** The cloud's own order within a feed, which is the order it plays in. */
   readonly ingestVersion?: number;
   /** Backlog rows render normally but never drive a live arrival pulse. */
   readonly historicalUpload?: boolean;
@@ -133,7 +133,9 @@ export interface CommGraphHostState {
 
 export interface CommGraphSnapshot {
   /**
-   * Every captured event across every subscribed host, ordered by timestamp.
+   * Every captured event across every subscribed host, in play order: the order
+   * each feed's rows reached the cloud. A row keeps its own capture time, which
+   * can be earlier than that of the row before it.
    *
    * RAW AND UNCOLLAPSED. Two rows that look alike are two rows: the log is an
    * append-only record of what the host observed, and nothing here may collapse
@@ -198,23 +200,38 @@ export function mergeCommGraphEvents(
 }
 
 /**
- * The array's total order, as a standalone key so a TIME CURSOR can be compared
- * against rows without being one. The timeline's cursor is exactly this triple
- * (see `comm-graph-timeline.ts`) - keeping one comparator is what guarantees
- * "everything at or before the cursor" and "the display order" can never
- * disagree.
+ * Several feeds of one task as one list, by capture time, with every feed's
+ * rows left in that feed's own order. Two feeds' versions cannot be compared,
+ * so a sort of all the rows would lose the order each feed came in.
  */
-export interface CommGraphSortKey {
-  readonly timestamp: number;
-  readonly hostId: string;
-  readonly id: number;
-  /** Present for cloud rows, whose origin sequence can legally be reused. */
-  readonly eventId?: string;
+export function interleaveCommGraphFeeds<Row>(
+  feeds: ReadonlyArray<ReadonlyArray<Row>>,
+  capturedAt: (row: Row) => number,
+): ReadonlyArray<Row> {
+  return feeds.reduce<ReadonlyArray<Row>>((merged, feed) => {
+    if (merged.length === 0) return feed;
+    if (feed.length === 0) return merged;
+    const rows: Row[] = [];
+    let taken = 0;
+    for (const row of merged) {
+      const before = capturedAt(row);
+      while (taken < feed.length && capturedAt(feed[taken]) < before) {
+        rows.push(feed[taken]);
+        taken += 1;
+      }
+      rows.push(row);
+    }
+    return rows.concat(feed.slice(taken));
+  }, []);
 }
 
-export function compareCommGraphSortKeys(
-  a: CommGraphSortKey,
-  b: CommGraphSortKey,
+/**
+ * By capture time: the order a conversation reads in, and the only one a
+ * host's own log has. The graph plays in the cloud's order instead.
+ */
+export function compareCommGraphEvents(
+  a: CommGraphEvent,
+  b: CommGraphEvent,
 ): number {
   if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
   if (a.hostId !== b.hostId) return a.hostId < b.hostId ? -1 : 1;
@@ -223,11 +240,4 @@ export function compareCommGraphSortKeys(
   const bEventId = b.eventId ?? "";
   if (aEventId === bEventId) return 0;
   return aEventId < bEventId ? -1 : 1;
-}
-
-export function compareCommGraphEvents(
-  a: CommGraphEvent,
-  b: CommGraphEvent,
-): number {
-  return compareCommGraphSortKeys(a, b);
 }

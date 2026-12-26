@@ -99,6 +99,9 @@ export interface CommGraphAggregatedEdge {
   readonly events: ReadonlyArray<CommGraphEvent>;
 }
 
+/** A pair and its rows, without what only its drawn edge says. */
+export type CommGraphPairRows = Omit<CommGraphAggregatedEdge, "hasOpenThread">;
+
 /**
  * Two ids as one key. The first one's length says where it ends, so no two
  * pairs share a key whatever characters their ids hold.
@@ -343,19 +346,71 @@ export function aggregateCommGraphNodeEdges(
   epicAgentIds: ReadonlySet<string>,
   nodeIds: ReadonlySet<string>,
 ): ReadonlyArray<CommGraphAggregatedEdge> {
+  return aggregateEdges(events, nodeIds, nodeEndsOf(epicAgentIds));
+}
+
+/** Reads the graph nodes a row runs between, `null` for an unknown agent. */
+function nodeEndsOf(
+  epicAgentIds: ReadonlySet<string>,
+): (event: CommGraphEvent) => CommGraphEventEnds {
   // Made once per agent, not per row: a play step folds every row again.
   const nodeIdByAgentId = new Map<string | null, string>();
   for (const agentId of epicAgentIds) {
     nodeIdByAgentId.set(agentId, commGraphAgentNodeId(agentId));
   }
-  return aggregateEdges(events, nodeIds, (event) =>
+  return (event) =>
     event.peerEpicId === null
       ? {
           senderAgentId: nodeIdByAgentId.get(event.senderAgentId) ?? null,
           receiverAgentId: nodeIdByAgentId.get(event.receiverAgentId) ?? null,
         }
-      : commGraphEventNodes(event, epicAgentIds),
-  );
+      : commGraphEventNodes(event, epicAgentIds);
+}
+
+/**
+ * The pair of this task's agents that `pairId` names, with every row of
+ * `events` between them, or `null` when there is none.
+ */
+export function commGraphPairRows(
+  events: ReadonlyArray<CommGraphEvent>,
+  epicAgentIds: ReadonlySet<string>,
+  pairId: string,
+): CommGraphPairRows | null {
+  const known = (id: string | null) =>
+    id !== null && epicAgentIds.has(id) ? id : null;
+  return pairRows(events, pairId, (event) => ({
+    senderAgentId: known(event.senderAgentId),
+    receiverAgentId: known(event.receiverAgentId),
+  }));
+}
+
+/** `commGraphPairRows` for a pair of the graph's nodes, stand-ins included. */
+export function commGraphNodePairRows(
+  events: ReadonlyArray<CommGraphEvent>,
+  epicAgentIds: ReadonlySet<string>,
+  pairId: string,
+): CommGraphPairRows | null {
+  return pairRows(events, pairId, nodeEndsOf(epicAgentIds));
+}
+
+function pairRows(
+  events: ReadonlyArray<CommGraphEvent>,
+  pairId: string,
+  endsOf: (event: CommGraphEvent) => CommGraphEventEnds,
+): CommGraphPairRows | null {
+  let ends: Pick<CommGraphPairRows, "agentAId" | "agentBId"> | null = null;
+  const rows: CommGraphEvent[] = [];
+  for (const event of events) {
+    const { receiverAgentId: receiver, senderAgentId: sender } = endsOf(event);
+    if (sender === null || receiver === null) continue;
+    if (commGraphPairId(sender, receiver) !== pairId) continue;
+    ends ??=
+      sender < receiver
+        ? { agentAId: sender, agentBId: receiver }
+        : { agentAId: receiver, agentBId: sender };
+    rows.push(event);
+  }
+  return ends === null ? null : { id: pairId, ...ends, events: rows };
 }
 
 /**

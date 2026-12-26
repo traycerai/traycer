@@ -9,18 +9,18 @@
  * the header: it restated what every row already says, and the counts are
  * readable off the rows themselves.
  *
- * Interleaving is free: the rows arrive in the merged array's order and the
- * aggregation appends in one pass, so a reply always sits after the request it
- * answers.
+ * Interleaving is free: the rows arrive in the merged array's order, so a reply
+ * always sits after the request it answers. They are every held row of the pair
+ * up to the cursor, also the ones older than what the graph draws.
  */
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphAgentLabel } from "@/lib/comm-graph/comm-graph-labels";
-import type { CommGraphAggregatedEdge } from "@/lib/comm-graph/comm-graph-model";
+import type { CommGraphPairRows } from "@/lib/comm-graph/comm-graph-model";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
 
 export interface CommGraphThreadPanelProps {
-  readonly edge: CommGraphAggregatedEdge;
-  /** The names of the edge's two ends, by the ids the edge gives them. */
+  readonly pair: CommGraphPairRows;
+  /** The names of the pair's two ends, by the ids the pair gives them. */
   readonly endNames: ReadonlyMap<string, string>;
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
@@ -46,7 +46,6 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
     canJump,
     canJumpToCreated,
     canJumpToSender,
-    edge,
     endNames,
     epicId,
     initialHistoryCaughtUp,
@@ -55,6 +54,7 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
     onJumpToCreated,
     onJumpToSender,
     onOpenAgentId,
+    pair,
   } = props;
   return (
     <CommGraphDetailPanel
@@ -62,13 +62,13 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
       testId="comm-graph-thread-panel"
       title={
         <>
-          {commGraphAgentLabel(edge.agentAId, endNames)}
+          {commGraphAgentLabel(pair.agentAId, endNames)}
           {" ⇄ "}
-          {commGraphAgentLabel(edge.agentBId, endNames)}
+          {commGraphAgentLabel(pair.agentBId, endNames)}
         </>
       }
       actions={null}
-      events={edge.events}
+      events={pair.events}
       initialHistoryCaughtUp={initialHistoryCaughtUp}
       epicId={epicId}
       agentNames={agentNames}

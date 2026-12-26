@@ -5,6 +5,7 @@
  * invariant this suite pins: "A first sync MATERIALIZES the floor as of the
  * cursor; it does not replay the row the cursor happens to be sitting on."
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { layoutOffice } from "@/lib/comm-graph/office/office-layout";
@@ -82,8 +83,7 @@ function sceneInput(
     statusById,
     partition: partitionOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: { width: 1040, height: 700 },
@@ -92,6 +92,7 @@ function sceneInput(
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
+    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion: false,
@@ -134,6 +135,7 @@ describe("OfficeScene replay", () => {
         agents: family,
         visibleAgentIds: new Set(["alpha"]),
         cursorMs: 5,
+        cursorIndex: 5,
       }),
     );
 
@@ -147,6 +149,7 @@ describe("OfficeScene replay", () => {
         agents: family,
         visibleAgentIds: new Set(["alpha"]),
         cursorMs: 5,
+        cursorIndex: 5,
       }),
     );
 
@@ -174,6 +177,7 @@ describe("OfficeScene replay", () => {
         agents: family,
         visibleAgentIds: midCursorIds,
         cursorMs: 200,
+        cursorIndex: 200,
       }),
     );
 
@@ -187,6 +191,7 @@ describe("OfficeScene replay", () => {
         agents: family,
         visibleAgentIds: midCursorIds,
         cursorMs: 200,
+        cursorIndex: 200,
       }),
     );
 
@@ -211,6 +216,7 @@ describe("OfficeScene replay", () => {
         agents: family,
         visibleAgentIds: new Set<string>(),
         cursorMs: 0,
+        cursorIndex: 0,
       }),
     );
 

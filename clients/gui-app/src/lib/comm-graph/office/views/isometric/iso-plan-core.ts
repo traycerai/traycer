@@ -983,10 +983,8 @@ export interface CityFrozen {
   readonly seatIdByAgentId: ReadonlyMap<string, string>;
   /** Storeys per seat, so the painter and `seatLift` agree on one number. */
   readonly storeysBySeatId: ReadonlyMap<string, number>;
-  /** Storeys per agent, FROZEN at first sight: activity never moves a roof. */
-  readonly storeysByAgentId: ReadonlyMap<string, number>;
   readonly spireSeatIds: ReadonlySet<string>;
-  /** `H`: the tallest tower plus whatever stands on it. */
+  /** `H`: the tallest tower there can be plus the spire on it. */
   readonly stackHeight: number;
 }
 

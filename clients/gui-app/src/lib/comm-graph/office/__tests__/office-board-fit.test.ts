@@ -6,6 +6,7 @@
  * view's real plan, so a fourth reproduction nobody thought to write down
  * cannot slip back in.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import {
@@ -124,8 +125,7 @@ function realBoardPlanFor(viewId: OfficeViewId): RealBoardPlan {
   const statusById = new Map(epic.statusById);
   const partition = partitionOfficePopulation({
     agents: epic.agents,
-    statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(statusById),
   });
   const layout = OFFICE_VIEWS[viewId].plan({
     agents: epic.agents,

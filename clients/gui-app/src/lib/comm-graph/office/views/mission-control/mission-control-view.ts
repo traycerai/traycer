@@ -14,6 +14,8 @@ export const MISSION_CONTROL_VIEW: OfficeView = {
   description:
     "Consoles in tiers facing the orchestrator at the podium; a team is a contiguous section with its lead on the aisle.",
   plan: planMissionControl,
+  owesPlan: null,
+  redress: null,
   measure: measureMissionControl,
   painter: MISSION_CONTROL_PAINTER,
 };

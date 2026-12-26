@@ -11,6 +11,7 @@
  * and that only works if the tint is actually drawn there in the per-frame
  * stream too, ground first.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import {
   partitionOfficePopulation,
@@ -41,8 +42,7 @@ const VIEWPORT: OfficeSize = { width: 1280, height: 700 };
 function populationFor(epic: OfficeTestEpic): OfficePopulation {
   return partitionOfficePopulation({
     agents: epic.agents,
-    statusById: epic.statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(epic.statusById),
   });
 }
 

@@ -6,6 +6,7 @@
  * a camera-only regression there cannot be mistaken for a projection defect
  * here, and vice versa.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
 import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
@@ -219,8 +220,7 @@ function realObliqueSigns(viewId: "towers" | "building") {
   const statusById = new Map(epic.statusById);
   const partition = partitionOfficePopulation({
     agents: epic.agents,
-    statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(statusById),
   });
   const layout = OFFICE_VIEWS[viewId].plan({
     agents: epic.agents,
@@ -1275,8 +1275,7 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
       const statusById = new Map(epic.statusById);
       const partition = partitionOfficePopulation({
         agents: epic.agents,
-        statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(statusById),
       });
       const layout = OFFICE_VIEWS[viewId].plan({
         agents: epic.agents,
@@ -1356,8 +1355,7 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
     const statusById = new Map(epic.statusById);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const layout = OFFICE_VIEWS.floor.plan({
       agents: epic.agents,
@@ -1410,8 +1408,7 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
       const statusById = new Map(epic.statusById);
       const partition = partitionOfficePopulation({
         agents: epic.agents,
-        statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(statusById),
       });
       const layout = OFFICE_VIEWS.building.plan({
         agents: epic.agents,
@@ -1482,8 +1479,7 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
     const statusById = new Map(epic.statusById);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const layout = OFFICE_VIEWS.building.plan({
       agents: epic.agents,
@@ -1856,8 +1852,7 @@ describe("officeCivicSignText - the civic counter ladder", () => {
     const statusById = new Map(epic.statusById);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const layout = OFFICE_VIEWS.floor.plan({
       agents: epic.agents,
@@ -1901,8 +1896,7 @@ describe("officeCivicSignText - the civic counter ladder", () => {
     const statusById = new Map(epic.statusById);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const layout = OFFICE_VIEWS.floor.plan({
       agents: epic.agents,
@@ -2448,8 +2442,7 @@ describe("officeSignsToDraw - a civic sign's mount follows its room's enclosure"
     const statusById = new Map(epic.statusById);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const layout = OFFICE_VIEWS.floor.plan({
       agents: epic.agents,
@@ -2565,8 +2558,7 @@ describe("officeSignsToDraw - every non-civic sign kind mounts on a wall", () =>
     const floorStatusById = new Map(floorEpic.statusById);
     const floorPartition = partitionOfficePopulation({
       agents: floorEpic.agents,
-      statusById: floorStatusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(floorStatusById),
     });
     const floorLayout = OFFICE_VIEWS.floor.plan({
       agents: floorEpic.agents,
@@ -2711,8 +2703,7 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
     const statusById = new Map(epic.statusById);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const layout = OFFICE_VIEWS[viewId].plan({
       agents: epic.agents,

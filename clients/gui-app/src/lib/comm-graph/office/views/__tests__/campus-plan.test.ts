@@ -1,3 +1,4 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
@@ -85,8 +86,7 @@ function inputFor(
   const epic = makeTestEpic(shape, n, 1);
   const partition = partitionOfficePopulation({
     agents: epic.agents,
-    statusById: epic.statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(epic.statusById),
   });
   // Vary activity so the same fixture doubles for City's height tests too, and
   // so nothing about Campus's own plan accidentally depends on it being zero.
@@ -360,8 +360,7 @@ function sceneInputFor(
     statusById,
     partition: partitionOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: VIEWPORT_1280,
@@ -370,6 +369,7 @@ function sceneInputFor(
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
+    cursorIndex: null,
     clockMs: 0,
     // Idle wandering is a LIVE, PAUSED-PLAYBACK behaviour: `errandMustEnd`
     // and `updateErrandStarts` both refuse to run one while `playing` is
@@ -713,8 +713,7 @@ describe("planCampus", () => {
     const epic = makeTestEpic("triage", 61, 1);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById: epic.statusById,
-      previous: first.partition,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     const secondInput: OfficePlanInput = {
       ...first,
@@ -1623,8 +1622,7 @@ describe("planCampus", () => {
     for (const agent of agents) statusById.set(agent.id, "working");
     const partition = partitionOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const activityById = new Map<string, number>();
     for (const agent of agents) activityById.set(agent.id, 0);

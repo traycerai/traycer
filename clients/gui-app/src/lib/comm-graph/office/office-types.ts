@@ -589,14 +589,10 @@ export interface OfficeCivicRoom {
   readonly civicRoomId: string;
   readonly kind: OfficeCivicKind;
   /**
-   * Outer bounds, INCLUDING this room's own walls WHERE IT HAS THEM - which is
-   * `enclosure`'s answer and not this field's.
-   *
-   * This doc used to promise the walls outright, "like an amenity's". Measured
-   * across the five views that plan civic rooms, that is true of four of the
-   * twenty rooms: the Floor's infirmary and waiting room, Campus's sick bay and
-   * records hut. The other sixteen are a counter, a bench row, a door or an
-   * area of a hall, and their bounds are the furniture's extent.
+   * Outer bounds. A walled room's include its own walls: the Floor's infirmary
+   * and waiting room, Campus's sick bay and records hut, City's hospital and
+   * warehouse. Any other room is a counter, a bench row, a door or an area of a
+   * hall, and its bounds are the furniture's extent. `enclosure` says which.
    */
   readonly bounds: OfficeTileRect;
   /**
@@ -1044,9 +1040,9 @@ export type OfficeAgentStatus =
   | "idle";
 
 export interface OfficeSceneInput {
-  /** EVERY agent in the epic; the layout runs over the full set. */
+  /** Every agent with a place; the layout runs over the full set. */
   readonly agents: ReadonlyArray<OfficeAgentInput>;
-  /** Agents that exist as of the time cursor; only these have a character. */
+  /** The ones shown as of the cursor; only these have a character. */
   readonly visibleAgentIds: ReadonlySet<string>;
   readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
   /**
@@ -1072,10 +1068,16 @@ export interface OfficeSceneInput {
   /** Milliseconds one playback step lasts at the current speed; envelopes fit inside it. */
   readonly stepMs: number;
   /**
-   * The cursor row's capture time, or `null` while live. Decides which agents
+   * The time the picture stands at, or `null` while live. Decides which agents
    * count as archived AS OF the floor being shown; live compares against now.
    */
   readonly cursorMs: number | null;
+  /**
+   * The cursor's place among the rows in play order, or `null` while live. What
+   * tells a step forward from a step back, which times cannot: rows play in the
+   * order they reached the cloud.
+   */
+  readonly cursorIndex: number | null;
   /** What the wall clock shows: the cursor time during replay, local time while live. */
   readonly clockMs: number;
   /**
@@ -1093,12 +1095,10 @@ export interface OfficeSceneInput {
    * its own.
    *
    * An explicit view draws before this is true, because an office is a drawing
-   * of the agent list and the events only say who among them is busy. What it
-   * draws meanwhile is provisional: every status is the one the epic already
-   * knew, so teams read cold and their members are planned into the quiet
-   * cubbies. The scene watches this go true and re-plans once from the settled
-   * partition (`adoptLayout`'s third trigger), because the agent set has not
-   * changed and a status flip alone deliberately never re-plans.
+   * of the agent list and the events only say who among them talks. What it
+   * draws meanwhile is provisional: few messages name anybody yet, so teams are
+   * planned into the quiet cubbies. The scene watches this go true and re-plans
+   * once, from scratch, from the settled partition (`adoptLayout`).
    *
    * An INPUT and not a method: a transition the scene reads for itself, beside
    * the cursor rewind and the motion change, cannot be called in the wrong

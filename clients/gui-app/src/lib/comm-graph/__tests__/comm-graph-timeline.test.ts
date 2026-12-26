@@ -1,16 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  compareCommGraphEvents,
   mergeCommGraphEvents,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
+import { commGraphPairId } from "@/lib/comm-graph/comm-graph-model";
 import {
-  commGraphPairId,
-  type CommGraphAgentNode,
-} from "@/lib/comm-graph/comm-graph-model";
-import {
-  commGraphAgentIdsAsOfCursor,
-  commGraphCreationCursorByAgentId,
   commGraphCursorForEvent,
   commGraphEventsAsOfCursor,
   commGraphNodePulse,
@@ -42,45 +36,6 @@ function a2a(
   };
 }
 
-function created(
-  overrides: Partial<CommGraphEvent> & {
-    readonly id: number;
-    readonly timestamp: number;
-  },
-): CommGraphEvent {
-  return {
-    hostId: "host-a",
-    kind: "agent_created",
-    senderAgentId: "a",
-    receiverAgentId: "b",
-    responseId: null,
-    inReplyTo: null,
-    expectReply: null,
-    messageText: null,
-    noticeReason: null,
-    originKind: null,
-    originChatId: null,
-    originRefId: null,
-    peerEpicId: null,
-    ...overrides,
-  };
-}
-
-function agent(id: string, createdAt: number): CommGraphAgentNode {
-  return {
-    id,
-    kind: "chat",
-    name: id,
-    hostId: "host-a",
-    parentId: null,
-    harnessId: null,
-    model: null,
-    archivedAt: null,
-    archived: false,
-    createdAt,
-  };
-}
-
 const VISIBLE = new Set(["a", "b"]);
 
 describe("commGraphEventsAsOfCursor", () => {
@@ -90,6 +45,17 @@ describe("commGraphEventsAsOfCursor", () => {
       a2a({ id: 2, timestamp: 20 }),
     ];
     expect(commGraphEventsAsOfCursor(events, null)).toBe(events);
+  });
+
+  it("returns the whole array for a cursor on its last row", () => {
+    const events = [
+      a2a({ id: 1, timestamp: 10 }),
+      a2a({ id: 2, timestamp: 20 }),
+    ];
+
+    expect(
+      commGraphEventsAsOfCursor(events, commGraphCursorForEvent(events[1])),
+    ).toBe(events);
   });
 
   it("includes the cursor row and everything before it", () => {
@@ -143,50 +109,27 @@ describe("commGraphEventsAsOfCursor", () => {
     expect(asOf[asOf.length - 1].id).toBe(2);
   });
 
-  it("orders the same way the merged array is sorted", () => {
+  it("ends at the cursor's row in the array's order, whatever the rows' times", () => {
     const events = [
-      a2a({ id: 2, timestamp: 20, hostId: "host-b" }),
-      a2a({ id: 9, timestamp: 20, hostId: "host-a" }),
-    ].sort(compareCommGraphEvents);
+      a2a({ id: 1, timestamp: 30 }),
+      a2a({ id: 2, timestamp: 10 }),
+      a2a({ id: 3, timestamp: 20 }),
+    ];
     const asOf = commGraphEventsAsOfCursor(
       events,
-      commGraphCursorForEvent(events[0]),
+      commGraphCursorForEvent(events[1]),
     );
-    expect(asOf).toHaveLength(1);
-    expect(asOf[0]).toBe(events[0]);
-  });
-});
-
-describe("commGraphAgentIdsAsOfCursor", () => {
-  it("shows every agent when live", () => {
-    const agents = [agent("a", 10), agent("b", 500)];
-    expect(
-      [...commGraphAgentIdsAsOfCursor(agents, null, new Map())].sort(),
-    ).toEqual(["a", "b"]);
+    expect(asOf.map((event) => event.id)).toEqual([1, 2]);
   });
 
-  it("reveals an agent only at its createdAt", () => {
-    const agents = [agent("a", 10), agent("b", 500)];
-    const cursor = commGraphCursorForEvent(a2a({ id: 1, timestamp: 100 }));
-    expect([...commGraphAgentIdsAsOfCursor(agents, cursor, new Map())]).toEqual(
-      ["a"],
-    );
-  });
-
-  it("does not reveal an agent before its same-millisecond creation row", () => {
-    const agents = [agent("a", 10), agent("b", 500)];
+  it("returns every row while the cursor's row is not among them", () => {
     const events = [
-      a2a({ id: 1, timestamp: 500 }),
-      created({ id: 2, timestamp: 500 }),
+      a2a({ id: 1, timestamp: 10 }),
+      a2a({ id: 3, timestamp: 30 }),
     ];
+    const absent = commGraphCursorForEvent(a2a({ id: 2, timestamp: 20 }));
 
-    expect([
-      ...commGraphAgentIdsAsOfCursor(
-        agents,
-        commGraphCursorForEvent(events[0]),
-        commGraphCreationCursorByAgentId(events),
-      ),
-    ]).toEqual(["a"]);
+    expect(commGraphEventsAsOfCursor(events, absent)).toBe(events);
   });
 });
 
@@ -210,17 +153,24 @@ describe("nextCommGraphTimelineEvent", () => {
     ).toBeNull();
   });
 
-  it("steps over a row that was merged in behind the cursor", () => {
+  it("steps in the array's order onto an older row", () => {
     const events = [
       a2a({ id: 1, timestamp: 10 }),
-      a2a({ id: 2, timestamp: 20 }),
-      a2a({ id: 3, timestamp: 30 }),
+      a2a({ id: 2, timestamp: 30 }),
+      a2a({ id: 3, timestamp: 20 }),
     ];
     const next = nextCommGraphTimelineEvent(
       events,
       commGraphCursorForEvent(events[1]),
     );
     expect(next?.id).toBe(3);
+  });
+
+  it("has no step while the cursor's row is not there", () => {
+    const events = [a2a({ id: 1, timestamp: 10 })];
+    const absent = commGraphCursorForEvent(a2a({ id: 2, timestamp: 5 }));
+
+    expect(nextCommGraphTimelineEvent(events, absent)).toBeNull();
   });
 });
 

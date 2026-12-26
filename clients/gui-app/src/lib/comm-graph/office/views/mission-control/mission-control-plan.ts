@@ -362,22 +362,6 @@ function podiumAgentId(
   return best === null ? null : best.id;
 }
 
-function incumbentPodiumId(
-  input: OfficePlanInput,
-  byId: ReadonlyMap<string, OfficeAgentInput>,
-): string | null {
-  const occupied = input.occupancy.get(podiumSeatId());
-  if (occupied !== undefined && byId.has(occupied)) return occupied;
-  const previous = input.previous;
-  if (previous !== null) {
-    for (const desk of previous.desks.values()) {
-      if (desk.seatId !== podiumSeatId()) continue;
-      if (byId.has(desk.agentId)) return desk.agentId;
-    }
-  }
-  return podiumAgentId(input.partition, byId);
-}
-
 function placementsFor(
   input: OfficePlanInput,
   hqId: string | null,
@@ -643,12 +627,6 @@ function fillPacked(
   return true;
 }
 
-function occupiedAgentIds(
-  occupancy: ReadonlyMap<string, string>,
-): ReadonlySet<string> {
-  return new Set(occupancy.values());
-}
-
 function appendTiersUntil(counts: number[], needed: number): void {
   let capacity = 0;
   for (const count of counts) capacity += count;
@@ -718,70 +696,48 @@ function consoleIndexFromSeatId(seatId: string): number | null {
   return index;
 }
 
+/** Everybody the last plan's consoles leave standing. */
 function collectArrivals(
   input: OfficePlanInput,
-  byId: ReadonlyMap<string, OfficeAgentInput>,
-  hqId: string | null,
+  takenAgents: ReadonlySet<string>,
 ): ReadonlyArray<OfficeAgentInput> {
-  const spokenFor = occupiedAgentIds(input.occupancy);
-  const arrivals: OfficeAgentInput[] = [];
-  for (const agent of input.agents) {
-    if (agent.id === hqId) continue;
-    if (spokenFor.has(agent.id)) continue;
-    arrivals.push(agent);
-  }
-  for (const agentId of input.needsCapacity) {
-    if (agentId === hqId) continue;
-    if (spokenFor.has(agentId)) continue;
-    if (arrivals.some((agent) => agent.id === agentId)) continue;
-    const agent = byId.get(agentId);
-    if (agent !== undefined) arrivals.push(agent);
-  }
-  return arrivals;
+  return input.agents.filter((agent) => !takenAgents.has(agent.id));
 }
 
-function pinOccupancy(
+/**
+ * Gives the consoles back to the people who have them: by the seat book first,
+ * then by the last plan, which knows somebody who is back after a while away.
+ *
+ * Whoever has the podium gets no console, and whoever just lost it had none, so
+ * that agent is left standing for the arrivals' pass.
+ *
+ * Answers everybody who is seated, the podium included.
+ */
+function pinConsoles(
   input: OfficePlanInput,
-  byId: ReadonlyMap<string, OfficeAgentInput>,
+  hqId: string | null,
   fills: SlotFill[],
-): void {
-  for (const [seatId, agentId] of input.occupancy) {
-    if (!byId.has(agentId)) continue;
+): Set<string> {
+  const present = agentsById(input.agents);
+  const taken = new Set(hqId === null ? [] : [hqId]);
+  const pin = (agentId: string, seatId: string): void => {
     const index = consoleIndexFromSeatId(seatId);
-    if (index === null || index >= fills.length) continue;
+    if (index === null || index >= fills.length) return;
+    if (!present.has(agentId) || taken.has(agentId)) return;
+    if (fills[index].agentId !== null) return;
     fills[index] = {
       agentId,
       teamId: teamOfAgent(input, agentId),
       hostId: hostOfAgent(input, agentId),
       reserveForTeamId: null,
     };
+    taken.add(agentId);
+  };
+  for (const [seatId, agentId] of input.occupancy) pin(agentId, seatId);
+  for (const desk of input.previous?.desks.values() ?? []) {
+    pin(desk.agentId, desk.seatId);
   }
-}
-
-/**
- * Keep last plan's assignments when occupancy is empty (a status-only replan
- * still passes `previous`). Occupancy wins where it already named a seat.
- */
-function pinPreviousDesks(
-  previousLayout: OfficeLayout | null,
-  input: OfficePlanInput,
-  byId: ReadonlyMap<string, OfficeAgentInput>,
-  fills: SlotFill[],
-): void {
-  if (previousLayout === null) return;
-  for (const desk of previousLayout.desks.values()) {
-    if (desk.kind !== "console") continue;
-    if (!byId.has(desk.agentId)) continue;
-    const index = consoleIndexFromSeatId(desk.seatId);
-    if (index === null || index >= fills.length) continue;
-    if (fills[index].agentId !== null) continue;
-    fills[index] = {
-      agentId: desk.agentId,
-      teamId: teamOfAgent(input, desk.agentId),
-      hostId: hostOfAgent(input, desk.agentId),
-      reserveForTeamId: null,
-    };
-  }
+  return taken;
 }
 
 function copyPreviousEmptyHosts(
@@ -1133,21 +1089,14 @@ function packFromPrevious(
   input: OfficePlanInput,
   previous: MissionControlFrozen,
 ): Packing {
-  const byId = agentsById(input.agents);
-  const hqId = incumbentPodiumId(input, byId);
+  const hqId = podiumAgentId(input.partition, agentsById(input.agents));
   const counts = [...previous.tierSeatCounts];
   const centerCol = previous.centerCol;
-  const arrivals = collectArrivals(input, byId, hqId);
 
   const slots = [...buildSlots(counts, centerCol)];
   const fills = emptyFills(slots.length);
-  pinOccupancy(input, byId, fills);
-  pinPreviousDesks(input.previous, input, byId, fills);
-
-  const takenAgents = new Set<string>();
-  for (const fill of fills) {
-    if (fill.agentId !== null) takenAgents.add(fill.agentId);
-  }
+  const takenAgents = pinConsoles(input, hqId, fills);
+  const arrivals = collectArrivals(input, takenAgents);
   const reserveByTeam = restoreTeamReserves(previous, fills);
   copyPreviousEmptyHosts(input.previous, fills);
   const established = establishedTeamIds(input, previous);

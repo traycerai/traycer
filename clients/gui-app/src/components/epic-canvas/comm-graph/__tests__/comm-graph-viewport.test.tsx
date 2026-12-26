@@ -96,19 +96,25 @@ const STATIC_CANVAS: RenderCanvasOptions = { playing: false, pulse: null };
 
 /** What the canvas draws from: the agents and the rows behind them. */
 interface CanvasGraph {
+  /** Every agent of the task, with a place or not. */
+  readonly epicAgents: ReadonlyArray<CommGraphAgentNode>;
   readonly agents: ReadonlyArray<CommGraphAgentNode>;
   readonly agentIds: ReadonlySet<string>;
   /** Rows up to the cursor. */
   readonly events: ReadonlyArray<CommGraphEvent>;
-  /** Rows past the cursor too. */
-  readonly allEvents: ReadonlyArray<CommGraphEvent>;
+  /** Rows just ahead of the cursor too. */
+  readonly placedEvents: ReadonlyArray<CommGraphEvent>;
+  /** Every held row up to the cursor, older than the drawn ones too. */
+  readonly asOfEvents: ReadonlyArray<CommGraphEvent>;
 }
 
 const LONE_AGENT_GRAPH: CanvasGraph = {
+  epicAgents: [AGENT],
   agents: [AGENT],
   agentIds: new Set([AGENT.id]),
   events: [],
-  allEvents: [],
+  placedEvents: [],
+  asOfEvents: [],
 };
 
 function canvas(view: CommGraphTileViewState, options: RenderCanvasOptions) {
@@ -124,10 +130,14 @@ function graphCanvas(
     <CommGraphCanvas
       epicId="epic-1"
       tileInstanceId="comm-graph-instance-1"
+      epicAgents={graph.epicAgents}
       agents={graph.agents}
       agentIds={graph.agentIds}
       events={graph.events}
-      allEvents={graph.allEvents}
+      placedEvents={graph.placedEvents}
+      asOfEvents={graph.asOfEvents}
+      asOfMs={null}
+      cursorIndex={null}
       hosts={[]}
       initialHistoryCaughtUp={false}
       playing={options.playing}
@@ -478,16 +488,18 @@ const FOREIGN_NODE_ID = commGraphPeerTaskStubs(
   new Set(["a"]),
 )[0].nodeId;
 
-/** The graph with the cursor after `events`, in a feed holding `allEvents`. */
+/** The graph with the cursor after `events` and `placedEvents` in reach. */
 function stepGraph(
   events: ReadonlyArray<CommGraphEvent>,
-  allEvents: ReadonlyArray<CommGraphEvent>,
+  placedEvents: ReadonlyArray<CommGraphEvent>,
 ): CanvasGraph {
   return {
+    epicAgents: STEP_AGENTS,
     agents: STEP_AGENTS,
     agentIds: new Set(STEP_AGENTS.map((agent) => agent.id)),
     events,
-    allEvents,
+    placedEvents,
+    asOfEvents: events,
   };
 }
 
@@ -539,7 +551,8 @@ describe("CommGraphCanvas playback steps", () => {
     expect(positionsOf(drawn)).toEqual(before);
 
     // The premise: a layout of the early rows alone places these elsewhere.
-    result.rerender(stepCanvas(stepGraph(early, early), null));
+    result.unmount();
+    render(stepCanvas(stepGraph(early, early), null));
     expect(positionsOf(drawn)).not.toEqual(before);
   });
 
@@ -705,6 +718,207 @@ describe("CommGraphCanvas playback steps", () => {
 
     result.rerender(drawCanvas(graph.agentIds));
     expect(screen.getByTestId("comm-graph-agent-panel")).toBeDefined();
+  });
+});
+
+/** `stepGraph` without the agent `id` and the rows that name it. */
+function stepGraphWithout(
+  id: string,
+  events: ReadonlyArray<CommGraphEvent>,
+): CanvasGraph {
+  const left = events.filter(
+    (event) => event.senderAgentId !== id && event.receiverAgentId !== id,
+  );
+  const agents = STEP_AGENTS.filter((agent) => agent.id !== id);
+  return {
+    ...stepGraph(left, left),
+    agents,
+    agentIds: new Set(agents.map((agent) => agent.id)),
+  };
+}
+
+describe("CommGraphCanvas places", () => {
+  const events = [
+    message(1, "a", "b"),
+    message(2, "b", "c"),
+    message(3, "c", "d"),
+  ];
+  const ALL_IDS = ["agent:a", "agent:b", "agent:c", "agent:d"];
+  const STAYING_IDS = ["agent:a", "agent:b", "agent:c"];
+
+  it("moves nobody when an agent leaves, and gives it its place back", () => {
+    const layout = vi.spyOn(dagre, "layout");
+    const result = render(stepCanvas(stepGraph(events, events), null));
+    const before = positionsOf(ALL_IDS);
+    const staying = positionsOf(STAYING_IDS);
+    layout.mockClear();
+
+    result.rerender(stepCanvas(stepGraphWithout("d", events), null));
+    expect(Array.from(drawnNodes().keys())).toEqual(STAYING_IDS);
+    expect(positionsOf(STAYING_IDS)).toEqual(staying);
+
+    result.rerender(stepCanvas(stepGraph(events, events), null));
+    expect(positionsOf(ALL_IDS)).toEqual(before);
+    expect(layout).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      arrival: "a new agent",
+      from: stepGraphWithout("d", events),
+      to: stepGraph(events.slice(0, 2), events.slice(0, 2)),
+    },
+    {
+      arrival: "a new parent",
+      from: stepGraph(events, events),
+      to: {
+        ...stepGraph(events, events),
+        agents: STEP_AGENTS.map((agent) =>
+          agent.id === "d" ? { ...agent, parentId: "a" } : agent,
+        ),
+      },
+    },
+  ])("makes one new layout for $arrival", ({ from, to }) => {
+    const layout = vi.spyOn(dagre, "layout");
+    const result = render(stepCanvas(from, null));
+    layout.mockClear();
+
+    result.rerender(stepCanvas(to, null));
+
+    expect(layout).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CommGraphCanvas panels past the picture", () => {
+  const older = message(1, "a", "b");
+  const fromWorker = message(2, "c", "a");
+  const newer = message(3, "a", "b");
+  // The picture starts after the two first rows, and has let go of `c`.
+  const graph: CanvasGraph = {
+    ...stepGraphWithout("c", [newer]),
+    asOfEvents: [older, fromWorker, newer],
+  };
+
+  function panelCanvas(
+    next: CanvasGraph,
+    onOpenAgent: (agent: CommGraphAgentNode) => void,
+  ) {
+    return (
+      <WithTestQueryClient>
+        <TooltipProvider>
+          <CommGraphCanvas
+            epicId="epic-1"
+            tileInstanceId="comm-graph-instance-1"
+            epicAgents={next.epicAgents}
+            agents={next.agents}
+            agentIds={next.agentIds}
+            events={next.events}
+            placedEvents={next.placedEvents}
+            asOfEvents={next.asOfEvents}
+            asOfMs={null}
+            cursorIndex={null}
+            hosts={[]}
+            initialHistoryCaughtUp
+            playing={false}
+            pulse={null}
+            pulseKey={null}
+            modeToggle={null}
+            view={GRAPH_DEFAULT_VIEW}
+            onCameraChange={vi.fn()}
+            canOpenAgentForEvent={() => true}
+            canJump={() => false}
+            onJump={vi.fn()}
+            canJumpToSender={() => false}
+            onJumpToSender={vi.fn()}
+            canJumpToCreated={() => false}
+            onJumpToCreated={vi.fn()}
+            onOpenAgent={onOpenAgent}
+          />
+        </TooltipProvider>
+      </WithTestQueryClient>
+    );
+  }
+
+  function renderPanels(onOpenAgent: (agent: CommGraphAgentNode) => void) {
+    return render(panelCanvas(graph, onOpenAgent));
+  }
+
+  function listedRows(): ReadonlyArray<string | undefined> {
+    return screen
+      .getAllByTestId(/^comm-graph-detail-row-host-1-\d+$/u)
+      .map((element) => element.dataset.testid);
+  }
+
+  function openAgentPanel(id: string): void {
+    const data = drawnNodes().get(`agent:${id}`)?.data;
+    if (data?.variant !== "agent") throw new Error("Expected the agent");
+    act(() => data.onSelect(id));
+  }
+
+  it("lists every held message of an agent, and opens a worker no longer drawn", () => {
+    const onOpenAgent = vi.fn<(agent: CommGraphAgentNode) => void>();
+    renderPanels(onOpenAgent);
+    expect(drawnNodes().has("agent:c")).toBe(false);
+
+    openAgentPanel("a");
+
+    expect(listedRows()).toEqual([
+      "comm-graph-detail-row-host-1-1",
+      "comm-graph-detail-row-host-1-2",
+      "comm-graph-detail-row-host-1-3",
+    ]);
+    fireEvent.click(screen.getByTestId("comm-graph-detail-host-1-2-sender"));
+    expect(onOpenAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c" }),
+    );
+  });
+
+  it("lists every held message of a pair", () => {
+    renderPanels(vi.fn());
+    const data = drawnEdges().get(commGraphPairId("agent:a", "agent:b"))?.data;
+    if (data === undefined) throw new Error("Expected the pair's edge");
+
+    act(() => data.onSelect(data.edgeId));
+
+    expect(listedRows()).toEqual([
+      "comm-graph-detail-row-host-1-1",
+      "comm-graph-detail-row-host-1-3",
+    ]);
+  });
+
+  it("keeps a pair's panel once the picture lets one end go, and opens that agent from it", () => {
+    const onOpenAgent = vi.fn<(agent: CommGraphAgentNode) => void>();
+    const shownAll = stepGraph([older, fromWorker], [older, fromWorker]);
+    const drawCanvas = (next: CanvasGraph) => panelCanvas(next, onOpenAgent);
+    const result = render(drawCanvas(shownAll));
+    const data = drawnEdges().get(commGraphPairId("agent:a", "agent:c"))?.data;
+    if (data === undefined) throw new Error("Expected the pair's edge");
+    act(() => data.onSelect(data.edgeId));
+
+    result.rerender(drawCanvas(graph));
+
+    expect(drawnNodes().has("agent:c")).toBe(false);
+    expect(listedRows()).toEqual(["comm-graph-detail-row-host-1-2"]);
+    fireEvent.click(screen.getByTestId("comm-graph-detail-host-1-2-sender"));
+    expect(onOpenAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "c" }),
+    );
+  });
+
+  it("keeps the panel of an agent the picture let go of while it has messages", () => {
+    const shownAll = stepGraph([older, fromWorker], [older, fromWorker]);
+    const drawCanvas = (next: CanvasGraph) => (
+      <WithTestQueryClient>
+        <TooltipProvider>{stepCanvas(next, null)}</TooltipProvider>
+      </WithTestQueryClient>
+    );
+    const result = render(drawCanvas(shownAll));
+    openAgentPanel("c");
+
+    result.rerender(drawCanvas(graph));
+
+    expect(screen.getByTestId("comm-graph-agent-panel")).toBeDefined();
+    expect(listedRows()).toEqual(["comm-graph-detail-row-host-1-2"]);
   });
 });
 

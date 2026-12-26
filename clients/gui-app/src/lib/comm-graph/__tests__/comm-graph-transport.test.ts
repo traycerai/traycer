@@ -123,6 +123,28 @@ describe("commGraphTransportTrack", () => {
     expect(tight.offsets).toEqual([0, 10, 20]);
   });
 
+  it("keeps the play order over rows older than the one before them", () => {
+    const swapped = [
+      event({ id: 1, timestamp: 1_000 }),
+      event({ id: 2, timestamp: 5_000 }),
+      event({ id: 3, timestamp: 2_000 }),
+      event({ id: 4, timestamp: 6_000 }),
+    ];
+
+    const track = trackFor(swapped);
+
+    // The older row takes no track; the steps either side cost one each.
+    expect(track.offsets).toEqual([
+      0,
+      BASE_STEP_MS,
+      BASE_STEP_MS,
+      BASE_STEP_MS * 2,
+    ]);
+    expect(
+      commGraphTransportMarkers(swapped, track).map((marker) => marker.key),
+    ).toEqual(["host-a:1", "host-a:2", "host-a:3", "host-a:4"]);
+  });
+
   it("is null for an empty log, rather than an invented axis", () => {
     expect(commGraphTransportTrack([])).toBeNull();
   });
@@ -478,15 +500,11 @@ describe("commGraphCursorIndex", () => {
     ).toBe(1);
   });
 
-  it("resolves a cursor naming an absent row to the as-of row", () => {
-    // Matches the as-of projection rather than reporting "not found".
-    expect(
-      commGraphCursorIndex(EVENTS, {
-        timestamp: 2_500,
-        hostId: "host-a",
-        id: 99,
-      }),
-    ).toBe(1);
+  it("reads a cursor naming an absent row as live", () => {
+    const absent = { timestamp: 2_500, hostId: "host-a", id: 99 };
+
+    expect(commGraphCursorIndex(EVENTS, absent)).toBe(2);
+    expect(commGraphCursorAtEnd(EVENTS, absent)).toBe(true);
   });
 
   it("is -1 only for an empty log", () => {

@@ -1129,6 +1129,8 @@ export const CAMPUS_VIEW: OfficeView = {
   description:
     "A cabin per team, low on grass and seen from the corner; the desks inside are drawn, and a team too big for one cabin takes a second.",
   plan: planCampus,
+  owesPlan: null,
+  redress: null,
   measure: measureCampus,
   painter: ISO_PAINTER,
 };

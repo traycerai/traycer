@@ -7,8 +7,8 @@
  * CANVAS PLUS TRANSPORT. The graph fills the tile and a media-player bar is
  * docked under it: play/pause, speed, and a scrubber whose track carries one
  * marker per captured event. The bar gets the FULL merged array while the canvas
- * gets the as-of-cursor prefix - the track spans everything captured, the graph
- * shows everything up to the playhead.
+ * gets the picture at the playhead (`comm-graph-picture.ts`), which is drawn from
+ * the newest messages up to it.
  *
  * The cursor itself is per-epic shared state, so closing and reopening the tile
  * does not rewind the epic's playback position.
@@ -274,15 +274,17 @@ function EmptyCommGraph(props: { readonly tileInstanceId: string }) {
 export function CommGraphTile(props: CommGraphTileProps) {
   const { node, viewTabId } = props;
   // Only the office draws a model; the node graph asks no host for one.
-  const { nodes: epicAgents, hostIds } = useCommGraphAgents(
-    node.view.mode === "office",
-  );
+  const {
+    nodes: ownAgents,
+    hostIds,
+    workerIds,
+  } = useCommGraphAgents(node.view.mode === "office");
   // THE DEV BENCH, substituted as far upstream as there is: everything below -
   // the timeline projection, the visible set, the partition, the plan - runs on
   // whatever this is, so a benched office is the office. `null` in production,
   // where the whole thing folds away. The SUBSCRIPTIONS stay on the real epic's
   // hosts: a synthetic agent's host is a label, not a machine to dial.
-  const agents = officeBenchOverride() ?? epicAgents;
+  const epicAgents = officeBenchOverride() ?? ownAgents;
   // The Epic SESSION's host - the machine this epic tab rides. NOT
   // `useTabHostId()`: this tile's own binding is the inert placeholder.
   const tabHostId = useEpicSessionHostId();
@@ -290,7 +292,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
   const projection = useCommGraphTimelineProjection(
     node.epicId,
     snapshot.events,
-    agents,
+    { nodes: epicAgents, workerIds },
     snapshot.lastArrival,
   );
   const updateView = useEpicCanvasStore((s) => s.updateCommGraphTileViewInTab);
@@ -311,7 +313,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
     canJumpToCreated,
     jumpToCreated,
     openAgent,
-  } = useCommGraphJump(node.epicId, agents, projection.asOfEvents);
+  } = useCommGraphJump(node.epicId, epicAgents, projection.asOfEvents);
 
   // The CAMERA, patched. A renderer knows where it has been panned to and
   // nothing else, and its write lands on a debounce - so a whole-value write
@@ -360,6 +362,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
   );
 
   const canvasKey = `${node.view.mode}:${resolvedViewId}`;
+  const agents = projection.placedAgents;
   const drawReady = agents.length > 0 && node.view.mode === "office";
 
   // Only the cloud relay can declare its initial history caught up.
@@ -551,9 +554,14 @@ export function CommGraphTile(props: CommGraphTileProps) {
     // both speak the same adapter contract, so switching mode re-registers
     // rather than leaving the tile without a find surface.
     tileInstanceId: node.instanceId,
+    epicAgents,
     agents,
     agentIds: projection.visibleAgentIds,
-    events: projection.asOfEvents,
+    events: projection.drawnEvents,
+    placedEvents: projection.placedEvents,
+    asOfEvents: projection.asOfEvents,
+    asOfMs: projection.asOfMs,
+    cursorIndex: projection.cursorIndex,
     hosts: snapshot.hosts,
     initialHistoryCaughtUp: feedSettled,
     playing: projection.playing,
@@ -605,7 +613,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
             }
           />
         ) : (
-          <CommGraphCanvas {...canvasProps} allEvents={snapshot.events} />
+          <CommGraphCanvas {...canvasProps} />
         )}
       </div>
       <CommGraphTransportBar epicId={node.epicId} events={snapshot.events} />

@@ -1,3 +1,4 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { hitRegionFor } from "@/components/epic-canvas/comm-graph/office/office-hover-follow";
@@ -253,8 +254,7 @@ function buildSceneInput(options: SceneSyncOptions): OfficeSceneInput {
     statusById: options.statusById,
     partition: partitionOfficePopulation({
       agents: options.agents,
-      statusById: options.statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(options.statusById),
     }),
     activityById: new Map(),
     viewport: options.viewport,
@@ -262,6 +262,7 @@ function buildSceneInput(options: SceneSyncOptions): OfficeSceneInput {
     pulseKey: null,
     stepMs: 600,
     cursorMs: options.cursorMs,
+    cursorIndex: options.cursorMs,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,

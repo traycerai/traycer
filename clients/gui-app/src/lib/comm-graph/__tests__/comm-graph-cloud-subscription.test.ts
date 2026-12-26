@@ -573,6 +573,46 @@ describe("CommGraphCloudSubscriptionManager", () => {
     ).toEqual([events[0]]);
   });
 
+  it("plays rows in the order they reached the cloud, a late upload at its own time", () => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+    );
+    manager.setRelayHostIds(["relay-a"]);
+    manager.attach();
+    const { handlers } = recorded.requests[0];
+    handlers.onSnapshot(
+      [
+        cloudEvent({ eventId: "b", ingestVersion: 1, capturedAt: 5_000 }),
+        cloudEvent({ eventId: "a", ingestVersion: 2, capturedAt: 5_000 }),
+      ],
+      2,
+      null,
+    );
+
+    handlers.onEvent(
+      cloudEvent({ eventId: "live", ingestVersion: 3, capturedAt: 6_000 }),
+    );
+
+    handlers.onEvent(
+      cloudEvent({ eventId: "late", ingestVersion: 4, capturedAt: 1_000 }),
+    );
+
+    expect(
+      manager
+        .getSnapshot()
+        .events.map((event) => [event.eventId, event.timestamp]),
+    ).toEqual([
+      ["b", 5_000],
+      ["a", 5_000],
+      ["live", 6_000],
+      ["late", 1_000],
+    ]);
+    expect(manager.getSnapshot().lastArrival?.eventId).toBe("late");
+  });
+
   it("applies an advancing frontier without reconnecting and returns a pruned playback cursor to live", () => {
     const recorded = recordedOpener();
     const manager = synchronousManager("epic-1", recorded.opener, (rowKeys) => {
@@ -611,8 +651,8 @@ describe("CommGraphCloudSubscriptionManager", () => {
     handlers.onSnapshot([], 8, 5);
 
     expect(manager.getSnapshot().events.map((event) => event.eventId)).toEqual([
-      "above",
       "at",
+      "above",
       "live-8",
     ]);
     expect(recorded.requests).toHaveLength(1);
@@ -1123,8 +1163,8 @@ describe("CommGraphCloudSubscriptionManager", () => {
       const { manager, handlers, listener } = setUp();
 
       // Distinct eventIds, increasing ingestVersion (so every one is
-      // accepted), DELIBERATELY out of capturedAt order - the merge sorts by
-      // timestamp regardless of arrival or ingest order.
+      // accepted), DELIBERATELY out of capturedAt order: the rows stay in the
+      // order the cloud took them in.
       const events = [
         cloudEvent({ eventId: "e1", ingestVersion: 1, capturedAt: 5_000 }),
         cloudEvent({ eventId: "e2", ingestVersion: 2, capturedAt: 1_000 }),
@@ -1153,7 +1193,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
       expect(listener).toHaveBeenCalledTimes(2);
       expect(
         manager.getSnapshot().events.map((event) => event.eventId),
-      ).toEqual(["e2", "e4", "e5", "e3", "e1"]);
+      ).toEqual(["e1", "e2", "e3", "e4", "e5"]);
     });
 
     it("a frame after a quiet period notifies immediately", () => {

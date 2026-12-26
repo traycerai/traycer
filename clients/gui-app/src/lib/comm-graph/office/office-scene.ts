@@ -1017,27 +1017,21 @@ function fillerPoseOf(
   return { pose: "stand", facing: seatFacing };
 }
 
+/** What the plan in force knows of one agent it gave a place to. */
+interface PlannedAgent {
+  /** Everything its place depends on; see {@link placeKeyOf}. */
+  readonly placeKey: string;
+  /** The name it was lettered with. */
+  readonly name: string;
+}
+
 /**
- * Everything the floor plan depends on. Names and archive flags are
+ * Everything an agent's place depends on. The name and the archive flag are
  * deliberately absent: a rename must not restack the office. The HOST is not,
  * because it decides which storey the agent lives on.
  */
-function agentSetSignature(agents: ReadonlyArray<OfficeAgentInput>): string {
-  return agents
-    .map(
-      (agent) =>
-        `${agent.id}\u0000${agent.parentId ?? ""}\u0000${agent.createdAt}\u0000${agent.hostId ?? ""}`,
-    )
-    .sort()
-    .join("\u0001");
-}
-
-/** The names alone, so a rename is detectable without being a re-layout. */
-function agentNameSignature(agents: ReadonlyArray<OfficeAgentInput>): string {
-  return agents
-    .map((agent) => `${agent.id}\u0000${agent.name}`)
-    .sort()
-    .join("\u0001");
+function placeKeyOf(agent: OfficeAgentInput): string {
+  return `${agent.parentId ?? ""}\u0000${agent.createdAt}\u0000${agent.hostId ?? ""}`;
 }
 
 /**
@@ -1707,21 +1701,25 @@ export class OfficeScene {
     string,
     number
   >();
-  private agentSignature: string | null = null;
-  private nameSignature = "";
+  /**
+   * Everybody the plan in force has a place for. Somebody who has left stays in
+   * here until the next plan, and so takes the same desk again on coming back.
+   */
+  private planned: ReadonlyMap<string, PlannedAgent> = new Map<
+    string,
+    PlannedAgent
+  >();
   /**
    * WHETHER THE FEED HAS EVER SAID IT WAS DONE REPLAYING. A latch, not an
    * edge: it is set by the first settled sync and never cleared.
    *
    * An explicit view draws before the feed settles - it is a drawing of the
    * agent list, and waiting for the events left the office blank for as long
-   * as the feed was down. What it draws meanwhile is a partition of statuses
-   * that are still arriving, so nobody is busy yet: teams read cold, their
-   * members are planned into the quiet cubbies, and the rooms a live team
-   * would have had are not there. Once the feed settles, that plan draws a
-   * floor that no longer exists, and no OTHER trigger will replace it - the
-   * agent set did not change, and a status flip on its own deliberately never
-   * re-plans.
+   * as the feed was down. What it draws meanwhile is a partition of messages
+   * that are still arriving, so few agents are named yet: their teams are
+   * planned into the quiet cubbies, and what is planned later is only ever added
+   * to that first draft. Once the feed settles, the office is owed a plan made
+   * from scratch, and no OTHER trigger makes one.
    *
    * So settling is a trigger of its own (see `adoptLayout`), and it fires at
    * most ONCE per scene. A latch rather than an edge because the question is
@@ -1739,6 +1737,7 @@ export class OfficeScene {
   private reducedMotion = false;
   private stepMs = 0;
   private cursorMs: number | null = null;
+  private cursorIndex: number | null = null;
   private clockMs = 0;
   private nowMs = 0;
   private synced = false;
@@ -1941,6 +1940,7 @@ export class OfficeScene {
     this.reducedMotion = input.reducedMotion;
     this.stepMs = input.stepMs;
     this.cursorMs = input.cursorMs;
+    this.cursorIndex = input.cursorIndex;
     this.clockMs = input.clockMs;
     this.pulse = input.pulse;
     this.partition = input.partition;
@@ -1952,12 +1952,12 @@ export class OfficeScene {
       if (rewound) this.dropTransientMotion();
     }
 
-    const agentSignatureBefore = this.agentSignature;
-    this.adoptLayout(input.agents, settling);
+    const arrived = this.hasArrival(input.agents);
+    this.adoptLayout(input.agents, arrived, settling);
     // A NEW history source that is still behind re-arms the settle latch, so
     // its catch-up re-plans the provisional floor it forced. Extracted so the
     // conditions do not push `sync` over its complexity ceiling.
-    this.reArmSettleForNewHistorySource(input, firstSync, agentSignatureBefore);
+    this.reArmSettleForNewHistorySource(input, firstSync, arrived);
     let reclaimed: ReadonlyArray<string> = NO_IDS;
     // A scrub back cannot replay the walks that led to today's claims, so it
     // does not try. A SETTLE cannot trust them: a wake claim made while the
@@ -3475,19 +3475,12 @@ export class OfficeScene {
    * whatever was mid-flight has not happened yet: an envelope from a later row
    * must not keep flying over the earlier floor, let alone land there.
    *
-   * Two rows can share a millisecond, and a step between them moves the cursor
-   * without moving `cursorMs`. The pulse key names the row, so a key change at
-   * an equal time is a move too - taken as a rewind either way, because
-   * dropping a flight the next row would restart costs nothing and keeping one
-   * from a later row costs the truth of the earlier prefix.
+   * Asked of the row's PLACE and not of its time: rows play in the order they
+   * reached the cloud, so the next one can carry an earlier time.
    */
   private cursorRewoundBy(input: OfficeSceneInput): boolean {
-    if (input.cursorMs === null) return false;
-    if (this.cursorMs === null) return true;
-    if (input.cursorMs < this.cursorMs) return true;
-    return (
-      input.cursorMs === this.cursorMs && input.pulseKey !== this.lastPulseKey
-    );
+    if (input.cursorIndex === null) return false;
+    return this.cursorIndex === null || input.cursorIndex < this.cursorIndex;
   }
 
   /**
@@ -3497,30 +3490,66 @@ export class OfficeScene {
    * it is false the new host's agents change the set and force a provisional
    * plan from statuses still in flight. The latch, set by the earlier settle,
    * would otherwise swallow the source's catch-up (`settling` never fires) and
-   * strand that provisional floor for the life of the mount - the set is
-   * unchanged by then and a status flip never re-plans. Clearing it here makes
-   * the catch-up count as a settle and re-plan. A RECONNECT re-replays the SAME
-   * agents (the signature does not move), so it does not re-arm and the settled
-   * floor it already drew is not reshuffled - the regression the latch prevents.
+   * strand that provisional floor for the life of the mount - nobody arrives by
+   * then and a status flip never re-plans. Clearing it here makes the catch-up
+   * count as a settle and re-plan. A RECONNECT re-replays the SAME agents, so it
+   * does not re-arm and the settled floor it already drew is not reshuffled -
+   * the regression the latch prevents.
    */
   private reArmSettleForNewHistorySource(
     input: OfficeSceneInput,
     firstSync: boolean,
-    agentSignatureBefore: string | null,
+    arrived: boolean,
   ): void {
-    if (
-      !input.feedSettled &&
-      !firstSync &&
-      this.agentSignature !== agentSignatureBefore
-    ) {
-      this.feedSettled = false;
-    }
+    if (!input.feedSettled && !firstSync && arrived) this.feedSettled = false;
   }
 
   /**
-   * Re-plans the floor when the agent SET changed, when a seat could not be
-   * found, or when the feed has just settled under a provisional plan - and
-   * only re-letters it when only names did.
+   * Whether somebody here has no place in the plan in force, or one that was
+   * given for a parent, a host or a time of creation that no longer holds.
+   */
+  private hasArrival(agents: ReadonlyArray<OfficeAgentInput>): boolean {
+    return agents.some(
+      (agent) => this.planned.get(agent.id)?.placeKey !== placeKeyOf(agent),
+    );
+  }
+
+  /**
+   * Lets go of the seats of whoever left and hands them back to whoever is
+   * here again, on the plan in force.
+   */
+  private seatWhoIsHere(agents: ReadonlyArray<OfficeAgentInput>): void {
+    const known = new Set(this.seats.knownAgentIds());
+    const same =
+      known.size === agents.length &&
+      agents.every((agent) => known.has(agent.id));
+    if (same) return;
+    this.rehomeCharacters(
+      this.seats.adopt(
+        this.currentLayout,
+        agents.map((agent) => agent.id),
+        "keep",
+      ),
+    );
+  }
+
+  private rememberPlanned(agents: ReadonlyArray<OfficeAgentInput>): void {
+    this.planned = new Map(
+      agents.map((agent) => [
+        agent.id,
+        { placeKey: placeKeyOf(agent), name: agent.name },
+      ]),
+    );
+  }
+
+  /**
+   * Re-plans the floor when somebody ARRIVED, when a seat could not be found,
+   * when the view says somebody no longer belongs where it put them, or when the
+   * feed has just settled under a provisional plan - and otherwise only keeps
+   * the plan in force up to date.
+   *
+   * A DEPARTURE is none of those. The desk stays, empty, until the next plan,
+   * so nobody who stayed is moved for somebody who left.
    *
    * A rename is the one agent change that does NOT restack the floor - a
    * re-layout sends every errand-goer back to its chair - but the cabin signs
@@ -3530,57 +3559,42 @@ export class OfficeScene {
    */
   private adoptLayout(
     agents: ReadonlyArray<OfficeAgentInput>,
+    arrived: boolean,
     settling: boolean,
   ): void {
-    const signature = agentSetSignature(agents);
-    const names = agentNameSignature(agents);
-    // THREE triggers and no others. The agent SET, as it always has been; a
-    // non-empty shortfall, because an agent the book could not seat is a
-    // question only the next plan can answer; and the feed settling under a
-    // provisional floor, once per scene, because that floor was planned from
-    // statuses that were still arriving and nothing else would ever replace
-    // it. Never a status flip on its own, a viewport change or an activity
-    // change: each of those moves lights, not desks - and the third trigger is
-    // no way back in for them, because `sync` latches it on the one transition
-    // the feed has to report and never opens it again.
+    const inForce = this.layoutOrNull;
+    if (!arrived && inForce !== null) this.seatWhoIsHere(agents);
+    // FIVE triggers and no others. No plan at all; an ARRIVAL; a non-empty
+    // shortfall, because an agent the book could not seat is a question only
+    // the next plan can answer; a view that puts teams somewhere else by what
+    // the messages say; and the feed settling under a provisional floor, once
+    // per scene, because that floor was planned from messages that were still
+    // arriving and nothing else would ever replace it. Never a status flip on
+    // its own, a viewport change or an activity change: each of those moves
+    // lights, not desks - and the last trigger is no way back in for them,
+    // because `sync` latches it on the one transition the feed has to report
+    // and never opens it again.
     const shortfall = this.seats.needsCapacity();
     const replan =
-      signature !== this.agentSignature ||
-      this.layoutOrNull === null ||
+      inForce === null ||
+      arrived ||
       shortfall.length > 0 ||
-      settling;
-    this.agentSignature = signature;
+      settling ||
+      (this.view.owesPlan?.(inForce, this.requirePartition()) ?? false);
     if (!replan) {
-      if (names !== this.nameSignature) {
-        const relettered = withRefreshedNames(
-          this.currentLayout,
-          this.agentById,
-        );
-        this.installLayout(relettered);
-        // The book holds the layout it last adopted, and a re-lettering is a
-        // new object with the same seats - so it takes this one up too rather
-        // than answering out of a plan that no longer exists. `"keep"`, of
-        // course: nothing moved, only the lettering changed.
-        this.seats.adopt(
-          relettered,
-          agents.map((agent) => agent.id),
-          "keep",
-        );
-      }
-      this.nameSignature = names;
+      this.refreshLettering(agents);
+      this.redressLayout(agents);
       return;
     }
-    this.nameSignature = names;
+    this.rememberPlanned(agents);
     // A SETTLE IS A FIRST PLAN, and every other re-plan is not. Stability is
     // the whole job of `previous`, `occupancy` and `needsCapacity` - the
     // contract is that a status flip planned with the previous layout
     // preserves seats - so a settle that passed them would ask the planner to
     // preserve the very floor it exists to discard, and the planner would
-    // oblige: the woken team's members stay in the cubbies a cold team was
-    // given, in the one room a cold team needed. Nothing is lost by discarding
-    // it. A floor planned from statuses that had not arrived is a first draft,
-    // nobody has been promised its seats, and the chip has been saying
-    // `Catching up…` over it the whole time.
+    // oblige. Nothing is lost by discarding it. A floor planned from messages
+    // that had not arrived is a first draft, nobody has been promised its
+    // seats, and the chip has been saying `Catching up…` over it the whole time.
     //
     // What that costs is a real re-layout: the seat book reports everyone the
     // new plan seats elsewhere and `rehomeCharacters` walks them there, which
@@ -3629,6 +3643,59 @@ export class OfficeScene {
     // moved set is empty by construction and this walks nobody.
     this.rehomeCharacters(
       this.movedBeyondShift(moved, chairsBefore, planned.shiftFromPrevious),
+    );
+  }
+
+  /** Re-letters the plan in force when somebody on it has a new name. */
+  private refreshLettering(agents: ReadonlyArray<OfficeAgentInput>): void {
+    const planned = this.planned;
+    const renamed = agents.some(
+      (agent) => planned.get(agent.id)?.name !== agent.name,
+    );
+    if (!renamed) return;
+    const relettered = withRefreshedNames(this.currentLayout, this.agentById);
+    this.installLayout(relettered);
+    this.planned = new Map([
+      ...planned,
+      ...agents.map((agent): [string, PlannedAgent] => [
+        agent.id,
+        { placeKey: placeKeyOf(agent), name: agent.name },
+      ]),
+    ]);
+    // The book holds the layout it last adopted, and a re-lettering is a
+    // new object with the same seats - so it takes this one up too rather
+    // than answering out of a plan that no longer exists. `"keep"`, of
+    // course: nothing moved, only the lettering changed.
+    this.seats.adopt(
+      relettered,
+      agents.map((agent) => agent.id),
+      "keep",
+    );
+  }
+
+  /**
+   * Brings what the plan in force SAYS up to date - City's heights - without a
+   * plan. No tile and no point of the world moves, so the floor's version stays
+   * and only what is drawn or found by a seat's own box is thrown away.
+   */
+  private redressLayout(agents: ReadonlyArray<OfficeAgentInput>): void {
+    const { redress } = this.view;
+    if (redress === null) return;
+    const inForce = this.currentLayout;
+    const redressed = redress(inForce, {
+      partition: this.requirePartition(),
+      activityById: this.activityById,
+    });
+    if (redressed === inForce) return;
+    this.layoutOrNull = redressed;
+    this.projectorOrNull = this.view.painter.projector(redressed);
+    this.chunkIndex = null;
+    this.chunkIndexVersion = -1;
+    this.seatPropCache.clear();
+    this.seats.adopt(
+      redressed,
+      agents.map((agent) => agent.id),
+      "keep",
     );
   }
 

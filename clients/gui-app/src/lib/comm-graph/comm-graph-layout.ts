@@ -19,9 +19,10 @@
  * dagre resolves any cycle between the two sets itself (it reverses edges
  * internally for ranking), so a child messaging its own parent is fine.
  *
- * Positions are recomputed when the node or pair set changes and are never
- * persisted: an agent created, deleted, or reparented would strand a stored
- * coordinate. Only the viewport is remembered (see `CommGraphTileViewState`).
+ * Positions are recomputed when a node or a pair is new, or a node has changed
+ * its parent. One that leaves keeps its place free, so the rest stay where they
+ * are. Positions are never persisted. Only the viewport is remembered (see
+ * `CommGraphTileViewState`).
  *
  * Coordinates are React Flow FLOW-space units, not CSS layout - the canvas
  * surface itself stays fluid.
@@ -112,13 +113,14 @@ export function commGraphTopology(
   return { nodes, pairs };
 }
 
-/** Whether both lay out alike. Order is not compared: the layout sorts. */
-export function sameCommGraphTopology(
+/**
+ * Whether the layout of `held` has a place for all of `next`: every node with
+ * the parent and the date it was placed by, and every pair.
+ */
+export function commGraphLayoutCovers(
   held: CommGraphTopology,
   next: CommGraphTopology,
 ): boolean {
-  if (held.nodes.length !== next.nodes.length) return false;
-  if (held.pairs.size !== next.pairs.size) return false;
   const heldById = new Map(held.nodes.map((node) => [node.id, node]));
   return (
     next.nodes.every((node) => {

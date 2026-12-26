@@ -9,6 +9,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => bindingMock.current,
 }));
 
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -217,8 +218,7 @@ describe("thread family in the comm graph and Office", () => {
     );
     const office = partitionOfficePopulation({
       agents,
-      statusById: new Map<string, OfficeAgentStatus>(),
-      previous: null,
+      namedAgentIds: busyAgentIds(new Map<string, OfficeAgentStatus>()),
     });
 
     expect(office.hosts[0]?.hqAgentId).toBe("B");

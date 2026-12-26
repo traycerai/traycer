@@ -1,3 +1,4 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isElementInViewport,
@@ -404,8 +405,7 @@ function input(
     statusById: statuses,
     partition: partitionOfficePopulation({
       agents,
-      statusById: statuses,
-      previous: null,
+      namedAgentIds: busyAgentIds(statuses),
     }),
     visibleAgentIds: new Set(agents.map((agent) => agent.id)),
     activityById: new Map(),
@@ -415,6 +415,7 @@ function input(
     pulseKey: null,
     stepMs: 0,
     cursorMs: null,
+    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion,

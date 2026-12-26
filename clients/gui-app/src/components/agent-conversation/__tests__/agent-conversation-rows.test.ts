@@ -69,6 +69,29 @@ describe("agentConversation", () => {
     expect(result.rowByMessageId.get("receipt-2")).toBe(result.rows[1].id);
   });
 
+  it("reads by the time each message was sent, whatever order the log holds them in", () => {
+    const result = agentConversation(
+      [
+        event(1, "launch", "changelog", { timestamp: 30 }),
+        event(2, "changelog", "launch", { timestamp: 10 }),
+        event(3, "launch", "changelog", { timestamp: 20 }),
+      ],
+      { a: new Set(["launch"]), b: new Set(["changelog"]) },
+      null,
+    );
+
+    expect([...result.rowByMessageId.keys()]).toEqual([
+      "receipt-2",
+      "receipt-3",
+      "receipt-1",
+    ]);
+    expect([...result.authors.values()]).toEqual([
+      "changelog",
+      "launch",
+      "launch",
+    ]);
+  });
+
   it("indexes the delivered row by the log's origin reference id", () => {
     const result = agentConversation(
       [event(1, "launch", "changelog", { originRefId: "received-message" })],

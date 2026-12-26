@@ -1,6 +1,6 @@
 /**
- * The canvas's view of the epic's time cursor: the as-of prefix, the agents that
- * existed by then, and what should be pulsing.
+ * The canvas's view of the epic's time cursor: the picture at that position
+ * (`comm-graph-picture.ts`), and what should be pulsing.
  *
  * READ-ONLY. Moving the cursor belongs to `use-comm-graph-transport`, which owns
  * the controls and the single playback tick; this hook never writes. Live mode is
@@ -26,17 +26,24 @@
  * what happened.
  */
 import { useEffect, useMemo, useState } from "react";
+import type { CommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import { useStableItems } from "@/hooks/ui/use-stable-items";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import {
-  commGraphAgentIdsAsOfCursor,
-  commGraphCreationCursorByAgentId,
-  commGraphCursorMatchesEvent,
+  commGraphNamedAgentIds,
+  commGraphPictureBounds,
+  commGraphPictureTime,
+  commGraphShownAgentIds,
+} from "@/lib/comm-graph/comm-graph-picture";
+import {
   commGraphEventKey,
   commGraphEventsAsOfCursor,
   commGraphPulseForEvent,
+  commGraphRowIndex,
   type CommGraphPulse,
 } from "@/lib/comm-graph/comm-graph-timeline";
+import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
 import {
   useCommGraphCursor,
   useCommGraphPlaying,
@@ -51,14 +58,23 @@ import {
 const LIVE_PULSE_MS = 1_400;
 
 export interface CommGraphTimelineProjection {
-  /** The full merged array up to the cursor - what the canvas projects. */
+  /** Every held row up to the cursor, which the detail panels list. */
   readonly asOfEvents: ReadonlyArray<CommGraphEvent>;
+  /** The rows the picture is drawn from: the newest of `asOfEvents`. */
+  readonly drawnEvents: ReadonlyArray<CommGraphEvent>;
+  /** `drawnEvents` and the rows just ahead of the cursor. */
+  readonly placedEvents: ReadonlyArray<CommGraphEvent>;
   /**
-   * Agents that exist as of the cursor. When their `agent_created` event is
-   * available, they appear at that ordered cursor; historical agents without
-   * one fall back to `createdAt`.
+   * The agents with a place in the picture: the bots and the threads, and the
+   * workers `placedEvents` names. One can have it before it is shown.
    */
+  readonly placedAgents: ReadonlyArray<CommGraphAgentNode>;
+  /** The ones of `placedAgents` that are shown. */
   readonly visibleAgentIds: ReadonlySet<string>;
+  /** The time the picture stands at, or `null` while live. */
+  readonly asOfMs: number | null;
+  /** The cursor's place among the rows, or `null` while live. */
+  readonly cursorIndex: number | null;
   /** Drives playback-only canvas behavior; live and paused are both false. */
   readonly playing: boolean;
   readonly pulse: CommGraphPulse | null;
@@ -75,31 +91,79 @@ export interface CommGraphTimelineProjection {
   readonly pulseEventKey: string | null;
 }
 
-/** Tile-side derivations: the graph as of the panel's cursor, plus its pulse. */
+function rowsBetween(
+  events: ReadonlyArray<CommGraphEvent>,
+  first: number,
+  last: number,
+): ReadonlyArray<CommGraphEvent> {
+  return first === 0 && last === events.length - 1
+    ? events
+    : events.slice(first, last + 1);
+}
+
+function isSameAgent(
+  held: CommGraphAgentNode,
+  next: CommGraphAgentNode,
+): boolean {
+  return held === next;
+}
+
+/** Tile-side derivations: the graph as of the epic's cursor, plus its pulse. */
 export function useCommGraphTimelineProjection(
   epicId: string,
   events: ReadonlyArray<CommGraphEvent>,
-  agents: ReadonlyArray<CommGraphAgentNode>,
+  agents: Pick<CommGraphAgents, "nodes" | "workerIds">,
   /**
    * Newest row above its own host's snapshot boundary, from the subscription
    * layer. Sticky there; decayed into a transient pulse here.
    */
   lastArrival: CommGraphEvent | null,
 ): CommGraphTimelineProjection {
+  const { nodes, workerIds } = agents;
   const cursor = useCommGraphCursor(epicId);
   const playing = useCommGraphPlaying(epicId);
 
+  // A cursor kept from before the rows were last read is on a row that may not
+  // be back yet. The picture is the newest one until it is.
+  const detached = cursor !== null && commGraphRowIndex(events, cursor) !== -1;
+  const index = commGraphCursorIndex(events, cursor);
+  const { end, start } = useMemo(
+    () => commGraphPictureBounds(events, index) ?? { start: 0, end: -1 },
+    [events, index],
+  );
   const asOfEvents = useMemo(
     () => commGraphEventsAsOfCursor(events, cursor),
     [cursor, events],
   );
-  const creationCursorByAgentId = useMemo(
-    () => commGraphCreationCursorByAgentId(events),
-    [events],
+  const drawnEvents = useMemo(
+    () => rowsBetween(events, start, index),
+    [events, index, start],
+  );
+  const placedEvents = useMemo(
+    () => rowsBetween(events, start, end),
+    [end, events, start],
+  );
+  const asOfMs = useMemo(
+    () => (detached ? commGraphPictureTime(drawnEvents) : null),
+    [detached, drawnEvents],
+  );
+  const placedAgents = useStableItems(
+    useMemo(() => {
+      const named = commGraphNamedAgentIds(placedEvents);
+      return nodes.filter(({ id }) => !workerIds.has(id) || named.has(id));
+    }, [nodes, placedEvents, workerIds]),
+    isSameAgent,
   );
   const visibleAgentIds = useMemo(
-    () => commGraphAgentIdsAsOfCursor(agents, cursor, creationCursorByAgentId),
-    [agents, creationCursorByAgentId, cursor],
+    () =>
+      commGraphShownAgentIds({
+        agents: placedAgents,
+        workerIds,
+        drawn: drawnEvents,
+        ahead: events.slice(index + 1, end + 1),
+        asOfMs,
+      }),
+    [asOfMs, drawnEvents, end, events, index, placedAgents, workerIds],
   );
 
   // WHAT arrived is decided by the subscription layer (it owns the per-host
@@ -126,15 +190,9 @@ export function useCommGraphTimelineProjection(
       ? lastArrival
       : null;
 
-  // The as-of prefix ends exactly on the cursor row when that row exists, so
-  // this is a tail check rather than another scan. A paused media transport
-  // freezes both progression and animation; retaining the held row only keeps
-  // the graph's as-of projection in place.
-  const heldPulseEvent = (() => {
-    if (cursor === null || !playing || asOfEvents.length === 0) return null;
-    const last = asOfEvents[asOfEvents.length - 1];
-    return commGraphCursorMatchesEvent(cursor, last) ? last : null;
-  })();
+  // A paused media transport freezes both progression and animation; retaining
+  // the held row only keeps the graph's as-of projection in place.
+  const heldPulseEvent = detached && playing ? events[index] : null;
   const pulseEvent = cursor === null ? arrivalPulseEvent : heldPulseEvent;
   const pulse = useMemo(
     () => commGraphPulseForEvent(pulseEvent, visibleAgentIds),
@@ -149,5 +207,16 @@ export function useCommGraphTimelineProjection(
       ? null
       : commGraphEventKey(pulseEvent);
 
-  return { asOfEvents, visibleAgentIds, playing, pulse, pulseEventKey };
+  return {
+    asOfEvents,
+    drawnEvents,
+    placedEvents,
+    placedAgents,
+    visibleAgentIds,
+    asOfMs,
+    cursorIndex: detached ? index : null,
+    playing,
+    pulse,
+    pulseEventKey,
+  };
 }

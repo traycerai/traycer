@@ -3604,9 +3604,8 @@ function visitTileOf(
  * plate says `CAFETERIA` over a lobby with nothing beside it to paint on. A
  * civic sign cannot: it is FITTED to its tiles (`officeCivicSignText`), so two
  * tiles is 22 px at office zoom and 51 at close-up, and `Infirmary` measures
- * 69. At the ward's own six tiles the word fits from zoom 0.73 and
- * `Infirmary · 3 of 7` (130 px) fits at close-up's 154. The width is what
- * decides whether a ward's count can ever be read.
+ * 69. The ward's own span holds the word and, at close-up, how many beds are
+ * taken; two tiles would hold neither.
  *
  * The archive is the exception, and it is one because it is a DOOR rather than
  * a room: its bounds are the single tile the records door stands in, and a

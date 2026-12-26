@@ -51,13 +51,11 @@ import {
   type SurfaceNotificationIndicators,
   type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
-import {
-  useCommGraphCursor,
-  useCommGraphSpeed,
-} from "@/stores/epics/comm-graph-timeline-store";
+import { useCommGraphSpeed } from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphCanvasProps } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import {
   aggregateCommGraphEdges,
+  commGraphPairRows,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
 import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
@@ -91,6 +89,7 @@ import {
   type OfficeStaticChunkDraw,
 } from "@/components/epic-canvas/comm-graph/office/office-static-layer";
 import {
+  officeBenchNamedAgentIds,
   officeBenchStatuses,
   useOfficeBenchScriptStep,
 } from "@/components/epic-canvas/comm-graph/office/office-bench";
@@ -131,10 +130,8 @@ import {
   officeLodForZoom,
   OFFICE_LOD_COUNT,
 } from "@/lib/comm-graph/office/office-lod";
-import {
-  partitionOfficePopulation,
-  type OfficePopulation,
-} from "@/lib/comm-graph/office/office-population";
+import { commGraphNamedAgentIds } from "@/lib/comm-graph/comm-graph-picture";
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import type {
   OfficeProjector,
   OfficeView,
@@ -558,13 +555,6 @@ interface OfficeRuntime {
   readonly getScene: () => OfficeScene | null;
   readonly setScene: (next: OfficeScene | null) => void;
   /**
-   * The partition the last input carried, which is the `previous` the next one
-   * folds in. Held here rather than in a ref so the memo that computes it can
-   * read it at all - see the note on this interface.
-   */
-  readonly getPartition: () => OfficePopulation | null;
-  readonly setPartition: (next: OfficePopulation) => void;
-  /**
    * Whether this office is allowed to do anything - see
    * {@link useOfficeEligibility}. Mirrored here because the frame loop starts
    * and stops on it and the loop is created once, outside React's data flow.
@@ -638,7 +628,6 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
   let autoFitEnabled = isDefaultCommGraphView(view);
   let sceneInput: OfficeSceneInput | null = null;
   let scene: OfficeScene | null = null;
-  let partition: OfficePopulation | null = null;
   let eligible = false;
   let suspended = false;
   // Replaced by the frame loop on mount, like the invalidate listener above.
@@ -741,10 +730,6 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
     getScene: () => scene,
     setScene: (next) => {
       scene = next;
-    },
-    getPartition: () => partition,
-    setPartition: (next) => {
-      partition = next;
     },
     isEligible: () => eligible,
     // Only a CHANGE reaches the loop: the effect that writes this runs on
@@ -2753,10 +2738,14 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const {
     agentIds,
     agents,
+    asOfEvents,
+    asOfMs,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     canOpenAgentForEvent,
+    cursorIndex,
+    epicAgents,
     epicId,
     events,
     initialHistoryCaughtUp,
@@ -2768,6 +2757,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     onOpenAgent,
     onCameraChange,
     onRegisterFlush,
+    placedEvents,
     playing,
     pulse,
     pulseKey,
@@ -2862,9 +2852,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const { resolvedTheme } = useResolvedTheme();
   const themeRevision = useThemeRevision();
   const speed = useCommGraphSpeed(epicId);
-  // The cursor's capture time decides which agents read as archived AS OF the
-  // floor being shown, and what the wall clock says during replay.
-  const cursorMs = useCommGraphCursor(epicId)?.timestamp ?? null;
   const activityTiers = useEpicAgentActivityTiers();
   const reducedMotion = usePrefersReducedMotion();
 
@@ -2920,8 +2907,8 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const { eligible } = useOfficeEligibility({ intersecting });
 
   const nameById = useMemo(
-    () => new Map(agents.map((agent) => [agent.id, agent.name])),
-    [agents],
+    () => new Map(epicAgents.map((agent) => [agent.id, agent.name])),
+    [epicAgents],
   );
   useEffect(() => {
     runtime.setNameById(nameById);
@@ -3045,7 +3032,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         agents: officeAgents,
         // The cursor, so a scrub back BEFORE an agent was archived reads it as
         // live - which is the desk the scene draws it at.
-        cursorMs,
+        cursorMs: asOfMs,
         events,
         visibleAgentIds: agentIds,
         activityTiers,
@@ -3055,9 +3042,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     [
       activityTiers,
       agentIds,
+      asOfMs,
       attentionAgentIds,
       benchStatusById,
-      cursorMs,
       events,
       failureAgentIds,
       officeAgents,
@@ -3082,51 +3069,20 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     return counts;
   }, [agentIds, events]);
 
-  // HQ, teams and solos, computed ONCE here and handed to the plan, the boards
-  // and (in time) the directory panel, so nothing downstream can re-derive a
-  // different answer. The previous partition is what freezes a classification
-  // for an agent that was already here; it is read off the runtime rather than
-  // a ref for the reason the runtime exists - a memo may not touch a ref.
+  // HQ, teams, solos and who a message names, computed ONCE here and handed to
+  // the plan and the boards, so nothing downstream can re-derive a different
+  // answer. It comes from the messages around the cursor alone, so it says the
+  // same however the cursor got there.
+  const benchNamedAgentIds = officeBenchNamedAgentIds();
   const partition = useMemo(
     () =>
       partitionOfficePopulation({
         agents: officeAgents,
-        statusById,
-        previous: runtime.getPartition(),
+        namedAgentIds:
+          benchNamedAgentIds ?? commGraphNamedAgentIds(placedEvents),
       }),
-    [officeAgents, runtime, statusById],
+    [benchNamedAgentIds, officeAgents, placedEvents],
   );
-  useEffect(() => {
-    // NOT committed until the input is real. Whatever is committed here
-    // becomes the `previous` every later partition is frozen against, so
-    // committing a half-replayed one makes incomplete data the permanent
-    // arrival classification for this mount: a member replay turns
-    // `awaiting` keeps `hotAtArrival: false` forever, while a fresh
-    // partition of the same finished input has `true`. Gating the scene sync
-    // alone does not help - this commit happens first and poisons the input
-    // the sync later reads.
-    //
-    // THE FEED IS STILL PART OF "REAL" HERE. Drawing an explicit view no
-    // longer waits for it: an office is a drawing of the agent list, and the
-    // events only decide who among them is busy. But a CLASSIFICATION is
-    // frozen for the life of the mount, so a partition taken while the feed
-    // is behind would make "not busy yet" permanent for everyone the replay
-    // had not reached. So the office draws from the uncommitted partition -
-    // recomputed from scratch, `previous` still null, while the feed catches
-    // up - and the first one committed is the first one taken from a settled
-    // feed.
-    //
-    // THE PLAN THAT SETTLING OWES is the scene's, asked for by the
-    // `feedSettled` flag on the sync input below rather than by anything here.
-    // This comment once read "the re-plan that follows is the same population
-    // change any arrival causes", which was wrong:
-    // an arrival changes the agent set and re-plans, while settling
-    // changes only statuses, which deliberately never re-plans on its own - so
-    // the provisional floor, cold teams and quiet cubbies and all, stayed on
-    // screen for the life of the mount.
-    if (!ready || !initialHistoryCaughtUp) return;
-    runtime.setPartition(partition);
-  }, [initialHistoryCaughtUp, partition, ready, runtime]);
 
   const sceneInput = useMemo<OfficeSceneInput>(
     () => ({
@@ -3148,12 +3104,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       // rows on it, and a scene told the shorter number would time its motion
       // to a step the cursor is no longer taking.
       stepMs: commGraphPlaybackPace(speed).tickMs,
-      cursorMs,
+      cursorMs: asOfMs,
+      cursorIndex,
       // A PLACEHOLDER while live: reading a clock during render is impure, so
       // the sync effect below stamps the real time and the frame loop advances
       // it once a second. During replay the cursor's own time is the answer
       // and never ticks.
-      clockMs: cursorMs ?? 0,
+      clockMs: asOfMs ?? 0,
       openRequestsByReceiver,
       playing,
       reducedMotion,
@@ -3167,12 +3124,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     [
       activityById,
       agentIds,
+      asOfMs,
+      cursorIndex,
       initialHistoryCaughtUp,
       officeAgents,
       partition,
       playing,
       pulse,
-      cursorMs,
       openRequestsByReceiver,
       pulseKey,
       reducedMotion,
@@ -4426,18 +4384,19 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     [agentIds, agents],
   );
 
-  // The same aggregation the node graph draws its edges from. The office draws
-  // no edges, but an envelope click opens a PAIR thread, and that thread is
-  // this pair's folded history - resolved here so both modes open the identical
-  // panel on the identical rows.
-  const aggregated = useMemo(
-    () => aggregateCommGraphEdges(events, agentIds),
-    [agentIds, events],
+  // The office draws no lines, but an envelope click opens a PAIR thread, on the
+  // same rows the node graph opens it on: every held one up to the cursor.
+  const epicAgentIds = useMemo(
+    () => new Set(epicAgents.map((agent) => agent.id)),
+    [epicAgents],
   );
-  const selectedEdge =
-    selectedEdgeId === null
-      ? null
-      : (aggregated.find((edge) => edge.id === selectedEdgeId) ?? null);
+  const selectedPair = useMemo(
+    () =>
+      selectedEdgeId === null
+        ? null
+        : commGraphPairRows(asOfEvents, epicAgentIds, selectedEdgeId),
+    [asOfEvents, epicAgentIds, selectedEdgeId],
+  );
 
   // Resolved against the VISIBLE set, not every agent the epic ever had: the
   // floor is drawn as of the cursor, and finding a card's subject among agents
@@ -4513,7 +4472,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   );
   useRegisterTileFindAdapter(findAdapter);
 
-  const openAgentById = useCommGraphOpenAgentById(agents, onOpenAgent);
+  const openAgentById = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
   const closePanel = useCallback(() => setSelectedDetail(null), []);
 
   return (
@@ -4656,10 +4615,10 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           </Button>
         </div>
       </div>
-      {selectedEdge === null ? null : (
+      {selectedPair === null ? null : (
         <CommGraphThreadPanel
-          key={selectedEdge.id}
-          edge={selectedEdge}
+          key={selectedPair.id}
+          pair={selectedPair}
           endNames={nameById}
           epicId={epicId}
           agentNames={nameById}
@@ -4677,11 +4636,10 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       )}
       <CommGraphAgentDetailSurface
         agentId={selectedAgentId}
-        // As of the cursor, like the floor: a panel opened live and then
-        // scrubbed to before its agent existed has nothing to show for it.
-        agents={visibleAgents}
+        agents={epicAgents}
+        shownAgentIds={agentIds}
         agentNames={nameById}
-        events={events}
+        events={asOfEvents}
         epicId={epicId}
         initialHistoryCaughtUp={initialHistoryCaughtUp}
         canOpenAgentForEvent={canOpenAgentForEvent}

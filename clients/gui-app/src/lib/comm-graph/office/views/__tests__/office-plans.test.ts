@@ -7,6 +7,7 @@
  * against `layoutOffice` directly before the view seam existed. Every case
  * folded from it is named in its own comment below.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
@@ -151,8 +152,7 @@ function planInputFor(args: {
     agents,
     partition: partitionOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     occupancy: new Map<string, string>(),
     needsCapacity: [],
@@ -181,6 +181,7 @@ function sceneInputFor(args: {
     pulseKey: null,
     stepMs: 0,
     cursorMs: null,
+    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion: true,
@@ -1229,8 +1230,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
 
     const firstPartition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById: cold,
-      previous: null,
+      namedAgentIds: busyAgentIds(cold),
     });
     const layoutCold = view.plan(
       planInputFor({
@@ -1239,16 +1239,11 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
         overrides: { partition: firstPartition },
       }),
     );
-    const hotPartition = partitionOfficePopulation({
-      agents: epic.agents,
-      statusById: hot,
-      previous: firstPartition,
-    });
     const layoutHot = view.plan(
       planInputFor({
         agents: epic.agents,
         statusById: hot,
-        overrides: { partition: hotPartition, previous: layoutCold },
+        overrides: { partition: firstPartition, previous: layoutCold },
       }),
     );
 
@@ -1274,8 +1269,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
     const scene = new OfficeScene(countingView, null);
     const coldPartition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById: cold,
-      previous: null,
+      namedAgentIds: busyAgentIds(cold),
     });
     scene.sync(
       sceneInputFor({
@@ -1285,16 +1279,11 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
       }),
     );
     expect(planCalls).toBe(1);
-    const hotPartition = partitionOfficePopulation({
-      agents: epic.agents,
-      statusById: hot,
-      previous: coldPartition,
-    });
     scene.sync(
       sceneInputFor({
         agents: epic.agents,
         statusById: hot,
-        partition: hotPartition,
+        partition: coldPartition,
       }),
     );
     expect(planCalls).toBe(1);
@@ -1347,8 +1336,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
     const epic = makeTestEpic("triage", 30, 4);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById: epic.statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     const scene = new OfficeScene(view, null);
     scene.sync(
@@ -1404,8 +1392,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
     ];
     const grownPartition = partitionOfficePopulation({
       agents: grown,
-      statusById: epic.statusById,
-      previous: partition,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     scene.sync(
       sceneInputFor({
@@ -1525,8 +1512,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
     const epic = makeTestEpic("triage", 60, 6);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById: epic.statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     const scene = new OfficeScene(view, null);
     scene.sync(
@@ -1591,8 +1577,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
     const epic = makeTestEpic("triage", 60, 6);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById: epic.statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     let injected = false;
     const decoratedPainter: OfficePainter = {
@@ -1744,8 +1729,7 @@ describe.each(["floor", "towers", "building"] as const)(
       const epic = makeTestEpic("two-hosts", 120, 7);
       const partition = partitionOfficePopulation({
         agents: epic.agents,
-        statusById: epic.statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(epic.statusById),
       });
       const view = OFFICE_VIEWS[viewId];
       const layout = view.plan({

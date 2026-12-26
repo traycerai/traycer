@@ -13,6 +13,7 @@
  * Every case runs once per registered view, so a view added tomorrow inherits
  * the whole budget for free.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it, vi } from "vitest";
 import { countingArrayCtor } from "@/lib/comm-graph/office/__tests__/counting-array-ctor";
 import {
@@ -193,8 +194,7 @@ function planInputFor(args: {
     agents,
     partition: partitionOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     occupancy: new Map<string, string>(),
     needsCapacity: [],
@@ -215,8 +215,7 @@ function sceneInputFor(args: {
     statusById,
     partition: partitionOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: CANVAS,
@@ -225,6 +224,7 @@ function sceneInputFor(args: {
     pulseKey: null,
     stepMs: 0,
     cursorMs: null,
+    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion: true,

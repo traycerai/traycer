@@ -301,10 +301,9 @@ function pushRoomWalls(scan: FloorScan, out: IsoSpriteDrawable[]): void {
  * A civic room's walls: THE SAME TWO EDGES, drawn only where the plan actually
  * blocked a tile.
  *
- * TWO QUESTIONS, not one, and the first wording of this collapsed them. Whether
- * a civic room HAS walls is `room.enclosure`, which only the plan knows - four
- * of the twenty rooms the views plan are buildings and sixteen are furniture in
- * a larger space. Where the GAP in a wall is, is walkability: the sick bay
+ * TWO QUESTIONS, not one. Whether a civic room HAS walls is `room.enclosure`,
+ * which only the plan knows - some are buildings and the rest are furniture in a
+ * larger space. Where the GAP in a wall is, is walkability: the sick bay
  * leaves its aisle column open top to bottom because the door is in it, and the
  * records hut leaves its own door open on its last row, so bounds alone would
  * brick both shut.

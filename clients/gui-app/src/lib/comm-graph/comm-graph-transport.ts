@@ -49,12 +49,9 @@
  */
 import {
   commGraphEventKey,
-  commGraphUpperBoundIndex,
+  commGraphRowIndex,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import {
-  compareCommGraphSortKeys,
-  type CommGraphEvent,
-} from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 
 /**
@@ -144,9 +141,8 @@ export function commGraphTransportTrack(
   const offsets: number[] = [0];
   let total = 0;
   for (let i = 1; i < events.length; i += 1) {
-    // The array is sorted by `(timestamp, hostId, id)`, so a gap is never
-    // negative - but two rows CAN share a millisecond, and clamping at zero
-    // costs nothing and keeps the sum monotone whatever the merge produces.
+    // Rows play in the order they reached the cloud, so one can be older than
+    // the row before it. It costs a step like any other, and no track.
     const gap = events[i].timestamp - events[i - 1].timestamp;
     total += Math.min(Math.max(gap, 0), BASE_STEP_MS);
     offsets.push(total);
@@ -307,9 +303,7 @@ export function commGraphEventAtFraction(
   if (events.length === 0) return null;
   const targetMs = track.totalMs * clampFraction(fraction);
   // Binary search the OFFSETS, which is the same search the old wall-clock axis
-  // ran against timestamps - the axis moved, the rule did not. The cursor that
-  // comes out is built from a real row, so the `(timestamp, hostId, id)`
-  // tiebreak is inherited rather than guessed at.
+  // ran against timestamps - the axis moved, the rule did not.
   const offsets = track.offsets;
   let low = 0;
   let high = offsets.length;
@@ -326,7 +320,8 @@ export function commGraphEventAtFraction(
 }
 
 /**
- * Whether a cursor names the newest captured row.
+ * Whether a cursor names the newest captured row, or one this array does not
+ * have yet.
  *
  * This is what "scrubbing to the end re-attaches live" is decided by, and it is
  * a comparison against the LOG rather than against the track: a row landing
@@ -338,8 +333,7 @@ export function commGraphCursorAtEnd(
   cursor: CommGraphTimeCursor | null,
 ): boolean {
   if (cursor === null) return true;
-  if (events.length === 0) return true;
-  return compareCommGraphSortKeys(cursor, events[events.length - 1]) >= 0;
+  return commGraphCursorIndex(events, cursor) === events.length - 1;
 }
 
 /**
@@ -350,17 +344,14 @@ export function commGraphCursorAtEnd(
  * it occupies the same slot the newest row does. That is what makes stepping
  * forward off the end and re-attaching the same motion.
  *
- * A cursor naming a row that is not present (it never was, or the array has
- * been re-merged) resolves to the last row at or before it, matching the as-of
- * projection rather than reporting "not found".
+ * So is the place of a cursor whose row this array does not have, which is the
+ * case while a reopened graph is still being handed its rows: the as-of
+ * projection shows all there are, and the row takes its own place once it is in.
  */
 export function commGraphCursorIndex(
   events: ReadonlyArray<CommGraphEvent>,
   cursor: CommGraphTimeCursor | null,
 ): number {
-  if (events.length === 0) return -1;
-  if (cursor === null) return events.length - 1;
-  const upper = commGraphUpperBoundIndex(events, cursor);
-  // Before every row: the graph is as-of the first row, never as-of nothing.
-  return upper === 0 ? 0 : upper - 1;
+  const index = cursor === null ? -1 : commGraphRowIndex(events, cursor);
+  return index === -1 ? events.length - 1 : index;
 }

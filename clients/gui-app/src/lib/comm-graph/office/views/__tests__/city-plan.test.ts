@@ -1,3 +1,4 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
@@ -77,8 +78,7 @@ function inputFor(
   const epic = makeTestEpic(shape, n, 1);
   const partition = partitionOfficePopulation({
     agents: epic.agents,
-    statusById: epic.statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(epic.statusById),
   });
   const activityById = new Map<string, number>();
   for (const [index, agent] of epic.agents.entries()) {
@@ -261,8 +261,7 @@ function sceneInputFor(
     statusById,
     partition: partitionOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: VIEWPORT_1280,
@@ -271,6 +270,7 @@ function sceneInputFor(
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
+    cursorIndex: null,
     clockMs: 0,
     // Idle wandering is a LIVE, PAUSED-PLAYBACK behaviour: `errandMustEnd`
     // and `updateErrandStarts` both refuse to run one while `playing` is
@@ -920,37 +920,27 @@ describe("planCity", () => {
     expect(sawNonHqDesk).toBe(true);
   });
 
-  it("freezes heights across a status flip and an activity drop", () => {
+  it("restates the heights from the messages of the picture, moving no lot", () => {
     const input = inputFor("triage", 60, VIEWPORT_1280);
-    const busy = new Map<string, number>();
-    for (const agent of input.agents) busy.set(agent.id, 400);
+    const busy = new Map(input.agents.map((agent) => [agent.id, 400]));
+    const quiet = new Map(input.agents.map((agent) => [agent.id, 0]));
     const a = planCity({ ...input, activityById: busy });
+    const b = planCity({ ...input, activityById: quiet, previous: a });
     const before = ISO_PAINTER.projector(a);
-
-    const quiet = new Map<string, number>();
-    const flipped = new Map(
-      input.agents.map((agent) => [agent.id, "idle" as const]),
-    );
-    for (const agent of input.agents) quiet.set(agent.id, 0);
-    const partition = partitionOfficePopulation({
-      agents: input.agents,
-      statusById: flipped,
-      previous: input.partition,
-    });
-    const b = planCity({
-      ...input,
-      activityById: quiet,
-      partition,
-      previous: a,
-    });
     const after = ISO_PAINTER.projector(b);
+    const spires = readCityFrozen(a)?.spireSeatIds;
+    if (spires === undefined) throw new Error("expected City's frozen packing");
 
-    expect(a.desks.size).toBeGreaterThan(0);
+    expect(a.desks.size).toBeGreaterThan(spires.size);
     for (const desk of a.desks.values()) {
       const seat = b.seats.get(desk.seatId);
-      expect(seat).toBeDefined();
-      if (seat === undefined) continue;
-      expect(after.seatLift(seat)).toBe(before.seatLift(desk));
+      if (seat === undefined) throw new Error("expected the lot to stay");
+      expect(b.desks.get(desk.agentId)?.deskTile).toEqual(desk.deskTile);
+      if (spires.has(desk.seatId)) {
+        expect(after.seatLift(seat)).toBe(before.seatLift(desk));
+      } else {
+        expect(after.seatLift(seat)).toBeLessThan(before.seatLift(desk));
+      }
     }
   });
 
@@ -1132,8 +1122,7 @@ describe("planCity", () => {
     const epic = makeTestEpic("triage", 310, 1);
     const partition = partitionOfficePopulation({
       agents: epic.agents,
-      statusById: epic.statusById,
-      previous: first.partition,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     const b = planCity({
       ...first,
@@ -1645,16 +1634,13 @@ describe("planCity", () => {
     };
 
     const scene = new OfficeScene(OFFICE_VIEWS.city, null);
-    let previousPartition: OfficePlanInput["partition"] | null = null;
     const syncAt = (n: number): void => {
       const roster = agentsAt(n);
       const statusById = statusFor(roster);
       const partition = partitionOfficePopulation({
         agents: roster,
-        statusById,
-        previous: previousPartition,
+        namedAgentIds: busyAgentIds(statusById),
       });
-      previousPartition = partition;
       scene.sync({
         ...sceneInputFor(roster, statusById),
         partition,
@@ -2013,8 +1999,7 @@ describe("planCity", () => {
     );
     const partitionA = partitionOfficePopulation({
       agents: hostBAgents,
-      statusById: first.statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(first.statusById),
     });
     const inputA: OfficePlanInput = {
       agents: hostBAgents,
@@ -2050,8 +2035,7 @@ describe("planCity", () => {
     statusById.set(extra.id, "idle");
     const partitionB = partitionOfficePopulation({
       agents: agentsB,
-      statusById,
-      previous: partitionA,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const b = planCity({
       ...inputA,
@@ -3085,8 +3069,7 @@ describe("planCity's civic quarter", () => {
       }));
       const partition = partitionOfficePopulation({
         agents,
-        statusById: epic.statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(epic.statusById),
       });
       previous = planCity({
         agents,
