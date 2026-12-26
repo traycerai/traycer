@@ -3,6 +3,10 @@ import {
   CONNECTOR_GUEST_REFUSAL,
   guestVisibleUrl,
 } from "@traycer/protocol/host/browser/connector-guest-policy";
+import {
+  compareNativePicture,
+  type NativePictureCheck,
+} from "./manager/native-picture";
 import { config } from "../../config";
 import { createHash } from "node:crypto";
 import { inheritInputDeadline } from "./manager/browser-input-turn";
@@ -1344,6 +1348,62 @@ export class BrowserViewManager {
     );
     await Promise.all(closing.map((entry) => this.closeEntry(entry)));
     return closing.map(nativeCapabilityOf);
+  }
+
+  private readonly comparingPictures = new WeakSet<BrowserViewEntry>();
+
+  async checkNativePicture(
+    input: BrowserViewNativeTabCapability,
+    proof: NativePictureCheck["proof"],
+    signal: AbortSignal,
+  ): Promise<(() => boolean) | null> {
+    const entry = this.findExactNativeEntry(input);
+    if (!entry || this.comparingPictures.has(entry)) return null;
+    const guest = entry.webContents;
+    const root = guest.mainFrame;
+    const scale = this.viewport.effectiveSurfaceScale(entry);
+    const size = this.viewport.landedSize(entry);
+    const debug = entry.debugSession;
+    const reset = debug?.inputResetCount();
+    const childRevision = entry.pictureChildRevision;
+    const documentToken = proof.kind === "typing" ? proof.documentToken : null;
+    const targetToken = proof.kind === "typing" ? proof.targetToken : null;
+    const current = (): boolean => {
+      if (
+        this.findExactNativeEntry(input) !== entry ||
+        guest.isDestroyed() ||
+        !root ||
+        root.detached ||
+        guest.mainFrame !== root ||
+        entry.pictureChildRevision !== childRevision ||
+        this.viewport.isRescaling(entry) ||
+        this.viewport.effectiveSurfaceScale(entry) !== scale ||
+        this.viewport.landedSize(entry) !== size ||
+        entry.debugSession !== debug ||
+        debug?.inputResetCount() !== reset
+      )
+        return false;
+      if (targetToken === null) return true;
+      const field = debug?.fieldReports.now();
+      return (
+        field?.mode === "mirrored" &&
+        field.documentToken === documentToken &&
+        field.targetToken === targetToken
+      );
+    };
+    if (!current()) return null;
+    this.comparingPictures.add(entry);
+    try {
+      return (await compareNativePicture(
+        proof,
+        () => guest.capturePage(undefined, { stayHidden: true }),
+        signal,
+      )) && current()
+        ? current
+        : null;
+    } finally {
+      this.comparingPictures.delete(entry);
+    }
   }
 
   async dispatchElectronTabCdp(

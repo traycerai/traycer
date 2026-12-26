@@ -71,6 +71,10 @@ type ReleaseStaleElectronGuestFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "releaseStaleElectronGuest" }
 >;
+type NativePictureCheck = Extract<
+  BrowserSessionsServerFrame,
+  { kind: "checkNativePicture" }
+>;
 type CdpRequestFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "cdpRequest" }
@@ -107,6 +111,11 @@ export interface BrowserSessionsTabPort {
     windowId: string,
     input: BrowserViewOrphanTabRelease,
   ): Promise<string | null>;
+  checkNativePicture?(
+    input: BrowserViewNativeTabCapability,
+    proof: NativePictureCheck["proof"],
+    signal: AbortSignal,
+  ): Promise<(() => boolean) | null>;
   dispatchElectronTabCdp(
     input: BrowserViewElectronTabCdpDispatch,
   ): Promise<BrowserCdpResult>;
@@ -1053,6 +1062,71 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       });
   };
 
+  const checks = new Map<
+    string,
+    { stamp: string; current: () => boolean; abort: AbortController }
+  >();
+  async function checkPicture({
+    requestId,
+    tabId,
+    registrationId,
+    proof,
+    remainingMs,
+    frameDocument,
+  }: NativePictureCheck): Promise<void> {
+    const generation = connectionGeneration;
+    const birth = findProvisionedBirthByTabId(birthByRequestId.values(), tabId);
+    if (!birth || birth.provisioned?.registrationId !== registrationId) return;
+    const deadline = performance.now() + remainingMs;
+    const key = registrationId + ":" + proof.kind;
+    const valid = () =>
+      isCurrentConnection(generation) &&
+      performance.now() < deadline &&
+      coordinator?.changedSince(tabId, frameDocument, false) === null;
+    checks.get(key)?.abort.abort();
+    const abort = new AbortController();
+    const pending: {
+      stamp: string;
+      current: () => boolean;
+      abort: AbortController;
+    } = { stamp: requestId, current: () => false, abort };
+    checks.set(key, pending);
+    const clear = () => {
+      if (checks.get(key) === pending) checks.delete(key);
+      abort.abort();
+    };
+    setTimeout(clear, remainingMs);
+    let matched = false;
+    try {
+      if (valid()) {
+        const check = await options.tabs.checkNativePicture?.(
+          {
+            hostId: options.hostId,
+            sessionId: birth.create.sessionId,
+            tabId,
+            registrationId,
+          },
+          proof,
+          abort.signal,
+        );
+        if (check && checks.get(key) === pending && valid()) {
+          pending.current = () => valid() && check();
+          matched = true;
+        }
+      }
+    } catch {
+      // A torn-down capture or invalid image is a refusal. Never log the payload.
+    }
+    if (!matched) clear();
+    if (isCurrentConnection(generation))
+      options.sendFrame({
+        kind: "nativePictureResult",
+        hasBinaryPayload: false,
+        requestId,
+        matched,
+      });
+  }
+
   const handleCdpFrame = (frame: CdpRequestFrame): void => {
     if (!connected || disposed) return;
     const generation = connectionGeneration;
@@ -1092,6 +1166,23 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     };
     const command = request.command;
     const ingressGeneration = connectionGeneration;
+    const pictureKind =
+      command.kind === "cdpDispatchTouchEvent" &&
+      command.type === "touchStart" &&
+      command.touchPoints.length === 1
+        ? "touch"
+        : command.kind === "cdpDispatchNativeKeyEvent" &&
+            command.type !== "keyUp"
+          ? "typing"
+          : null;
+    const key = request.registrationId + ":" + pictureKind;
+    const stamp = request.pictureStamp;
+    const check =
+      stamp && request.target.kind === "root" && pictureKind !== null
+        ? checks.get(key)
+        : undefined;
+    if (check && stamp === check.stamp && pictureKind === "touch")
+      checks.delete(key);
     // Check at send time: the guest can navigate or scroll while input waits.
     // Chromium keeps each finger on its original target while the view
     // moves. The document check applies to the entire gesture.
@@ -1101,6 +1192,14 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         remainingInputTime(refusal) <= 0
       )
         return "The input expired before it was sent.";
+      if (
+        stamp !== undefined &&
+        (!check ||
+          check.stamp !== stamp ||
+          (pictureKind === "typing" && checks.get(key) !== check) ||
+          !check.current())
+      )
+        return NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE;
       if (!("frameDocument" in command) || command.frameDocument === null) {
         return null;
       }
@@ -1312,6 +1411,9 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
             waitingAddresses.get(frame.requestId)?.(frame);
           }
           return;
+        case "checkNativePicture":
+          if (connected && !disposed) void checkPicture(frame);
+          return;
         case "cdpRequest":
           handleCdpFrame(frame);
           return;
@@ -1429,6 +1531,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     disconnect: () => {
       connected = false;
       connectionGeneration += 1;
+      for (const check of checks.values()) check.abort.abort();
+      checks.clear();
       coordinator?.retireAll();
       releaseWaitingAddresses();
       retireEveryBirth();
@@ -1445,6 +1549,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       disposed = true;
       connected = false;
       connectionGeneration += 1;
+      for (const check of checks.values()) check.abort.abort();
+      checks.clear();
       coordinator?.dispose();
       disposeCaptureSubscriptions?.();
       disposeCaptureSubscriptions = null;

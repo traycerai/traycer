@@ -99,10 +99,10 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
     ).toBe(false);
   });
 
-  it("advertises screencast 2.16 and sessions 2.15 while keeping earlier contracts", () => {
+  it("advertises screencast 2.16 and sessions 2.16 while keeping earlier contracts", () => {
     const sessions = hostStreamRpcRegistry["browser.sessions"][2];
     const screencast = hostStreamRpcRegistry["browser.screencast"][2];
-    expect(sessions.latestMinor).toBe(15);
+    expect(sessions.latestMinor).toBe(16);
     expect(sessions.versions[0]?.contract).toBe(browserSessionsV20);
     expect(sessions.versions[1]?.contract).toBe(browserSessionsV21);
     expect(sessions.versions[2]?.contract).toBe(browserSessionsV22);

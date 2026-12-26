@@ -35,6 +35,7 @@ import {
   BrowserViewDownloads,
   type BrowserDownloadItem,
 } from "../browser-download";
+import * as pictures from "../manager/native-picture";
 import { BrowserViewManager } from "../browser-view-manager";
 import { BrowserDebugSession } from "../debug/browser-debug-session";
 import { observeNativeTabClosed } from "../native-tab-close-observer";
@@ -2135,6 +2136,80 @@ describe("BrowserViewManager native tab lifecycle", () => {
       );
       return { harness, capability, view, takeovers, source, window };
     }
+
+    it("refuses a matched touch when a child swaps documents before dispatch", async () => {
+      const { harness, capability, view, source } =
+        await nativeTabWithTakeovers();
+      const comparison = vi
+        .spyOn(pictures, "compareNativePicture")
+        .mockResolvedValueOnce(true);
+      try {
+        Object.defineProperty(view, "mainFrame", {
+          value: { detached: false },
+        });
+        view.emit(
+          "did-frame-navigate",
+          {},
+          "https://example.com/first",
+          200,
+          "OK",
+          false,
+          1,
+          2,
+        );
+        const current = await harness.manager.checkNativePicture(
+          capability,
+          {
+            kind: "touch",
+            bytes: "AAAA",
+            stripBytes: 1,
+            displayHeight: 647,
+            x: 0.5,
+            y: 0.5,
+            seq: 1,
+          },
+          new AbortController().signal,
+        );
+        if (!current) throw new Error("expected a matching first child");
+        expect(current()).toBe(true);
+        view.emit(
+          "did-frame-navigate",
+          {},
+          "https://example.com/second",
+          200,
+          "OK",
+          false,
+          1,
+          2,
+        );
+        await expect(
+          harness.manager.dispatchElectronTabCdp({
+            ...capability,
+            target: { kind: "root" },
+            sendsFingerPairs: false,
+            command: {
+              kind: "cdpDispatchTouchEvent",
+              type: "touchStart",
+              touchPoints: [{ x: 12, y: 34, id: 1 }],
+              modifiers: null,
+              timestamp: null,
+              frameDocument: null,
+            },
+            refusal: () =>
+              current() ? null : NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+          }),
+        ).resolves.toMatchObject({
+          ok: false,
+          error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+        });
+        expect(view.debugger.commands).not.toContainEqual(
+          expect.objectContaining({ method: "Input.dispatchTouchEvent" }),
+        );
+      } finally {
+        comparison.mockRestore();
+        source.stop();
+      }
+    });
 
     it("takes the tab over, and reports the interaction, for a press the viewport drops", async () => {
       const configure = vi.spyOn(

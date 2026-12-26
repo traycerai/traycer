@@ -358,6 +358,7 @@ export class BrowserSessionsStreamClient {
         });
       return;
     }
+    if (frame.kind === "nativePictureResult" && !this.servesV2Minor(16)) return;
     const wire = this.servesV2Minor(BROWSER_SESSIONS_TYPED_ADDRESS_LOGINS_MINOR)
       ? frame
       : this.servesV2Minor(BROWSER_SESSIONS_PERSON_USE_MINOR)

@@ -2471,6 +2471,7 @@ class BrowserSessionsStream {
       case "electronTabSeedResult":
       case "electronTabAccepted":
       case "releaseElectronTab":
+      case "checkNativePicture":
       case "cdpRequest":
       case "electronViewportRequest":
       case "startNativeCapture":

@@ -2636,16 +2636,19 @@ export type BrowserSessionsServerFrameV211 = z.infer<
   typeof browserSessionsServerFrameV211Schema
 >;
 
+const cdpRequestV212 = lazySchema(() =>
+  browserCdpRequestFrameSchema.extend({ command: browserCdpCommandSchema }),
+);
 export const browserSessionsServerFrameV212Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    browserCdpRequestFrameSchema.extend({ command: browserCdpCommandSchema }),
+    cdpRequestV212,
     ...withoutArms(browserSessionsServerFrameV211Schema.options, [
       browserCdpRequestV211FrameSchema,
     ]),
   ]),
 );
 
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+const browserSessionsServerFrameV215Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     // Answers one `electronTabSeedRequest`, on the connection that asked. The
     // cookies the home holds for the address's own site, as a
@@ -2658,6 +2661,55 @@ export const browserSessionsServerFrameSchema = lazySchema(() =>
       })
       .strict(),
     ...browserSessionsServerFrameV212Schema.options,
+  ]),
+);
+// Only the desktop that is drawing this tab sees the viewer's sample. The
+// host keeps the reply and the CDP command free of image data.
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    cdpRequestV212.extend({
+      pictureStamp: z.string().min(1).max(128).optional(),
+    }),
+    z
+      .object({
+        kind: z.literal("checkNativePicture"),
+        ...requestFrameFields,
+        tabId: z.string(),
+        registrationId: z.string(),
+        remainingMs: z.number().int().positive().max(2000),
+        frameDocument: z
+          .object({
+            captureGeneration: z.number().int().nonnegative(),
+            navigationGeneration: z.number().int().nonnegative(),
+            viewGeneration: z.number().int().nonnegative(),
+          })
+          .strict(),
+        proof: z.discriminatedUnion("kind", [
+          z
+            .object({
+              kind: z.literal("touch"),
+              bytes: z.string().min(4).max(53336),
+              stripBytes: z.number().int().positive().max(40000),
+              x: z.number().min(0).max(1),
+              y: z.number().min(0).max(1),
+              displayHeight: z.number().positive().max(16384),
+              seq: z.number().int().nonnegative(),
+            })
+            .strict(),
+          z
+            .object({
+              kind: z.literal("typing"),
+              miniature: z.string().min(4).max(53336),
+              documentToken: z.string().min(1).max(256),
+              targetToken: z.string().min(1).max(256),
+            })
+            .strict(),
+        ]),
+      })
+      .strict(),
+    ...withoutArms(browserSessionsServerFrameV215Schema.options, [
+      cdpRequestV212,
+    ]),
   ]),
 );
 export type BrowserSessionsServerFrame = z.infer<
@@ -2817,7 +2869,7 @@ export type BrowserSessionsClientFrameV214 = z.infer<
 
 // --- browser.sessions@2.15: saved logins for an address typed in a tab -----
 
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+export const browserSessionsClientFrameV215Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     // The person is taking a tab of theirs to `url` from the tile, and the
     // desktop holds the load for the home's saved logins of that site. Only on
@@ -2833,6 +2885,18 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
       })
       .strict(),
     ...browserSessionsClientFrameV214Schema.options,
+  ]),
+);
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("nativePictureResult"),
+        ...requestFrameFields,
+        matched: z.boolean(),
+      })
+      .strict(),
+    ...browserSessionsClientFrameV215Schema.options,
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -2950,7 +3014,12 @@ function isV211OrLaterCdpCommand(
 export function projectBrowserSessionsServerFrameToV211(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV211 | null {
-  if (frame.kind === "electronTabSeedResult") return null;
+  if (
+    frame.kind === "checkNativePicture" ||
+    (frame.kind === "cdpRequest" && frame.pictureStamp !== undefined) ||
+    frame.kind === "electronTabSeedResult"
+  )
+    return null;
   if (frame.kind !== "cdpRequest") return frame;
   return frame.command.kind === "cdpResolveClosedRoot"
     ? null
@@ -2960,7 +3029,12 @@ export function projectBrowserSessionsServerFrameToV211(
 export function projectBrowserSessionsServerFrameToV210(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV210 | null {
-  if (frame.kind === "electronTabSeedResult") return null;
+  if (
+    frame.kind === "checkNativePicture" ||
+    (frame.kind === "cdpRequest" && frame.pictureStamp !== undefined) ||
+    frame.kind === "electronTabSeedResult"
+  )
+    return null;
   if (frame.kind === "cdpRequest") {
     return isV211OrLaterCdpCommand(frame.command)
       ? null
@@ -2979,7 +3053,12 @@ export const projectBrowserSessionsServerFrameToV29 =
 export function projectBrowserSessionsServerFrameToV28(
   live: BrowserSessionsServerFrame | BrowserSessionsServerFrameV210,
 ): BrowserSessionsServerFrameV28 | null {
-  if (live.kind === "electronTabSeedResult") return null;
+  if (
+    live.kind === "checkNativePicture" ||
+    (live.kind === "cdpRequest" && "pictureStamp" in live) ||
+    live.kind === "electronTabSeedResult"
+  )
+    return null;
   if (live.kind === "cdpRequest" && isV211OrLaterCdpCommand(live.command)) {
     return null;
   }
@@ -3042,7 +3121,10 @@ function projectSessionToV28(
 export function projectBrowserSessionsClientFrameToV214(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV214 | null {
-  return frame.kind === "electronTabSeedRequest" ? null : frame;
+  return frame.kind === "nativePictureResult" ||
+    frame.kind === "electronTabSeedRequest"
+    ? null
+    : frame;
 }
 
 /**
@@ -3473,6 +3555,7 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   "primaryProfileRemovalApplied",
   // 2.15: the saved logins for an address typed in a tab.
   "electronTabSeedResult",
+  "checkNativePicture",
 ] as const;
 
 export type BrowserSessionsJarServerFrame = Extract<
@@ -3792,6 +3875,14 @@ export const browserSessionsV215 = defineStreamRpcContract({
     major: 2,
     minor: BROWSER_SESSIONS_TYPED_ADDRESS_LOGINS_MINOR,
   } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV215Schema,
+  clientFrameSchema: browserSessionsClientFrameV215Schema,
+});
+
+export const browserSessionsV216 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: { major: 2, minor: 16 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
   clientFrameSchema: browserSessionsClientFrameSchema,
