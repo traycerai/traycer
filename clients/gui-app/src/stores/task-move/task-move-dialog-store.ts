@@ -18,7 +18,6 @@ export interface TaskMoveDialogTarget {
 /** A team's request that one of its members take a task, as that member opens it. */
 export interface TaskMoveAcceptTarget {
   readonly taskId: string;
-  /** The request's move id: accepting starts that move. */
   readonly moveId: string;
   /** `null`: the dialog reads the open task's title itself. */
   readonly taskTitle: string | null;
@@ -70,19 +69,11 @@ export interface CompletedTaskMove {
 }
 
 /** A dialog temporarily suspended while the user connects Slack in Settings. */
-export type SuspendedMoveForConnectors =
-  | {
-      readonly kind: "overview";
-      readonly target: TaskMoveDialogTarget;
-      readonly draftKey: string;
-      readonly returnPathname: string;
-    }
-  | {
-      readonly kind: "accept";
-      readonly target: TaskMoveAcceptTarget;
-      readonly draftKey: string;
-      readonly returnPathname: string;
-    };
+export interface SuspendedMoveForConnectors {
+  readonly target: TaskMoveDialogTarget;
+  readonly draftKey: string;
+  readonly returnPathname: string;
+}
 
 export function moveDraftKey(taskId: string, environmentId: string): string {
   return `${taskId}\n${environmentId}`;
@@ -383,17 +374,11 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
     set((state) => {
       const suspended = state.suspendedForConnectors;
       if (suspended === null) return state;
-      return suspended.kind === "overview"
-        ? {
-            target: suspended.target,
-            suspendedForConnectors: null,
-            resumeOnDetails: true,
-          }
-        : {
-            acceptTarget: suspended.target,
-            suspendedForConnectors: null,
-            resumeOnDetails: true,
-          };
+      return {
+        target: suspended.target,
+        suspendedForConnectors: null,
+        resumeOnDetails: true,
+      };
     }),
   cancelSuspendedForConnectors: () =>
     set((state) => {

@@ -491,7 +491,6 @@ function TaskMoveOverviewDialog(props: {
       .setPick({ kind: "team", environmentId: target.environmentId });
     saveCurrentChoices(choices);
     const suspended: SuspendedMoveForConnectors = {
-      kind: "overview",
       target,
       draftKey,
       returnPathname: pathname,
