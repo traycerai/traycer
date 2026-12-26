@@ -776,6 +776,50 @@ describe("TaskPanelBotsTab task search", () => {
     ).toBe(false);
   });
 
+  it("opens the selected non-best message when a trailing space keeps its request", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    const reply = messageMatch(BOT_ID, "reply", "the release shipped").best;
+    const typed = {
+      ...messageMatch(BOT_ID, "user", "did the release go out").best,
+      messageId: `${BOT_ID}-typed`,
+    };
+    panel.searchHandler = (params) =>
+      answer([
+        {
+          ...messageMatch(BOT_ID, "reply", "the release shipped"),
+          matchCount: 2,
+          messages: params.scope.kind === "chat" ? [reply, typed] : [],
+        },
+      ]);
+    act(() => debouncedSearch.setHeldQuery("release"));
+    render(<SearchPanel />);
+    const input = searchInput();
+    fireEvent.change(input, { target: { value: "release" } });
+    await user.click(
+      await screen.findByRole("button", { expanded: false, name: /2/ }),
+    );
+    await screen.findAllByRole("button", { name: /^(From the bot|You),/ });
+    await answeredQuery("release");
+    const requestCount = requests.length;
+    act(() => deferredSearch.setHeldQuery("release"));
+
+    fireEvent.change(input, { target: { value: "release " } });
+    await user.click(screen.getByRole("button", { name: /^You,/ }));
+    act(() => deferredSearch.setHeldQuery("release "));
+
+    await waitFor(() => {
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey(HOST_ID, BOT_ID)
+        ]?.target,
+      ).toEqual({ kind: "message", messageId: typed.messageId });
+    });
+    expect(requests).toHaveLength(requestCount);
+  });
+
   it("opens a thread result in the task's side pane", async () => {
     const user = userEvent.setup();
     render(<SearchPanel />);

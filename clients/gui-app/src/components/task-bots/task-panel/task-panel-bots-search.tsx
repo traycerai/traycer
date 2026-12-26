@@ -191,6 +191,7 @@ export function TaskBotsSearchList(props: {
       rowKey: string,
       mode: "row" | "message",
       hit: ChatSearchMessageHit | null,
+      messageRequestKey: string | null,
     ) => {
       nextActivationId.current += 1;
       currentActivationId.current = nextActivationId.current;
@@ -203,6 +204,7 @@ export function TaskBotsSearchList(props: {
         rowKey,
         mode,
         hit,
+        messageRequestKey,
       });
     },
     [props.epicId, props.sessionHostId],
@@ -236,6 +238,7 @@ interface PendingSearchActivation {
   readonly rowKey: string;
   readonly mode: "row" | "message";
   readonly hit: ChatSearchMessageHit | null;
+  readonly messageRequestKey: string | null;
 }
 
 const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
@@ -251,6 +254,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     rowKey: string,
     mode: "row" | "message",
     hit: ChatSearchMessageHit | null,
+    messageRequestKey: string | null,
   ) => void;
   readonly clearPendingActivation: () => void;
 }): ReactNode {
@@ -312,7 +316,12 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       if (closeDrawer !== null) closeDrawer();
       return;
     }
-    queueActivation(rowKey, mode, hit);
+    queueActivation(
+      rowKey,
+      mode,
+      hit,
+      mode === "message" ? search.messageResultsRequestKey : null,
+    );
   };
   const openSubject = useCallback(
     (subject: TaskSearchSubject, hit: ChatSearchMessageHit | null) => {
@@ -387,6 +396,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       messageSearchStillLoading:
         messages.kind === "loading" ||
         (messages.kind === "ready" && messages.loadingMore),
+      messageResultsRequestKey: search.messageResultsRequestKey,
       isSetAside,
     });
     if (resolution.kind === "wait") return;
@@ -626,6 +636,7 @@ function resolvePendingActivation(input: {
   readonly result: TaskSearchResult | undefined;
   readonly requestIsSettled: boolean;
   readonly messageSearchStillLoading: boolean;
+  readonly messageResultsRequestKey: string | null;
   readonly isSetAside: PanelSetAsidePredicate;
 }): PendingActivationResolution {
   const {
@@ -633,6 +644,7 @@ function resolvePendingActivation(input: {
     result,
     requestIsSettled,
     messageSearchStillLoading,
+    messageResultsRequestKey,
     isSetAside,
   } = input;
   if (result === undefined) {
@@ -640,32 +652,41 @@ function resolvePendingActivation(input: {
   }
   if (!opensFromList(result.subject, isSetAside)) return { kind: "drop" };
   return pendingActivation.mode === "message"
-    ? resolveMessageActivation(
-        pendingActivation,
+    ? resolveMessageActivation({
+        pending: pendingActivation,
         result,
         requestIsSettled,
         messageSearchStillLoading,
-      )
+        messageResultsRequestKey,
+      })
     : resolveRowActivation(result, requestIsSettled);
 }
 
-function resolveMessageActivation(
-  pending: PendingSearchActivation,
-  result: TaskSearchResult,
-  requestIsSettled: boolean,
-  messageSearchStillLoading: boolean,
-): PendingActivationResolution {
-  const hit = result.message?.match.best ?? null;
-  if (!requestIsSettled || hit === null || pending.hit === null) {
+function resolveMessageActivation(input: {
+  readonly pending: PendingSearchActivation;
+  readonly result: TaskSearchResult;
+  readonly requestIsSettled: boolean;
+  readonly messageSearchStillLoading: boolean;
+  readonly messageResultsRequestKey: string | null;
+}): PendingActivationResolution {
+  const {
+    pending,
+    result,
+    requestIsSettled,
+    messageSearchStillLoading,
+    messageResultsRequestKey,
+  } = input;
+  if (!requestIsSettled) {
     return waitOrDrop(messageSearchStillLoading || !requestIsSettled);
   }
   if (
-    hit.messageId !== pending.hit.messageId ||
-    hit.tier !== pending.hit.tier
+    pending.hit === null ||
+    pending.messageRequestKey === null ||
+    pending.messageRequestKey !== messageResultsRequestKey
   ) {
     return { kind: "drop" };
   }
-  return { kind: "open", subject: result.subject, hit };
+  return { kind: "open", subject: result.subject, hit: pending.hit };
 }
 
 function resolveRowActivation(
