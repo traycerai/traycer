@@ -7,6 +7,7 @@ import { EpicPlainTerminalTombstoneReconciler } from "@/components/epic-canvas/e
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { useInitialChatHandoff } from "@/components/epic-canvas/hooks/use-initial-chat-handoff";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { useRetryChatMigrationOnReturn } from "./use-chat-migration-retry";
 import { useHeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
@@ -86,6 +87,7 @@ function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
   // its own chats would lose the rows again the moment it was swept.
   const poolChats = useEpicSyncChatRecords(props.epicId);
   useHeldChatDeletions(props.epicId);
+  useRetryChatMigrationOnReturn(props.epicId);
   return (
     <OnActiveEpicSurface>
       <EpicRouteActiveEffects {...props} poolChats={poolChats} />
