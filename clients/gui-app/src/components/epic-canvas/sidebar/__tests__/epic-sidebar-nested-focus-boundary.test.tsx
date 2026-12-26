@@ -187,6 +187,10 @@ vi.mock("@/hooks/epic/use-epic-search-artifacts-query", () => ({
   }),
 }));
 
+vi.mock("@/hooks/epic/use-epic-artifact-share-query", () => ({
+  useArtifactShareOffer: () => false,
+}));
+
 vi.mock("@/hooks/epic/use-epic-export-artifacts-mutation", () => ({
   useEpicExportArtifacts: () => ({ mutate: vi.fn(), isPending: false }),
 }));
