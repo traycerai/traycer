@@ -53,7 +53,9 @@ describe("placeArtifactCards", () => {
       ),
     ];
 
-    expect(placeArtifactCards(blocks).map((block) => block.blockId)).toEqual([
+    expect(
+      placeArtifactCards(blocks).ordered.map((block) => block.blockId),
+    ).toEqual([
       "tool-1",
       "html-create",
       "canvas-update",
@@ -78,11 +80,9 @@ describe("placeArtifactCards", () => {
       ),
     ];
 
-    expect(placeArtifactCards(blocks).map((block) => block.blockId)).toEqual([
-      "tool-1",
-      "html-create",
-      "send-1",
-    ]);
+    expect(
+      placeArtifactCards(blocks).ordered.map((block) => block.blockId),
+    ).toEqual(["tool-1", "html-create", "send-1"]);
   });
 
   it("anchors on a subagent's startedAt rather than its completion timestamp", () => {
@@ -101,11 +101,9 @@ describe("placeArtifactCards", () => {
       ),
     ];
 
-    expect(placeArtifactCards(blocks).map((block) => block.blockId)).toEqual([
-      "sub-1",
-      "html-create",
-      "send-1",
-    ]);
+    expect(
+      placeArtifactCards(blocks).ordered.map((block) => block.blockId),
+    ).toEqual(["sub-1", "html-create", "send-1"]);
   });
 
   it("keeps two consecutive legacy sweep cards in their original order after closing text", () => {
@@ -132,7 +130,9 @@ describe("placeArtifactCards", () => {
       ),
     ];
 
-    expect(placeArtifactCards(blocks).map((block) => block.blockId)).toEqual([
+    expect(
+      placeArtifactCards(blocks).ordered.map((block) => block.blockId),
+    ).toEqual([
       "tool-1",
       "artifact-create-sweep:1",
       "artifact-create-sweep:2",
@@ -156,11 +156,9 @@ describe("placeArtifactCards", () => {
       ),
     ];
 
-    expect(placeArtifactCards(blocks).map((block) => block.blockId)).toEqual([
-      "tool-1",
-      "artifact-create-sweep:1",
-      "closing-text",
-    ]);
+    expect(
+      placeArtifactCards(blocks).ordered.map((block) => block.blockId),
+    ).toEqual(["tool-1", "artifact-create-sweep:1", "closing-text"]);
   });
 
   it("places an unanchored card before the closing text, or at the end when there is no text", () => {
@@ -177,7 +175,7 @@ describe("placeArtifactCards", () => {
       ),
     ];
     expect(
-      placeArtifactCards(withClosingText).map((block) => block.blockId),
+      placeArtifactCards(withClosingText).ordered.map((block) => block.blockId),
     ).toEqual(["tool-1", "early-card", "closing"]);
 
     const withoutText = [
@@ -192,8 +190,34 @@ describe("placeArtifactCards", () => {
       ),
     ];
     expect(
-      placeArtifactCards(withoutText).map((block) => block.blockId),
+      placeArtifactCards(withoutText).ordered.map((block) => block.blockId),
     ).toEqual(["tool-1", "early-card"]);
+  });
+
+  it("names the blocks its cards were placed by, and none for a card placed at the end", () => {
+    const tool = parseBlock(
+      toolCall({ blockId: "tool-1", startedAt: 5, timestamp: 5 }),
+    );
+    const closing = parseBlock(
+      text({ blockId: "closing", text: "done", timestamp: 10 }),
+    );
+    const card = (blockId: string, timestamp: number): OpenContentBlock =>
+      parseBlock(
+        artifactOperation({
+          blockId,
+          kind: "html",
+          operation: "create",
+          timestamp,
+        }),
+      );
+
+    expect(
+      placeArtifactCards([tool, closing, card("after-tool", 6)]).anchorIds,
+    ).toEqual(["tool-1"]);
+    expect(
+      placeArtifactCards([tool, closing, card("before-text", 1)]).anchorIds,
+    ).toEqual(["closing"]);
+    expect(placeArtifactCards([tool, card("at-end", 1)]).anchorIds).toEqual([]);
   });
 });
 

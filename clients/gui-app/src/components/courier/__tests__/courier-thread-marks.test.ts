@@ -11,6 +11,15 @@ import {
   type CourierThreadMarks,
   type CourierMarksContext,
 } from "@/components/courier/courier-thread-marks";
+import {
+  DENSE_INDEX,
+  DENSE_INDEX_UNLOADED_NONE,
+  focusedListRows,
+  NOW,
+  UNSEEN,
+  WHOLE_INDEX,
+  type FocusedIndexChat,
+} from "@/components/courier/__tests__/courier-focused-index-fixture";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import {
@@ -697,5 +706,38 @@ describe("courierThreadMarks, a long turn drawn as many items", () => {
     } finally {
       reads.mockRestore();
     }
+  });
+});
+
+describe("courierThreadMarks over a window of the Focused index", () => {
+  function marksOf(chat: FocusedIndexChat): CourierThreadMarks {
+    return courierThreadMarks(focusedListRows(chat), {
+      ...CONTEXT,
+      now: NOW,
+      greetedAt: null,
+      unseen: UNSEEN,
+    });
+  }
+
+  it("marks what a window of every row marks", () => {
+    const marks = marksOf(DENSE_INDEX);
+
+    expect(marks.unreadFrom).toBe("b10");
+    expect(marks.unreadCount).toBe(3);
+    expect(marks.unreadMore).toBe(true);
+    expect([...marks.dayBefore.keys()]).toEqual(["p0", "b10"]);
+    expect([...marks.afterRunEnd]).toEqual([
+      "b1",
+      "p3",
+      "p7",
+      "b10",
+      "p11",
+      "b12",
+    ]);
+    expect(marks).toEqual(marksOf(WHOLE_INDEX));
+  });
+
+  it("marks the same with a listed entry of class none that is not loaded", () => {
+    expect(marksOf(DENSE_INDEX_UNLOADED_NONE)).toEqual(marksOf(WHOLE_INDEX));
   });
 });

@@ -49,6 +49,7 @@ const DESKTOP: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: false,
 };
 
 /** The installed mobile app: no desktop bridges, push permission present. */
@@ -72,6 +73,7 @@ const MOBILE: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: false,
 };
 
 /** A desktop feature-settings bridge: only its presence gates Experimental. */
@@ -539,6 +541,17 @@ describe("settings search", () => {
       },
     );
 
+    it.each(["unread", "bold"])(
+      "finds Highlight unread messages by %s, in the installed app too",
+      (query) => {
+        for (const context of [DESKTOP, MOBILE]) {
+          expect(labelsFor(query, context)).toContain(
+            "Highlight unread messages",
+          );
+        }
+      },
+    );
+
     it("lands a surface's own name on that surface's card", () => {
       // The surface groups are the page's only anchors, so a word about a
       // whole surface has a card to land on rather than one of its regions.
@@ -687,6 +700,13 @@ describe("settings search", () => {
         expect(anchorOf({ ...musicOn, soundtrackOffered: false })).toEqual([]);
       },
     );
+
+    it.each(["tracy", "beta"])("finds the Tracy row under %s", (query) => {
+      const hit = searchSettings(query, DESKTOP).find(
+        (result) => result.entry.anchor === "general-tracy",
+      );
+      expect(hit?.entry.section).toBe("general");
+    });
 
     it("offers the phone's push row on mobile and withholds it on desktop", () => {
       expect(labelsFor("push notifications", MOBILE)).toContain(

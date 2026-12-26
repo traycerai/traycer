@@ -476,7 +476,7 @@ export interface ApprovalSegment {
   // as the permission card where it sits. Absent for every other prompt and
   // from an older host.
   readonly request?: ChatRequestStamp;
-  // How the change this prompt asked about ended (`chat.subscribe@1.72`).
+  // How the change this prompt asked about ended (`chat.subscribe@1.73`).
   // Absent until it has, for every other prompt and from an older host.
   readonly connectorLine?: ConnectorLine;
 }
@@ -924,6 +924,11 @@ export interface ChatMessage {
   readonly workingVerbSeed?: string;
   id: string;
   role: ChatMessageRole;
+  /**
+   * The row's words as plain text. Empty on another agent's message whose
+   * text the focused view was not sent: `structuredContent` says so
+   * (`isTextLeftOut`).
+   */
   content: string;
   segments: ReadonlyArray<MessageSegment>;
   /**

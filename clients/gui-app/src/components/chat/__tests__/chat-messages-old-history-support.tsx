@@ -52,6 +52,10 @@ export interface SceneProps {
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string;
+  /** The host a windowed list is bound to; `null` binds none, so it asks none. */
+  readonly windowedHostId: string | null;
+  /** The row find asks to have hydrated, as the tile hands it to the session store. */
+  readonly onFindReadOrdinalChange: (ordinal: number | null) => void;
   /** Whether a windowed list is bound to its host, which mounts find's index sources. */
   readonly boundWhenWindowed: boolean;
   readonly transcriptWindow: TranscriptWindow | null;
@@ -75,6 +79,8 @@ export interface SceneProps {
   readonly members: MemberResolver;
   /** The viewport report the list makes, as the tile hands it to the session store. */
   readonly onVisibleOrdinalRangeChange: (range: OrdinalRange | null) => void;
+  /** Told when the list has drawn its rows, or has none; `null` asks nothing. */
+  readonly onRowsDrawn: (() => void) | null;
 }
 
 function noMessageActions(): null {
@@ -95,8 +101,13 @@ function Scene(props: SceneProps): ReactElement {
     [props.messages, props.transcriptWindow, props.workerSkillChanges],
   );
   const messages = useMemo(
-    () => withWorkerSkillChanges(props.messages, workerSkillChanges),
-    [props.messages, workerSkillChanges],
+    () =>
+      withWorkerSkillChanges(
+        props.messages,
+        workerSkillChanges,
+        props.transcriptWindow,
+      ),
+    [props.messages, props.transcriptWindow, workerSkillChanges],
   );
   return (
     <CourierSkinContext value={props.courierSkin}>
@@ -125,14 +136,15 @@ function Scene(props: SceneProps): ReactElement {
                   taskTitle="Old bot"
                   taskId={props.chatId}
                   epicId={props.epicId}
-                  hostId={unbound ? null : props.hostId}
+                  hostId={unbound ? props.windowedHostId : props.hostId}
                   payerHostId={unbound ? null : props.hostId}
                   messages={messages}
                   transcriptWindow={props.transcriptWindow}
                   onVisibleOrdinalRangeChange={
                     props.onVisibleOrdinalRangeChange
                   }
-                  onFindReadOrdinalChange={() => undefined}
+                  onRowsDrawn={props.onRowsDrawn ?? undefined}
+                  onFindReadOrdinalChange={props.onFindReadOrdinalChange}
                   baselineEpoch={0}
                   hydrationSequence={0}
                   coldRewrittenMessageIds={new Set()}

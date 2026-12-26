@@ -260,6 +260,10 @@ import {
 import { useSandboxDefaultModel } from "@/hooks/sandboxes/use-sandbox-default-model";
 import { handLandingSandboxSend } from "@/components/home/hooks/landing-sandbox-send-handoff";
 import {
+  beginSandboxCreateTiming,
+  sandboxTimingNow,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
   landingDraftOwnSurfaceKey,
   stagedSandboxPinSurfaceKey,
 } from "@/stores/host/surface-host-selection-store";
@@ -2290,6 +2294,7 @@ function ComputerLandingComposer(
           : null;
 
       // Check the selected model and credits before creating or waking the sandbox.
+      const pressedAt = sandboxTimingNow();
       const run = async (): Promise<boolean> => {
         try {
           const ownerResolution = actions.resolveOwnerForCreate(owner);
@@ -2367,6 +2372,8 @@ function ComputerLandingComposer(
                 },
               });
               handoff.handed = result !== null;
+              if (result !== null)
+                beginSandboxCreateTiming(result.sendId, pressedAt);
               return result;
             },
           });

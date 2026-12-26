@@ -9,6 +9,7 @@ import {
 } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import {
+  GET_TASK_CONTEXTS_MAX_IDS,
   isFoundTaskContext,
   type TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -337,18 +338,31 @@ export function EpicAccessCoordinator() {
 
       poolFlushInFlight = true;
       poolFlushQueued = false;
-      const taskIds = batch.map(([epicId]) => epicId);
-      void readPoolTaskContexts(queryClient, taskIds, uuidv4())
-        .then((tasks) => {
-          if (!disposed && tasks !== null) applyBatchPoolVerdicts(batch, tasks);
-        })
-        .finally(() => {
-          poolFlushInFlight = false;
-          if (poolFlushQueued && !disposed) {
-            poolFlushQueued = false;
-            flushPendingPoolChecks(false);
-          }
-        });
+      const askGroup = async (group: typeof batch): Promise<void> => {
+        const taskIds = group.map(([epicId]) => epicId);
+        const tasks = await readPoolTaskContexts(
+          queryClient,
+          taskIds,
+          uuidv4(),
+        );
+        if (!disposed && tasks !== null) applyBatchPoolVerdicts(group, tasks);
+      };
+      // One request takes only so many tasks. Each group has its own answer.
+      const groups = Array.from(
+        { length: Math.ceil(batch.length / GET_TASK_CONTEXTS_MAX_IDS) },
+        (_, index) =>
+          batch.slice(
+            index * GET_TASK_CONTEXTS_MAX_IDS,
+            (index + 1) * GET_TASK_CONTEXTS_MAX_IDS,
+          ),
+      );
+      void Promise.all(groups.map(askGroup)).finally(() => {
+        poolFlushInFlight = false;
+        if (poolFlushQueued && !disposed) {
+          poolFlushQueued = false;
+          flushPendingPoolChecks(false);
+        }
+      });
     };
 
     const ensurePoolWake = (): void => {
@@ -579,7 +593,10 @@ export function EpicAccessCoordinator() {
       const userId = handle?.userId ?? viewerUserId;
       // A computer that can't open the task has not said the person lost it:
       // its drafts stay whatever the cloud answers, so it is not asked.
-      const asksCloud = reason.kind === "revoked" && !isPool;
+      const asksCloud =
+        reason.kind === "revoked" &&
+        !isPool &&
+        !registry.followedEpics.has(epicId);
       return {
         handle,
         isPool,

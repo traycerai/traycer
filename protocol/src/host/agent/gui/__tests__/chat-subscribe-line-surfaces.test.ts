@@ -140,9 +140,10 @@ const CLAUDE_PARITY_MINOR = 20;
 // trigger card, `1.69` the delivery's sender, `1.70` the answer to a secret
 // request saved in the environment, `1.71` a send's `spoken` and the same
 // mark on a queued prompt (pinned by `chat-subscribe-spoken-send-v171.test.ts`),
-// and `1.72` a tool call's post, quiet line, answered message and webhook card.
-// Every earlier threshold still reads `>=` against the live line.
-const LIVE_MINOR = 72;
+// `1.72` Focused view's own index, and `1.73` a tool call's post, quiet line,
+// answered message and webhook card. Every earlier threshold still reads `>=`
+// against the live line.
+const LIVE_MINOR = 73;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and
 // `actionAck.steerRestartReasons` on the server frames.
 const STEER_RESTART_CONFIRM_MINOR = 40;
@@ -489,7 +490,7 @@ function actionAckPropertyNames(serverFrameSchema: z.ZodType): string[] {
 }
 
 describe("chat.subscribe line surfaces", () => {
-  it("covers chat.subscribe@1.0 through @1.72 (a line added later cannot drop out)", () => {
+  it("covers chat.subscribe@1.0 through @1.73 (a line added later cannot drop out)", () => {
     // RESTATED on purpose: this is the change-detector for the line SET, so a
     // derived list would assert the registry against itself. When a new minor
     // lands, extending this by hand is the acknowledgement.
@@ -497,7 +498,7 @@ describe("chat.subscribe line surfaces", () => {
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
       21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,
       39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-      57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72,
+      57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
     ]);
     expect(chatSubscribeLine.latestMinor).toBe(LIVE_MINOR);
   });

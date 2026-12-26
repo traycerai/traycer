@@ -151,7 +151,7 @@ describe("the person's discard and the release of a task", () => {
 
     suite.timeouts = captureTimeouts([RESTORE_HOLD_MS], "open-epic/");
     const document = Promise.withResolvers<void>();
-    const servers: FirstServer[] = [];
+    const serving = Promise.withResolvers<FirstServer>();
     const takes: Promise<readonly ClaimedBody[]>[] = [];
     const opening = startWorld({
       name,
@@ -159,16 +159,16 @@ describe("the person's discard and the release of a task", () => {
       staysOnComputer: true,
       afterRestart: true,
       seedGate: document.promise,
-      beforeFirstDocument: (server) => servers.push(server),
+      beforeFirstDocument: serving.resolve,
       observeHeldBodyTake: (take) => takes.push(take),
     });
-    await waitFor(() => expect(servers).toHaveLength(1), { timeout: 5_000 });
+    const server = await serving.promise;
     expect(takes).toHaveLength(1);
     expect(await takes[0]).toHaveLength(1);
 
     // The words are taken from the device and wait for the document.
-    await servers[0].revokeAccess();
-    await servers[0].restoreAccess();
+    await server.revokeAccess();
+    await server.restoreAccess();
     await waitFor(() => expect(takes).toHaveLength(2));
     expect(await takes[1]).toHaveLength(1);
     document.resolve();
@@ -235,6 +235,33 @@ describe("the person's discard and the release of a task", () => {
       expect(first.rig.snapshot().shown).toEqual(line(WORDS)),
     );
     expect(first.occurrences(first.rig.snapshot().shown ?? [], WORDS)).toBe(1);
+  }, 20_000);
+
+  it("a refusal while the window follows a moved task keeps the words, and the next open shows them again", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const recordsBefore = (await journalKeys()).length;
+    first.followMovedTask("host-a");
+    // Traycer cloud proves the role while the words are still on their way.
+    first.peekHandle()?.store.setState({
+      permissionRole: "owner",
+      hostTransportStatus: "open",
+    });
+    first.peekHandle()?.store.setState({ accessLost: true });
+    // As the access coordinator ends it.
+    first.registry.releaseOpenEpicSession(first.epicId);
+    first.closeTab();
+    await first.rig.drive();
+    expect((await journalKeys()).length).toBe(recordsBefore);
+    endProcess();
+
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    expect(second.rig.snapshot().pool).toEqual(line(WORDS));
   }, 20_000);
 
   it("closing the last task tab silently keeps its device copy, and the next open shows the words again", async () => {

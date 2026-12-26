@@ -32,6 +32,7 @@ import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
+import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { displayTitle } from "@/lib/display-title";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { staysInTelegram } from "@/lib/task-bots/bot-rules-copy";
@@ -406,7 +407,10 @@ function whenIdle(epicId: string, ids: ReadonlyArray<string>): Promise<void> {
   });
 }
 
-/** Closes every open tile of these chats in this task's tabs. */
+/**
+ * Closes every open tile of these chats in this task's tabs, but one whose
+ * half-written comment on an artifact the person keeps.
+ */
 function closeChatTiles(
   epicId: string,
   chats: ReadonlyArray<{ readonly id: string; readonly hostId: string }>,
@@ -437,6 +441,7 @@ function closeChatTiles(
     }
   }
   for (const { tabId, paneId, instanceId } of targets) {
-    state.closeCanvasTab(tabId, paneId, instanceId);
+    if (mayCloseTiles(tabId, [instanceId]))
+      state.closeCanvasTab(tabId, paneId, instanceId);
   }
 }

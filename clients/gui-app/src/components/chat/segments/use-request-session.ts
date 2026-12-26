@@ -21,6 +21,7 @@ import {
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import { useTranscriptAround } from "@/stores/chats/use-transcript-on-screen";
 import {
   existingRequestActionId,
   isChatRunInProgress,
@@ -73,13 +74,22 @@ function useCardSession() {
 }
 
 /**
+ * The card's session, or the transcript on screen where the card is drawn in
+ * it (Focused view's own index).
+ */
+function useCardTranscript() {
+  const scope = useChatAttachmentScope();
+  return useTranscriptAround(scope, useCardSession());
+}
+
+/**
  * The settled request `requestId` from the block that raised it, in the
  * transcript this client holds; `null` while it is open or not loaded.
  */
 export function useRecordedRequest(requestId: string): RecordedRequest | null {
-  const store = useCardSession();
+  const transcript = useCardTranscript();
   return useStore(
-    store,
+    transcript,
     useShallow((state) => {
       for (const message of state.messages) {
         if (message.role !== "assistant") continue;
@@ -248,9 +258,9 @@ export interface OutsideAsk {
  * `null` for a note about the place, and for an event nobody wrote.
  */
 export function useOutsideAsk(messageId: string | null): OutsideAsk | null {
-  const store = useCardSession();
+  const transcript = useCardTranscript();
   return useStore(
-    store,
+    transcript,
     useShallow((state) =>
       messageId === null ? null : outsideAskIn(state.messages, messageId),
     ),
@@ -587,7 +597,8 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
     (state) => state.interruptRequestNow,
   );
   const worktreeBinding = useStore(store, (state) => state.worktreeBinding);
-  const toldAt = useStore(store, (state) => {
+  const transcript = useTranscriptAround(scope, store);
+  const toldAt = useStore(transcript, (state) => {
     const id = requestAnswerMessageId(requestId);
     const told = state.messages.find(
       (message) => message.role === "user" && message.messageId === id,

@@ -79,8 +79,11 @@ function isModeOff(dialog: HTMLElement): boolean {
   return modeSelectOf(dialog).getAttribute("aria-disabled") === "true";
 }
 
+/** "Applies to" is off by `aria-disabled` alone: natively disabled, it could not take the keyboard back. */
 function isAppliesToOff(dialog: HTMLElement, reach: string): boolean {
-  return appliesToButton(dialog, reach).hasAttribute("disabled");
+  const button = appliesToButton(dialog, reach);
+  expect(button.hasAttribute("disabled")).toBe(false);
+  return button.getAttribute("aria-disabled") === "true";
 }
 
 function notesAt(places: readonly Place[], version: string): ListedSkill {

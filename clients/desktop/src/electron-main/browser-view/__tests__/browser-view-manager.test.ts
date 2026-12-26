@@ -14,6 +14,7 @@ import { READ_TAP_TEXT_FOCUS } from "@traycer/protocol/host/browser/document-obs
 import type { Mock } from "vitest";
 import { isHeldGuestFocused } from "../../app/held-guest-focus";
 import { log } from "../../app/logger";
+import { isSiteJustUsed, PERSON_USE_MS } from "../storage/site-use";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import { CONNECTOR_GUEST_REFUSAL } from "@traycer/protocol/host/browser/connector-guest-policy";
 import {
@@ -2919,6 +2920,16 @@ describe("BrowserViewManager native tab lifecycle", () => {
           if (areTouchesSilent && method === "Input.dispatchTouchEvent")
             await new Promise(() => undefined);
           await free;
+          if (params["type"] === "touchStart")
+            view.debugger.emitMessage(
+              "Runtime.bindingCalled",
+              {
+                name: "traycerTouchGestureReport",
+                payload: JSON.stringify({ type: "contact" }),
+                executionContextId: 1,
+              },
+              undefined,
+            );
           const expression = String(params["expression"]);
           if (method === "Emulation.setPageScaleFactor") {
             scale = Number(params["pageScaleFactor"]);
@@ -3216,6 +3227,96 @@ describe("BrowserViewManager native tab lifecycle", () => {
         expect(tab.scalesSet()).toEqual(scales);
       },
     );
+  });
+
+  describe("a finger that another tab keeps out of the window's touch", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      {
+        name: "clicks a tap where it landed, before its lift is answered",
+        liftedAt: 10.08,
+        isReset: false,
+        clicks: [
+          { type: "mousePressed", x: 40, y: 55, buttons: 1, clickCount: 1 },
+          { type: "mouseReleased", x: 40, y: 55, buttons: 0, clickCount: 1 },
+        ],
+      },
+      {
+        name: "clicks nothing for a long hold",
+        liftedAt: 10.6,
+        isReset: false,
+        clicks: [],
+      },
+      {
+        name: "clicks nothing for a tap whose tab's input was reset before its lift",
+        liftedAt: 10.08,
+        isReset: true,
+        clicks: [],
+      },
+    ])("$name", async ({ liftedAt, isReset, clicks }) => {
+      const harness = createHarnessWithOptions({ focusGuardWindow: true });
+      const openTab = async (key: BrowserViewTileKey) => {
+        const { capability, view } = await attachNativeTab(
+          harness,
+          "window-1",
+          key,
+          "https://example.com/",
+        );
+        Object.defineProperty(view, "hostWebContents", {
+          value: hostWebContents(harness, "window-1"),
+        });
+        const touch = (type: "touchStart" | "touchEnd", timestamp: number) =>
+          harness.manager.dispatchElectronTabCdp({
+            ...capability,
+            target: { kind: "root" },
+            sendsFingerPairs: false,
+            command: {
+              kind: "cdpDispatchTouchEvent",
+              type,
+              touchPoints: type === "touchEnd" ? [] : [{ id: 1, x: 40, y: 55 }],
+              modifiers: null,
+              timestamp,
+              frameDocument: null,
+            },
+            refusal: noRefusal,
+          });
+        return { capability, view, touch };
+      };
+      const holder = await openTab(BASE_KEY);
+      const tab = await openTab({
+        ...BASE_KEY,
+        paneId: "pane-2",
+        tileInstanceId: "tile-2",
+        pageSessionId: "page-2",
+      });
+      await holder.touch("touchStart", 9);
+      vi.useFakeTimers();
+      const start = tab.touch("touchStart", 10);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(start).resolves.toMatchObject({ ok: true });
+
+      const sent = (method: string) =>
+        tab.view.debugger.commands
+          .filter((command) => command.method === method)
+          .map((command) => command.params);
+      if (isReset) harness.manager.resetNativeTabInput(tab.capability);
+      const lift = tab.touch("touchEnd", liftedAt).then((answer) => ({
+        answer,
+        clicks: sent("Input.dispatchMouseEvent").filter(
+          (params) => params["button"] === "left",
+        ),
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      await expect(lift).resolves.toEqual({
+        answer: { kind: "cdpDispatchTouchEvent", ok: true },
+        clicks: clicks.map((click) => expect.objectContaining(click)),
+      });
+      expect(sent("Input.dispatchTouchEvent")).toEqual([]);
+    });
   });
 
   it("dispatches a field read without focus handling or clearing a person's activation", async () => {
@@ -12198,6 +12299,7 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
     const deltas: import("@traycer/protocol/host/browser/contracts").BrowserPrimaryProfileDelta[] =
       [];
     const observer = new BrowserCookieChangeObserver({
+      isJustUsed: () => false,
       cookies: {
         get: async (filter) => {
           const domain = filter.domain;
@@ -12346,5 +12448,66 @@ describe("BrowserViewManager last-tab cookie observer flush (RT-5B)", () => {
 
     await harness.manager.releaseTab(moved);
     expect(flushCalls).toEqual([remotePartition]);
+  });
+});
+
+describe("BrowserViewManager the person's use of a page", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is reported and marks the page's site for a minute after the person's input, and not for an agent's or a scrolling page", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "performance"],
+    });
+    const harness = createHarness();
+    const readings: boolean[] = [];
+    harness.manager.onNativeTabStatusChange((reading) => {
+      readings.push(reading.inUse);
+    });
+    const { view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_TILE_KEY,
+      "https://www.used-by-person.test/page",
+    );
+    const partition = partitionForProfile("primary", "session-1");
+    const justUsed = (): boolean =>
+      isSiteJustUsed(partition, "used-by-person.test");
+
+    const agentKey = { type: "keyDown", key: "a" };
+    Reflect.set(agentKey, "_modifiers", FROM_DEBUGGER);
+    view.emit(
+      "before-input-event",
+      { preventDefault: () => undefined },
+      agentKey,
+    );
+    const agentTouch: InputEvent = { type: "touchStart", modifiers: [] };
+    Reflect.set(agentTouch, "_modifiers", FROM_DEBUGGER);
+    view.emit("input-event", {}, agentTouch);
+    view.emit("input-event", {}, { type: "gestureScrollBegin" });
+    view.emit("input-event", {}, { type: "gestureScrollUpdate" });
+    view.emit("input-event", {}, { type: "gestureScrollEnd" });
+    expect(justUsed()).toBe(false);
+    expect(readings).not.toContain(true);
+
+    view.emit(
+      "before-input-event",
+      { preventDefault: () => undefined },
+      { type: "keyDown", key: "a" },
+    );
+    expect(justUsed()).toBe(true);
+    expect(readings.at(-1)).toBe(true);
+
+    const readingsInUse = readings.length;
+    await vi.advanceTimersByTimeAsync(PERSON_USE_MS - 1);
+    expect(justUsed()).toBe(true);
+    expect(readings).toHaveLength(readingsInUse);
+
+    // No other event of the tab: the end of the minute reports itself.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(justUsed()).toBe(false);
+    expect(readings).toHaveLength(readingsInUse + 1);
+    expect(readings.at(-1)).toBe(false);
   });
 });

@@ -1,6 +1,8 @@
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
+import type { ChatMessageScrollRequest } from "@/components/chat/chat-messages";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import type { SavedChatTabScrollState } from "@/stores/chats/chat-tab-state-cache";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import {
   assistantTurnPartCuts,
@@ -163,6 +165,38 @@ export function createLandingRowLookup(
     }
     return { rowKey, index: listIndex.get(rowKey) };
   };
+}
+
+/**
+ * Where a jump to `messageId` leaves the reader, as a place a view opens at.
+ * `rowKey` is the list row that holds the jump's block: the message's own, or
+ * a part of a long turn.
+ */
+export function jumpLandingPlace(
+  messageId: string,
+  rowKey: string,
+): SavedChatTabScrollState {
+  return {
+    mode: "free-scrolling",
+    anchorMessageId: rowKey,
+    anchorRowKey: messageId,
+    anchorIndex: null,
+    offset: CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
+    standIns: [],
+  };
+}
+
+/**
+ * The jump a view opens at when `request` is under way as it opens. A quote's
+ * jump scrolls there from the reader's place, and only in its own view, so a
+ * view that opens with one keeps that place.
+ */
+export function jumpToOpenAt(
+  request: ChatMessageScrollRequest | null,
+): Extract<ChatMessageScrollRequest, { kind: "message" }> | null {
+  return request?.kind === "message" && request.glide === undefined
+    ? request
+    : null;
 }
 
 export function chatTimelineLocationForMessage(

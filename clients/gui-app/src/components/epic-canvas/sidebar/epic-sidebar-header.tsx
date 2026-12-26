@@ -1,14 +1,10 @@
 /**
  * Epic sidebar header row - the panel's title, its drag handle, its
- * section-specific Action components, and a collapse chevron for a section
- * that has somewhere to hand its space to.
+ * section-specific Action components, and a collapse chevron.
  *
- * The chevron is drawn for Bots, and otherwise for a member of a STACKED PAIR
- * alone (L-157, L-166). A panel standing alone IS the sidebar body, so
- * collapsing it would leave the whole column empty, and
- * "collapse the sidebar" already has one owner in `mainCollapsedByTabId`. A
- * stacked section has a partner that takes the space, which is what makes the
- * control mean something again.
+ * Every section of the desktop column has the chevron, alone or stacked and
+ * whether or not another section is open. A section in the phone's drawer has
+ * none: it is a tab of its own there.
  *
  * The row is also the panel-section DRAG source, which is how a panel is
  * dropped onto the rail from the body.
@@ -215,10 +211,10 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
           />
         </Button>
       ) : null}
-      {/* A section with no collapse to toggle (L-157) has a title that is the
-          drag handle and nothing else, a plain row rather than a button
-          announcing an action it cannot perform. Any other title toggles the
-          collapse its chevron owns. */}
+      {/* A section with no collapse to toggle has a title that is the drag
+          handle and nothing else, a plain row rather than a button announcing
+          an action it cannot perform. Any other title toggles the collapse
+          its chevron owns. */}
       <PanelSectionFoldedContext value={collapsed}>
         {collapsible ? (
           <button
@@ -262,10 +258,10 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
         {Add === null ? null : (
           <Add epicId={props.epicId} tabId={props.tabId} mode="normal" />
         )}
+        {Actions === null ? null : (
+          <Actions epicId={props.epicId} tabId={props.tabId} mode="normal" />
+        )}
       </PanelSectionFoldedContext>
-      {Actions === null ? null : (
-        <Actions epicId={props.epicId} tabId={props.tabId} mode="normal" />
-      )}
     </div>
   );
 }

@@ -266,6 +266,8 @@ export function scene(
     epicId: EPIC_ID,
     chatId: BOT,
     hostId: HOST,
+    windowedHostId: null,
+    onFindReadOrdinalChange: () => undefined,
     oldHistory,
     messages,
     workerSkillChanges: NO_WORKER_CHANGES,
@@ -279,6 +281,7 @@ export function scene(
     tileFind: null,
     members: UNRESOLVED_MEMBERS,
     onVisibleOrdinalRangeChange: noViewportReport,
+    onRowsDrawn: null,
   };
 }
 

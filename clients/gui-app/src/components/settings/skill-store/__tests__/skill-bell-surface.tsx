@@ -46,9 +46,7 @@ import {
 
 /**
  * The bell, its panel and the Skills page as one window has them, over a
- * team and Personal where changes wait for the person's decision: what the
- * bell's cases mount, and the cases of both states of the waiting rows'
- * switch (`WAITING_ROWS_IN_RECENT`).
+ * team and Personal where changes wait for the person's decision.
  */
 
 /**

@@ -201,14 +201,19 @@ describe("focused-copies tool calls", () => {
         expect(json).not.toContain(marker);
       }
     }
-    expect(nonPersonCopy.agentMessageSend).toBeNull();
+    expect(nonPersonCopy.agentMessageSend).toEqual({
+      receiverAgentId: "worker-1",
+      message: "",
+      responseId: null,
+      expectReply: false,
+    });
     expect(nonPersonCopy.sandboxSetupProposal).toBeUndefined();
     expect(nonPersonCopy.sandbox).toBeNull();
     expect(JSON.stringify(nonPersonCopy)).not.toContain("environment-private");
     expect(JSON.stringify(nonPersonCopy)).not.toContain("sandbox-private");
   });
 
-  it("keeps a person send's message and quote with neutral routing, and drops a non-person send", () => {
+  it("keeps a person send's message and quote with neutral routing, and only the receiver of a send to an agent", () => {
     const personSend = parseTool({
       blockId: "t-send",
       toolName: "traycer_send_message",
@@ -247,7 +252,12 @@ describe("focused-copies tool calls", () => {
         expectReply: false,
       },
     });
-    expect(toolCallCopy(agentSend).agentMessageSend).toBeNull();
+    expect(toolCallCopy(agentSend).agentMessageSend).toEqual({
+      receiverAgentId: "worker-1",
+      message: "",
+      responseId: null,
+      expectReply: false,
+    });
   });
 
   it("keeps a person send's next steps, and drops them from a failed send and from a send to an agent", () => {

@@ -22,6 +22,8 @@ import { normalizeEpicFocusSearch } from "./epic-route-search";
 export const Route = createFileRoute("/epics/$epicId/$tabId")({
   validateSearch: (search: Record<string, unknown>) =>
     normalizeEpicFocusSearch(search),
+  // The tabs draw this page: see `defaultPendingMs` in `router.tsx`.
+  codeSplitGroupings: [],
   component: EpicRoute,
   beforeLoad: ({ context, params, search }) => {
     requireSignedIn(context);

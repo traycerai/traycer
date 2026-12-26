@@ -45,6 +45,13 @@ export function validatedFeedPayload(entry: HostNotificationCloudEntryV215) {
   return validate(entry.payload, entry.kind);
 }
 
+/** Whether the row is a reply its sender marked as one the person can skip. */
+export function isSkippableReply(
+  known: HostNotificationKnownPayload | null,
+): boolean {
+  return known?.kind === "chat" && known.personReply?.reading === "skippable";
+}
+
 export function knownFeedPayload(
   entry: HostNotificationCloudEntryV215,
 ): HostNotificationKnownPayload | null {

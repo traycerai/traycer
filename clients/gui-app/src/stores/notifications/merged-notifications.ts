@@ -1,7 +1,10 @@
 import { weakMapMemoize } from "reselect";
 import { useShallow } from "zustand/react/shallow";
 import { shallow } from "zustand/shallow";
-import { validatedFeedPayload } from "@/lib/notifications/feed-payload";
+import {
+  isSkippableReply,
+  validatedFeedPayload,
+} from "@/lib/notifications/feed-payload";
 import {
   useSyncExternalStore,
   useCallback,
@@ -177,6 +180,9 @@ export interface MergedNotificationRow {
    * (an older host, a chat whose kind was never stated) and on every row that
    * is not about a chat. */
   readonly chatSender?: HostNotificationChatSender | null;
+  /** Whether the row is a reply its sender marked as one the person can skip.
+   * Absent on an app-local row, which is never a reply. */
+  readonly skippable?: boolean;
   /** The chat name a prompt row was filed under, from the row itself (its
    * cloud presentation, else its payload), so a row from another host never
    * takes a name from this host's store. Absent or `null` when it names none. */
@@ -3002,6 +3008,7 @@ const rowFromHostEntryForOrigin = weakMapMemoize(
       requestKind: requestKindOfKnown(known),
       botService: botServiceOfKnown(known),
       chatSender,
+      skippable: isSkippableReply(known),
       filedChatTitle: promptChatTitleOfKnown(known),
       hostKind: entry.kind,
       appLocalKind: null,
@@ -3082,6 +3089,7 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
     botService: botServiceOfKnown(known),
     reviewQueue: reviewQueueOfKnown(known),
     chatSender,
+    skippable: isSkippableReply(known),
     filedChatTitle:
       nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
       promptChatTitleOfKnown(known),

@@ -39,10 +39,12 @@ function resetStores(): void {
   });
 }
 
-function installCaptureBridge(): void {
+function installCaptureBridge() {
+  const captureRegion = vi.fn(() => Promise.resolve(null));
   Reflect.set(globalThis, "runnerHost", {
-    platform: { window: { captureRegion: vi.fn(() => Promise.resolve(null)) } },
+    platform: { window: { captureRegion } },
   });
+  return captureRegion;
 }
 
 function mountController(): void {
@@ -214,6 +216,7 @@ describe("<ShareOnXController />", () => {
   });
 
   it("opens the share dialog for the chat's task from Share on X", async () => {
+    const captureRegion = installCaptureBridge();
     mountController();
     sendMessage("thanks!");
     await settle(100);
@@ -223,5 +226,13 @@ describe("<ShareOnXController />", () => {
 
     expect(screen.getByTestId("share-dialog").textContent).toBe("e1");
     expect(screen.queryByTestId("share-nudge-toast")).toBeNull();
+    // The whole window, every pixel it touches.
+    expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 0,
+      y: 0,
+      width: window.innerWidth,
+      height: window.innerHeight,
+      edges: "cover",
+    });
   });
 });

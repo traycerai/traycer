@@ -18,6 +18,7 @@ import {
   dashboardPreviewCall,
 } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
+import { queuedPreparationFailureFromEventMetadata } from "@traycer/protocol/persistence/epic/chat-events";
 import type {
   AnswersEvent,
   ChatRequestChange,
@@ -33,6 +34,8 @@ import type {
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   AgentFailure,
+  AgentMessageDelivery,
+  AgentMessageReceipt,
   AgentMessageSend,
   ApprovalDecision,
   ChatRequestFieldValue,
@@ -82,7 +85,10 @@ import { uncheckedCommandOf } from "@traycer/protocol/host/agent/gui/unchecked-c
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
-import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import {
+  richTextCopy,
+  textLeftOut,
+} from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import {
   personMessageOf,
   personReactionOf,
@@ -173,7 +179,19 @@ const STRUCTURAL_TOOL_NAMES = new Set([
  * every tool call copy, and the stand-in for a call the view reads nothing
  * of.
  */
-export function neutralToolCallCopy(block: ToolCallBlock): ToolCallBlock {
+export function neutralToolCallCopy(
+  block: Pick<
+    ToolCallBlock,
+    | "blockId"
+    | "status"
+    | "timestamp"
+    | "parentBlockId"
+    | "toolName"
+    | "startedAt"
+    | "endedAt"
+    | "stopped"
+  >,
+): ToolCallBlock {
   const copy: Every<ToolCallBlock> = {
     blockId: block.blockId,
     status: block.status,
@@ -276,8 +294,11 @@ function toolCallPayload(block: ToolCallBlock): ToolCallPayload {
  * - a send that reached the person: its text, the message it quotes and the
  *   next steps it offers, never the reply routing (`responseId`,
  *   `expectReply`). A send to the person that did not reach them keeps only
- *   that it was one and that it failed, so the call still draws nothing; a
- *   send to anyone else is the agent's private work;
+ *   that it was one and that it failed, so the call still draws nothing;
+ * - a send to another agent, unless the call draws a request: who it went to,
+ *   its receipt, its delivery state and whether it failed, which is what its
+ *   line reads while that agent is one of the task's bots. Never what it
+ *   said, how to answer it or which computer it went to;
  * - a proposal: the service and dismissal, plus the trigger's visible
  *   scope, event and filters and the scope and account keys Allow rechecks.
  *   The agent's reason appears on neither card;
@@ -301,6 +322,12 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
   const payload = toolCallPayload(block);
   const request = block.request ?? null;
   const message = personMessageOf(block);
+  const exchange =
+    message === null && payload !== "request"
+      ? (block.agentMessageSend ?? null)
+      : null;
+  const receipt = block.agentMessageReceipt ?? null;
+  const delivery = block.agentMessageDelivery ?? null;
   const artifact = block.artifact ?? null;
   const skillChange = block.skillChange;
   const reaction = personReactionOf(block);
@@ -310,11 +337,24 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
     ...neutralToolCallCopy(block),
     ...(previewed === null ? {} : dashboardPreviewCallCopy(previewed)),
     error:
-      payload === "failedSend" && block.error !== null ? SEND_FAILED : null,
+      (payload === "failedSend" || exchange !== null) && block.error !== null
+        ? SEND_FAILED
+        : null,
     agentMessageSend:
       message === null
+        ? exchange === null
+          ? null
+          : sendCopy(exchange.receiverAgentId, "")
+        : sendCopy(
+            COURIER_PERSON_RECIPIENT,
+            payload === "send" ? message.text : "",
+          ),
+    agentMessageReceipt:
+      exchange === null || receipt === null ? null : agentReceiptCopy(receipt),
+    agentMessageDelivery:
+      exchange === null || delivery === null
         ? null
-        : personSendCopy(payload === "send" ? message.text : ""),
+        : agentDeliveryCopy(delivery),
     quotedPersonMessage:
       payload === "send" && message?.quote !== undefined
         ? quotedMessageCopy(message.quote)
@@ -794,16 +834,41 @@ function skillChangeCopy(stamp: ToolCallSkillChange): ToolCallSkillChange {
 /** A neutral value for an id a copy must carry but the app does not read. */
 const NEUTRAL_ID = "-";
 
-/** The error a failed send to the person carries in its copy. */
+/** The error a failed send carries in its copy. */
 const SEND_FAILED = "The message was not sent.";
 
-/** A send to the person with `message`, and no reply routing. */
-function personSendCopy(message: string): AgentMessageSend {
+/** A send to `receiverAgentId` with `message`, and no reply routing. */
+function sendCopy(receiverAgentId: string, message: string): AgentMessageSend {
   const copy: Every<AgentMessageSend> = {
-    receiverAgentId: COURIER_PERSON_RECIPIENT,
+    receiverAgentId,
     message,
     responseId: null,
     expectReply: false,
+  };
+  return copy;
+}
+
+/** Where a send to another agent landed: its line opens the conversation there. */
+function agentReceiptCopy(receipt: AgentMessageReceipt): AgentMessageReceipt {
+  const copy: Every<AgentMessageReceipt> = {
+    receiverAgentId: receipt.receiverAgentId,
+    messageId: receipt.messageId,
+  };
+  return copy;
+}
+
+/**
+ * Whether a send to another computer is known not to have arrived. That the
+ * computer looked offline is said on the Detailed view's card alone.
+ */
+function agentDeliveryCopy(
+  delivery: AgentMessageDelivery,
+): AgentMessageDelivery {
+  const copy: Every<AgentMessageDelivery> = {
+    targetHostId: NEUTRAL_ID,
+    eventId: NEUTRAL_ID,
+    state: delivery.state,
+    targetHostOffline: false,
   };
   return copy;
 }
@@ -1687,7 +1752,8 @@ export function artifactOperationCopy(
  *   stopped;
  * - `send.failed` drawn as its own row (`notificationAnchorRowSource`): its
  *   message and code as the row's error card shows them
- *   ({@link errorCardText}).
+ *   ({@link errorCardText}), or both whole when a queued message could not be
+ *   prepared: the app repairs that message from them.
  *
  * Not a wait's open and close (`approval.*`, `interview.*`): the waits only
  * shorten an elapsed time the bots view does not draw.
@@ -1722,11 +1788,18 @@ export function focusedEventCopy(event: OpenChatEvent): OpenChatEvent | null {
     case "send.failed": {
       const row = notificationAnchorRowSource(event);
       if (row === null) return null;
+      // The row is the chat's own, not a turn's.
+      const own = { ...base, turnId: null };
+      if (queuedPreparationFailureFromEventMetadata(event.metadata) !== null) {
+        return {
+          ...own,
+          message: event.message,
+          metadata: structuredClone(event.metadata),
+        };
+      }
       const text = errorCardText(row.code, row.message);
       return {
-        ...base,
-        // The row is the chat's own, not a turn's.
-        turnId: null,
+        ...own,
         message: text.message,
         metadata: {
           notificationAnchor: true,
@@ -1744,31 +1817,41 @@ export function focusedEventCopy(event: OpenChatEvent): OpenChatEvent | null {
 // ---------------------------------------------------------------------------
 
 /**
- * A person row, as the focused view draws it, or `null` for one it sends
- * whole:
+ * A user row, as the focused view draws it, or `null` for one it sends whole:
  *
  * - a message a person wrote (their own, a Slack one, one from outside
  *   Traycer), whatever its id: what they wrote, attached and annotated, by
  *   whom and when;
- * - Traycer's own message carrying a person's answer to a request (a
- *   `request-answer:` id from `TRAYCER_SYSTEM_SENDER_AGENT_ID`): its identity
- *   only. Its bubble is drawn from the request's settlement; its text is the
- *   instruction Traycer wrote for the agent;
- * - `null` for any other message from an agent, whose card draws its text,
- *   its sender's title and its reply state: the row is sent whole.
+ * - a message Traycer sent the bot (`TRAYCER_SYSTEM_SENDER_AGENT_ID`): its
+ *   identity only. One carrying a person's answer to a request (a
+ *   `request-answer:` id) is drawn from the request's settlement; any other
+ *   is not drawn. The text is the instruction Traycer wrote for the agent;
+ * - a message another agent sent: who sent it and when, its text marked left
+ *   out (`textLeftOut`). It is a line naming its sender while that agent is
+ *   one of the task's bots, and not drawn otherwise;
+ * - `null` for a record whose card draws more than these: another agent's
+ *   under a request answer's id, and an agent's payload under a person's name.
  *
  * Never the session anchor (its session ids and working folders).
  */
 export function personRecordCopy(record: UserRecord): UserRecord | null {
   const { sender, message } = record;
-  if (sender.type === "agent" || message.kind === "agent") {
-    return sender.type === "agent" &&
-      sender.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID &&
-      isRequestAnswerMessageId(record.messageId)
-      ? recordCopy(record, neutralPayload(message.kind, sender.agentId))
-      : null;
+  if (sender.type !== "agent") {
+    return message.kind === "agent"
+      ? null
+      : recordCopy(record, payloadCopy(message));
   }
-  return recordCopy(record, payloadCopy(message));
+  if (sender.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID) {
+    return recordCopy(
+      record,
+      neutralPayload(message.kind, sender.agentId, { type: "doc" }),
+    );
+  }
+  if (isRequestAnswerMessageId(record.messageId)) return null;
+  return recordCopy(
+    record,
+    neutralPayload(message.kind, sender.agentId, textLeftOut()),
+  );
 }
 
 function recordCopy(record: UserRecord, message: UserPayload): UserRecord {
@@ -1805,11 +1888,10 @@ type ExternalPayload = Extract<UserPayload, { readonly kind: "external" }>;
 type ExternalSender = ExternalPayload["sender"];
 
 /**
- * Who sent a person row: a person by id; or an agent by its id alone, which
- * a request answer reads to tell Traycer's own answer
- * (`TRAYCER_SYSTEM_SENDER_AGENT_ID`) from an agent's message. Not its
- * harness, name, reply routing or the message it answers, which no card of a
- * person row draws.
+ * Who sent a user row: a person by id; or an agent by its id alone, by which
+ * the app tells Traycer's own message (`TRAYCER_SYSTEM_SENDER_AGENT_ID`) and
+ * finds the bot a line names. Not its harness, name, reply routing or the
+ * message it answers, which no card of the row draws.
  */
 function senderCopy(sender: UserMessageSender): UserMessageSender {
   if (sender.type === "agent") {
@@ -1867,21 +1949,15 @@ function noReply(): AgentReply {
 }
 
 /**
- * A person's message by its kind: their own (text, attachments and
- * annotations as the bubble draws them), a Slack one (with its author and
- * the files left behind), or one from a conversation outside Traycer (with
- * its sender and time).
+ * A person's message by its kind: their own, whole, because editing it sends
+ * back what the row holds; a Slack one (with its author and the files left
+ * behind); or one from a conversation outside Traycer (with its sender and
+ * time).
  */
 function payloadCopy(payload: PersonWrittenPayload): UserPayload {
   switch (payload.kind) {
-    case "user": {
-      const copy: Every<PersonPayload> = {
-        kind: "user",
-        content: richTextCopy(payload.content),
-        browserAnnotations: payload.browserAnnotations.map(annotationCopy),
-      };
-      return copy;
-    }
+    case "user":
+      return structuredClone(payload);
     case "slack": {
       const linked = payload.author.traycerUserId;
       const author: Every<SlackAuthor> = {
@@ -1956,20 +2032,14 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
 }
 
 /**
- * A message of a kind with nothing in it, for a row drawn as its identity. An
- * agent's names its sender, by the sender's own id.
+ * A message of a kind with only `content` in it, for a row drawn as its
+ * identity. An agent's names its sender, by the sender's own id.
  */
 function neutralPayload(
   kind: UserPayload["kind"],
   senderAgentId: string,
+  content: JsonContent,
 ): UserPayload {
-  const content: Every<JsonContent> = {
-    type: "doc",
-    attrs: undefined,
-    content: undefined,
-    marks: undefined,
-    text: undefined,
-  };
   switch (kind) {
     case "user": {
       const copy: Every<PersonPayload> = {
@@ -2024,177 +2094,23 @@ function neutralPayload(
       };
       return copy;
     }
-    case "agent": {
-      const copy: Every<AgentPayload> = {
-        kind: "agent",
-        content,
-        fromAgentId: senderAgentId,
-        senderTitle: null,
-        senderHarnessId: null,
-        reply: noReply(),
-      };
-      return copy;
-    }
+    case "agent":
+      return agentPayloadCopy(senderAgentId, content);
   }
 }
 
-type AnnotationRecord = PersonPayload["browserAnnotations"][number];
-type CanvasAnnotation = Extract<
-  AnnotationRecord,
-  { readonly source: { readonly kind: "canvas" } }
->;
-type BrowserAnnotation = Exclude<AnnotationRecord, CanvasAnnotation>;
-type AnnotationCounts = AnnotationRecord["counts"];
-type CanvasElement = CanvasAnnotation["elements"][number];
-
-/**
- * An annotation as its card draws it (`browser-annotation-card.tsx`): its
- * id, comment, counts and image, and per source what the card reads beyond
- * them (`annotation-card-text.ts`).
- */
-function annotationCopy(annotation: AnnotationRecord): AnnotationRecord {
-  return "tabId" in annotation
-    ? browserAnnotationCopy(annotation)
-    : canvasAnnotationCopy(annotation);
-}
-
-/** An annotation's counts: what a browser card's line names. */
-function countsCopy(counts: AnnotationCounts): AnnotationCounts {
-  const copy: Every<AnnotationCounts> = {
-    elements: counts.elements,
-    regions: counts.regions,
-    strokes: counts.strokes,
-  };
-  return copy;
-}
-
-/** No counts: a canvas card names none. */
-function noCounts(): AnnotationCounts {
-  const copy: Every<AnnotationCounts> = { elements: 0, regions: 0, strokes: 0 };
-  return copy;
-}
-
-/**
- * A browser card: the live tab it looks up by session and tab. Not the
- * page's address or title, nor the captured elements: with the address
- * withheld, whether the tab has navigated since is unknown
- * (`annotationStalenessHint`), and a closed tab still shows as closed.
- */
-function browserAnnotationCopy(
-  annotation: BrowserAnnotation,
-): BrowserAnnotation {
-  const { tabId, sessionId } = annotation.source;
-  const source: Every<BrowserAnnotation["source"]> = {
-    kind: "browser",
-    tabId,
-    sessionId,
-    origin: "",
-    pageUrl: "",
-    pageTitle: "",
-  };
-  const copy: Every<BrowserAnnotation> = {
-    kind: "browser-annotation",
-    annotationId: annotation.annotationId,
-    tabId,
-    sessionId,
-    origin: "",
-    pageUrl: "",
-    pageTitle: "",
-    capturedAt: 0,
-    comment: annotation.comment,
-    counts: countsCopy(annotation.counts),
-    elements: [],
-    imageFileName: NEUTRAL_ID,
-    imageHash: annotation.imageHash,
-    droppedElementCount: annotation.droppedElementCount,
-    source,
-  };
-  return copy;
-}
-
-/**
- * A canvas card (`canvasAnnotationCardText`): its label is the first
- * element's quote, else its accessible name, else its text preview, else the
- * comment; its title is the comment, else the board's file name and the
- * first element's tag. Each is kept where the card finds it and only when
- * the card reaches it, and so is its image; the board's folders, the
- * artifact, the counts and the rest of the capture are not.
- */
-function canvasAnnotationCopy(annotation: CanvasAnnotation): CanvasAnnotation {
-  const titled = annotation.comment.trim() !== "";
-  const leaf = annotation.source.boardPath.split("/").at(-1) ?? "";
-  const source: Every<CanvasAnnotation["source"]> = {
-    kind: "canvas",
-    artifactId: NEUTRAL_ID,
-    // A path must not be empty; "/" names an empty file name, as the
-    // original's trailing slash did.
-    boardPath: titled ? NEUTRAL_ID : leaf === "" ? "/" : leaf,
-    canvasPage: null,
-    artifactTitle: "",
-  };
-  const first = annotation.elements.at(0);
-  const copy: Every<CanvasAnnotation> = {
-    kind: "browser-annotation",
-    annotationId: annotation.annotationId,
-    source,
-    capturedAt: 0,
-    comment: annotation.comment,
-    counts: noCounts(),
-    elements: first === undefined ? [] : [canvasElementCopy(first, { titled })],
-    imageFileName: null,
-    imageHash: annotation.imageHash,
-    droppedElementCount: 0,
-  };
-  return copy;
-}
-
-type ElementBox = CanvasElement["boundingBox"];
-type ElementTextRange = NonNullable<CanvasElement["textRange"]>;
-
-/**
- * A canvas card's first element: the one field its label is read from, and
- * its tag only when the title falls back to it.
- */
-function canvasElementCopy(
-  element: CanvasElement,
-  card: { readonly titled: boolean },
-): CanvasElement {
-  const boundingBox: Every<ElementBox> = {
-    x: 0,
-    y: 0,
-    width: 0,
-    height: 0,
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-  };
-  const range = element.textRange;
-  let textRange: ElementTextRange | null = null;
-  if (range !== null) {
-    const rangeCopy: Every<ElementTextRange> = {
-      start: 0,
-      end: 0,
-      quote: range.quote,
-    };
-    textRange = rangeCopy;
-  }
-  const accessibleName = textRange === null ? element.accessibleName : null;
-  const textPreview =
-    textRange === null && accessibleName === null ? element.textPreview : null;
-  const copy: Every<CanvasElement> = {
-    selector: "",
-    tagName: card.titled ? "" : element.tagName,
-    elementId: null,
-    classNames: [],
-    textPreview,
-    ariaRole: null,
-    accessibleName,
-    boundingBox,
-    computedStyles: [],
-    sourceRange: null,
-    tid: null,
-    textRange,
+/** An agent's message: its sender by id, and `content`. */
+function agentPayloadCopy(
+  senderAgentId: string,
+  content: JsonContent,
+): AgentPayload {
+  const copy: Every<AgentPayload> = {
+    kind: "agent",
+    content,
+    fromAgentId: senderAgentId,
+    senderTitle: null,
+    senderHarnessId: null,
+    reply: noReply(),
   };
   return copy;
 }

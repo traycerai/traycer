@@ -1,4 +1,5 @@
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import { EpicConversionLossDialog } from "@/components/epic-canvas/dialogs/epic-conversion-loss-dialog";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { TaskMoveLayer } from "@/components/task-move/task-move-moving";
 import { EpicPlainTerminalCreateOwner } from "@/components/epic-canvas/epic-plain-terminal-create-owner";
@@ -129,6 +130,7 @@ function EpicRouteActiveEffects(
         />
       )}
       <EpicMigrationModal tabId={props.tabId} />
+      <EpicConversionLossDialog epicId={props.epicId} />
     </>
   );
 }

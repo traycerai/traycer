@@ -714,12 +714,12 @@ export const toolCallCompletedEventSchema = lazySchema(() =>
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
       // What the call did in a conversation outside Traycer, host-stamped
-      // (`chat.subscribe@1.72`). Optional for the same reason as
+      // (`chat.subscribe@1.73`). Optional for the same reason as
       // `quotedPersonMessage`.
       connectorPost: connectorPostStampSchema.optional().catch(undefined),
       connectorLine: connectorLineSchema.optional().catch(undefined),
       answersEvent: answersEventSchema.optional().catch(undefined),
-      // The webhook this host-written card is about (`chat.subscribe@1.72`).
+      // The webhook this host-written card is about (`chat.subscribe@1.73`).
       webhook: webhookStampSchema.optional(),
     })
     .refine(
@@ -2272,7 +2272,7 @@ export const requestStampedEventSchema = lazySchema(() =>
 
 /**
  * How a change the bot asked about ended, written on the running turn's block
- * that asked (`connectorLineSchema`, `chat.subscribe@1.72`). It comes after the
+ * that asked (`connectorLineSchema`, `chat.subscribe@1.73`). It comes after the
  * request settled, when `request.stamped` no longer changes the block. The
  * host's own event, never an adapter's. A block keeps the first line it gets.
  */

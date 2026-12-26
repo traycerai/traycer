@@ -1145,6 +1145,48 @@ test.describe("the hover area, desktop 1280x900", () => {
     expect(selected).toContain("Bot one: done.");
   });
 
+  test("a link dragged out of a bubble keeps the actions until it is dropped, and they show again as the pointer comes straight back", async ({
+    page,
+  }) => {
+    await openSide(page, "&extra=1");
+    const subject = await subjectOf(page, "Linked: read");
+    const link = subject.bubble.getByRole("link");
+    await link.evaluate((element) => {
+      for (const type of ["dragstart", "dragend"]) {
+        element.addEventListener(type, () => {
+          element.setAttribute("data-drag", type);
+        });
+      }
+    });
+    const linkBox = await boxOf(link);
+    const onLink = {
+      x: (linkBox.left + linkBox.right) / 2,
+      y: (linkBox.top + linkBox.bottom) / 2,
+    };
+    await page.mouse.move(onLink.x, onLink.y);
+    await expectActionsShown(subject.actions);
+
+    await page.mouse.down();
+    await page.mouse.move(onLink.x + 30, onLink.y + 6, { steps: 4 });
+    await nextFrames(page, 20);
+    await expect(link).toHaveAttribute("data-drag", "dragstart");
+    expect(await hiddenNow(subject.actions)).toBe("1|auto");
+
+    // Off the row, and still not dropped.
+    await page.mouse.move(1, 1, { steps: 4 });
+    await nextFrames(page, 20);
+    await expect(link).toHaveAttribute("data-drag", "dragstart");
+    expect(await hiddenNow(subject.actions)).toBe("1|auto");
+
+    // Dropped with no move of the pointer after it.
+    await page.mouse.up();
+    await expect(link).toHaveAttribute("data-drag", "dragend");
+    await expectHidden(subject.actions);
+
+    await page.mouse.move(onLink.x, onLink.y);
+    await expectActionsShown(subject.actions);
+  });
+
   test("clicking the empty side does not hit the actions strip or set a reply", async ({
     page,
   }) => {
@@ -1461,6 +1503,43 @@ test.describe("a tall bubble's strip, desktop 1280x380", () => {
     expect(line.bottom).toBeLessThanOrEqual(bubble.bottom + 1);
     const bubbleAfter = await boxOf(subject.bubble);
     expect(line.bottom).toBeLessThanOrEqual(bubbleAfter.bottom + 1);
+  });
+});
+
+test.describe("a mouse in a narrow window, 620x900", () => {
+  test.use({ viewport: { width: 620, height: 900 } });
+
+  test("the pointer beside a bot's bubble brightens its outline as the pointer on it does", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const { group, bubble } = await settledBubble(page, BOT_ONE.text);
+    // The outline's colour once it has stopped changing.
+    const outline = async (): Promise<string> => {
+      await nextFrames(page, 2);
+      return bubble.evaluate(async (el) => {
+        await Promise.all(el.getAnimations().map((fade) => fade.finished));
+        return getComputedStyle(el).borderColor;
+      });
+    };
+    const box = await boxOf(bubble);
+    const row = await boxOf(group);
+    const beside = row.right - 10;
+    const y = (box.top + box.bottom) / 2;
+    expect(beside).toBeGreaterThan(box.right + 40);
+
+    await pointAway(page);
+    const atRest = await outline();
+    await page.mouse.move((box.left + box.right) / 2, y);
+    const pointedAt = await outline();
+    expect(pointedAt).not.toBe(atRest);
+
+    await pointAway(page);
+    expect(await outline()).toBe(atRest);
+    await page.mouse.move(beside, y);
+    expect(await outline()).toBe(pointedAt);
+    await pointAway(page);
+    expect(await outline()).toBe(atRest);
   });
 });
 

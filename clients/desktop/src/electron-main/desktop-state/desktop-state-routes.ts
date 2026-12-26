@@ -142,6 +142,10 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     kind: "seen",
     cap: SEEN_CAP,
   }),
+  device("traycer-gui-app:task-moves-told", "task-moves-told", {
+    kind: "seen",
+    cap: SEEN_CAP,
+  }),
   device(
     "traycer-gui-app:composer-mirror-line-seen",
     "composer-mirror-line-seen",

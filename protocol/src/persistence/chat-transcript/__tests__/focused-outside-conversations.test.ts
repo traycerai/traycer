@@ -48,7 +48,7 @@ function bodyOf(blocks: Block[]): FocusedTurnBody {
   const turn = assistantTurnWith(blocks, "t-1", {});
   const messages = [turn];
   const rows = projectTranscriptRows(chat(messages, []));
-  const models = focusedRowClasses(rows, messages, []).turns.get("t-1");
+  const models = focusedRowClasses(rows, messages, [], null).turns.get("t-1");
   if (models === undefined || models === "unknown") {
     throw new Error("the turn has no slice models");
   }

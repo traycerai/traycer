@@ -6664,6 +6664,20 @@ function planContentIdentity(
   return String(block.timestamp);
 }
 
+/**
+ * What a block draws in the row its turn's plan puts it in, or `null` when that
+ * is nothing or depends on more than the block: a child is drawn in its card's
+ * row, and an error that is a retry can be hidden.
+ */
+export function segmentInOwnRow(
+  block: OpenContentBlock,
+): MessageSegment | null {
+  if (block.type === "error") return null;
+  if (nestsUnderCard(block) && (block.parentBlockId ?? null) !== null)
+    return null;
+  return blockToSegment(block);
+}
+
 function blockToSegment(block: OpenContentBlock): MessageSegment | null {
   const handler = BLOCK_HANDLERS[block.type] as
     | ((b: OpenContentBlock) => Omit<MessageSegment, "id"> | null)

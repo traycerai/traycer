@@ -173,6 +173,10 @@ import {
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
+import { resetChatRemoteDeletionRegistryForTesting } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import { resetTileSurfaceEnvironmentRegistryForTesting } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
@@ -683,11 +687,6 @@ vi.mock("@/components/report-issue/report-issue-action", () => ({
 vi.mock("@/components/chat/chat-fork-dialog", () => ({
   ChatForkDialog: () => null,
 }));
-
-vi.mock(
-  "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch",
-  () => ({ STABLE_TILE_SURFACE_HOST_ENABLED: false }),
-);
 
 vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
   const actual = await vi.importActual<
@@ -2189,6 +2188,18 @@ export function mountPublishedChatCanvas() {
     installLegendListTestClock();
     setLegendListScrollContainerScrollHeightOverride(700);
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    const tabRef = { kind: "epic", id: TAB_ID } as const;
+    useTabsStore.setState((state) => ({
+      ...state,
+      items: [
+        { kind: "tab", id: `tab:${tabRef.kind}:${tabRef.id}`, ref: tabRef },
+      ],
+      activeItemId: `tab:${tabRef.kind}:${tabRef.id}`,
+      stripOrder: [tabRef],
+    }));
+    resetChatRemoteDeletionRegistryForTesting();
+    resetTileSurfaceMembershipForTesting();
+    resetTileSurfaceEnvironmentRegistryForTesting();
     mountTeamPageOnPoolBuild(personalPoolSource(), {});
     fixtureState.accountBinding = requireTeamHostBinding();
     fixtureState.accountBinding.hostClient.setRequestContext(
@@ -2289,6 +2300,10 @@ export function mountPublishedChatCanvas() {
     sessionClientHostId = null;
     __resetAppLocalNotificationsStoreForTests();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    resetChatRemoteDeletionRegistryForTesting();
+    resetTileSurfaceMembershipForTesting();
+    resetTileSurfaceEnvironmentRegistryForTesting();
   });
   return {
     TAB_ID,

@@ -73,6 +73,8 @@ export interface DesktopTouchFramesPort extends PointerFramesPort {
   windowTouch(): WindowTouch;
   /** Another tab waits while this one's fingers may still count. */
   settleTouch(): void;
+  /** A finger is on its way to the embedded page of `sessionId`. */
+  enterEmbed(sessionId: string): void;
 }
 
 /** What the tab does with two fingers where a step puts them. */
@@ -81,6 +83,8 @@ export type DesktopTabPinch =
   | "waits"
   /** It zooms, once their page leaves them. */
   | "takes"
+  /** As "takes", but its own page has not said yet whether it allows a pinch. */
+  | "asks"
   /** The page allows no pinch, so it never takes them. */
   | "leaves"
   /** Nor does Chromium: the style where they landed gives them to the page. */
@@ -112,6 +116,8 @@ export interface DesktopTouchPlan {
    * when `recipient.kind === "oopif"`, or `null` when targeting `top`.
    */
   readonly localPoints: readonly DesktopTouchPoint[] | null;
+  /** What a gesture's first finger landed on, in the page of `sessionId`. */
+  readonly under: NodeUnderFinger | null;
   /** The outermost frame of `sessionId`. Null for the tab's own page. */
   readonly rootFrameId: string | null;
   /**
@@ -167,7 +173,7 @@ interface ResolvedRecipient {
   readonly localMapper: ((pt: TouchCoord) => TouchCoord) | null;
   /** The tab's own page's scale, when only the embedded page's place told it. */
   readonly pageScale: number | null;
-  /** In an embedded page of another process. */
+  /** In the recipient's page. */
   readonly under: NodeUnderFinger | null;
 }
 
@@ -325,6 +331,8 @@ export class DesktopTouchFrames implements WindowTouchTab {
     readonly aheadWent: PromiseWithResolvers<void>;
     readonly went: PromiseWithResolvers<void>;
   } | null = null;
+  /** Settles once the page answered a held step that the host didn't wait for. */
+  private heldAnswer: Promise<void> | null = null;
   /** The page's scale at the last step, for one that cannot ask for it. */
   private pinnedPageScale = 1;
   private isPlain = false;
@@ -354,6 +362,10 @@ export class DesktopTouchFrames implements WindowTouchTab {
   /** By the phone's id, where on the tab each finger was in the last step. */
   private places: ReadonlyMap<number, TouchCoord> = new Map();
   private haveMoved = false;
+  /** By the phone's id, the last place on the tab each was told at truly. */
+  private origins: ReadonlyMap<number, TouchCoord> = new Map();
+  /** The phone's density at the last step. It reaches only the tab's own page. */
+  private density = 1;
   /** How long the pages around the finger's own take for a frame, in ms. */
   private frameTook = 0;
   /** Raised when the contacts are dropped: a plan made before is void. */
@@ -403,6 +415,15 @@ export class DesktopTouchFrames implements WindowTouchTab {
   noteBindingCalled(sessionId: string, params: Record<string, unknown>): void {
     this.embedScroll.bindingCalled(sessionId, params);
     if (this.embedScroll.hasTaken()) this.fingers.noteTaken();
+  }
+
+  /** As `EmbedScroll.noteWorld`. */
+  noteWorld(
+    method: string,
+    sessionId: string,
+    params: Record<string, unknown>,
+  ): void {
+    this.embedScroll.noteWorld(method, sessionId, params);
   }
 
   pinnedRecipient(): DesktopTouchRecipient | null {
@@ -891,6 +912,20 @@ export class DesktopTouchFrames implements WindowTouchTab {
     return held.went.promise;
   }
 
+  /** Settles once the step that is held now went, or never will. */
+  async whenHeldStepWent(): Promise<void> {
+    await this.held?.went.promise;
+  }
+
+  /** The host goes on, though the page has yet to give `answer` to a held step. */
+  noteUnanswered(answer: Promise<unknown>): void {
+    const forget = (): void => {
+      if (this.heldAnswer === settled) this.heldAnswer = null;
+    };
+    const settled = answer.then(forget, forget);
+    this.heldAnswer = settled;
+  }
+
   /** False when the held step has nowhere to go any more. */
   async whenEmbedAnswered(): Promise<boolean> {
     await this.held?.aheadWent.promise;
@@ -933,37 +968,55 @@ export class DesktopTouchFrames implements WindowTouchTab {
     if (type === "touchStart" && !this.takeWindow())
       throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
     this.sentSteps += 1;
+    this.density = density;
     const numbered = points.map((point) => ({
       ...point,
       id: numbers.get(point.id) ?? point.id,
     }));
+    const isPairStep = numbered.length === 2;
+    const isPairedMove = type === "touchMove" && isPaired;
     // Once Chromium scrolls, it asks the page nothing about a second finger.
-    const isAnew =
-      type === "touchStart" &&
-      numbered.length === 2 &&
-      this.embedScroll.hasTaken();
-    if (isAnew) this.embedScroll.landAnew();
+    // From an older host nobody can tell yet whether the two will pinch. And a
+    // page around has the first finger at another place than its own.
+    if (type === "touchStart" && isPairStep && this.embedScroll.hasTaken()) {
+      if (!isPaired || this.embedScroll.isScrollingAround())
+        return this.landAnew(numbered, seconds, density, drawnAt);
+      this.embedScroll.join();
+    }
+    const landing =
+      isPairedMove &&
+      isPairStep &&
+      tabPinch === "takes" &&
+      this.embedScroll.hasJoined()
+        ? this.landAnew(
+            this.embedScroll.places(),
+            this.toldAt ?? seconds,
+            density,
+            drawnAt,
+          )
+        : [];
     const told = this.embedScroll.tell(type, numbered, seconds, density);
     this.fingers.drawnAt(drawnAt);
     const since = this.toldAt ?? told.seconds;
     this.toldAt = told.seconds;
     // A page that keeps both fingers hears where they are from the first move.
     const mayScroll = tabPinch !== "keeps" && !this.embedScroll.hasPair();
-    if (type === "touchMove" && isPaired) {
+    if (isPairedMove) {
       const { seconds } = told;
       const parts = this.fingers.takeInParts(
         told.points,
         this.pinned?.kind === "oopif",
         mayScroll,
       );
-      if (seconds === null || since === null) return parts;
+      if (seconds === null || since === null) return [...landing, ...parts];
       // At one time, Chromium could not tell how fast the fingers go.
-      return parts.map((part, index) => ({
+      const timed = parts.map((part, index) => ({
         ...part,
         timestamp:
           seconds -
           ((seconds - since) * (parts.length - 1 - index)) / parts.length,
       }));
+      return [...landing, ...timed];
     }
     // One left of a pinch that the tab took is to stand.
     const places =
@@ -974,21 +1027,45 @@ export class DesktopTouchFrames implements WindowTouchTab {
         ? this.fingers.nudged(told.points)
         : told.points;
     const before =
-      type === "touchEnd" ? this.fingers.beforeLift(told.points) : null;
-    const steps = isAnew
-      ? this.fingers.landAnew(places)
-      : [
-          this.fingers.take(
-            type,
-            type === "touchStart" && isPaired && mayScroll
-              ? this.fingers.joinStraight(told.points)
-              : places,
-          ),
-        ];
+      type === "touchEnd"
+        ? this.fingers.beforeLift(
+            told.points,
+            !mayScroll || this.isScrollRefused(),
+          )
+        : null;
+    const step = this.fingers.take(
+      type,
+      type === "touchStart" && isPaired && mayScroll
+        ? this.fingers.joinStraight(told.points)
+        : places,
+    );
+    if (type === "touchStart")
+      this.noteLanding(this.fingers.lastPage(), step.touchPoints);
+    return [...(before === null ? [] : [before]), step].map((sent) =>
+      told.seconds === null ? sent : { ...sent, timestamp: told.seconds },
+    );
+  }
+
+  /**
+   * Ends Chromium's scroll of the embedded page and lands its two fingers at
+   * `places` once more, so that the page is asked about both. Where its style
+   * refuses a pinch, Chromium begins no other scroll with them.
+   */
+  private landAnew(
+    places: readonly DesktopTouchPoint[],
+    seconds: number | null,
+    density: number,
+    drawnAt: number,
+  ): readonly DesktopTouchStep[] {
+    this.embedScroll.landAnew();
+    const told = this.embedScroll.tell("touchStart", places, seconds, density);
+    this.fingers.drawnAt(drawnAt);
+    this.toldAt = told.seconds;
+    const steps = this.fingers.landAnew(told.points);
     for (const step of steps)
       if (step.type === "touchStart")
         this.noteLanding(this.fingers.lastPage(), step.touchPoints);
-    return [...(before === null ? [] : [before]), ...steps].map((step) =>
+    return steps.map((step) =>
       told.seconds === null ? step : { ...step, timestamp: told.seconds },
     );
   }
@@ -996,7 +1073,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
   /** Whether the tab takes at this step what Chromium took from an embedded page. */
   private takesPair(tabPinch: DesktopTabPinch): boolean {
     return (
-      tabPinch === "takes" &&
+      (tabPinch === "takes" || tabPinch === "asks") &&
       this.pinned?.kind === "oopif" &&
       !this.embedScroll.hasKept() &&
       this.embedScroll.hasTakenPair()
@@ -1036,6 +1113,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
     const previousPinned = this.pinned;
     const previousHops = this.pinnedHops;
     const previousMapper = this.pinnedLocalMapper;
+    const previousOrigins = this.origins;
     const previous = this.active;
     const undoFingers = this.fingers.undo();
     const undoEmbedScroll = this.embedScroll.undo();
@@ -1085,6 +1163,11 @@ export class DesktopTouchFrames implements WindowTouchTab {
     /** The embedded page was found while the page changed. */
     const isFound = hops.some(({ owner }) => typeof owner !== "number");
     let localPoints: readonly DesktopTouchPoint[] | null = null;
+    const truly = input.touchPoints.map((pt) => [pt.id, pt] as const);
+    let origins: ReadonlyMap<number, TouchCoord> = new Map([
+      ...previousOrigins,
+      ...truly,
+    ]);
     if (recipient.kind === "oopif") {
       if (!recipient.session.isLive()) {
         void this.cancelActiveTouch();
@@ -1101,6 +1184,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
       if (this.contactGeneration !== contactGeneration)
         throw new Error("Touch contacts were reset before dispatch.");
       this.embedScroll.watch(recipient.session.sessionId);
+      this.port.enterEmbed(recipient.session.sessionId);
       await this.ensureFrameTouchEmulation(recipient.session);
       if (input.touchPoints.length === 0) {
         localPoints = [];
@@ -1131,14 +1215,19 @@ export class DesktopTouchFrames implements WindowTouchTab {
             throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
           }
         }
+        // Such a page goes `density` times as far as the finger, and takes the
+        // finger's own with it: the way is divided before it is looked up there.
+        if (input.type !== "touchStart" && this.embedScroll.isScrollingAround())
+          origins = new Map([...truly, ...previousOrigins]);
         const mapCoord = localMapper;
-        localPoints =
-          mapCoord === null
-            ? input.touchPoints
-            : input.touchPoints.map((pt) => {
-                const mapped = mapCoord(pt);
-                return { id: pt.id, x: mapped.x, y: mapped.y };
-              });
+        localPoints = input.touchPoints.map((pt) => {
+          const { x, y } = origins.get(pt.id) ?? pt;
+          const at = {
+            x: x + (pt.x - x) / this.density,
+            y: y + (pt.y - y) / this.density,
+          };
+          return { id: pt.id, ...(mapCoord === null ? at : mapCoord(at)) };
+        });
       }
     }
 
@@ -1146,6 +1235,9 @@ export class DesktopTouchFrames implements WindowTouchTab {
       recipient.kind === "oopif" ? recipient.session.sessionId : undefined;
     if (previous.size === 0) {
       this.embedScroll.begin(sessionId, under);
+      this.embedScroll.watchAround(
+        new Set(hops.slice(0, -1).map(({ session }) => session.sessionId)),
+      );
       this.refound = null;
     }
     const numbers = new Map(previous);
@@ -1175,6 +1267,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
       pageScale,
       viewport: rootMetrics,
       localPoints,
+      under,
       rootFrameId: hops.at(-1)?.frameId ?? null,
       outerFrames: outerFramesOf(hops),
       previousContactCount: previous.size,
@@ -1192,6 +1285,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
         const places = new Map(next.size === 0 ? [] : this.places);
         for (const point of input.touchPoints) places.set(point.id, point);
         this.places = places;
+        this.origins = new Map([...origins].filter(([id]) => next.has(id)));
         this.pin(nextPinned);
         this.pinnedHops = nextHops;
         if (previous.size === 0) {
@@ -1211,6 +1305,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
         undoFingers();
         this.leaveWindow();
         undoEmbedScroll();
+        this.origins = previousOrigins;
         this.pin(previousPinned);
         this.pinnedHops = previousHops;
         this.pinnedLocalMapper = previousMapper;
@@ -1372,7 +1467,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
     }
 
     if (deepest === null) {
-      return TOP_RECIPIENT;
+      return { ...TOP_RECIPIENT, under };
     }
     return {
       recipient: { kind: "oopif", session: deepest },
@@ -1435,12 +1530,18 @@ export class DesktopTouchFrames implements WindowTouchTab {
   /**
    * As `scrollsAround`, on a page too busy to keep up with the finger. On any
    * other a step doesn't wait: it would only make the scroll less even, and a
-   * flick glide too far.
+   * flick glide too far. But an embedded page around goes `density` times as far
+   * as the finger seems to, so a scroll counted twice there grows with each step.
    */
   private lagsAround(): boolean {
     const { drawn, askedAt } = this.turns;
     const isLate = drawn !== null && Date.now() - askedAt > LATE_ANSWER_MS;
-    return this.scrollsAround() && (isLate || this.frameTook > BUSY_FRAME_MS);
+    return (
+      this.scrollsAround() &&
+      (isLate ||
+        this.frameTook > BUSY_FRAME_MS ||
+        this.embedScroll.isScrollingAround())
+    );
   }
 
   /**
@@ -1497,6 +1598,11 @@ export class DesktopTouchFrames implements WindowTouchTab {
    */
   private async whenDrawn(): Promise<void> {
     while (this.shownSteps !== this.sentSteps && this.scrollsAround()) {
+      // No page scrolls for a step before the finger's own has handled it.
+      if (this.heldAnswer !== null && this.lagsAround()) {
+        await this.heldAnswer;
+        continue;
+      }
       const drawn = this.turns.drawn ?? this.askDrawn();
       if (!this.lagsAround()) return;
       await drawn;

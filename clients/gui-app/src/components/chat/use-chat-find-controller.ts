@@ -205,6 +205,8 @@ interface ChatFindController {
   ) => void;
   /** A candidate's read could not be placed; see `notifyIndexReadFailed`. */
   readonly onIndexReadFailed: (messageId: string) => void;
+  /** Focused draws no row of a candidate; see `notifyIndexReadHidden`. */
+  readonly onIndexReadHidden: (messageId: string) => void;
 }
 
 /**
@@ -879,6 +881,10 @@ export function useChatFindController(
     chatFindAdapterRef.current?.notifyIndexReadFailed(messageId);
   }, []);
 
+  const onIndexReadHidden = useCallback((messageId: string): void => {
+    chatFindAdapterRef.current?.notifyIndexReadHidden(messageId);
+  }, []);
+
   const onRenderedDataChange = useCallback((): void => {
     const activeReveal = activeFindRevealRef.current;
     if (activeReveal !== null) {
@@ -898,5 +904,6 @@ export function useChatFindController(
     setIndexAnswer,
     onTranscriptLandingSettled,
     onIndexReadFailed,
+    onIndexReadHidden,
   };
 }

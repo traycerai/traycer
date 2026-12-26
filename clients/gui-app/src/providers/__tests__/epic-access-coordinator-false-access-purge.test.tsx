@@ -20,7 +20,10 @@ import {
 } from "vitest";
 import * as Y from "yjs";
 import { hostRpcRegistry } from "@traycer/protocol/host";
-import type { TaskContextResult } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  GET_TASK_CONTEXTS_MAX_IDS,
+  type TaskContextResult,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -455,6 +458,47 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
       1,
     );
     expect(canvas.isUnsent()).toBe(true);
+  });
+
+  it("keeps the words when the old computer refuses while the window follows a moved task", async () => {
+    const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const handle = openTask({ owner: TEAM });
+    __getOpenEpicRegistryForTests().followedEpics.add(EPIC_ID);
+    mountCoordinator();
+    await emitSignalAndWaitClose(handle, { accessLost: true });
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await settleAnswers();
+    expect((await journalKeys()).length).toBeGreaterThan(0);
+  });
+
+  it("keeps the words when the pool refuses while the window follows a moved task", async () => {
+    installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const handle = openTask({ hostId: POOL_HOST_ID });
+    __getOpenEpicRegistryForTests().followedEpics.add(EPIC_ID);
+    mountCoordinator();
+    await emitSignalAndWaitClose(handle, { accessLost: true });
+    __getOpenEpicRegistryForTests().followedEpics.delete(EPIC_ID);
+    await settleAnswers();
+    expect((await journalKeys()).length).toBeGreaterThan(0);
+  });
+
+  it("forgets the following once Traycer cloud has proved the role, so a later refusal is a real one", async () => {
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const handle = openTask({ hostId: POOL_HOST_ID });
+    const registry = __getOpenEpicRegistryForTests();
+    registry.followedEpics.add(EPIC_ID);
+    act(() =>
+      handle.store.setState({
+        permissionRole: "owner",
+        hostTransportStatus: "open",
+      }),
+    );
+    expect(registry.followedEpics.has(EPIC_ID)).toBe(false);
+    mountCoordinator();
+    await emitSignalAndWaitClose(handle, { accessLost: true });
+    await waitFor(async () => expect((await journalKeys()).length).toBe(0));
   });
 
   it("purges IndexedDB, retained buffer, canvas drafts, and clears quit-warning rows when pool confirms unknown(denied)", async () => {
@@ -1074,6 +1118,47 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
       ),
     ).toEqual([]);
     expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("asks about more tasks than one request takes in several, and a failed one leaves only its own open", async () => {
+    const registry = __getOpenEpicRegistryForTests();
+    const epicIds = Array.from(
+      { length: 2 * GET_TASK_CONTEXTS_MAX_IDS + 1 },
+      (_, index) => `epic-many-${String(index).padStart(3, "0")}`,
+    );
+    cleanups.push(() => {
+      for (const epicId of epicIds) heldBodyJournal.purgeEpic("user-1", epicId);
+    });
+    for (const [index, epicId] of epicIds.entries()) {
+      heldBodyJournal.hold("user-1", epicId, makeBodyCut(index + 1));
+      registry.openAccessQuestion("user-1", epicId);
+    }
+    await heldBodyJournal.flush();
+    expect(await journalKeys()).toHaveLength(epicIds.length);
+
+    let isOnline = false;
+    mocks.poolReady.current = true;
+    const asked = installCloud((taskIds) =>
+      isOnline || !taskIds.includes(epicIds[0])
+        ? Promise.resolve(Object.fromEntries(taskIds.map((id) => [id, DENIED])))
+        : Promise.reject(new Error("no connection")),
+    );
+    await restartApp("user-1");
+    await waitFor(async () =>
+      expect((await journalKeys()).map((key) => key[1])).toEqual(
+        epicIds.slice(0, GET_TASK_CONTEXTS_MAX_IDS),
+      ),
+    );
+    expect(asked.mock.calls.map(([taskIds]) => taskIds.length)).toEqual([
+      GET_TASK_CONTEXTS_MAX_IDS,
+      GET_TASK_CONTEXTS_MAX_IDS,
+      1,
+    ]);
+
+    isOnline = true;
+    act(() => mocks.emitReadiness());
+    await waitFor(async () => expect(await journalKeys()).toEqual([]));
+    expect(asked).toHaveBeenCalledTimes(4);
   });
 
   it("deletes after a restart although the memory of the account is dropped while the cloud answers", async () => {

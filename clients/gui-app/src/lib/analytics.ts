@@ -453,6 +453,7 @@ export type AnalyticsSetting =
   | "theme"
   | "tilePlacement"
   | "themePreset"
+  | "tracyEnabled"
   | "uiFontFamily"
   | "uiFontSize"
   | "voiceInputEnabled"
@@ -1607,6 +1608,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     theme: true,
     themePreset: true,
     tilePlacement: true,
+    tracyEnabled: true,
     uiFontFamily: true,
     uiFontSize: true,
     voiceInputEnabled: true,

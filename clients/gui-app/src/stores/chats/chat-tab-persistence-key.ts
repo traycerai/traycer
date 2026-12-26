@@ -20,6 +20,26 @@ export interface ChatTabPersistenceIdentity {
   readonly hostId?: string | null;
 }
 
+/** Marks what the view of a chat drawn as a conversation keeps for itself. */
+const COURIER_KEY_PREFIX = "courier:";
+
+/**
+ * `chat` as one of its two views. A chat drawn as a conversation lists other
+ * rows than its full transcript, so its saved positions live under their own
+ * keys.
+ */
+export function chatViewPersistenceIdentity(
+  chat: ChatTabPersistenceIdentity,
+  courierSkin: boolean,
+): ChatTabPersistenceIdentity {
+  if (!courierSkin) return chat;
+  return {
+    ...chat,
+    tileInstanceId: COURIER_KEY_PREFIX + chat.tileInstanceId,
+    chatId: COURIER_KEY_PREFIX + chat.chatId,
+  };
+}
+
 export function chatTabPersistenceTabKey(
   identity: Pick<ChatTabPersistenceIdentity, "tileInstanceId">,
 ): string {

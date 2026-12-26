@@ -6,6 +6,8 @@ import {
   chatSubscribeClientFrameSchema,
   chatSubscribeV170,
   chatSubscribeV171,
+  chatSubscribeV172,
+  chatSubscribeV173,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   projectChatClientFrameForVersion,
@@ -24,6 +26,15 @@ const line = hostStreamRpcRegistry["chat.subscribe"][1];
 const V146 = { major: 1, minor: 46 } as const;
 const V170 = { major: 1, minor: 70 } as const;
 const V171 = { major: 1, minor: 71 } as const;
+const V172 = { major: 1, minor: 72 } as const;
+const V173 = { major: 1, minor: 73 } as const;
+
+/** The line that brought the mark, and the one above it, which keeps it. */
+const MARKED_LINES = [
+  { name: "1.71", version: V171, contract: chatSubscribeV171 },
+  { name: "1.72", version: V172, contract: chatSubscribeV172 },
+  { name: "1.73", version: V173, contract: chatSubscribeV173 },
+];
 
 const envelope = {
   hasBinaryPayload: false,
@@ -171,11 +182,19 @@ describe("chat.subscribe@1.71: words spoken on a call", () => {
     ).toBe(false);
   });
 
-  it("sends the mark unchanged to a 1.71 host", () => {
-    const frame = chatSubscribeClientFrameSchema.parse(spokenSend);
+  it.each(MARKED_LINES)(
+    "sends the mark unchanged to a $name host, which reads it",
+    ({ version, contract }) => {
+      const frame = chatSubscribeClientFrameSchema.parse(spokenSend);
 
-    expect(projectChatClientFrameForVersion(frame, V171)).toBe(frame);
-  });
+      const sent = projectChatClientFrameForVersion(frame, version);
+
+      expect(sent).toBe(frame);
+      expect(contract.clientFrameSchema.parse(sent)).toMatchObject({
+        spoken: true,
+      });
+    },
+  );
 
   // A lower line's projection may strip other keys too (`null` also strips
   // newer run settings), so the expectation is the typed send's projection.
@@ -205,13 +224,14 @@ describe("chat.subscribe@1.71: words spoken on a call", () => {
   });
 
   describe.each(CARRIERS)("a queued prompt on $carrier", ({ frameOf }) => {
-    it("keeps the mark through 1.71's schema", () => {
-      const parsed = chatSubscribeV171.serverFrameSchema.parse(
-        frameOf(spokenItem),
-      );
+    it.each(MARKED_LINES)(
+      "keeps the mark through $name's schema",
+      ({ contract }) => {
+        const parsed = contract.serverFrameSchema.parse(frameOf(spokenItem));
 
-      expect(queuedItemOf(parsed).spoken).toBe(true);
-    });
+        expect(queuedItemOf(parsed).spoken).toBe(true);
+      },
+    );
 
     it("loses only the mark through 1.70's schema", () => {
       const marked = queuedItemOf(
@@ -226,10 +246,10 @@ describe("chat.subscribe@1.71: words spoken on a call", () => {
       );
     });
 
-    it("is projected with the mark for 1.71", () => {
+    it.each(MARKED_LINES)("is projected with the mark for $name", (line) => {
       const projected = projectChatServerFrameForVersion(
         frameOf(spokenItem),
-        V171,
+        line.version,
       );
 
       expect(queuedItemOf(projected)).toEqual(spokenItem);

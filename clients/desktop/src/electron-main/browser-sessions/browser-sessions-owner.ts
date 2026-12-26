@@ -23,8 +23,10 @@ import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
-import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
-import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  isRemoteHostDirectoryEntry,
+  isSandboxHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import { BrowserSessionsStreamClient } from "@traycer-clients/shared/host-transport/browser-sessions-stream-client";
 import type {
   StreamCloseReason,
@@ -32,6 +34,7 @@ import type {
   StreamContinuity,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
+  BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE,
   BROWSER_SESSIONS_WINDOW_CAP_MESSAGE,
   browserSessionsError,
   browserSessionsLifecycle,
@@ -52,6 +55,7 @@ import type {
   BrowserPrimaryUnansweredRemoval,
 } from "../browser-view/storage/browser-primary-unanswered-removals";
 import type { BrowserPrimaryProfileCaptureResult } from "../browser-view/storage/browser-storage-state";
+import { forgetSiteUses } from "../browser-view/storage/site-use";
 import type {
   DesktopIdentityAttestation,
   DesktopHybridIdentityAttestation,
@@ -149,6 +153,9 @@ interface CaptureAckSlot {
  * contributed-set replay. A window drives one epic's browser surface at a time
  * plus whatever is warm behind it, so a dozen is far above any real shape and
  * still bounds a renderer that loops the key.
+ *
+ * Sandboxes have as many places of their own, so that they never take one from
+ * a computer.
  */
 const MAX_STREAMS_PER_WINDOW = 12;
 
@@ -286,6 +293,7 @@ export interface BrowserSessionsJarPort {
       delta: BrowserPrimaryProfileDelta,
       userId: string,
       sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+      justUsed: boolean,
     ) => void,
   ): { dispose: () => void };
 }
@@ -394,9 +402,9 @@ export interface BrowserSessionsRegistryDeps {
   /**
    * Fires when that id changes.
    *
-   * Readiness is sent once per connection and only once a local host id
-   * exists, because a null locality can never be elected and would stick for
-   * the whole connection. A host that starts AFTER the stream opened is
+   * This machine's own host is told of readiness once per connection and only
+   * once a local host id exists, because a null locality can never be elected
+   * and would stick for the whole connection. A host that starts AFTER the stream opened is
    * ordinary - the desktop launches its host beside itself - so the burst has
    * to be re-driven rather than waiting for a reconnect that may never come.
    */
@@ -484,8 +492,13 @@ export class BrowserSessionsRegistry {
       for (const stream of this.streams.values()) stream.retireIfOwnerChanged();
     });
     this.primaryProfileDeltas = deps.jar.onPrimaryProfileDelta(
-      (delta, userId, sessionCookieRemovals) => {
-        this.sendPrimaryProfileDelta(delta, userId, sessionCookieRemovals);
+      (delta, userId, sessionCookieRemovals, justUsed) => {
+        this.sendPrimaryProfileDelta(
+          delta,
+          userId,
+          sessionCookieRemovals,
+          justUsed,
+        );
       },
     );
     this.stopLocalHostChanges = deps.subscribeLocalHostChange(() => {
@@ -517,6 +530,7 @@ export class BrowserSessionsRegistry {
   }
 
   notifySystemResumed(): void {
+    forgetSiteUses();
     for (const stream of this.streams.values()) stream.notifySystemResumed();
   }
 
@@ -546,7 +560,9 @@ export class BrowserSessionsRegistry {
     const id = streamKeyId(windowId, key);
     const existing = this.streams.get(id);
     if (existing !== undefined) return existing;
-    if (this.countStreamsForWindow(windowId) >= MAX_STREAMS_PER_WINDOW) {
+    if (
+      this.countStreamsBeside(windowId, key.hostId) >= MAX_STREAMS_PER_WINDOW
+    ) {
       log.warn("[browser-sessions] refused a stream over the per-window cap", {
         hostId: key.hostId,
         streams: MAX_STREAMS_PER_WINDOW,
@@ -614,7 +630,9 @@ export class BrowserSessionsRegistry {
     return stream;
   }
 
-  private countStreamsForWindow(windowId: string): number {
+  /** The streams that share the places a new one to `hostId` would take. */
+  private countStreamsBeside(windowId: string, hostId: string): number {
+    const isSandbox = this.isSandbox(hostId);
     let count = 0;
     for (const stream of this.streams.values()) {
       // A stream that never opened for an identity holds no socket, no
@@ -622,9 +640,20 @@ export class BrowserSessionsRegistry {
       // it would let a window that opened keys while signed out reach the cap
       // with records that cost nothing, and the refusal would then fall on the
       // streams that do.
-      if (stream.windowId === windowId && stream.holdsConnection) count += 1;
+      if (
+        stream.windowId === windowId &&
+        stream.holdsConnection &&
+        this.isSandbox(stream.hostId) === isSandbox
+      ) {
+        count += 1;
+      }
     }
     return count;
+  }
+
+  private isSandbox(hostId: string): boolean {
+    const row = this.deps.directory.peek(hostId);
+    return row !== null && isSandboxHostDirectoryEntry(row);
   }
 
   close(windowId: string, key: BrowserSessionsStreamKey): void {
@@ -770,6 +799,7 @@ export class BrowserSessionsRegistry {
     userId: string,
     hostId: string,
     delta: BrowserRemotePartitionCookiesDelta,
+    justUsed: boolean,
   ): boolean {
     let bufferingCandidate: BrowserSessionsStream | null = null;
     const releasingFirst = [...this.streams.values()].sort(
@@ -778,14 +808,14 @@ export class BrowserSessionsRegistry {
     );
     for (const stream of releasingFirst) {
       if (!stream.matchesRemotePartitionDeltaTarget(userId, hostId)) continue;
-      if (stream.sendRemotePartitionCookiesDeltaIfSynced(delta)) {
+      if (stream.sendRemotePartitionCookiesDeltaIfSynced(delta, justUsed)) {
         // Sent with the host away, the delta is only queued, so the caller
         // keeps its removals for the next attach sync as well.
         return stream.isHostAttached();
       }
       if (
         stream.isReleasingPrimaryTab() &&
-        stream.enqueueRemotePartitionAttachDelta(delta)
+        stream.enqueueRemotePartitionAttachDelta(delta, justUsed)
       ) {
         return true;
       }
@@ -798,7 +828,7 @@ export class BrowserSessionsRegistry {
     }
     return (
       bufferingCandidate !== null &&
-      bufferingCandidate.enqueueRemotePartitionAttachDelta(delta)
+      bufferingCandidate.enqueueRemotePartitionAttachDelta(delta, justUsed)
     );
   }
 
@@ -845,8 +875,13 @@ export class BrowserSessionsRegistry {
    * at all - the rule {@link sendOncePerHost} applies to a jar action frame.
    * Never rejects, like every other capture path: a host that cannot take the
    * jar is reported by not being counted.
+   *
+   * `importedSites` are the registrable domains the import wrote: a host
+   * counts them as just used here.
    */
-  async capturePrimaryProfileOnEveryHost(): Promise<number> {
+  async capturePrimaryProfileOnEveryHost(
+    importedSites: readonly string[],
+  ): Promise<number> {
     const streamsByHost = new Map<string, BrowserSessionsStream[]>();
     for (const stream of this.streams.values()) {
       const forHost = streamsByHost.get(stream.hostId);
@@ -856,7 +891,7 @@ export class BrowserSessionsRegistry {
     const captured = await Promise.all(
       [...streamsByHost.values()].map(async (streams) => {
         for (const stream of streams) {
-          const outcome = await stream.capturePrimaryProfileNow();
+          const outcome = await stream.capturePrimaryProfileNow(importedSites);
           // A frame that LEFT is this host's one capture, acked or not - and
           // whether or not it carried a jar: a sibling stream is tried only
           // when nothing was sent, never after a timeout or a failed read
@@ -886,6 +921,7 @@ export class BrowserSessionsRegistry {
     delta: BrowserPrimaryProfileDelta,
     userId: string,
     sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    justUsed: boolean,
   ): void {
     const streams = [...this.streams.values()].filter(
       (stream) => stream.primaryProfileReady && stream.isOpenedFor(userId),
@@ -913,6 +949,7 @@ export class BrowserSessionsRegistry {
         delta,
         sessionCookieRemovals,
         removalId,
+        justUsed,
       );
       if (sent !== null) named.push(sent);
     }
@@ -977,7 +1014,10 @@ export class BrowserSessionsRegistry {
 /** One connection's attach sync, and the deltas it buffers while it reads. */
 interface RemotePartitionAttachRun {
   readonly connectionId: string;
-  readonly queue: BrowserRemotePartitionCookiesDelta[];
+  readonly queue: {
+    readonly delta: BrowserRemotePartitionCookiesDelta;
+    readonly justUsed: boolean;
+  }[];
   buffering: boolean;
 }
 
@@ -1152,8 +1192,10 @@ class BrowserSessionsStream {
   private captureInFlight: Promise<BrowserPrimaryProfileCaptureOutcome> | null =
     null;
   /** The one capture queued behind it, shared by everyone who arrived meanwhile. */
-  private trailingCapture: Promise<BrowserPrimaryProfileCaptureOutcome> | null =
-    null;
+  private trailingCapture: {
+    readonly importedSites: Set<string>;
+    readonly outcome: Promise<BrowserPrimaryProfileCaptureOutcome>;
+  } | null = null;
   /**
    * The account this stream was OPENED for, captured at `start()`.
    *
@@ -1169,8 +1211,10 @@ class BrowserSessionsStream {
   private openedTransportKey: string | null = null;
   /** Whether that owner is this machine's own host. */
   private openedLocally: boolean | null = null;
-  /** Whether the route is authorized for primary-jar frames (`local` or personal physical remote). */
-  private openedJarAuthorized = false;
+  /** Whether the row is this machine's own and may hold its person's logins. */
+  private openedLocalJar = false;
+  /** Whether the row is a cloud sandbox's. */
+  private openedSandbox = false;
   /**
    * Whether this user owns that host: this machine's own, or a remote whose
    * owner is the signed-in user or unnamed. A collaborator's personal host is
@@ -1217,7 +1261,7 @@ class BrowserSessionsStream {
   /**
    * Has this stream actually opened for an identity? `false` while the desktop
    * is signed out, when `start()` returns before dialling anything. See
-   * {@link BrowserSessionsRegistry.countStreamsForWindow}.
+   * {@link BrowserSessionsRegistry.countStreamsBeside}.
    */
   get holdsConnection(): boolean {
     return this.openedUserId !== null;
@@ -1342,7 +1386,7 @@ class BrowserSessionsStream {
       // a failure - nothing was reported to the renderer to retry.
       //
       // The entry stays in the registry so the sign-in can re-drive it, which
-      // is why `countStreamsForWindow` skips a stream in this state: a window
+      // is why `countStreamsBeside` skips a stream in this state: a window
       // that opened keys while signed out would otherwise fill its cap with
       // stream records holding no socket, and the refusal would then land on
       // the streams that matter once the user signs in.
@@ -1362,17 +1406,15 @@ class BrowserSessionsStream {
           log.info("[browser-sessions] host not in the directory", {
             hostId: this.hostId,
           });
-          this.failToOpen("This host is not in the directory.");
+          this.failToOpen(BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE);
           return;
         }
         this.openedOwnerKey = browserSessionsOwnerKey(target);
         this.openedTransportKey = browserSessionsTransportKey(target);
         this.openedLocally = target.kind === "local";
-        this.openedJarAuthorized =
-          target.kind === "local"
-            ? allowsBrowserLoginSync(target)
-            : isRemoteHostDirectoryEntry(target) &&
-              isPersonalRemoteHost(target);
+        this.openedLocalJar =
+          target.kind === "local" && allowsBrowserLoginSync(target);
+        this.openedSandbox = isSandboxHostDirectoryEntry(target);
         // A row with no owner is the person's own, as the host list reads it:
         // an authn that ignores `include=owner` sends none.
         const owner = target.owner ?? null;
@@ -1381,10 +1423,7 @@ class BrowserSessionsStream {
           owner === null ||
           (owner.kind === "user" && owner.id === userId);
         this.openedPersonalRemote =
-          target.kind === "remote" &&
-          isRemoteHostDirectoryEntry(target) &&
-          target.owner?.kind !== "team" &&
-          (target.sandbox === null || target.sandbox.ownerTeamId === null);
+          isRemoteHostDirectoryEntry(target) && allowsBrowserLoginSync(target);
         if (!this.ownerIsCurrent()) return;
         const transport = this.deps.openTransport(target, userId);
         if (transport === null) {
@@ -1610,16 +1649,17 @@ class BrowserSessionsStream {
     const run = this.remotePartitionAttach;
     if (run === null || !this.isLiveConnectionTo(userId, hostId)) return [];
     return run.queue
-      .filter((delta) => delta.removedKeys.length > 0)
-      .map((delta) => removalSiteOf(delta.domain));
+      .filter(({ delta }) => delta.removedKeys.length > 0)
+      .map(({ delta }) => removalSiteOf(delta.domain));
   }
 
   enqueueRemotePartitionAttachDelta(
     delta: BrowserRemotePartitionCookiesDelta,
+    justUsed: boolean,
   ): boolean {
     const run = this.remotePartitionAttach;
     if (run === null || !this.isBufferingRemotePartitionAttach()) return false;
-    run.queue.push(delta);
+    run.queue.push({ delta, justUsed });
     return true;
   }
 
@@ -1630,6 +1670,7 @@ class BrowserSessionsStream {
 
   sendRemotePartitionCookiesDeltaIfSynced(
     delta: BrowserRemotePartitionCookiesDelta,
+    justUsed: boolean,
   ): boolean {
     if (
       this.connectionId === null ||
@@ -1637,7 +1678,7 @@ class BrowserSessionsStream {
     ) {
       return false;
     }
-    return this.sendRemotePartitionDelta(delta);
+    return this.sendRemotePartitionDelta(delta, justUsed);
   }
 
   /** A connection to `sent`'s home now holds the removal unanswered. */
@@ -1676,6 +1717,7 @@ class BrowserSessionsStream {
    */
   private sendRemotePartitionDelta(
     delta: BrowserRemotePartitionCookiesDelta,
+    justUsed: boolean,
   ): boolean {
     const client = this.client;
     if (client === null) return false;
@@ -1685,10 +1727,12 @@ class BrowserSessionsStream {
       delta.removedKeys.length === 0 ||
       !client.supportsRemovalAnswers()
     ) {
-      return client.sendRemotePartitionCookiesDelta(delta);
+      return client.sendRemotePartitionCookiesDelta(delta, justUsed);
     }
     const removalId = delta.removalId ?? randomUUID();
-    if (!client.sendRemotePartitionCookiesDelta({ ...delta, removalId })) {
+    if (
+      !client.sendRemotePartitionCookiesDelta({ ...delta, removalId }, justUsed)
+    ) {
       return false;
     }
     if (delta.removalId === null) {
@@ -1816,6 +1860,30 @@ class BrowserSessionsStream {
     return this.jarRouteOpen && this.localLifecycleReadySent;
   }
 
+  /**
+   * Whether the route may carry primary-jar frames: this machine's own host,
+   * or a personal remote. Somebody else keeps a sandbox's memory while it
+   * sleeps, and only a host that accepts this desktop protects the logins
+   * there, so a sandbox's waits for that answer on this connection.
+   */
+  private get openedJarAuthorized(): boolean {
+    return (
+      this.openedLocalJar ||
+      (this.openedPersonalRemote &&
+        (!this.openedSandbox ||
+          this.remoteDesktopAcceptance?.accepted === true))
+    );
+  }
+
+  /** Whether a sandbox still owes its answer to this desktop. */
+  private get awaitsSandboxAnswer(): boolean {
+    return (
+      this.openedSandbox &&
+      this.remoteDesktopAcceptance === null &&
+      (this.client?.supportsRemoteDesktopPlacement() ?? false)
+    );
+  }
+
   /** An open or held route of this machine's jar plane, whatever its jar state. */
   private get jarRouteOpen(): boolean {
     return (
@@ -1870,6 +1938,7 @@ class BrowserSessionsStream {
     delta: BrowserPrimaryProfileDelta,
     sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
     removalId: string | null,
+    justUsed: boolean,
   ): BrowserPrimaryUnansweredRemoval | null {
     if (!this.primaryProfileReady) return null;
     const answered = this.client?.supportsRemovalAnswers() === true;
@@ -1889,6 +1958,7 @@ class BrowserSessionsStream {
       // A delta names its removals' id exactly when it names a removal.
       removalId: removedKeys.length > 0 ? removalId : null,
       removalsOnly: false,
+      justUsed,
     });
     const userId = this.openedUserId;
     if (removalId === null || userId === null || !answered) return null;
@@ -1924,6 +1994,7 @@ class BrowserSessionsStream {
         ...delta,
         removalId,
         removalsOnly: true,
+        justUsed: false,
       });
     }
   }
@@ -2018,9 +2089,10 @@ class BrowserSessionsStream {
    * push wait on the capture that waits on the push.
    */
   async captureFinalPrimaryProfile(): Promise<void> {
-    await this.capturePrimaryProfileOnce({
-      behindBarrierFor: FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS,
-    });
+    await this.capturePrimaryProfileOnce(
+      { behindBarrierFor: FINAL_PRIMARY_PROFILE_FLUSH_TIMEOUT_MS },
+      [],
+    );
   }
 
   /**
@@ -2045,23 +2117,37 @@ class BrowserSessionsStream {
    * send order alone - see {@link captureAckSlots} for why a timed-out
    * frame's ack cannot be taken for the next frame's.
    */
-  capturePrimaryProfileNow(): Promise<BrowserPrimaryProfileCaptureOutcome> {
-    if (this.captureInFlight === null) return this.startCapture();
+  capturePrimaryProfileNow(
+    importedSites: readonly string[],
+  ): Promise<BrowserPrimaryProfileCaptureOutcome> {
+    if (this.captureInFlight === null) return this.startCapture(importedSites);
     if (this.trailingCapture === null) {
-      this.trailingCapture = this.captureInFlight.then(() => {
-        this.trailingCapture = null;
-        // Through the public path, not `startCapture`: a caller that arrived
-        // in the microtask between the in-flight capture settling and this
-        // continuation may already have started the next one, and this
-        // trailing capture then queues behind it rather than beside it.
-        return this.capturePrimaryProfileNow();
-      });
+      const sites = new Set<string>();
+      this.trailingCapture = {
+        importedSites: sites,
+        outcome: this.captureInFlight.then(() => {
+          this.trailingCapture = null;
+          // Through the public path, not `startCapture`: a caller that arrived
+          // in the microtask between the in-flight capture settling and this
+          // continuation may already have started the next one, and this
+          // trailing capture then queues behind it rather than beside it.
+          return this.capturePrimaryProfileNow([...sites]);
+        }),
+      };
     }
-    return this.trailingCapture;
+    for (const site of importedSites) {
+      this.trailingCapture.importedSites.add(site);
+    }
+    return this.trailingCapture.outcome;
   }
 
-  private startCapture(): Promise<BrowserPrimaryProfileCaptureOutcome> {
-    const capture = this.capturePrimaryProfileOnce("now").finally(() => {
+  private startCapture(
+    importedSites: readonly string[],
+  ): Promise<BrowserPrimaryProfileCaptureOutcome> {
+    const capture = this.capturePrimaryProfileOnce(
+      "now",
+      importedSites,
+    ).finally(() => {
       this.captureInFlight = null;
     });
     this.captureInFlight = capture;
@@ -2070,6 +2156,7 @@ class BrowserSessionsStream {
 
   private async capturePrimaryProfileOnce(
     ordering: CaptureOrdering,
+    importedSites: readonly string[],
   ): Promise<BrowserPrimaryProfileCaptureOutcome> {
     // A bounded barrier wait is the shutdown budget, and it is ONE deadline
     // for the whole capture: the barrier wait, the jar read AND the ack.
@@ -2105,6 +2192,7 @@ class BrowserSessionsStream {
       requestId,
       () => this.standingCaptureRequestId === requestId && !expired(),
       ordering,
+      importedSites,
     );
     const sent =
       deadline === null
@@ -2146,7 +2234,8 @@ class BrowserSessionsStream {
     this.openedOwnerKey = null;
     this.openedTransportKey = null;
     this.openedLocally = null;
-    this.openedJarAuthorized = false;
+    this.openedLocalJar = false;
+    this.openedSandbox = false;
     this.openedOwnedByUser = false;
     this.openedPersonalRemote = false;
     this.retireConnection();
@@ -2277,13 +2366,14 @@ class BrowserSessionsStream {
       this.forgetLedgerAttachOwed = false;
       this.holdUnansweredOnOpen();
       this.electronTabs?.connect();
+      const heldReady = this.localLifecycleReadySent;
       this.sendLifecycleReadyIfReady();
-      // The local readiness burst carries the digest only on a route the
-      // jar is authorized for, and only from a desktop with a host of its
-      // own, so every other remote route is told here.
+      // The readiness burst carries the digest only on a route the jar is
+      // authorized for, and a connection held through the drop sends none, so
+      // every other remote route is told here.
       if (
         this.openedLocally === false &&
-        (this.deps.localHostId() === null || !this.openedJarAuthorized)
+        (!this.openedJarAuthorized || heldReady)
       ) {
         this.pushForgetLedger("attach");
       }
@@ -2397,9 +2487,12 @@ class BrowserSessionsStream {
         // A one-off request the host is waiting on: answered whatever the
         // standing id does meanwhile - and behind any whole-jar barrier, so
         // the host is never handed a jar mid-import.
-        void this.answerCaptureRequest(frame.requestId, () => true, {
-          behindBarrierFor: null,
-        });
+        void this.answerCaptureRequest(
+          frame.requestId,
+          () => true,
+          { behindBarrierFor: null },
+          [],
+        );
         return;
       case "primaryProfileCaptureAck":
         if (!this.openedJarAuthorized) return;
@@ -2494,9 +2587,14 @@ class BrowserSessionsStream {
       const wasPending = this.isRemoteDesktopPlacementPending(
         browserSessionsLifecycle(this.connectionStatus, null),
       );
+      const awaited = this.awaitsSandboxAnswer;
       this.remoteDesktopAcceptance = frame;
       if (!frame.accepted) {
         this.retireRemotePartitionAttach();
+      }
+      // Without a readiness burst to come, the digest it held goes out now.
+      if (awaited && (!frame.accepted || this.localLifecycleReadySent)) {
+        this.pushForgetLedger("attach");
       }
       this.emit({ kind: "frame", frame });
       if (wasPending && this.connectionStatus === "open") {
@@ -2507,6 +2605,7 @@ class BrowserSessionsStream {
         );
       }
       this.startRemotePartitionAttachSyncIfDue();
+      if (this.openedSandbox) this.sendLifecycleReadyIfReady();
       return;
     }
     this.emit({ kind: "frame", frame });
@@ -2561,7 +2660,8 @@ class BrowserSessionsStream {
     const localHostId = this.deps.localHostId();
     if (
       this.openedJarAuthorized &&
-      localHostId !== null &&
+      (localHostId !== null ||
+        (this.openedLocally === false && this.openedOwnedByUser)) &&
       !this.localLifecycleReadySent
     ) {
       const supportsDemandPlacement =
@@ -2648,7 +2748,7 @@ class BrowserSessionsStream {
     if (run !== null) {
       run.buffering = false;
       const userId = this.openedUserId;
-      const queued = run.queue.splice(0);
+      const queued = run.queue.splice(0).map(({ delta }) => delta);
       if (userId !== null && queued.length > 0) {
         this.persistDeltasAsPending(userId, queued);
       }
@@ -2797,7 +2897,7 @@ class BrowserSessionsStream {
     }
     const answered = client.supportsRemovalAnswers();
     for (const delta of this.unansweredRemovals.values()) {
-      if (!client.sendRemotePartitionCookiesDelta(delta)) return null;
+      if (!client.sendRemotePartitionCookiesDelta(delta, false)) return null;
       // A home below `browser.sessions@2.7` answers none: once it has the
       // removal, it is retired, as a pending one is cleared.
       if (!answered && this.isHostAttached()) {
@@ -2847,7 +2947,7 @@ class BrowserSessionsStream {
       this.ownerIsCurrent();
     const abandon = (): void => {
       run.buffering = false;
-      const queued = run.queue.splice(0);
+      const queued = run.queue.splice(0).map(({ delta }) => delta);
       if (queued.length > 0) this.persistDeltasAsPending(userId, queued);
       if (!current()) return;
       this.remotePartitionAttach = null;
@@ -2945,7 +3045,9 @@ class BrowserSessionsStream {
               }
             }
             for (const pendingDelta of pending.pendingRemovalDeltas) {
-              if (!this.sendRemotePartitionDelta(pendingDelta)) return false;
+              if (!this.sendRemotePartitionDelta(pendingDelta, false)) {
+                return false;
+              }
             }
             flushedRemovals = pending.pendingRemovalDeltas;
             return true;
@@ -2991,11 +3093,15 @@ class BrowserSessionsStream {
       this.remotePartitionAttach = null;
       this.remotePartitionAttachSyncedConnectionId = connectionId;
       const queued = run.queue.splice(0);
-      for (const [index, delta] of queued.entries()) {
+      for (const [index, { delta, justUsed }] of queued.entries()) {
         const sent =
-          this.holdsLivePrimaryTab() && this.sendRemotePartitionDelta(delta);
+          this.holdsLivePrimaryTab() &&
+          this.sendRemotePartitionDelta(delta, justUsed);
         if (!sent) {
-          this.persistDeltasAsPending(userId, queued.slice(index));
+          this.persistDeltasAsPending(
+            userId,
+            queued.slice(index).map((entry) => entry.delta),
+          );
           break;
         }
         if (!this.isHostAttached()) {
@@ -3081,6 +3187,8 @@ class BrowserSessionsStream {
    */
   private pushForgetLedger(pushed: "attach" | "forget"): void {
     if (!this.forgetLedgerRouteOpen) return;
+    // The digest that goes out with the answer carries this one's forgets.
+    if (this.awaitsSandboxAnswer) return;
     if (!this.primaryProfileReady && !this.openedOwnedByUser) return;
     const stage = this.forgetLedgerAttachOwed ? "attach" : pushed;
     const ledger = this.forgetLedgerDigest(stage);
@@ -3228,6 +3336,7 @@ class BrowserSessionsStream {
     requestId: string,
     stillWanted: () => boolean,
     ordering: CaptureOrdering,
+    importedSites: readonly string[],
   ): Promise<"not-sent" | "sent" | "sent-no-jar"> {
     const generation = this.generation;
     const userId = this.openedUserId;
@@ -3257,6 +3366,7 @@ class BrowserSessionsStream {
               storageState: result.storageState,
               status: "captured",
               reason: null,
+              importedSites: [...importedSites],
             }
           : {
               kind: "primaryProfileCaptured",
@@ -3265,6 +3375,7 @@ class BrowserSessionsStream {
               storageState: null,
               status: "unavailable",
               reason: result.reason,
+              importedSites: [],
             };
     } catch (error: unknown) {
       // The cause stays in this process's log: a jar read's error can carry
@@ -3280,6 +3391,7 @@ class BrowserSessionsStream {
         storageState: null,
         status: "failed",
         reason: "capture-failed",
+        importedSites: [],
       };
     }
     if (generation !== this.generation || !stillWanted()) return "not-sent";

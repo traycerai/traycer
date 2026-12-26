@@ -4,13 +4,15 @@
  * failed), the way `side-tab-hover-card.test.tsx` reads the first two.
  */
 import type { ReactNode } from "react";
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import { useStripTaskAgents } from "../strip-task-agents";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
@@ -39,6 +41,7 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   __resetAgentActivityStoreForTests();
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
 });
 
 describe("useStripTaskAgents", () => {
@@ -90,6 +93,31 @@ describe("useStripTaskAgents", () => {
       { id: "turn-old", title: null, status: "turn", since: 40 },
       { id: "background", title: "Watcher", status: "background", since: 50 },
     ]);
+  });
+
+  it("marks a running agent's skippable message unread only while All updates is chosen", () => {
+    warmEpic("epic-warm", [chatProjection("turn", { title: "Running" })]);
+    __setAgentActivityStateForTests(
+      { "epic-warm": { working: ["turn"], turn: ["turn"] } },
+      "local",
+      "connected",
+    );
+    const { result } = renderHook(() => useStripTaskAgents("epic-warm"), {
+      wrapper: wrapperOf({ turn: { ...NO_FLAGS, unreadDone: true } }),
+    });
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+    const unread = () => result.current.agents.map((agent) => agent.unread);
+
+    expect(unread()).toEqual([true]);
+    highlight("worth-reading");
+    expect(unread()).toEqual([false]);
+    highlight("all");
+    expect(unread()).toEqual([true]);
   });
 
   it("is cold with no agents while the activity plane says the task is busy", () => {

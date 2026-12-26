@@ -1,5 +1,8 @@
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
-import { isVoiceInputRowAvailable } from "@/lib/settings/settings-availability";
+import {
+  isTracyTabRowAvailable,
+  isVoiceInputRowAvailable,
+} from "@/lib/settings/settings-availability";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ReactNode } from "react";
 import {
@@ -222,7 +225,8 @@ export function AppFrameSideStrip({
 }): ReactNode {
   const CollapseIcon = COLLAPSE_ICON[edge][collapsed ? "expand" : "collapse"];
   const home = values.homeTab.shown === "shown";
-  const tracy = values.tracyTab.shown === "shown";
+  const tracyOn = isTracyTabRowAvailable(useSettingsAvailabilityContext());
+  const tracy = tracyOn && values.tracyTab.shown === "shown";
   const join: SheetJoin = {
     edge,
     pane: arrangement.sidebarSide === edge ? "panel" : "canvas",
@@ -788,6 +792,8 @@ export function AppFrameRegion<
     regionId === "mic" &&
     (!isVoiceInputRowAvailable(availability) || !voiceEnabled)
   )
+    return null;
+  if (regionId === "tracyTab" && !isTracyTabRowAvailable(availability))
     return null;
   if (regionValuesHidden(regionValues)) return null;
   return regionDepiction(regionId, values, arrangement);

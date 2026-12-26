@@ -68,6 +68,16 @@ export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
 export const CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR = 71;
 
 /**
+ * Focused view's own index. A client may open with `focused: { ruleVersion }`;
+ * a host that holds a complete Focused index at that rule version answers with
+ * `snapshot.focusedIndex`, and then every position on that subscription is a
+ * position in the Focused index, entries carry `focusedClass`, and settled
+ * turns arrive reduced to what Focused draws. Without `focusedIndex` the
+ * stream is 1.71's. Below this minor the host strips all of it.
+ */
+export const CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR = 72;
+
+/**
  * Conversations outside Traycer in a bot's own chat. A message from one names
  * its place, says what happened there (`note`), carries what a trigger brought
  * (`event`), whether the work on it is over (`ended`), what is known of the
@@ -87,4 +97,4 @@ export const CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR = 71;
  * (`webhook`). The host writes it on a block of its own, so a line below is
  * sent no such block.
  */
-export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 72;
+export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 73;
