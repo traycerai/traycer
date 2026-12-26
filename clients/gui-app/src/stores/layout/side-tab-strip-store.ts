@@ -46,6 +46,11 @@ const DEFAULT_SECTION_WEIGHTS_BY_KEY: TaskListSectionWeightsByKey = {};
  */
 export interface SideTabStripState {
   readonly widthPx: number;
+  /**
+   * The width the person gave the phone shell's sidebar, kept apart from the
+   * desktop strip's: the phone shell fits it to the room it has.
+   */
+  readonly mobileWidthPx: number;
   readonly collapsed: boolean;
   /** How the task list is grouped on this device; "none", one flat list, is the default. */
   readonly groupBy: TaskListGroupBy;
@@ -61,6 +66,8 @@ export interface SideTabStripState {
   readonly sectionWeightsByKey: TaskListSectionWeightsByKey;
   /** Clamped to the strip's minimum and maximum. */
   readonly setWidthPx: (widthPx: number) => void;
+  /** Clamped to the strip's minimum and maximum. */
+  readonly setMobileWidthPx: (widthPx: number) => void;
   readonly setCollapsed: (collapsed: boolean) => void;
   readonly setGroupBy: (groupBy: TaskListGroupBy) => void;
   readonly setSectionFolded: (key: string, folded: boolean) => void;
@@ -157,6 +164,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
   persistRouted(
     (set) => ({
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
+      mobileWidthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
       groupBy: DEFAULT_TASK_LIST_GROUP_BY,
       foldedSectionKeys: [],
@@ -164,6 +172,9 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       sectionWeightsByKey: DEFAULT_SECTION_WEIGHTS_BY_KEY,
       setWidthPx: (widthPx) => {
         set({ widthPx: clampSideStripWidth(widthPx) });
+      },
+      setMobileWidthPx: (widthPx) => {
+        set({ mobileWidthPx: clampSideStripWidth(widthPx) });
       },
       setCollapsed: (collapsed) => {
         set({ collapsed });
@@ -233,6 +244,7 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       storage: createJSONStorage(() => preferenceStorage),
       partialize: (state) => ({
         widthPx: state.widthPx,
+        mobileWidthPx: state.mobileWidthPx,
         collapsed: state.collapsed,
         groupBy: state.groupBy,
         foldedSectionKeys: state.foldedSectionKeys,
@@ -244,12 +256,17 @@ export const useSideTabStripStore = create<SideTabStripState>()(
       // grouping into the store.
       merge: (persistedState, currentState) => {
         const widthPx = persistedField(persistedState, "widthPx");
+        const mobileWidthPx = persistedField(persistedState, "mobileWidthPx");
         const collapsed = persistedField(persistedState, "collapsed");
         return {
           ...currentState,
           widthPx:
             typeof widthPx === "number"
               ? clampSideStripWidth(widthPx)
+              : SIDE_STRIP_DEFAULT_WIDTH_PX,
+          mobileWidthPx:
+            typeof mobileWidthPx === "number"
+              ? clampSideStripWidth(mobileWidthPx)
               : SIDE_STRIP_DEFAULT_WIDTH_PX,
           collapsed: collapsed === true,
           groupBy: persistedGroupBy(persistedField(persistedState, "groupBy")),

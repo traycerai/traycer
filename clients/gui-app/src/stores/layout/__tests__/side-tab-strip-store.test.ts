@@ -26,6 +26,7 @@ beforeEach(() => {
   window.localStorage.clear();
   useSideTabStripStore.setState({
     widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
+    mobileWidthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
     collapsed: false,
     dragCollapsed: null,
     groupBy: "none",
@@ -38,6 +39,7 @@ afterEach(() => {
   window.localStorage.clear();
   useSideTabStripStore.setState({
     widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
+    mobileWidthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
     collapsed: false,
     dragCollapsed: null,
     groupBy: "none",
@@ -195,6 +197,29 @@ describe("rehydrate", () => {
       widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
       collapsed: false,
     });
+  });
+
+  it("restores the phone sidebar's saved width, clamped, or the default for a non-number", async () => {
+    useSideTabStripStore.getState().setMobileWidthPx(320);
+    const saved = window.localStorage.getItem(KEY) ?? "";
+    useSideTabStripStore.setState({
+      mobileWidthPx: SIDE_STRIP_DEFAULT_WIDTH_PX,
+    });
+    window.localStorage.setItem(KEY, saved);
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().mobileWidthPx).toBe(320);
+
+    writeRecord({ mobileWidthPx: 1200 });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().mobileWidthPx).toBe(
+      SIDE_STRIP_MAX_WIDTH_PX,
+    );
+
+    writeRecord({ mobileWidthPx: "wide" });
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().mobileWidthPx).toBe(
+      SIDE_STRIP_DEFAULT_WIDTH_PX,
+    );
   });
 
   it("keeps the folded sections it saved, and ignores the folds an older build saved for its Factories and Tasks headings", async () => {

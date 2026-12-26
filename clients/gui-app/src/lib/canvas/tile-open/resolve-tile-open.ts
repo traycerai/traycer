@@ -371,7 +371,7 @@ interface TileOpenProbe {
  * owner than the one its answer verified: it then lands on nothing and opens
  * nothing beside it ({@link openTileHit}, {@link resolveTileOpen}).
  */
-function addressHeldByOtherOwner(
+export function addressHeldByOtherOwner(
   open: TileOpenProbe,
   canvas: EpicCanvasState,
 ): boolean {
