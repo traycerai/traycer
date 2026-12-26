@@ -237,14 +237,6 @@ export function sectionTaskCount(group: StripSectionGroup): number {
   ).length;
 }
 
-/** How many tasks need the person: the Needs you section's count, 0 without one. */
-export function needsYouTaskCountOf(
-  sections: ReadonlyArray<StripSectionGroup>,
-): number {
-  const needsYou = sections.find((group) => group.section === "needs-you");
-  return needsYou === undefined ? 0 : sectionTaskCount(needsYou);
-}
-
 /**
  * The Needs you entries for prompts whose task has no row in the strip: one
  * per task, then any prompt that names no task on its own.
