@@ -193,3 +193,179 @@ for (const width of [390, 1400]) {
     expect(words.x + words.width).toBeLessThanOrEqual(row.x + row.width + 0.5);
   });
 }
+
+for (const route of ["new bot", "new task"] as const) {
+  for (const width of [1280, 390]) {
+    test(`${route} leaves no space for hidden Call at ${String(width)}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      const model = page.getByRole("button", { name: "Sonnet" });
+      await page.addInitScript(() => {
+        const observer = new MutationObserver(() => {
+          if (document.querySelector('[data-testid="composer-call"]'))
+            document.documentElement.dataset.callAppeared = "yes";
+        });
+        observer.observe(document, { subtree: true, childList: true });
+      });
+      await page.goto(
+        route === "new bot"
+          ? `${fixture("new-bot-first-send")}?call=1&hideCall=1`
+          : `${fixture("courier-first-send")}?call=1&hideCall=1&handoff=1&surface=1&order=chat-first`,
+      );
+      await expect(model).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const first = await boxOf(model);
+      const action = await boxOf(
+        page.getByRole("button", {
+          name: route === "new bot" ? "Send" : "Stop",
+          exact: true,
+        }),
+      );
+      // The normal gap includes Stop's touch clearance on phone. It cannot
+      // fit even half a button, let alone a reserved Call slot.
+      const gap = action.x - (first.x + first.width);
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThan(action.width / 2);
+      if (route === "new bot") {
+        await page
+          .locator("[data-chat-composer] [contenteditable=true]")
+          .fill("Check the login test");
+        await send(page).click();
+        await page.waitForFunction("window.__newBotProbe.createRequested()");
+        await page.evaluate("window.__newBotProbe.listBot()");
+        await page.evaluate("window.__newBotProbe.answerCreate()");
+        await page.waitForFunction("window.__newBotProbe.streamConnected()");
+        await page.evaluate("window.__newBotProbe.deliverFirstSnapshot()");
+        await page.waitForFunction("window.__newBotProbe.openingRetired()");
+      } else {
+        await page.evaluate("window.__firstSendProbe.acknowledgeCreate()");
+        await page.evaluate("window.__firstSendProbe.deliverEpicHandle()");
+        await page.waitForFunction("window.__firstSendProbe.streamConnected()");
+        await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+        await page.evaluate("window.__firstSendProbe.listBot()");
+      }
+      await nextFrames(page, 2);
+      await expect(page.locator("html")).not.toHaveAttribute(
+        "data-call-appeared",
+        "yes",
+      );
+      expect(await boxOf(model)).toEqual(first);
+    });
+
+    test(`${route} holds Call and the usage ring from the first box at ${String(width)}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      const bot = route === "new bot";
+      await page.goto(
+        bot
+          ? `${fixture("new-bot-first-send")}?call=1`
+          : `${fixture("courier-first-send")}?call=1&handoff=1&surface=1&order=chat-first`,
+      );
+      await expect(page.locator("[data-chat-composer]")).toBeVisible();
+      const call = callButton(page);
+      const ring = page.getByTestId("context-usage-ring");
+      await expect(ring).toBeVisible();
+      await expect(call).toBeDisabled();
+      const model = page.getByRole("button", { name: "Sonnet" });
+      await expect(model).toBeVisible();
+      const modelBox = await boxOf(model);
+      const first = await boxOf(call);
+      const initialButton = await call.elementHandle();
+      const track = await boxOf(ring);
+      await expect(page.getByTestId("context-usage-ring-arc")).toHaveCount(0);
+      await expect(page.getByTestId("context-usage-chip")).toHaveCount(0);
+      await page.mouse.click(
+        first.x + first.width / 2,
+        first.y + first.height / 2,
+      );
+      await expect(call).toBeDisabled();
+      if (bot) {
+        await page
+          .locator("[data-chat-composer] [contenteditable=true]")
+          .click();
+        await page.keyboard.type("Check the login test");
+        if (width === 390) await send(page).click();
+        else await page.keyboard.press("Enter");
+        await page.waitForFunction("window.__newBotProbe.createRequested()");
+        await page.evaluate("window.__newBotProbe.listBot()");
+        if (width === 1280)
+          await expect(page.getByTestId("task-panel-bot-row")).toHaveClass(
+            /(?:^|\s)bg-foreground\/6(?:\s|$)/,
+          );
+        expect(await boxOf(call)).toEqual(first);
+        expect(await boxOf(ring)).toEqual(track);
+        await page.evaluate("window.__newBotProbe.answerCreate()");
+        await page.waitForFunction("window.__newBotProbe.streamConnected()");
+      } else {
+        await page.evaluate("window.__firstSendProbe.acknowledgeCreate()");
+        await page.evaluate("window.__firstSendProbe.deliverEpicHandle()");
+        await page.waitForFunction("window.__firstSendProbe.streamConnected()");
+      }
+      await nextFrames(page, 2);
+      await expect(call).toBeDisabled();
+      expect(await boxOf(model)).toEqual(modelBox);
+      expect(await boxOf(call)).toEqual(first);
+      expect(await boxOf(ring)).toEqual(track);
+      const openingButton = await call.elementHandle();
+      if (bot) {
+        await page.evaluate("window.__newBotProbe.deliverFirstSnapshot()");
+        if (width === 1280)
+          await expect(page.getByTestId("task-panel-bot-row")).toHaveClass(
+            /(?:^|\s)bg-foreground\/6(?:\s|$)/,
+          );
+      } else {
+        await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+        await nextFrames(page, 2);
+        await page.evaluate("window.__firstSendProbe.listBot()");
+      }
+      await expect(call).toBeEnabled();
+      expect(
+        await call.evaluate(
+          (node, previous) => node === previous,
+          bot ? openingButton : initialButton,
+        ),
+      ).toBe(true);
+      if (!bot) await page.evaluate("window.__firstSendProbe.replyLines(1)");
+      expect(await boxOf(model)).toEqual(modelBox);
+      expect(await boxOf(call)).toEqual(first);
+      expect(await boxOf(ring)).toEqual(track);
+      if (bot) await page.evaluate("window.__newBotProbe.finish()");
+      await expect(page.getByTestId("context-usage-ring-arc")).toHaveAttribute(
+        "data-percent-left",
+        "75",
+      );
+      expect(await boxOf(ring)).toEqual(track);
+      await call.click();
+      await expect(page.getByTestId("composer-call-end")).toBeVisible();
+    });
+  }
+}
+
+test("a phone releases Stop clearance when the first turn ends without voice", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto(
+    `${fixture("courier-first-send")}?handoff=1&surface=1&order=chat-first`,
+  );
+  await expect(page.locator("[data-chat-composer]")).toBeVisible();
+  await page.evaluate("window.__firstSendProbe.acknowledgeCreate()");
+  await page.evaluate("window.__firstSendProbe.deliverEpicHandle()");
+  await page.waitForFunction("window.__firstSendProbe.streamConnected()");
+  await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+  await page.evaluate("window.__firstSendProbe.listBot()");
+  await expect(
+    page.getByRole("button", { name: "Stop", exact: true }),
+  ).toBeVisible();
+  await page.evaluate("window.__firstSendProbe.replyLines(3)");
+  await expect(send(page)).toBeVisible();
+  await expect(callButton(page)).toHaveCount(0);
+  const model = page.getByRole("button", { name: "Sonnet" });
+  const idle = await boxOf(model);
+  await page.goto(`${fixture("courier-first-send")}?start=reopen`);
+  await expect(send(page)).toBeVisible();
+  await expect(model).toBeVisible();
+  expect((await boxOf(model)).x).toBeCloseTo(idle.x, 1);
+});

@@ -3,10 +3,15 @@ import { useNavigate } from "@tanstack/react-router";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { NotificationChatMark } from "@/components/notifications/notification-chat-mark";
+import { useFrontSentBot } from "@/components/task-bots/task-panel/use-draft-task-bots";
+import type { InitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
+import { selectHostActiveSurfaceRefs } from "@/stores/tabs/selectors";
+import { useTabsStore } from "@/stores/tabs/store";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
+  type RegisteredEpicLiveAgent,
   useRegisteredEpicLiveAgents,
   useRegisteredEpicSessionHostId,
 } from "@/lib/epic-selectors";
@@ -69,6 +74,12 @@ function StripAgentGroupBody(props: {
 }): ReactNode {
   const { group } = props;
   const activate = useNeedsYouActivation();
+  const sent = useFrontSentBot(group.epicId, group.tabId);
+  const visible = useTabsStore(
+    (state) =>
+      sent !== null &&
+      selectHostActiveSurfaceRefs(state).some((ref) => ref.id === group.tabId),
+  );
   const fade =
     group.disclosure?.animate === true ? STRIP_AGENT_FADE_IN_CLASS : undefined;
   return (
@@ -85,7 +96,12 @@ function StripAgentGroupBody(props: {
       {props.caption}
       {group.rows.map((row) => (
         <div key={row.agent.id} className={fade}>
-          <GroupRow group={group} row={row} onNeedsYou={activate} />
+          <GroupRow
+            group={group}
+            sent={visible && sent?.chatId === row.agent.id ? sent : null}
+            row={row}
+            onNeedsYou={activate}
+          />
         </div>
       ))}
       {group.more > 0 ? (
@@ -104,6 +120,7 @@ function StripAgentGroupBody(props: {
 }
 
 function GroupRow(props: {
+  readonly sent: InitialChatHandoff | null;
   readonly group: StripTaskGroup;
   readonly row: StripGroupRow;
   readonly onNeedsYou: (row: MergedNotificationRow) => void;
@@ -140,10 +157,28 @@ function GroupRow(props: {
       epicId={group.epicId}
       tabId={group.tabId}
       active={group.active}
+      sent={props.sent}
       agent={row.agent}
       prompt={row.prompt}
       onNeedsYou={onNeedsYou}
     />
+  );
+}
+
+// Only the label and color follow a sent draft. Hover, flash and click
+// still target the actual chat tile once the canvas has adopted it.
+function isOpeningBot(
+  sent: InitialChatHandoff | null,
+  agent: StripAgent,
+  live: RegisteredEpicLiveAgent | null,
+): boolean {
+  return (
+    sent !== null &&
+    agent.id === sent.chatId &&
+    agent.id === agent.openId &&
+    agent.titleKind === "bot" &&
+    live?.userId === sent.userId &&
+    live.hostId === sent.hostId
   );
 }
 
@@ -162,6 +197,7 @@ function GroupRow(props: {
  * whose chat is on screen outlines its pane.
  */
 function OpenAgentRow(props: {
+  readonly sent: InitialChatHandoff | null;
   readonly epicId: string;
   readonly tabId: string;
   readonly active: boolean;
@@ -207,7 +243,7 @@ function OpenAgentRow(props: {
   return (
     <StripAgentRow
       agent={agent}
-      onScreen={onScreen !== null}
+      onScreen={onScreen !== null || isOpeningBot(props.sent, agent, live)}
       onHoverChange={setHovering}
       leadMark={
         <OpenTaskChatMark
