@@ -14,6 +14,7 @@ import {
   render,
   screen,
   waitFor,
+  type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { use, type ReactNode } from "react";
@@ -32,6 +33,11 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import {
+  holdFirstStanding,
+  type FirstIndexStanding,
+  type StartingTask,
+} from "@/lib/host/test-support/first-index-standing";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -65,8 +71,14 @@ const ARTIFACT_PROBE = `${ARTIFACT_ROOT}|${FILE_PATH}`;
 const PLAIN_PROBE = `${PLAIN_ROOT}|${FILE_PATH}`;
 const OTHER_PROBE = `${ARTIFACT_ROOT}|${OTHER_FILE_PATH}`;
 
+/** Whether the file is there, or that the computer could not read it. */
+type ProbeAnswer = boolean | "error";
+
 const workspace = vi.hoisted(() => {
-  const state: { row: HostDirectoryEntry | null } = { row: null };
+  const state: { row: HostDirectoryEntry | null; hasClient: boolean } = {
+    row: null,
+    hasClient: true,
+  };
   return {
     state,
     // The workspace computer's requester, as the app's host client exposes it.
@@ -84,7 +96,7 @@ const spies = vi.hoisted(() => ({
   openTileReportingPlacement:
     vi.fn<EpicTileNavigation["openTileReportingPlacement"]>(),
   toast: vi.fn<(message: string) => void>(),
-  navigate: vi.fn<() => void>(),
+  navigate: vi.fn<(intent: unknown) => void>(),
   reveal:
     vi.fn<
       (
@@ -97,14 +109,27 @@ const spies = vi.hoisted(() => ({
   hostClient: null as HostClient<import("@/lib/host").HostRpcRegistry> | null,
   probes: {
     calls: [] as string[],
-    pending: new Map<string, (exists: boolean) => void>(),
+    pending: new Map<string, (answer: ProbeAnswer) => void>(),
   },
-  legacyResolve: vi.fn<() => Promise<ResolveArtifactByPathResult | null>>(),
+  legacyResolve:
+    vi.fn<
+      (args: {
+        readonly epicId: string;
+        readonly filePath: string;
+      }) => Promise<ResolveArtifactByPathResult | null>
+    >(),
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useNavigate: () => spies.navigate,
+  useNavigate: () => vi.fn(),
+}));
+// A task's open waits in the controller until the window's tabs hydrate.
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
+  navigateToTabIntent: (_navigate: unknown, intent: unknown) => {
+    spies.navigate(intent);
+  },
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
@@ -142,17 +167,21 @@ vi.mock("@/hooks/host/use-effective-host-id", async () => {
 });
 // The chat's computer is reachable for its workspace reads.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => workspace.client,
+  useTabHostClient: () => (workspace.state.hasClient ? workspace.client : null),
 }));
 vi.mock("@/lib/host/probe-workspace-file-exists", () => ({
   fetchWorkspaceFileExists: (args: {
     readonly workspacePath: string;
     readonly filePath: string;
+    readonly onReadError?: () => void;
   }) => {
     const key = `${args.workspacePath}|${args.filePath}`;
     spies.probes.calls.push(key);
     return new Promise<boolean>((resolve) => {
-      spies.probes.pending.set(key, resolve);
+      spies.probes.pending.set(key, (answer) => {
+        if (answer === "error") args.onReadError?.();
+        resolve(answer === true);
+      });
     });
   },
 }));
@@ -210,6 +239,34 @@ const PROJECT_ROOT = `/home/u/.traycer/epics/${EPIC_ID}/project`;
 const SYNTHETIC_PROBE = `${ARTIFACT_ROOT}/tickets/known|index.md`;
 
 const scope: { current: ChatAttachmentScopeValue } = { current: CHAT_SCOPE };
+
+// Links that name another task's artifact by their own path.
+const THEIR_LINK: MarkdownFileLink = {
+  path: "epics/epic-other-task/artifacts/their-spec/index.md",
+  line: null,
+  col: null,
+  isDirectory: false,
+  mustExist: false,
+};
+const THEIR_FOLDER_LINK: MarkdownFileLink = {
+  ...THEIR_LINK,
+  path: "epics/epic-other-task/artifacts/their-folder/",
+};
+
+// Links that name this task's artifact outright, its artifacts folder, and a
+// file outside every task.
+const NAMED_LINK: MarkdownFileLink = {
+  ...THEIR_LINK,
+  path: `epics/${EPIC_ID}/artifacts/${FILE_PATH}`,
+};
+const ARTIFACTS_FOLDER_LINK: MarkdownFileLink = {
+  ...THEIR_LINK,
+  path: ARTIFACT_ROOT,
+};
+const MANUAL_LINK: MarkdownFileLink = {
+  ...THEIR_LINK,
+  path: "/work/a/manual.txt",
+};
 
 // Links on a chat whose computer is offline are opened unprobed.
 const UNPROBED_ARTIFACT_LINK: MarkdownFileLink = {
@@ -269,7 +326,15 @@ function ui(props: ChatProps): ReactNode {
             >
               <LinkButton link={LINK} label="Open artifact" />
               <LinkButton link={OTHER_LINK} label="Open other" />
+              <LinkButton link={THEIR_LINK} label="Open theirs" />
+              <LinkButton link={THEIR_FOLDER_LINK} label="Open their folder" />
               <LinkButton link={ESCAPING_LINK} label="Open escaping" />
+              <LinkButton link={NAMED_LINK} label="Open named" />
+              <LinkButton
+                link={ARTIFACTS_FOLDER_LINK}
+                label="Open artifacts folder"
+              />
+              <LinkButton link={MANUAL_LINK} label="Open manual" />
               <LinkButton
                 link={UNPROBED_ARTIFACT_LINK}
                 label="Open unprobed artifact"
@@ -374,6 +439,19 @@ function indexAsk(): unknown {
   return { epicId: EPIC_ID, paths: [LOGICAL_PATH] };
 }
 
+function clickNamed(label: string): void {
+  fireEvent.click(screen.getByRole("button", { name: label }));
+}
+
+/** Answers every workspace probe that is out, once the click has sent some. */
+async function answerProbes(answer: ProbeAnswer): Promise<void> {
+  await waitFor(() => {
+    expect(spies.probes.pending.size).toBeGreaterThan(0);
+  });
+  for (const settle of spies.probes.pending.values()) settle(answer);
+  await settled();
+}
+
 async function settleProbe(key: string, exists: boolean): Promise<void> {
   await waitFor(() => {
     expect(spies.probes.pending.has(key)).toBe(true);
@@ -410,6 +488,7 @@ beforeEach(() => {
   workspace.client.request.mockReset();
   scope.current = CHAT_SCOPE;
   setWorkspaceEndpoint(true);
+  workspace.state.hasClient = true;
   rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
   spies.hostClient = rig.questions.hostClient;
 });
@@ -685,6 +764,180 @@ describe("a relative chat link resolved by a workspace probe, on a task read thr
     expect(openedNode()).toMatchObject({ id: "known-spec" });
   });
 
+  describe("a workspace that is not the click's own any more", () => {
+    const LOSSES = [
+      {
+        loss: "the chat's folders are replaced",
+        lose: (view: RenderResult): void =>
+          view.rerender(ui(chatProps(["/work/b"]))),
+      },
+      {
+        loss: "the chat's computer loses its endpoint",
+        lose: (): void => setWorkspaceEndpoint(false),
+      },
+    ];
+    const ANSWERS = [
+      { reply: "find no file", answer: false },
+      { reply: "cannot read it", answer: "error" },
+    ] as const;
+
+    it.each(LOSSES.flatMap((loss) => ANSWERS.map((a) => ({ ...loss, ...a }))))(
+      "reports an absolute link once, and opens no raw file, where $loss before its probes $reply",
+      async ({ lose, answer }) => {
+        const view = await mountChat(chatProps(["/work/a"]));
+        clickNamed("Open manual");
+        await waitFor(() => {
+          expect(spies.probes.calls).toHaveLength(2);
+        });
+
+        lose(view);
+        await answerProbes(answer);
+
+        expect(spies.openTile).not.toHaveBeenCalled();
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
+      },
+    );
+
+    it("reports a link to another task's artifact once, and opens no raw file, where the chat's folders are replaced before the artifact is missed", async () => {
+      const missed = Promise.withResolvers<null>();
+      spies.legacyResolve.mockReturnValueOnce(missed.promise);
+      const view = await mountChat(chatProps([PLAIN_ROOT]));
+      clickNamed("Open theirs");
+
+      view.rerender(ui(chatProps(["/work/b"])));
+      missed.resolve(null);
+      await settled();
+
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
+    });
+
+    it.each([
+      { folders: "stay", roots: ["/work/a"], opens: 1 },
+      { folders: "are replaced", roots: ["/work/b"], opens: 0 },
+    ])(
+      "opens an absolute link's raw file only while the chat's folders are the same, for a computer with no endpoint at the press: they $folders",
+      async ({ roots, opens }) => {
+        setWorkspaceEndpoint(false);
+        const view = await mountChat(chatProps(["/work/a"]));
+        clickNamed("Open manual");
+
+        view.rerender(ui(chatProps(roots)));
+        await answerProbes(false);
+
+        expect(spies.openTile).toHaveBeenCalledTimes(opens);
+        expect(spies.toast).toHaveBeenCalledTimes(1 - opens);
+      },
+    );
+  });
+
+  describe("a click made before the task's index first stands", () => {
+    let start: FirstIndexStanding | null = null;
+
+    afterEach(() => {
+      start?.restore();
+      start = null;
+    });
+
+    async function mountStarting(
+      task: StartingTask,
+      roots: ReadonlyArray<string>,
+    ): Promise<FirstIndexStanding> {
+      const starting = holdFirstStanding(rig.lane, EPIC_ID, task);
+      start = starting;
+      render(ui(chatProps(roots)), { wrapper: rig.Wrapper });
+      await starting.opened();
+      await screen.findByRole("button", { name: "Open named" });
+      return starting;
+    }
+
+    async function firstStanding(starting: FirstIndexStanding): Promise<void> {
+      act(starting.stand);
+      await confirmedSession();
+    }
+
+    function expectLoadingOnly(): void {
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Loading artifacts…");
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.navigate).not.toHaveBeenCalled();
+      expect(spies.legacyResolve).not.toHaveBeenCalled();
+      expect(rig.questions.allRequests()).toEqual([]);
+    }
+
+    it.each([
+      { task: "unnamed", link: "names", label: "Open named" },
+      { task: "unconfirmed", link: "names", label: "Open named" },
+      { task: "unnamed", link: "is found to name", label: "Open artifact" },
+      { task: "unconfirmed", link: "is found to name", label: "Open artifact" },
+    ] as const)(
+      "says the artifacts are loading for a link that $link an artifact, in a task whose mode is $task, and opens nothing once the index stands",
+      async ({ task, label }) => {
+        answerWith(artifactAt("known-spec"));
+        spies.legacyResolve.mockResolvedValue(null);
+        const starting = await mountStarting(task, [ARTIFACT_ROOT]);
+
+        clickNamed(label);
+        await firstStanding(starting);
+        spies.probes.pending.get(ARTIFACT_PROBE)?.(true);
+        await settled();
+
+        expectLoadingOnly();
+      },
+    );
+
+    it("says the artifacts are loading, and opens no raw file, for the artifacts folder itself that no probe finds", async () => {
+      spies.legacyResolve.mockResolvedValue(null);
+      const starting = await mountStarting("unnamed", [PLAIN_ROOT]);
+
+      clickNamed("Open artifacts folder");
+      await answerProbes(false);
+      await firstStanding(starting);
+
+      expectLoadingOnly();
+    });
+
+    it("says the artifacts are loading, and opens no raw file, for another task's artifact missed under this task's artifacts", async () => {
+      spies.legacyResolve.mockResolvedValue(null);
+      const starting = await mountStarting("unnamed", [ARTIFACT_ROOT]);
+
+      clickNamed("Open theirs");
+      await settled();
+      await firstStanding(starting);
+
+      expect(spies.legacyResolve).toHaveBeenCalledOnce();
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Loading artifacts…");
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+
+    it("says the artifacts are loading for an artifact's path on a computer that cannot be asked", async () => {
+      scope.current = { ...CHAT_SCOPE, computerOutOfReach: true };
+      const starting = await mountStarting("unnamed", [EPIC_HOME_ROOT]);
+
+      clickNamed("Open unprobed artifact");
+      await firstStanding(starting);
+
+      expectLoadingOnly();
+    });
+
+    it("still opens a workspace file, in a task that has yet to say how its artifacts are read", async () => {
+      const starting = await mountStarting("unnamed", [PROJECT_ROOT]);
+
+      clickNamed("Open unprobed plain");
+      await firstStanding(starting);
+      await settleProbe(`${PROJECT_ROOT}|notes/readme.md`, true);
+      await settled();
+
+      expect(spies.openTile).toHaveBeenCalledOnce();
+      expect(openedNode()).toMatchObject({
+        workspacePath: PROJECT_ROOT,
+        filePath: "notes/readme.md",
+      });
+      expect(spies.toast).not.toHaveBeenCalled();
+    });
+  });
+
   describe("latest click wins", () => {
     it("opens only the second click's artifact when the first's index answer is still held", async () => {
       answerPaths({
@@ -872,6 +1125,102 @@ describe("a relative chat link resolved by a workspace probe, on a task read thr
         expect(rig.questions.allRequests()).toEqual([]);
       },
     );
+
+    describe("a link that names another task's artifact by its own path", () => {
+      it.each([
+        { reply: "a hit", hit: true },
+        { reply: "a miss", hit: false },
+        { reply: "an error", hit: null },
+      ])(
+        "goes on in it, replaces the click before, and ends with its own answer from $reply",
+        async ({ hit }) => {
+          const first =
+            Promise.withResolvers<ResolveArtifactByPathResult | null>();
+          const second =
+            Promise.withResolvers<ResolveArtifactByPathResult | null>();
+          spies.legacyResolve
+            .mockReturnValueOnce(first.promise)
+            .mockReturnValueOnce(second.promise);
+          await mountChat(chatProps([PLAIN_ROOT]));
+          holdIndex();
+
+          clickNamed("Open theirs");
+          clickNamed("Open their folder");
+          expect(spies.toast).not.toHaveBeenCalled();
+          expect(
+            spies.legacyResolve.mock.calls.map(([args]) => args.filePath),
+          ).toEqual([THEIR_LINK.path, THEIR_FOLDER_LINK.path]);
+
+          first.resolve({ artifactId: "their-spec", kind: "spec" });
+          await settled();
+          expect(spies.navigate).not.toHaveBeenCalled();
+
+          if (hit === null) second.reject(new Error("offline"));
+          else
+            second.resolve(
+              hit ? { artifactId: "their-folder", kind: "spec" } : null,
+            );
+          await settled();
+
+          if (hit === true) {
+            expect(spies.navigate).toHaveBeenCalledOnce();
+            expect(spies.navigate.mock.calls[0][0]).toMatchObject({
+              kind: "open-epic",
+              epicId: "epic-other-task",
+              focus: { focusArtifactId: "their-folder" },
+            });
+            expect(spies.toast).not.toHaveBeenCalled();
+          } else {
+            expect(spies.navigate).not.toHaveBeenCalled();
+            expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+              "Couldn't open link",
+            );
+          }
+          expect(spies.openTile).not.toHaveBeenCalled();
+          expect(spies.probes.calls).toEqual([]);
+        },
+      );
+
+      it("replaces the click before though the chat's computer has no client left to ask", async () => {
+        const first =
+          Promise.withResolvers<ResolveArtifactByPathResult | null>();
+        spies.legacyResolve.mockReturnValueOnce(first.promise);
+        const view = await mountChat(chatProps([PLAIN_ROOT]));
+        holdIndex();
+        clickNamed("Open theirs");
+
+        workspace.state.hasClient = false;
+        view.rerender(ui(chatProps([PLAIN_ROOT])));
+        clickNamed("Open their folder");
+        first.resolve({ artifactId: "their-spec", kind: "spec" });
+        await settled();
+
+        expect(spies.navigate).not.toHaveBeenCalled();
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
+      });
+
+      it("reads no workspace file once it ends, for a path missed after the click lost its standing", async () => {
+        const missed = Promise.withResolvers<null>();
+        spies.legacyResolve.mockReturnValueOnce(missed.promise);
+        // This task's own artifacts are the root the path would be probed in.
+        await mountChat(chatProps([ARTIFACT_ROOT]));
+        clickNamed("Open their folder");
+
+        holdIndex();
+        await endHold();
+        expect(spies.toast).not.toHaveBeenCalled();
+        missed.resolve(null);
+        await settled();
+
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
+        expect(spies.probes.calls).toEqual([]);
+        expect(spies.openTile).not.toHaveBeenCalled();
+      });
+    });
 
     it("reports a click as it takes the click's index answer, and opens nothing, raw or artifact, once it ends", async () => {
       answerWith(artifactAt("known-spec"));

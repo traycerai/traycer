@@ -8,6 +8,7 @@ import { useIndexedArtifactLinkView } from "@/hooks/epic/use-indexed-artifact-li
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useOpenEpicId } from "@/lib/epic-selectors";
+import { isPagedLinkTask } from "@/lib/links/paged-link-click";
 import { projectedArtifactFileForLinkPath } from "@/lib/artifacts/projected-artifact-file";
 import {
   MarkdownLinkContext,
@@ -16,8 +17,8 @@ import {
 } from "@/markdown/links/markdown-link-context";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
-  artifactLinkAwaitingRecords,
   buildChatLinkPolicy,
+  linkAwaitingRecords,
   peekChatLinkTile,
   type ChatLinkPolicyDeps,
 } from "@/components/chat/build-chat-link-policy";
@@ -175,17 +176,14 @@ export function ChatMarkdownLinkProvider({
           toast("Loading artifacts…");
         };
         if (runChatLink === null) {
-          if (
-            artifactLinkAwaitingRecords(
-              epicHandle,
-              artifactEpicIdFromLinkPath(link.path),
-            )
-          ) {
+          const loading = linkAwaitingRecords(
+            epicHandle,
+            artifactEpicIdFromLinkPath(link.path),
+          );
+          if (loading || isPagedLinkTask(epicHandle))
             supersedePendingFileLink();
-            reportLoading();
-          } else {
-            reportFailure();
-          }
+          if (loading) reportLoading();
+          else reportFailure();
           return true;
         }
         return runChatLink(link, {

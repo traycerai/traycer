@@ -1112,7 +1112,7 @@ describe("useArtifactLinkOpener", () => {
       expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
     });
 
-    it("reports a link clicked while a paged task is held, asking nothing", () => {
+    it("says the artifacts are loading for a link on a paged task whose index has never stood, asking nothing", () => {
       mocks.epicState.artifactRecordMode = null;
       mocks.epicState.artifactRecordDisplayMode = {
         ...mocks.artifactRecordMode,
@@ -1121,7 +1121,7 @@ describe("useArtifactLinkOpener", () => {
 
       clickWorkspaceFile(alwaysNavigable);
 
-      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
+      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith("Loading artifacts…");
       expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
     });
   });

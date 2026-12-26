@@ -1,7 +1,9 @@
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
+import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import type {
   OpenEpicState,
@@ -20,6 +22,33 @@ export function linkSessionEnded(
 ): boolean {
   return (
     state.writeSessionEnded || state.accessLost || state.epicDeleted !== null
+  );
+}
+
+/**
+ * Whether the task a link is drawn in is over here: closed, ended, deleted or
+ * no longer this person's. A hold of its index or a wait for its computer is
+ * none of these, and another session in its place carries the task on.
+ */
+export function linkSourceTaskOver(handle: OpenEpicStoreHandle): boolean {
+  const mounted = getOpenEpicRegistry().peek(handle.epicId);
+  return mounted === null || linkSessionEnded(mounted.store.getState());
+}
+
+/**
+ * Whether the open task has yet to show which artifacts it has: its list is
+ * not drawn and none of its indexes has been confirmed, whether or not it has
+ * said which of the two it is read through. A hold is not this: it keeps the
+ * index that stood.
+ */
+export function linkTaskStarting(handle: OpenEpicStoreHandle): boolean {
+  const state = handle.store.getState();
+  return (
+    !linkSessionEnded(state) &&
+    !projectionDisplaysArtifactRecords(state) &&
+    getEpicSessionController().readArtifactIndexDisplaySession(
+      handle.epicId,
+    ) === null
   );
 }
 
@@ -53,6 +82,15 @@ function captureLinkStanding(
   return stands() ? stands : null;
 }
 
+/**
+ * Whether the path itself names another task's artifact. What `epicId`'s own
+ * index says has no bearing on it, so a hold of that index does not stop it.
+ */
+export function linkNamesOtherTask(epicId: string, path: string): boolean {
+  const named = artifactEpicIdFromLinkPath(path);
+  return named !== null && named !== epicId;
+}
+
 /** Whether a click on a paged task's link has nothing to stand on now. */
 export function pagedLinkTaskHeld(
   handle: OpenEpicStoreHandle,
@@ -72,10 +110,15 @@ export function pagedLinkTaskHeld(
  * no answer that comes later opens it, though the task stands again. Only a
  * click the person has left behind, for a newer one or by leaving its pane,
  * ends in silence: whoever holds the click drops it then.
+ *
+ * A click on a link that names another task's artifact is not held to this
+ * standing until its route asks for it.
  */
 export interface PagedLinkClick {
   /** Aborted as the click ends. */
   readonly signal: AbortSignal;
+  /** Holds the click to the standing it was made on, unbroken since the press. */
+  readonly requiresStanding: () => void;
   /** Also holds the click to `condition`: it is reported once that is false. */
   readonly requires: (condition: () => boolean) => void;
   /**
@@ -92,12 +135,13 @@ export function beginPagedLinkClick(args: {
   readonly handle: OpenEpicStoreHandle;
   /** The index session the link was drawn on, `null` while it is held. */
   readonly session: ArtifactIndexSession | null;
+  readonly namesOtherTask: boolean;
   readonly reportFailure: () => void;
 }): PagedLinkClick {
-  const { handle, session, reportFailure } = args;
+  const { handle, session, namesOtherTask, reportFailure } = args;
   const ended = new AbortController();
-  const stands = captureLinkStanding(handle, session);
-  const conditions = [stands ?? (() => false)];
+  const stands = captureLinkStanding(handle, session) ?? (() => false);
+  const conditions: (() => boolean)[] = namesOtherTask ? [] : [stands];
   const holds = (): boolean => conditions.every((condition) => condition());
   const drop = (): void => ended.abort();
   const settle = (outcome: () => void): void => {
@@ -109,12 +153,14 @@ export function beginPagedLinkClick(args: {
   const check = (): void => {
     if (!holds()) settle(reportFailure);
   };
+  const requires = (condition: () => boolean): void => {
+    conditions.push(condition);
+    check();
+  };
   const click: PagedLinkClick = {
     signal: ended.signal,
-    requires: (condition) => {
-      conditions.push(condition);
-      check();
-    },
+    requiresStanding: () => requires(stands),
+    requires,
     settle,
     drop,
   };

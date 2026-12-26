@@ -561,17 +561,19 @@ describe("a same-task artifact click whose session is replaced", () => {
     },
   );
 
-  it("fails a click on a paged task in a hold at once, asking nothing", async () => {
+  it("says the artifacts are loading for a click on a paged task whose index has never stood, asking nothing", async () => {
     const held = await servedSession(ACTIVE_HOST_ID, "paged");
     held.projection.apply({ artifactRecordMode: null }, 1);
     mountEpicSession(held);
+    const onArtifactLoading = vi.fn<() => void>();
 
     buildChatLinkPolicy(makeDeps({ epicHandle: held }))(
       fileLink({ path: "some-spec/index.md" }),
-      lifecycle,
+      { ...lifecycle, onArtifactLoading },
     );
 
-    expect(onAsyncFailure).toHaveBeenCalledOnce();
+    expect(onArtifactLoading).toHaveBeenCalledOnce();
+    expect(onAsyncFailure).not.toHaveBeenCalled();
     expect(pendingCancel).toBeNull();
     expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
     expect(openTile).not.toHaveBeenCalled();

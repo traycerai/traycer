@@ -410,6 +410,7 @@ function IndexedTreeLinks({
       const click = beginPagedLinkClick({
         handle,
         session: source?.session ?? null,
+        namesOtherTask: false,
         reportFailure: reportUnopened,
       });
       view.click = click;

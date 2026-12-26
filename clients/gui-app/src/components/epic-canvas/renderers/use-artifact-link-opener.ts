@@ -14,11 +14,11 @@ import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import { EPIC_ARTIFACT_INDEX_FILENAME } from "@traycer/protocol/common/artifact-path";
 import {
-  artifactLinkAwaitingRecords,
   beginLinkClick,
   buildChatLinkPolicy,
   captureWorkspaceFileAuthority,
   firstEagerlyTrueIndex,
+  linkAwaitingRecords,
   openIndexedLinkArtifact,
   openResolvedArtifact,
   openResolvedWorkspaceTarget,
@@ -49,10 +49,14 @@ import { fetchWorkspaceFileExists } from "@/lib/host/probe-workspace-file-exists
 import type { LinkClickEvent } from "@/lib/links/open-link";
 import { useOpenLinkWithPending } from "@/lib/links/open-link";
 import {
+  isPagedLinkTask,
+  linkNamesOtherTask,
   linkSessionEnded,
+  linkSourceTaskOver,
   pagedLinkTaskHeld,
 } from "@/lib/links/paged-link-click";
 import { getDirname, isAbsolutePath } from "@/lib/path/cross-platform-path";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path";
 import type { MarkdownFileLink } from "@/markdown/links/markdown-link-context";
@@ -129,7 +133,7 @@ function resolveAndOpenArtifactRelativeHref(
   },
 ): Promise<void> {
   const { epicId, selfFolderChain } = context;
-  const lifecycle = beginLinkClick(deps, owner);
+  const lifecycle = beginLinkClick(deps, owner, link.path);
   const clickToken = lifecycle.token;
   if (
     deps.hostId === null ||
@@ -216,6 +220,20 @@ function readPinnedSourceFolder(
 }
 
 /**
+ * Whether the artifact a link is drawn in is deleted, by the last answer its
+ * index gave, which its tab keeps through a hold. One the index does not know
+ * may only be new.
+ */
+function linkSourceDeleted(epicId: string, artifactId: string): boolean {
+  const session =
+    getEpicSessionController().readArtifactIndexDisplaySession(epicId);
+  if (session === null) return false;
+  const pin = readArtifactPin(session, artifactId, "row");
+  const answer = pin.state === "pending" ? pin.previous : pin;
+  return answer?.state === "deleted";
+}
+
+/**
  * Opens what a relative href names from the folder its artifact sits in, else
  * a workspace file. The click ends as its artifact leaves that folder.
  */
@@ -228,7 +246,7 @@ async function resolveAndOpenIndexedRelativeHref(
   artifactId: string,
 ): Promise<void> {
   const source = deps.indexPathSource;
-  const click = beginLinkClick(deps, owner);
+  const click = beginLinkClick(deps, owner, link.path);
   const clickToken = click.token;
   const folder = readPinnedSourceFolder(source.session, artifactId);
   if (folder === null) {
@@ -329,8 +347,10 @@ type ArtifactTreeLinkOpener = (
 /**
  * A markdown artifact's links, which are relative to its own folder.
  * `canNavigate` says whether the tile may open a file link now. A file link
- * it refuses opens nothing. While the artifact's place is unanswered, a
- * relative one still retires the earlier clicks and says it did not open.
+ * it refuses opens nothing. On a paged task it retires the earlier clicks and
+ * says it did not open, as a relative one does on a whole list while the
+ * artifact's place is unanswered. A paged task's link that names another
+ * task's artifact does not ask it.
  */
 export function useArtifactLinkOpener(args: {
   readonly epicId: string;
@@ -611,19 +631,39 @@ function useArtifactTreeLinkOpener(args: {
     },
     [supersedePending],
   );
-  // A file link the tile may not open now opens nothing, but a relative one
-  // is still the newest click while the artifact's place is unanswered.
-  const refuse = useCallback(
-    (link: ArtifactFileLink, source: LinkSource): void => {
-      if (isRootedLinkPath(link.path) || !source.isCurrent()) return;
-      if (indexSession === null) {
-        if (source.folder.kind === "pending")
-          report("Folder links are still loading");
-      } else if (readPinnedSourceFolder(indexSession, artifactId) === null) {
-        report("Couldn't open link");
+  // A file link the tile may not open now opens nothing. On a paged task it
+  // says so, and is still the newest click; on a whole list only a relative
+  // one is, while the artifact's place is unanswered.
+  const refuses = useCallback(
+    (link: ArtifactFileLink, source: LinkSource): boolean => {
+      // The tile answers for its own body and index. A link that names another
+      // task's artifact depends on neither, so it goes on from any tile whose
+      // own task and artifact are not over.
+      if (
+        isPagedLinkTask(epicHandle) &&
+        linkNamesOtherTask(epicId, link.path)
+      ) {
+        const over =
+          linkSourceTaskOver(epicHandle) ||
+          linkSourceDeleted(epicId, artifactId);
+        if (over) report("Couldn't open link");
+        return over;
       }
+      if (pagedLinkTaskHeld(epicHandle, indexSession)) {
+        report("Couldn't open link");
+        return true;
+      }
+      if (canNavigate()) return false;
+      const rooted = isRootedLinkPath(link.path);
+      // An opener kept from a folder the artifact has left must not retire a
+      // newer click.
+      if (!rooted && !source.isCurrent()) return true;
+      if (indexSession !== null) report("Couldn't open link");
+      else if (!rooted && source.folder.kind === "pending")
+        report("Folder links are still loading");
+      return true;
     },
-    [artifactId, indexSession, report],
+    [artifactId, canNavigate, epicHandle, epicId, indexSession, report],
   );
 
   return useCallback(
@@ -634,6 +674,7 @@ function useArtifactTreeLinkOpener(args: {
     ): void => {
       if (!isCurrentView()) return;
       if (link.kind === "external") {
+        if (isPagedLinkTask(epicHandle)) supersedePending();
         if (urlOpenPending) return;
         supersedePending();
         // An artifact document's external link is markdown egress like any
@@ -643,22 +684,12 @@ function useArtifactTreeLinkOpener(args: {
         return;
       }
       if (
-        artifactLinkAwaitingRecords(
-          epicHandle,
-          artifactEpicIdFromLinkPath(link.path),
-        )
+        linkAwaitingRecords(epicHandle, artifactEpicIdFromLinkPath(link.path))
       ) {
         report("Loading artifacts…");
         return;
       }
-      if (pagedLinkTaskHeld(epicHandle, indexSession)) {
-        report("Couldn't open link");
-        return;
-      }
-      if (!canNavigate()) {
-        refuse(link, source);
-        return;
-      }
+      if (refuses(link, source)) return;
       if (openFile === null || chatDeps === null) {
         report(
           source.folder.kind === "pending" && !isRootedLinkPath(link.path)
@@ -701,17 +732,15 @@ function useArtifactTreeLinkOpener(args: {
     },
     [
       artifactId,
-      canNavigate,
       chatDeps,
       epicHandle,
       epicId,
       indexPathSource,
-      indexSession,
       isCurrentView,
       newLifecycle,
       openFile,
       openUrl,
-      refuse,
+      refuses,
       report,
       supersedePending,
       unavailableMessage,

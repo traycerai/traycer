@@ -32,6 +32,11 @@ import type { EpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
+  holdFirstStanding,
+  type FirstIndexStanding,
+  type StartingTask,
+} from "@/lib/host/test-support/first-index-standing";
+import {
   createIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
@@ -523,6 +528,48 @@ describe("a link in an html artifact page, on a task read through the index lane
       expect(asked()).toEqual([]);
       expectNoLegacyRead();
     });
+  });
+
+  describe("a click made before the task's index first stands", () => {
+    let start: FirstIndexStanding | null = null;
+
+    afterEach(() => {
+      start?.restore();
+      start = null;
+    });
+
+    it.each<StartingTask>(["unnamed", "unconfirmed"])(
+      "says the artifacts are loading, in a task whose mode is %s, and opens nothing once the index stands",
+      async (task) => {
+        answerPaths({ [SIBLING]: pageArtifact("sibling-html", "html") });
+        const starting = holdFirstStanding(rig.lane, EPIC_ID, task);
+        start = starting;
+        render(ui(FIRST_PAGE), { wrapper: rig.Wrapper });
+        await starting.opened();
+        await waitFor(() => {
+          expect(frame.open).not.toBeNull();
+        });
+
+        click(SIBLING_LINK);
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Loading artifacts…",
+        );
+        act(starting.stand);
+        await confirmedSession();
+        await waitFor(() => {
+          expect(rig.queryClient.isFetching()).toBe(0);
+        });
+
+        expect(spies.toast).toHaveBeenCalledTimes(1);
+        expect(spies.openTile).not.toHaveBeenCalled();
+        expect(asked()).toEqual([]);
+        expectNoLegacyRead();
+
+        // The page is live: a click made now opens.
+        click(SIBLING_LINK);
+        await openedOnce();
+      },
+    );
   });
 
   describe("failing closed", () => {

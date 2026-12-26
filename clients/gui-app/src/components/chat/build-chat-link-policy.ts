@@ -30,10 +30,11 @@ import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-ind
 import {
   beginPagedLinkClick,
   isPagedLinkTask,
+  linkNamesOtherTask,
   linkSessionEnded,
+  linkTaskStarting,
 } from "@/lib/links/paged-link-click";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
 import { projectedArtifactForLinkPath } from "@/lib/artifacts/projected-artifact-for-link";
 import { fetchWorkspaceFileExists } from "@/lib/host/probe-workspace-file-exists";
@@ -179,19 +180,20 @@ function indexSourceForLinkEpic(
     : null;
 }
 
-/** Whether a same-task link is waiting for the task's first usable artifact records. */
-export function artifactLinkAwaitingRecords(
+/**
+ * Whether a link clicked now ends at the loading message: the task has yet to
+ * show which artifacts it has, and the link names one of them. On a paged task
+ * the same goes for every link but one to another task's artifact, because no
+ * click there has a confirmed index to stand on yet.
+ */
+export function linkAwaitingRecords(
   handle: OpenEpicStoreHandle,
   targetEpicId: string | null,
 ): boolean {
   return (
-    targetEpicId !== null &&
-    targetEpicId === handle.epicId &&
-    !linkSessionEnded(handle.store.getState()) &&
-    !projectionDisplaysArtifactRecords(handle.store.getState()) &&
-    // A hold keeps this session, and its click is reported as failed instead.
-    getEpicSessionController().readArtifactIndexDisplaySession(targetEpicId) ===
-      null
+    linkTaskStarting(handle) &&
+    (targetEpicId === handle.epicId ||
+      (targetEpicId === null && isPagedLinkTask(handle)))
   );
 }
 
@@ -203,8 +205,16 @@ export function artifactLinkAwaitingRecords(
  */
 export interface ChatLinkClick extends ChatLinkLifecycle {
   readonly token: number;
+  /**
+   * Whether the task had yet to show which artifacts it has at the press. A
+   * path the click finds to be one of them then ends at the loading message,
+   * as a link naming it outright does, whatever the task has confirmed since.
+   */
+  readonly madeAtStart: boolean;
   /** Whether a paged task's click has yet to end. */
   readonly isLive: () => boolean;
+  /** Holds a paged task's click to its standing, whatever its link names. */
+  readonly requiresStanding: () => void;
   /** Holds a paged task's click to `condition` as well. */
   readonly requires: (condition: () => boolean) => void;
   readonly open: (openLink: () => void) => void;
@@ -222,22 +232,28 @@ function supersedeLastClick(owner: ChatLinkLifecycle): number {
 export function beginLinkClick(
   deps: Pick<ChatLinkPolicyDeps, "epicHandle" | "indexPathSource">,
   owner: ChatLinkLifecycle,
+  path: string,
 ): ChatLinkClick {
   const token = supersedeLastClick(owner);
+  const madeAtStart = linkTaskStarting(deps.epicHandle);
   if (!isPagedLinkTask(deps.epicHandle)) {
     return {
       ...owner,
       token,
+      madeAtStart,
       isLive: () => true,
+      requiresStanding: () => undefined,
       requires: () => undefined,
       open: (openLink) => openLink(),
     };
   }
-  const { signal, requires, settle, drop } = beginPagedLinkClick({
-    handle: deps.epicHandle,
-    session: deps.indexPathSource?.session ?? null,
-    reportFailure: owner.onAsyncFailure,
-  });
+  const { signal, requiresStanding, requires, settle, drop } =
+    beginPagedLinkClick({
+      handle: deps.epicHandle,
+      session: deps.indexPathSource?.session ?? null,
+      namesOtherTask: linkNamesOtherTask(deps.epicHandle.epicId, path),
+      reportFailure: owner.onAsyncFailure,
+    });
   const isLive = (): boolean => !signal.aborted;
   let cancelLookup: (() => void) | null = null;
   if (isLive()) {
@@ -256,7 +272,9 @@ export function beginLinkClick(
   return {
     ...owner,
     token,
+    madeAtStart,
     isLive,
+    requiresStanding,
     requires,
     open: settle,
     isCurrent: (asked) => isLive() && owner.isCurrent(asked),
@@ -304,7 +322,7 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
     const source = indexSourceForLinkEpic(deps, deps.openEpicId);
     if (
       source === null &&
-      artifactLinkAwaitingRecords(deps.epicHandle, artifactEpicId)
+      linkAwaitingRecords(deps.epicHandle, artifactEpicId)
     ) {
       supersedeLastClick(owner);
       owner.onArtifactLoading?.();
@@ -314,9 +332,10 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
     // ANY newer click — plain file or cross-epic, not just a same-epic settle
     // — abandons a prior wait instead of letting it open the prior link over
     // this one.
-    const lifecycle = beginLinkClick(deps, owner);
+    const lifecycle = beginLinkClick(deps, owner, link.path);
     const clickToken = lifecycle.token;
     if (!lifecycle.isLive()) return true;
+    const requiresWorkspace = captureClickWorkspace(deps, lifecycle);
 
     if (source !== null && artifactEpicId === deps.openEpicId) {
       void openIndexedChatArtifact(deps, lifecycle, {
@@ -336,11 +355,18 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
         artifactEpicId,
         filePath: link.path,
         clickToken,
-        onMiss: () => openAfterArtifactMiss(deps, lifecycle, link, clickToken),
+        onMiss: () => {
+          // The path is read in this chat's own folders from here, where it
+          // can lead back into this task's artifacts.
+          lifecycle.requiresStanding();
+          requiresWorkspace();
+          openAfterArtifactMiss(deps, lifecycle, link, clickToken);
+        },
       });
       return true;
     }
 
+    requiresWorkspace();
     if (deps.computerOutOfReach) {
       if (!openWorkspaceFileUnprobed(deps, lifecycle, link, clickToken)) {
         lifecycle.onAsyncFailure();
@@ -658,6 +684,7 @@ function openAfterArtifactMiss(
   link: MarkdownFileLink,
   clickToken: number,
 ): void {
+  if (!lifecycle.isLive()) return;
   if (deriveArtifactPathLayoutRootAgnostic(link.path, null) !== null) {
     if (!openChatWorkspaceFilePreview(deps, lifecycle, link, false))
       lifecycle.onAsyncFailure();
@@ -757,7 +784,9 @@ function openUnprobedWorkspaceRef(
   ref: WorkspaceFileRef,
 ): boolean {
   if (isIndexedWorkspaceArtifact(deps, ref)) return false;
-  openWorkspaceFileRef(deps, lifecycle, link, ref);
+  if (lifecycle.madeAtStart && isOwnWorkspaceArtifact(deps, ref))
+    lifecycle.onArtifactLoading?.();
+  else openWorkspaceFileRef(deps, lifecycle, link, ref);
   return true;
 }
 
@@ -766,9 +795,17 @@ function isIndexedWorkspaceArtifact(
   ref: WorkspaceFileRef,
 ): boolean {
   return (
-    (deps.indexPathSource ?? null) !== null &&
+    (deps.indexPathSource ?? null) !== null && isOwnWorkspaceArtifact(deps, ref)
+  );
+}
+
+function isOwnWorkspaceArtifact(
+  deps: ChatLinkPolicyDeps,
+  ref: WorkspaceFileRef,
+): boolean {
+  return (
     artifactEpicIdFromLinkPath(joinPath(ref.workspacePath, ref.filePath)) ===
-      deps.openEpicId
+    deps.openEpicId
   );
 }
 
@@ -834,6 +871,24 @@ export function captureWorkspaceFileAuthority(
   };
 }
 
+/**
+ * Holds a click, once it turns to the chat's folders, to those folders and
+ * their computer as they are at the press: a file that no answer finds still
+ * opens under them. A computer that is not ready at the press has nothing to
+ * lose, so only the chat's own folders then count.
+ */
+function captureClickWorkspace(
+  deps: ChatLinkPolicyDeps,
+  lifecycle: ChatLinkClick,
+): () => void {
+  const authority = captureWorkspaceFileAuthority(deps, lifecycle);
+  if (authority === null) return () => undefined;
+  const stands = authority()
+    ? authority
+    : () => lifecycle.isWorkspaceBindingCurrent?.() !== false;
+  return () => lifecycle.requires(stands);
+}
+
 export function openResolvedWorkspaceTarget(
   deps: ChatLinkPolicyDeps,
   lifecycle: ChatLinkClick,
@@ -845,6 +900,10 @@ export function openResolvedWorkspaceTarget(
   if (!lifecycle.isLive()) return;
   const fullPath = joinPath(ref.workspacePath, ref.filePath);
   const artifactEpicId = artifactEpicIdFromLinkPath(fullPath);
+  if (lifecycle.madeAtStart && artifactEpicId === deps.openEpicId) {
+    lifecycle.onArtifactLoading?.();
+    return;
+  }
   const source = indexSourceForLinkEpic(deps, artifactEpicId);
   if (source !== null) {
     void openIndexedChatArtifact(deps, lifecycle, {
@@ -1039,6 +1098,10 @@ function resolveArtifactShapedFallback(
 ): void {
   const { clickToken, directoryIndexPath, openDirectFallback } = fallback;
   const artifactEpicId = artifactEpicIdFromLinkPath(directoryIndexPath);
+  if (lifecycle.madeAtStart && artifactEpicId === deps.openEpicId) {
+    lifecycle.onArtifactLoading?.();
+    return;
+  }
   const source = indexSourceForLinkEpic(deps, artifactEpicId);
   if (source !== null) {
     void openIndexedChatArtifact(deps, lifecycle, {
