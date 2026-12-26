@@ -64,6 +64,7 @@ describe("openSource", () => {
       "Threads",
       "Workers",
       "Worker office",
+      "Bots in 3D",
       "Files",
       "Diff",
       "Artifacts",
@@ -90,9 +91,9 @@ describe("openSource", () => {
     const labels = orderOpenerRootItems(
       readSyncItems(openSource.getItems(ctx("group-1"))),
     ).map((item) => item.label);
-    expect(labels).toHaveLength(11);
-    expect(labels.slice(4, 7)).toEqual(["Files", "Diff", "Artifacts"]);
-    expect(labels[7]).toBe("Terminals");
+    expect(labels).toHaveLength(12);
+    expect(labels.slice(5, 8)).toEqual(["Files", "Diff", "Artifacts"]);
+    expect(labels[8]).toBe("Terminals");
   });
 
   it("keeps items outside the layout after the placed ones", () => {
