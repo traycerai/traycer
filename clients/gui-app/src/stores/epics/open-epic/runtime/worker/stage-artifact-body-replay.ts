@@ -377,7 +377,11 @@ export function stageBodyObligation(
     true,
   );
   const sourcePass = { staging, output: new PassOutput(), authority };
-  const editPass = { staging, output: new PassOutput(), authority };
+  const editPass = {
+    staging,
+    output: new PassOutput(),
+    authority,
+  };
   const replaySource = (source: OwedSource) => {
     const tail = tailByCut.get(source.cutId) ?? [];
     const prior = previousPlacementFor(source, previous);
@@ -524,7 +528,8 @@ export function stageBodyObligation(
             ...(standalone.length === 0 ? {} : { carriedUpdate }),
           },
   };
-  return { update, completion };
+  editPass.output.receipts.include(sourcePass.output.receipts);
+  return { update, completion, receipts: editPass.output.receipts };
 }
 
 function hasCompleteHistory(doc: Y.Doc): boolean {
@@ -714,11 +719,16 @@ function prepareMarkdownPlacement({
       removeReplayedBlank(shadow.getXmlFragment(bodyName), priorBlank.id);
     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (seed === null) return null;
-    const placement = placeAuthoredBodyChanges(original, edited, seed, {
-      previous: blocks?.previous,
-      served: blocks?.served,
-      unanswered: blocks?.unanswered,
-    });
+    const placement = placeAuthoredBodyChanges(
+      original,
+      edited,
+      seed,
+      blocks ?? {
+        previous: undefined,
+        served: undefined,
+        unanswered: undefined,
+      },
+    );
     shadow.transact(() => {
       writeBodyChildren(
         artifactReplaySchema,
