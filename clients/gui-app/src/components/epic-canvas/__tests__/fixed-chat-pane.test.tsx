@@ -717,7 +717,7 @@ describe("the fixed pane as the task's records arrive", () => {
     expect(screen.queryByTestId("canvas-skeleton")).toBeNull();
   });
 
-  it("swaps the published copy in her pane for the live chat, though that is open beside it", () => {
+  it("swaps the published copy in her pane for the live chat, and closes that chat's tab beside it", () => {
     const copy = makePublishedChatTileRef({
       taskId: ASSISTANT_ID,
       chatId: BOT.id,
@@ -728,12 +728,12 @@ describe("the fixed pane as the task's records arrive", () => {
     });
     const root = group("g-root", "horizontal", [
       fixedPane([copy.instanceId]),
-      pane("p-side", [BOT.instanceId]),
+      pane("p-side", [BOT.instanceId, SPEC_A.instanceId]),
     ]);
-    seed(ASSISTANT_ID, saved(root, "p-side", [copy, BOT]));
+    seed(ASSISTANT_ID, saved(root, "p-side", [copy, BOT, SPEC_A]));
     mount(ASSISTANT_ID);
 
-    expect(layout()[0]).toEqual([BOT.id]);
+    expect(layout()).toEqual([[BOT.id], [SPEC_A.id]]);
   });
 
   it("waits for the whole record list before taking a chat for the bot", () => {

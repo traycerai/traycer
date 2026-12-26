@@ -1617,11 +1617,13 @@ export function replaceTab(
   // became), is swapped in place, keeping its pane, split and position.
   // When closing a duplicate that is NOT the active tab, leave focus where the
   // user is instead of stealing it to the existing tab.
-  // A fixed pane always swaps in place: it can't close its tile.
-  if (
-    pane.fixed !== true &&
-    findPaneTabForRefExcept(state, node, instanceId) !== null
-  ) {
+  const other = findPaneTabForRefExcept(state, node, instanceId);
+  if (other !== null && pane.fixed === true) {
+    // A fixed pane can't close its tile, so the other tab gives way.
+    const without = closeTab(state, other.pane.id, other.instanceId);
+    return replaceTab(without, paneId, instanceId, node);
+  }
+  if (other !== null) {
     const wasActive =
       state.activePaneId === paneId && pane.activeTabId === instanceId;
     const closed = closeTab(state, paneId, instanceId);
