@@ -147,6 +147,17 @@ async function openList(user: UserEvent): Promise<HTMLElement> {
   return screen.findByRole("dialog", { name: "Skills to review" });
 }
 
+/** Gives `control` the keyboard, then presses `keys`. */
+async function pressOn(
+  user: UserEvent,
+  control: HTMLElement,
+  keys: string,
+): Promise<void> {
+  control.focus();
+  expect(document.activeElement).toBe(control);
+  await user.keyboard(keys);
+}
+
 function selectAll(editable: HTMLElement): void {
   fireEvent.keyDown(editable, { key: "a", ctrlKey: true });
 }
@@ -228,21 +239,75 @@ describe("the skills attached to a message", () => {
     );
   });
 
-  it("are taken off by the card's ×, which leaves the text and the keyboard in the box", async () => {
-    const { handle, editable } = await mountBox(REVIEW, false);
+  it.each<{
+    readonly by: string;
+    readonly takeOff: (user: UserEvent) => Promise<void>;
+  }>([
+    {
+      by: "the card's ×",
+      takeOff: (user) =>
+        user.click(screen.getByRole("button", { name: REMOVE_NAME })),
+    },
+    {
+      by: "Delete on the card",
+      takeOff: (user) =>
+        pressOn(
+          user,
+          screen.getByRole("button", { name: CARD_NAME }),
+          "{Delete}",
+        ),
+    },
+    {
+      by: "Backspace on the card",
+      takeOff: (user) =>
+        pressOn(
+          user,
+          screen.getByRole("button", { name: CARD_NAME }),
+          "{Backspace}",
+        ),
+    },
+    {
+      by: "Delete on its ×",
+      takeOff: (user) =>
+        pressOn(
+          user,
+          screen.getByRole("button", { name: REMOVE_NAME }),
+          "{Delete}",
+        ),
+    },
+  ])(
+    "are taken off by $by, which leaves the text and the keyboard in the box",
+    async ({ takeOff }) => {
+      const { handle, editable } = await mountBox(REVIEW, false);
+      const user = userEvent.setup();
+
+      await takeOff(user);
+
+      expect(screen.queryByRole("button", { name: CARD_NAME })).toBeNull();
+      expect(handle.getJSON()).toEqual({
+        type: "doc",
+        content: [paragraph(SENTENCE)],
+      });
+      // What had the keyboard goes with the card, and the box takes it a frame later.
+      await waitFor(() => {
+        expect(document.activeElement).toBe(editable);
+      });
+    },
+  );
+
+  it("stay when Delete or Backspace is pressed on a skill in the opened list", async () => {
+    const { handle } = await mountBox(REVIEW, false);
     const user = userEvent.setup();
+    const list = await openList(user);
 
-    await user.click(screen.getByRole("button", { name: REMOVE_NAME }));
+    await pressOn(
+      user,
+      within(list).getByRole("checkbox", { name: "triage" }),
+      "{Delete}{Backspace}",
+    );
 
-    expect(screen.queryByRole("button", { name: CARD_NAME })).toBeNull();
-    expect(handle.getJSON()).toEqual({
-      type: "doc",
-      content: [paragraph(SENTENCE)],
-    });
-    // The × goes with the card, and the box takes the focus a frame later.
-    await waitFor(() => {
-      expect(document.activeElement).toBe(editable);
-    });
+    expectCard("3 skills to review", "Acme · 4 changes");
+    expect(agentText(handle)).toBe(ATTACHED_TEXT);
   });
 
   it("come back on Undo after the ×, and go again on Redo", async () => {
@@ -403,6 +468,12 @@ describe("the skills attached to a message", () => {
       [...boxes, remove].map((control) => control.hasAttribute("disabled")),
     ).toEqual([true, true, true, true]);
     for (const control of [...boxes, remove]) await user.click(control);
+    // The × can't take the keyboard while it is off; the card still can.
+    await pressOn(
+      user,
+      screen.getByRole("button", { name: CARD_NAME }),
+      "{Delete}{Backspace}",
+    );
 
     expect(agentText(handle)).toBe(ATTACHED_TEXT);
   });

@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, type KeyboardEvent, type ReactNode } from "react";
 import type { Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
 import { FilePenLine, X } from "lucide-react";
@@ -18,8 +18,9 @@ import { skillReviewIn } from "./editor/extensions/skill-review-extension";
 
 /**
  * The skills attached to the message in `editor`, as one card over its text.
- * Pressed, it lists them, and each can be taken out or put back. Nothing for a
- * message without them.
+ * Pressed, it lists them, and each can be taken out or put back. Its ×, and
+ * Delete or Backspace while it has the keyboard, take it off the message.
+ * Nothing for a message without them.
  */
 export function SkillReviewCard(props: {
   readonly editor: Editor;
@@ -36,6 +37,14 @@ export function SkillReviewCard(props: {
   if (review === null) return null;
   const included = review.skills.filter((skill) => skill.included);
   const changes = included.reduce((sum, skill) => sum + skill.changes, 0);
+  const takeOff = (): void => {
+    editor.chain().changeSkillReview(null).focus().run();
+  };
+  const takeOffByKey = (event: KeyboardEvent): void => {
+    if (disabled || !["Backspace", "Delete"].includes(event.key)) return;
+    event.preventDefault();
+    takeOff();
+  };
   return (
     <div className="mb-2 flex w-fit max-w-full items-center gap-1 rounded-lg bg-foreground/5 p-1">
       <Popover>
@@ -43,6 +52,7 @@ export function SkillReviewCard(props: {
           <button
             type="button"
             className="flex min-w-0 items-center gap-2 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            onKeyDown={takeOffByKey}
           >
             <span className="flex size-8 shrink-0 items-center justify-center rounded bg-foreground/8 text-muted-foreground">
               <FilePenLine aria-hidden className="size-4" />
@@ -77,7 +87,8 @@ export function SkillReviewCard(props: {
         size="icon-xs"
         aria-label="Remove the skills to review"
         disabled={disabled}
-        onClick={() => editor.chain().changeSkillReview(null).focus().run()}
+        onClick={takeOff}
+        onKeyDown={takeOffByKey}
       >
         <X aria-hidden />
       </Button>
