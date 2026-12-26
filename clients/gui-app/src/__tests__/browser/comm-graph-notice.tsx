@@ -49,7 +49,7 @@ import "@/index.css";
  * buttons ask for the messages around a time, and set the feed loading, failed
  * or held. `?retry-loads` has Try again set it loading. `?empty` puts the
  * notice on the graph of a task without agents, and one more button sets the feed
- * unavailable.
+ * unavailable. Two more set the interface font size.
  *
  * It also shows the camera the canvas last asked to keep, and which directions
  * the desktop shell would leave to the content at the last wheel.
@@ -235,6 +235,15 @@ function NoticeOnCanvas(): ReactNode {
           </>
         )}
       </div>
+      {[16, 20].map((size) => (
+        <button
+          key={size}
+          type="button"
+          onClick={() => useSettingsStore.getState().setUiFontSize(size)}
+        >
+          Use a {size}px font
+        </button>
+      ))}
       <button type="button" onClick={() => setHasLeft(true)}>
         Take Bot a off the canvas
       </button>

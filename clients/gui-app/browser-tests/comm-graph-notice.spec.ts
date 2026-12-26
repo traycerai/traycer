@@ -1645,6 +1645,116 @@ test.describe("the panel's handle", () => {
       expect(await panelWidth(page)).toBeCloseTo(least, 0);
     });
   }
+
+  const expectDrawn = (page: Page, width: number) =>
+    expect.poll(() => panelWidth(page)).toBeCloseTo(width, 0);
+  const setTileWidth = (page: Page, width: number) =>
+    page.getByTestId("tile").evaluate(
+      (tile: HTMLElement, to: string) => {
+        tile.style.width = to;
+      },
+      `${String(width)}px`,
+    );
+  const press = async (page: Page, key: string, times: number) => {
+    for (let count = 0; count < times; count += 1) {
+      await page.keyboard.press(key);
+    }
+  };
+  /** A tile wide enough for any width of the panel shows the one saved. */
+  async function expectSaved(page: Page, width: number): Promise<void> {
+    await setTileWidth(page, 1400);
+    await expectDrawn(page, width);
+  }
+
+  // The panel is over the canvas, or half the tile is its least width.
+  for (const { width, font } of [
+    { width: 540, font: "" },
+    { width: 560, font: "" },
+    { width: 560, font: "&font=16" },
+  ]) {
+    test(`is not there in a ${String(width)}px tile${font === "" ? "" : " with a 16px font"}, which has one width for the panel`, async ({
+      page,
+    }) => {
+      await openPage(page, `width=${String(width)}&height=500${font}`);
+
+      await openPanel(page, "office");
+
+      await expect(handle(page)).toHaveCount(0);
+    });
+  }
+
+  for (const { width, font, min, max, now } of [
+    { width: 700, font: 16, min: 280, max: 350, now: 350 },
+    { width: 800, font: 16, min: 280, max: 400, now: 384 },
+    { width: 800, font: 20, min: 350, max: 400, now: 384 },
+  ]) {
+    test(`in a ${String(width)}px tile with a ${String(font)}px font tells the widths the panel can be drawn at`, async ({
+      page,
+    }) => {
+      await openPage(
+        page,
+        `width=${String(width)}&height=500&font=${String(font)}`,
+      );
+
+      await openPanel(page, "office");
+
+      await expect(handle(page)).toHaveAttribute("aria-valuemin", String(min));
+      await expect(handle(page)).toHaveAttribute("aria-valuemax", String(max));
+      await expect(handle(page)).toHaveAttribute("aria-valuenow", String(now));
+      await expectDrawn(page, now);
+      await tabTo(page, handle(page));
+      await press(page, "ArrowLeft", 8);
+      await expectDrawn(page, max);
+      await press(page, "ArrowRight", 8);
+      await expectDrawn(page, min);
+    });
+  }
+
+  for (const { press: key, drawn, saved } of [
+    { press: "ArrowLeft", drawn: 350, saved: 384 },
+    { press: "ArrowRight", drawn: 326, saved: 326 },
+  ]) {
+    test(`at its widest, with a wider width saved, saves ${String(saved)}px after ${key}`, async ({
+      page,
+    }) => {
+      await openPage(page, "width=700&height=500&font=16");
+      await openPanel(page, "office");
+      await tabTo(page, handle(page));
+
+      await page.keyboard.press(key);
+
+      await expectDrawn(page, drawn);
+      await expectSaved(page, saved);
+    });
+  }
+
+  test("saves the width it was drawn at when taken to its floor", async ({
+    page,
+  }) => {
+    await openPage(page, "width=800&height=500&font=20");
+    await openPanel(page, "office");
+    await tabTo(page, handle(page));
+    await press(page, "ArrowRight", 4);
+    await expectDrawn(page, 350);
+
+    await page.getByRole("button", { name: "Use a 16px font" }).click();
+
+    await expect(handle(page)).toHaveAttribute("aria-valuemin", "280");
+    await expectDrawn(page, 350);
+  });
+
+  test("hands its focus to Close as the tile leaves it nothing to choose", async ({
+    page,
+  }) => {
+    await openPage(page, "width=800&height=500&font=16");
+    await openPanel(page, "office");
+    await tabTo(page, handle(page));
+
+    await setTileWidth(page, 540);
+
+    await expect(handle(page)).toHaveCount(0);
+    await expect(closeButton(page)).toBeFocused();
+  });
 });
 
 test.describe("the notice as the interface font changes", () => {

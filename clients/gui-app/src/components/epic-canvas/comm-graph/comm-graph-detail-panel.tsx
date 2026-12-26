@@ -13,10 +13,12 @@
  * reaches this record.
  */
 import {
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
   type UIEvent,
 } from "react";
 import { XIcon } from "lucide-react";
@@ -48,7 +50,6 @@ import {
 } from "@/stores/epics/comm-graph-panel-store";
 import { useCommGraphJumps } from "@/stores/epics/comm-graph-timeline-store";
 import { cn } from "@/lib/utils";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 
 export interface CommGraphDetailPanelProps {
   readonly title: ReactNode;
@@ -232,9 +233,10 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     testId,
     title,
   } = props;
-  const { panelWidthPx } = usePanelWidth();
+  const panelWidthPx = useCommGraphPanelWidthPx();
   const eventListRef = useRef<HTMLDivElement | null>(null);
   const { closeRef, panelRef } = useCommGraphPanelFocus();
+  const widthRange = usePanelWidthRange(panelRef, closeRef);
   // A short panel (`styles/comm-graph.css`) has no room for a header above the
   // list: its title scrolls with the rows, and its buttons stand beside them.
   const [titleRef, hasHeaderTitle] = useIsDisplayed();
@@ -279,15 +281,18 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
       aria-label={ariaLabel}
       data-testid={testId}
       data-comm-graph-detail-panel
-      // User-adjustable width (drag the left edge), persisted across tiles;
-      // the `50%` cap mirrors the handle's live-drag cap so the canvas always
-      // keeps space on a narrow tile. Where that half is too narrow for the
-      // canvas's controls or for a message, the panel covers the canvas and
-      // leaves the notice above it in view (`styles/comm-graph.css`).
-      className="relative flex max-w-[50%] min-w-0 shrink-0 flex-col border-l border-border bg-background [container:comm-graph-panel/size] comm-graph-narrow:absolute comm-graph-narrow:inset-0 comm-graph-narrow:w-auto! comm-graph-narrow:max-w-none comm-graph-narrow:border-l-0 comm-graph-narrow:peer-has-[[data-comm-graph-notice]]/comm-graph-frame:top-7"
+      // User-adjustable width (drag the left edge), persisted across tiles and
+      // drawn within two limits, which the handle reads from here: the canvas
+      // keeps at least half of the tile, and the panel is never narrower than
+      // half of the narrowest tile that shows the two side by side. In a
+      // narrower one the panel covers the canvas and leaves the notice above it
+      // in view (`styles/comm-graph.css`).
+      className="relative flex max-w-[min(50cqw,640px)] min-w-[max(17.5rem,280px)] shrink-0 flex-col border-l border-border bg-background [container:comm-graph-panel/size] comm-graph-narrow:absolute comm-graph-narrow:inset-0 comm-graph-narrow:w-auto! comm-graph-narrow:max-w-none comm-graph-narrow:min-w-0 comm-graph-narrow:border-l-0 comm-graph-narrow:peer-has-[[data-comm-graph-notice]]/comm-graph-frame:top-7"
       style={{ width: panelWidthPx }}
     >
-      <CommGraphPanelResizeHandle />
+      {widthRange === null ? null : (
+        <CommGraphPanelResizeHandle range={widthRange} closeRef={closeRef} />
+      )}
       <header className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2 comm-graph-panel-short:absolute comm-graph-panel-short:top-0 comm-graph-panel-short:right-0 comm-graph-panel-short:border-b-0 comm-graph-panel-short:p-1">
         <span
           ref={titleRef}
@@ -369,40 +374,65 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
 
 interface PanelDragState {
   readonly startWidth: number;
-  readonly maxWidth: number;
   readonly panelElement: HTMLElement;
   readonly initialStyleWidth: string;
   latestWidth: number;
 }
 
-/**
- * What a message needs of the panel's width, in rem. `styles/comm-graph.css`
- * adds it up, and gives a panel beside the canvas at least as much.
- */
-const COMM_GRAPH_PANEL_ROW_REM = 17.5;
-
-/** The panel's width as set, but never too narrow for a message. */
-function usePanelWidth(): {
-  readonly panelWidthPx: number;
-  readonly minWidthPx: number;
-} {
-  // The interface font size is the root's.
-  const remPx = useSettingsStore((state) => state.uiFontSize);
-  const minWidthPx = Math.max(
-    MIN_COMM_GRAPH_PANEL_WIDTH_PX,
-    COMM_GRAPH_PANEL_ROW_REM * remPx,
-  );
-  return {
-    panelWidthPx: Math.max(minWidthPx, useCommGraphPanelWidthPx()),
-    minWidthPx,
-  };
+/** The widths a panel can be drawn at, in pixels. */
+interface PanelWidthRange {
+  readonly min: number;
+  readonly max: number;
 }
 
 /**
- * Live drag additionally caps the panel at half the tile so the canvas always
- * keeps space; the shell's render-time `max-w-[50%]` mirrors it.
+ * The limits the style sheet draws the panel within, or `null` where they leave
+ * nothing to choose: in a tile just wide enough for it, and in a narrower one,
+ * which it covers.
  */
-const MAX_PANEL_DRAG_FRACTION = 0.5;
+function usePanelWidthRange(
+  panelRef: RefObject<HTMLElement | null>,
+  closeRef: RefObject<HTMLElement | null>,
+): PanelWidthRange | null {
+  const [range, setRange] = useState<PanelWidthRange | null>(null);
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const tile = panel?.parentElement ?? null;
+    const close = closeRef.current;
+    if (panel === null || tile === null || close === null) return;
+    const read = (): void => {
+      const { maxWidth, minWidth } = getComputedStyle(panel);
+      const min = lengthOr(minWidth, MIN_COMM_GRAPH_PANEL_WIDTH_PX);
+      const max = lengthOr(maxWidth, MAX_COMM_GRAPH_PANEL_WIDTH_PX);
+      // A panel that covers the canvas has no least width.
+      const isFixed = min === 0 || max - min < 1;
+      setRange((current) => {
+        if (isFixed) return null;
+        return current?.min === min && current.max === max
+          ? current
+          : { min, max };
+      });
+    };
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(tile);
+    // Its size is in rem, as the least width is: the text size changes both.
+    observer.observe(close);
+    return () => observer.disconnect();
+  }, [closeRef, panelRef]);
+  return range;
+}
+
+/** A computed length in pixels, or `fallback` where there is no style sheet. */
+function lengthOr(computed: string, fallback: number): number {
+  const length = Number.parseFloat(computed);
+  return Number.isNaN(length) ? fallback : length;
+}
+
+function clampTo(range: PanelWidthRange, widthPx: number): number {
+  return Math.min(range.max, Math.max(range.min, widthPx));
+}
+
 const KEYBOARD_RESIZE_STEP_PX = 24;
 
 function isDetailPanelElement(element: Element | null): element is HTMLElement {
@@ -419,28 +449,36 @@ function isDetailPanelElement(element: Element | null): element is HTMLElement {
  * grow arrow key is ArrowLeft. Per-frame direct `style.width` mutation, one
  * store commit on release, double-click resets to the default width.
  */
-function CommGraphPanelResizeHandle() {
-  const { minWidthPx, panelWidthPx } = usePanelWidth();
+function CommGraphPanelResizeHandle(props: {
+  readonly range: PanelWidthRange;
+  readonly closeRef: RefObject<HTMLElement | null>;
+}) {
+  const { closeRef, range } = props;
+  // As drawn: the width that is set can be past either limit.
+  const panelWidthPx = clampTo(range, useCommGraphPanelWidthPx());
   const setPanelWidthPx = useCommGraphPanelStore((s) => s.setPanelWidthPx);
   const dragRef = useRef<PanelDragState | null>(null);
+  // It goes with the last width to choose, and its focus must not go with it.
+  const passFocusToClose = useCallback(
+    (handle: HTMLDivElement | null) => {
+      if (handle === null) return;
+      return () => {
+        if (document.activeElement !== handle) return;
+        queueMicrotask(() => closeRef.current?.focus());
+      };
+    },
+    [closeRef],
+  );
 
   const sliderProps = usePointerDragCommit({
     axis: "horizontal",
     onDragStart: (event) => {
       const panelElement = event.currentTarget.parentElement;
-      const container = panelElement?.parentElement ?? null;
-      if (!isDetailPanelElement(panelElement) || container === null) {
-        return false;
-      }
-      const containerWidth = container.getBoundingClientRect().width;
-      if (containerWidth <= 0) return false;
+      if (!isDetailPanelElement(panelElement)) return false;
       const startWidth = panelElement.getBoundingClientRect().width;
+      if (startWidth <= 0) return false;
       dragRef.current = {
         startWidth,
-        maxWidth: Math.min(
-          MAX_COMM_GRAPH_PANEL_WIDTH_PX,
-          containerWidth * MAX_PANEL_DRAG_FRACTION,
-        ),
         panelElement,
         initialStyleWidth: panelElement.style.width,
         latestWidth: startWidth,
@@ -451,10 +489,7 @@ function CommGraphPanelResizeHandle() {
       const drag = dragRef.current;
       if (drag === null) return;
       // Right-docked: the pointer moving LEFT (negative delta) grows the panel.
-      const nextWidth = Math.min(
-        drag.maxWidth,
-        Math.max(minWidthPx, drag.startWidth - deltaPx),
-      );
+      const nextWidth = clampTo(range, drag.startWidth - deltaPx);
       drag.latestWidth = nextWidth;
       // Direct DOM mutation - zero React renders while the pointer moves.
       drag.panelElement.style.width = `${nextWidth}px`;
@@ -463,6 +498,11 @@ function CommGraphPanelResizeHandle() {
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;
+      // A width that was set and is past a limit stays, unless one was chosen.
+      if (drag.latestWidth === drag.startWidth) {
+        drag.panelElement.style.width = drag.initialStyleWidth;
+        return;
+      }
       setPanelWidthPx(drag.latestWidth);
     },
     onDragCancel: () => {
@@ -476,25 +516,25 @@ function CommGraphPanelResizeHandle() {
     },
     onKeyNudge: (nudgeDirection) => {
       // Mirrored axis: ArrowRight (direction 1) SHRINKS a right-docked panel.
-      setPanelWidthPx(
-        Math.max(
-          minWidthPx,
-          panelWidthPx - nudgeDirection * KEYBOARD_RESIZE_STEP_PX,
-        ),
+      const nextWidth = clampTo(
+        range,
+        panelWidthPx - nudgeDirection * KEYBOARD_RESIZE_STEP_PX,
       );
+      if (nextWidth !== panelWidthPx) setPanelWidthPx(nextWidth);
     },
   });
 
   return (
     <div
       {...sliderProps}
+      ref={passFocusToClose}
       aria-valuenow={panelWidthPx}
-      aria-valuemin={minWidthPx}
-      aria-valuemax={MAX_COMM_GRAPH_PANEL_WIDTH_PX}
+      aria-valuemin={range.min}
+      aria-valuemax={range.max}
       aria-label="Resize details panel"
       data-testid="comm-graph-detail-resize-handle"
       className={cn(
-        "absolute inset-y-0 left-0 z-10 w-1.5 -translate-x-1/2 comm-graph-narrow:hidden ring-offset-background focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden",
+        "absolute inset-y-0 left-0 z-10 w-1.5 -translate-x-1/2 ring-offset-background focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-hidden",
         "before:pointer-events-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:border-l before:border-transparent before:transition-colors before:content-[''] hover:before:border-ring/50 focus-visible:before:border-ring/50",
         pointerDragHandleAxisClassName("horizontal"),
       )}

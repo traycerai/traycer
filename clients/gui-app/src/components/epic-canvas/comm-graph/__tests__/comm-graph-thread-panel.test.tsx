@@ -36,6 +36,7 @@ import {
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
 import {
   DEFAULT_COMM_GRAPH_PANEL_WIDTH_PX,
+  MAX_COMM_GRAPH_PANEL_WIDTH_PX,
   useCommGraphPanelStore,
 } from "@/stores/epics/comm-graph-panel-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -496,6 +497,22 @@ describe("CommGraphThreadPanel", () => {
     expect(useCommGraphPanelStore.getState().panelWidthPx).toBe(
       DEFAULT_COMM_GRAPH_PANEL_WIDTH_PX,
     );
+  });
+
+  it("keeps a saved width past a limit when its handle is pressed and let go", () => {
+    const past = MAX_COMM_GRAPH_PANEL_WIDTH_PX + 100;
+    useCommGraphPanelStore.setState({ panelWidthPx: past });
+    // jsdom lays nothing out: the panel is as wide as it can be drawn.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, MAX_COMM_GRAPH_PANEL_WIDTH_PX, 500),
+    );
+    renderPanel([event({ id: 1, timestamp: 100 })]);
+    const handle = screen.getByTestId("comm-graph-detail-resize-handle");
+
+    fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 100 });
+    fireEvent.pointerUp(handle, { button: 0, pointerId: 1, clientX: 100 });
+
+    expect(useCommGraphPanelStore.getState().panelWidthPx).toBe(past);
   });
 
   it("closes on the close control", async () => {
