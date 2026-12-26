@@ -1244,7 +1244,9 @@ const rootRoute = createRootRoute({
                           value={routerAdapterFor(router)}
                         >
                           <LaunchContext value={launch}>
-                            <FirstTask />
+                            <EpicSurfaceActiveContext value={launch !== null}>
+                              <FirstTask />
+                            </EpicSurfaceActiveContext>
                           </LaunchContext>
                         </CommandPaletteRouterContext>
                       ) : (
