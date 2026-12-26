@@ -2996,11 +2996,9 @@ function formatHostNotificationRowPresentation(
   );
 }
 
-/** The v1 host store is scoped to the connected host. Preserve that source
- * identity in interactive row projections so approval/interview routing never
- * guesses across hosts. The legacy public formatter remains host-less for
- * native display callers that pass origin separately in their envelope. */
-const rowFromHostEntryForOrigin = weakMapMemoize(
+/** The notification center and in-app toasts open the row directly. Keep
+ * its origin so a click can open a browser tab or prompt on its own host. */
+export const rowFromHostEntryForOrigin = weakMapMemoize(
   function rowFromHostEntryForOrigin(
     entry: HostNotificationFeedEntry,
     originHostId: string | null,
