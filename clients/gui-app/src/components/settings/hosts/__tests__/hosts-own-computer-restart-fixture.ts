@@ -167,6 +167,14 @@ function HeldHostSettingsSurface(): ReactNode {
     return () => setSystemTabModalApi(null);
   }, [actions]);
   const held = useOpenSettingsHost();
+  const hostPage = createElement(PersonalPageFrame, {
+    section: "host",
+    children: createElement(HostsPage),
+  });
+  const localOrFrame = createElement(LocalMovePageOr, {
+    section: "host",
+    children: hostPage,
+  });
   return createElement(
     SettingsDefaultHost,
     { value: held },
@@ -180,15 +188,7 @@ function HeldHostSettingsSurface(): ReactNode {
           SettingsRetiredHostTabContext,
           { value: null },
           createElement(EnvironmentPickUpkeep),
-          createElement(
-            LocalMovePageOr,
-            { section: "host" },
-            createElement(
-              PersonalPageFrame,
-              { section: "host" },
-              createElement(HostsPage),
-            ),
-          ),
+          localOrFrame,
         ),
       ),
     ),
@@ -235,16 +235,15 @@ export function mountOwnHostSettingsTree(): () => ReactNode {
     createElement(
       harness.Wrapper,
       null,
-      createElement(
-        RunnerHostProvider,
-        { runnerHost: harness.runnerHost },
-        createElement(
+      createElement(RunnerHostProvider, {
+        runnerHost: harness.runnerHost,
+        children: createElement(
           TooltipProvider,
           null,
           createElement(SettingsEnvironmentPickPersistLifecycleBridge),
           createElement(HeldHostSettingsSurface),
         ),
-      ),
+      }),
     );
 }
 
@@ -449,9 +448,9 @@ export async function openOwnLocalUpdates() {
   await findSettingsElement("host-overview-tab-updates");
   await waitFor(
     () =>
-      expect(
-        useSelectionAuthorityStore.getState().registeredTargetHostId,
-      ).toBe(WINDOW_HOST_ID),
+      expect(useSelectionAuthorityStore.getState().registeredTargetHostId).toBe(
+        WINDOW_HOST_ID,
+      ),
     FAST_WAIT,
   );
   return authority;
@@ -462,10 +461,9 @@ export function withHostScopeHarness(harness: TeamPageHarness) {
     createElement(
       harness.Wrapper,
       null,
-      createElement(
-        RunnerHostProvider,
-        { runnerHost: harness.runnerHost },
+      createElement(RunnerHostProvider, {
+        runnerHost: harness.runnerHost,
         children,
-      ),
+      }),
     );
 }

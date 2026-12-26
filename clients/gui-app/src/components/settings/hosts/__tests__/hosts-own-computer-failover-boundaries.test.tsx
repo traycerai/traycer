@@ -19,7 +19,13 @@ import {
   waitForRemoteStatusAnswer,
   withHostScopeHarness,
 } from "./hosts-own-computer-restart-fixture";
-import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
