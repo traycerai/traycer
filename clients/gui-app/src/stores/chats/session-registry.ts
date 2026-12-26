@@ -443,7 +443,7 @@ export class ChatSessionRegistry {
 
   /**
    * Whether any live or warm session of one epic (shared or tile-instance
-   * keyed) matches `matches`, by chat id, bound host id, and session handle.
+   * keyed) matches by chat id, bound host id, session handle and live demand.
    */
   hasSessionWhere(
     epicId: string,
@@ -451,12 +451,20 @@ export class ChatSessionRegistry {
       chatId: string,
       hostId: string,
       handle: ChatSessionStoreHandle,
+      demand: number,
     ) => boolean,
   ): boolean {
     for (const entry of this.sessions.entries()) {
       const handle = entry.session;
       if (handle.epicId !== epicId) continue;
-      if (matches(handle.chatId, chatSessionKeyHostId(entry.key), handle)) {
+      if (
+        matches(
+          handle.chatId,
+          chatSessionKeyHostId(entry.key),
+          handle,
+          entry.demand,
+        )
+      ) {
         return true;
       }
     }
