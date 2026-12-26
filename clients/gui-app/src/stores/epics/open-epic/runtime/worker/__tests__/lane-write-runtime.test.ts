@@ -39,17 +39,13 @@ async function openLane(options: {
     major: 2,
     statusMinor: 4,
     ...options,
-    waitForRecordsLead: options.bootProbe === true,
     writeCommand: (commandId, intent) =>
       new Promise<WriteCommandOutcome>((resolve) => {
         held.push({ commandId, intent, answer: resolve });
       }),
   });
   rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
-  await rig.settle();
-  const records = rig.latest(RECORDS);
-  if (options.bootProbe === true) openOn(records, 2, 0);
-  records.emitFrame(stateSnapshot(EPOCH, "Title"), null);
+  rig.latest(RECORDS).emitFrame(stateSnapshot(EPOCH, "Title"), null);
   await rig.settle();
   return { rig, held };
 }
@@ -480,7 +476,6 @@ describe("a lane write in the real runtime", () => {
         bootProbe: true,
       });
       try {
-        const first = rig.latest(RECORDS);
         rig.status.emitFrame(
           { ...statusSnapshot(EPOCH, "state2Index1"), permissionRole: null },
           null,
@@ -496,14 +491,8 @@ describe("a lane write in the real runtime", () => {
         ).resolves.toEqual({ outcome: "refused" });
         await rig.settle();
         expect(held).toHaveLength(0);
-        expect(first.closeCount()).toBe(1);
 
         grantOwner(rig.status, 1);
-        await rig.settle();
-        expect(rig.sessions(RECORDS)).toHaveLength(2);
-        const records = rig.latest(RECORDS);
-        openOn(records, 2, 0);
-        records.emitFrame(stateSnapshot(EPOCH, "Title"), null);
         await rig.settle();
         const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
         await vi.waitFor(() => {

@@ -76,7 +76,7 @@ import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host
 import type { RefusalAwareAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import { hostNobodySignedIn } from "@/stores/host/host-door-state-store";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
-import { act, waitFor } from "@testing-library/react";
+import { act } from "@testing-library/react";
 import { nextPoolConnectionLineageId } from "@/lib/host/window-lineage";
 import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-composition";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
@@ -622,40 +622,32 @@ export function poolStateLaneSnapshot(authorityEpoch: string, title: string) {
   return frame;
 }
 
-export async function sendPoolTaskSnapshots(
+export function sendPoolTaskSnapshots(
   socket: PoolEndpointSocket,
   authorityEpoch: string,
   title: string,
-): Promise<void> {
-  const statusIndex = socket.subscriptions.findLastIndex(
-    ({ method }) => method === "epic.status.subscribe",
-  );
-  const status = socket.subscriptions[statusIndex];
-  assertTestFixture(status, "expected the pool task status subscription");
-  act(() =>
+): void {
+  const status = socket.subscriptions
+    .filter(({ method }) => method === "epic.status.subscribe")
+    .at(-1);
+  const state = socket.subscriptions
+    .filter(({ method }) => method === "epic.state.subscribe")
+    .at(-1);
+  if (status === undefined || state === undefined) {
+    throw new Error("expected the pool task status and state subscriptions");
+  }
+  act(() => {
     socket.sendStreamFrame(
       status.streamId,
       poolStatusLaneSnapshot(authorityEpoch),
       null,
-    ),
-  );
-  const state = await waitFor(() => {
-    const subscription = socket.subscriptions
-      .slice(statusIndex + 1)
-      .find(({ method }) => method === "epic.state.subscribe");
-    assertTestFixture(
-      subscription,
-      "expected the selected pool records subscription",
     );
-    return subscription;
-  });
-  act(() =>
     socket.sendStreamFrame(
       state.streamId,
       poolStateLaneSnapshot(authorityEpoch, title),
       null,
-    ),
-  );
+    );
+  });
 }
 
 export interface PoolOpenObservation {

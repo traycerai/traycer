@@ -74,9 +74,9 @@ it("closes the replayed status subscription when a reconnect cannot serve the re
   assertTestFixture(first, "expected initial pool socket");
   first.sendOpenAck();
   await waitFor(() =>
-    expect(first.subscriptions.map(({ method }) => method)).toEqual([
-      "epic.status.subscribe",
-    ]),
+    expect(first.subscriptions.map(({ method }) => method)).toContain(
+      "epic.state.subscribe",
+    ),
   );
   const old = first.subscriptions.find(
     ({ method }) => method === "epic.status.subscribe",

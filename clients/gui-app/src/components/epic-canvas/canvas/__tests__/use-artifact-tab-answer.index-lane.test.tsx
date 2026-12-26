@@ -108,14 +108,14 @@ describe("useArtifactTabAnswer", () => {
     await waitFor(() => expect(answer()).toBe("present"));
   });
 
-  it("waits for the first pin answer before deciding whether to draw the tile", async () => {
+  it("draws the tile while the pin has no answer, and never says deleted or missing", async () => {
     const lane = indexLaneWith([entryOf("doc", {})]);
     await attachIndexLane(lane);
     lane.session.hold();
     renderAnswer("doc", UNPROTECTED, "spec");
     await waitFor(() => expect(lane.session.sentOfKind("pin")).toHaveLength(1));
 
-    expect(answer()).toBe("pending");
+    expect(answer()).toBe("present");
   });
 
   it("says deleted for a deletion marker, and present again where this device deleted it or is creating it", async () => {

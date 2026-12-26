@@ -15,6 +15,24 @@ import {
 import { installRealPoolEndpointEnvironment } from "@/lib/registries/test-support/real-pool-endpoint-environment";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+      >();
+    return {
+      ...actual,
+      CLIENT_SERVED_STREAM_MAJORS: {
+        ...actual.CLIENT_SERVED_STREAM_MAJORS,
+        "epic.state.subscribe": [1, 2],
+      },
+      TASK_STATE_SELECTION_SUPPORTED: true,
+    };
+  },
+);
+
 const EPIC_ID = "task-state-readiness";
 const TAB_ID = "tab-task-state-readiness";
 const STATUS = "epic.status.subscribe";
