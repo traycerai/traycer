@@ -1,3 +1,4 @@
+import { linearAppNone } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
@@ -127,6 +128,7 @@ describe("the channel list", () => {
         { provider: "discord", state: "not_connected" },
         NOT_CONNECTED_SLACK,
       ],
+      linearApp: linearAppNone(),
       descriptors: [
         JIRA_DESCRIPTOR,
         { ...UNCONNECTED_GITHUB, provider: "linear" },

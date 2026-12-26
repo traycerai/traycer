@@ -1,24 +1,7 @@
-import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
-import { mentionText, type MentionService } from "./mention-model";
+import type { Row } from "@traycer/protocol/environment/connector-linear-app";
+import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import type { ServiceRowStatus } from "./service-row";
-import type { MentionNames } from "./use-mention-names";
 
-/** What the bot answers to there: "@traycerai Reviewer". Null while unread. */
-export function linearHandle(
-  service: MentionService,
-  names: Pick<MentionNames, "display" | "failed">,
-): string | null {
-  const handles = new Set(
-    service.workspaces.flatMap((workspace) =>
-      names.failed.has(workspace.id)
-        ? []
-        : (mentionText("linear", names.display(workspace)) ?? []),
-    ),
-  );
-  return handles.size === 0 ? null : [...handles].join(", ");
-}
-
-/** The teams whose every comment the bot gets, said after its handle. */
 function everyComment(teams: readonly string[]): string {
   if (teams.length === 0) return "";
   const [name] = teams;
@@ -29,19 +12,63 @@ function everyComment(teams: readonly string[]): string {
   return ` · all comments in ${where}`;
 }
 
-/** The line under Linear's name while the bot is there. */
+/** Only the title read back from Linear can be used as a mention. */
 export function linearStatus(
-  handle: string | null,
-  /** The bot's name is being read or registered. */
-  waiting: boolean,
-  service: ChatService | null,
+  row: Row,
+  teams: readonly string[],
 ): ServiceRowStatus {
-  if (handle !== null)
-    return {
-      text: `${handle}${everyComment(service?.everything ?? [])}`,
-      tone: "plain",
-    };
-  return waiting
-    ? { text: "", tone: "waiting" }
-    : { text: "Name unavailable", tone: "plain" };
+  const { state, name, workspaceName } = row;
+  const handle = name === null ? "" : `@${name}`;
+  const live = { text: handle + everyComment(teams), tone: "plain" } as const;
+  switch (state) {
+    case "connected":
+      return live;
+    case "no_teams":
+      return {
+        text: `${handle} · No Linear team`,
+        tone: "plain",
+      };
+    case "full":
+      return {
+        text: "Traycer can’t add another bot here yet. Try again later.",
+        tone: "plain",
+      };
+    case "needs_admin":
+      return { text: COPY.needsLinearAdmin(workspaceName), tone: "plain" };
+    case "waiting_admin":
+      return { text: COPY.waitingForLinearAdmin(workspaceName), tone: "plain" };
+    case "name_refused":
+      return {
+        text: handle
+          ? `${handle} · new name not accepted`
+          : "Linear didn’t accept this name",
+        tone: "plain",
+      };
+    case "needs_approval":
+      if (handle)
+        return { text: `${handle} · new name needs approval`, tone: "plain" };
+      return { text: "Needs approval again", tone: "plain" };
+    case "service":
+    case "reinstall":
+      return { text: "Needs approval again", tone: "plain" };
+    case "naming":
+    case "waiting":
+      return waiting(row, live);
+    default:
+      return { text: "", tone: "plain" };
+  }
+}
+
+function waiting(
+  { state, name, number }: Row,
+  live: ServiceRowStatus,
+): ServiceRowStatus {
+  if (state === "naming" && name) return live;
+  return {
+    text:
+      number === null
+        ? "Waiting for Linear"
+        : `Waiting for Linear · Traycer bot ${number}`,
+    tone: "plain",
+  };
 }

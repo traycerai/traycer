@@ -79,7 +79,6 @@ import { GitlabAddBot } from "./gitlab-add-bot";
 import { GitlabProjects } from "./gitlab-projects";
 import { GitlabUnlinkDialog } from "./gitlab-unlink-dialog";
 import { LinearActions } from "./linear-row-actions";
-import { LinearMenu } from "./linear-unnamed-bot";
 import {
   useConfigurationName,
   useKnownConfigurationName,
@@ -834,9 +833,8 @@ function RowFrame(
               page={page}
               held={held}
             />
-            <RowMenu
-              listing={listing}
-              page={page}
+            <ConnectorMenu
+              name={listing.name}
               items={items}
               pending={props.pending || slackBots?.wait?.pending === true}
               held={menuHeld(page, webhook.switching)}
@@ -994,25 +992,6 @@ function Standing(
         </ConnectorLine>
       )}
     </>
-  );
-}
-
-function RowMenu(props: {
-  readonly listing: ConnectorListing;
-  readonly page: ConnectorListPage;
-  readonly items: readonly ConnectorMenuEntry[];
-  readonly pending: boolean;
-  readonly held: boolean;
-}): ReactNode {
-  return props.listing.service?.catalogueId === "linear" ? (
-    <LinearMenu {...props} />
-  ) : (
-    <ConnectorMenu
-      name={props.listing.name}
-      items={props.items}
-      pending={props.pending}
-      held={props.held}
-    />
   );
 }
 

@@ -75,7 +75,11 @@ import {
 } from "./channel-row";
 import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
-import { useLinearChannel } from "./use-linear-channel";
+import {
+  useBotLinearApp,
+  type BotLinearApp,
+} from "@/hooks/bot-connectors/use-bot-linear-app";
+import { linearChannel } from "./use-linear-channel";
 import type { MentionProvider, MentionService } from "./mention-model";
 import { GitlabRow } from "./gitlab/gitlab-channel";
 import { hasGitlabRow, isGitlabUnsettled } from "./gitlab/gitlab-channel-model";
@@ -646,8 +650,12 @@ function jiraUnreadRow(
 function drawsOtherChats(
   { form, discord, gitlab, mentions }: ChannelSectionProps,
   mentionsUnread: boolean,
+  linear: BotLinearApp,
+  telegram: TelegramChannel,
 ): boolean {
   return (
+    telegramDraws(telegram) ||
+    offersLinear(linear) ||
     discord.read.kind === "answered" ||
     discord.read.kind === "failed" ||
     gitlab.view.kind !== "none" ||
@@ -661,6 +669,13 @@ function drawsOtherChats(
   );
 }
 
+function offersLinear({ query }: BotLinearApp): boolean {
+  return (
+    query.isError ||
+    (query.data !== undefined && query.data.state !== "unavailable")
+  );
+}
+
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { form, mentions } = props;
   const { channels } = form;
@@ -670,6 +685,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     !props.disabled && mentions.installed.length > 0 && !mentions.pending,
   );
   const { sandboxRemoved } = channelLocks(props);
+  const linearApp = useBotLinearApp(form.bot, form.editsBot);
   const telegram = useTelegramChannel({
     bot: form.bot,
     botName: props.profile ?? "",
@@ -698,8 +714,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   // server said of this person still stands.
   const keepsTeams = form.teamsApp.own && channels.data !== undefined;
   if (
-    !drawsOtherChats(props, mentionsUnread) &&
-    !telegramDraws(telegram) &&
+    !drawsOtherChats(props, mentionsUnread, linearApp, telegram) &&
     !keepsTeams &&
     (chats === null || offersNothing(form))
   )
@@ -716,6 +731,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   return (
     <ChannelList
       {...props}
+      linearApp={linearApp}
       telegram={telegram}
       mentionsUnread={mentionsUnread}
       channels={chats ?? []}
@@ -911,6 +927,7 @@ function useChatListening(args: {
 }
 
 type ChannelListProps = ChannelSectionProps & {
+  readonly linearApp: BotLinearApp;
   readonly telegram: TelegramChannel;
   /** The mentions read failed, and may answer when it is tried again. */
   readonly mentionsUnread: boolean;
@@ -1006,15 +1023,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
     onPick: null,
     onRename: props.onRename,
   });
-  const linear = useLinearChannel({
+  const linear = linearChannel({
+    app: props.linearApp,
     bot: form.bot,
     botName,
-    hostId: props.hostId,
     mentions,
     disabled: props.disabled,
-    connectLocked,
-    locked,
-    removeLocked,
     sandboxRemoved,
     leaveOthers: (then) =>
       mentions.leave(() => {
@@ -1023,7 +1037,8 @@ function ChannelList(props: ChannelListProps): ReactNode {
         teams.closePanel();
         then();
       }),
-    onConnect: () => props.onConnect("linear", mentions.retry),
+    onConnect: () =>
+      props.onConnect("linear", () => void props.linearApp.query.refetch()),
   });
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => {
@@ -1130,7 +1145,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     offer: ReactNode,
   ): ListedService | AddableService | null {
     const { provider, choice } = service;
-    if (provider === "linear") return linear;
+    if (provider === "linear") return null;
     if (provider === "github") return githubEntry();
     // A bot that answers through the app all bots share keeps this row. The
     // shared app isn't offered to any other bot.
@@ -1338,7 +1353,6 @@ function ChannelList(props: ChannelListProps): ReactNode {
         ? unreadRow("teams")
         : null,
       mentions.unread("github") ? unreadRow("github") : null,
-      mentions.unread("linear") ? linear : null,
     ];
   }
   const others = [
@@ -1356,6 +1370,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
       .map((service) =>
         service.provider === "jira" ? null : mentionRow(service, null),
       ),
+    linear,
     jiraRow(),
     onGitlab(),
   ].filter((service) => service !== null);
