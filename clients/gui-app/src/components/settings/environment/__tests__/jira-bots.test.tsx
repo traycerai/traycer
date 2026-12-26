@@ -395,11 +395,39 @@ describe("Atlassian with no bot in Jira yet", () => {
     ).toEqual([
       expect.stringContaining("ReviewerWaiting for a Jira adminContinue"),
       expect.stringContaining("TriageInstalled in acme.atlassian.netContinue"),
+      "New bot",
     ]);
     await user.click(reviewer);
 
     await screen.findByRole("dialog", { name: "Add Reviewer to Jira" });
     await settled(page.harness);
+    expect(
+      page.client.requests.filter(({ op }) => op === "jira-app.connect"),
+    ).toEqual([]);
+  });
+
+  it("makes a new bot from the picker when there is none to add", async () => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "none", shared: "none" },
+      world,
+      role: "editor",
+    });
+    const user = setupConnectorUser();
+    pressTile();
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    const newBot = await within(picker).findByRole("button", {
+      name: "New bot",
+    });
+    expect(
+      within(picker).queryByText("There is no bot you can add."),
+    ).toBeNull();
+
+    await user.click(newBot);
+
+    await screen.findByRole("dialog", { name: "New bot: choose a task" });
+    expect(screen.queryByRole("dialog", { name: PICKER })).toBeNull();
     expect(
       page.client.requests.filter(({ op }) => op === "jira-app.connect"),
     ).toEqual([]);
