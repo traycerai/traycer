@@ -72,14 +72,17 @@ export function sandboxListReadSequence(
 // while pending, and on the accepted response once the query settles.
 const listReadInFlight = new WeakMap<Promise<unknown>, number>();
 
+function cachedSandboxListQuery(client: QueryClient, queryKey: QueryKey) {
+  const { queryHash } = client.defaultQueryOptions({ queryKey });
+  return client.getQueryCache().get<SandboxListResponse | null>(queryHash);
+}
+
 export function sandboxListReadAfter(
   client: QueryClient,
   queryKey: QueryKey,
   boundary: number,
 ): Promise<unknown> | null {
-  const query = client
-    .getQueryCache()
-    .find<SandboxListResponse | null>({ queryKey, exact: true });
+  const query = cachedSandboxListQuery(client, queryKey);
   if (!query) return null;
   const { fetchStatus, status, data, isInvalidated } = query.state;
   if (fetchStatus !== "idle") {
@@ -188,9 +191,7 @@ export function sandboxListQueryOptions(
     meta: signInReadMeta(userId, null),
     queryFn: async (context) => {
       clearOnAccountChange(setup.resetSandboxSetupOwner);
-      const query = context.client
-        .getQueryCache()
-        .find({ queryKey: context.queryKey, exact: true });
+      const query = cachedSandboxListQuery(context.client, context.queryKey);
       const previous = query?.state.fetchFailureReason;
       if (
         previous instanceof Error &&
