@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
-import { CHAT_ROLE_CHANGE_REASONS } from "@traycer/protocol/host/epic/chat-role-change";
+import {
+  CHAT_ROLE_CHANGE_REASONS,
+  roleChangePreviewFor,
+  roleChangeResultsFor,
+} from "@traycer/protocol/host/epic/chat-role-change";
 
 const preview =
   hostRpcRegistry["epic.previewChatRoleChange"][1].versions[0].contract;
@@ -24,8 +28,74 @@ const validUndo = {
   requestId: "123e4567-e89b-42d3-a456-426614174000",
   undoId: "undo-1",
 };
+const connection = { provider: "slack", kind: "channel" as const };
+const zeroCounts = {
+  workers: 0,
+  threadsToBots: 0,
+  archivedThreadsToBots: 0,
+  threadsMovedUp: 0,
+};
+
+type TopologyCounts = {
+  readonly workers: number;
+  readonly threadsToBots: number;
+  readonly archivedThreadsToBots: number;
+  readonly threadsMovedUp: number;
+};
+
+function previewChangeAnswer(input: {
+  readonly epicId?: string;
+  readonly mark?: string | null;
+  readonly stopped?: {
+    readonly reason: string;
+    readonly connections: readonly object[];
+  } | null;
+  readonly chats?: readonly object[];
+}) {
+  return {
+    kind: "change" as const,
+    epicId: input.epicId ?? "epic-1",
+    mark: input.mark === undefined ? "mark-1" : input.mark,
+    maxChats: 200,
+    stopped: input.stopped ?? null,
+    chats: input.chats ?? [{ chatId: "chat-1", status: "already-there" }],
+  };
+}
+
+function canChange(chatId: string, counts: TopologyCounts) {
+  return { chatId, status: "can-change" as const, ...counts };
+}
 
 describe("chat role change registered contracts", () => {
+  it("requires a task id on supported requests", () => {
+    expect(preview.requestSchema.safeParse({ kind: "supported" }).success).toBe(
+      false,
+    );
+    expect(
+      preview.requestSchema.safeParse({ kind: "supported", epicId: "" })
+        .success,
+    ).toBe(false);
+    const supported = { kind: "supported", epicId: "epic-a" };
+    expect(preview.requestSchema.parse(supported)).toEqual(supported);
+  });
+
+  it("requires and preserves the task id on change previews", () => {
+    const { epicId: _epicId, ...answerWithoutTask } = previewChangeAnswer({});
+    expect(preview.responseSchema.safeParse(answerWithoutTask).success).toBe(
+      false,
+    );
+    const first = preview.responseSchema.parse(
+      previewChangeAnswer({ epicId: "epic-a" }),
+    );
+    const second = preview.responseSchema.parse(
+      previewChangeAnswer({ epicId: "epic-b" }),
+    );
+    expect(JSON.parse(JSON.stringify([first, second]))).toEqual([
+      previewChangeAnswer({ epicId: "epic-a" }),
+      previewChangeAnswer({ epicId: "epic-b" }),
+    ]);
+  });
+
   it("refuses empty, duplicate and over-limit chat lists and accepts their neighbours", () => {
     for (const contract of [preview, change]) {
       const base = contract === preview ? validChange : changeRequest;
@@ -77,7 +147,7 @@ describe("chat role change registered contracts", () => {
     }
   });
 
-  it("requires marks and request ids for changes, and ids for undos", () => {
+  it("requires marks and UUID request ids for changes, and ids for undos", () => {
     const { mark: _mark, ...changeWithoutMark } = changeRequest;
     const { requestId: _requestId, ...changeWithoutRequestId } = changeRequest;
     const { requestId: _undoRequestId, ...undoWithoutRequestId } = validUndo;
@@ -104,24 +174,23 @@ describe("chat role change registered contracts", () => {
     expect(change.requestSchema.safeParse(validUndo).success).toBe(true);
   });
 
-  it("round trips every reason and result status with service connection kinds", () => {
+  it("round trips every reason and each valid preview and change result status", () => {
     const connections = ["channel", "trigger", "conversation"].map((kind) => ({
       provider: "service-x",
       kind,
     }));
     for (const reason of CHAT_ROLE_CHANGE_REASONS) {
-      const previewAnswer = {
-        kind: "change",
+      const stopped = { reason, connections };
+      const previewAnswer = previewChangeAnswer({
         mark: null,
-        maxChats: 200,
-        stopped: { reason, connections },
+        stopped,
         chats: [{ chatId: "chat-1", status: "refused", reason, connections }],
-      };
+      });
       expect(
         preview.responseSchema.parse(JSON.parse(JSON.stringify(previewAnswer))),
       ).toEqual(previewAnswer);
       const changeAnswer = {
-        stopped: { reason, connections },
+        stopped,
         results: [{ chatId: "chat-1", status: "refused", reason, connections }],
         undo: null,
       };
@@ -129,69 +198,303 @@ describe("chat role change registered contracts", () => {
         change.responseSchema.parse(JSON.parse(JSON.stringify(changeAnswer))),
       ).toEqual(changeAnswer);
     }
-    const previewStatuses = [
-      {
-        chatId: "can-change",
-        status: "can-change",
-        workers: 0,
-        threadsToBots: 1,
-        threadsKept: 2,
-      },
-      { chatId: "already-there", status: "already-there" },
-      { chatId: "refused", status: "refused", reason: "busy", connections },
-    ];
-    const previewStatusAnswer = {
-      kind: "change",
-      mark: "mark-1",
-      maxChats: 200,
-      stopped: null,
-      chats: previewStatuses,
-    };
+
+    const previewAnswer = previewChangeAnswer({
+      chats: [
+        canChange("can-change", zeroCounts),
+        { chatId: "already-there", status: "already-there" },
+        {
+          chatId: "refused",
+          status: "refused",
+          reason: "busy",
+          connections: [],
+        },
+      ],
+    });
     expect(
-      preview.responseSchema.parse(
-        JSON.parse(JSON.stringify(previewStatusAnswer)),
-      ),
-    ).toEqual(previewStatusAnswer);
-    const statuses = [
-      "changed",
-      "already-there",
-      "refused",
-      "not-tried",
-      "not-known",
-    ] as const;
-    const results = statuses.map((status) =>
-      status === "refused"
-        ? { chatId: status, status, reason: "busy", connections: [] }
-        : { chatId: status, status },
-    );
-    const answer = {
+      preview.responseSchema.parse(JSON.parse(JSON.stringify(previewAnswer))),
+    ).toEqual(previewAnswer);
+
+    const results = [
+      { chatId: "changed", status: "changed" },
+      { chatId: "already-there", status: "already-there" },
+      { chatId: "refused", status: "refused", reason: "busy", connections: [] },
+      { chatId: "not-known", status: "not-known" },
+    ];
+    const changed = {
       stopped: null,
       results,
       undo: { undoId: "undo-1", until: 10 },
     };
     expect(
-      change.responseSchema.parse(JSON.parse(JSON.stringify(answer))),
-    ).toEqual(answer);
-  });
-
-  it("keeps a result for every chat when a change is stopped and accepts an expired undo", () => {
+      change.responseSchema.parse(JSON.parse(JSON.stringify(changed))),
+    ).toEqual(changed);
     const stopped = {
-      stopped: {
-        reason: "connected",
-        connections: [{ provider: "slack", kind: "channel" }],
-      },
+      stopped: { reason: "connected", connections: [connection] },
       results: [
         {
           chatId: "chat-1",
           status: "refused",
           reason: "connected",
-          connections: [{ provider: "slack", kind: "channel" }],
+          connections: [connection],
         },
         { chatId: "chat-2", status: "not-tried" },
       ],
       undo: null,
     };
-    expect(change.responseSchema.parse(stopped)).toEqual(stopped);
+    expect(
+      change.responseSchema.parse(JSON.parse(JSON.stringify(stopped))),
+    ).toEqual(stopped);
+  });
+
+  it("round trips all four topology counts with their distinct meanings", () => {
+    const botToWorker = canChange("bot-worker", {
+      workers: 3,
+      threadsToBots: 1,
+      archivedThreadsToBots: 2,
+      threadsMovedUp: 0,
+    });
+    const botWithActiveThreads = canChange("bot-active", {
+      workers: 3,
+      threadsToBots: 3,
+      archivedThreadsToBots: 0,
+      threadsMovedUp: 0,
+    });
+    const threadToWorker = canChange("thread-worker", {
+      workers: 0,
+      threadsToBots: 0,
+      archivedThreadsToBots: 0,
+      threadsMovedUp: 2,
+    });
+    const threadToBot = canChange("thread-bot", zeroCounts);
+    const answer = previewChangeAnswer({
+      chats: [botToWorker, botWithActiveThreads, threadToWorker, threadToBot],
+    });
+    const parsed = preview.responseSchema.parse(
+      JSON.parse(JSON.stringify(answer)),
+    );
+    expect(parsed).toEqual(answer);
+  });
+
+  it("refuses a missing, negative or fractional topology count", () => {
+    const row = {
+      ...canChange("chat-1", {
+        workers: 1,
+        threadsToBots: 2,
+        archivedThreadsToBots: 3,
+        threadsMovedUp: 4,
+      }),
+    };
+    const answer = previewChangeAnswer({ chats: [row] });
+    for (const field of [
+      "workers",
+      "threadsToBots",
+      "archivedThreadsToBots",
+      "threadsMovedUp",
+    ] as const) {
+      const missing = Object.fromEntries(
+        Object.entries(row).filter(([key]) => key !== field),
+      );
+      expect(
+        preview.responseSchema.safeParse({ ...answer, chats: [missing] })
+          .success,
+      ).toBe(false);
+      expect(
+        preview.responseSchema.safeParse({
+          ...answer,
+          chats: [{ ...row, [field]: -1 }],
+        }).success,
+      ).toBe(false);
+      expect(
+        preview.responseSchema.safeParse({
+          ...answer,
+          chats: [{ ...row, [field]: 1.5 }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("requires a mark when the preview is not stopped", () => {
+    expect(
+      preview.responseSchema.safeParse(
+        previewChangeAnswer({ mark: null, stopped: null }),
+      ).success,
+    ).toBe(false);
+    expect(
+      preview.responseSchema.parse(
+        previewChangeAnswer({ mark: "mark-1", stopped: null }),
+      ).kind,
+    ).toBe("change");
+  });
+
+  it("rejects a preview mark together with stopped and accepts the stopped neighbour", () => {
+    const stopped = { reason: "connected", connections: [connection] };
+    expect(
+      preview.responseSchema.safeParse(
+        previewChangeAnswer({ mark: "mark-1", stopped }),
+      ).success,
+    ).toBe(false);
+    expect(
+      preview.responseSchema.parse(previewChangeAnswer({ mark: null, stopped }))
+        .kind,
+    ).toBe("change");
+  });
+
+  it("rejects duplicate preview chats and accepts distinct rows", () => {
+    const duplicate = [
+      { chatId: "chat-1", status: "already-there" },
+      { chatId: "chat-1", status: "refused", reason: "busy", connections: [] },
+    ];
+    expect(
+      preview.responseSchema.safeParse(
+        previewChangeAnswer({ chats: duplicate }),
+      ).success,
+    ).toBe(false);
+    expect(
+      preview.responseSchema.parse(
+        previewChangeAnswer({
+          chats: [
+            { chatId: "chat-1", status: "already-there" },
+            { chatId: "chat-2", status: "already-there" },
+          ],
+        }),
+      ).kind,
+    ).toBe("change");
+  });
+
+  it("refuses 201 preview rows and accepts 200", () => {
+    expect(
+      preview.responseSchema.safeParse(
+        previewChangeAnswer({
+          chats: Array.from({ length: 201 }, (_, i) => ({
+            chatId: `chat-${i}`,
+            status: "already-there",
+          })),
+        }),
+      ).success,
+    ).toBe(false);
+    expect(
+      preview.responseSchema.parse(
+        previewChangeAnswer({
+          chats: Array.from({ length: 200 }, (_, i) => ({
+            chatId: `chat-${i}`,
+            status: "already-there",
+          })),
+        }),
+      ).kind,
+    ).toBe("change");
+  });
+
+  it("rejects duplicate change results and accepts distinct rows", () => {
+    const changed = { chatId: "chat-1", status: "changed" };
+    const base = { stopped: null, results: [changed], undo: null };
+    expect(
+      change.responseSchema.safeParse({
+        ...base,
+        results: [changed, { chatId: "chat-1", status: "already-there" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      change.responseSchema.parse({
+        ...base,
+        results: [changed, { chatId: "chat-2", status: "already-there" }],
+      }),
+    ).toEqual({
+      ...base,
+      results: [changed, { chatId: "chat-2", status: "already-there" }],
+    });
+  });
+
+  it("refuses 201 change results and accepts 200", () => {
+    const base = {
+      stopped: null,
+      results: [{ chatId: "chat-1", status: "changed" }],
+      undo: null,
+    };
+    expect(
+      change.responseSchema.safeParse({
+        ...base,
+        results: Array.from({ length: 201 }, (_, i) => ({
+          chatId: `chat-${i}`,
+          status: "already-there",
+        })),
+      }).success,
+    ).toBe(false);
+    expect(
+      change.responseSchema.parse({
+        ...base,
+        results: Array.from({ length: 200 }, (_, i) => ({
+          chatId: `chat-${i}`,
+          status: "already-there",
+        })),
+      }).results,
+    ).toHaveLength(200);
+  });
+
+  it("rejects a changed row when the whole change is stopped", () => {
+    const stopped = { reason: "connected", connections: [connection] };
+    const changed = { chatId: "chat-1", status: "changed" };
+    expect(
+      change.responseSchema.safeParse({
+        stopped,
+        results: [changed],
+        undo: null,
+      }).success,
+    ).toBe(false);
+    const accepted = { stopped: null, results: [changed], undo: null };
+    expect(change.responseSchema.parse(accepted)).toEqual(accepted);
+  });
+
+  it("rejects an undo attached to a stopped change and accepts stopped without undo", () => {
+    const stopped = { reason: "connected", connections: [connection] };
+    const refused = {
+      chatId: "chat-1",
+      status: "refused",
+      reason: "connected",
+      connections: [connection],
+    };
+    expect(
+      change.responseSchema.safeParse({
+        stopped,
+        results: [refused],
+        undo: { undoId: "undo-1", until: 10 },
+      }).success,
+    ).toBe(false);
+    const accepted = { stopped, results: [refused], undo: null };
+    expect(change.responseSchema.parse(accepted)).toEqual(accepted);
+  });
+
+  it("allows not-tried only on a stopped change", () => {
+    const notTried = { chatId: "chat-1", status: "not-tried" };
+    expect(
+      change.responseSchema.safeParse({
+        stopped: null,
+        results: [notTried],
+        undo: null,
+      }).success,
+    ).toBe(false);
+    const accepted = {
+      stopped: { reason: "connected", connections: [connection] },
+      results: [notTried],
+      undo: null,
+    };
+    expect(change.responseSchema.parse(accepted)).toEqual(accepted);
+  });
+
+  it("requires a changed result for an undo and accepts undo-over without rows", () => {
+    expect(
+      change.responseSchema.safeParse({
+        stopped: null,
+        results: [{ chatId: "chat-1", status: "already-there" }],
+        undo: { undoId: "undo-1", until: 10 },
+      }).success,
+    ).toBe(false);
+    const accepted = {
+      stopped: null,
+      results: [{ chatId: "chat-1", status: "changed" }],
+      undo: { undoId: "undo-1", until: 10 },
+    };
+    expect(change.responseSchema.parse(accepted)).toEqual(accepted);
     const expired = {
       stopped: { reason: "undo-over", connections: [] },
       results: [],
@@ -200,108 +503,196 @@ describe("chat role change registered contracts", () => {
     expect(change.responseSchema.parse(expired)).toEqual(expired);
   });
 
-  it("preserves unknown reasons and services alongside readable results", () => {
+  it("preserves unknown reasons and services beside readable preview and change results", () => {
+    const unknown = {
+      chatId: "chat-1",
+      status: "refused",
+      reason: "future-reason",
+      connections: [{ provider: "future-service", kind: "channel" }],
+    };
+    const previewAnswer = previewChangeAnswer({
+      chats: [unknown, { chatId: "chat-2", status: "already-there" }],
+    });
+    expect(
+      preview.responseSchema.parse(JSON.parse(JSON.stringify(previewAnswer))),
+    ).toEqual(previewAnswer);
     const answer = {
       stopped: null,
-      results: [
-        {
-          chatId: "chat-1",
-          status: "refused",
-          reason: "future-reason",
-          connections: [{ provider: "future-service", kind: "channel" }],
-        },
-        { chatId: "chat-2", status: "changed" },
-      ],
+      results: [unknown, { chatId: "chat-2", status: "changed" }],
       undo: null,
     };
     expect(
       change.responseSchema.parse(JSON.parse(JSON.stringify(answer))),
     ).toEqual(answer);
-    const previewAnswer = {
-      kind: "change",
-      mark: "mark-1",
-      maxChats: 200,
-      stopped: null,
-      chats: [
-        {
-          chatId: "chat-1",
-          status: "refused",
-          reason: "future-reason",
-          connections: [{ provider: "future-service", kind: "channel" }],
-        },
-        { chatId: "chat-2", status: "already-there" },
-      ],
-    };
-    expect(
-      preview.responseSchema.parse(JSON.parse(JSON.stringify(previewAnswer))),
-    ).toEqual(previewAnswer);
   });
 
-  it("round trips supported changes and accepts a preview stopped before any mark", () => {
+  it("reads only an exact task and chat set from a change preview", () => {
+    const parsedRequest = preview.requestSchema.parse({
+      kind: "change",
+      epicId: "epic-a",
+      chatIds: ["chat-a", "chat-b"],
+      place: { kind: "bot" },
+    });
+    if (parsedRequest.kind !== "change")
+      throw new Error("expected a change request");
+    const request = parsedRequest;
+    const answer = preview.responseSchema.parse(
+      previewChangeAnswer({
+        epicId: "epic-a",
+        chats: [
+          { chatId: "chat-b", status: "already-there" },
+          { chatId: "chat-a", status: "already-there" },
+        ],
+      }),
+    );
+    expect(roleChangePreviewFor(request, answer)).toEqual(answer);
+    expect(
+      roleChangePreviewFor(
+        request,
+        preview.responseSchema.parse(
+          previewChangeAnswer({
+            epicId: "epic-b",
+            chats: [
+              { chatId: "chat-a", status: "already-there" },
+              { chatId: "chat-b", status: "already-there" },
+            ],
+          }),
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      roleChangePreviewFor(
+        request,
+        preview.responseSchema.parse(
+          previewChangeAnswer({
+            epicId: "epic-a",
+            chats: [{ chatId: "chat-a", status: "already-there" }],
+          }),
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      roleChangePreviewFor(
+        request,
+        preview.responseSchema.parse(
+          previewChangeAnswer({
+            epicId: "epic-a",
+            chats: [
+              { chatId: "chat-a", status: "already-there" },
+              { chatId: "chat-c", status: "already-there" },
+            ],
+          }),
+        ),
+      ),
+    ).toBeNull();
+    expect(
+      roleChangePreviewFor(
+        request,
+        preview.responseSchema.parse({
+          kind: "supported",
+          changes: [{ from: "bot", to: "agent" }],
+          undo: true,
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("returns ordered results, supplies missing statuses and rejects foreign answer rows", () => {
+    const reversed = change.responseSchema.parse({
+      stopped: null,
+      results: [
+        { chatId: "chat-b", status: "already-there" },
+        { chatId: "chat-a", status: "changed" },
+      ],
+      undo: null,
+    });
+    expect(roleChangeResultsFor(["chat-a", "chat-b"], reversed)).toEqual([
+      { chatId: "chat-a", status: "changed" },
+      { chatId: "chat-b", status: "already-there" },
+    ]);
+    const partial = change.responseSchema.parse({
+      stopped: null,
+      results: [{ chatId: "chat-b", status: "changed" }],
+      undo: null,
+    });
+    expect(roleChangeResultsFor(["chat-a", "chat-b"], partial)).toEqual([
+      { chatId: "chat-a", status: "not-known" },
+      { chatId: "chat-b", status: "changed" },
+    ]);
+    const stoppedUndo = change.responseSchema.parse({
+      stopped: { reason: "undo-over", connections: [] },
+      results: [],
+      undo: null,
+    });
+    expect(roleChangeResultsFor(["chat-a", "chat-b"], stoppedUndo)).toEqual([
+      { chatId: "chat-a", status: "not-tried" },
+      { chatId: "chat-b", status: "not-tried" },
+    ]);
+    const foreign = change.responseSchema.parse({
+      stopped: null,
+      results: [
+        { chatId: "chat-a", status: "changed" },
+        { chatId: "not-asked", status: "already-there" },
+      ],
+      undo: null,
+    });
+    expect(roleChangeResultsFor(["chat-a", "chat-b"], foreign)).toEqual([
+      { chatId: "chat-a", status: "not-known" },
+      { chatId: "chat-b", status: "not-known" },
+    ]);
+  });
+
+  it("keeps whole-request circles consistent in either requested order", () => {
+    for (const reason of ["under-itself", "picked-together"] as const) {
+      const destination = reason === "under-itself" ? "bot-under-A" : "A";
+      expect(
+        preview.requestSchema.parse({
+          kind: "change",
+          epicId: "epic-1",
+          chatIds: ["A", "W"],
+          place: { kind: "agent", botChatId: destination },
+        }),
+      ).toEqual({
+        kind: "change",
+        epicId: "epic-1",
+        chatIds: ["A", "W"],
+        place: { kind: "agent", botChatId: destination },
+      });
+      const answer = change.responseSchema.parse({
+        stopped: { reason, connections: [] },
+        results: [
+          { chatId: "A", status: "refused", reason, connections: [] },
+          { chatId: "W", status: "not-tried" },
+        ],
+        undo: null,
+      });
+      expect(roleChangeResultsFor(["A", "W"], answer)).toEqual([
+        { chatId: "A", status: "refused", reason, connections: [] },
+        { chatId: "W", status: "not-tried" },
+      ]);
+      expect(roleChangeResultsFor(["W", "A"], answer)).toEqual([
+        { chatId: "W", status: "not-tried" },
+        { chatId: "A", status: "refused", reason, connections: [] },
+      ]);
+    }
+  });
+
+  it("round trips the supported role pairs", () => {
     const supported = {
       kind: "supported",
       changes: [
         { from: "agent", to: "bot" },
         { from: "agent", to: "agent" },
         { from: "bot", to: "agent" },
+        { from: "agent", to: "thread" },
+        { from: "thread", to: "agent" },
+        { from: "thread", to: "thread" },
       ],
       undo: true,
     };
     expect(
       preview.responseSchema.parse(JSON.parse(JSON.stringify(supported))),
     ).toEqual(supported);
-    const stopped = {
-      kind: "change",
-      mark: null,
-      maxChats: 200,
-      stopped: {
-        reason: "connected",
-        connections: [{ provider: "slack", kind: "channel" }],
-      },
-      chats: [
-        {
-          chatId: "chat-1",
-          status: "refused",
-          reason: "connected",
-          connections: [{ provider: "slack", kind: "channel" }],
-        },
-      ],
-    };
-    expect(preview.responseSchema.parse(stopped)).toEqual(stopped);
-  });
-
-  it("round trips the three nonnegative integer counts and refuses negative or fractional counts", () => {
-    const result = {
-      chatId: "chat-1",
-      status: "can-change",
-      workers: 2,
-      threadsToBots: 3,
-      threadsKept: 4,
-    };
-    const answer = {
-      kind: "change",
-      mark: "mark-1",
-      maxChats: 200,
-      stopped: null,
-      chats: [result],
-    };
-    expect(
-      preview.responseSchema.parse(JSON.parse(JSON.stringify(answer))),
-    ).toEqual(answer);
-    for (const field of ["workers", "threadsToBots", "threadsKept"] as const) {
-      expect(
-        preview.responseSchema.safeParse({
-          ...answer,
-          chats: [{ ...result, [field]: -1 }],
-        }).success,
-      ).toBe(false);
-      expect(
-        preview.responseSchema.safeParse({
-          ...answer,
-          chats: [{ ...result, [field]: 1.5 }],
-        }).success,
-      ).toBe(false);
-    }
   });
 
   it("keeps the new requests distinct from both reparent versions and preserves reparent 1.0 to 1.1", () => {
@@ -310,32 +701,25 @@ describe("chat role change registered contracts", () => {
     expect(reparent.latestMinor).toBe(1);
     expect(reparent10.requestSchema.safeParse(validChange).success).toBe(false);
     expect(reparent11.requestSchema.safeParse(validChange).success).toBe(false);
-    expect(
-      preview.requestSchema.safeParse({
-        epicId: "epic-1",
-        chatId: "chat-1",
-        newParentId: "bot-1",
-      }).success,
-    ).toBe(false);
-    expect(
-      change.requestSchema.safeParse({
-        epicId: "epic-1",
-        chatId: "chat-1",
-        newParentId: "bot-1",
-      }).success,
-    ).toBe(false);
-    const legacyRequest = {
+    const oldRequest = {
       epicId: "epic-1",
       chatId: "chat-1",
       newParentId: null,
     };
-    expect(reparent10.requestSchema.parse(legacyRequest)).toEqual(
-      legacyRequest,
-    );
-    const upgrade = reparent.versions[1].upgradeFromPreviousVersion;
-    expect(upgrade?.upgradeRequest(legacyRequest)).toEqual(legacyRequest);
-    const promoted = { ...legacyRequest, threadAction: "promote" };
-    expect(reparent11.requestSchema.safeParse(promoted).success).toBe(true);
+    expect(preview.requestSchema.safeParse(oldRequest).success).toBe(false);
+    expect(change.requestSchema.safeParse(oldRequest).success).toBe(false);
+    expect(reparent10.requestSchema.parse(oldRequest)).toEqual(oldRequest);
+    expect(
+      reparent.versions[1].upgradeFromPreviousVersion?.upgradeRequest(
+        oldRequest,
+      ),
+    ).toEqual(oldRequest);
+    expect(
+      reparent11.requestSchema.safeParse({
+        ...oldRequest,
+        threadAction: "promote",
+      }).success,
+    ).toBe(true);
     expect(reparent11.responseSchema.parse({ updated: true })).toEqual({
       updated: true,
     });

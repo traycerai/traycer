@@ -25,19 +25,25 @@ export const CHAT_ROLE_CHANGE_MAX_CHATS = 200;
  * refusal without a cause.
  */
 export const CHAT_ROLE_CHANGE_REASONS = [
-  /** The caller may not change this chat, or this host holds no such chat. */
+  /**
+   * The caller may not change this chat or give chats to that bot, or this
+   * host holds no such chat.
+   */
   "not-allowed",
   /** It is working, a question in it waits, or messages are queued. */
   "busy",
-  /** The chat belongs to another computer. */
+  /** The chat belongs to another computer. Stops the whole request. */
   "on-another-computer",
-  /** A channel or a trigger uses the bot; `connections` names them. */
+  /**
+   * A channel or a trigger uses the bot; `connections` names them. Stops the
+   * whole request.
+   */
   "connected",
-  /** The host could not find out whether something uses the bot. */
+  /** The host could not find out whether something uses the bot. Refused alone. */
   "connections-not-checked",
   /** It holds a conversation from another service; `connections` names it. */
   "outside-conversation",
-  /** The chat, or one under it, has no role yet. */
+  /** The chat, one that would change with it, or the chosen bot has no role yet. */
   "not-updated",
   /** The task's chats are being given their roles now. */
   "update-running",
@@ -47,17 +53,23 @@ export const CHAT_ROLE_CHANGE_REASONS = [
   /** The chosen chat is a worker or a thread. */
   "not-a-bot",
   /**
-   * The chosen bot is the chat itself or stands below it: no chat may become
-   * its own parent, directly or through others.
+   * The chosen bot stands below a picked chat: no chat may become its own
+   * parent, directly or through others. Stops the whole request.
    */
   "under-itself",
   /** The assistant's task keeps its chats as they are. */
   "assistant",
   /** The mark no longer fits, or a chat was changed after the change to undo. */
   "changed-since-asked",
-  /** One picked chat's change would also write another, or the chosen bot. */
+  /**
+   * The chosen bot is itself picked, or one picked chat's change would also
+   * write another picked chat. Stops the whole request.
+   */
   "picked-together",
-  /** More chats, picked or written along with them, than this host takes. */
+  /**
+   * More chats, picked or written along with them, than this host takes. Stops
+   * the whole request.
+   */
   "too-many",
   /** A thread can become a bot, or a worker or thread of its own bot only. */
   "thread-stays-in-bot",
@@ -78,6 +90,15 @@ export const chatRolePlaceSchema = lazySchema(() =>
 );
 export type ChatRolePlace = z.infer<typeof chatRolePlaceSchema>;
 
+function namesEachChatOnce(
+  rows: ReadonlyArray<{ readonly chatId: string }>,
+): boolean {
+  return new Set(rows.map((row) => row.chatId)).size === rows.length;
+}
+const REPEATED_CHAT = {
+  message: "A role change answer names each chat id once.",
+};
+
 const pickedChatsShape = {
   epicId: lazySchema(() => z.string().min(1)),
   /** Judged by how things stood before the request: the order never matters. */
@@ -94,13 +115,22 @@ const pickedChatsShape = {
 };
 
 /**
- * Stands for all an answer was based on: the caller, the host, this very task
- * (not a later one under its id), the place asked for, and each picked chat,
- * the chosen bot and every chat the change would write, with its owner and the
- * revision of its place. Not the place itself: a chat that left and came back
- * no longer fits. Only the host that made it reads it.
+ * Stands for all an answer was based on: the person who asked, the host, this
+ * very task (not a later one under its id), the place asked for, and each
+ * picked chat, the chosen bot and every chat the change would write, with its
+ * owner and the revision of its place. Not the place itself: a chat that left
+ * and came back no longer fits. What the request itself has written does not
+ * count against it. Only the host that made it reads it.
  */
 const markSchema = lazySchema(() => z.string().min(1).max(256));
+
+/**
+ * Stands for one change that is stored: the person who made it, the host, this
+ * very task, the place asked for, and every chat it wrote, with its owner, the
+ * place it had and the revision of the place it got. Good only for that
+ * person, on any of their devices, and only while each of those revisions
+ * still stands. What an undo itself put back does not count against it.
+ */
 const undoIdSchema = lazySchema(() => z.string().min(1).max(256));
 
 const refusalShape = {
@@ -119,21 +149,51 @@ const refusalShape = {
 };
 
 /**
- * Why nothing of the request can be, or was, written: a connection on any
- * picked chat (looked for on all of them before the first write, a busy one
- * included), chats picked together, chats of several computers, too many, or a
- * cause that is no single chat's. `null` when each chat was judged for itself.
+ * Why nothing of the request can be, or was, written, whatever the order its
+ * chats are in. A connection, a circle, chats picked together, chats of
+ * several computers and too many stop it, and so does a cause that is no
+ * single chat's, such as an archived bot. All of it is looked for, on a busy
+ * chat too, before the first write. A chat the stop is about is `refused` with
+ * the reason; a cause that is no single chat's refuses them all.
+ *
+ * `null` when each chat was judged for itself: in a change, a busy one, or one
+ * that got a connection after the first write, is refused alone.
  */
 const stoppedSchema = lazySchema(() => z.object(refusalShape).nullable());
 
+const chatCountSchema = lazySchema(() => z.number().int().nonnegative());
+
+/** What changes along with one chat. Zero where it does not apply. */
+const alongShape = {
+  /**
+   * Workers under it at any depth that are not archived, as the list counts
+   * them. Archived ones go along uncounted.
+   */
+  workers: chatCountSchema,
+  /**
+   * Threads right under a bot that stops being one, without the archived ones:
+   * each becomes a bot of its own and keeps the threads under it.
+   */
+  threadsToBots: chatCountSchema,
+  /** The archived ones among those threads: each becomes an archived bot. */
+  archivedThreadsToBots: chatCountSchema,
+  /**
+   * Threads right under a thread that becomes a worker: they stay threads and
+   * move up, right under their bot. Archived ones move uncounted. Zero for a
+   * thread that becomes a bot, which keeps its threads.
+   */
+  threadsMovedUp: chatCountSchema,
+};
+
 /**
- * - `supported`: which changes this computer can make. It holds for one
- *   connection: a client asks again after each reconnect.
+ * - `supported`: which changes this computer can make in this task. It holds
+ *   for one connection: a client asks again after each reconnect, and drops an
+ *   answer that belongs to the connection before.
  * - `change`: what one change would do.
  */
 export const previewChatRoleChangeRequestSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("supported") }),
+    z.object({ kind: z.literal("supported"), epicId: z.string().min(1) }),
     z.object({ kind: z.literal("change"), ...pickedChatsShape }),
   ]),
 );
@@ -141,57 +201,57 @@ export type PreviewChatRoleChangeRequest = z.infer<
   typeof previewChatRoleChangeRequestSchema
 >;
 
-/** Answers with the `kind` that was asked. */
+/** Answers with the `kind` that was asked. {@link roleChangePreviewFor} reads it. */
 export const previewChatRoleChangeResponseSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("supported"),
-      /** From `agent` to `agent` is a worker going to another bot. */
+      /**
+       * The two roles say it all: `agent` to `agent` is a worker going to
+       * another bot, a `bot` or an `agent` can become a thread of any bot, and
+       * a `thread` can become a worker or a thread of its own bot only.
+       */
       changes: z.array(z.object({ from: chatKindSchema, to: chatKindSchema })),
       undo: z.boolean(),
     }),
-    z.object({
-      kind: z.literal("change"),
-      /** What `epic.changeChatRole` must send back; `null` when stopped. */
-      mark: markSchema.nullable(),
-      /** The most chats this host takes in one request. */
-      maxChats: z.number().int().positive().max(CHAT_ROLE_CHANGE_MAX_CHATS),
-      stopped: stoppedSchema,
-      /** One entry per picked chat. */
-      chats: z.array(
-        z.discriminatedUnion("status", [
-          z.object({
-            chatId: z.string().min(1),
-            status: z.literal("can-change"),
-            /**
-             * Workers under it at any depth that are not archived, as the list
-             * counts them. Archived ones go along uncounted.
-             */
-            workers: z.number().int().nonnegative(),
-            /**
-             * Threads right under a bot that stops being one, archived ones
-             * included: each becomes a bot and keeps the threads under it.
-             */
-            threadsToBots: z.number().int().nonnegative(),
-            /**
-             * Threads right under a thread, archived ones included, which stay
-             * threads: with it, or right under their bot when it becomes a
-             * worker.
-             */
-            threadsKept: z.number().int().nonnegative(),
-          }),
-          z.object({
-            chatId: z.string().min(1),
-            status: z.literal("already-there"),
-          }),
-          z.object({
-            chatId: z.string().min(1),
-            status: z.literal("refused"),
-            ...refusalShape,
-          }),
-        ]),
+    z
+      .object({
+        kind: z.literal("change"),
+        epicId: z.string().min(1),
+        /** What `epic.changeChatRole` must send back; `null` when stopped. */
+        mark: markSchema.nullable(),
+        /** The most chats this host takes in one request. */
+        maxChats: z.number().int().positive().max(CHAT_ROLE_CHANGE_MAX_CHATS),
+        stopped: stoppedSchema,
+        /** One entry per picked chat, judged for itself also when stopped. */
+        chats: z
+          .array(
+            z.discriminatedUnion("status", [
+              z.object({
+                chatId: z.string().min(1),
+                status: z.literal("can-change"),
+                ...alongShape,
+              }),
+              z.object({
+                chatId: z.string().min(1),
+                status: z.literal("already-there"),
+              }),
+              z.object({
+                chatId: z.string().min(1),
+                status: z.literal("refused"),
+                ...refusalShape,
+              }),
+            ]),
+          )
+          .max(CHAT_ROLE_CHANGE_MAX_CHATS)
+          .refine(namesEachChatOnce, REPEATED_CHAT),
+      })
+      .refine(
+        (answer) => (answer.mark === null) === (answer.stopped !== null),
+        {
+          message: "A preview has a mark exactly when it is not stopped.",
+        },
       ),
-    }),
   ]),
 );
 export type PreviewChatRoleChangeResponse = z.infer<
@@ -199,15 +259,19 @@ export type PreviewChatRoleChangeResponse = z.infer<
 >;
 
 /**
- * `requestId` is made once per press and sent again unchanged when the answer
- * was lost. The host keeps each request's results through a restart: it
- * answers an id it knows with them and writes only what that request had left
- * to do, and refuses the id with any other content. It settles an earlier
- * request whose result it does not know before it takes a new id for the same
- * chats.
+ * `requestId` is made once per press and sent again unchanged until its answer
+ * arrives; only then may a client make a new one for the same chats. The host
+ * keeps each request's results through a restart. It answers an id it knows,
+ * from the same person and for the same task, with those results, writing only
+ * what that request had left to do, and refuses the id with any other content.
+ * It settles an earlier request whose result it does not know before it takes
+ * a new id for the same chats.
  *
- * An `undo` is refused as a whole once any chat its change wrote was changed
- * again, even back to the same place. A successful one uses the undo id up.
+ * An `undo` puts back the places its change wrote, not approvals that ended or
+ * sharing that became narrower. It is stopped as a whole once what its undo id
+ * stands for no longer holds, and while any of its chats is busy; after the
+ * latter it can be tried again. The id is used up when everything is back: the
+ * same request id still gets its results, a new one gets `undo-over`.
  */
 export const changeChatRoleRequestSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -233,7 +297,7 @@ export type ChangeChatRoleRequest = z.infer<typeof changeChatRoleRequestSchema>;
  * - `changed`: done, and stored on that computer.
  * - `already-there`: nothing to do. Ends no approvals and earns no undo.
  * - `refused`: nothing was written for this chat.
- * - `not-tried`: another chat stopped the whole request.
+ * - `not-tried`: another chat stopped the whole request: only with `stopped`.
  * - `not-known`: the host cannot say whether it was stored. The reader shows
  *   where the chat is now.
  */
@@ -251,27 +315,95 @@ const chatRoleChangeResultSchema = lazySchema(() =>
   ]),
 );
 
+export type ChatRoleChangeResult = z.infer<typeof chatRoleChangeResultSchema>;
+
+/** {@link roleChangeResultsFor} reads it. */
 export const changeChatRoleResponseSchema = lazySchema(() =>
-  z.object({
-    stopped: stoppedSchema,
-    /**
-     * One per chat of the request, also when it was stopped. For an undo, one
-     * per chat it covers: none when the host no longer knows the undo. A
-     * reader takes a chat that is missing here as `not-known`.
-     */
-    results: z.array(chatRoleChangeResultSchema),
-    /**
-     * Takes back all that `changed` here, until `until` (epoch milliseconds).
-     * `null` when nothing changed, this was an undo, or the host has no undo.
-     */
-    undo: z
-      .object({ undoId: undoIdSchema, until: z.number().int().nonnegative() })
-      .nullable(),
-  }),
+  z
+    .object({
+      stopped: stoppedSchema,
+      /**
+       * One per chat of the request, also when it was stopped. For an undo,
+       * one per chat it covers: none when the host no longer knows the undo.
+       */
+      results: z
+        .array(chatRoleChangeResultSchema)
+        .max(CHAT_ROLE_CHANGE_MAX_CHATS)
+        .refine(namesEachChatOnce, REPEATED_CHAT),
+      /**
+       * Takes back all that `changed` here, until `until` (epoch
+       * milliseconds). `null` when nothing is known to be changed, this was an
+       * undo, or the host has no undo.
+       */
+      undo: z
+        .object({ undoId: undoIdSchema, until: z.number().int().nonnegative() })
+        .nullable(),
+    })
+    .superRefine((answer, context) => {
+      const has = (status: string) =>
+        answer.results.some((result) => result.status === status);
+      if (answer.stopped !== null && has("changed"))
+        context.addIssue({
+          code: "custom",
+          message: "A stopped request changed nothing.",
+        });
+      if (answer.stopped === null && has("not-tried"))
+        context.addIssue({
+          code: "custom",
+          message: "A chat is left untried only when the request is stopped.",
+        });
+      if (answer.undo !== null && !has("changed"))
+        context.addIssue({
+          code: "custom",
+          message: "An undo needs a change to take back.",
+        });
+    }),
 );
 export type ChangeChatRoleResponse = z.infer<
   typeof changeChatRoleResponseSchema
 >;
+
+/**
+ * The answer to a `change` preview, as a caller may use it: for the task and
+ * exactly the chats of its request. `null` otherwise, which the caller treats
+ * as a failed read. The schema alone cannot check this, since it does not see
+ * the request.
+ */
+export function roleChangePreviewFor(
+  request: Extract<PreviewChatRoleChangeRequest, { kind: "change" }>,
+  answer: PreviewChatRoleChangeResponse,
+): Extract<PreviewChatRoleChangeResponse, { kind: "change" }> | null {
+  if (answer.kind !== "change" || answer.epicId !== request.epicId) return null;
+  const named = new Set(answer.chats.map((chat) => chat.chatId));
+  return named.size === request.chatIds.length &&
+    request.chatIds.every((id) => named.has(id))
+    ? answer
+    : null;
+}
+
+/**
+ * One result per chat of `chatIds`, in their order: the chats of the change,
+ * or for an undo the ones its change had `changed`. A chat the answer leaves
+ * out is `not-known`, or `not-tried` when the request was stopped and so wrote
+ * nothing. An answer that names any other chat is no answer to this request:
+ * all are `not-known`.
+ */
+export function roleChangeResultsFor(
+  chatIds: readonly string[],
+  answer: ChangeChatRoleResponse,
+): readonly ChatRoleChangeResult[] {
+  const byId = new Map(answer.results.map((row) => [row.chatId, row]));
+  const foreign = answer.results.some((row) => !chatIds.includes(row.chatId));
+  return chatIds.map((chatId) => {
+    if (foreign) return { chatId, status: "not-known" };
+    return (
+      byId.get(chatId) ?? {
+        chatId,
+        status: answer.stopped === null ? "not-known" : "not-tried",
+      }
+    );
+  });
+}
 
 export const epicPreviewChatRoleChangeV10 = defineRpcContract({
   method: "epic.previewChatRoleChange",

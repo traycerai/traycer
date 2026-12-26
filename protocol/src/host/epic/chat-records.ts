@@ -594,9 +594,9 @@ export type {
  *   message it was branched from (`anchorMessageId`, `anchorAt`). Set when the
  *   chat is created; a person can change it later.
  * - `chatKind`: {@link chatKindSchema}, set when the chat is created; a person
- *   can change it later (`epic.changeChatRole`). Absent on a chat created where
- *   the kind could not be stored, and on every chat created before the field
- *   existed.
+ *   can change it later (`epic.changeChatRole`). Absent until the chat's host
+ *   states it, such as on a chat from before the field existed whose role has
+ *   not been worked out yet.
  * - `oldHistory`: {@link chatOldHistorySchema}. Absent when the chat's host
  *   stated nothing about it.
  */

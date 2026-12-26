@@ -7,6 +7,7 @@ import {
 } from "@traycer/protocol/framework/ws-protocol";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
+import { roleChangeResultsFor } from "@traycer/protocol/host/epic/chat-role-change";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import { MutableBearerLease } from "../../auth/bearer-source";
@@ -175,7 +176,7 @@ describe("chat role change partial support", () => {
         method,
         params:
           method === "epic.previewChatRoleChange"
-            ? { kind: "supported" }
+            ? { kind: "supported", epicId: "epic-1" }
             : undoRequest,
         requiredHostMethodVersion: null,
         openAck: oldHost,
@@ -215,12 +216,13 @@ describe("chat role change partial support", () => {
     const ask = await sendOnFreshSocket({
       ...rig,
       method: "epic.previewChatRoleChange",
-      params: { kind: "supported" },
+      params: { kind: "supported", epicId: "epic-1" },
       requiredHostMethodVersion: null,
       openAck: ack({ "epic.previewChatRoleChange": { major: 1, minor: 0 } }),
     });
     const request = await ask.socket.nextRequest();
     expect(request.method).toBe("epic.previewChatRoleChange");
+    expect(request.params).toEqual({ kind: "supported", epicId: "epic-1" });
     answer(ask.socket, request, {
       kind: "supported",
       changes: [],
@@ -348,5 +350,52 @@ describe("chat role change partial support", () => {
     });
     answer(socket, request, { updated: true });
     await expect(pending).resolves.toEqual({ updated: true });
+  });
+
+  it("fills an omitted chat result as not-known after the real Change call", async () => {
+    const rig = makeClient(hostRpcRegistry);
+    const requiredHostMethodVersion = {
+      method: "epic.previewChatRoleChange",
+      version: { major: 1, minor: 0 },
+    } as const;
+    const { socket, pending } = await sendOnFreshSocket({
+      ...rig,
+      method: "epic.changeChatRole",
+      params: {
+        kind: "change",
+        epicId: "epic-1",
+        chatIds: ["chat-1", "chat-2"],
+        place: { kind: "bot" },
+        requestId: "123e4567-e89b-42d3-a456-426614174000",
+        mark: "mark-1",
+      },
+      requiredHostMethodVersion,
+      openAck: ack({
+        "epic.previewChatRoleChange": { major: 1, minor: 0 },
+        "epic.changeChatRole": { major: 1, minor: 0 },
+      }),
+    });
+    const request = await socket.nextRequest();
+    expect(request.method).toBe("epic.changeChatRole");
+    expect(request.params).toEqual({
+      kind: "change",
+      epicId: "epic-1",
+      chatIds: ["chat-1", "chat-2"],
+      place: { kind: "bot" },
+      requestId: "123e4567-e89b-42d3-a456-426614174000",
+      mark: "mark-1",
+    });
+    const partial = {
+      stopped: null,
+      results: [{ chatId: "chat-1", status: "changed" }],
+      undo: null,
+    };
+    answer(socket, request, partial);
+    const response = await pending;
+    expect(response).toEqual(partial);
+    expect(roleChangeResultsFor(["chat-1", "chat-2"], response)).toEqual([
+      { chatId: "chat-1", status: "changed" },
+      { chatId: "chat-2", status: "not-known" },
+    ]);
   });
 });

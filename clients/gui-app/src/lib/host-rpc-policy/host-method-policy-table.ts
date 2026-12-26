@@ -1396,7 +1396,9 @@ export const HOST_METHOD_POLL_TABLE = {
   // Optional host capability, read-only: what a role change would do. Never
   // polled: asked when a person opens the choice, and again after a reconnect.
   "epic.previewChatRoleChange": { ...LATEST_SCHEDULING, poll: null },
-  // Changing a chat's role writes chats, and an undo must follow its change.
+  // Changing a chat's role writes chats. An undo follows its change by the
+  // undo id in the answer, not by this queue: requests with other parameters
+  // do not wait for each other.
   "epic.changeChatRole": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
