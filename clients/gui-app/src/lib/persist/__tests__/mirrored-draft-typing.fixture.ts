@@ -125,3 +125,36 @@ export async function openTwoWindows(before: JsonContent | null) {
     },
   };
 }
+
+export const TYPED_ON = [
+  {
+    how: "on in a new draft's only word",
+    before: null,
+    other: lines("hello"),
+    typed: lines("helloworld"),
+  },
+  {
+    how: "on in the last word of an older draft",
+    before: lines("hello world"),
+    other: lines("hello world local"),
+    typed: lines("hello world locally"),
+  },
+  {
+    how: "a new line",
+    before: lines("hello"),
+    other: lines("hello world"),
+    typed: lines("hello world", "and more"),
+  },
+  {
+    how: "the same word again before it",
+    before: null,
+    other: lines("hello"),
+    typed: lines("hellohello"),
+  },
+  {
+    how: "the same line again above it",
+    before: lines("before"),
+    other: lines("hello"),
+    typed: lines("hello", "hello"),
+  },
+];
