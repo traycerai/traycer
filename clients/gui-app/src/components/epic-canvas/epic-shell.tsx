@@ -1,3 +1,5 @@
+import { FirstChatScope } from "./first-chat-wait";
+import { FirstCanvasFallback } from "./first-canvas-fallback";
 /**
  * Canvas-only since the sidebar hoist: the left sidebar is ONE app-level
  * instance mounted by the `/epics` layout route (`epic-sidebar-column.tsx`),
@@ -10,9 +12,21 @@ import { DashboardDraftedRequests } from "@/components/factory-dashboard/changes
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  mayActivateTilePane,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { use, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import {
+  use,
+  useRef,
+  type MouseEvent,
+  type PointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import { OnActiveEpicSurface } from "@/components/epic-tabs/epic-surface-route";
 import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import { displayTaskStore } from "@/lib/perf/open-timing";
@@ -27,7 +41,7 @@ import {
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
+
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
@@ -84,6 +98,7 @@ export function EpicShell(props: EpicShellProps) {
   const presentation = use(EpicSessionPresentationContext);
   const { failure, successor, readOnly } = epicShellPresentation(presentation);
   // A restart can take the entire canvas out through the session gate.
+  const press = useSavedTabPress(tabId);
   const [editorFocusScope] = useState(createEditorFocusScope);
   useEffect(() => editorFocusScope.clear, [editorFocusScope]);
   const snapshotLoaded = useMaybeEpicStore(
@@ -123,41 +138,55 @@ export function EpicShell(props: EpicShellProps) {
     <div
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
       data-testid="epic-shell"
+      {...press}
       data-epic-shell-root="true"
       data-epic-id={epicId}
       data-session-ready={sessionReady ? "true" : "false"}
     >
-      <WorkspaceFileIconSpriteSheet />
-      {prewarms ? (
-        <EpicShellPrewarm
-          epicId={epicId}
-          tabId={tabId}
-          sessionReady={sessionReady}
-          snapshotLoaded={snapshotLoaded}
-          openingHostId={openingHostId}
-        />
-      ) : null}
-      {/* A first open or a move can keep trying past its deadline. Keep the
+      <FirstChatScope
+        epicId={epicId}
+        tabId={tabId}
+        enabled={
+          !snapshotFailed &&
+          failure === null &&
+          successor === null &&
+          !hasActiveHandoff &&
+          firstChatId === null &&
+          !holdsOpening
+        }
+      >
+        <WorkspaceFileIconSpriteSheet />
+        {prewarms ? (
+          <EpicShellPrewarm
+            epicId={epicId}
+            tabId={tabId}
+            sessionReady={sessionReady}
+            snapshotLoaded={snapshotLoaded}
+            openingHostId={openingHostId}
+          />
+        ) : null}
+        {/* A first open or a move can keep trying past its deadline. Keep the
           editor reachable beside the delay and recovery actions. A failure
           overlays the mounted body so Retry preserves every tile's draft,
           editor state and scroll position. The full-bleed fallback handles
           an ordinary open that has no session body to preserve. */}
-      {sessionReady || (openingFirstChat && failure === null) ? (
-        <>
-          <EpicShellSessionBody
-            editorFocusScope={editorFocusScope}
-            epicId={epicId}
-            tabId={tabId}
-            readOnly={readOnly}
-            blockAll={failure !== null}
-            sessionReady={sessionReady}
-          />
-          <EpicRepointOverlays successor={successor} failure={failure} />
-        </>
-      ) : (
-        <EpicShellFallback failure={failure} successor={successor} />
-      )}
-      <DisplayedTaskStore tabId={tabId} />
+        {sessionReady || (openingFirstChat && failure === null) ? (
+          <>
+            <EpicShellSessionBody
+              editorFocusScope={editorFocusScope}
+              epicId={epicId}
+              tabId={tabId}
+              readOnly={readOnly}
+              blockAll={failure !== null}
+              sessionReady={sessionReady}
+            />
+            <EpicRepointOverlays successor={successor} failure={failure} />
+          </>
+        ) : (
+          <EpicShellFallback failure={failure} successor={successor} />
+        )}
+        <DisplayedTaskStore tabId={tabId} />
+      </FirstChatScope>
     </div>
   );
 }
@@ -339,7 +368,7 @@ function EpicShellFallback(props: {
             className="canvas-token-scope relative h-full min-h-0 w-full overflow-hidden bg-canvas text-canvas-foreground"
             data-testid="tile-canvas-loading"
           >
-            <CanvasSkeleton />
+            <FirstCanvasFallback />
           </div>
         }
       />
@@ -561,4 +590,76 @@ function EpicOlderHostCard(props: {
       </div>
     </div>
   );
+}
+
+// A replacement strip can mount between pointerdown and pointerup. Browsers
+// then omit the click. Transfer only a stationary press on the very same
+// control, in this shell, when the original control has been removed.
+function useSavedTabPress(tabId: string) {
+  // A pane claims the pointer before its tab takes focus and handles the
+  // click. A refused save must consume all three, even if the strip remounts.
+  const refused = useRef(false);
+  function consumeRefusedClick(event: MouseEvent<HTMLDivElement>) {
+    if (!refused.current || event.detail === 0) return;
+    refused.current = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  const press = useRef<{
+    node: HTMLElement;
+    pointer: number;
+    x: number;
+    y: number;
+    id: string;
+    close: boolean;
+  } | null>(null);
+  return {
+    onClickCapture: consumeRefusedClick,
+    onAuxClickCapture: consumeRefusedClick,
+    onPointerDownCapture(event: PointerEvent<HTMLDivElement>) {
+      press.current = null;
+      refused.current = false;
+      if (!(event.target instanceof Element)) return;
+      const group =
+        event.target.closest<HTMLElement>("[data-group-id]")?.dataset.groupId;
+      if (group && !mayActivateTilePane(tabId, group)) {
+        refused.current = true;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (event.button !== 0) return;
+      const node = event.target.closest<HTMLElement>("[data-saved-tab]");
+      const id = node?.dataset.tabId;
+      if (node && id)
+        press.current = {
+          node,
+          id,
+          pointer: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          close: !!event.target.closest("button"),
+        };
+    },
+    onPointerCancelCapture() {
+      refused.current = false;
+      press.current = null;
+    },
+    onPointerUpCapture(event: PointerEvent<HTMLDivElement>) {
+      const down = press.current;
+      press.current = null;
+      if (
+        !down ||
+        down.pointer !== event.pointerId ||
+        down.node.isConnected ||
+        Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4 ||
+        !(event.target instanceof Element)
+      )
+        return;
+      const node = event.target.closest<HTMLElement>("[data-tab-id]");
+      const close = event.target.closest("button");
+      if (node?.dataset.tabId === down.id && down.close === !!close)
+        (close ?? node).click();
+    },
+  };
 }

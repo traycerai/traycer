@@ -87,7 +87,7 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     await importOriginal<typeof import("@/stores/epics/canvas/store")>();
   const canvasStore = {
     renameTab: () => undefined,
-    applyNestedRouteFocus: () => undefined,
+    applyNestedRouteFocus: () => true,
     closeCanvasTab: () => undefined,
     retireSeededOpenerPane: () => undefined,
     closedTilePayloadsByTabId: {},

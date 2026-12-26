@@ -308,7 +308,7 @@ const testState = vi.hoisted<TestState>(() => ({
   toastCalls: [],
   canvasStore: {
     renameTab: vi.fn(),
-    applyNestedRouteFocus: vi.fn(),
+    applyNestedRouteFocus: vi.fn(() => true),
     closeCanvasTab: vi.fn(),
     replaceArtifactTileInTab: vi.fn(),
     selfDeletedArtifactIds: new Set<string>(),
@@ -1337,6 +1337,47 @@ describe("useEpicRouteSynchronization", () => {
           }) as EpicCanvasTileRef,
         }),
       );
+    });
+  });
+
+  it("replaces a refused Back destination with the current selection", async () => {
+    testState.nestedFocusEnabled = true;
+    setSinglePaneCanvas(
+      "pane-current",
+      [
+        specTile("artifact-a", "tile-a", "Artifact A"),
+        specTile("artifact-b", "tile-b", "Artifact B"),
+      ],
+      "tile-a",
+    );
+
+    vi.mocked(testState.canvasStore.applyNestedRouteFocus).mockReturnValueOnce(
+      false,
+    );
+    renderHook(
+      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+      {
+        initialProps: {
+          epicId: EPIC_ID,
+          tabId: TAB_ID,
+          focusedAt: undefined,
+          focusArtifactId: undefined,
+          focusAgentPublicId: undefined,
+          focusThreadId: undefined,
+          focusPaneId: "pane-current",
+          focusTileInstanceId: "tile-b",
+        },
+      },
+    );
+
+    await waitFor(() => expect(testState.navigate).toHaveBeenCalledOnce());
+    const options = lastNavigateOptions();
+    expect(options).toMatchObject({ replace: true });
+    const search = options.search;
+    if (!isSearchUpdater(search)) throw new Error("expected route updater");
+    expect(search({})).toMatchObject({
+      focusPaneId: "pane-current",
+      focusTileInstanceId: "tile-a",
     });
   });
 

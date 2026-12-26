@@ -231,6 +231,209 @@ describe("text typed before the chat's host answers", () => {
     expect(keys.takeStartupKeys(TILE, USER, answers.tabHostId)).toBeNull();
   });
 
+  it.each(["split", "drag", "back"])(
+    "keeps A through a blocked %s, then applies it once",
+    async (action) => {
+      await restoredRecord();
+      const { useEpicCanvasStore } =
+        await import("@/stores/epics/canvas/store");
+      const { pane, group } =
+        await import("@/stores/epics/canvas/__tests__/canvas-test-fixtures");
+      const { viewTabId: tab, tileInstanceId: id } = TILE;
+      const canvas = () => useEpicCanvasStore.getState().canvasByTabId[tab];
+      const original = canvas();
+      assert(original);
+      const other = {
+        id: "chat-b",
+        instanceId: "b",
+        type: "chat" as const,
+        name: "B",
+        hostId: answers.tabHostId,
+      };
+      useEpicCanvasStore.setState({
+        canvasByTabId: {
+          [tab]: {
+            ...original,
+            root: group("g", "horizontal", [
+              pane("pane-1", [id, "b"]),
+              pane("pane-2", []),
+            ]),
+            tilesByInstanceId: { ...original.tilesByInstanceId, b: other },
+          },
+        },
+      });
+      const before = canvas();
+      let claimed = false;
+      const retry = vi.fn(() => true);
+      const save = vi.fn(() => retry);
+      onTestFinished(
+        keys.protectStartupKeys(TILE, {
+          hostId: answers.tabHostId,
+          userId: USER,
+          canSave: () => claimed,
+          save,
+        }),
+      );
+      await userEvent.setup().keyboard("abc");
+      const attempt = () => {
+        const store = useEpicCanvasStore.getState();
+        const args = {
+          sourcePaneId: "pane-1",
+          targetPaneId: "pane-2",
+          tabId: "b",
+        };
+        if (action === "split")
+          store.prepareSplitPaneWithTabFocusTarget(tab, {
+            ...args,
+            position: "right",
+          });
+        else if (action === "drag")
+          store.prepareMoveActiveTabOnTabStripFocusTarget(tab, {
+            ...args,
+            targetIndex: 0,
+          });
+        else
+          store.applyNestedRouteFocus(tab, {
+            paneId: "pane-1",
+            tileInstanceId: "b",
+          });
+      };
+      attempt();
+      expect(canvas()).toBe(before);
+      expect(keys.hasStartupText(TILE)).toBe(true);
+      claimed = true;
+      attempt();
+      expect(canvas()).toBe(before);
+      attempt();
+      expect(canvas()).not.toBe(before);
+      expect(save.mock.calls).toEqual([["abc"]]);
+      expect(retry).toHaveBeenCalledOnce();
+      expect(
+        keys.takeStartupKeys(
+          { ...TILE, chatId: "chat-b", tileInstanceId: "b" },
+          USER,
+          answers.tabHostId,
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it.each(["tab", "preview", "split"])(
+    "does not fall through a refused foreground %s",
+    async (action) => {
+      await restoredRecord();
+      const { executeTileOpen } =
+        await import("@/lib/canvas/tile-open/execute-tile-open");
+      const { useEpicCanvasStore } =
+        await import("@/stores/epics/canvas/store");
+      const { SPEC_A, SPEC_B } =
+        await import("@/stores/epics/canvas/__tests__/canvas-test-fixtures");
+      const tabId = TILE.viewTabId;
+      const paneId = "pane-1";
+      const canvas = () => useEpicCanvasStore.getState().canvasByTabId[tabId];
+      let claimed = false;
+      const retry = vi.fn(() => true);
+      const save = vi.fn(() => retry);
+      onTestFinished(
+        keys.protectStartupKeys(TILE, {
+          hostId: answers.tabHostId,
+          userId: USER,
+          canSave: () => claimed,
+          save,
+        }),
+      );
+      await userEvent.setup().keyboard("abc");
+      const routed = vi.fn();
+      const attempt = (background: boolean) =>
+        executeTileOpen({
+          plan: background
+            ? {
+                kind: "open-in-pane",
+                tabId,
+                paneId,
+                mode: "background",
+                index: null,
+              }
+            : foreground(),
+          node: background ? SPEC_A : SPEC_B,
+          source: "direct_ui",
+          store: useEpicCanvasStore.getState(),
+          navigateNested: (_epicId, _tabId, prepare) => {
+            const target = prepare();
+            if (target) routed(target);
+            return target;
+          },
+          epicId: EPIC,
+          pipOrigin: "manual",
+          provenance: "user",
+          adoptHtmlVersion: false,
+        });
+      function foreground() {
+        if (action === "split")
+          return {
+            kind: "split",
+            tabId,
+            paneId,
+            edge: "right",
+            mode: "permanent",
+          } as const;
+        return {
+          kind: "open-in-pane",
+          tabId,
+          paneId,
+          mode: action === "preview" ? "preview" : "permanent",
+          index: null,
+        } as const;
+      }
+      attempt(true);
+      const before = canvas();
+      assert(before);
+      expect(Object.keys(before.tilesByInstanceId)).toHaveLength(2);
+      expect(attempt(false)).toBeNull();
+      expect(canvas()).toBe(before);
+      expect(keys.hasStartupText(TILE)).toBe(true);
+      claimed = true;
+      expect(attempt(false)).toBeNull();
+      expect(canvas()).toBe(before);
+      expect(routed).not.toHaveBeenCalled();
+      expect(retry).not.toHaveBeenCalled();
+      expect(attempt(false)).not.toBeNull();
+      expect(routed).toHaveBeenCalledOnce();
+      expect(save.mock.calls).toEqual([["abc"]]);
+      expect(retry).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("retains the original draft until a refused navigation save is accepted exactly once", async () => {
+    let claimed = false;
+    const retry = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const save = vi.fn(() => retry);
+    onTestFinished(
+      keys.protectStartupKeys(TILE, {
+        hostId: answers.tabHostId,
+        userId: USER,
+        canSave: () => claimed,
+        save,
+      }),
+    );
+    await userEvent.setup().keyboard("abc");
+    const leave = () =>
+      keys.mayLeaveStartupTile(
+        TILE.viewTabId,
+        (id) => id === TILE.tileInstanceId,
+      );
+    expect(leave()).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+    expect(keys.hasStartupText(TILE)).toBe(true);
+    claimed = true;
+    expect(leave()).toBe(false);
+    expect(keys.hasStartupText(TILE)).toBe(false);
+    expect(leave()).toBe(false);
+    expect(leave()).toBe(true);
+    expect(save.mock.calls).toEqual([["abc"]]);
+    expect(retry).toHaveBeenCalledTimes(2);
+  });
+
   it("requires the interrupted edit to be acknowledged before a later move", async () => {
     const retry = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
     const save = vi.fn(() => retry);

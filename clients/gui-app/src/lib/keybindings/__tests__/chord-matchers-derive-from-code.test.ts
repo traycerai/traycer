@@ -176,7 +176,8 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // layout; Ctrl+N/J/P/K move the opener's list on the letters' labels, as
   // cmdk's own list keys do. A convention, not a registered chord.
   "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 3,
-  "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
+  // Both the saved and live tab strips activate a tab with Enter or Space.
+  "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 4,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
   // ArrowRight moves from a task menu's row to its pin: a named key.
   "gui-app/src/components/epic-canvas/panels/task-action-control.tsx": 1,

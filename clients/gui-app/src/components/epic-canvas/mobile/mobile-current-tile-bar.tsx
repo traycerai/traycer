@@ -159,9 +159,48 @@ function MobileCurrentTileBarBody(
     "min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground";
   const chatId = tileChatId(tile);
   return (
-    <div
-      data-mobile-shell-touch-scope=""
-      className="shrink-0 border-b border-canvas-border/70 bg-canvas"
+    <TileBarFrame
+      pane={onSwitch !== null}
+      content={
+        <>
+          {hasAvatarMenu ? (
+            <BotAvatarMenu
+              epicId={epicId}
+              tile={tile}
+              size="default"
+              align="start"
+            />
+          ) : null}
+          {onSwitch === null ? (
+            <>
+              {icon}
+              <MobileTileTitleField
+                // Per tile: a draft must never commit to the tile selected next.
+                key={tile.instanceId}
+                epicId={epicId}
+                tabId={tabId}
+                tile={tile}
+                title={label.title}
+                terminalControl={label.terminalControl}
+                terminalHostClient={label.terminalHostClient}
+                className={titleClassName}
+              />
+            </>
+          ) : (
+            <PaneTitleButton
+              onSwitch={onSwitch}
+              icon={icon}
+              title={label.title}
+            />
+          )}
+          <div
+            ref={onSlotElement}
+            className="flex shrink-0 items-center gap-1 empty:hidden"
+          />
+          <MobileTileActions {...props} />
+          {props.trailing}
+        </>
+      }
     >
       {/* The `bar` form under the desktop chrome has no phone header to draw
           the task's drawer, which the edge swipe and a comment tap open, so
@@ -179,70 +218,43 @@ function MobileCurrentTileBarBody(
           }
         />
       ) : null}
+    </TileBarFrame>
+  );
+}
+export function TileBarFrame({
+  pane,
+  children,
+  content,
+}: {
+  readonly pane: boolean;
+  readonly children?: ReactNode;
+  readonly content: ReactNode;
+}) {
+  return (
+    <div
+      data-mobile-shell-touch-scope=""
+      className="shrink-0 border-b border-canvas-border/70 bg-canvas"
+    >
+      {children}
       <div
         data-testid={
-          onSwitch === null
-            ? "mobile-current-tile-bar"
-            : "mobile-tile-pane-header"
+          !pane ? "mobile-current-tile-bar" : "mobile-tile-pane-header"
         }
         className="flex min-h-11 w-full items-center gap-2 px-3"
       >
-        {hasAvatarMenu ? (
-          <BotAvatarMenu
-            epicId={epicId}
-            tile={tile}
-            size="default"
-            align="start"
-          />
-        ) : null}
-        {onSwitch === null ? (
-          <>
-            {icon}
-            <MobileTileTitleField
-              // Per tile: a draft must never commit to the tile selected next.
-              key={tile.instanceId}
-              epicId={epicId}
-              tabId={tabId}
-              tile={tile}
-              title={label.title}
-              terminalControl={label.terminalControl}
-              terminalHostClient={label.terminalHostClient}
-              className={titleClassName}
-            />
-          </>
-        ) : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="mobile-tile-title-trigger"
-            // `shrink` undoes the button's own `shrink-0`, and the cap gives a
-            // long name a width to truncate at, so what trails it stays in the
-            // row.
-            className="mr-auto min-w-0 max-w-full shrink justify-start"
-            onClick={onSwitch}
-          >
-            {icon}
-            <span
-              data-testid="mobile-current-tile-title"
-              className={titleClassName}
-            >
-              {label.title}
-            </span>
-          </Button>
-        )}
-        <div
-          ref={onSlotElement}
-          className="flex shrink-0 items-center gap-1 empty:hidden"
-        />
-        <MobileTileActions {...props} />
-        {props.trailing}
+        {content}
       </div>
     </div>
   );
 }
 
-function MobileTileActions(props: MobileCurrentTileBarProps): ReactNode {
+export function MobileTileActions(props: {
+  readonly tabId: string;
+  readonly tile: EpicCanvasTileRef;
+  readonly railEngaged?: boolean | undefined;
+  /** No control in bar mode. Reserve the button while its drawer is unavailable. */
+  readonly onSwitch: (() => void) | null | undefined;
+}): ReactNode {
   const { tabId, tile, onSwitch, railEngaged } = props;
   const rail = useMobileHeaderStore((state) =>
     state.railSlot?.dataset.tabId === tabId ? state.railSlot : null,
@@ -258,6 +270,7 @@ function MobileTileActions(props: MobileCurrentTileBarProps): ReactNode {
           aria-label="Switch tab"
           data-testid="mobile-tile-switch-button"
           className="shrink-0"
+          disabled={onSwitch === undefined}
           onClick={onSwitch}
         >
           <SquareStack aria-hidden="true" />
@@ -293,5 +306,34 @@ function MobileTileTitleField(props: {
       testId="mobile-current-tile-title"
       className={props.className}
     />
+  );
+}
+
+export function PaneTitleButton(props: {
+  readonly onSwitch: (() => void) | undefined;
+  readonly icon: ReactNode;
+  readonly title: string;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-testid="mobile-tile-title-trigger"
+      // `shrink` undoes the button's own `shrink-0`, and the cap gives a
+      // long name a width to truncate at, so what trails it stays in the
+      // row.
+      className="mr-auto min-w-0 max-w-full shrink justify-start disabled:opacity-100"
+      disabled={props.onSwitch === undefined}
+      onClick={props.onSwitch}
+    >
+      {props.icon}
+      <span
+        data-testid="mobile-current-tile-title"
+        className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground"
+      >
+        {props.title}
+      </span>
+    </Button>
   );
 }

@@ -1,6 +1,12 @@
 // First, so that it takes the mocked `useHostBinding` below: loaded from inside
 // the runtime's own mock, through the runtime provider, it would get the real one.
 import "@/hooks/use-write-press";
+import {
+  FirstChatPane,
+  FirstChatScope,
+  FirstChatSurface,
+} from "../first-chat-wait";
+import { useFirstChatPending } from "../first-chat-pending";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { HIDDEN_FLUSH_INTERVAL_MS } from "@/stores/chats/stream-flush-coordinator";
 import { resetPendingHydrationRestoreForTesting } from "@/stores/chats/chat-tab-pending-hydration-restore";
@@ -1626,6 +1632,8 @@ import {
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 import {
   hostRefusesEpicStore,
+  recordHostOlderThanDataRefusal,
+  clearHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
 import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
@@ -10679,6 +10687,124 @@ describe("<ChatTile />", () => {
           .getAttribute("data-wait-began-at"),
       ),
     ).toBe(began + 5_000);
+  });
+
+  function renderWaitingChat(
+    node: typeof CHAT_ARTIFACT & { readonly ownerUserId?: string },
+  ) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    onTestFinished(() => client.clear());
+    function Panel() {
+      return (
+        <span>
+          {useFirstChatPending(EPIC_ID, "tab-test")
+            ? "waiting panel"
+            : "released panel"}
+        </span>
+      );
+    }
+    render(
+      <>
+        <Panel />
+        <FirstChatScope epicId={EPIC_ID} tabId="tab-test" enabled>
+          <FirstChatPane tile={node} paneId="p" engaged />
+        </FirstChatScope>
+        {chatTileProviders(
+          client,
+          <FirstChatSurface instanceId={CHAT_ARTIFACT.instanceId}>
+            <ChatTile
+              node={node}
+              viewTabId={CHAT_TILE_TAB_ID}
+              tileId="pane-test"
+              isActive
+            />
+          </FirstChatSurface>,
+          HOST_ID,
+        )}
+      </>,
+    );
+  }
+
+  it("uncovers a measuring pool snapshot only when the original computer Retry is visible", async () => {
+    poolChatRoutingTestState.enabled = true;
+    poolChatRoutingTestState.directoryEnabled = true;
+    poolChatRoutingTestState.directoryConcluded = true;
+    poolChatRoutingTestState.directoryEntryHostId = HOST_ID;
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.installDeferred();
+    const coldHostEntry = {
+      ...remoteEntry(HOST_ID, null),
+      relayFuseGrace: true,
+    };
+    directoryListTestState.entries = [coldHostEntry];
+    mountColdNamedChatOwner(HOST_ID, true);
+    cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    const address = { hostId: HOST_ID, epicId: EPIC_ID };
+    onTestFinished(resetHostOlderThanDataRefusalsForTests);
+    renderWaitingChat({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+    await advanceLegendListTime(0);
+    const snapshot = poolWindowedSnapshot(undefined);
+    expect(
+      __getChatSessionRegistryForTests()
+        .listHandles()
+        .some((handle) => handle.servingHostId === POOL_HOST_ID),
+    ).toBe(true);
+    act(() => {
+      recordHostOlderThanDataRefusal({
+        ...address,
+        hostVersion: coldHostEntry.version ?? null,
+        now: Date.now(),
+      });
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+      chatHarness.callbacks().onWindowedSnapshot(snapshot);
+    });
+    expect(screen.getByText("Windowed pool message")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByText("waiting panel")).toBeTruthy();
+    act(() => {
+      clearHostOlderThanDataRefusal(address);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByText("released panel")).toBeTruthy();
+  });
+
+  it("uncovers the offline banner when the host stops after the snapshot but before the controls", async () => {
+    directoryListTestState.entries = [
+      {
+        hostId: HOST_ID,
+        label: "Office Mac",
+        kind: "remote",
+        websocketUrl: "wss://office.example.com/rpc",
+        version: "1.0.0",
+        transportDialability: "dialable",
+      },
+    ];
+    const authority = mountTestSelectionAuthority({
+      hosts: [fleetHost(HOST_ID, "remote")],
+      readyComputers: [HOST_ID],
+      pool: "disabled",
+    });
+    poolChatRoutingTestState.authority = authority;
+    renderWaitingChat(CHAT_ARTIFACT);
+    await advanceLegendListTime(0);
+    await screen.findByTestId("chat-tile-preparing");
+    expect(screen.getByText("waiting panel")).toBeTruthy();
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus("closed", null, null, null);
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId("chat-dead-tile-chat-1").textContent).toContain(
+      "Office Mac",
+    );
+    expect(screen.queryByTestId("first-chat-cover")).toBeNull();
+    expect(screen.getByText("released panel")).toBeTruthy();
+    expect(screen.getByTestId("chat-tile").hasAttribute("inert")).toBe(true);
   });
 
   it("names the offline host in the Clone banner over a transcript that has already loaded", async () => {

@@ -1,4 +1,8 @@
 import {
+  FirstChatInstance,
+  useFirstChatHidden,
+} from "@/components/epic-canvas/first-chat-pending";
+import {
   ChatFirstPaintContext,
   ChatReadyForTypingContext,
   useHoldChatPaint,
@@ -552,6 +556,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const caretPlacedRef = useRef(false);
   const startupText = use(ComposerStartupTextContext);
   const preparing = use(ChatFirstPaintContext) !== null;
+  const covered = useFirstChatHidden(use(FirstChatInstance) ?? "");
   const waitingForInput =
     !use(ChatReadyForTypingContext) || startupText?.blocked === true;
   const isActiveRef = useRef(isActive);
@@ -910,7 +915,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   const autofocus = useCallback((): void => {
     if (editor === null || editor.isDestroyed) return;
-    if (preparing || waitingForInput || !isPaneFocusedNow()) return;
+    if (covered || preparing || waitingForInput || !isPaneFocusedNow()) return;
     // Becoming the active composer is not a user gesture. On the installed
     // mobile app that alone must not raise the software keyboard; the explicit
     // focus paths (tapping the composer, restoring a draft, editing a message)
@@ -947,6 +952,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     editor,
     isPaneFocusedNow,
     paneActivationFocusIntent,
+    covered,
     waitingForInput,
     preparing,
   ]);

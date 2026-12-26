@@ -4,6 +4,7 @@ import {
   ChatModelContext,
   useChatModelScope,
 } from "@/components/chat/chat-model-label";
+import { CalmChatWait, ChatRecovery } from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -1703,6 +1704,7 @@ function resolveLiveChatBanner(input: {
   readonly originalComputerRetry: ChatOriginalComputerRetry | null;
 }): {
   readonly banner: ReactNode;
+  readonly offline: boolean;
   readonly retryRowAction: ChatOriginalComputerRetry | null;
 } {
   // A sandbox's one line is its only line: no offline or starting strip
@@ -1719,6 +1721,7 @@ function resolveLiveChatBanner(input: {
       ? input.originalComputerRetry
       : null;
     return {
+      offline: true,
       retryRowAction: null,
       banner: (
         <ChatDeadTileBannerContainer
@@ -1761,6 +1764,7 @@ function resolveLiveChatBanner(input: {
     // announced, remote hosts included. Never offer Clone here -
     // cloning would fork a healthy thread.
     return {
+      offline: false,
       retryRowAction,
       banner: (
         <ChatHostStartingBanner
@@ -1770,7 +1774,7 @@ function resolveLiveChatBanner(input: {
       ),
     };
   }
-  return { retryRowAction, banner: null };
+  return { offline: false, retryRowAction, banner: null };
 }
 
 function LiveChatIdentityMismatchNotice(props: {
@@ -2204,7 +2208,11 @@ function LiveChatTile(props: ChatTileProps) {
   // reads the same answer: a lease that reads dead and offline draws the
   // offline strip and its recovery action while the directory still says the
   // host is reachable.
-  const { banner: deadTileBanner, retryRowAction } = resolveLiveChatBanner({
+  const {
+    banner: deadTileBanner,
+    retryRowAction,
+    offline,
+  } = resolveLiveChatBanner({
     hasSandboxLine: sandbox.line !== null,
     reachabilityStatus: reachability.status,
     lease,
@@ -2282,6 +2290,7 @@ function LiveChatTile(props: ChatTileProps) {
       className="flex h-full min-h-0 flex-col"
       data-node-id={node.id}
     >
+      <ChatRecovery active={offline} />
       {deadTileBanner}
       <ChatTileCatchingUpBanner
         chat={servingKey}
@@ -5131,6 +5140,7 @@ function useChatArrival(
       ...paint,
       loading: paint.waiting ? (
         <>
+          <CalmChatWait active={!access.accessPending} />
           {loading}
           {access.accessPending && access.onRetryAccess ? (
             <Button

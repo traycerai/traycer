@@ -1,7 +1,17 @@
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import {
   legacyProfile,
   providerState,
 } from "@/components/providers/__tests__/profile-pin-fixtures";
+import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import { createFixtureSessionHostClient } from "./chat-tree-fixture-session";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
@@ -14,6 +24,7 @@ import {
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   keepStartupKeys,
+  protectStartupKeys,
   bindStartupKeysToChat,
   bindStartupKeysToAccount,
 } from "@/lib/composer/startup-keys";
@@ -109,6 +120,13 @@ interface UnlabelledClosedDriver {
 
 declare global {
   interface Window {
+    __taskReady?: () => void;
+    __mountTask?: () => void;
+    __counts?: () => number[];
+    __giveHandle?: () => void;
+    __rejectSave?: () => () => (string | number | null)[];
+    __allowSave?: () => void;
+    __readSaved?: () => string;
     __restoreChat?: {
       stop: () => void;
       arrive: () => void;
@@ -127,9 +145,13 @@ declare global {
   }
 }
 
-const EPIC_ID = "epic-unlabelled-closed";
-const CHAT_ID = "chat-unlabelled-closed";
+const options = new URLSearchParams(location.search);
 const OWNER_ID = "owner-unlabelled-closed";
+const EPIC_ID = options.has("fixed")
+  ? assistantTaskIdFor(OWNER_ID)
+  : "epic-unlabelled-closed";
+const CHAT_ID = "chat-unlabelled-closed";
+
 const HOST_ID = "host-unlabelled-closed";
 
 const holdReads = new URLSearchParams(location.search).has("holdReads");
@@ -137,7 +159,7 @@ const directory = Promise.withResolvers<void>();
 const bindings = Promise.withResolvers<void>();
 const folders = Promise.withResolvers<void>();
 const models = Promise.withResolvers<void>();
-const options = new URLSearchParams(location.search);
+
 const restoring = options.has("restore");
 const copy = options.has("copy");
 let claim = () => {};
@@ -155,6 +177,28 @@ if (options.has("typed")) {
     hostId: HOST_ID,
     localDraftOwnerUserId: OWNER_ID,
   });
+  window.__rejectSave = () => {
+    const saved: string[] = [];
+    let retries = 0;
+    protectStartupKeys(tile, {
+      hostId: HOST_ID,
+      userId: OWNER_ID,
+      canSave: () => true,
+      save: (text) => {
+        saved.push(text);
+        return () => {
+          retries++;
+          return true;
+        };
+      },
+    });
+    return () => [
+      useEpicCanvasStore.getState().canvasByTabId[tile.viewTabId]
+        ?.activePaneId ?? null,
+      retries,
+      ...saved,
+    ];
+  };
   let claimed = !options.has("holdClaim");
   function install() {
     protectOwnedStartupText(
@@ -360,7 +404,9 @@ useAuthStore.setState({
   contextMetadata: { userId: OWNER_ID, username: "Owner" },
 });
 
+let sessions = 0;
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+  sessions++;
   stream = callbacks;
   if (restoring) {
     window.__restoreChat = {
@@ -423,7 +469,7 @@ const SESSION = openStoreForTest({
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
-getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
+if (!options.has("arm")) getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
 const NO_REASON: ChatMigrationResult = {
   runId: 1,
@@ -711,6 +757,196 @@ if (options.has("saved")) {
     offset: 0,
   });
 }
+const tabId = "tab-unlabelled-closed";
+const node = {
+  id: CHAT_ID,
+  instanceId: "inst-unlabelled-closed",
+  type: "chat" as const,
+  name: "An older chat",
+  hostId: HOST_ID,
+
+  ...(options.has("known")
+    ? {
+        modelLabel: {
+          key: JSON.stringify([
+            OWNER_ID,
+            OWNER_ID,
+            EPIC_ID,
+            tabId,
+            "inst-unlabelled-closed",
+            CHAT_ID,
+            HOST_ID,
+            HOST_ID,
+            "claude",
+            null,
+            MODEL.slug,
+          ]),
+          label: "Sonnet",
+        },
+      }
+    : {}),
+};
+const tabs = [
+  ...Array.from({ length: options.has("overflow") ? 14 : 0 }, (_, n) => ({
+    ...node,
+    ...(options.has("fixed") && n === 0
+      ? { chatMark: { kind: "bot" as const, appearance: null } }
+      : {}),
+    id: "other-" + String(n),
+    instanceId: "i-" + String(n),
+    name: options.has("pair")
+      ? "The other open conversation with a very long name that exceeds the width of this tile"
+      : "Earlier conversation " + String(n),
+  })),
+  { ...node, chatMark: { kind: "bot" as const, appearance: null } },
+];
+if (options.has("shell")) {
+  window.__allowSave = () => claim();
+  window.__readSaved = () =>
+    JSON.stringify(
+      readComposerDraftSnapshot({ epicId: EPIC_ID, chatId: CHAT_ID }).content,
+    );
+
+  useEpicCanvasStore.setState({
+    tabsById: { [tabId]: { tabId, epicId: EPIC_ID, name: "Task" } },
+    openTabOrder: [tabId],
+    activeTabId: tabId,
+    canvasByTabId: {
+      [tabId]: {
+        root: {
+          kind: "pane",
+          id: "pane",
+          activationHistory: [node.instanceId],
+          previewTabId: null,
+          tabInstanceIds: tabs.map((t) => t.instanceId),
+          activeTabId: node.instanceId,
+        },
+        activePaneId: "pane",
+        tilesByInstanceId: Object.fromEntries(
+          tabs.map((t) => [t.instanceId, t]),
+        ),
+        sizesByGroupId: {},
+      },
+    },
+  });
+  const task = { kind: "epic" as const, id: tabId };
+  useTabsStore.getState().ensurePresent(task);
+  useTabsStore.getState().focusRef(task);
+  window.__counts = () => [sessions, requestCounter];
+  if (options.has("widePhone")) {
+    setPhoneLayoutOnly(true);
+    if (options.has("pair"))
+      useEpicCanvasStore.setState({
+        mobileSecondaryTileByTabId: {
+          [tabId]: { instanceId: "i-0", transient: false },
+        },
+      });
+  }
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const fixed = options.has("fixed");
+  if (canvas?.root?.kind === "pane" && (fixed || options.has("split"))) {
+    const root = canvas.root;
+    const single = options.has("single");
+    const first = {
+      ...root,
+      id: "other",
+      ...(fixed ? { fixed: true as const } : {}),
+      activeTabId: "i-0",
+      activationHistory: ["i-0"],
+      tabInstanceIds: ["i-0"],
+    };
+    useEpicCanvasStore.setState({
+      canvasByTabId: {
+        [tabId]: {
+          ...canvas,
+          root: single
+            ? { ...root, fixed: true, tabInstanceIds: [node.instanceId] }
+            : {
+                kind: "group",
+                id: "g",
+                direction: "horizontal",
+                children: [
+                  first,
+                  { ...root, tabInstanceIds: root.tabInstanceIds.slice(1) },
+                ],
+              },
+          sizesByGroupId: single ? {} : { g: [0.33, 0.67] },
+        },
+      },
+    });
+    if (fixed)
+      useTabsStore.setState({
+        items: [
+          {
+            kind: "split",
+            id: "side",
+            left: { kind: "tab", ref: task },
+            right: { kind: "tab", ref: { kind: "epic", id: "another-task" } },
+            focusedSide: "left",
+            routeBackingSide: "left",
+            leftRatio: 0.5,
+          },
+        ],
+        activeItemId: "side",
+      });
+  }
+  SESSION.store.setState({ snapshotLoaded: false });
+  window.__taskReady = () => SESSION.store.setState({ snapshotLoaded: true });
+}
+function FirstTask() {
+  const [client] = useState(() =>
+    createFixtureSessionHostClient({
+      queryClient,
+      requestId: () => "first-chat",
+      bearerToken: "fixture",
+      handlers: {},
+    }),
+  );
+  const [open, setOpen] = useState(
+    !options.has("firstOpen") && !options.has("arm"),
+  );
+  const [ready, giveHandle] = useState(!options.has("arm"));
+  useLayoutEffect(() => {
+    window.__mountTask = () => setOpen(true);
+    window.__giveHandle = () => {
+      getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
+      giveHandle(true);
+    };
+  }, []);
+  if (!open)
+    return (
+      <button className="mt-32" type="button" onClick={() => setOpen(true)}>
+        Open task
+      </button>
+    );
+  return (
+    <EpicSessionContext value={ready ? SESSION : null}>
+      <EpicSessionHostClientContext value={client}>
+        <EpicViewTabContext value={tabId}>
+          <RootDndProvider>
+            <div className="flex h-dvh w-full">
+              <EpicShell epicId={EPIC_ID} tabId={tabId} />
+              <StableTileSurfaceHost
+                renderRecordBody={({ identity }) =>
+                  identity.instanceId !== node.instanceId ? (
+                    <div>Other pane</div>
+                  ) : (
+                    <ChatTile
+                      node={node}
+                      viewTabId={tabId}
+                      tileId="pane"
+                      isActive
+                    />
+                  )
+                }
+              />
+            </div>
+          </RootDndProvider>
+        </EpicViewTabContext>
+      </EpicSessionHostClientContext>
+    </EpicSessionContext>
+  );
+}
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const rootRoute = createRootRoute({
@@ -731,44 +967,20 @@ const rootRoute = createRootRoute({
                 <TooltipProvider>
                   <EpicSessionContext value={SESSION}>
                     <TabHostProvider hostId={HOST_ID}>
-                      <RestoredPane>
-                        <div className="relative flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
-                          <ChatTile
-                            node={{
-                              id: CHAT_ID,
-                              instanceId: "inst-unlabelled-closed",
-                              type: "chat",
-                              name: "An older chat",
-                              ...(options.has("known")
-                                ? {
-                                    modelLabel: {
-                                      key: JSON.stringify([
-                                        OWNER_ID,
-                                        OWNER_ID,
-                                        EPIC_ID,
-                                        "tab-unlabelled-closed",
-                                        "inst-unlabelled-closed",
-                                        CHAT_ID,
-                                        HOST_ID,
-                                        HOST_ID,
-                                        "claude",
-                                        null,
-                                        MODEL.slug,
-                                      ]),
-                                      label: options.has("longLabel")
-                                        ? "Sonnet with an unusually long provider name and a long version number"
-                                        : "Sonnet",
-                                    },
-                                  }
-                                : {}),
-                              hostId: HOST_ID,
-                            }}
-                            viewTabId="tab-unlabelled-closed"
-                            tileId="pane-unlabelled-closed"
-                            isActive
-                          />
-                        </div>
-                      </RestoredPane>
+                      {options.has("shell") ? (
+                        <FirstTask />
+                      ) : (
+                        <RestoredPane>
+                          <div className="relative flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
+                            <ChatTile
+                              node={node}
+                              viewTabId="tab-unlabelled-closed"
+                              tileId="pane-unlabelled-closed"
+                              isActive
+                            />
+                          </div>
+                        </RestoredPane>
+                      )}
                       <Toaster />
                     </TabHostProvider>
                   </EpicSessionContext>
