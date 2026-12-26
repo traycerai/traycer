@@ -156,30 +156,51 @@ for (const { name, size } of [
     const mention = await boxOf(
       bot.getByText("@release-notes-acme-2", { exact: true }),
     );
-    const event = await boxOf(bot.getByText(/^Last event /u));
-    const edit = await boxOf(button(bot, "Edit Release notes"));
-    const more = await boxOf(button(bot, "More for Release notes"));
+    const lastEvent = bot.getByText(/^Last event /u);
+    const event = await boxOf(lastEvent);
+    const editButton = button(bot, "Edit Release notes");
+    const menu = button(bot, "More for Release notes");
+    const edit = await boxOf(editButton);
+    const more = await boxOf(menu);
     const middle = (box: Box) => box.y + box.height / 2;
     const actionsAt = middle(size === PHONE ? title : outer);
     for (const action of [edit, more]) {
       expect(Math.abs(middle(action) - actionsAt)).toBeLessThan(1);
       expect(across(action, outer)).toBe(true);
     }
+    expect(mention.x).toBe(title.x);
     if (size === PHONE) {
+      // The button's border can inset its text even when its box lines up.
+      const eventTextX = await lastEvent.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().x;
+      });
+      expect(eventTextX).toBe(title.x);
       expect(mention.y).toBeGreaterThanOrEqual(edit.y + edit.height);
-      expect(mention.x).toBe(outer.x);
       const last = await boxOf(triggers.last());
       expect(event.y).toBeGreaterThanOrEqual(last.y + last.height);
     } else {
-      expect(mention.x).toBe(title.x);
       expect(event.x).toBeGreaterThanOrEqual(title.x + title.width);
       expect(edit.x).toBeGreaterThanOrEqual(event.x + event.width);
       expect(Math.abs(middle(event) - middle(outer))).toBeLessThan(1);
     }
+    const [first, second, third] =
+      size === PHONE
+        ? [editButton, menu, lastEvent]
+        : [lastEvent, editButton, menu];
+    await first.focus();
+    await page.keyboard.press("Tab");
+    await expect(second).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(third).toBeFocused();
+
     for (const trigger of await triggers.all()) {
       const line = await boxOf(trigger);
-      expect(line.x).toBe(mention.x);
-      expect(line.width).toBe(size === PHONE ? outer.width : title.width);
+      expect(line.x).toBe(title.x);
+      expect(line.x + line.width).toBe(
+        size === PHONE ? outer.x + outer.width : title.x + title.width,
+      );
     }
   });
 

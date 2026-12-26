@@ -196,7 +196,9 @@ function BotsByTask(props: {
           >
             <UsageBotMascot bot={bot} />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate">{bot.title}</span>
+              <span className="min-w-0 wrap-anywhere sm:truncate">
+                {bot.title}
+              </span>
               <span className="truncate text-ui-xs text-muted-foreground empty:hidden">
                 {tasks.get(bot.taskId)}
               </span>
@@ -373,7 +375,7 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
       }
     >
       {added === null ? (
-        <div className="flex shrink-0 items-center gap-2 empty:hidden">
+        <>
           {mayResume ? (
             <ResumeBotButton
               title={bot.title}
@@ -387,7 +389,7 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
             onChannels={false}
             label="Edit bot"
           />
-        </div>
+        </>
       ) : null}
     </BotRow>
   );
@@ -402,18 +404,20 @@ function BotRow(props: {
 }): ReactNode {
   const { bot } = props;
   return (
-    <li className="flex min-w-0 items-center gap-2 py-2 max-sm:flex-wrap">
+    <li className="@container grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 py-2 max-sm:[reading-flow:grid-rows] sm:flex">
       <UsageBotMascot bot={bot} />
       <span className="flex min-w-0 flex-1 flex-col max-sm:contents">
-        <span className="truncate max-sm:flex-1">{bot.title}</span>
-        <span className="flex min-w-0 flex-col empty:hidden max-sm:order-1 max-sm:basis-full sm:contents">
+        <span className="min-w-0 wrap-anywhere sm:truncate">{bot.title}</span>
+        <span className="flex min-w-0 flex-col empty:hidden max-sm:order-1 max-sm:col-[2/-1] sm:contents">
           {props.lines}
         </span>
       </span>
-      <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden max-sm:order-2 max-sm:basis-full sm:contents">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden has-[>:only-child:empty]:hidden max-sm:order-2 max-sm:col-[2/-1] sm:contents">
         {props.activity}
       </div>
-      {props.children}
+      <div className="flex flex-wrap items-center gap-2 empty:hidden @max-[18rem]:order-3 @max-[18rem]:col-span-full @max-[18rem]:justify-end sm:contents">
+        {props.children}
+      </div>
     </li>
   );
 }

@@ -1577,6 +1577,12 @@ for (const { surface, width, row, search: field } of [
     await page.setViewportSize({ width, height: 844 });
     await open(page, "pagerDutyBots");
     await buttonIn(page, "pagerduty", "1 bot").click();
+    const botRow = connector(page, "pagerduty")
+      .getByRole("listitem")
+      .filter({ hasText: "Incident triage" });
+    const edit = await box(buttonIn(page, "pagerduty", "Edit Incident triage"));
+    const botBox = await box(botRow);
+    expect(botBox.bottom - edit.bottom).toBeCloseTo(edit.top - botBox.top);
     await buttonIn(page, "pagerduty", "Add to a bot").click();
     const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
     const has = picker.getByRole(row, { name: /^Incident triage/u });
@@ -1629,6 +1635,16 @@ for (const { surface, width, row } of [
     const undo = buttonIn(page, "pagerduty", "Undo");
     await expect(undo).toBeVisible();
     await page.screenshot({ path: info.outputPath(`undo-1-${surface}.png`) });
+    if (surface === "phone") {
+      await page.setViewportSize({ width: 320, height: 844 });
+      await largestText(page);
+      await expectButtonsBelow(page, added, [
+        "Try an incident",
+        "Edit Code review",
+        "Undo",
+      ]);
+      await expectNothingBeyond(page);
+    }
     await hold(page, "bots usage.list");
 
     await undo.click();
@@ -1674,6 +1690,56 @@ for (const { surface, width, row } of [
         animations: "disabled",
       });
     }
+  });
+}
+
+async function largestText(page: Page): Promise<void> {
+  const root = page.locator("html");
+  await root.evaluate((node) => {
+    node.style.fontSize = "20px";
+  });
+  await expect(root).toHaveCSS("font-size", "20px");
+}
+
+for (const [scene, id, title, status, actions] of [
+  [
+    "pagerDutyPaused",
+    "pagerduty",
+    "Incident triage",
+    /^Paused$/u,
+    ["Resume Incident triage", "Edit Incident triage"],
+  ],
+  [
+    "gitlabTriggers",
+    "gitlab",
+    "Release notes",
+    /^Last event /u,
+    ["Edit Release notes", "More for Release notes"],
+  ],
+] as const) {
+  test(`${scene}: large text leaves the name readable above the bot buttons at 320`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 320, height: 844 });
+    await open(page, scene);
+    await largestText(page);
+    await buttonIn(page, id, "1 bot").click();
+    const bot = connector(page, id)
+      .getByRole("listitem")
+      .filter({ hasText: title });
+    const name = bot.getByText(title, { exact: true });
+    const last = bot.getByText(status);
+    await expect(last).toBeVisible();
+    await bot.screenshot({ path: info.outputPath("large.png") });
+    expect(
+      await name.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    ).toBe(true);
+    const text = await box(last);
+    for (const action of actions) {
+      const control = await box(buttonIn(page, id, action));
+      expect(control.top).toBeGreaterThanOrEqual(text.bottom);
+    }
+    await expectNothingBeyond(page);
   });
 }
 
