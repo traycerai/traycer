@@ -365,7 +365,7 @@ describe("a restored chat whose index resets", () => {
 });
 
 describe("a switch to Detailed whose stream does not answer", () => {
-  it("shows the loading state after two seconds, until the screen it opens on is loaded", async () => {
+  it("keeps Focused rows past two seconds until the Detailed screen has loaded", async () => {
     const focused = botChat(true);
     const stream = await openOnNewestRow(focused);
     answerWhileLoading(stream, focused);
@@ -379,21 +379,24 @@ describe("a switch to Detailed whose stream does not answer", () => {
     expect(loadingState()).toBeNull();
     expect(listRows()).toBeGreaterThan(0);
 
+    const before = rowsOnScreen();
     await advanceLegendListTime(1);
-    expect(loadingState()).not.toBeNull();
-    expect(listRows()).toBe(0);
+    expect(loadingState()).toBeNull();
+    expect(rowsOnScreen()).toEqual(before);
 
     const detailed = botChat(false);
     const beside = streams[1];
-    act(() => {
-      beside.callbacks.onConnectionStatus("open", null, null, null);
-    });
-    emitPaged(beside, detailed, NEWEST, []);
-    expect(loadingState()).not.toBeNull();
-    const answered = answerWhileLoading(beside, detailed);
-    await settleLegendList();
-
-    expect(answered).toContain(NEWEST - 1);
+    sendIndex(beside, detailed);
+    expect(loadingState()).toBeNull();
+    expect(rowsOnScreen()).toEqual(before);
+    expect(
+      beside.rangeRequests.some(
+        ({ fromOrdinal, toOrdinal }) =>
+          fromOrdinal <= NEWEST - 1 && toOrdinal >= NEWEST - 1,
+      ),
+    ).toBe(true);
+    await answerAll(beside, detailed);
+    expect(loadingState()).toBeNull();
     expect(rowsOnScreen()).toEqual(
       expect.arrayContaining([rowId(NEWEST - 1), rowId(NEWEST)]),
     );
