@@ -85,11 +85,13 @@ for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
         grants.push(message.text());
     });
     await page.evaluate(() => window.__passiveFollowRestream?.start());
+    // All six previous names survive for display. None counts as a
+    // received entry or grants follow before this stream proves the tail.
     await expect
       .poll(() =>
         page.evaluate(() => window.__passiveFollowRestream?.coverage()),
       )
-      .toEqual({ complete: false, covered: 0, invalidated: false, carried: 0 });
+      .toEqual({ complete: false, covered: 0, invalidated: false, carried: 6 });
     const box = await scroller.boundingBox();
     if (box === null) throw new Error("missing transcript viewport");
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

@@ -433,6 +433,8 @@ function initFixtureRepo(dir) {
   git(dir, ["config", "user.name", "Test"]);
   git(dir, ["config", "user.email", "test@example.com"]);
   git(dir, ["config", "commit.gpgsign", "false"]);
+  git(dir, ["config", "maintenance.auto", "false"]);
+  git(dir, ["config", "gc.auto", "0"]);
 
   writeFileSync(
     join(dir, "package.json"),

@@ -56,6 +56,22 @@ vi.mock("@/components/home/mobile/composer-options-sheet", () => ({
   ComposerOptionsSheet: () => null,
 }));
 
+// Keep the real messages and their list measurements. These cases never
+// open the action menu that each visible bubble mounts.
+vi.mock("@/components/courier/courier-bubble-actions", async (load) => ({
+  ...(await load<
+    typeof import("@/components/courier/courier-bubble-actions")
+  >()),
+  CourierBubbleLine: () => null,
+}));
+
+// The editor and its controls mount on reveal, but these tests only read
+// the transcript above them.
+vi.mock("../renderers/chat-tile-lower-surfaces", async (load) => ({
+  ...(await load<typeof import("../renderers/chat-tile-lower-surfaces")>()),
+  ChatTileLowerSurfaces: () => null,
+}));
+
 const ROWS = 30;
 const NEWEST = ROWS - 1;
 const SAVED = 5;
@@ -246,14 +262,16 @@ describe("a bot's chat opening with only its newest row", () => {
     expect(placeholdersOnScreen()).toBe(0);
   });
 
-  it("waits for the visible bodies in Detailed too", async () => {
+  it("waits for visible bodies in Detailed and opens with no placeholders", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
 
     const chat = botChat(false);
     const stream = await openOnNewestRow(chat);
     expect(loadingState()).not.toBeNull();
+    expect(listRows()).toBe(0);
     expect(answerWhileLoading(stream, chat)).toContain(NEWEST - 1);
     await settleLegendList();
+    expect(placeholdersOnScreen()).toBe(0);
     expect(loadingState()).toBeNull();
     expect(mountedRow(rowId(NEWEST))).not.toBeNull();
   });

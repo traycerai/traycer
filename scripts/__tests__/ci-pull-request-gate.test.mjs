@@ -83,6 +83,8 @@ describe("Windows credential and identity change filter", () => {
           maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES,
         }).trim();
       git("init", "-q");
+      git("config", "maintenance.auto", "false");
+      git("config", "gc.auto", "0");
       git("config", "user.email", "test@example.com");
       git("config", "user.name", "Test");
       writeFileSync(join(directory, "seed"), "seed\n");

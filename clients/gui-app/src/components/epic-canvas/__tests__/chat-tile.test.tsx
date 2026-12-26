@@ -25523,6 +25523,7 @@ describe("<ChatTile />", () => {
 
       it("keeps one box, with its text and undo, from the cloud's copy to the host's", async () => {
         prepareShortChat();
+        signInWithStartsHeldOpen();
         const chat = await mountTeamSandboxChat(teamRow("suspended"));
         await chat.cloudCopy();
         const editor = box();
@@ -25688,11 +25689,7 @@ describe("<ChatTile />", () => {
           screen.getByRole("button", { name: "Edit queued message" }),
         );
         pasteIntoBox(" changed");
-        const { runSandboxVerb } = poolComposerActionsTestState.auth;
-        runSandboxVerb.mockImplementation(() => new Promise(() => undefined));
-        onTestFinished(() => {
-          runSandboxVerb.mockReset();
-        });
+        signInWithStartsHeldOpen();
         const edits = () =>
           chat.opened
             .flatMap((o) => o.session.sentFrames)
@@ -25719,7 +25716,11 @@ describe("<ChatTile />", () => {
         expect(sendIsOff()).toBe(false);
         fireEvent.click(sendButton());
         await advanceLegendListTime(0);
-        // The press started the sandbox: Send now waits for it.
+        expect(
+          poolComposerActionsTestState.auth.runSandboxVerb.mock.calls,
+        ).toEqual([
+          [teamRow("suspended").id, "resume", "send", expect.any(Number)],
+        ]);
         expect(await refusalShown()).toContain(
           `You can send once ${SANDBOX_NAME} is awake.`,
         );
