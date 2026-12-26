@@ -187,7 +187,7 @@ describe("layoutFindResults", () => {
       "Highlight unread messages",
       "Workers",
     ]);
-    expect(results[2]).toMatchObject({
+    expect(results[3]).toMatchObject({
       kind: "area",
       area: "chat",
       detail: { text: "agent", match: [0, 4] },
