@@ -156,22 +156,53 @@ function clockRoom(side: "bot" | "person", time: CourierBubbleTime): string {
   return side === "person" ? courierWidestClockLabel() : time.label;
 }
 
+/** How far down `courier-bubble-stamp.css` writes the copy. */
+const COPY_DEPTH = 9;
+
 /**
  * Whether the content's last line ends on the copy: some element on its chain
- * of last children carries it, which only the copy marks with empty
- * alternative text.
+ * of last children is one `courier-bubble-stamp.css` writes it on. Told from
+ * the elements, as asking for a computed `::after` would have the engine work
+ * out the styles of a page still being built, once for each bubble.
  */
 function endsOnCopy(body: HTMLElement): boolean {
-  for (
-    let element = body.lastElementChild;
-    element !== null;
-    element = element.lastElementChild
-  ) {
-    if (getComputedStyle(element, "::after").content.endsWith(' / ""')) {
-      return true;
-    }
+  let element = body.lastElementChild;
+  for (let depth = 1; depth <= COPY_DEPTH && element !== null; depth += 1) {
+    if (takesCopy(element)) return true;
+    element = element.lastElementChild;
   }
   return false;
+}
+
+/**
+ * The stylesheet's endings, for an element that is its parent's last: change
+ * the two together. `browser-tests/courier-bubble-stamp-ending.spec.ts` holds
+ * them to each other.
+ */
+function takesCopy(element: Element): boolean {
+  if (element.hasAttribute("data-courier-stamp-text")) return true;
+  switch (element.localName) {
+    case "h1":
+    case "h2":
+    case "h3":
+    case "h4":
+    case "h5":
+    case "h6":
+      return true;
+    case "p":
+      return element.parentElement?.localName !== "blockquote";
+    case "li":
+      return !endsOnOneOf(element, ["p", "ul", "ol", "blockquote"]);
+    case "blockquote":
+      return !endsOnOneOf(element, ["ul", "ol", "blockquote"]);
+    default:
+      return false;
+  }
+}
+
+function endsOnOneOf(element: Element, names: readonly string[]): boolean {
+  const last = element.lastElementChild;
+  return last !== null && names.includes(last.localName);
 }
 
 /**

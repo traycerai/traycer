@@ -138,8 +138,8 @@ export const RunnerHostInvoke = {
   // Whether the sender window holds a live voice session: such a window is
   // hidden, not destroyed, when the person closes it.
   setVoiceSessionLive: "runnerHost:voice:setLive",
-  // What the sender window's live session is doing (listening, muted,
-  // paused for dictation), for the voice item shown while it is away.
+  // What the sender window's live session is doing (listening or muted), for
+  // the voice item shown while it is away.
   setVoiceSessionIndicator: "runnerHost:voice:setIndicator",
   createSandbox: "runnerHost:sandboxes:create",
   destroySandbox: "runnerHost:sandboxes:destroy",

@@ -11,6 +11,7 @@ import { SoundtrackShortcutBridge } from "@/components/layout/bridges/soundtrack
 import { MigrationBlockingModalHost } from "@/components/layout/dialogs/migration-blocking-modal-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { AppHeader } from "@/components/layout/header/app-header";
+import { HeaderlessCallRow } from "@/components/layout/voice/header-call-control";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { useShellStrip } from "@/components/layout/shell/use-shell-strip";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
@@ -125,7 +126,13 @@ function AppShellBody(props: AppShellProps) {
           <AppColumnFrame
             columnRef={setAppColumn}
             {...shellStrip.chrome}
-            header={screenFilledByTile ? null : <AppHeader variant="app" />}
+            header={
+              screenFilledByTile ? (
+                <HeaderlessCallRow />
+              ) : (
+                <AppHeader variant="app" />
+              )
+            }
             strip={shellStrip.strip}
             banners={
               <>

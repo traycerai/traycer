@@ -598,13 +598,8 @@ function voiceSessionIndicatorOf(value: unknown): VoiceSessionIndicator {
     throw new Error("setVoiceSessionIndicator requires an object argument");
   }
   const muted: unknown = Reflect.get(value, "muted");
-  const pausedForDictation: unknown = Reflect.get(value, "pausedForDictation");
   assertBoolean(muted, "setVoiceSessionIndicator.muted");
-  assertBoolean(
-    pausedForDictation,
-    "setVoiceSessionIndicator.pausedForDictation",
-  );
-  return { muted, pausedForDictation };
+  return { muted };
 }
 
 /**

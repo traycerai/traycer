@@ -606,6 +606,7 @@ export function cleanUpQueueEditTileTest(): void {
 
 interface RenderedChatTile {
   readonly rerender: () => void;
+  readonly unmount: () => void;
   readonly queryClient: QueryClient;
 }
 
@@ -710,7 +711,11 @@ function renderChatTileIn(
     </TestRouterProvider>
   );
   const rendered = render(tree());
-  return { rerender: () => rendered.rerender(tree()), queryClient };
+  return {
+    rerender: () => rendered.rerender(tree()),
+    unmount: () => rendered.unmount(),
+    queryClient,
+  };
 }
 
 export async function waitForChatTileLoaded(): Promise<void> {

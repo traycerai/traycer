@@ -38,6 +38,7 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
@@ -400,8 +401,7 @@ function renderThreadSurfaces(
   );
 }
 
-const LOCK_LINE =
-  "On Dana's computer, not reachable from here. Opens read-only from the last published copy.";
+const LOCK_LINE = "Dana's bot · Read-only";
 
 beforeEach(() => {
   surfaceOwner.value = null;
@@ -431,7 +431,7 @@ afterEach(() => {
 });
 
 describe("a teammate's bot in the Bots list", () => {
-  it("is listed after the person's own, with the side list's words for a chat on their computer", () => {
+  it("is listed after the person's own, saying whose it is and that it is read-only", () => {
     renderTab("bots", [THEIR_BOT]);
 
     const own = screen.getByTestId("task-panel-bot-row");
@@ -494,6 +494,37 @@ describe("a teammate's bot in the Bots list", () => {
     expect(opened.cloudRefFor).toEqual([]);
   });
 
+  it("takes over a saved copy although a bot with nothing published opens without its owner", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, "Task");
+    store.openTileInTab(
+      tabId,
+      makePublishedChatTileRef({
+        taskId: EPIC_ID,
+        chatId: "their-bot",
+        ownerUserId: "dana-user",
+        ownerHostId: "dana-host",
+        name: "Their bot",
+        hostId: HOST,
+      }),
+    );
+    opened.poolRef = makeOpenableNodeRef({
+      id: "their-bot",
+      instanceId: "their-bot-tab",
+      type: "chat",
+      name: "Their bot",
+      hostId: "dana-host",
+    });
+    renderTab("bots", [THEIR_BOT]);
+
+    fireEvent.click(screen.getByTestId("task-panel-teammate-bot-row"));
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(Object.values(canvas?.tilesByInstanceId ?? {})).toMatchObject([
+      { type: "chat", id: "their-bot", hostId: "dana-host" },
+    ]);
+  });
+
   it("changes nothing when no teammate's bot is given", () => {
     renderTab("bots", []);
 
@@ -519,7 +550,9 @@ describe("a teammate's bot in the Bots list", () => {
     expect(
       within(theirThread).getByText("Title of their-thread"),
     ).not.toBeNull();
-    expect(within(theirThread).getByText(LOCK_LINE)).not.toBeNull();
+    expect(
+      within(theirThread).getByText("Dana's thread · Read-only"),
+    ).not.toBeNull();
     expect(theirThread.querySelector("svg.lucide-lock")).not.toBeNull();
 
     fireEvent.contextMenu(theirThread);

@@ -29,10 +29,11 @@ export type TeamEnvironmentOwnership = "team" | "other" | "unknown";
  *   `environment.list`.
  *
  * Either one is enough for `team`. `other` needs the list answered without a
- * match, or a build where team environments cannot exist (`listApplies`
- * false: no server pool, or no cloud access). Anything else is `unknown`: a
- * list still loading or failed, with no team row. The caller must not turn
- * `unknown` into "another collaborator's".
+ * match, a build where team environments cannot exist (`listApplies` false:
+ * no server pool, or no cloud access), or a person's id, which no list can
+ * make a team's. Anything else is `unknown`: a list still loading or failed,
+ * with no team row. The caller must not turn `unknown` into "another
+ * collaborator's".
  */
 export function teamEnvironmentOwnership(input: {
   readonly ownerHostIsTeamSandbox: boolean;
@@ -42,9 +43,10 @@ export function teamEnvironmentOwnership(input: {
 }): TeamEnvironmentOwnership {
   if (input.ownerHostIsTeamSandbox) return "team";
   if (!input.listApplies) return "other";
-  if (input.environments === undefined) return "unknown";
-  if (input.ownerUserId === null) return "other";
-  const ownerUserId = input.ownerUserId;
+  const { ownerUserId } = input;
+  if (input.environments === undefined)
+    return isPersonId(ownerUserId) ? "other" : "unknown";
+  if (ownerUserId === null) return "other";
   return input.environments.environments.some(
     (environment) =>
       environment.ownerKind === "organization" &&
@@ -52,6 +54,15 @@ export function teamEnvironmentOwnership(input: {
   )
     ? "team"
     : "other";
+}
+
+/** Whether an owner id is known to be a person's: a team's starts `env_`. */
+function isPersonId(ownerUserId: string | null): boolean {
+  return (
+    ownerUserId !== null &&
+    ownerUserId.length > 0 &&
+    !ownerUserId.startsWith("env_")
+  );
 }
 
 /**

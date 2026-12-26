@@ -65,6 +65,7 @@ import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import {
   useVoiceSessionStore,
   type CallTarget,
+  type VoiceSessionState,
 } from "@/stores/voice/voice-session-store";
 import { CallController } from "../call-controller";
 
@@ -913,6 +914,8 @@ export interface CallWorld {
   readonly availability: Mock<MockRunnerHost["getVoiceAvailability"]>;
   /** The answer route; it does not answer until a test says what it returns. */
   readonly answer: Mock<MockRunnerHost["answerVoiceCard"]>;
+  /** The cache the controller reads, for a surface drawn beside it. */
+  readonly queryClient: QueryClient;
 }
 
 let current: CallWorld | null = null;
@@ -1025,7 +1028,18 @@ export async function setUpCall(): Promise<void> {
   const answer = vi
     .spyOn(runner, "answerVoiceCard")
     .mockImplementation(() => Promise.resolve({ kind: "unavailable" }));
-  current = { runner, auth, mint, endRoute, availability, answer };
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  current = {
+    runner,
+    auth,
+    mint,
+    endRoute,
+    availability,
+    answer,
+    queryClient,
+  };
 
   const entry = chatHostEntry("this computer", HOST_ID, true);
   publishChatHostLease(entry, true);
@@ -1058,9 +1072,6 @@ export async function setUpCall(): Promise<void> {
   await signInAs(USER_ID, "user-1-token");
   expect(useAuthStore.getState().profile?.userId).toBe(USER_ID);
 
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
   render(
     <RunnerHostProvider runnerHost={runner}>
       <QueryClientProvider client={queryClient}>
@@ -1138,7 +1149,7 @@ export function nextSessionExpiresIn(ms: number): void {
 }
 
 export async function endCall(): Promise<void> {
-  act(() => driver().end());
+  act(() => driver().end("ended"));
   await settle();
 }
 
@@ -1234,6 +1245,36 @@ export function voiceIsAudible(): boolean {
   const audio = fake.audios.at(-1);
   if (audio === undefined) throw new Error("the voice's sound never came up");
   return !audio.muted;
+}
+
+/** Settles on the store's first change that `matches`. */
+function callReaches(
+  matches: (state: VoiceSessionState) => boolean,
+): Promise<void> {
+  return new Promise((resolve) => {
+    const stop = useVoiceSessionStore.subscribe((state) => {
+      if (!matches(state)) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
+/**
+ * The engine's session closes with time left, so the call moves to a new one.
+ * Resolves once that one is live, or once the call is over.
+ */
+export async function renew(): Promise<void> {
+  const generation = useVoiceSessionStore.getState().engineGeneration;
+  const settled = callReaches(
+    (state) =>
+      state.phase === "idle" ||
+      (state.phase === "live" && state.engineGeneration > generation),
+  );
+  await act(async () => {
+    events().onClosed("vendor");
+    await settled;
+  });
 }
 
 export function phase(): string {

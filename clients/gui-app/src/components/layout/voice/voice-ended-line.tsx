@@ -6,74 +6,47 @@ import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useVoiceMicrophoneSettingsMutation } from "@/hooks/voice/use-voice-session-mutations";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
+  callOutcomeLine,
+  callOutcomeNeedsCredits,
+} from "@/lib/voice/call-outcome-line";
+import {
   ownsLastCall,
   useVoiceSessionStore,
-  type VoiceEndReason,
-  type VoiceRefusal,
 } from "@/stores/voice/voice-session-store";
 
 /**
- * The one line about how the last call went, with Dismiss: why it ended, or
- * that it never began, which is not an ending. What the person can do about
- * it sits beside the words. Drawn in the message box the call was placed from,
- * where a call that ended while the app was in the background says so on
+ * The line about how the last call went, with Dismiss. What the person can do
+ * about it sits beside the words. Drawn in the message box the call was placed
+ * from, where a call that ended while the app was in the background says so on
  * return.
  */
 export function VoiceOutcomeLine(): ReactNode {
+  const line = useVoiceSessionStore(callOutcomeLine);
+  const needsCredits = useVoiceSessionStore(callOutcomeNeedsCredits);
   const refusal = useVoiceSessionStore((s) => s.refusal);
-  const endReason = useVoiceSessionStore((s) => s.endReason);
-  const callTitle = useVoiceSessionStore((s) => s.callTitle);
   const owned = useVoiceSessionStore(ownsLastCall);
   const clearRefusal = useVoiceSessionStore((s) => s.clearRefusal);
   const clearEndReason = useVoiceSessionStore((s) => s.clearEndReason);
-  if (!owned) return null;
-  if (refusal !== null) {
-    return (
-      <OutcomeFrame
-        state="refused"
-        line={refusalLine(refusal)}
-        onDismiss={clearRefusal}
-      >
-        {refusal === "credits" ? <GetCreditsButton /> : null}
-        {refusal === "microphone-denied" ? <MicrophoneSettingsButton /> : null}
-      </OutcomeFrame>
-    );
-  }
-  if (endReason === null) return null;
-  return (
-    <OutcomeFrame
-      state="ended"
-      line={endedLine(endReason, callTitle ?? "The bot")}
-      onDismiss={clearEndReason}
-    >
-      {endReason === "credits" ? <GetCreditsButton /> : null}
-    </OutcomeFrame>
-  );
-}
-
-function OutcomeFrame(props: {
-  readonly state: "ended" | "refused";
-  readonly line: string;
-  readonly onDismiss: () => void;
-  readonly children: ReactNode;
-}): ReactNode {
+  if (!owned || line === null) return null;
+  const refused = refusal !== null;
   return (
     <output
       data-testid="voice-outcome"
-      data-state={props.state}
+      data-state={refused ? "refused" : "ended"}
       className="flex min-w-0 flex-1 items-center gap-2 text-ui-xs text-muted-foreground"
     >
       <span className="min-w-0 flex-1" data-testid="voice-outcome-line">
-        {props.line}
+        {line}
       </span>
-      {props.children}
+      {needsCredits ? <GetCreditsButton /> : null}
+      {refusal === "microphone-denied" ? <MicrophoneSettingsButton /> : null}
       <Button
         type="button"
         variant="ghost"
         size="icon-xs"
         aria-label="Dismiss"
         data-testid="voice-outcome-dismiss"
-        onClick={props.onDismiss}
+        onClick={refused ? clearRefusal : clearEndReason}
       >
         <X aria-hidden="true" />
       </Button>
@@ -120,59 +93,4 @@ function MicrophoneSettingsButton(): ReactNode {
       ) : null}
     </Button>
   );
-}
-
-function refusalLine(refusal: VoiceRefusal): string {
-  switch (refusal) {
-    case "credits":
-      return "Calls need credits.";
-    case "microphone":
-      return "Call did not start: the microphone is not available.";
-    case "microphone-denied":
-      return "Calls need the microphone. Allow it in Settings.";
-    case "playback":
-      return "Call did not start: the sound could not be played.";
-    case "unavailable":
-      return "Call did not start. Try again in a moment.";
-    case "voice-unconfirmed":
-      return VOICE_UNCONFIRMED_LINE;
-    case "session-changed":
-      return SESSION_CHANGED_LINE;
-    case "calls-unavailable":
-      return "Calls are not available right now.";
-  }
-}
-
-const VOICE_UNCONFIRMED_LINE =
-  "We couldn't confirm the call's voice. Please start a new call.";
-const SESSION_CHANGED_LINE =
-  "The call's sign-in session changed. Start a new call to continue.";
-
-function endedLine(reason: VoiceEndReason, botTitle: string): string {
-  switch (reason) {
-    case "credits":
-      return "Call ended: out of credits.";
-    case "connection":
-      return "Call ended: connection lost.";
-    case "locked":
-      return "Call ended: the screen locked.";
-    case "background":
-      return "Call ended when you left the app.";
-    case "interrupted":
-      return "Call ended: a call or another app took the microphone.";
-    case "playback":
-      return "Call ended: the sound could not be played.";
-    case "account":
-      return "Call ended when you switched accounts.";
-    case "unreachable":
-      return `Call ended: ${botTitle} can't be reached right now.`;
-    case "voice-unavailable":
-      return "This call's voice is no longer available. Start a new call to choose another.";
-    case "voice-unconfirmed":
-      return VOICE_UNCONFIRMED_LINE;
-    case "session-changed":
-      return SESSION_CHANGED_LINE;
-    case "ended":
-      return "Call ended.";
-  }
 }

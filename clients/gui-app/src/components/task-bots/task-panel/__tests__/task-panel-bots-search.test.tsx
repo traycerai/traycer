@@ -950,11 +950,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
 
     const result = await searchFor("their-labelled");
 
-    expect(
-      within(result).getByText(
-        "On Dana's computer, not reachable from here. Opens read-only from the last published copy.",
-      ),
-    ).toBeTruthy();
+    expect(within(result).getByText("Dana's bot · Read-only")).toBeTruthy();
     expect(within(result).queryByTestId("task-panel-not-updated")).toBeNull();
   });
 });

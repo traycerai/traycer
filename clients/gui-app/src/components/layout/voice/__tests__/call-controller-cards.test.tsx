@@ -716,7 +716,7 @@ describe("the life of a card", () => {
     await say("the second one");
     await say("and be quick");
 
-    driver().end();
+    driver().end("ended");
     await settle();
     decide({ kind: "ok", answer: picked(["2"], null, true) });
     await settle();
