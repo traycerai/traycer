@@ -148,6 +148,8 @@ import {
   type ThreadLine,
 } from "./thread-display-rows";
 import {
+  OpeningList,
+  PanelListFailure,
   PanelEmpty,
   PanelGroupHeading,
   PanelIconButton,
@@ -292,8 +294,19 @@ export function WaitingBots(props: {
           count={null}
         />
       )}
-      <PanelLoadingRows />
+      <OpeningList list="bots">
+        <PanelLoadingRows />
+      </OpeningList>
     </>
+  );
+}
+
+function BotListNotice(props: { readonly failed: boolean }) {
+  if (props.failed) return <PanelListFailure list="bots" />;
+  return (
+    <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
+      Loading bots…
+    </p>
   );
 }
 
@@ -367,11 +380,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
       )}
       {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
       {pending ? <PanelLoadingRows /> : rows}
-      {notice === null ? null : (
-        <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
-          {notice === "failed" ? "Couldn’t load all bots." : "Loading bots…"}
-        </p>
-      )}
+      {notice === null ? null : <BotListNotice failed={notice === "failed"} />}
     </>
   );
 }

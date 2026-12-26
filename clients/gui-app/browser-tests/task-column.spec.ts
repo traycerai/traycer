@@ -11,6 +11,9 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 declare global {
   interface Window {
     __taskColumnProbe?: {
+      readonly startDiscovery: () => void;
+      readonly offline: () => void;
+      readonly drawerOpen: (open: boolean) => void;
       readonly openSession: () => void;
       readonly failSnapshot: () => void;
       readonly answerSnapshot: (populated: boolean) => void;
@@ -1666,4 +1669,99 @@ for (const drawer of [true, false]) {
         });
       },
     );
+}
+
+for (const phone of [false, true]) {
+  const width = phone ? 390 : 960;
+  test.describe("session recovery at " + width, () => {
+    test.use({
+      viewport: { width, height: phone ? 844 : 800 },
+      hasTouch: phone,
+    });
+    for (const reason of [
+      "deadline",
+      "offline",
+      "retry connects",
+      "retry fails",
+    ]) {
+      test(reason, async ({ page }) => {
+        await page.clock.install();
+        await page.goto(
+          fixture("task-column") + "?hold&recovery" + (phone ? "&drawer" : ""),
+        );
+        await page.waitForFunction(
+          () => window.__taskColumnProbe !== undefined,
+        );
+        await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
+        const card = page.getByTestId("epic-repoint-failure");
+        const panel = page.getByTestId(
+          phone ? "mobile-task-panel-drawer" : "epic-sidebar-column",
+        );
+        const retry = card.getByText("Retry", { exact: true });
+        const select = async (id: string) => {
+          if (phone)
+            await page.evaluate(
+              (name) => window.__taskColumnProbe?.setActivePanel(name),
+              id,
+            );
+          await nextFrames(page, 4);
+        };
+        await select("bots");
+        const rows = panel.locator("[data-slot=skeleton]");
+        await expect(rows.first()).toBeVisible();
+        await expect(card).toHaveCount(0, { timeout: 1200 });
+        if (reason === "offline")
+          await page.evaluate(() => window.__taskColumnProbe?.offline());
+        else await page.clock.fastForward(15000);
+        async function checkFailure(name: string) {
+          await expect(retry).toHaveCount(1);
+          await select("bots");
+          await shot(page, width + "-" + name + "-bots");
+          await expect
+            .soft(panel.getByText("Couldn’t load all bots.", { exact: true }))
+            .toBeVisible({ timeout: 500 });
+          await expect.soft(panel).not.toContainText(/Bots\s*0/);
+          await select("artifacts");
+          if (phone) await shot(page, width + "-" + name + "-artifacts");
+          await expect
+            .soft(panel.getByText("Couldn’t load artifacts.", { exact: true }))
+            .toBeVisible({ timeout: 500 });
+          await expect.soft(rows).toHaveCount(0, { timeout: 500 });
+          await expect(panel.getByText("Retry", { exact: true })).toHaveCount(
+            0,
+          );
+        }
+        await checkFailure(reason);
+        if (!reason.startsWith("retry")) return;
+        if (phone)
+          await page.evaluate(() =>
+            window.__taskColumnProbe?.drawerOpen(false),
+          );
+        await retry.click();
+        await expect(card).toHaveCount(0, { timeout: 1200 });
+        if (phone)
+          await page.evaluate(() => window.__taskColumnProbe?.drawerOpen(true));
+        await expect(rows.first()).toBeVisible();
+        if (reason === "retry fails") {
+          await page.clock.fastForward(15000);
+          await checkFailure("second");
+          return;
+        }
+        await page.evaluate(() => {
+          window.__taskColumnProbe?.openSession();
+          window.__taskColumnProbe?.answerBots("rows");
+          window.__taskColumnProbe?.answerSnapshot(true);
+        });
+        await select("artifacts");
+        await expect(
+          panel.getByText("Release plan", { exact: true }),
+        ).toBeVisible();
+        await select("bots");
+        await expect(
+          panel.getByText("Release helper", { exact: true }),
+        ).toBeVisible();
+        await expect(card).toHaveCount(0, { timeout: 1200 });
+      });
+    }
+  });
 }

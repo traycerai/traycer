@@ -1,3 +1,14 @@
+import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
+import { EpicSessionProvider } from "@/providers/epic-session-provider";
+import { installEpicSessionControllerEnvironment } from "@/lib/registries/epic-session-controller";
+import {
+  createTestAuthority,
+  createFakeAuthorityClock,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
+import { silentAuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import { HOST_STARTING_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { tabItemId } from "@/stores/tabs/layout";
@@ -83,6 +94,9 @@ import { createPageQueryClient } from "./page-query-client";
  */
 interface TaskColumnProbe {
   readonly ready: true;
+  readonly startDiscovery: () => void;
+  readonly offline: () => void;
+  readonly drawerOpen: (open: boolean) => void;
   readonly openSession: () => void;
   readonly failSnapshot: () => void;
   readonly answerSnapshot: (populated: boolean) => void;
@@ -456,6 +470,40 @@ function showEveryRailRegion(): void {
   }
 }
 
+// Let the real controller own discovery, the deadline and Retry. The
+// fixture supplies a connected session only when the test opens it.
+function recoveryAuthority() {
+  const clock = createFakeAuthorityClock(0);
+  const authority = createTestAuthority({
+    initialFleet: { identityGeneration: 0, localHostId: null, hosts: [] },
+    initialIdentityKey: OWNER_ID,
+    clock,
+    poolConfigured: true,
+  });
+  Object.assign(runnerHost, {
+    selectionAuthority: createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    ),
+  });
+  installEpicSessionControllerEnvironment({
+    openTransport: () => {
+      throw new Error("No host selected");
+    },
+    resolveHostClient: () => null,
+    hostListed: () => false,
+    revalidateAuth: () => undefined,
+    queryClient,
+    attemptSharedSession: null,
+    artifactIndexLane: null,
+  });
+  return {
+    startDiscovery: () => authority.fleet.publish(0, null, []),
+    offline: () => clock.advance(HOST_STARTING_BUDGET_MS),
+  };
+}
+const recovery = PAGE_PARAMS.has("recovery") ? recoveryAuthority() : null;
+
 function Drawer() {
   const snapshotLoaded = useEpicSnapshotLoaded();
   const snapshotFetchError = useEpicSnapshotFetchError();
@@ -477,6 +525,10 @@ export function Column(): ReactNode {
   useEffect(() => {
     window.__taskColumnProbe = {
       ready: true,
+      startDiscovery: () => recovery?.startDiscovery(),
+      offline: () => recovery?.offline(),
+      drawerOpen: (open) =>
+        useMobileTaskPanelStore.getState().setOpen(VIEW_TAB_ID, open),
       openSession: () => setSession(SESSION),
       failSnapshot: () =>
         SESSION.store.setState({
@@ -740,7 +792,8 @@ export function Column(): ReactNode {
       window.__taskColumnProbe = undefined;
     };
   }, []);
-  return (
+  const recovering = recovery !== null && session === null;
+  const layout = (
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
         {COLUMN_SIDE === "right" ? (
@@ -758,10 +811,23 @@ export function Column(): ReactNode {
           )}
         </EpicSessionContext>
         {COLUMN_SIDE === "left" ? (
-          <main data-testid="task-column-main" className="min-w-0 flex-1" />
+          <main data-testid="task-column-main" className="flex min-w-0 flex-1">
+            {recovering ? (
+              <EpicShell epicId={EPIC_ID} tabId={VIEW_TAB_ID} />
+            ) : null}
+          </main>
         ) : null}
       </RootDndProvider>
     </div>
+  );
+  return recovery !== null ? (
+    <EpicSurfaceActiveContext value>
+      <EpicSessionProvider epicId={EPIC_ID} tabId={VIEW_TAB_ID}>
+        {layout}
+      </EpicSessionProvider>
+    </EpicSurfaceActiveContext>
+  ) : (
+    layout
   );
 }
 

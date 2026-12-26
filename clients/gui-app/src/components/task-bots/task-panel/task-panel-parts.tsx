@@ -1,3 +1,4 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { use, type ReactNode } from "react";
 import { NeedsYouDot } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
@@ -234,6 +235,30 @@ export function PanelEmpty(props: {
       <p className="text-ui-xs text-muted-foreground">{props.text}</p>
       {props.action}
     </div>
+  );
+}
+
+// The shell owns the deadline and Retry. An attempt still running behind
+// a failed session keeps the loading rows until it too has an answer.
+export function OpeningList(props: {
+  readonly list: "bots" | "artifacts";
+  readonly children: ReactNode;
+}): ReactNode {
+  const session = use(EpicSessionPresentationContext);
+  if (session?.kind !== "failed" || session.successorPending)
+    return props.children;
+  return <PanelListFailure list={props.list} />;
+}
+
+export function PanelListFailure(props: {
+  readonly list: "bots" | "artifacts";
+}) {
+  return (
+    <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
+      {props.list === "bots"
+        ? "Couldn’t load all bots."
+        : "Couldn’t load artifacts."}
+    </p>
   );
 }
 

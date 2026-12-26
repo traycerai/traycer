@@ -130,6 +130,7 @@ import {
 import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { OpeningList } from "@/components/task-bots/task-panel/task-panel-parts";
 import { ArtifactsPanelSkeleton } from "@/components/epic-canvas/skeletons/artifacts-panel-skeleton";
 import { CommentsPanelSkeleton } from "@/components/epic-canvas/skeletons/comments-panel-skeleton";
 import { FileTreePanelSkeleton } from "@/components/epic-canvas/skeletons/file-tree-panel-skeleton";
@@ -1528,7 +1529,7 @@ function CommentsPanelBody(props: LeftPanelBodyProps) {
 }
 
 function ArtifactsLoadingPanelBody(): ReactNode {
-  return ARTIFACTS_PANEL_SKELETON;
+  return <OpeningList list="artifacts">{ARTIFACTS_PANEL_SKELETON}</OpeningList>;
 }
 
 function CommentsLoadingPanelBody(): ReactNode {
