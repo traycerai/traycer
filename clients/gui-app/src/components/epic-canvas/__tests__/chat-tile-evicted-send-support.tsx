@@ -1,5 +1,3 @@
-import { RestoredChatComposerOwner } from "@/components/chat/composer/restored-chat-composer";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { expect, onTestFinished } from "vitest";
@@ -115,19 +113,6 @@ export const CHAT_ARTIFACT = {
   hostId: HOST_ID,
 };
 const VIEW_TAB_ID = "tab-evicted-send";
-const RESTORED_DRAFT: BoundRestoredChatDraft = {
-  tile: {
-    epicId: EPIC_ID,
-    chatId: CHAT_ARTIFACT.id,
-    viewTabId: VIEW_TAB_ID,
-    tileInstanceId: CHAT_ARTIFACT.instanceId,
-  },
-  hostId: HOST_ID,
-  canRetain: () => true,
-  mayConfirm: () => true,
-  mayEdit: () => true,
-  mayKeep: () => true,
-};
 export const CHAT_ADDRESS = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
 export interface ChatSourceFixture {
   readonly ownerUserId: string;
@@ -712,38 +697,19 @@ function unframed(tile: ReactNode): ReactNode {
   return tile;
 }
 
-/**
- * `mountTaggedOnThePool` in a window started again, whose message box holds
- * the draft of this chat on this computer until the chat takes it. jsdom
- * measures that window's dock as tall as the pane, so the transcript draws no
- * rows. Answers the message box; the chat's copy has not come yet.
- */
 export async function mountRestoredOnThePool(
   source: ChatSourceFixture,
-): Promise<HTMLElement> {
+): Promise<void> {
   mountListedTile({
     source,
     tabHostId: HOST_ID,
     evicted: true,
     tagged: true,
-    frameTile: (tile) => (
-      <RestoredChatComposerOwner
-        binding={RESTORED_DRAFT}
-        showPending
-        liveRouteMatches
-        livePresented
-        maySettle
-        liveReadOnly={false}
-        composing={false}
-      >
-        {tile}
-      </RestoredChatComposerOwner>
-    ),
+    frameTile: unframed,
     ownComputer: null,
   });
-  const box = await screen.findByTestId("composer-editor");
   await waitFor(() => expect(streams).toHaveLength(1));
-  return box;
+  expect(screen.queryByTestId("composer-editor")).toBeNull();
 }
 
 export function mountOnThePool(

@@ -1,3 +1,4 @@
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -20,7 +21,10 @@ import {
   type LaneStateChanges,
 } from "@/stores/epics/open-epic/test-support/lane-arm-rig";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -75,6 +79,8 @@ const state = vi.hoisted(() => ({
   onPreviewRead: () => {},
   /** While set, a preview read is not answered until it settles. */
   holdPreview: null as Promise<void> | null,
+  canEdit: true,
+  selected: true,
   failPreview: false,
   answerRevive: (_params: unknown): Promise<unknown> =>
     Promise.reject(new Error("no revive answer set")),
@@ -135,6 +141,13 @@ const hostClient = vi.hoisted(() => {
     getRequestContextUserId: () => "user-a",
     request: send,
     requestWithSignal: send,
+    requestWithOptions: vi.fn(
+      (
+        method: string,
+        params: { readonly cursor?: string | null },
+        _options: { dispatchSignal: AbortSignal },
+      ) => send(method, params),
+    ),
   };
 });
 
@@ -151,7 +164,7 @@ vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
 }));
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  useEpicPermissionRole: () => "owner",
+  useEpicPermissionRole: () => (state.canEdit ? "owner" : "viewer"),
 }));
 
 import { DeletedArtifactsTile } from "../deleted-artifacts-tile";
@@ -166,7 +179,7 @@ const entry = (title: string, minutesAgo: number, kind: string): Entry => ({
 
 const answer = (
   restored: Entry,
-  status: "queued" | "already-live" | "stale",
+  status: "queued" | "already-live" | "stale" | "waiting-for-text",
 ) => ({
   source: "records",
   status,
@@ -307,12 +320,15 @@ beforeEach(() => {
   state.holdFirstPage = null;
   state.answerAtCall = false;
   state.revives = [];
+  hostClient.requestWithOptions.mockClear();
   state.methods = [];
   state.previews = new Map();
   state.previewReads = [];
   state.onPreviewRead = () => {};
   state.holdPreview = null;
   state.failPreview = false;
+  state.canEdit = true;
+  state.selected = true;
   queryClient = createAppQueryClient();
   // The app's one retry of a failed read, without its wait.
   queryClient.setDefaultOptions({
@@ -355,7 +371,7 @@ function tileElement(): ReactNode {
       <EpicSessionContext value={task.handle}>
         <QueryClientProvider client={queryClient}>
           <PaneVisibilityContext value>
-            <TabBodySelectedContext value>
+            <TabBodySelectedContext value={state.selected}>
               <DeletedArtifactsTile
                 node={makeDeletedArtifactsTileRef("epic-a", "host-a")}
               />
@@ -707,6 +723,168 @@ describe("the Deleted tile on records", () => {
         deleteId: "delete-Board",
       },
     ]);
+  });
+
+  it.each(["queued", "failed"] as const)(
+    "keeps the first 2.0 write pending across hiding until it answers %s",
+    async (outcome) => {
+      const plan = entry("Plan", 1, "spec");
+      state.pages.set(null, { entries: [plan], nextCursor: null });
+      const held = Promise.withResolvers<unknown>();
+      const sent = Promise.withResolvers<void>();
+      state.answerRevive = () => {
+        sent.resolve();
+        return held.promise;
+      };
+      const view = await renderTile([plan]);
+      fireEvent.click(restoreIn(await row("Plan")));
+      await act(() => sent.promise);
+      state.selected = false;
+      view.rerender(tileElement());
+      state.selected = true;
+      view.rerender(tileElement());
+      const button = restoreIn(await row("Plan"));
+      expect(button.hasAttribute("disabled")).toBe(true);
+      if (outcome === "queued") {
+        held.resolve(answer(plan, "queued"));
+        expect(
+          (await within(await row("Plan")).findByRole("status")).textContent,
+        ).toMatch(/restoring…/i);
+      } else {
+        held.reject(new Error("restore failed"));
+        await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+      }
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+      expect(state.revives).toHaveLength(1);
+    },
+  );
+
+  it("stops a waiting continuation still in the FIFO when the tile closes", async () => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    const queued = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    state.answerRevive = () =>
+      Promise.resolve(answer(plan, "waiting-for-text"));
+    hostClient.requestWithOptions.mockImplementationOnce(
+      async (method, params, options) => {
+        queued.resolve();
+        await release.promise;
+        if (!hostDispatchIsCurrent(options.dispatchSignal))
+          throw new HostRequestAbortedError({
+            message: "Host write lifetime ended",
+            requestId: "",
+            method,
+            mayHaveDispatched: false,
+          });
+        return hostClient.request(method, params);
+      },
+    );
+    const view = await renderTile([plan]);
+    fireEvent.click(restoreIn(await row("Plan")));
+    await act(() => queued.promise);
+    view.unmount();
+    await act(() => {
+      release.resolve();
+      return release.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(state.revives).toHaveLength(1);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps one press pending through text waits and never repeats a lost submission", async () => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    const final = Promise.withResolvers<unknown>();
+    const sent = Promise.withResolvers<void>();
+    state.answerRevive = async () => {
+      if (state.revives.length < 3) return answer(plan, "waiting-for-text");
+      sent.resolve();
+      return final.promise;
+    };
+    await renderTile([plan]);
+    const button = restoreIn(await row("Plan"));
+    const before = state.listCursors.length;
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await act(() => sent.promise);
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(state.listCursors).toHaveLength(before);
+    const request = {
+      epicId: "epic-a",
+      artifactId: plan.artifactId,
+      deleteId: plan.deleteId,
+    };
+    const continuation = { ...request, continueWaiting: true };
+    expect(state.revives).toEqual([request, continuation, continuation]);
+    expect(hostClient.requestWithOptions).toHaveBeenCalledTimes(2);
+    for (const [method, params, { dispatchSignal, ...options }] of hostClient
+      .requestWithOptions.mock.calls) {
+      expect(method).toBe("epic.deletedArtifacts.revive");
+      expect(params).toEqual(continuation);
+      expect(dispatchSignal).toBeInstanceOf(AbortSignal);
+      expect(hostDispatchIsCurrent(dispatchSignal)).toBe(true);
+      expect(options).toEqual({
+        signal: undefined,
+        idempotencyKey: null,
+        responseTimeoutMs: null,
+        requiredHostMethodVersion: {
+          method: "epic.deletedArtifacts.revive",
+          version: { major: 2, minor: 1 },
+        },
+      });
+    }
+    await act(() => {
+      final.reject(new Error("lost reply"));
+      return final.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+    expect(state.revives).toHaveLength(3);
+  });
+
+  it.each([
+    "close",
+    "host change",
+    "access loss",
+    "different deletion",
+  ] as const)("stops a waiting restore on %s", async (stop) => {
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    const held = Promise.withResolvers<unknown>();
+    const sent = Promise.withResolvers<void>();
+    state.answerRevive = async () => {
+      if (state.revives.length === 1) return answer(plan, "waiting-for-text");
+      sent.resolve();
+      return held.promise;
+    };
+    const view = await renderTile([plan]);
+    fireEvent.click(restoreIn(await row("Plan")));
+    await act(() => sent.promise);
+    const signal =
+      hostClient.requestWithOptions.mock.calls[0][2].dispatchSignal;
+    expect(hostDispatchIsCurrent(signal)).toBe(true);
+    if (stop === "close") view.unmount();
+    else if (stop !== "different deletion") {
+      if (stop === "host change") host.current = "host-b";
+      else state.canEdit = false;
+      view.rerender(tileElement());
+    } else {
+      const replacement = {
+        ...plan,
+        deleteId: "new-delete",
+        deletedAt: plan.deletedAt + 1,
+      };
+      state.pages.set(null, { entries: [replacement], nextCursor: null });
+      await task.deleted(replacement);
+    }
+    await waitFor(() => expect(hostDispatchIsCurrent(signal)).toBe(false));
+    expect(signal.aborted).toBe(false);
+    await act(() => {
+      held.resolve(answer(plan, "waiting-for-text"));
+      return held.promise;
+    });
+    expect(state.revives).toHaveLength(2);
   });
 
   it("shows a queued restore as restoring, not done, and lets it be asked again", async () => {

@@ -287,6 +287,8 @@ import {
   deletedArtifactsReviveResponseSchema,
   deletedArtifactsReviveRequestSchemaV20,
   deletedArtifactsReviveResponseSchemaV20,
+  deletedArtifactsReviveRequestSchemaV21,
+  deletedArtifactsReviveResponseSchemaV21,
   artifactVersionSettingsGetRequestSchema,
   artifactVersionSettingsGetResponseSchema,
   artifactVersionSettingsSetEnabledRequestSchema,
@@ -2470,6 +2472,23 @@ export const epicDeletedArtifactsReviveV20 = defineRpcContract({
   schemaVersion: { major: 2, minor: 0 } as const,
   requestSchema: deletedArtifactsReviveRequestSchemaV20,
   responseSchema: deletedArtifactsReviveResponseSchemaV20,
+});
+
+export const epicDeletedArtifactsReviveV21 = defineRpcContract({
+  method: "epic.deletedArtifacts.revive",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: deletedArtifactsReviveRequestSchemaV21,
+  responseSchema: deletedArtifactsReviveResponseSchemaV21,
+});
+
+export const epicDeletedArtifactsReviveUpgradeV20ToV21 = defineUpgradePath<
+  typeof epicDeletedArtifactsReviveV20,
+  typeof epicDeletedArtifactsReviveV21
+>({
+  from: epicDeletedArtifactsReviveV20.schemaVersion,
+  to: epicDeletedArtifactsReviveV21.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicDeletedArtifactsReviveUpgradeV10ToV20 = defineUpgradePath<
