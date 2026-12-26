@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { isCut, meet, readGraphTile } from "./support/comm-graph-tile.ts";
 import { boxOf, fixture, type Box } from "./support/fixtures.ts";
 
 /**
@@ -269,76 +270,29 @@ async function closePanel(page: Page): Promise<void> {
  * or over one another.
  */
 async function inspect(page: Page) {
-  return page.getByTestId("tile").evaluate((tile, controls) => {
-    const area = tile.querySelector(
-      '[data-testid="comm-graph-office-canvas"], [data-testid="comm-graph-canvas"]',
-    );
-    const notice = tile.querySelector('[data-testid="comm-graph-notice"]');
-    if (area === null || notice === null) throw new Error("no canvas");
-    const side = tile.querySelector("[data-comm-graph-detail-panel]");
-    const isCut = (inner: DOMRect, outer: DOMRect) =>
-      inner.left < outer.left - 0.5 ||
-      inner.right > outer.right + 0.5 ||
-      inner.top < outer.top - 0.5 ||
-      inner.bottom > outer.bottom + 0.5;
-    const meet = (a: DOMRect, b: DOMRect) =>
-      Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
-      Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
-    const shown = [
-      ...tile.querySelectorAll(
-        `${controls}, [data-testid="comm-graph-agent-panel-open"], [role="slider"]`,
-      ),
-    ]
-      .filter(
-        (element) =>
-          element.closest(".sr-only, .react-flow__viewport") === null &&
-          element.getAttribute("data-testid") !==
-            "comm-graph-detail-resize-handle" &&
-          element.checkVisibility({ visibilityProperty: true }),
-      )
-      .map((element) => ({
-        element,
-        name:
-          element.getAttribute("aria-label") ??
-          element.getAttribute("data-testid") ??
-          element.textContent.trim(),
-        box: element.getBoundingClientRect(),
-      }));
-    const faults: string[] = [];
-    const line = notice.getBoundingClientRect();
-    if (isCut(line, tile.getBoundingClientRect())) faults.push("notice cut");
-    if (side !== null && meet(line, side.getBoundingClientRect())) {
-      faults.push("notice under the panel");
+  const { controls, notice, panel, tile } = await readGraphTile(
+    page,
+    `${CONTROLS}, [data-testid="comm-graph-agent-panel-open"], [role="slider"]`,
+  );
+  if (notice === null) throw new Error("no notice");
+  const shown = controls.filter((control) => !control.isResizeHandle);
+  const faults: string[] = [];
+  if (isCut(notice, tile)) faults.push("notice cut");
+  if (panel !== null && meet(notice, panel)) {
+    faults.push("notice under the panel");
+  }
+  for (const [index, control] of shown.entries()) {
+    const { box, name } = control;
+    if (isCut(box, control.holder)) faults.push(`${name} cut`);
+    if (!control.hitAcross) faults.push(`${name} covered`);
+    if (!control.inNotice && meet(box, notice)) {
+      faults.push(`${name} over the notice`);
     }
-    for (const [index, { element, name, box }] of shown.entries()) {
-      const holder = [area, side].find((part) => part?.contains(element));
-      if (isCut(box, (holder ?? tile).getBoundingClientRect())) {
-        faults.push(`${name} cut`);
-      }
-      // A quarter in: the corners are rounded.
-      const left = box.left + box.width / 4;
-      const right = box.right - box.width / 4;
-      const pressed = [
-        [left, box.top + 3],
-        [right, box.bottom - 3],
-        [left + box.width / 4, box.top + box.height / 2],
-      ];
-      if (
-        !pressed.every(([x, y]) =>
-          element.contains(document.elementFromPoint(x, y)),
-        )
-      ) {
-        faults.push(`${name} covered`);
-      }
-      if (!notice.contains(element) && meet(box, line)) {
-        faults.push(`${name} over the notice`);
-      }
-      for (const other of shown.slice(index + 1)) {
-        if (meet(box, other.box)) faults.push(`${name} over ${other.name}`);
-      }
+    for (const other of shown.slice(index + 1)) {
+      if (meet(box, other.box)) faults.push(`${name} over ${other.name}`);
     }
-    return { shown: shown.map(({ name }) => name), faults };
-  }, CONTROLS);
+  }
+  return { shown: shown.map(({ name }) => name), faults };
 }
 
 const areaOf = (page: Page, mode: Tile["mode"]) =>
