@@ -1,38 +1,14 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { CanvasArtifactEditor } from "../canvas-artifact-editor";
 import type { CanvasRemoteCursor } from "../canvas-layout-store";
-import {
-  ARTIFACT_ID,
-  storeFromFixture,
-  type FixtureCanvasStore,
-} from "./canvas-fixtures";
+import { editor, emptyCanvas, READER } from "./canvas-editor-test-support";
+import type { FixtureCanvasStore } from "./canvas-fixtures";
 
-const READER = { name: "Ada", color: "#112233" };
 const SOMEBODY = { name: "Grace", color: "#aabbcc" };
 
 function mountEditor(): FixtureCanvasStore {
-  const store = storeFromFixture({
-    pages: [{ id: "page-1", name: "Flow" }],
-    boards: {},
-    notes: {},
-    order: [],
-  });
-  render(
-    <TooltipProvider>
-      <CanvasArtifactEditor
-        artifactId={ARTIFACT_ID}
-        store={store}
-        user={READER}
-        sourceForBoard={() => null}
-        boardFiles={null}
-        frameEvents={null}
-        liveSlotBudget={0}
-        boardByteLengths={null}
-      />
-    </TooltipProvider>,
-  );
+  const store = emptyCanvas();
+  render(editor(store));
   return store;
 }
 
@@ -60,6 +36,11 @@ describe("<CanvasArtifactEditor /> other pointers", () => {
     expect(screen.queryByText(READER.name)).toBeNull();
 
     point(store, 200, [READER, SOMEBODY]);
+    // Somebody's is where x 200 lands on a canvas as it opens: the frame was
+    // taken, so the reader's own is not absent for want of a new drawing.
+    expect(
+      screen.getByText(SOMEBODY.name).parentElement?.style.transform,
+    ).toContain("translate(180px, 162px)");
     expect(screen.queryByText(READER.name)).toBeNull();
   });
 
