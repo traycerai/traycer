@@ -42,6 +42,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   chatProjection,
   coolAllEpics,
@@ -240,6 +241,73 @@ afterEach(() => {
   useAppLocalNotificationsStore.setState({ byId: {} });
 });
 
+/** The office floor over `agents`, and the characters each frame draws. */
+function renderOffice(
+  handle: OpenEpicStoreHandle,
+  agents: ReadonlyArray<CommGraphAgentNode>,
+) {
+  const runtime = installCanvasRuntime();
+  restoreCanvas = runtime.restore;
+
+  const drawnCharacters: OfficeSpriteRef[] = [];
+  vi.spyOn(OfficePixelArt, "drawOfficeSprite").mockImplementation(
+    (_ctx, ref) => {
+      if (ref.name === "character") {
+        drawnCharacters.push(ref);
+      }
+    },
+  );
+
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  const { unmount } = render(
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={handle}>
+        <CommGraphOfficeCanvas
+          epicId={EPIC_ID}
+          tileInstanceId="comm-graph-office-bot-mascots"
+          agents={agents}
+          epicAgents={agents}
+          placedEvents={[]}
+          asOfEvents={[]}
+          agentIds={new Set(agents.map((entry) => entry.id))}
+          events={[]}
+          foreignEndOf={commGraphForeignEndAmong(
+            new Set(agents.map((entry) => entry.id)),
+          )}
+          held={heldFeedOf({})}
+          hosts={[]}
+          initialHistoryCaughtUp
+          playing={false}
+          pulse={null}
+          pulseKey={null}
+          modeToggle={null}
+          notice={null}
+          position={null}
+          view={OFFICE_VIEW}
+          officeView={OFFICE_VIEWS.floor}
+          ready
+          onRegisterFlush={vi.fn()}
+          viewPicker={null}
+          onCameraChange={vi.fn()}
+          canOpenAgentForEvent={() => true}
+          canJump={() => false}
+          onJump={vi.fn()}
+          canJumpToSender={() => false}
+          onJumpToSender={vi.fn()}
+          canJumpToCreated={() => false}
+          onJumpToCreated={vi.fn()}
+          onOpenAgent={vi.fn()}
+        />
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>,
+  );
+
+  return { unmount, runtime, drawnCharacters };
+}
+
 describe("CommGraphOfficeCanvas bot mascots", () => {
   it("attaches saved bot mascots only to host-compatible bots, keeps threads and workers humanoid, and repaints live on appearance updates with one store listener", () => {
     const handle = warmTask(EPIC_ID, [
@@ -271,70 +339,13 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
     ]);
 
     const storeWatch = watchStoreListeners(handle);
-    const runtime = installCanvasRuntime();
-    restoreCanvas = runtime.restore;
-
-    const drawnCharacters: OfficeSpriteRef[] = [];
-    vi.spyOn(OfficePixelArt, "drawOfficeSprite").mockImplementation(
-      (_ctx, ref) => {
-        if (ref.name === "character") {
-          drawnCharacters.push(ref);
-        }
-      },
-    );
-
     const agents: ReadonlyArray<CommGraphAgentNode> = [
       makeAgent(BOT_ID, "Blue Cat Bot", HOST_ID, null),
       makeAgent(THREAD_ID, "Design thread", HOST_ID, BOT_ID),
       makeAgent(WORKER_ID, "Test worker", HOST_ID, BOT_ID),
       makeAgent(MISMATCH_BOT_ID, "Moved bot", HOST_ID, null),
     ];
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    const { unmount } = render(
-      <QueryClientProvider client={queryClient}>
-        <EpicSessionContext.Provider value={handle}>
-          <CommGraphOfficeCanvas
-            epicId={EPIC_ID}
-            tileInstanceId="comm-graph-office-bot-mascots"
-            position={null}
-            agents={agents}
-            epicAgents={agents}
-            placedEvents={[]}
-            asOfEvents={[]}
-            agentIds={new Set(agents.map((entry) => entry.id))}
-            events={[]}
-            foreignEndOf={commGraphForeignEndAmong(
-              new Set(agents.map((entry) => entry.id)),
-            )}
-            held={heldFeedOf({})}
-            hosts={[]}
-            initialHistoryCaughtUp
-            playing={false}
-            pulse={null}
-            pulseKey={null}
-            modeToggle={null}
-            notice={null}
-            view={OFFICE_VIEW}
-            officeView={OFFICE_VIEWS.floor}
-            ready
-            onRegisterFlush={vi.fn()}
-            viewPicker={null}
-            onCameraChange={vi.fn()}
-            canOpenAgentForEvent={() => true}
-            canJump={() => false}
-            onJump={vi.fn()}
-            canJumpToSender={() => false}
-            onJumpToSender={vi.fn()}
-            canJumpToCreated={() => false}
-            onJumpToCreated={vi.fn()}
-            onOpenAgent={vi.fn()}
-          />
-        </EpicSessionContext.Provider>
-      </QueryClientProvider>,
-    );
+    const { unmount, runtime, drawnCharacters } = renderOffice(handle, agents);
 
     setIntersecting(true);
     runtime.step();
@@ -381,5 +392,22 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
 
     unmount();
     expect(storeWatch.listeners()).toBe(0);
+  });
+
+  it("draws a bot known only by its card with the mascot its id gives", () => {
+    const handle = warmTask(EPIC_ID, []);
+    const { drawnCharacters, runtime } = renderOffice(handle, [
+      {
+        ...makeAgent("card-bot", "Carded bot", HOST_ID, null),
+        card: { kind: "bot", ownerUserId: "user-1" },
+      },
+    ]);
+
+    setIntersecting(true);
+    runtime.step();
+
+    expect(drawnCharacters.map((ref) => ref.appearance?.botMascot)).toEqual([
+      chatMascot("card-bot", null),
+    ]);
   });
 });

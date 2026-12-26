@@ -3,6 +3,34 @@
  * held, and how it names an agent known only by its card or one in another
  * task. The task and its stores are the real ones.
  */
+vi.mock("@/lib/host", async (importOriginal) => {
+  const { hostDirectory } = await import("./comm-graph-jump-world");
+  return {
+    ...(await importOriginal<typeof import("@/lib/host")>()),
+    useHostDirectory: () => hostDirectory,
+  };
+});
+
+vi.mock("@/hooks/epic/use-epic-tile-navigation", async () => {
+  const { tileNavigation } = await import("./comm-graph-jump-world");
+  return { useEpicTileNavigation: () => tileNavigation };
+});
+
+vi.mock(
+  import("@traycer-clients/shared/host-client/host-rpc-routing"),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    const { build } = await import("./comm-graph-jump-world");
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        build.pool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
+
 import type { ReactNode } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +57,15 @@ import {
   commGraphMessageOf,
   heldFeedOf,
 } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  followDirectoryInRegistry,
+  hostDirectory,
+  localHost,
+  resetJumpWorld,
+  tileNavigation,
+} from "./comm-graph-jump-world";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
 
 const EPIC_ID = "epic-graph-agent-panel";
@@ -39,6 +76,7 @@ afterEach(() => {
   coolAllEpics();
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
   vi.restoreAllMocks();
+  resetJumpWorld();
 });
 
 const AGENT: CommGraphAgentNode = {
@@ -59,6 +97,12 @@ interface PanelInput {
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly older: CommGraphHeldFeed["older"];
   readonly foreignEndOf: CommGraphForeignEndOf;
+  /** The hook that gives the header's button what it does. */
+  readonly useOpener: () => (agent: CommGraphAgentNode) => void;
+}
+
+function useNoOpener(): (agent: CommGraphAgentNode) => void {
+  return () => undefined;
 }
 
 const EMPTY_PANEL: PanelInput = {
@@ -66,6 +110,7 @@ const EMPTY_PANEL: PanelInput = {
   events: [],
   older: "end",
   foreignEndOf: commGraphForeignEndAmong(new Set()),
+  useOpener: useNoOpener,
 };
 
 /** Renders the panel in a warm task; the returned function draws it anew. */
@@ -90,27 +135,32 @@ function renderPanel(input: PanelInput): {
       </WithTestQueryClient>
     );
   }
-  const panel = (current: PanelInput) => (
-    <CommGraphAgentDetailPanel
-      agent={current.agent}
-      epicId={EPIC_ID}
-      agentNames={names}
-      foreignEndOf={current.foreignEndOf}
-      held={heldFeedOf({ older: current.older })}
-      events={current.events}
-      initialHistoryCaughtUp
-      canOpenAgentForEvent={all}
-      canJump={none}
-      onJump={nothing}
-      canJumpToSender={none}
-      onJumpToSender={nothing}
-      canJumpToCreated={none}
-      onJumpToCreated={nothing}
-      onOpenAgentId={nothing}
-      onOpenAgent={nothing}
-      onClose={nothing}
-    />
-  );
+  function Panel(props: { readonly current: PanelInput }): ReactNode {
+    const { current } = props;
+    const openAgent = current.useOpener();
+    return (
+      <CommGraphAgentDetailPanel
+        agent={current.agent}
+        epicId={EPIC_ID}
+        agentNames={names}
+        foreignEndOf={current.foreignEndOf}
+        held={heldFeedOf({ older: current.older })}
+        events={current.events}
+        initialHistoryCaughtUp
+        canOpenAgentForEvent={all}
+        canJump={none}
+        onJump={nothing}
+        canJumpToSender={none}
+        onJumpToSender={nothing}
+        canJumpToCreated={none}
+        onJumpToCreated={nothing}
+        onOpenAgentId={nothing}
+        onOpenAgent={openAgent}
+        onClose={nothing}
+      />
+    );
+  }
+  const panel = (current: PanelInput) => <Panel current={current} />;
   const view = render(panel(input), { wrapper: Wrapper });
   return {
     root: view.container,
@@ -260,7 +310,50 @@ describe("an agent known only by its card", () => {
     name: "Fix the build",
   };
 
-  it("is opened and marked as a worker when its card says it is one", () => {
+  const CARD_HOST_ID = "host-card";
+  const WORKER: CommGraphAgentNode = {
+    ...CARD_AGENT,
+    hostId: CARD_HOST_ID,
+    card: { kind: "agent", ownerUserId: "user-2" },
+  };
+
+  function useGraphOpener(): (agent: CommGraphAgentNode) => void {
+    return useCommGraphJump(EPIC_ID, [WORKER], []).openAgent;
+  }
+
+  /** The node "Open worker" opens a tab for. */
+  function openWorker() {
+    followDirectoryInRegistry();
+    renderPanel({ ...EMPTY_PANEL, agent: WORKER, useOpener: useGraphOpener });
+    fireEvent.click(screen.getByRole("button", { name: "Open worker" }));
+
+    expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
+    return tileNavigation.openTile.mock.calls[0][0].node;
+  }
+
+  it("opens its chat on its computer from the header while that computer is reachable", () => {
+    hostDirectory.entries.set(CARD_HOST_ID, {
+      ...localHost("dialable"),
+      hostId: CARD_HOST_ID,
+    });
+
+    expect(openWorker()).toMatchObject({
+      type: "chat",
+      id: WORKER.id,
+      hostId: CARD_HOST_ID,
+    });
+  });
+
+  it("opens its cloud copy from the header while its computer is away", () => {
+    expect(openWorker()).toMatchObject({
+      type: "published-chat",
+      chatId: WORKER.id,
+      ownerHostId: CARD_HOST_ID,
+      ownerUserId: "user-2",
+    });
+  });
+
+  it("is marked as a worker when its card says it is one", () => {
     const { root } = renderPanel({
       ...EMPTY_PANEL,
       agent: { ...CARD_AGENT, card: { kind: "agent", ownerUserId: "user-1" } },

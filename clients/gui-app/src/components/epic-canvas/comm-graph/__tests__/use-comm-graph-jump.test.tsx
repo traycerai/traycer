@@ -8,16 +8,8 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  installHostConnectionRegistrySource,
-  resetHostConnectionRegistryForTest,
-} from "@traycer-clients/shared/host-client/host-connection-registry";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
-import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
-import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import {
@@ -34,58 +26,33 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { commGraphForeignEndAmong } from "@/lib/comm-graph/comm-graph-model";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import {
+  build,
+  followDirectoryInRegistry,
+  hostDirectory,
+  localHost,
+  resetJumpWorld,
+  tileNavigation,
+} from "./comm-graph-jump-world";
 
-/**
- * A mutable directory with the surface the jump hook reads: `findById` answers
- * from whatever the entry is NOW, and `onChange` tells subscribers it moved.
- */
-const hostDirectory = vi.hoisted(() => {
-  const listeners = new Set<() => void>();
-  const entries = new Map<string, HostDirectoryEntry>();
+vi.mock("@/lib/host", async (importOriginal) => {
+  const { hostDirectory } = await import("./comm-graph-jump-world");
   return {
-    entries,
-    findById: (hostId: string): HostDirectoryEntry | null =>
-      entries.get(hostId) ?? null,
-    onChange: (listener: () => void) => {
-      listeners.add(listener);
-      return { dispose: () => listeners.delete(listener) };
-    },
-    hasConcludedDiscovery: () => true,
-    hasFailedDiscovery: () => false,
-    emit: () => {
-      for (const listener of [...listeners]) listener();
-    },
+    ...(await importOriginal<typeof import("@/lib/host")>()),
+    useHostDirectory: () => hostDirectory,
   };
 });
 
-vi.mock("@/lib/host", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/host")>()),
-  useHostDirectory: () => hostDirectory,
-}));
-
-// One object for the whole file: the real hook memoizes its `openTile`, so the
-// jump callbacks only change identity when the hook's own inputs do.
-const tileNavigation = vi.hoisted(() => ({
-  openTile:
-    vi.fn<
-      (
-        intent: TileOpenIntent,
-        provenance: NestedFocusProvenance,
-      ) => NestedFocusTarget | null
-    >(),
-}));
-
-vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => tileNavigation,
-}));
-
-/** Whether the build has Traycer cloud's server pool. */
-const build = vi.hoisted(() => ({ pool: false }));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", async () => {
+  const { tileNavigation } = await import("./comm-graph-jump-world");
+  return { useEpicTileNavigation: () => tileNavigation };
+});
 
 vi.mock(
   import("@traycer-clients/shared/host-client/host-rpc-routing"),
   async (importOriginal) => {
     const actual = await importOriginal();
+    const { build } = await import("./comm-graph-jump-world");
     return {
       ...actual,
       readProcessHostRpcTierPlan: () =>
@@ -95,19 +62,6 @@ vi.mock(
     };
   },
 );
-
-function localHost(
-  transportDialability: HostDirectoryEntry["transportDialability"],
-): HostDirectoryEntry {
-  return {
-    hostId: "host-a",
-    label: "host-a",
-    kind: "local",
-    websocketUrl: "ws://127.0.0.1:1/stream",
-    version: "2.0.0",
-    transportDialability,
-  };
-}
 
 function agent(id: string, name: string): CommGraphAgentNode {
   return {
@@ -187,9 +141,8 @@ function JumpSurface() {
 
 afterEach(() => {
   cleanup();
-  hostDirectory.entries.clear();
   __getOpenEpicRegistryForTests().disposeAll();
-  tileNavigation.openTile.mockReset();
+  resetJumpWorld();
 });
 
 describe("useCommGraphJump", () => {
@@ -282,20 +235,8 @@ const FROM_CARD_AGENT: CommGraphEvent = {
 
 describe("what opening an agent opens", () => {
   beforeEach(() => {
-    installHostConnectionRegistrySource({
-      directory: {
-        findById: hostDirectory.findById,
-        onDirectoryChanged: hostDirectory.onChange,
-      },
-      leases: null,
-    });
+    followDirectoryInRegistry();
     hostDirectory.entries.set("host-a", localHost("dialable"));
-  });
-
-  afterEach(() => {
-    build.pool = false;
-    resetHostConnectionRegistryForTest();
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
 
   /** The graph's jumps in a task whose session is on a computer of its own. */

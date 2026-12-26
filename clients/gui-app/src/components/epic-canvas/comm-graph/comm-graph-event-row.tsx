@@ -63,7 +63,8 @@ import {
   type CommGraphEndpointAction,
 } from "@/components/epic-canvas/comm-graph/comm-graph-direction-label";
 import {
-  commGraphEventDirection,
+  commGraphAgentAt,
+  commGraphDirectionEnds,
   type CommGraphEnd,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
@@ -312,7 +313,7 @@ const SUBJECT_CLASS =
  * broker OBSERVED it going quiet, so nothing in its transcript is this row.
  *
  * `endpoint` names a RAW log field, not the arrow's side - a notice reverses
- * the two for display (`commGraphEventDirection`).
+ * the two for display (`commGraphDirectionEnds`).
  */
 interface CommGraphScrollClaim {
   readonly jump: CommGraphJumpKind;
@@ -345,6 +346,16 @@ const SCROLL_CLAIMS: ReadonlyArray<CommGraphScrollClaim> = [
     landing: " and scroll to this message",
   },
 ];
+
+/**
+ * The end of a row an origin ref in `chatId` belongs to. The receiver's first:
+ * that is where one is captured, and the sender can have the receiver's id in
+ * another task.
+ */
+function anchorEnd(event: CommGraphEvent, chatId: string): CommGraphEnd | null {
+  if (chatId === event.receiverAgentId) return "receiver";
+  return chatId === event.senderAgentId ? "sender" : null;
+}
 
 /**
  * The two endpoints, each reachable in the way its transcript can support - see
@@ -385,27 +396,26 @@ function CommGraphSubject(props: {
     onOpenAgent,
     testIdPrefix,
   } = props;
-  const { fromAgentId: senderId, toAgentId: receiverId } =
-    commGraphEventDirection(event.kind, event);
+  const { from, to } = commGraphDirectionEnds(event.kind);
   // An agent in another task has no name here, so its task stands for it.
   const foreign = commGraphEventForeignAgent(event, foreignEnd);
-  const labelOf = (agentId: string | null): string =>
-    foreign !== null && agentId === foreign.agentId
+  const labelOf = (end: CommGraphEnd): string =>
+    foreign !== null && end === foreignEnd
       ? commGraphPeerTaskFallbackLabel(foreign.peerEpicId)
-      : commGraphAgentLabel(agentId, agentNames);
+      : commGraphAgentLabel(commGraphAgentAt(event, end), agentNames);
   const jumpTarget = canJump ? commGraphJumpTarget(event) : null;
-  // The table's two lookups. `anchor` is the chat the captured origin ref points
-  // at - null when the row has none, or when its jump degrades to a plain tile
-  // open, which is what keeps `canJump` alone from granting a claim.
-  const endpointIds: Readonly<
-    Record<CommGraphScrollClaim["endpoint"], string | null>
+  // The table's two lookups. `anchor` is the end whose chat the captured origin
+  // ref points at - null when the row has none, or when its jump degrades to a
+  // plain tile open, which is what keeps `canJump` alone from granting a claim.
+  const claimedEnds: Readonly<
+    Record<CommGraphScrollClaim["endpoint"], CommGraphEnd | null>
   > = {
     anchor:
       jumpTarget !== null && jumpTarget.kind !== "agent"
-        ? jumpTarget.chatId
+        ? anchorEnd(event, jumpTarget.chatId)
         : null,
-    sender: event.senderAgentId,
-    receiver: event.receiverAgentId,
+    sender: "sender",
+    receiver: "receiver",
   };
   const jumps: Readonly<
     Record<
@@ -420,11 +430,12 @@ function CommGraphSubject(props: {
     },
     sender: { enabled: canJumpToSender, open: () => onJumpToSender(event) },
   };
-  const endpointAction = (agentId: string | null): CommGraphEndpointAction => {
+  const endpointAction = (end: CommGraphEnd): CommGraphEndpointAction => {
+    const agentId = commGraphAgentAt(event, end);
     if (
       !canOpenAgent ||
       agentId === null ||
-      agentId === foreign?.agentId ||
+      end === foreignEnd ||
       !agentNames.has(agentId)
     ) {
       return { onOpen: null, scrollSuffix: null };
@@ -433,7 +444,7 @@ function CommGraphSubject(props: {
       (candidate) =>
         (candidate.rowKind === null || candidate.rowKind === event.kind) &&
         jumps[candidate.jump].enabled &&
-        endpointIds[candidate.endpoint] === agentId,
+        claimedEnds[candidate.endpoint] === end,
     );
     if (claim === undefined) {
       return { onOpen: () => onOpenAgent(agentId), scrollSuffix: null };
@@ -442,11 +453,11 @@ function CommGraphSubject(props: {
   };
   return (
     <CommGraphDirectionLabel
-      senderLabel={labelOf(senderId)}
-      receiverLabel={labelOf(receiverId)}
+      senderLabel={labelOf(from)}
+      receiverLabel={labelOf(to)}
       className={SUBJECT_CLASS}
-      senderAction={endpointAction(senderId)}
-      receiverAction={endpointAction(receiverId)}
+      senderAction={endpointAction(from)}
+      receiverAction={endpointAction(to)}
       testIdPrefix={testIdPrefix}
     />
   );
