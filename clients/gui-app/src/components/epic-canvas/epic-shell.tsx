@@ -18,6 +18,8 @@ import {
   mayActivateTilePane,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   use,
@@ -375,7 +377,8 @@ function EpicShellFallback(props: {
   });
   const [hadTabs, setHadTabs] = useState(hasTabs);
   if (hasTabs && !hadTabs) setHadTabs(true);
-  if (failure !== null) return <EpicRepointFailure presentation={failure} />;
+  if (failure !== null)
+    return <EpicRepointFailure presentation={failure} tabId={props.tabId} />;
   const fallback = landing ? <FirstLandingWait /> : <FirstCanvasFallback />;
   return (
     <>
@@ -415,7 +418,15 @@ function EpicShellFallback(props: {
  */
 function EpicRepointFailure(props: {
   readonly presentation: EpicSessionPresentation;
+  readonly tabId: string;
 }) {
+  const phone = useIsMobileViewport();
+  const { tabId } = props;
+  // A press during startup can predate the drawer itself. Do not carry that
+  // request past the error card and open it over a later successful Retry.
+  useLayoutEffect(() => {
+    if (phone) useMobileTaskPanelStore.getState().setOpen(tabId, false);
+  }, [phone, tabId]);
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center p-6">
       <EpicRepointFailureCard presentation={props.presentation} />
