@@ -51,19 +51,23 @@ export interface EnvironmentArmScope {
 let publishedArmState: {
   readonly scope: EnvironmentArmScope | null;
   readonly chatsPending: boolean;
-} = { scope: null, chatsPending: false };
+  /** Which environments have a graph arm is not known yet, or no longer. */
+  readonly graphPending: boolean;
+} = { scope: null, chatsPending: false, graphPending: false };
 const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
   scope: EnvironmentArmScope | null,
   chatsPending: boolean,
+  graphPending: boolean,
 ): void {
   if (
     publishedArmState.scope === scope &&
-    publishedArmState.chatsPending === chatsPending
+    publishedArmState.chatsPending === chatsPending &&
+    publishedArmState.graphPending === graphPending
   )
     return;
-  publishedArmState = { scope, chatsPending };
+  publishedArmState = { scope, chatsPending, graphPending };
   for (const listener of [...scopeListeners]) listener();
 }
 
@@ -401,6 +405,11 @@ const graphLanes = createEnvironmentArmLanes<GraphState, GraphFrame>();
 export function useEnvironmentArmGraphEvents(
   epicId: string,
 ): EnvironmentArmGraph {
+  const pending = useSyncExternalStore(
+    subscribeEnvironmentArmScope,
+    readEnvironmentArmState,
+    readEnvironmentArmState,
+  ).graphPending;
   const scope = useEnvironmentArmScope(
     "environment.communicationGraph.subscribe",
   );
@@ -486,7 +495,8 @@ export function useEnvironmentArmGraphEvents(
     () => ({
       events: states.flatMap((state) => state.events),
       historySettled: states.every((state) => state.history !== "pending"),
+      pending,
     }),
-    [states],
+    [pending, states],
   );
 }

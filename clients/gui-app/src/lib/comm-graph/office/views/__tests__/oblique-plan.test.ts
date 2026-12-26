@@ -630,6 +630,51 @@ describe("Building packing", () => {
     for (const cubby of cubbies) expect(cubby.idleAlpha).toBeUndefined();
   });
 
+  it("does not hand an arrival the cubby that occupancy gives to somebody planned at another", () => {
+    const source = makeTestEpic("one-team", 12, 1);
+    const cold: OfficeTestEpic = {
+      agents: source.agents,
+      statusById: new Map(source.agents.map((agent) => [agent.id, "idle"])),
+    };
+    const before = planBuilding(initialInput(cold, VIEWPORTS[0]));
+    const cubbies = [...before.desks.values()].filter(
+      (desk) => desk.kind === "cubby",
+    );
+    const holder = cubbies.at(0);
+    const gone = cubbies.at(-1);
+    if (holder === undefined || gone === undefined || holder === gone) {
+      throw new Error("expected two agents in cubbies");
+    }
+    // The cubby of somebody who has gone, which the book now gives to another.
+    const occupancy = new Map(
+      [...before.desks.values()].map((desk) => [desk.seatId, desk.agentId]),
+    );
+    occupancy.delete(holder.seatId);
+    occupancy.set(gone.seatId, holder.agentId);
+    const grown = appendIdleAgent(
+      {
+        agents: cold.agents.filter((agent) => agent.id !== gone.agentId),
+        statusById: cold.statusById,
+      },
+      null,
+    );
+    const arrival = grown.agents[grown.agents.length - 1].id;
+
+    const after = planBuilding(
+      inputForPartition(grown, populationFor(grown), VIEWPORTS[0], {
+        previous: before,
+        needsCapacity: [],
+        occupancy,
+      }),
+    );
+
+    expect(after.desks.get(arrival)?.kind).toBe("cubby");
+    expect(after.desks.get(arrival)?.seatId).not.toBe(gone.seatId);
+    const seatIds = [...after.desks.values()].map((desk) => desk.seatId);
+    expect(seatIds).toHaveLength(grown.agents.length);
+    expect(new Set(seatIds).size).toBe(seatIds.length);
+  });
+
   it("keeps area and aggregate solo plates ownerless through name refresh", () => {
     const source = makeTestEpic("triage", 60, 1);
     const epic: OfficeTestEpic = {

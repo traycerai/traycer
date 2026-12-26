@@ -541,7 +541,9 @@ export function CommGraphTile(props: CommGraphTileProps) {
     [node.id, node.view, resolvedViewId, updateView, viewTabId],
   );
 
-  if (agents.length === 0) {
+  // Not `agents`: where nobody has a place, the bar still leads to a position
+  // that shows somebody.
+  if (epicAgents.length === 0 && snapshot.events.length === 0) {
     return <EmptyCommGraph tileInstanceId={node.instanceId} />;
   }
 

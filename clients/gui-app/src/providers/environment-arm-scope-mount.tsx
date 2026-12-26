@@ -107,9 +107,15 @@ function PoolEnvironmentArmScope(): null {
     viewerId !== null &&
     ((hasTeams && environmentData === undefined && environments.isFetching) ||
       (scope !== null && chats === "unknown"));
+  const graphPending =
+    viewerId !== null &&
+    (!authorized ||
+      client === null ||
+      (hasTeams && environmentData === undefined && environments.isFetching) ||
+      (scope !== null && graph === "unknown"));
   useEffect(() => {
-    publishEnvironmentArmScope(scope, chatsPending);
-  }, [scope, chatsPending]);
-  useEffect(() => () => publishEnvironmentArmScope(null, false), []);
+    publishEnvironmentArmScope(scope, chatsPending, graphPending);
+  }, [scope, chatsPending, graphPending]);
+  useEffect(() => () => publishEnvironmentArmScope(null, false, false), []);
   return null;
 }

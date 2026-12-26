@@ -2386,3 +2386,190 @@ describe("Floor view: the names on the doors", () => {
     expect(namedAfter(scene)).toContain("r");
   });
 });
+
+/** A scene of `view`, and which seats its painter is asked to draw. */
+function sceneDrawing(view: OfficeView) {
+  const asked = new Map<string, string | null>();
+  const scene = new OfficeScene(
+    {
+      ...view,
+      painter: {
+        ...view.painter,
+        seatProps: (layout, seat, state, lod) => {
+          asked.set(seat.seatId, state.agentId);
+          return view.painter.seatProps(layout, seat, state, lod);
+        },
+      },
+    },
+    null,
+  );
+  const world = { x: -8000, y: -8000, width: 24000, height: 24000 };
+  /** Who is at each seat that is drawn, `null` at an empty one. */
+  const drawnSeats = (): ReadonlyMap<string, string | null> => {
+    // A seat is only asked about again when its band or its state changes.
+    scene.frame(1, world);
+    asked.clear();
+    scene.frame(2, world);
+    return new Map(asked);
+  };
+  const hoverable = () =>
+    scene.frame(2, world).hitRegions.map((region) => region.agentId);
+  return { scene, drawnSeats, hoverable };
+}
+
+describe.each(OFFICE_VIEW_IDS)(
+  "%s view: desks with nobody at them",
+  (viewId) => {
+    const view = OFFICE_VIEWS[viewId];
+
+    it("draws the desk somebody left, empty and with nothing to hover", () => {
+      const { scene, drawnSeats, hoverable } = sceneDrawing(view);
+      scene.sync(inputOf(PICTURE));
+      const seat = seatIdIn(layoutOf(scene), "a2");
+      expect(drawnSeats().get(seat)).toBe("a2");
+
+      scene.sync(inputOf({ ...PICTURE, agents: without("a2") }));
+
+      expect(drawnSeats().get(seat)).toBe(null);
+      expect(hoverable()).not.toContain("a2");
+    });
+
+    it("draws the desk of somebody hidden again, who keeps their place, empty", () => {
+      const { scene, drawnSeats, hoverable } = sceneDrawing(view);
+      scene.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
+      const seat = seatIdIn(layoutOf(scene), "a2");
+
+      scene.sync(inputShowing(EVERYONE, idsOf(without("a2"))));
+
+      expect(seatIdIn(layoutOf(scene), "a2")).toBe(seat);
+      expect(drawnSeats().get(seat)).toBe(null);
+      expect(hoverable()).not.toContain("a2");
+    });
+
+    it("does not draw a desk of somebody still to come until they are shown", () => {
+      const { scene, drawnSeats } = sceneDrawing(view);
+      scene.sync(inputShowing(EVERYONE, idsOf(without("a2"))));
+      const seat = seatIdIn(layoutOf(scene), "a2");
+      expect(drawnSeats().has(seat)).toBe(false);
+
+      scene.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
+
+      expect(drawnSeats().get(seat)).toBe("a2");
+    });
+
+    it("stands with nobody in it once everybody has gone", () => {
+      const { scene, drawnSeats, hoverable } = sceneDrawing(view);
+      scene.sync(inputOf(PICTURE));
+
+      scene.sync(inputShowing([], []));
+
+      expect(hoverable()).toEqual([]);
+      expect([...drawnSeats().values()].filter((id) => id !== null)).toEqual(
+        [],
+      );
+      expect(
+        layoutOf(scene).signs.filter(
+          (sign) => sign.ownerAgentId !== null || sign.agentIds.length > 0,
+        ),
+      ).toEqual([]);
+    });
+  },
+);
+
+describe.each([
+  { viewId: "towers", leaver: "a2", joiner: agent("a3", "a", 30) },
+  { viewId: "building", leaver: "a2", joiner: agent("a3", "a", 30) },
+  { viewId: "city", leaver: "a2", joiner: agent("a3", "a", 30) },
+  // Mission control gives a joiner its team's spare console before any other,
+  // so the desk somebody left goes to one who joins no team.
+  { viewId: "mission-control", leaver: "c1", joiner: agent("t", "hq", 30) },
+] as const)(
+  "$viewId view: a desk that has been drawn",
+  ({ viewId, leaver, joiner }) => {
+    const view = OFFICE_VIEWS[viewId];
+
+    it("stays drawn when the next plan gives the spare desk to somebody still to come", () => {
+      const spareJoiner = agent("a3", "a", 30);
+      const { scene, drawnSeats } = sceneDrawing(view);
+      scene.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
+      const before = drawnSeats();
+
+      scene.sync(inputShowing([...EVERYONE, spareJoiner], idsOf(EVERYONE)));
+
+      const seat = seatIdIn(layoutOf(scene), spareJoiner.id);
+      expect(before.get(seat)).toBe(null);
+      expect(drawnSeats().get(seat)).toBe(null);
+    });
+
+    it("stays drawn when the desk its holder left goes to somebody still to come", () => {
+      const { scene, drawnSeats } = sceneDrawing(view);
+      scene.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
+      const seat = seatIdIn(layoutOf(scene), leaver);
+      const stayed = without(leaver);
+      scene.sync(inputShowing(stayed, idsOf(stayed)));
+
+      scene.sync(inputShowing([...stayed, joiner], idsOf(stayed)));
+
+      expect(seatIdIn(layoutOf(scene), joiner.id)).toBe(seat);
+      expect(drawnSeats().get(seat)).toBe(null);
+    });
+  },
+);
+
+describe.each([
+  { viewId: "floor", heldBy: "a1", when: "after a new plan", settled: true },
+  { viewId: "campus", heldBy: "a1", when: "after a new plan", settled: true },
+  {
+    viewId: "towers",
+    heldBy: "a1",
+    when: "as the feed settles",
+    settled: false,
+  },
+  {
+    viewId: "building",
+    heldBy: "a1",
+    when: "as the feed settles",
+    settled: false,
+  },
+  { viewId: "city", heldBy: "a1", when: "as the feed settles", settled: false },
+  {
+    viewId: "mission-control",
+    heldBy: "s",
+    when: "as the feed settles",
+    settled: false,
+  },
+] as const)(
+  "$viewId view: a floor packed from scratch",
+  ({ viewId, heldBy, when, settled }) => {
+    it(`does not draw a desk that is only for somebody still to come, ${when}`, () => {
+      // Older than the rest of team a, so they are seated ahead of them.
+      const joiner = agent("a3", "a", 0);
+      const { scene, drawnSeats } = sceneDrawing(OFFICE_VIEWS[viewId]);
+      scene.sync({
+        ...inputShowing(EVERYONE, idsOf(EVERYONE)),
+        feedSettled: settled,
+      });
+      const seat = seatIdIn(layoutOf(scene), heldBy);
+      expect(drawnSeats().get(seat)).toBe(heldBy);
+
+      scene.sync(inputShowing([...EVERYONE, joiner], idsOf(EVERYONE)));
+
+      expect(seatIdIn(layoutOf(scene), joiner.id)).toBe(seat);
+      expect(drawnSeats().has(seat)).toBe(false);
+    });
+  },
+);
+
+describe("Building view: a cubby somebody left", () => {
+  it("is not drawn", () => {
+    const { scene, drawnSeats } = sceneDrawing(OFFICE_VIEWS.building);
+    scene.sync(inputOf(PICTURE));
+    const seat = seatIdIn(layoutOf(scene), "s");
+    expect(deskOf(scene, "s").kind).toBe("cubby");
+    expect(drawnSeats().get(seat)).toBe("s");
+
+    scene.sync(inputOf({ ...PICTURE, agents: without("s") }));
+
+    expect(drawnSeats().has(seat)).toBe(false);
+  });
+});
