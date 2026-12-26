@@ -255,6 +255,11 @@ export function outsidePlaceLabel(
     : connectorHeaderLabel(place.name);
 }
 
+/** A thread's short name where its service has one, "KAN-9"; "" otherwise. */
+function threadReferenceLabel(place: ExternalMessagePlace): string {
+  return connectorHeaderLabel(place.threadReference ?? place.threadKey ?? "");
+}
+
 /** Where a message stands: its place, and its thread where threads have names. */
 function messagePlaceLabel(
   place: Pick<ExternalMessagePlace, "kind" | "name" | "threadTitle">,
@@ -271,35 +276,55 @@ function messagePlaceLabel(
       );
 }
 
-/** Where a message was written: "ENG-42" where the service names the thread, else where it stands. */
-function writtenInLabel(
-  place: ExternalMessagePlace | undefined,
+/** A message's place as its writer's row names it: the thread's short name first. */
+function writerPlaceLabel(
+  place: ExternalMessagePlace,
   provider: string,
 ): string {
-  if (place === undefined) return "";
-  return (
-    connectorHeaderLabel(place.threadKey ?? "") ||
-    messagePlaceLabel(place, provider)
-  );
+  return threadReferenceLabel(place) || messagePlaceLabel(place, provider);
 }
 
 /** The writer and the place, "Priya Shah · #eng". */
 export function externalWriterAndPlace(external: ExternalMessage): string {
   const { sender, place } = external;
-  return [externalSenderName(sender), writtenInLabel(place, sender.provider)]
+  return [
+    externalSenderName(sender),
+    place === undefined ? "" : writerPlaceLabel(place, sender.provider),
+  ]
     .filter((part) => part.length > 0)
     .join(" · ");
 }
 
-/** What follows the writer's name on a message's row: the place, then the service's line about the writer. */
+/**
+ * What follows the writer's name on a message's row: the place, then the
+ * service's line about the writer, each with the dot before it. A thread's
+ * short name is apart from the line, which a narrow row cuts before it.
+ */
+export function externalHeadParts(external: ExternalMessage): {
+  readonly reference: string;
+  readonly rest: string;
+} {
+  const { place } = external;
+  const reference = place === undefined ? "" : threadReferenceLabel(place);
+  const dotted = (parts: readonly string[]) =>
+    parts
+      .filter((part) => part.length > 0)
+      .map((part) => ` · ${part}`)
+      .join("");
+  return {
+    reference: dotted([reference]),
+    rest: dotted([
+      place === undefined || reference.length > 0
+        ? ""
+        : messagePlaceLabel(place, external.sender.provider),
+      connectorHeaderLabel(external.sender.detail ?? ""),
+    ]),
+  };
+}
+
 export function externalHeadDetail(external: ExternalMessage): string {
-  return [
-    writtenInLabel(external.place, external.sender.provider),
-    connectorHeaderLabel(external.sender.detail ?? ""),
-  ]
-    .filter((part) => part.length > 0)
-    .map((part) => ` · ${part}`)
-    .join("");
+  const { reference, rest } = externalHeadParts(external);
+  return `${reference}${rest}`;
 }
 
 /** Whether a row is one quiet line: a note with no words of a person's under it. */
@@ -362,12 +387,12 @@ export function externalNoteSentence(
     case "reaction":
       return {
         who,
-        words: reactionWords(note, botName, inPlace(place, provider)),
+        words: reactionWords(note, botName, inThread(place, provider)),
       };
     case "press": {
       const label = connectorHeaderLabel(note.label);
       const button = label.length === 0 ? "a button" : `“${label}”`;
-      return { who, words: `pressed ${button}${inPlace(place, provider)}` };
+      return { who, words: `pressed ${button}${inThread(place, provider)}` };
     }
     case "added":
       return {
@@ -380,7 +405,7 @@ export function externalNoteSentence(
         words: `removed ${botName} from ${heardPlace(place, provider)}`,
       };
     case "stopped":
-      return { who, words: `stopped the thread${inPlace(place, provider)}` };
+      return { who, words: `stopped the thread${inThread(place, provider)}` };
     case "level":
       return { who, words: levelWords(note, place, provider) };
   }
@@ -449,13 +474,25 @@ function inPlace(
   return ` in ${placeName(messagePlaceLabel(place, provider), place.kind)}`;
 }
 
+/**
+ * Where a line about one message or thread says it was: the thread's short name,
+ * " in KAN-12", where its service has one, else the place.
+ */
+function inThread(
+  place: ExternalMessagePlace | undefined,
+  provider: string,
+): string {
+  const reference = place === undefined ? "" : threadReferenceLabel(place);
+  return reference.length > 0 ? ` in ${reference}` : inPlace(place, provider);
+}
+
 function messageIn(
   place: ExternalMessagePlace | undefined,
   provider: string,
 ): string {
   return place?.kind === "direct"
     ? listeningWords(provider).directMessage
-    : `a message${inPlace(place, provider)}`;
+    : `a message${inThread(place, provider)}`;
 }
 
 /** What came in where a bot hears everything: "214 posts in 24 h". */

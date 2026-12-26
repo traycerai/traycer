@@ -154,7 +154,7 @@ import {
   drawnExternalEvent,
   drawnTriedEvent,
   externalBatchLine,
-  externalHeadDetail,
+  externalHeadParts,
   externalNoteSentence,
   externalSenderName,
   isOutsidePerson,
@@ -589,13 +589,11 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
       >
         <ExternalProviderMark provider={external.sender.provider} />
         {note === undefined ? (
-          <span
-            data-chat-find-unit={senderUnitId}
-            className={cn("min-w-0 truncate", !courierSkin && "flex-1")}
-          >
-            <ExternalWriter name={externalSenderName(external.sender)} />
-            {externalHeadDetail(external)}
-          </span>
+          <ExternalHead
+            external={external}
+            findUnitId={senderUnitId}
+            fills={!courierSkin}
+          />
         ) : (
           <span
             className={cn("min-w-0 wrap-anywhere", !courierSkin && "flex-1")}
@@ -657,6 +655,44 @@ function DetailedOutsideWriter(props: {
 
 function ExternalWriter(props: { readonly name: string }): ReactNode {
   return <span className="font-medium text-foreground">{props.name}</span>;
+}
+
+/**
+ * The writer and where they wrote, on one line. A thread's short name keeps its
+ * room on a narrow one: the name and the service's line are cut around it.
+ */
+function ExternalHead(props: {
+  readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+  readonly findUnitId: string;
+  readonly fills: boolean;
+}): ReactNode {
+  const { external, findUnitId, fills } = props;
+  const writer = <ExternalWriter name={externalSenderName(external.sender)} />;
+  const { reference, rest } = externalHeadParts(external);
+  if (reference.length === 0) {
+    return (
+      <span
+        data-chat-find-unit={findUnitId}
+        className={cn("min-w-0 truncate", fills && "flex-1")}
+      >
+        {writer}
+        {rest}
+      </span>
+    );
+  }
+  return (
+    <span
+      data-chat-find-unit={findUnitId}
+      className={cn("flex min-w-0", fills && "flex-1")}
+    >
+      <span className="min-w-0 truncate">{writer}</span>
+      <span className="shrink-0 whitespace-pre">{reference}</span>
+      {/* Gives up its room long before the name does. */}
+      <span className="min-w-0 shrink-9999 truncate whitespace-pre">
+        {rest}
+      </span>
+    </span>
+  );
 }
 
 /** A note's sentence. Find reads who did it, not the words around them. */

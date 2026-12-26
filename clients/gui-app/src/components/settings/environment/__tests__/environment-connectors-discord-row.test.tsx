@@ -394,6 +394,7 @@ function serverRowUnder(): { readonly hold: () => void } {
     overrideHosts: new Map(),
     differences: new Map(),
     onIssue: vi.fn(),
+    onAddJiraBot: vi.fn(),
     environmentId: "env-a",
     rows: { rows: [], read: null },
     slack: null,

@@ -622,6 +622,18 @@ const linearRowSchema = lazySchema(() =>
     adminWait: linearAdminWaitSchema.nullable(),
   }),
 );
+const jiraBots = lazySchema(() =>
+  z.strictObject({
+    /** Connected ones only, not one that waits for Install. */
+    count: z.number().int().nonnegative(),
+    /** The Jira sites they are in, each once. */
+    siteUrls: z
+      .array(
+        z.url({ protocol: /^https$/, hostname: /^[a-z0-9.-]+$/ }).max(2048),
+      )
+      .max(1_000),
+  }),
+);
 const connectorBaseSchema = lazySchema(() =>
   z.strictObject({
     catalogueId: z.string().min(1),
@@ -634,6 +646,11 @@ const connectorBaseSchema = lazySchema(() =>
     teamsAddUrl: teamsAddUrl.optional(),
     /** Linear row only. */
     linear: linearRowSchema.optional(),
+    /**
+     * Bots in Jira under their own names. Absent while this deployment can't
+     * put bots there. Atlassian row only.
+     */
+    jiraBots: jiraBots.optional(),
   }),
 );
 function hasConsistentConnector(connector: {
@@ -1003,6 +1020,7 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
           .extend({ adminWait: linearAdminWaitSchema.strip().nullable() })
           .optional()
           .catch(undefined),
+        jiraBots: jiraBots.strip().optional().catch(undefined),
       })
       .refine(hasConsistentConnector),
     githubSummarySchema
@@ -1042,6 +1060,21 @@ export function connectorServiceConnection(
   return parts.some((status) => status !== "disconnected")
     ? "partly_connected"
     : "not_connected";
+}
+
+/**
+ * Whether the connection to Jira that bots share is there and needs a sign-in.
+ * One that ended, or never was, also reads `disconnected`: only one whose
+ * sign-in was lost gives a reason.
+ */
+export function sharedJiraNeedsSignIn({
+  events,
+}: EnvironmentConnectorSummary): boolean {
+  if (events === null || events.status === "connected") return false;
+  return (
+    events.status === "awaiting_approval" ||
+    events.installs.some(({ statusReason }) => statusReason !== null)
+  );
 }
 
 export const environmentConnectorsResponseSchema = lazySchema(() =>

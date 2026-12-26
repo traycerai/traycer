@@ -10,6 +10,7 @@ import {
   type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
+  formEvents,
   triggerServiceForm,
   knownChoice,
   type FixedChoices,
@@ -18,27 +19,32 @@ import {
 
 type ParameterValue = TriggerDraft["parameters"][string];
 
-/** The filter of a service whose choices the service lists. */
-export function listedFilterOf(
-  binding: Pick<ConnectorBindingDetails, "provider">,
-): ListedChoices | null {
-  const { choices } = triggerServiceForm(binding.provider);
-  return (
-    Object.values(choices).find((choice) => choice.source === "listed") ?? null
-  );
-}
+/** A filter whose choices its service lists, and what a trigger stored of it. */
+export type ListedFilter = {
+  readonly choices: ListedChoices;
+  readonly entries: readonly string[];
+  readonly storedIds: readonly string[];
+};
 
-/** What a trigger stored of the filter its service lists the choices of. */
-export function listedEntriesOf(
+/** Every such filter of a trigger's service, stored or not. */
+export function listedFiltersOf(
   binding: Pick<ConnectorBindingDetails, "provider" | "triggers">,
-): readonly string[] {
+): readonly ListedFilter[] {
   const { choices } = triggerServiceForm(binding.provider);
-  return binding.triggers.flatMap(({ parameters }) =>
-    Object.entries(parameters).flatMap(([key, value]) =>
-      Object.hasOwn(choices, key) && choices[key].source === "listed"
-        ? entriesOf(value)
-        : [],
-    ),
+  return Object.entries(choices).flatMap(([key, choice]) =>
+    choice.source === "listed"
+      ? [
+          {
+            choices: choice,
+            storedIds: binding.triggers.flatMap(({ parameters }) =>
+              storedIdsOf(choice, parameters),
+            ),
+            entries: binding.triggers.flatMap(({ parameters }) =>
+              Object.hasOwn(parameters, key) ? entriesOf(parameters[key]) : [],
+            ),
+          },
+        ]
+      : [],
   );
 }
 
@@ -65,20 +71,16 @@ export function triggerLines(input: {
 }): readonly string[] {
   const { binding, descriptor, place } = input;
   const events = new Map<string, string[]>();
+  const definitions = formEvents(binding.provider, descriptor.triggers);
   for (const trigger of binding.triggers) {
-    const definition = descriptor.triggers.find(
-      ({ kind }) => kind === trigger.kind,
-    );
+    const definition = definitions.find(({ kind }) => kind === trigger.kind);
     if (definition?.addressesBot === true) continue;
-    const filter = filterLines({
-      provider: binding.provider,
-      keys: saidParameters(definition?.parameters ?? [], trigger).map(
-        ({ key }) => key,
-      ),
-      parameters: trigger.parameters,
-      listedName: input.listedName,
-    }).join(" · ");
-    const label = shownLabel(definition?.label ?? "", trigger.kind);
+    const { label, filter } = eventWords(
+      binding.provider,
+      trigger,
+      definition,
+      input.listedName,
+    );
     events.set(filter, [...(events.get(filter) ?? []), label]);
   }
   const groups = [...events];
@@ -91,6 +93,34 @@ export function triggerLines(input: {
   return [joined([place, labels.join(", ")]), filter].filter(
     (line) => line !== "",
   );
+}
+
+/** An event's name, with what it leads into, and the filters that follow. */
+function eventWords(
+  provider: ConnectorBindingDetails["provider"],
+  trigger: ConnectorBindingDetails["triggers"][number],
+  definition: ConnectorBindingSchema["triggers"][number] | undefined,
+  listedName: (entry: string) => string | null,
+): { readonly label: string; readonly filter: string } {
+  const { choices } = triggerServiceForm(provider);
+  let label = shownLabel(definition?.label ?? "", trigger.kind);
+  const filters: string[] = [];
+  for (const { key } of saidParameters(definition?.parameters ?? [], trigger)) {
+    const words = filterWords(
+      provider,
+      key,
+      Object.hasOwn(trigger.parameters, key)
+        ? trigger.parameters[key]
+        : undefined,
+      listedName,
+    );
+    if (words === null) continue;
+    const choice = Object.hasOwn(choices, key) ? choices[key] : null;
+    if (choice?.source === "listed" && choice.afterEvent !== null)
+      label = `${label} ${words}`;
+    else filters.push(words);
+  }
+  return { label, filter: filters.join(" · ") };
 }
 
 /**
@@ -128,32 +158,37 @@ export function proposedFilterWords(
   // of what it does offer would then be wrong.
   const filtersByOther =
     stored.length > 0 && !offered.some((key) => stored.includes(key));
-  return filterLines({
-    provider,
-    keys: filtersByOther ? stored : [...new Set([...offered, ...stored])],
-    parameters,
-    listedName: () => null,
-  });
-}
-
-/** Each filter of a rule in its own words, those that filter nothing left out. */
-function filterLines(input: {
-  readonly provider: ConnectorProviderId | null;
-  readonly keys: readonly string[];
-  readonly parameters: TriggerDraft["parameters"];
-  readonly listedName: (entry: string) => string | null;
-}): readonly string[] {
-  const { provider, keys, parameters, listedName } = input;
+  const keys = filtersByOther ? stored : [...new Set([...offered, ...stored])];
   return keys
     .map((key) =>
-      filterWords(
+      proposedWords(
         provider,
         key,
         Object.hasOwn(parameters, key) ? parameters[key] : undefined,
-        listedName,
       ),
     )
     .filter((words) => words !== null);
+}
+
+/**
+ * A filter of a proposed rule in its own words; null where it filters nothing
+ * out. A card names the event in the service's words, so a choice that a row
+ * reads after the event's name says here what it is.
+ */
+function proposedWords(
+  provider: ConnectorProviderId | null,
+  key: string,
+  value: ParameterValue | undefined,
+): string | null {
+  const { choices } = triggerServiceForm(provider);
+  const choice = Object.hasOwn(choices, key) ? choices[key] : null;
+  const unlisted = (): null => null;
+  if (choice?.source !== "listed" || choice.afterEvent === null)
+    return filterWords(provider, key, value, unlisted);
+  const entries = entriesOf(value);
+  return entries.length === 0
+    ? choice.any
+    : `${triggerParameterLabel(key)}: ${listedWords(choice, entries, unlisted)}`;
 }
 
 function joined(parts: readonly string[]): string {
@@ -201,10 +236,21 @@ function listedWords(
   stored: readonly string[],
   listedName: (entry: string) => string | null,
 ): string {
-  if (stored.length === 0) return choice.any;
-  return stored
-    .map((entry) => listedName(entry) ?? storedName(choice, entry))
-    .join(", ");
+  const { afterEvent } = choice;
+  if (stored.length === 0)
+    return afterEvent === null ? choice.any : choice.any.toLowerCase();
+  if (afterEvent === null)
+    return stored
+      .map((entry) => listedName(entry) ?? storedName(choice, entry))
+      .join(", ");
+  // The event's name can't end there, so what has no name is counted.
+  const names = stored
+    .map((entry) => listedName(entry) ?? choice.read(entry).label)
+    .filter((name) => name !== null);
+  const unnamed = stored.length - names.length;
+  if (names.length === 0)
+    return `${unnamed} ${unnamed === 1 ? afterEvent.one : choice.plural}`;
+  return [...names, ...(unnamed === 0 ? [] : [`${unnamed} more`])].join(", ");
 }
 
 /** What to call a listed entry whose name the service has not given. */

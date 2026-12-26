@@ -111,10 +111,20 @@ const LINEAR: ListeningWords = {
   countsAll: false,
 };
 
+/** Jira's boards title the panel by the service. */
+const JIRA: ListeningWords = {
+  ...COMMON,
+  title: "Jira",
+  quotesThreads: false,
+  receiverThread: "Its own thread",
+};
+
 export function listeningWords(provider: string): ListeningWords {
   switch (provider) {
     case "telegram":
       return TELEGRAM;
+    case "jira":
+      return JIRA;
     case "linear":
       return LINEAR;
     default:

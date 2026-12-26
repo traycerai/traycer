@@ -126,6 +126,15 @@ describe("the statuses of a Linear trigger", () => {
     mount(server, { ...BASE, services: [LINEAR_FORM] });
     await openEdit(user, "All teams");
     await openStatuses(user);
+    await user.click(item("Done"));
+    expect(isChecked(item("Any status"))).toBe(false);
+    closeMenu();
+    expect(
+      screen.getByRole("button", { name: "Changed to: Choose statuses" }),
+    ).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+
+    await openStatuses(user);
     await user.click(item("Any status"));
     closeMenu();
     expect(

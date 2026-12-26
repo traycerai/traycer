@@ -10,6 +10,7 @@ import {
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
 import type { LinearNeed } from "@traycer/protocol/environment/linear-standing";
+import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { SlackServiceResponse } from "@traycer/protocol/environment/slack-service";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -40,7 +41,6 @@ import {
   awaitsBots,
   botsStopping,
   canToggleConnector,
-  connectorBots,
   disconnectRemovesServer,
   endsAdminWait,
   endsOwnLinear,
@@ -67,7 +67,7 @@ import {
   type ConnectorMenuItem,
   type ConnectorTone,
 } from "./connector-list-row";
-import { connectorShownAccount } from "./connector-selection";
+import { connectorShownAccount, jiraBotsOf } from "./connector-selection";
 import { ConnectorToolsPanel } from "./connector-tools-panel";
 import { DiffersOnLink } from "./environment-host-controls";
 import type {
@@ -80,6 +80,8 @@ import { LinearMenu } from "./linear-unnamed-bot";
 import { useKnownConfigurationName } from "./mcp-servers-model";
 import { ADD_BOT_TO_SLACK } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
+import { useJiraBotsMenu } from "./use-jira-bots-menu";
+import { useRowBots } from "./use-row-bots";
 import { onlySharedTeams } from "./teams-connection-model";
 import type { TeamsListing } from "./use-teams-listing";
 import { AddBotToSlackButton, SlackPickItems } from "./slack-bot-pick";
@@ -132,6 +134,11 @@ export interface ConnectorListPage extends ConnectorRowPage {
     opener: HTMLElement,
   ) => void;
   readonly onAddToTeam: () => void;
+  /** Asks which bot should be in Jira. */
+  readonly onAddJiraBot: (
+    listing: ConnectorListing,
+    opener: HTMLElement,
+  ) => void;
   /** Bots' own apps in Teams. Null where Teams is the shared app's. */
   readonly teams: TeamsListing | null;
 }
@@ -144,6 +151,16 @@ interface ListingProps {
 /** What Linear waits for, where its row says so. */
 function shownNeed({ standing, need }: ConnectorListing): LinearNeed | null {
   return standing === "connected" || standing === "unfinished" ? need : null;
+}
+
+function connectedLine(
+  service: EnvironmentConnectorSummary | undefined,
+  address: string | null,
+): string {
+  const jiraBots = jiraBotsOf(service);
+  if (jiraBots !== undefined && jiraBots.count > 0)
+    return COPY.jiraConnected(jiraBots.siteUrls);
+  return COPY.connected(connectorShownAccount(service) ?? address);
 }
 
 interface SettledProps extends ListingProps {
@@ -186,7 +203,7 @@ function connectedStanding(
   if (off !== null) return { tone: "waiting", line: COPY.connected(off) };
   return {
     tone: "done",
-    line: COPY.connected(connectorShownAccount(listing.service) ?? address),
+    line: connectedLine(listing.service, address),
   };
 }
 
@@ -538,6 +555,7 @@ function hasWideButton(
     difference !== undefined ||
     addToTeam !== undefined ||
     shownNeed(listing) !== null ||
+    jiraBotsOf(listing.service) !== undefined ||
     listing.standing === "stopped" ||
     slackStanding(listing, page.slack).request !== null
   );
@@ -567,7 +585,7 @@ function SettledRow(
   const personal = useConfigurationIsPersonal();
   const toolsServer = serverWithTools(props.toolsServer, service, need);
   const usage = useLastUsage(props.usage);
-  const usedBy = connectorBots(service, usage);
+  const usedBy = useRowBots(service, usage, page.environmentId);
   const [open, setOpen] = useRowPanel(usedBy);
   const adding = useAddedBot(usedBy, () => setOpen("bots"));
   const { difference, addToTeam } = rowExtras(listing, page);
@@ -579,6 +597,17 @@ function SettledRow(
   });
   const firstPick = firstBotPick(usedBy, slackBots);
   const held = rowHeld(page, props.rowBusy);
+  const items = useJiraBotsMenu(
+    listing,
+    page,
+    rowMenu(
+      ownItems(props, need, personal),
+      slackBots,
+      // A connector that is off still offers Tools; its panel says none are
+      // listed.
+      toolsServer === null ? null : () => setOpen("tools"),
+    ),
+  );
   return (
     <AddedRow added={adding.added} awaitsBots={awaitsBots(service, usage)}>
       <ConnectorRowHead
@@ -639,6 +668,7 @@ function SettledRow(
                 onOpen={page.onAddToTeam}
               />
             )}
+            <AddJiraBotButton {...props} held={held} />
             <TurnOnButton name={name} turnOn={props.turnOn} />
             <FailureActions look="row" failure={webhook.refusal} />
             <SwitchOnButton
@@ -665,13 +695,7 @@ function SettledRow(
             <RowMenu
               listing={listing}
               page={page}
-              items={rowMenu(
-                ownItems(props, need, personal),
-                slackBots,
-                // A connector that is off still offers Tools; its panel says
-                // none are listed.
-                toolsServer === null ? null : () => setOpen("tools"),
-              )}
+              items={items}
               pending={props.pending || slackBots?.wait?.pending === true}
               held={menuHeld(page, webhook.switching)}
             />
@@ -949,6 +973,29 @@ function withTools(
     tools,
     ...items.filter(({ label }) => label !== COPY.edit),
   ];
+}
+
+function AddJiraBotButton(
+  props: SettledRowProps & { readonly held: boolean },
+): ReactNode {
+  const { listing, page } = props;
+  if (
+    !page.canEdit ||
+    page.environmentId === null ||
+    listing.standing === "unsure" ||
+    jiraBotsOf(listing.service) === undefined
+  )
+    return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      disabled={props.held}
+      onClick={(event) => page.onAddJiraBot(listing, event.currentTarget)}
+    >
+      {JIRA_APP_COPY.addBot}
+    </Button>
+  );
 }
 
 function TurnOnButton(props: {

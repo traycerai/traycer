@@ -70,6 +70,17 @@ describe("foldOutsideExchanges: one exchange", () => {
     expect(shape(drawn.rows)).toEqual(["ask [Priya Shah · 1]"]);
   });
 
+  it("names an issue's comment by the issue's key, not its project", () => {
+    const place = { ...ENG, name: "KAN project", threadReference: "KAN-12" };
+    const drawn = draw(
+      [outsideRow({ ...priya("ask", DAY_ONE), place })],
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual(["ask [Priya Shah · KAN-12 · 1]"]);
+  });
+
   it("leaves one that has not ended in full", () => {
     // Its own words are not drawn until the message has ended.
     const drawn = draw(

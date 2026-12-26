@@ -2,10 +2,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished } from "vitest";
-import type { ConnectorBotPeopleResponse } from "@traycer/protocol/environment/connector-bot-people";
 import {
   BOT,
+  DAN,
   LATER,
+  LEE,
   STAMP,
   createServer,
   opsOf,
@@ -38,23 +39,6 @@ const APPROVED = "Only people you said yes to";
 const BOT_ACCESS = "People with access to this bot";
 const ENVIRONMENT = "Everyone in the environment";
 const OLD_ANYONE = "Anyone who can comment or post";
-
-const DAN: ConnectorBotPeopleResponse["people"][number] = {
-  person: "person-dan",
-  displayName: "Dan Kim",
-  username: "dan",
-  answer: "yes",
-  answeredAt: STAMP,
-  version: "version-dan",
-};
-const LEE: ConnectorBotPeopleResponse["people"][number] = {
-  person: "person-lee",
-  displayName: null,
-  username: null,
-  answer: "no",
-  answeredAt: null,
-  version: "version-lee",
-};
 
 /** Both parts as a service's panel places them, in the bot's open task. */
 function mountPeople(server: Server): void {

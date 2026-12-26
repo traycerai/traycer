@@ -199,6 +199,25 @@ export const BUSY = binding("b2", "channel:C9", [
   { kind: "future_kind", parameters: { depth: 3 } },
 ]);
 
+/** Whom the bot's team said yes to. */
+export const DAN: ConnectorBotPeopleResponse["people"][number] = {
+  person: "person-dan",
+  displayName: "Dan Kim",
+  username: "dan",
+  answer: "yes",
+  answeredAt: STAMP,
+  version: "version-dan",
+};
+/** Whom it said no to, with nothing to call them by. */
+export const LEE: ConnectorBotPeopleResponse["people"][number] = {
+  person: "person-lee",
+  displayName: null,
+  username: null,
+  answer: "no",
+  answeredAt: null,
+  version: "version-lee",
+};
+
 /** A picture the bot's settings already name, drawn from the saved look `source` names. */
 export function storedPicture(
   source: string | null,
@@ -366,6 +385,10 @@ interface ServerState extends PlacesState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  /** Answers the requests about a bot in Jira; null leaves one to the rest. */
+  jiraApp: (
+    request: BotConnectorSettingsRequest,
+  ) => Promise<BotConnectorSettingsResult> | null;
   /** Answers every `discord.*` request. Null: a server without those routes. */
   onDiscord:
     | ((request: DiscordRequest) => Promise<BotConnectorSettingsResult>)
@@ -1514,6 +1537,17 @@ function answerSettings(
   return { kind: "unavailable" };
 }
 
+/** A server that can't put bots in Jira, as its missing route reads. */
+function noJiraApp(
+  request: BotConnectorSettingsRequest,
+): Promise<BotConnectorSettingsResult> | null {
+  if (request.op !== "jira-app.get") return null;
+  return Promise.resolve({
+    kind: "ok",
+    answer: { op: request.op, jiraApp: { state: "unavailable" } },
+  });
+}
+
 async function heldPictureRead(
   state: ServerState,
   asked: BotConnectorSettingsResult,
@@ -1625,6 +1659,7 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    jiraApp: noJiraApp,
     onDiscord: null,
     teamsApp: { state: "unavailable" },
     teamsEnvironmentId: "env-0",
@@ -1653,11 +1688,8 @@ export function createServer(init: Partial<ServerState>): Server {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
     requests.push(request);
-    if (isDiscordRequest(request)) {
-      return state.onDiscord === null ? NO_DISCORD : state.onDiscord(request);
-    }
-    const webhook = answerWebhookRequest(state.webhooks, request);
-    if (webhook !== null) return webhook;
+    const own = ownAnswer(state, request);
+    if (own !== null) return own;
     if (request.op === "channels.list") {
       const asked = answer(request);
       if (state.channelsGate !== null) await state.channelsGate;
@@ -1706,6 +1738,19 @@ export function createServer(init: Partial<ServerState>): Server {
   };
 }
 
+/** What Jira, Discord and the webhooks answer by themselves; null for the rest. */
+function ownAnswer(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult | Promise<BotConnectorSettingsResult> | null {
+  const jira = state.jiraApp(request);
+  if (jira !== null) return jira;
+  if (isDiscordRequest(request)) {
+    return state.onDiscord === null ? NO_DISCORD : state.onDiscord(request);
+  }
+  return answerWebhookRequest(state.webhooks, request);
+}
+
 /** A server that offers Telegram, for a bot that isn't there yet. */
 export function createTelegramServer(init: Partial<ServerState>): Server {
   return createServer({ telegram: telegramRead({ kind: "none" }), ...init });
@@ -1734,6 +1779,8 @@ function otherGate(
       return state.bindingCreateGate;
     case "chat-services.list":
       return state.chatServicesGate;
+    case "places.list":
+      return state.placesGate;
     default:
       return null;
   }

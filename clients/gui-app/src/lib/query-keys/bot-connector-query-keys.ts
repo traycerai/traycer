@@ -67,6 +67,7 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
 const UNNAMED_BOT = "unnamed-bot";
+const jiraAppBotsPrefix = ["bot-connector-settings", "jira-apps"] as const;
 const discordPrefix = ["bot-connector-settings", "discord"] as const;
 const discordServersPrefix = [
   "bot-connector-settings",
@@ -95,6 +96,9 @@ export const botConnectorQueryKeys = {
    */
   unnamedBot: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId, UNNAMED_BOT] as const,
+  jiraAppBotsPrefix,
+  jiraAppBots: (scope: BotConnectorReadScope, environmentId: string | null) =>
+    [...jiraAppBotsPrefix, ...scopeParts(scope), environmentId] as const,
   /** The bots of an environment this person may change. */
   editableBots: (
     scope: BotConnectorReadScope,
@@ -155,6 +159,21 @@ export const botConnectorQueryKeys = {
     "options",
     ...scopeParts(scope),
     ...botParts(bot),
+    options.provider,
+    options.installKey,
+    options.scopeKind,
+  ],
+  /** Every page of the same list, held as one read. */
+  everyOption: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    options: BotConnectorOptionsScope,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "options",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    "every-page",
     options.provider,
     options.installKey,
     options.scopeKind,
@@ -274,6 +293,15 @@ export const botConnectorQueryKeys = {
   ): readonly unknown[] => [
     "bot-connector-settings",
     "slack-app",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
+  jiraApp: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "jira-app",
     ...scopeParts(scope),
     ...botParts(bot),
   ],
@@ -587,6 +615,26 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.removePerson",
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
+    ] as const,
+  writeJiraApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.jiraApp",
+      hashAppQueryKey(botConnectorQueryKeys.jiraApp(scope, bot)),
+    ] as const,
+  pauseJiraTrigger: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    bindingId: string,
+  ) =>
+    [
+      "bot-connector-settings.pauseJiraTrigger",
+      hashAppQueryKey(botConnectorQueryKeys.bindings(scope, bot)),
+      bindingId,
+    ] as const,
+  saveJiraWhere: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.saveJiraWhere",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
     ] as const,
   standingWrites: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [

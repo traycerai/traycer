@@ -7,7 +7,14 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  useInfiniteQuery,
+  useQuery,
+  type InfiniteData,
+  type UseInfiniteQueryResult,
+} from "@tanstack/react-query";
 import type {
   ConnectorBindingOptionsQuery,
   ConnectorBindingOptionsResponse,
@@ -417,6 +424,132 @@ export function useBotTriggerScopeOptions(input: {
       void query.refetch({ cancelRefetch: false });
     },
     refreshing: query.isFetching && !query.isPending,
+  };
+}
+
+type ScopeOptionPages = InfiniteData<
+  ConnectorBindingOptionsResponse,
+  string | null
+>;
+
+function everyPageQuery(input: {
+  readonly viewer: BotConnectorViewer;
+  readonly bot: ConnectorBotKey;
+  readonly provider: ConnectorProviderId;
+  readonly installKey: string;
+  readonly scopeKind: string;
+  readonly enabled: boolean;
+}) {
+  const { viewer, bot, provider, installKey, scopeKind, enabled } = input;
+  return infiniteQueryOptions<
+    ConnectorBindingOptionsResponse,
+    Error,
+    ScopeOptionPages,
+    readonly unknown[],
+    string | null
+  >({
+    queryKey: botConnectorQueryKeys.everyOption(viewer, bot, {
+      provider,
+      installKey,
+      scopeKind,
+    }),
+    meta: signInReadMeta(viewer.userId, null),
+    queryFn: async ({ pageParam }) =>
+      (
+        await sendBotConnectorRead(viewer, {
+          op: "options.list",
+          query: {
+            ...bot,
+            provider,
+            installKey,
+            scopeKind,
+            ...(pageParam === null ? {} : { cursor: pageParam }),
+          },
+        })
+      ).page,
+    initialPageParam: null,
+    getNextPageParam: (page) => page.nextCursor,
+    enabled:
+      enabled &&
+      isBotKey(bot) &&
+      isIdentifier(installKey) &&
+      isIdentifier(scopeKind),
+    retry: retryBotConnectorRead,
+    refetchOnWindowFocus: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+/** Unavailable also where reading the pages again failed. */
+function wholeStatus(
+  enabled: boolean,
+  query: UseInfiniteQueryResult<ScopeOptionPages>,
+): BotTriggerScopeOptions["status"] {
+  if (!enabled) return "closed";
+  if (query.isPending) return "loading";
+  if (failureKind(query.error) === "not_connected") return "not_connected";
+  const unread =
+    query.data === undefined || (query.isError && !query.isFetchNextPageError);
+  return unread ? "unavailable" : "ready";
+}
+
+/** What the pages read so far say. */
+function pagesRead(
+  status: BotTriggerScopeOptions["status"],
+  query: UseInfiniteQueryResult<ScopeOptionPages>,
+): Pick<BotTriggerScopeOptions, "options" | "whole" | "manageUrl"> {
+  const pages = query.data?.pages ?? [];
+  const read = uniqueOptions(pages.flatMap((page) => page.options));
+  return {
+    options: status === "ready" ? read : [],
+    whole: query.data !== undefined && !query.hasNextPage ? read : null,
+    manageUrl: pages.at(0)?.manageUrl ?? null,
+  };
+}
+
+/**
+ * A list a surface shows whole, such as the people of a site. The form and
+ * every row that names from it share one read of it, a page after another.
+ */
+export function useBotTriggerWholeOptions(input: {
+  readonly bot: ConnectorBotKey;
+  readonly provider: ConnectorProviderId;
+  readonly installKey: string;
+  readonly scopeKind: string;
+  readonly enabled: boolean;
+}): BotTriggerScopeOptions {
+  const viewer = useBotConnectorViewer();
+  const enabled = input.enabled && viewer.ready;
+  const query = useInfiniteQuery(everyPageQuery({ ...input, viewer, enabled }));
+  const status = wholeStatus(enabled, query);
+  const refreshing =
+    query.isFetching && !query.isPending && !query.isFetchingNextPage;
+  // None while the pages are read again, so that it is asked for once that has
+  // ended.
+  const nextPage =
+    status === "ready" && !refreshing
+      ? (query.data?.pages.at(-1)?.nextCursor ?? null)
+      : null;
+  return {
+    status,
+    ...pagesRead(status, query),
+    retry:
+      query.isError && isBotConnectorOutage(query.error)
+        ? () => {
+            void query.refetch({ cancelRefetch: false });
+          }
+        : null,
+    hasMore: nextPage !== null,
+    nextPage,
+    loadingMore: query.isFetchingNextPage,
+    moreFailed: query.isFetchNextPageError,
+    loadMore: async () => {
+      await query.fetchNextPage({ cancelRefetch: false });
+    },
+    refresh: () => {
+      void query.refetch({ cancelRefetch: false });
+    },
+    refreshing,
   };
 }
 

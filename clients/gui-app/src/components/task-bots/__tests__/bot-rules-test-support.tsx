@@ -108,6 +108,32 @@ export function nameOnly(name: string): ConnectorInUseItem {
   };
 }
 
+/** A bot's own name in Jira, then `triggers` of its rules there. */
+export function ownJiraApp(
+  address: string,
+  triggers: ReadonlyArray<string>,
+): ConnectorInUseItem[] {
+  const item = {
+    botChatId: ITEM_BOT_CHAT,
+    provider: "jira",
+  } as const;
+  return [
+    {
+      ...item,
+      bindingId: "jira-app",
+      name: address,
+      kind: "channel",
+      ownApp: true,
+    },
+    ...triggers.map((bindingId): ConnectorInUseItem => ({
+      ...item,
+      bindingId,
+      name: bindingId,
+      kind: "trigger",
+    })),
+  ];
+}
+
 /** A bot's own Telegram bot, and a group it hears everything in. */
 export const TELEGRAM_IN_USE: ConnectorInUseItem[] = [
   {

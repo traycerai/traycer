@@ -7,7 +7,7 @@ import type { ConnectorProviderId } from "@traycer/protocol/environment/connecto
 import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { ListedChoices } from "@/hooks/bot-triggers/trigger-form-services";
 import {
-  useBotTriggerScopeOptions,
+  useBotTriggerWholeOptions,
   useNextPages,
   type BotTriggerScopeOption,
   type BotTriggerScopeOptions,
@@ -17,14 +17,10 @@ import type { TriggerCountSource } from "@/hooks/bot-triggers/use-trigger-counts
 /** The choices a service lists for a filter, read to the last page. */
 export function useListedChoices(
   source: TriggerCountSource,
-  choices: ListedChoices,
+  scopeKind: string,
   enabled: boolean,
 ): BotTriggerScopeOptions {
-  const list = useBotTriggerScopeOptions({
-    ...source,
-    scopeKind: choices.scopeKind,
-    enabled,
-  });
+  const list = useBotTriggerWholeOptions({ ...source, scopeKind, enabled });
   useNextPages(list, true);
   return list;
 }
@@ -174,7 +170,7 @@ function namedChoice(
   const { key, label } = choices.read(entry);
   return (
     options.find((item) =>
-      key === null ? item.label === label : item.key === key,
+      key === null ? sameName(choices, item.label, label) : item.key === key,
     ) ?? null
   );
 }
@@ -203,4 +199,14 @@ function storedChoice(
     renamed,
     gone: whole !== null && option === null,
   };
+}
+
+function sameName(
+  { ignoresCase }: ListedChoices,
+  listed: string,
+  stored: string | null,
+): boolean {
+  return ignoresCase
+    ? listed.toLowerCase() === stored?.toLowerCase()
+    : listed === stored;
 }

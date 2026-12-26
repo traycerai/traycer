@@ -14,6 +14,7 @@ import type {
   BotChannelProvider,
   SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   BOT_CHANNELS_COPY,
@@ -48,6 +49,10 @@ import {
 import { Label } from "@/components/ui/label";
 import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { BotEditorOverlay } from "../bot-editor-overlay";
+import {
+  jiraAppStands,
+  offersJiraApp,
+} from "@/hooks/bot-connectors/use-bot-jira-app";
 import { useSlackAppArrivalRefresh } from "@/hooks/bot-connectors/use-bot-slack-app";
 import { useRenamedBotMentionsQuery } from "@/hooks/bot-connectors/use-renamed-bot-mentions-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
@@ -74,6 +79,8 @@ import { AddServices, type AddableService } from "./add-services";
 import { DiscordServerDialog } from "./discord/discord-choice-dialog";
 import { DiscordChannel, DiscordUnreadRow } from "./discord/discord-row";
 import type { DiscordRows } from "./discord/use-discord-rows";
+import { JiraAppChannel } from "./jira-app-channel";
+import { ServiceRow, ServiceRowButton } from "./service-row";
 import { SlackServiceRow } from "./slack-row";
 import { TeamsAppChannel } from "./teams-app-channel";
 import { addedTeams, teamsAppInTeams } from "./teams-row";
@@ -555,9 +562,72 @@ function offersNothing(form: BotChannelsForm): boolean {
   return !slackApp.own && !teamsApp.own && channels.data?.length === 0;
 }
 
+function jiraAppOutage({ query }: BotChannelsForm["jiraApp"]): boolean {
+  return query.data === undefined && query.isError && isOutage(query.error);
+}
+
+/** Stands beside the shared connection's switch. */
+function OwnNameButton(props: {
+  readonly jiraApp: BotChannelsForm["jiraApp"];
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      className="relative"
+      onClick={props.jiraApp.connect}
+    >
+      {JIRA_APP_COPY.ownName}
+    </Button>
+  );
+}
+
+function jiraUnreadRow(
+  jiraApp: BotChannelsForm["jiraApp"],
+  service: MentionService | undefined,
+  fallback: () => ListedService | AddableService | null,
+): ListedService | AddableService | null {
+  const { query } = jiraApp;
+  if (query.isError) {
+    if (!isOutage(query.error)) return fallback();
+    return {
+      provider: "jira",
+      row: (
+        <ServiceRow
+          provider="jira"
+          status={{ text: BOT_CHANNELS_COPY.loadFailed, tone: "failed" }}
+          menu={null}
+        >
+          <ServiceRowButton
+            quiet={false}
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            {BOT_CHANNELS_COPY.retry}
+          </ServiceRowButton>
+        </ServiceRow>
+      ),
+    };
+  }
+  if (service === undefined) return null;
+  return {
+    provider: "jira",
+    row: (
+      <ServiceRow
+        provider="jira"
+        status={{ text: "Loading", tone: "waiting" }}
+        menu={null}
+      >
+        {null}
+      </ServiceRow>
+    ),
+  };
+}
+
 /** Whether a read other than the channels one has something to draw. */
 function drawsOtherChats(
-  { discord, mentions }: ChannelSectionProps,
+  { form, discord, mentions }: ChannelSectionProps,
   mentionsUnread: boolean,
 ): boolean {
   return (
@@ -566,7 +636,9 @@ function drawsOtherChats(
     mentions.services.length > 0 ||
     mentions.unavailable ||
     mentionsUnread ||
-    mentions.pending
+    mentions.pending ||
+    offersJiraApp(form.jiraApp) ||
+    jiraAppOutage(form.jiraApp)
   );
 }
 
@@ -732,6 +804,7 @@ function beforeMenuPress(
       };
 }
 
+/** One service's listening panel is open at a time. */
 function useChatListening(args: {
   readonly form: BotChannelsForm;
   readonly mentions: BotMentionsForm;
@@ -774,14 +847,37 @@ function useChatListening(args: {
         then();
       }),
   });
+  const jiraState = form.jiraApp.query.data?.state;
+  const jira = useBotListening({
+    bot: form.bot,
+    provider: "jira",
+    installKey: null,
+    mentionsOnly: false,
+    first: true,
+    connected: jiraState === undefined ? null : jiraState === "connected",
+    teams: null,
+    disabled,
+    locked,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        slack.close();
+        teams.close();
+        then();
+      }),
+  });
   return {
     slack,
     teams,
+    jira,
     close: () => {
       slack.close();
       teams.close();
+      jira.close();
     },
-    panels: [slack.panel, teams.panel].filter((panel) => panel !== null),
+    panels: [slack.panel, teams.panel, jira.panel].filter(
+      (panel) => panel !== null,
+    ),
   };
 }
 
@@ -941,6 +1037,8 @@ function ChannelList(props: ChannelListProps): ReactNode {
   }
   function mentionRow(
     service: MentionService,
+    /** Stands beside its switch. */
+    offer: ReactNode,
   ): ListedService | AddableService | null {
     const { provider, choice } = service;
     if (provider === "linear") return linear;
@@ -982,6 +1080,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
               <MentionDetails {...mentionProps} service={service} />
             </ChannelRowDetails>
           ) : null}
+          {offer}
           <ChannelSwitch
             provider={provider}
             checked={on}
@@ -1010,9 +1109,54 @@ function ChannelList(props: ChannelListProps): ReactNode {
           removeLocked={props.disabled}
           menu={beforeMenuPress(chatListening.slack.menu, () => {
             chatListening.teams.close();
+            chatListening.jira.close();
             teams.closePanel();
           })}
         />
+      ),
+    };
+  }
+  /**
+   * The shared connection's row. A bot in Jira by its own name has one row
+   * there, so it draws none.
+   */
+  function sharedJiraRow(service: MentionService, offer: ReactNode): ReactNode {
+    if (form.jiraApp.query.data?.state === "connected") return null;
+    const shared = mentionRow(service, offer);
+    return shared !== null && "row" in shared ? shared.row : null;
+  }
+  /** Its own name in Jira, and today's connection until that has succeeded. */
+  function jiraRow(): ListedService | AddableService | null {
+    const { jiraApp } = form;
+    const service = mentions.services.find((item) => item.provider === "jira");
+    const { data } = jiraApp.query;
+    if (data === undefined)
+      return jiraUnreadRow(jiraApp, service, () =>
+        service === undefined ? null : mentionRow(service, null),
+      );
+    if (data.state === "unavailable")
+      return service === undefined ? null : mentionRow(service, null);
+    const answers = service?.answers === true;
+    const stands = sandboxRemoved
+      ? "installKey" in data
+      : jiraAppStands(jiraApp) || !(form.canEdit || answers);
+    if (!stands && !answers) return addable("jira", locked, jiraApp.connect);
+    const offer = stands || locked ? null : <OwnNameButton jiraApp={jiraApp} />;
+    const shared = answers ? sharedJiraRow(service, offer) : null;
+    return {
+      provider: "jira",
+      row: (
+        <>
+          {shared}
+          {stands ? (
+            <JiraAppChannel
+              hostId={props.hostId}
+              jiraApp={jiraApp}
+              may={{ add: !locked, remove: !removeLocked }}
+              menu={beforeMenuPress(chatListening.jira.menu, teams.closePanel)}
+            />
+          ) : null}
+        </>
       ),
     };
   }
@@ -1058,7 +1202,10 @@ function ChannelList(props: ChannelListProps): ReactNode {
         <TeamsAppChannel
           teams={teams}
           botName={form.named.name}
-          menu={beforeMenuPress(chatListening.teams.menu, teams.closePanel)}
+          menu={beforeMenuPress(chatListening.teams.menu, () => {
+            chatListening.jira.close();
+            teams.closePanel();
+          })}
           canEdit={form.canEdit}
           removalsOnly={sandboxRemoved}
           disabled={props.disabled}
@@ -1076,7 +1223,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
       .filter(older)
       .filter(({ provider }) => provider !== "teams" || !form.teamsApp.own)
       .map(chatRow),
-    ...mentions.services.filter(older).map(mentionRow),
+    ...mentions.services
+      .filter(older)
+      .map((service) =>
+        service.provider === "jira" ? null : mentionRow(service, null),
+      ),
+    jiraRow(),
   ].filter((service) => service !== null);
   const services = [...ownApps, ...others];
   // A bot can have its own app in a service beside the one all bots share.

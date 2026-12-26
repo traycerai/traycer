@@ -41,6 +41,7 @@ import {
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
+  hasBotsInJira,
   isManagedElsewhere,
   ownedCatalogueId,
   targetConnectStep,
@@ -114,6 +115,11 @@ import {
   connectorApprovalWait,
   type ConnectorApprovalWait,
 } from "./connector-approval";
+import {
+  AskedJiraBot,
+  DisconnectJiraDialog,
+  type JiraBotAsked,
+} from "./jira-bots";
 import {
   botsStopping,
   attemptFailure,
@@ -584,6 +590,11 @@ interface ServiceDisconnect {
   readonly name: string;
   /** It is the environment's own Linear, which asks in its own words. */
   readonly linear: boolean;
+  /** The service whose bots in Jira it ends too. */
+  readonly jira: {
+    readonly service: EnvironmentConnectorSummary;
+    readonly environmentId: string;
+  } | null;
   /** The bots it stops. Null where the read couldn't tell. */
   readonly bots: readonly ConnectorUsageBot[] | null;
   /** What it costs, where the row knows more than which service it is. */
@@ -834,6 +845,19 @@ function useServiceDisconnect(
   };
 }
 
+/** Whether one call ends every part of a service, bots and tools. */
+function endsAsOne(
+  service: EnvironmentConnectorSummary,
+  ownTeams: TeamsRowConnection | null,
+): boolean {
+  if (hasBotsInJira(service)) return true;
+  const managedWithoutTools =
+    ownTeams === null &&
+    isManagedElsewhere(service.events) &&
+    service.tools === null;
+  return !managedWithoutTools && service.events !== null;
+}
+
 /**
  * The bots to list under a Disconnect question. None for Slack, whose row
  * names them in `reach`, or Teams' own apps, whose question names them itself:
@@ -879,6 +903,17 @@ function DisconnectServiceDialog(props: {
     props.onClose();
     disconnect.send();
   };
+  if (disconnect.jira !== null)
+    return (
+      <DisconnectJiraDialog
+        {...disconnect.jira}
+        name={disconnect.name}
+        bots={disconnect.bots}
+        opener={disconnect.opener}
+        onClose={props.onClose}
+        onConfirm={confirm}
+      />
+    );
   if (disconnect.server !== null)
     return (
       <RemoveServerDialog
@@ -1003,6 +1038,7 @@ function EnvironmentMcpServers({
   const [editingToken, setEditingToken] =
     useState<ExistingTokenConnector | null>(null);
   const disconnectSlot = useWriteSlot<"disconnect">();
+  const [jiraAsked, setJiraAsked] = useState<JiraBotAsked | null>(null);
   const [search, setSearch] = useState("");
   useEffect(() => subscribeConnectorReveal(() => setSearch("")), []);
   const [issue, setIssue] = useState<ConfigurationWriteIssue>(null);
@@ -1141,12 +1177,21 @@ function EnvironmentMcpServers({
       !isServiceGateClosed(environmentId, viewAllowed, services),
     listings,
   );
+  const askedJiraBot = {
+    asked: jiraAsked,
+    canEdit,
+    viewAllowed,
+    accessRefused: services.accessRefused,
+    environmentId,
+    listings,
+    onClose: () => setJiraAsked(null),
+  };
   if (
     query.isPending ||
     query.isError ||
     isServiceGateClosed(environmentId, viewAllowed, services)
   ) {
-    return connectorServicesGate({
+    const gate = connectorServicesGate({
       github:
         visit === undefined ? (
           <ConnectorList settled saved={null}>
@@ -1165,6 +1210,13 @@ function EnvironmentMcpServers({
       accessRefused: services.accessRefused,
       onRetryServices: () => void refetchConnectorServices(),
     });
+    // In the same place as below: an open window outlives a failed reread.
+    return (
+      <>
+        {gate}
+        <AskedJiraBot {...askedJiraBot} onConnectTools={null} />
+      </>
+    );
   }
   const dialogs = visibleConnectorDialogs(
     fallback,
@@ -1335,15 +1387,7 @@ function EnvironmentMcpServers({
         ? entry
         : undefined;
     const ownTeams = ownTeamsConnection(teams, catalogueId);
-    const managedWithoutTools =
-      ownTeams === null &&
-      isManagedElsewhere(service.events) &&
-      service.tools === null;
-    if (
-      catalogueId !== null &&
-      !managedWithoutTools &&
-      service.events !== null
-    ) {
+    if (catalogueId !== null && endsAsOne(service, ownTeams)) {
       const toolsId = service.actionSnapshot.tools?.serverId;
       const server = query.data.find((item) => item.serverId === toolsId);
       if (toolsListDisagrees(service, server)) {
@@ -1385,6 +1429,7 @@ function EnvironmentMcpServers({
         server: pasted ? server : null,
         name: disconnectName(catalogueId, withOwnRow(server)),
         linear: endsOwnLinear(catalogueId, withOwnRow(server)),
+        jira: hasBotsInJira(service) ? { service, environmentId } : null,
         bots: listedStopping(service, catalogueId, ownTeams, usage),
         reach,
         opener,
@@ -1400,6 +1445,7 @@ function EnvironmentMcpServers({
       server: null,
       name: disconnectName(service.catalogueId, withOwnRow(tools)),
       linear: endsOwnLinear(service.catalogueId, withOwnRow(tools)),
+      jira: null,
       bots: null,
       reach,
       opener,
@@ -1536,6 +1582,7 @@ function EnvironmentMcpServers({
         server: null,
         name: connectorDisplayName(server),
         linear: false,
+        jira: null,
         bots: null,
         reach: null,
         opener,
@@ -1763,50 +1810,59 @@ function EnvironmentMcpServers({
       });
     },
     onAddToTeam: openedAddToTeam,
+    onAddJiraBot: ({ key }: ConnectorListing, opener: HTMLElement): void =>
+      setJiraAsked({ key, opener }),
     teams,
   };
   return (
-    <McpPage
-      headerControls={
-        <ConnectorListControls
-          search={search}
-          onSearch={setSearch}
-          onAddCustom={onAddCustom}
-        />
-      }
-    >
-      <ReadConnectorList writing={writing} services={services} saved={savedRow}>
-        {connectFeedback}
-        <ConfigurationWriteFeedback issue={issue} />
-        <GithubMessage message={github.message} />
-        <ConnectorsReadNotice
-          services={servicesNotice}
-          teams={teamsRead}
-          name={name}
-        />
-        <EmptyConnectorHostLine
-          empty={
-            query.data.length ===
-            listings.filter(({ folded }) => folded !== undefined).length
-          }
-          providers={providers}
-        />
-        <EnvironmentConnectorList
-          page={settings}
+    <>
+      <McpPage
+        headerControls={
+          <ConnectorListControls
+            search={search}
+            onSearch={setSearch}
+            onAddCustom={onAddCustom}
+          />
+        }
+      >
+        <ReadConnectorList
+          writing={writing}
           services={services}
-          listings={listings}
-          github={githubListing}
-          addingKey={addingKey}
-          offersServices={!combinedUnavailable}
-          teamsUnread={teamsAwaited(teamsRead)}
-          saved={savedRow.count}
-          search={search}
-          onSearch={setSearch}
-          onAddCustom={onAddCustom}
-        />
-        {writeDialogs}
-      </ReadConnectorList>
-    </McpPage>
+          saved={savedRow}
+        >
+          {connectFeedback}
+          <ConfigurationWriteFeedback issue={issue} />
+          <GithubMessage message={github.message} />
+          <ConnectorsReadNotice
+            services={servicesNotice}
+            teams={teamsRead}
+            name={name}
+          />
+          <EmptyConnectorHostLine
+            empty={
+              query.data.length ===
+              listings.filter(({ folded }) => folded !== undefined).length
+            }
+            providers={providers}
+          />
+          <EnvironmentConnectorList
+            page={settings}
+            services={services}
+            listings={listings}
+            github={githubListing}
+            addingKey={addingKey}
+            offersServices={!combinedUnavailable}
+            teamsUnread={teamsAwaited(teamsRead)}
+            saved={savedRow.count}
+            search={search}
+            onSearch={setSearch}
+            onAddCustom={onAddCustom}
+          />
+          {writeDialogs}
+        </ReadConnectorList>
+      </McpPage>
+      <AskedJiraBot {...askedJiraBot} onConnectTools={pressConnector} />
+    </>
   );
 }
 

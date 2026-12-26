@@ -270,14 +270,14 @@ export function draftTriggers(
   return triggers.map(({ kind, parameters }) => ({
     kind,
     parameters:
-      provider === "pagerduty"
+      provider === "pagerduty" || provider === "jira"
         ? withoutEmptyLists(parameters)
         : { ...parameters },
   }));
 }
 
 /**
- * PagerDuty reads a stored empty list as no filter. A draft leaves it out, so
+ * Jira and PagerDuty treat a stored empty list as no filter. Leave it out so
  * that an empty list in a draft is only ever one the person emptied.
  */
 function withoutEmptyLists(
@@ -429,7 +429,7 @@ export function unnamedPlace(provider: string, scopeKey: string): string {
 }
 
 const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
-  assigneeAccountIds: "Assignee account IDs",
+  assigneeAccountIds: "Assignee",
   toStatuses: "New status",
   stateTypes: "State type",
   statusNames: "Changed to",

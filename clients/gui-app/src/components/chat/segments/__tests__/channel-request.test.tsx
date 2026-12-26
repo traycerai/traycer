@@ -29,6 +29,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { jiraAppOf } from "@/__tests__/browser/jira-app-world";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
@@ -900,6 +901,32 @@ describe("a request to add the bot to Slack", () => {
       initialTab: "channels",
     });
     expectFoundOnce(segment);
+  });
+});
+
+describe("a request to add the bot to Jira", () => {
+  it("names Jira, not the connector it is under, and adds from the card", async () => {
+    const server = new SlackChatServer(NONE);
+    let asked = 0;
+    server.base.state.jiraApp = (request) => {
+      if (request.op === "jira-app.connect") asked += 1;
+      else if (request.op !== "jira-app.get") return null;
+      return Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: request.op,
+          jiraApp: jiraAppOf(asked === 0 ? "none" : "install", "Reviewer"),
+        },
+      });
+    };
+    mount(server, proposal("atlassian", ASKED, false), CONVERSATION);
+
+    expect(sentence("Add @Reviewer to Jira")).not.toBeNull();
+    await waitFor(() => expect(button("Add to Jira").disabled).toBe(false));
+    fireEvent.click(button("Add to Jira"));
+
+    await screen.findByText("Press Get app and Install on Atlassian's page");
+    expect(asked).toBe(1);
   });
 });
 

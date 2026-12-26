@@ -40,6 +40,14 @@ function submenuAnchor(row: HTMLElement, editor: HTMLElement) {
   };
 }
 
+function maxHeightClass(tall: boolean | "window"): string {
+  if (tall === "window")
+    return "max-h-(--radix-popover-content-available-height)";
+  return tall
+    ? "max-h-[min(30rem,var(--radix-popover-content-available-height))]"
+    : "max-h-[min(26rem,var(--radix-popover-content-available-height))]";
+}
+
 export function ChannelSubmenu(props: {
   readonly anchor: HTMLElement;
   readonly name: string;
@@ -48,8 +56,11 @@ export function ChannelSubmenu(props: {
   readonly footer: ReactNode;
   readonly onClose: () => void;
   readonly checkingName?: boolean;
-  /** Takes more of the window's height before it scrolls. */
-  readonly tall?: boolean;
+  /**
+   * Takes more of the window's height before it scrolls; "window" takes all
+   * that is free.
+   */
+  readonly tall?: boolean | "window";
 }): ReactNode {
   const { anchor, name, onClose } = props;
   const dialog = anchor.closest<HTMLElement>('[data-slot="dialog-content"]');
@@ -84,9 +95,7 @@ export function ChannelSubmenu(props: {
         className={cn(
           // What is left beside the editor, which is 38.5rem wide and centred.
           "w-[clamp(19rem,calc(50dvw-19.25rem-20px),25rem)] max-w-[calc(100dvw-1.5rem)]",
-          props.tall
-            ? "max-h-[min(30rem,var(--radix-popover-content-available-height))]"
-            : "max-h-[min(26rem,var(--radix-popover-content-available-height))]",
+          maxHeightClass(props.tall ?? false),
         )}
         onInteractOutside={(event) => {
           // The dialog taking back a focus this menu lost: the person stayed.

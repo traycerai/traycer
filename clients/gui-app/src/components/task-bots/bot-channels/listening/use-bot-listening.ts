@@ -7,6 +7,7 @@ import {
   settleBotListening,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { botConnectorRefusal } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotSetPlacesQuery,
   type PlacesProvider,
@@ -59,9 +60,13 @@ export function useBotListening(args: {
     installKey,
     connected === true,
   );
+  // Jira's panel holds who can message and where, list or no list. Somebody
+  // who may not edit the bot is refused all of it, so there is none to open.
   const absent =
     connected === false ||
-    (places.data === null && args.settings === undefined);
+    (provider === "jira"
+      ? botConnectorRefusal(places.error) !== null
+      : places.data === null && args.settings === undefined);
   // Asked for while the row was already here, say once it reconnected.
   if (requested && !absent && !open) setOpen(true);
   // A service the bot leaves and joins again does not bring the panel back.

@@ -32,6 +32,8 @@ function besideReceiver(
   row: ConnectorPlaceRow,
   provider: PlacesProvider,
 ): string | null {
+  // An issue's key already says which project it is in.
+  if (provider === "jira") return null;
   const { posts } = row;
   switch (listeningWords(provider).beside) {
     case "setter":
@@ -69,6 +71,7 @@ export function ListeningReceiver(props: {
   readonly thread: boolean;
 }): ReactNode {
   const { bot, provider, beside, thread } = props;
+  const { receiverThread } = listeningWords(provider);
   const chatId = props.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
   const title = useMaybeEpicStore(
@@ -80,9 +83,9 @@ export function ListeningReceiver(props: {
       {role === null ? (
         <SharedReceiver
           bot={bot}
-          provider={provider}
           chatId={chatId}
           thread={thread}
+          threadWord={receiverThread}
         />
       ) : (
         <>
@@ -97,7 +100,7 @@ export function ListeningReceiver(props: {
             onOpen={() => openTaskChat(bot.taskId, chatId, null)}
           >
             {role === "thread"
-              ? listeningWords(provider).receiverThread
+              ? receiverThread
               : displayTitle(title, role === "bot" ? "bot" : "agent")}
           </ReceiverLink>
         </>
@@ -144,11 +147,11 @@ function Title(props: {
  */
 function SharedReceiver(props: {
   readonly bot: ConnectorBotKey;
-  readonly provider: PlacesProvider;
   readonly chatId: string;
   readonly thread: boolean;
+  readonly threadWord: string;
 }): ReactNode {
-  const { bot, provider, chatId, thread } = props;
+  const { bot, chatId, thread } = props;
   const open = useOpenCloudTaskChat(bot.taskId, null);
   const chat = useTaskCloudChats(bot.taskId)?.find(
     ({ identity }) =>
@@ -170,7 +173,7 @@ function SharedReceiver(props: {
         thread={thread}
         onOpen={() => open(chat, name, kind === "bot" ? "bots" : "side")}
       >
-        {kind === "thread" ? listeningWords(provider).receiverThread : name}
+        {kind === "thread" ? props.threadWord : name}
       </ReceiverLink>
     </>
   );

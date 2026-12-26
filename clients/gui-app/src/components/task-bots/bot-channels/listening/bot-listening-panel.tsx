@@ -7,6 +7,7 @@ import type {
 } from "@traycer/protocol/environment/connector-places";
 import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ChannelSubmenu } from "@/components/task-bots/bot-channels/channel-submenu";
+import { JiraListening } from "@/components/task-bots/bot-channels/jira-listening";
 import { ListeningLevelSelect } from "@/components/task-bots/bot-channels/listening/listening-level-select";
 import {
   fullRowName,
@@ -106,26 +107,15 @@ function PanelTitle(props: {
  */
 export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   const { teams, anchor, onClose, about, settings, ...places } = props;
-  const { bot, provider } = places;
+  const { bot, provider, locked } = places;
   const phone = useBotEditorSheet();
   const [view, setView] = useState<"opened" | "all" | "returned">("opened");
+  // Jira draws a body of its own.
+  const jira = provider === "jira";
   const name = listeningWords(provider).title;
   const all = view === "all";
   const back = all ? (
-    // A finger's target, without making the header taller or its title start
-    // further in.
-    <span className={cn("flex shrink-0", phone ? "-my-2.5 -ml-3" : "-ml-1.5")}>
-      <Button
-        ref={focusOnMount}
-        type="button"
-        variant="ghost"
-        size={phone ? "icon-sm-touch" : "icon-xs"}
-        aria-label="Back"
-        onClick={() => setView("returned")}
-      >
-        <ChevronLeft aria-hidden />
-      </Button>
-    </span>
+    <BackButton phone={phone} onBack={() => setView("returned")} />
   ) : null;
   const title = (
     <PanelTitle
@@ -139,7 +129,7 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
     <WhoCanMessage
       bot={bot}
       provider={provider}
-      locked={props.locked}
+      locked={locked}
       last={peopleLast}
     />
   );
@@ -164,8 +154,14 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   if (phone)
     return (
       <BotEditorOverlay leading={back} title={title} onClose={onClose}>
-        <div className="-mx-4 flex min-h-0 min-w-0 flex-col overflow-y-auto px-4">
-          {body}
+        <div
+          className={cn(
+            "-mx-4 flex min-h-0 min-w-0 flex-col overflow-y-auto px-4",
+            // Jira's lines take back the padding a desktop panel gives.
+            jira && "py-3",
+          )}
+        >
+          {jira ? <JiraListening bot={bot} locked={locked} /> : body}
         </div>
       </BotEditorOverlay>
     );
@@ -181,11 +177,41 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
         </span>
       }
       footer={null}
-      tall
+      tall={jira ? "window" : true}
       onClose={onClose}
     >
-      <div className="-my-2 flex min-w-0 flex-col">{body}</div>
+      {jira ? (
+        // Its lines reach the edges, so it takes the panel's own padding.
+        <JiraListening bot={bot} locked={locked} />
+      ) : (
+        <div className="-my-2 flex min-w-0 flex-col">{body}</div>
+      )}
     </ChannelSubmenu>
+  );
+}
+
+function BackButton({
+  phone,
+  onBack,
+}: {
+  readonly phone: boolean;
+  readonly onBack: () => void;
+}): ReactNode {
+  return (
+    // A finger's target, without making the header taller or its title start
+    // further in.
+    <span className={cn("flex shrink-0", phone ? "-my-2.5 -ml-3" : "-ml-1.5")}>
+      <Button
+        ref={focusOnMount}
+        type="button"
+        variant="ghost"
+        size={phone ? "icon-sm-touch" : "icon-xs"}
+        aria-label="Back"
+        onClick={onBack}
+      >
+        <ChevronLeft aria-hidden />
+      </Button>
+    </span>
   );
 }
 

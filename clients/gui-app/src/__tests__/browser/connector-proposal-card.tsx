@@ -268,7 +268,7 @@ function buildWorld(scene: ProposalScene): {
       });
       break;
     default:
-      return { world, role: endedWorld(world, scene) };
+      role = endedWorld(world, scene);
   }
   if (scene.endsWith("-reading")) world.hold(LIST_READ);
   return { world, role };
