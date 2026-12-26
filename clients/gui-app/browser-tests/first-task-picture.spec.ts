@@ -235,6 +235,28 @@ for (const width of [1200, 390])
     expect(frames.slice(open).every((f) => !f.logoOnly && f.ready)).toBe(true);
   });
 
+test("launch gives way to the recovery card of a chat that cannot open", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1200, height: 740 });
+  await page.goto(
+    fixture("chat-unlabelled-closed") +
+      "?restore&holdReads&shell&known&arm&overflow&typed&launch",
+  );
+  await page.waitForFunction(() => window.__mountTask !== undefined);
+  await page.evaluate(() => window.__mountTask?.());
+  await releaseTask(page);
+  await expect(page.getByTestId("launch-cover")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.fatal());
+  await expect(page.getByTestId("launch-cover")).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("failed.png") });
+  await page.getByTestId("tab-item-i-13").click();
+  await expect(page.getByTestId("tab-item-i-13")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+});
+
 test("a fatal stream answer uncovers the recovery card", async ({ page }) => {
   await waitForTask(page, 960, false, "");
   await releaseTask(page);
