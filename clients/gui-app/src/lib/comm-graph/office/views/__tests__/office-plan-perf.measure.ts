@@ -24,7 +24,7 @@ import {
   officeSpriteCacheKey,
   OFFICE_SPRITE_CACHE_LIMIT,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import {
   officeTileRectOf,
   OFFICE_PROJECTION_BLEED_PX,
@@ -192,7 +192,7 @@ function planInputFor(args: {
   const { agents, statusById } = args;
   return {
     agents,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statusById),
     }),
@@ -214,7 +214,7 @@ function sceneInputFor(args: {
     recordedAgents: agents,
     visibleAgentIds: new Set(agents.map((agent) => agent.id)),
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statusById),
     }),

@@ -4,7 +4,8 @@
  * It is computed from the messages around the position and from nothing else:
  * not from how many messages the app happens to hold, nor from what it drew
  * before. So one position shows the same agents, lines, counts and marks
- * however it was reached.
+ * however it was reached. Only the places themselves are kept from what was
+ * drawn before, and what a wall has room for follows them.
  *
  * Messages are counted in the order they were sent. The picture is drawn from
  * the ones between its START and the position, and whoever is named up to its
@@ -103,8 +104,8 @@ interface CommGraphShownAgentsArgs {
   readonly workerIds: ReadonlySet<string>;
   /** The messages the picture is drawn from. */
   readonly drawn: ReadonlyArray<CommGraphEvent>;
-  /** The position, or `null` at the newest message, paused there or live. */
-  readonly cursor: CommGraphTimeCursor | null;
+  /** The position, or `null` live. */
+  readonly position: CommGraphTimeCursor | null;
   readonly creationCursorByAgentId: ReadonlyMap<string, CommGraphTimeCursor>;
 }
 
@@ -112,22 +113,23 @@ interface CommGraphShownAgentsArgs {
  * The agents the picture shows: whoever a message drawn names, and the bots and
  * the threads there are by then, which no message has to name. One is there from
  * the message that created it on. Older histories may have no such message, and
- * then its record's own date says since when.
+ * then its record's own date says since when. Live is now, so one that was just
+ * made is there before any message names it.
  */
 export function commGraphShownAgentIds(
   args: CommGraphShownAgentsArgs,
 ): ReadonlySet<string> {
-  const { agents, creationCursorByAgentId, cursor, drawn, workerIds } = args;
+  const { agents, creationCursorByAgentId, drawn, position, workerIds } = args;
   const named = commGraphNamedAgentIds(drawn);
   const isThere = (agent: {
     readonly id: string;
     readonly createdAt: number;
   }) => {
-    if (cursor === null) return true;
+    if (position === null) return true;
     const created = creationCursorByAgentId.get(agent.id);
     return created === undefined
-      ? agent.createdAt <= cursor.timestamp
-      : compareCommGraphSortKeys(created, cursor) <= 0;
+      ? agent.createdAt <= position.timestamp
+      : compareCommGraphSortKeys(created, position) <= 0;
   };
   return new Set(
     agents
@@ -137,4 +139,16 @@ export function commGraphShownAgentIds(
       )
       .map((agent) => agent.id),
   );
+}
+
+/**
+ * Whether a record is archived at the position, `null` being live. `archivedAt`
+ * is a moment on the same timeline, so whoever was archived later is still there.
+ */
+export function commGraphArchivedAsOf(
+  archivedAt: number | null,
+  positionMs: number | null,
+): boolean {
+  if (archivedAt === null) return false;
+  return positionMs === null || archivedAt <= positionMs;
 }

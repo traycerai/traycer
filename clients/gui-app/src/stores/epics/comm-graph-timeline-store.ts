@@ -200,6 +200,13 @@ export function readCommGraphTimelineEpicState(
   return readEpicState(useCommGraphTimelineStore.getState(), epicId);
 }
 
+/** Follows the feed again and stops playing, from a position that is gone. */
+export function returnCommGraphToLive(epicId: string): void {
+  const store = useCommGraphTimelineStore.getState();
+  store.setPlaying(epicId, false);
+  store.setCursor(epicId, null);
+}
+
 /**
  * Rebinds a held host-local cursor when cloud history becomes authoritative.
  * Equivalent rows keep their timeline position but gain the cloud eventId
@@ -218,14 +225,14 @@ export function reconcileCommGraphCloudAuthorityCursor(
       event.hostId === current.cursor.hostId &&
       event.id === current.cursor.id,
   );
-  const store = useCommGraphTimelineStore.getState();
   if (equivalentCloudEvent === undefined) {
-    store.setPlaying(epicId, false);
-    store.setCursor(epicId, null);
+    returnCommGraphToLive(epicId);
     return;
   }
   if (!commGraphCursorMatchesEvent(current.cursor, equivalentCloudEvent)) {
-    store.setCursor(epicId, commGraphCursorForEvent(equivalentCloudEvent));
+    useCommGraphTimelineStore
+      .getState()
+      .setCursor(epicId, commGraphCursorForEvent(equivalentCloudEvent));
   }
 }
 
@@ -235,12 +242,9 @@ export function reconcilePrunedCommGraphTimelineRows(
   rowKeys: ReadonlySet<string>,
 ): void {
   if (rowKeys.size === 0) return;
-  const store = useCommGraphTimelineStore.getState();
   const current = readCommGraphTimelineEpicState(epicId);
   if (current.cursor === null) return;
   const cursorRowKey =
     current.cursor.eventId ?? `${current.cursor.hostId}:${current.cursor.id}`;
-  if (!rowKeys.has(cursorRowKey)) return;
-  store.setPlaying(epicId, false);
-  store.setCursor(epicId, null);
+  if (rowKeys.has(cursorRowKey)) returnCommGraphToLive(epicId);
 }

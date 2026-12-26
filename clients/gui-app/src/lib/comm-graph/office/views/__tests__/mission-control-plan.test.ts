@@ -11,7 +11,7 @@ import {
   officeSpriteSize,
   rasterizeSpriteMap,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
@@ -434,7 +434,7 @@ function planOffice(args: {
   readonly previousLayout: OfficeLayout | null;
   readonly previousPartition: OfficePopulation | null;
 }): Planned {
-  const partition = partitionOfficePopulation({
+  const partition = shownOfficePopulation({
     agents: args.agents,
     namedAgentIds: busyAgentIds(args.statusById),
   });
@@ -1071,7 +1071,7 @@ function grownFrom(
   }
   return {
     agents,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statuses),
     }),
@@ -1204,7 +1204,7 @@ function sceneAdvance(
   const next: OfficePlanInput = {
     ...input,
     agents,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statuses),
     }),
@@ -1672,7 +1672,7 @@ describe("mission-control cold-review findings", () => {
       ...next,
       previous: consumed,
       occupancy: new Map(),
-      partition: partitionOfficePopulation({
+      partition: shownOfficePopulation({
         agents: next.agents,
         namedAgentIds: busyAgentIds(statuses),
       }),

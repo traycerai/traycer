@@ -332,6 +332,7 @@ export function OfficeBotMascotsFixture(): ReactNode {
                       placedEvents={[]}
                       asOfEvents={[]}
                       agentIds={AGENT_IDS}
+                      position={null}
                       events={[]}
                       hosts={[]}
                       initialHistoryCaughtUp

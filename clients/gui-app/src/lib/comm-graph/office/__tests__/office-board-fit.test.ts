@@ -8,7 +8,7 @@
  */
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import {
   OFFICE_SIGN_FONT_PX,
   OFFICE_SIGN_LETTER_SPACING_EM,
@@ -123,7 +123,7 @@ interface RealBoardPlan {
 function realBoardPlanFor(viewId: OfficeViewId): RealBoardPlan {
   const epic = makeTestEpic("triage", 309, 1);
   const statusById = new Map(epic.statusById);
-  const partition = partitionOfficePopulation({
+  const partition = shownOfficePopulation({
     agents: epic.agents,
     namedAgentIds: busyAgentIds(statusById),
   });

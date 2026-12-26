@@ -1,7 +1,7 @@
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { layoutOffice } from "@/lib/comm-graph/office/office-layout";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
@@ -69,7 +69,7 @@ function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
     agents,
     visibleAgentIds: BOTH,
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statusById),
     }),

@@ -1,7 +1,7 @@
 /**
  * The picture at a position is the same however the position was reached: over
- * a long log of two computers, and through the cloud feed, the transport and
- * the canvas.
+ * a long log of two computers, and through the cloud feed, the transport, the
+ * graph canvas and the office canvas with its own scene.
  */
 const reactFlowMock = vi.hoisted(() => vi.fn((_props: unknown) => null));
 
@@ -21,12 +21,31 @@ vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
   useRegisterTileFindAdapter: () => undefined,
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
-  useEpicAgentActivityTiers: () => new Map(),
-  useEpicNodeHostId: () => null,
-  useEpicNodeOwnerKind: () => null,
-  useRegisteredEpicNodeArchived: () => false,
-  useRegisteredEpicAgentActivityTiers: () => new Map(),
+vi.mock("@/lib/epic-selectors", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
+  // A new Map on every render would be a new office status every time.
+  const activityTiers = new Map();
+  return {
+    ...actual,
+    useEpicAgentActivityTiers: () => activityTiers,
+    useEpicNodeHostId: () => null,
+    useEpicNodeOwnerKind: () => null,
+    useRegisteredEpicNodeArchived: () => false,
+    useRegisteredEpicAgentActivityTiers: () => activityTiers,
+  };
+});
+
+// The office's floor signs resolve computers' names through the directory.
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
+}));
+
+vi.mock("@/hooks/agent/use-host-reachability", () => ({
+  useHostReachability: () => ({ status: "reachable" }),
+}));
+
+vi.mock("@/components/epic-canvas/sidebar/agent-hover-tooltip", () => ({
+  AgentHoverTooltip: (props: { readonly trigger: ReactNode }) => props.trigger,
 }));
 
 import {
@@ -37,8 +56,16 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useState, useSyncExternalStore } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 import type { ReactFlowProps } from "@xyflow/react";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
@@ -61,13 +88,15 @@ import {
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   aggregateCommGraphNodeEdges,
-  openCommGraphRequests,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
-import { commGraphNamedAgentIds } from "@/lib/comm-graph/comm-graph-picture";
-import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
-import { officeModelTier } from "@/lib/comm-graph/office/office-model-tier";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
+import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
+import type {
+  OfficeSign,
+  OfficeSignKind,
+} from "@/lib/comm-graph/office/office-types";
+import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import { DEFAULT_COMM_GRAPH_VIEW } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import {
   commGraphCursorForEvent,
@@ -353,13 +382,64 @@ const LATE = {
 };
 const ALL_LATE = [LATE.inside, LATE.beforeStart, LATE.newer];
 
+/** The moment message `AT` was sent. */
+const AT_MS = AT * 1_000;
+
+/**
+ * The task's agents on its two computers. `bot` heads the first, and `w1` the
+ * second. Each has a team and solos of the workers talking around `AT`, and the
+ * first has a team that says nothing. `kid` and `q-worker` are named by no
+ * message of the feed. The last three say nothing either: one is made just
+ * before message `AT`, one just after it, and one archived just after it.
+ */
+const FEED_MEMBERS: ReadonlyArray<{
+  readonly id: string;
+  readonly hostId: "host-a" | "host-b";
+  readonly parentId: string | null;
+}> = [
+  { id: "bot", hostId: "host-a", parentId: null },
+  { id: "w0", hostId: "host-a", parentId: "bot" },
+  { id: "w1", hostId: "host-b", parentId: null },
+  { id: "w2", hostId: "host-a", parentId: "bot" },
+  { id: "w3", hostId: "host-b", parentId: "w1" },
+  { id: "w4", hostId: "host-a", parentId: "w2" },
+  { id: "w5", hostId: "host-b", parentId: "w3" },
+  { id: "w6", hostId: "host-a", parentId: "bot" },
+  { id: "w7", hostId: "host-b", parentId: "w1" },
+  { id: "w8", hostId: "host-a", parentId: "bot" },
+  { id: "w9", hostId: "host-b", parentId: "w1" },
+  { id: "w10", hostId: "host-a", parentId: "bot" },
+  { id: "ancient", hostId: "host-a", parentId: "bot" },
+  { id: "future", hostId: "host-a", parentId: "bot" },
+  { id: "kid", hostId: "host-a", parentId: "w6" },
+  { id: "q-lead", hostId: "host-a", parentId: "bot" },
+  { id: "q-mate", hostId: "host-a", parentId: "q-lead" },
+  { id: "q-worker", hostId: "host-a", parentId: "q-lead" },
+  { id: "born-before", hostId: "host-b", parentId: "w1" },
+  { id: "born-after", hostId: "host-b", parentId: "w1" },
+  { id: "gone-later", hostId: "host-b", parentId: "w1" },
+];
+/** When the two made around message `AT` were. */
+const MADE_AT: ReadonlyMap<string, number> = new Map([
+  ["born-before", AT_MS - 1],
+  ["born-after", AT_MS + 1],
+]);
 const FEED_WORKERS = [
   ...Array.from({ length: 11 }, (_unused, turn) => `w${turn}`),
   "ancient",
   "future",
+  "kid",
+  "q-worker",
 ];
 const FEED_AGENTS = {
-  nodes: ["bot", ...FEED_WORKERS].map(agent),
+  nodes: FEED_MEMBERS.map((member): CommGraphAgentNode => ({
+    ...agent(member.id),
+    hostId: member.hostId,
+    parentId: member.parentId,
+    createdAt: MADE_AT.get(member.id) ?? 1,
+    archived: member.id === "gone-later",
+    archivedAt: member.id === "gone-later" ? AT_MS + 1 : null,
+  })),
   workerIds: new Set(FEED_WORKERS),
 };
 
@@ -373,8 +453,10 @@ interface Feed {
   ) => HostCommunicationGraphCloudFeedEvent[];
 }
 
-/** The manager of the task's cloud feed, with `FEED` in. */
-function openFeed(): Feed {
+/** The manager of the task's cloud feed, with these rows in. */
+function openFeed(
+  held: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+): Feed {
   const streams: CommGraphCloudSubscriptionHandlers[] = [];
   const manager = new CommGraphCloudSubscriptionManager(
     EPIC,
@@ -388,8 +470,8 @@ function openFeed(): Feed {
   manager.setRelayHostIds(["relay-a"]);
   manager.attach();
   const stream = () => streams[streams.length - 1];
-  stream().onSnapshot(FEED, FEED_ROWS, null);
-  let head = FEED_ROWS;
+  stream().onSnapshot(held, held.length, null);
+  let head = held.length;
   const ingest = (rows: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>) =>
     rows.map((row) => ({ ...row, ingestVersion: (head += 1) }));
   return { manager, stream, ingest };
@@ -404,42 +486,134 @@ function arrive(
   });
 }
 
-/** The manager lets go of its feed and takes it up again, and `FEED` comes
- * again along with the `late` rows. */
+/** The manager lets go of its feed and takes it up again, and the `held` rows
+ * come again along with the `late` ones. */
 function reconnect(
   feed: Feed,
+  held: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
   late: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
 ): void {
   act(() => feed.manager.detach());
   act(() => feed.manager.attach());
-  const rows = [...FEED, ...feed.ingest(late)];
-  act(() => feed.stream().onSnapshot(rows, FEED_ROWS + late.length, null));
+  const rows = [...held, ...feed.ingest(late)];
+  act(() => feed.stream().onSnapshot(rows, held.length + late.length, null));
 }
+
+type OfficeViewUnderTest = "building" | "towers";
 
 /** What the screen says at a position. */
 interface Screen {
+  /** The graph's nodes, those of them that look archived, and its lines. */
   readonly agents: ReadonlyArray<string>;
+  readonly archived: ReadonlyArray<string>;
   readonly lines: ReadonlyArray<{
     readonly between: string;
     readonly messages: number;
     readonly waiting: boolean;
   }>;
   readonly office: {
-    readonly named: ReadonlyArray<string>;
-    readonly placed: ReadonlyArray<string>;
-    readonly asking: ReadonlyArray<string>;
+    /** What the floor letters about who is where, with each sign's roster. */
+    readonly signs: ReadonlyArray<string>;
+    /** Who is drawn in the office. */
+    readonly there: ReadonlyArray<string>;
+    /** Who waits for an answer, and whom an answer is wanted from. */
+    readonly awaiting: ReadonlyArray<string>;
+    readonly askedOf: ReadonlyArray<string>;
+    readonly archived: ReadonlyArray<string>;
+    /** Count boards that do not count whom their own plate names. */
+    readonly miscounted: ReadonlyArray<string>;
   };
+}
+
+/** The signs that say who is where. */
+const LETTERING: ReadonlySet<OfficeSignKind> = new Set([
+  "hq-board",
+  "plate",
+  "room",
+  "pod",
+]);
+
+/** Read off the scene the office canvas drives. */
+function officeOf(
+  syncs: MockInstance<typeof OfficeScene.prototype.sync>,
+): Screen["office"] {
+  const scene = syncs.mock.contexts.at(-1);
+  const input = syncs.mock.lastCall?.[0];
+  if (!(scene instanceof OfficeScene) || input === undefined) {
+    throw new Error("the office never drew");
+  }
+  const layout = scene.layout();
+  if (layout === null) throw new Error("the office has no floor");
+  const size = scene.worldSize();
+  const frame = scene.frame(1, { x: 0, y: 0, ...size });
+  // A sign lists everyone it will ever count, and counts who is shown.
+  const rosterOf = (sign: OfficeSign) =>
+    sign.agentIds
+      .filter((id) => input.visibleAgentIds.has(id))
+      .sort()
+      .join(" ");
+  const nameOf = (sign: OfficeSign) =>
+    `${String(sign.hostId)} ${String(sign.ownerAgentId)}: ${rosterOf(sign)}`;
+  const plates = new Set(
+    layout.signs.filter((sign) => sign.kind === "plate").map(nameOf),
+  );
+  return {
+    signs: layout.signs
+      .filter(
+        (sign) =>
+          LETTERING.has(sign.kind) &&
+          (sign.ownerAgentId === null ||
+            input.visibleAgentIds.has(sign.ownerAgentId)),
+      )
+      .map(
+        (sign) =>
+          `${sign.kind} ${String(sign.hostId)} "${sign.text}" of ${String(sign.ownerAgentId)}: ${rosterOf(sign)}`,
+      )
+      .sort(),
+    there: [
+      ...new Set(frame.hitRegions.map((region) => region.agentId)),
+    ].sort(),
+    awaiting: [...input.statusById]
+      .filter(([, status]) => status === "awaiting")
+      .map(([id]) => id)
+      .sort(),
+    archived: [...input.statusById]
+      .filter(([, status]) => status === "archived")
+      .map(([id]) => id),
+    askedOf: [...input.openRequestsByReceiver].map(
+      ([id, count]) => `${id} ${String(count)}`,
+    ),
+    // Which plates have a count board follows from where people sit, and they
+    // keep their seats: what a board counts is compared, not whether it is there.
+    miscounted: layout.signs
+      .filter((sign) => sign.kind === "board")
+      .map(nameOf)
+      .filter((board) => !plates.has(board)),
+  };
+}
+
+/** The computers and owners of the count boards. */
+function countedOf(
+  syncs: MockInstance<typeof OfficeScene.prototype.sync>,
+): ReadonlyArray<string> {
+  const scene = syncs.mock.contexts.at(-1);
+  if (!(scene instanceof OfficeScene)) throw new Error("the office never drew");
+  return (scene.layout()?.signs ?? [])
+    .filter((sign) => sign.kind === "board")
+    .map((sign) => `${String(sign.hostId)} ${String(sign.ownerAgentId)}`);
 }
 
 interface Tile {
   readonly transport: () => CommGraphTransport;
   readonly events: () => ReadonlyArray<CommGraphEvent>;
   readonly screen: () => Screen;
+  readonly counted: () => ReadonlyArray<string>;
   readonly unmount: () => void;
 }
 
-/** The transport over the feed, and the graph canvas drawn from its picture. */
-function openTile(feed: Feed): Tile {
+/** The transport over the feed, and both canvases drawn from its picture. */
+function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
+  const syncs = vi.spyOn(OfficeScene.prototype, "sync");
   const latest: {
     transport: CommGraphTransport | null;
     projection: CommGraphTimelineProjection | null;
@@ -464,33 +638,44 @@ function openTile(feed: Feed): Tile {
     latest.transport = transport;
     latest.projection = projection;
     latest.events = snapshot.events;
+    const shared = {
+      epicId: EPIC,
+      tileInstanceId: "picture-ways",
+      epicAgents: FEED_AGENTS.nodes,
+      agents: projection.placedAgents,
+      agentIds: projection.visibleAgentIds,
+      position: projection.position,
+      events: projection.drawnEvents,
+      placedEvents: projection.placedEvents,
+      asOfEvents: projection.asOfEvents,
+      hosts: [],
+      initialHistoryCaughtUp: true,
+      playing: projection.playing,
+      pulse: projection.pulse,
+      pulseKey: projection.pulseEventKey,
+      modeToggle: null,
+      onCameraChange: () => undefined,
+      canOpenAgentForEvent: () => true,
+      canJump: () => false,
+      onJump: () => undefined,
+      canJumpToSender: () => false,
+      onJumpToSender: () => undefined,
+      canJumpToCreated: () => false,
+      onJumpToCreated: () => undefined,
+      onOpenAgent: () => undefined,
+    };
     return (
-      <CommGraphCanvas
-        epicId={EPIC}
-        tileInstanceId="picture-ways"
-        epicAgents={FEED_AGENTS.nodes}
-        agents={projection.placedAgents}
-        agentIds={projection.visibleAgentIds}
-        events={projection.drawnEvents}
-        placedEvents={projection.placedEvents}
-        asOfEvents={projection.asOfEvents}
-        hosts={[]}
-        initialHistoryCaughtUp
-        playing={projection.playing}
-        pulse={projection.pulse}
-        pulseKey={projection.pulseEventKey}
-        modeToggle={null}
-        view={view}
-        onCameraChange={() => undefined}
-        canOpenAgentForEvent={() => true}
-        canJump={() => false}
-        onJump={() => undefined}
-        canJumpToSender={() => false}
-        onJumpToSender={() => undefined}
-        canJumpToCreated={() => false}
-        onJumpToCreated={() => undefined}
-        onOpenAgent={() => undefined}
-      />
+      <>
+        <CommGraphCanvas {...shared} view={view} />
+        <CommGraphOfficeCanvas
+          {...shared}
+          view={{ ...view, mode: "office" }}
+          officeView={OFFICE_VIEWS[officeView]}
+          ready
+          onRegisterFlush={() => undefined}
+          viewPicker={null}
+        />
+      </>
     );
   }
   const view = render(
@@ -510,7 +695,8 @@ function openTile(feed: Feed): Tile {
   return {
     transport: () => current().transport,
     events: () => latest.events,
-    screen: () => screenOf(current().projection),
+    screen: () => screenOf(current().projection, officeOf(syncs)),
+    counted: () => countedOf(syncs),
     unmount: view.unmount,
   };
 }
@@ -526,44 +712,30 @@ function drawnFlow(): ReactFlowProps<
   >;
 }
 
-function screenOf(projection: CommGraphTimelineProjection): Screen {
+function screenOf(
+  projection: CommGraphTimelineProjection,
+  office: Screen["office"],
+): Screen {
   const flow = drawnFlow();
-  const { drawnEvents, placedAgents, placedEvents, visibleAgentIds } =
-    projection;
   // A line shows no number of its own: this is what stands behind it.
   const behind = new Map(
     aggregateCommGraphNodeEdges(
-      drawnEvents,
+      projection.drawnEvents,
       new Set(FEED_AGENTS.nodes.map(({ id }) => id)),
       new Set((flow.nodes ?? []).map(({ id }) => id)),
     ).map((edge) => [edge.id, edge.events.length]),
   );
-  const population = partitionOfficePopulation({
-    agents: placedAgents.map((placed) => ({
-      ...placed,
-      modelTier: officeModelTier(placed.model),
-      appearance: agentAppearance(placed.id, placed.kind, placed.harnessId),
-    })),
-    namedAgentIds: commGraphNamedAgentIds(placedEvents),
-  });
   return {
     agents: (flow.nodes ?? []).map((node) => String(node.data.name)),
+    archived: (flow.nodes ?? [])
+      .filter(({ data }) => data.variant === "agent" && data.archived)
+      .map((node) => String(node.data.name)),
     lines: (flow.edges ?? []).map((edge) => ({
       between: String(edge.ariaLabel).replace("Open messages between ", ""),
       messages: behind.get(edge.id) ?? 0,
       waiting: edge.data?.hasOpenThread === true,
     })),
-    office: {
-      named: [...population.members]
-        .filter(([, member]) => member.named)
-        .map(([id]) => id),
-      placed: [...population.members.keys()].filter((id) =>
-        visibleAgentIds.has(id),
-      ),
-      asking: openCommGraphRequests(drawnEvents).map((row) =>
-        String(row.senderAgentId),
-      ),
-    },
+    office,
   };
 }
 
@@ -573,15 +745,26 @@ function rowNamed(tile: Tile, eventId: string): CommGraphEvent {
   return found;
 }
 
+/** Holds the position on message `index`. */
 function seek(tile: Tile, index: number): void {
   const target = rowNamed(tile, feedId(index));
-  act(() => tile.transport().seekToEvent(target));
+  act(() => {
+    // A jump to the newest row is live. Held there is what playback paused on
+    // it leaves.
+    if (target !== tile.events().at(-1)) {
+      tile.transport().seekToEvent(target);
+      return;
+    }
+    useCommGraphTimelineStore
+      .getState()
+      .jumpToCursor(EPIC, commGraphCursorForEvent(target));
+  });
 }
 
 /** Lets the playback tick run until the cursor is on message `index`. */
 function playUntil(tile: Tile, index: number): void {
   for (let tick = 0; tick < 20; tick += 1) {
-    if (tile.transport().cursor?.eventId === feedId(index)) return;
+    if (tile.transport().position?.eventId === feedId(index)) return;
     act(() => {
       vi.advanceTimersToNextTimer();
     });
@@ -592,50 +775,62 @@ function playUntil(tile: Tile, index: number): void {
 const WAYS: ReadonlyArray<{
   readonly way: string;
   /** Brings a tile to message `AT`, with the late rows arriving meanwhile. */
-  readonly reach: (feed: Feed) => Tile;
+  readonly reach: (
+    feed: Feed,
+    officeView: OfficeViewUnderTest,
+    held: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+    late: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  ) => Tile;
 }> = [
   {
     way: "playing up to it",
-    reach: (feed) => {
+    reach: (feed, officeView, _held, late) => {
       vi.useFakeTimers();
-      const tile = openTile(feed);
+      const tile = openTile(feed, officeView);
       seek(tile, AT - 6);
       act(() => tile.transport().togglePlay());
       playUntil(tile, AT - 3);
-      arrive(feed, ALL_LATE);
+      arrive(feed, late);
       playUntil(tile, AT);
-      act(() => tile.transport().togglePlay());
+      // Playing on from the newest row has already stopped by itself.
+      if (tile.transport().playing) act(() => tile.transport().togglePlay());
       return tile;
     },
   },
   {
     way: "jumping to it from live",
-    reach: (feed) => {
-      const tile = openTile(feed);
-      arrive(feed, [LATE.inside, LATE.newer]);
+    reach: (feed, officeView, _held, late) => {
+      const tile = openTile(feed, officeView);
+      arrive(
+        feed,
+        late.filter((row) => row !== LATE.beforeStart),
+      );
       seek(tile, AT);
-      arrive(feed, [LATE.beforeStart]);
+      arrive(
+        feed,
+        late.filter((row) => row === LATE.beforeStart),
+      );
       return tile;
     },
   },
   {
     way: "opening there",
-    reach: (feed) => {
-      const before = openTile(feed);
+    reach: (feed, officeView, _held, late) => {
+      const before = openTile(feed, officeView);
       seek(before, AT);
       before.unmount();
-      const tile = openTile(feed);
-      arrive(feed, ALL_LATE);
+      const tile = openTile(feed, officeView);
+      arrive(feed, late);
       return tile;
     },
   },
   {
     way: "stepping back to it",
-    reach: (feed) => {
-      const tile = openTile(feed);
+    reach: (feed, officeView, _held, late) => {
+      const tile = openTile(feed, officeView);
       seek(tile, AT + 3);
       act(() => tile.transport().stepBackward());
-      arrive(feed, ALL_LATE);
+      arrive(feed, late);
       act(() => tile.transport().stepBackward());
       act(() => tile.transport().stepBackward());
       return tile;
@@ -643,20 +838,22 @@ const WAYS: ReadonlyArray<{
   },
   {
     way: "a reconnect that brings the rows again",
-    reach: (feed) => {
-      const tile = openTile(feed);
+    reach: (feed, officeView, held, late) => {
+      const tile = openTile(feed, officeView);
       seek(tile, AT);
-      reconnect(feed, ALL_LATE);
+      reconnect(feed, held, late);
       return tile;
     },
   },
 ];
 
 const WORKERS_AT = Array.from({ length: 9 }, (_unused, at) => `w${at + 1}`);
+const THREADS_AT = ["q-lead", "q-mate", "born-before", "gone-later"];
 
-/** The screen at message `AT` once the late rows are in. */
-const SCREEN_AT: Screen = {
-  agents: ["bot", ...WORKERS_AT],
+/** The graph at message `AT` once the late rows are in. */
+const GRAPH_AT: Omit<Screen, "office"> = {
+  agents: ["bot", ...WORKERS_AT, ...THREADS_AT],
+  archived: [],
   lines: WORKERS_AT.map((worker) => ({
     between: `bot and ${worker}`,
     messages: {
@@ -672,23 +869,125 @@ const SCREEN_AT: Screen = {
     }[worker] as number,
     waiting: ["w1", "w3", "w5"].includes(worker),
   })),
-  office: {
-    named: ["bot", "future", ...WORKERS_AT],
-    placed: ["bot", ...WORKERS_AT],
-    asking: ["w1", "w3", "w5"],
+};
+
+/** Who is drawn at message `AT`. */
+const THERE_AT = [
+  "born-before",
+  "bot",
+  "gone-later",
+  "q-lead",
+  "q-mate",
+  ...WORKERS_AT,
+];
+const ASKS_AT = {
+  awaiting: ["w1", "w3", "w5"],
+  askedOf: ["bot 3"],
+  archived: [],
+  miscounted: [],
+};
+
+const HQ_BOARDS_AT = [
+  'hq-board host-a "HQ" of bot: bot q-lead q-mate w2 w4 w6 w8',
+  'hq-board host-b "HQ" of w1: born-before gone-later w1 w3 w5 w7 w9',
+];
+
+const OFFICE_AT: Readonly<Record<OfficeViewUnderTest, Screen["office"]>> = {
+  building: {
+    signs: [
+      ...HQ_BOARDS_AT,
+      'plate host-a "Bullpen · 2 live solos" of null: w6 w8',
+      'plate host-a "bot" of bot: bot',
+      'plate host-a "w2" of w2: w2 w4',
+      'plate host-b "Bullpen · 2 live solos" of null: w7 w9',
+      'plate host-b "w1" of w1: w1',
+      'plate host-b "w3" of w3: w3 w5',
+    ],
+    there: THERE_AT,
+    ...ASKS_AT,
+  },
+  towers: {
+    signs: [
+      ...HQ_BOARDS_AT,
+      'plate host-a "Solo desks" of null: w6 w8',
+      'plate host-a "bot" of bot: bot',
+      'plate host-a "q-lead" of q-lead: q-lead q-mate',
+      'plate host-a "w2" of w2: w2 w4',
+      'plate host-b "Solo desks" of null: born-before gone-later w7 w9',
+      'plate host-b "w1" of w1: w1',
+      'plate host-b "w3" of w3: w3 w5',
+    ],
+    there: THERE_AT,
+    ...ASKS_AT,
   },
 };
+
+function screenAt(officeView: OfficeViewUnderTest): Screen {
+  return { ...GRAPH_AT, office: OFFICE_AT[officeView] };
+}
+
+const VIEWS: ReadonlyArray<OfficeViewUnderTest> = ["building", "towers"];
+
+/** The task with rows after message `AT`, and with it as the newest one. */
+const HISTORIES: ReadonlyArray<{
+  readonly history: string;
+  readonly held: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>;
+  readonly late: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>;
+  readonly ways: typeof WAYS;
+}> = [
+  { history: "with rows after it", held: FEED, late: ALL_LATE, ways: WAYS },
+  {
+    history: "when it is the newest row",
+    held: FEED.slice(0, AT + 1),
+    late: [LATE.inside, LATE.beforeStart],
+    // There is no stepping back to the newest row.
+    ways: WAYS.filter(({ way }) => way !== "stepping back to it"),
+  },
+];
+
+beforeEach(() => {
+  vi.stubGlobal("IntersectionObserver", AlwaysVisibleObserver);
+});
+
+type ObserverCallback = (
+  entries: ReadonlyArray<{ readonly isIntersecting: boolean }>,
+) => void;
+
+/** The office draws only what is on screen, and here all of it is. */
+class AlwaysVisibleObserver {
+  private readonly callback: ObserverCallback;
+  constructor(callback: ObserverCallback) {
+    this.callback = callback;
+  }
+  observe(): void {
+    this.callback([{ isIntersecting: true }]);
+  }
+  unobserve(): void {}
+  disconnect(): void {}
+  takeRecords(): ReadonlyArray<never> {
+    return [];
+  }
+}
 
 describe("the screen at a message", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
-  it.each(WAYS)("says the same by way of $way", ({ reach }) => {
-    const tile = reach(openFeed());
+  describe.each(VIEWS)("with the office in %s", (officeView) => {
+    describe.each(HISTORIES)("$history", ({ held, late, ways }) => {
+      it.each(ways)("says the same by way of $way", ({ reach }) => {
+        const tile = reach(openFeed(held), officeView, held, late);
 
-    expect(tile.screen()).toEqual(SCREEN_AT);
-    expect(tile.transport().cursor?.eventId).toBe(feedId(AT));
+        expect(tile.screen()).toEqual(screenAt(officeView));
+        expect(tile.counted()).toEqual(
+          expect.arrayContaining(["host-a null", "host-a w2", "host-b null"]),
+        );
+        expect(tile.transport().position?.eventId).toBe(feedId(AT));
+      });
+    });
   });
 
   const PANELS: ReadonlyArray<{
@@ -724,8 +1023,8 @@ describe("the screen at a message", () => {
   it.each(PANELS)(
     "lists a message that arrives late at its own time in $panel panel",
     async ({ open, place, listed }) => {
-      const feed = openFeed();
-      const tile = openTile(feed);
+      const feed = openFeed(FEED);
+      const tile = openTile(feed, "building");
       seek(tile, AT);
       act(open);
 
@@ -752,28 +1051,128 @@ describe("the screen at a message", () => {
     },
   );
 
-  it("shows the same thing at the same message until an older message comes in", () => {
-    const feed = openFeed();
-    const tile = openTile(feed);
-    seek(tile, AT);
-    const before = tile.screen();
-    expect(before.office.asking).toEqual(["w1", "w3", "w5", "w7"]);
-    expect(tile.transport().cursorIndex).toBe(AT);
+  it.each(VIEWS)(
+    "shows the same thing at the same message until an older message comes in, in %s",
+    (officeView) => {
+      const feed = openFeed(FEED);
+      const tile = openTile(feed, officeView);
+      seek(tile, AT);
+      const before = tile.screen();
+      expect(before.lines[6]).toEqual({
+        between: "bot and w7",
+        messages: 249,
+        waiting: true,
+      });
+      expect(tile.transport().cursorIndex).toBe(AT);
 
-    arrive(feed, [LATE.newer]);
-    expect({ ...tile.screen(), office: null }).toEqual({
-      ...before,
-      office: null,
-    });
-    expect(tile.transport().cursorIndex).toBe(AT);
+      arrive(feed, [LATE.newer]);
+      expect(tile.screen()).toEqual(before);
+      expect(tile.transport().cursorIndex).toBe(AT);
 
-    arrive(feed, [LATE.beforeStart]);
-    expect(tile.screen().lines).toEqual(before.lines);
-    expect(tile.transport().cursorIndex).toBe(AT + 1);
+      arrive(feed, [LATE.beforeStart]);
+      expect(tile.screen()).toEqual(before);
+      expect(tile.transport().cursorIndex).toBe(AT + 1);
 
-    arrive(feed, [LATE.inside]);
-    expect(tile.screen()).toEqual(SCREEN_AT);
-    expect(tile.transport().cursorIndex).toBe(AT + 2);
-    expect(tile.transport().cursor?.eventId).toBe(feedId(AT));
-  });
+      arrive(feed, [LATE.inside]);
+      expect(tile.screen()).toEqual(screenAt(officeView));
+      expect(tile.transport().cursorIndex).toBe(AT + 2);
+      expect(tile.transport().position?.eventId).toBe(feedId(AT));
+    },
+  );
+
+  it.each(VIEWS)(
+    "changes nothing for a row just ahead until the position reaches it, in %s",
+    (officeView) => {
+      const feed = openFeed(FEED);
+      const tile = openTile(feed, officeView);
+      seek(tile, AT);
+      const before = tile.screen();
+
+      // A child of a shown solo, and a member of the team that says nothing.
+      arrive(feed, [
+        feedRow("late-ahead-ffffffffffff", 0, {
+          capturedAt: AT_MS + 500,
+          senderAgentId: "kid",
+          receiverAgentId: "q-worker",
+        }),
+      ]);
+      expect(tile.screen()).toEqual(before);
+      expect(tile.transport().position?.eventId).toBe(feedId(AT));
+
+      act(() => tile.transport().stepForward());
+      const after = tile.screen();
+      expect(after.agents).toEqual([
+        "bot",
+        ...WORKERS_AT,
+        "kid",
+        "q-lead",
+        "q-mate",
+        "q-worker",
+        "born-before",
+        "born-after",
+        "gone-later",
+      ]);
+      expect(after.archived).toEqual(["gone-later"]);
+      expect(after.office).toEqual(AHEAD_REACHED[officeView]);
+    },
+  );
 });
+
+/** Who is drawn once the position reaches the row that was ahead. */
+const THERE_AHEAD = [
+  "born-after",
+  "born-before",
+  "bot",
+  "gone-later",
+  "kid",
+  "q-lead",
+  "q-mate",
+  "q-worker",
+  ...WORKERS_AT,
+];
+// The answer to `w7` comes late and is not here: it waits too.
+const SAID_AHEAD = {
+  awaiting: ["w1", "w3", "w5", "w7"],
+  askedOf: ["bot 4"],
+  archived: ["gone-later"],
+  miscounted: [],
+};
+const HQ_BOARDS_AHEAD = [
+  'hq-board host-a "HQ" of bot: bot kid q-lead q-mate q-worker w2 w4 w6 w8',
+  'hq-board host-b "HQ" of w1: born-after born-before gone-later w1 w3 w5 w7 w9',
+];
+
+const AHEAD_REACHED: Readonly<Record<OfficeViewUnderTest, Screen["office"]>> = {
+  building: {
+    signs: [
+      ...HQ_BOARDS_AHEAD,
+      'plate host-a "Bullpen · 1 live solos" of null: w8',
+      'plate host-a "bot" of bot: bot',
+      'plate host-a "q-lead" of q-lead: q-lead q-mate q-worker',
+      'plate host-a "w2" of w2: w2 w4',
+      'plate host-a "w6" of w6: kid w6',
+      'plate host-b "Bullpen · 2 live solos" of null: w7 w9',
+      'plate host-b "w1" of w1: w1',
+      'plate host-b "w3" of w3: w3 w5',
+    ],
+    there: THERE_AHEAD,
+    ...SAID_AHEAD,
+  },
+  towers: {
+    signs: [
+      ...HQ_BOARDS_AHEAD,
+      'plate host-a "Solo desks" of null: w8',
+      'plate host-a "bot" of bot: bot',
+      'plate host-a "q-lead" of q-lead: q-lead q-mate q-worker',
+      // `q-worker` came later and sits in a second room of the team's.
+      'plate host-a "q-lead" of q-lead: q-lead q-mate q-worker',
+      'plate host-a "w2" of w2: w2 w4',
+      'plate host-a "w6" of w6: kid w6',
+      'plate host-b "Solo desks" of null: born-after born-before gone-later w7 w9',
+      'plate host-b "w1" of w1: w1',
+      'plate host-b "w3" of w3: w3 w5',
+    ],
+    there: THERE_AHEAD,
+    ...SAID_AHEAD,
+  },
+};

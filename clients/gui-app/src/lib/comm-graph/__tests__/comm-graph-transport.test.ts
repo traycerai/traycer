@@ -9,6 +9,7 @@ import {
   commGraphMarkerIndexNearFraction,
   commGraphPlaybackPace,
   commGraphPlayheadFraction,
+  commGraphPositionOf,
   commGraphTrackFraction,
   commGraphTransportMarkers,
   commGraphTransportTrack,
@@ -491,5 +492,44 @@ describe("commGraphCursorIndex", () => {
 
   it("is -1 only for an empty log", () => {
     expect(commGraphCursorIndex([], null)).toBe(-1);
+  });
+});
+
+/** A position at `timestamp` that no held row is at. */
+function between(timestamp: number) {
+  return { timestamp, hostId: "host-a", id: 99 };
+}
+
+describe("a position before every held row", () => {
+  it("has no row", () => {
+    expect(commGraphCursorIndex(EVENTS, between(500))).toBe(-1);
+  });
+});
+
+describe("commGraphPositionOf", () => {
+  it.each([
+    { where: "live", cursor: null, position: null },
+    {
+      where: "held on a row",
+      cursor: commGraphCursorForEvent(EVENTS[1]),
+      position: commGraphCursorForEvent(EVENTS[1]),
+    },
+    {
+      where: "held on the newest row",
+      cursor: commGraphCursorForEvent(EVENTS[2]),
+      position: commGraphCursorForEvent(EVENTS[2]),
+    },
+    {
+      where: "held on a row that is gone",
+      cursor: between(2_500),
+      position: commGraphCursorForEvent(EVENTS[1]),
+    },
+    {
+      where: "before every row",
+      cursor: between(500),
+      position: between(500),
+    },
+  ])("is, $where", ({ cursor, position }) => {
+    expect(commGraphPositionOf(EVENTS, cursor)).toEqual(position);
   });
 });

@@ -50,7 +50,13 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
-import { reconcileCommGraphCloudAuthorityCursor } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  readCommGraphTimelineEpicState,
+  reconcileCommGraphCloudAuthorityCursor,
+  returnCommGraphToLive,
+  useCommGraphCursor,
+} from "@/stores/epics/comm-graph-timeline-store";
+import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
 import { withEnvironmentArmGraphEvents } from "@/lib/comm-graph/compose-comm-graph-events";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
 
@@ -323,10 +329,24 @@ export function useCommGraphComposition(
     () => withEnvironmentArmGraphEvents(cloudSnapshot, arm.events),
     [arm.events, cloudSnapshot],
   );
+  const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
+  const cursor = useCommGraphCursor(epicId);
+  // Its row is gone and so is every one before it. Until the whole history is
+  // in, one may still come.
+  const lost =
+    caughtUp &&
+    cursor !== null &&
+    commGraphCursorIndex(snapshot.events, cursor) < 0;
+  useEffect(() => {
+    if (!lost) return;
+    // The cloud's history may just have given it the place of its cloud row.
+    if (readCommGraphTimelineEpicState(epicId).cursor !== cursor) return;
+    returnCommGraphToLive(epicId);
+  }, [cursor, epicId, lost]);
   // A directory still loading has not yet said which hosts can relay.
   const noRelay = directory !== undefined && relayHostIds.length === 0;
   const history = commGraphHistoryState(
-    snapshot.initialHistoryCaughtUp && arm.historySettled,
+    caughtUp,
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
   return useMemo(() => ({ snapshot, history }), [history, snapshot]);

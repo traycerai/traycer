@@ -289,3 +289,24 @@ describe("the comm-graph jump count", () => {
     expect(jumps()).toBe(afterSeek);
   });
 });
+
+describe("stepping from before the first held row", () => {
+  afterEach(() => {
+    cleanup();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  it("goes forward to the first row", () => {
+    const { result } = renderHook(() => useCommGraphTransport(EPIC, EVENTS));
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, { timestamp: 500, hostId: "host-a", id: 99 });
+    });
+    expect(result.current.cursorIndex).toBe(-1);
+
+    act(() => result.current.stepForward());
+
+    expect(cursorId()).toBe(1);
+  });
+});

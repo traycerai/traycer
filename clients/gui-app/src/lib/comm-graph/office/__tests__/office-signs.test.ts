@@ -9,7 +9,7 @@
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import {
   compareHeat,
   OFFICE_SIGN_FONT_PX,
@@ -218,7 +218,7 @@ function emptyFloor(overrides: Partial<OfficeFloor>): OfficeFloor {
 function realObliqueSigns(viewId: "towers" | "building") {
   const epic = makeTestEpic("triage", 309, 1);
   const statusById = new Map(epic.statusById);
-  const partition = partitionOfficePopulation({
+  const partition = shownOfficePopulation({
     agents: epic.agents,
     namedAgentIds: busyAgentIds(statusById),
   });
@@ -1273,7 +1273,7 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
     for (const viewId of ["towers", "building"] as const) {
       const epic = makeTestEpic("two-hosts", 400, 1);
       const statusById = new Map(epic.statusById);
-      const partition = partitionOfficePopulation({
+      const partition = shownOfficePopulation({
         agents: epic.agents,
         namedAgentIds: busyAgentIds(statusById),
       });
@@ -1353,7 +1353,7 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
   it("still labels each host once on a real Floor plan with two hosts", () => {
     const epic = makeTestEpic("two-hosts", 40, 1);
     const statusById = new Map(epic.statusById);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(statusById),
     });
@@ -1406,7 +1406,7 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
     ] as const) {
       const epic = makeTestEpic(shape, count, 1);
       const statusById = new Map(epic.statusById);
-      const partition = partitionOfficePopulation({
+      const partition = shownOfficePopulation({
         agents: epic.agents,
         namedAgentIds: busyAgentIds(statusById),
       });
@@ -1477,7 +1477,7 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
   it("falls all the way to `BP` on a bullpen too narrow for even the bare word, never a reading cut mid-word", () => {
     const epic = makeTestEpic("two-hosts", 400, 1);
     const statusById = new Map(epic.statusById);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(statusById),
     });
@@ -1850,7 +1850,7 @@ describe("officeCivicSignText - the civic counter ladder", () => {
   it("carries no count on the help desk at lod 2, even at a width a counter would fit", () => {
     const epic = makeTestEpic("one-team", 12, 1);
     const statusById = new Map(epic.statusById);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(statusById),
     });
@@ -1894,7 +1894,7 @@ describe("officeCivicSignText - the civic counter ladder", () => {
     // including close-up's 51.2px at zoom 1.6.
     const epic = makeTestEpic("one-team", 12, 1);
     const statusById = new Map(epic.statusById);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(statusById),
     });
@@ -2440,7 +2440,7 @@ describe("officeSignsToDraw - a civic sign's mount follows its room's enclosure"
   } {
     const epic = makeTestEpic("triage", 200, 1);
     const statusById = new Map(epic.statusById);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(statusById),
     });
@@ -2556,7 +2556,7 @@ describe("officeSignsToDraw - every non-civic sign kind mounts on a wall", () =>
     // FLOOR is the one view whose cabins carry `room` and `pod` signs at all.
     const floorEpic = makeTestEpic("triage", 200, 1);
     const floorStatusById = new Map(floorEpic.statusById);
-    const floorPartition = partitionOfficePopulation({
+    const floorPartition = shownOfficePopulation({
       agents: floorEpic.agents,
       namedAgentIds: busyAgentIds(floorStatusById),
     });
@@ -2701,7 +2701,7 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
   } {
     const epic = makeTestEpic("triage", 200, 1);
     const statusById = new Map(epic.statusById);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(statusById),
     });

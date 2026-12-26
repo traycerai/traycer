@@ -76,7 +76,9 @@ import {
   commGraphNodePulse,
   type CommGraphPulse,
   type CommGraphPulseKind,
+  type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
+import { commGraphArchivedAsOf } from "@/lib/comm-graph/comm-graph-picture";
 import type {
   CommGraphTileCamera,
   CommGraphTileViewState,
@@ -155,6 +157,8 @@ export interface CommGraphCanvasProps {
    * nodes and the edge endpoints are limited to this set.
    */
   readonly agentIds: ReadonlySet<string>;
+  /** Where the picture is, `null` being live. */
+  readonly position: CommGraphTimeCursor | null;
   /** The rows the picture is drawn from: the newest ones up to the cursor. */
   readonly events: ReadonlyArray<CommGraphEvent>;
   /**
@@ -312,11 +316,13 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     onCameraChange,
     placedEvents,
     playing,
+    position,
     pulse: agentPulse,
     tileInstanceId,
     view,
   } = props;
   const pulse = useMemo(() => commGraphNodePulse(agentPulse), [agentPulse]);
+  const positionMs = position?.timestamp ?? null;
   // ONE detail surface at a time: opening an agent replaces an open pair and
   // vice versa, so the canvas never has two competing explanations beside it.
   const [selectedDetail, setSelectedDetail] =
@@ -466,7 +472,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             agentId: agent.id,
             kind: agent.kind,
             name: agent.name,
-            archived: agent.archived,
+            archived: commGraphArchivedAsOf(agent.archivedAt, positionMs),
             hostStatus: nodeHostStatus(agent.hostId, hostStatusById),
             activityTier: activityTiers.get(agent.id) ?? null,
             searchMatched: searchHighlight.nodeIds.has(nodeId),
@@ -511,6 +517,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
       handleSelectAgent,
       hostStatusById,
       peerTaskStubs,
+      positionMs,
       positions,
       pulsingNodeId,
       searchHighlight,

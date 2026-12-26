@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphArchivedAsOf,
   commGraphNamedAgentIds,
   commGraphPictureBounds,
   commGraphShownAgentIds,
@@ -229,14 +230,14 @@ describe("commGraphShownAgentIds", () => {
   function shown(
     drawn: ReadonlyArray<CommGraphEvent>,
     created: ReadonlyArray<CommGraphEvent>,
-    cursor: CommGraphTimeCursor | null,
+    position: CommGraphTimeCursor | null,
   ): ReadonlyArray<string> {
     return [
       ...commGraphShownAgentIds({
         agents: AGENTS,
         workerIds: WORKERS,
         drawn,
-        cursor,
+        position,
         creationCursorByAgentId: commGraphCreationCursorByAgentId(created),
       }),
     ];
@@ -298,35 +299,75 @@ describe("commGraphShownAgentIds", () => {
     expect(shown([], [creation], at(100))).not.toContain("later-thread");
   });
 
+  it("shows a thread held on its creating message itself", () => {
+    const creation = creationOf("later-thread", 50);
+
+    expect(shown([], [creation], commGraphCursorForEvent(creation))).toContain(
+      "later-thread",
+    );
+  });
+
   it("shows a thread at the very time of its record", () => {
     expect(shown([], [], at(500))).toContain("later-thread");
     expect(shown([], [], at(499))).not.toContain("later-thread");
   });
 });
 
-describe("the agents shown at the newest message", () => {
+describe("commGraphArchivedAsOf", () => {
+  it.each([
+    {
+      when: "with no archive time, held",
+      archivedAt: null,
+      at: 100,
+      is: false,
+    },
+    {
+      when: "with no archive time, live",
+      archivedAt: null,
+      at: null,
+      is: false,
+    },
+    { when: "before it was archived", archivedAt: 100, at: 99, is: false },
+    { when: "at the very moment", archivedAt: 100, at: 100, is: true },
+    { when: "after it", archivedAt: 100, at: 101, is: true },
+    { when: "live", archivedAt: 100, at: null, is: true },
+  ])("says $is $when", ({ archivedAt, at, is }) => {
+    expect(commGraphArchivedAsOf(archivedAt, at)).toBe(is);
+  });
+});
+
+describe("what a record says, held on the newest message", () => {
   const EPIC = "epic-picture-newest";
   const EVENTS = [
     row(1, HIGH, { timestamp: 1_000 }),
     row(2, HIGH, { timestamp: 2_000 }),
   ];
-  // Nobody names either of the two silent ones, and both records are newer
-  // than the newest message.
+
+  function record(id: string, createdAt: number): CommGraphAgentNode {
+    return {
+      id,
+      kind: "chat",
+      name: id,
+      hostId: "host-a",
+      parentId: null,
+      harnessId: null,
+      model: null,
+      archived: false,
+      archivedAt: null,
+      createdAt,
+    };
+  }
+
+  // Nobody names either of the silent ones. `made-since` is newer than the
+  // newest message.
   const AGENTS = {
-    nodes: ["a", "b", "silent-bot", "silent-worker"].map(
-      (id): CommGraphAgentNode => ({
-        id,
-        kind: "chat",
-        name: id,
-        hostId: "host-a",
-        parentId: null,
-        harnessId: null,
-        model: null,
-        archived: false,
-        archivedAt: null,
-        createdAt: 5_000,
-      }),
-    ),
+    nodes: [
+      record("a", 1),
+      record("b", 1),
+      record("silent-bot", 2_000),
+      record("made-since", 2_001),
+      record("silent-worker", 1),
+    ],
     workerIds: new Set(["silent-worker"]),
   };
 
@@ -336,14 +377,18 @@ describe("the agents shown at the newest message", () => {
   });
 
   it.each([
-    { where: "live", position: null, shown: ["a", "b", "silent-bot"] },
     {
-      where: "paused on it",
+      where: "live",
+      position: null,
+      shown: ["a", "b", "silent-bot", "made-since"],
+    },
+    {
+      where: "held on the newest",
       position: EVENTS[1],
       shown: ["a", "b", "silent-bot"],
     },
-    { where: "paused before it", position: EVENTS[0], shown: ["a", "b"] },
-  ])("are these, $where", ({ position, shown }) => {
+    { where: "held before it", position: EVENTS[0], shown: ["a", "b"] },
+  ])("shows these, $where", ({ position, shown }) => {
     useCommGraphTimelineStore
       .getState()
       .setCursor(
@@ -356,5 +401,44 @@ describe("the agents shown at the newest message", () => {
     );
 
     expect([...view.result.current.visibleAgentIds]).toEqual(shown);
+  });
+
+  it("tells who is there as of the row before, once the held row is gone", () => {
+    useCommGraphTimelineStore
+      .getState()
+      .setCursor(EPIC, { timestamp: 1_500, hostId: "host-a", id: 99 });
+    const agents = {
+      nodes: [record("a", 1), record("b", 1), record("made-between", 1_200)],
+      workerIds: new Set<string>(),
+    };
+
+    const view = renderHook(() =>
+      useCommGraphTimelineProjection(EPIC, EVENTS, agents, null),
+    );
+
+    expect(view.result.current.position?.timestamp).toBe(1_000);
+    expect([...view.result.current.visibleAgentIds]).toEqual(["a", "b"]);
+  });
+
+  it("keeps the position's time when a later row arrives that names neither", () => {
+    useCommGraphTimelineStore
+      .getState()
+      .setCursor(EPIC, commGraphCursorForEvent(EVENTS[1]));
+    const view = renderHook(
+      (events: ReadonlyArray<CommGraphEvent>) =>
+        useCommGraphTimelineProjection(EPIC, events, AGENTS, null),
+      { initialProps: EVENTS },
+    );
+    const before = view.result.current;
+
+    view.rerender([...EVENTS, row(3, HIGH, { timestamp: 9_000 })]);
+
+    expect([...view.result.current.visibleAgentIds]).toEqual([
+      "a",
+      "b",
+      "silent-bot",
+    ]);
+    expect(view.result.current.position).toEqual(before.position);
+    expect(view.result.current.position?.timestamp).toBe(2_000);
   });
 });

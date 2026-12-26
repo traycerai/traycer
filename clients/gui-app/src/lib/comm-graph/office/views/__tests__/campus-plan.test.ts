@@ -2,7 +2,7 @@ import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import {
   OfficeScene,
   OFFICE_CULL_MARGIN_PX,
@@ -84,7 +84,7 @@ function inputFor(
   viewport: OfficeSize,
 ): OfficePlanInput {
   const epic = makeTestEpic(shape, n, 1);
-  const partition = partitionOfficePopulation({
+  const partition = shownOfficePopulation({
     agents: epic.agents,
     namedAgentIds: busyAgentIds(epic.statusById),
   });
@@ -359,7 +359,7 @@ function sceneInputFor(
     recordedAgents: agents,
     visibleAgentIds,
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statusById),
     }),
@@ -711,7 +711,7 @@ describe("planCampus", () => {
     const first = inputFor("triage", 60, VIEWPORT_1280);
     const a = planCampus(first);
     const epic = makeTestEpic("triage", 61, 1);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
       namedAgentIds: busyAgentIds(epic.statusById),
     });
@@ -1622,7 +1622,7 @@ describe("planCampus", () => {
           }));
     const statusById = new Map<string, OfficeAgentStatus>();
     for (const agent of agents) statusById.set(agent.id, "working");
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents,
       namedAgentIds: busyAgentIds(statusById),
     });

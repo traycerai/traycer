@@ -42,10 +42,11 @@ import {
   commGraphEventsAsOfCursor,
   commGraphPulseForEvent,
   type CommGraphPulse,
+  type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import {
-  commGraphCursorAtEnd,
   commGraphCursorIndex,
+  commGraphPositionOf,
 } from "@/lib/comm-graph/comm-graph-transport";
 import {
   useCommGraphCursor,
@@ -61,6 +62,11 @@ import {
 const LIVE_PULSE_MS = 1_400;
 
 export interface CommGraphTimelineProjection {
+  /**
+   * Where the picture is, `null` being live. Who is there and who is archived is
+   * told as of its time, and the clocks show it.
+   */
+  readonly position: CommGraphTimeCursor | null;
   /** Every held row up to the cursor, which the detail panels list. */
   readonly asOfEvents: ReadonlyArray<CommGraphEvent>;
   /** The rows the picture is drawn from: the newest of `asOfEvents`. */
@@ -123,6 +129,10 @@ export function useCommGraphTimelineProjection(
   const playing = useCommGraphPlaying(epicId);
 
   const index = commGraphCursorIndex(events, cursor);
+  const position = useMemo(
+    () => commGraphPositionOf(events, cursor),
+    [cursor, events],
+  );
   const { end, start } = useMemo(
     () => commGraphPictureBounds(events, index) ?? { start: 0, end: -1 },
     [events, index],
@@ -150,17 +160,16 @@ export function useCommGraphTimelineProjection(
     () => commGraphCreationCursorByAgentId(events),
     [events],
   );
-  const shownAt = commGraphCursorAtEnd(events, cursor) ? null : cursor;
   const visibleAgentIds = useMemo(
     () =>
       commGraphShownAgentIds({
         agents: placedAgents,
         workerIds,
         drawn: drawnEvents,
-        cursor: shownAt,
+        position,
         creationCursorByAgentId,
       }),
-    [creationCursorByAgentId, drawnEvents, placedAgents, shownAt, workerIds],
+    [creationCursorByAgentId, drawnEvents, placedAgents, position, workerIds],
   );
 
   // WHAT arrived is decided by the subscription layer (it owns the per-host
@@ -211,6 +220,7 @@ export function useCommGraphTimelineProjection(
       : commGraphEventKey(pulseEvent);
 
   return {
+    position,
     asOfEvents,
     drawnEvents,
     placedEvents,
