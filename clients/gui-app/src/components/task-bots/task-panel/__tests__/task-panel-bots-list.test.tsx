@@ -1724,3 +1724,104 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     expect(row.textContent).not.toMatch(/worker/i);
   });
 });
+
+describe("compact last-active time on thread rows", () => {
+  it("shows compact last-active time on an idle thread, yields to the menu on desktop, and stays visible in the drawer", () => {
+    const tenMinutesAgo = Date.now() - 10 * 60_000;
+    mountBotsList([
+      bot("botA", tenMinutesAgo),
+      thread("th1", "botA", tenMinutesAgo),
+    ]);
+
+    const row = screen.getByTestId("task-panel-thread-row");
+    const time = within(row).getByTestId("chat-row-idle-time");
+    expect(time.textContent).toBe("10m");
+    expect(time.parentElement?.getAttribute("aria-hidden")).toBe("true");
+    expect(time.parentElement?.className).toContain(
+      "group-hover/tree-item:hidden",
+    );
+    expect(time.parentElement?.className).toContain(
+      "group-focus-within/tree-item:hidden",
+    );
+    expect(time.parentElement?.className).toContain(
+      "group-has-[[data-row-menu-trigger][aria-expanded=true]]/tree-item:hidden",
+    );
+
+    cleanup();
+    botsListState.inDrawer = true;
+    mountBotsList([
+      bot("botA", tenMinutesAgo),
+      thread("th1", "botA", tenMinutesAgo),
+    ]);
+
+    const drawerTime = within(
+      screen.getByTestId("task-panel-thread-row"),
+    ).getByTestId("chat-row-idle-time");
+    expect(drawerTime.textContent).toBe("10m");
+    expect(drawerTime.parentElement?.className).not.toContain(
+      "group-hover/tree-item:hidden",
+    );
+  });
+
+  it("hides the idle time while a thread is working or waiting, and omits an unknown timestamp", () => {
+    const threeHoursAgo = Date.now() - 3 * 3_600_000;
+    mountBotsList([
+      bot("botA", threeHoursAgo),
+      thread("th1", "botA", threeHoursAgo),
+    ]);
+    const row = screen.getByTestId("task-panel-thread-row");
+    expect(within(row).getByTestId("chat-row-idle-time").textContent).toBe(
+      "3h",
+    );
+
+    setWorking(["th1"]);
+    expect(within(row).queryByTestId("chat-row-idle-time")).toBeNull();
+    expect(within(row).getByTestId("thread-working-glyph")).toBeTruthy();
+
+    setWorking([]);
+    setBackground(["th1"]);
+    expect(within(row).queryByTestId("chat-row-idle-time")).toBeNull();
+    expect(within(row).getByTestId("thread-waiting-glyph")).toBeTruthy();
+
+    cleanup();
+    mountBotsList([bot("botA", threeHoursAgo), thread("th-zero", "botA", 0)]);
+    expect(
+      within(screen.getByTestId("task-panel-thread-row")).queryByTestId(
+        "chat-row-idle-time",
+      ),
+    ).toBeNull();
+  });
+
+  it("shows compact last-active time on teammate threads and archived threads", () => {
+    const twoDaysAgo = Date.now() - 2 * 86_400_000;
+    const threeHoursAgo = Date.now() - 3 * 3_600_000;
+    const tb = cloudRow({ chatId: "tb", kind: "bot", parentId: null });
+    const tt: CloudChatSummaryV13 = {
+      ...cloudRow({ chatId: "tt", kind: "thread", parentId: "tb" }),
+      threadOf: "tb",
+      publishedAt: twoDaysAgo,
+      metadataUpdatedAt: twoDaysAgo,
+    };
+    botsListState.teammates = [{ ...teammateBot(tb), threads: [tt] }];
+    setShowArchived(true);
+    mountBotsList([
+      bot("botA", threeHoursAgo),
+      archived(thread("th-arch", "botA", threeHoursAgo)),
+    ]);
+    act(() => {
+      useTaskPanelStore.getState().setThreadFilter(botsListState.tabId, "all");
+    });
+
+    const teammateRow = screen.getByTestId("task-panel-teammate-thread-row");
+    const teammateTime = within(teammateRow).getByTestId("chat-row-idle-time");
+    expect(teammateTime.textContent).toBe("2d");
+    expect(teammateTime.parentElement?.className).not.toContain(
+      "group-hover/tree-item:hidden",
+    );
+
+    const archivedRow = screen.getByTestId("task-panel-archived-thread-row");
+    expect(
+      within(archivedRow).getByTestId("chat-row-idle-time").textContent,
+    ).toBe("3h");
+  });
+});
