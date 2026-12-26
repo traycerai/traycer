@@ -67,6 +67,11 @@ vi.mock("@/components/epic-canvas/sidebar/agent-hover-tooltip", () => ({
   AgentHoverTooltip: vi.fn(AGENT_HOVER_TOOLTIP_TRIGGER_ONLY),
 }));
 
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
+import {
+  officeBenchNamedAgentIds,
+  officeBenchOverride,
+} from "@/components/epic-canvas/comm-graph/office/office-bench";
 import {
   act,
   cleanup,
@@ -103,7 +108,7 @@ import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import type { OfficeView } from "@/lib/comm-graph/office/views/office-view";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { BASE_STEP_MS } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import { OFFICE_FRAME_INTERVAL_MS } from "@/components/epic-canvas/comm-graph/office/office-frame-gate";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
@@ -124,6 +129,7 @@ import {
   type OfficeSeat,
   type OfficeCivicTally,
   type OfficeSign,
+  OFFICE_CHARACTER_HEIGHT,
   type OfficeSpriteName,
   type OfficeTileRect,
 } from "@/lib/comm-graph/office/office-types";
@@ -332,7 +338,11 @@ function officeElement(
       epicId="epic-1"
       tileInstanceId="comm-graph-instance-1"
       agents={[ORCHESTRATOR, REVIEWER]}
+      epicAgents={overrides.agents ?? [ORCHESTRATOR, REVIEWER]}
+      placedEvents={options.events}
+      asOfEvents={options.events}
       agentIds={visibleIds}
+      position={null}
       events={options.events}
       hosts={[]}
       initialHistoryCaughtUp={false}
@@ -570,12 +580,12 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
   const statusById = new Map<string, OfficeAgentStatus>();
   const base: OfficeSceneInput = {
     agents,
+    recordedAgents: agents,
     visibleAgentIds: visibleIds,
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map(),
     // The component stamps `runtime.getViewport()` at sync time, and jsdom's
@@ -623,12 +633,12 @@ function sceneWhereabouts(
   const ids = new Set(agents.map((agent) => agent.id));
   scene.sync({
     agents,
+    recordedAgents: agents,
     visibleAgentIds: ids,
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map(),
     viewport: { width: 0, height: 0 },
@@ -887,6 +897,29 @@ describe("CommGraphOfficeCanvas", () => {
     // stale data.
     expect(screen.queryByTestId("comm-graph-agent-panel")).toBeNull();
     expect(screen.queryByText("Reviewer")).toBeNull();
+  });
+
+  it("lists a panel's messages from the position, drawn or not, and opens whoever they name", () => {
+    const onOpenAgent = vi.fn();
+    render(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
+          agents: [ORCHESTRATOR],
+          epicAgents: [ORCHESTRATOR, REVIEWER],
+          asOfEvents: [REQUEST_EVENT],
+          onOpenAgent,
+        }),
+      ),
+    );
+
+    fireEvent.click(
+      screen.getByTestId(`comm-graph-office-agent-${ORCHESTRATOR.id}`),
+    );
+    const panel = screen.getByTestId("comm-graph-agent-panel");
+    expect(panel.textContent).toContain("take a look");
+    fireEvent.click(within(panel).getByRole("button", { name: /Reviewer/ }));
+
+    expect(onOpenAgent).toHaveBeenCalledWith(REVIEWER);
   });
 
   it("registers a Find adapter that searches the agents on the floor", async () => {
@@ -2458,12 +2491,12 @@ describe("CommGraphOfficeCanvas", () => {
     ]);
     scene.sync({
       agents,
+      recordedAgents: agents,
       visibleAgentIds: ids,
       statusById,
-      partition: partitionOfficePopulation({
+      partition: shownOfficePopulation({
         agents,
-        statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(statusById),
       }),
       activityById: new Map(),
       viewport: { width: 0, height: 0 },
@@ -3003,12 +3036,7 @@ describe("CommGraphOfficeCanvas", () => {
     expect(onCameraChange).not.toHaveBeenCalled();
   });
 
-  it("closes the pair thread panel once its selected edge drops out of the aggregation after a scrub (Finding 39)", () => {
-    // The pair-arm twin of "closes the detail panel when its agent drops out
-    // of the as-of visible set" above: `selectedEdge` is
-    // resolved from `aggregated`, which is itself filtered by `agentIds`, so
-    // dropping either endpoint from the visible set makes the pair's edge -
-    // and therefore the thread panel - disappear the same way.
+  it("closes the pair thread panel only when the position holds no message of the pair", () => {
     const both = new Set([ORCHESTRATOR.id, REVIEWER.id]);
     const view = render(
       withQueryClient(officeElement(both, STATIC_OFFICE, {})),
@@ -3028,13 +3056,205 @@ describe("CommGraphOfficeCanvas", () => {
 
     expect(screen.getByTestId("comm-graph-thread-panel")).toBeDefined();
 
-    // Scrub REVIEWER off the visible floor: the pair's edge vanishes from
-    // `aggregated`, exactly as an agent node would vanish from `visibleAgents`.
+    // Hiding an end from the floor does not take its messages away.
     view.rerender(
       withQueryClient(officeElement(new Set([ORCHESTRATOR.id]), IN_FLIGHT, {})),
     );
 
+    expect(screen.getByTestId("comm-graph-thread-panel")).toBeDefined();
+
+    // Back before the pair's first message.
+    view.rerender(
+      withQueryClient(officeElement(both, IN_FLIGHT, { asOfEvents: [] })),
+    );
+
     expect(screen.queryByTestId("comm-graph-thread-panel")).toBeNull();
+  });
+
+  it("stands the floor at the position's time and names who is not there from the messages ahead", () => {
+    const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+    render(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
+          placedEvents: [REQUEST_EVENT],
+          position: { timestamp: 5_000, hostId: "host-1", id: 1 },
+        }),
+      ),
+    );
+    setIntersecting(true);
+
+    const input = syncSpy.mock.lastCall?.[0];
+    expect(input?.partition.members.get(ORCHESTRATOR.id)?.named).toBe(false);
+    expect(input?.partition.members.get(REVIEWER.id)?.named).toBe(true);
+    expect(input?.recordedAgents).toEqual([ORCHESTRATOR, REVIEWER]);
+    expect(input?.cursorMs).toBe(5_000);
+    expect(input?.clockMs).toBe(5_000);
+  });
+
+  it.each([
+    {
+      where: "held on the newest row, before the archival",
+      position: { timestamp: REQUEST_EVENT.timestamp, hostId: "host-1", id: 1 },
+      atDesk: true,
+      sheets: 0,
+    },
+    { where: "live", position: null, atDesk: false, sheets: 1 },
+  ])(
+    "seats somebody archived later than the newest row as of the position: $where",
+    ({ position, atDesk, sheets }) => {
+      const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+      const leaver: CommGraphAgentNode = {
+        ...REVIEWER,
+        archived: true,
+        archivedAt: 5_000,
+      };
+      render(
+        withQueryClient(
+          officeElement(
+            new Set([ORCHESTRATOR.id, leaver.id]),
+            { events: [REQUEST_EVENT], pulse: null, pulseKey: null },
+            { agents: [ORCHESTRATOR, leaver], position },
+          ),
+        ),
+      );
+      setIntersecting(true);
+
+      const scene = syncSpy.mock.contexts.at(-1);
+      if (!(scene instanceof OfficeScene)) {
+        throw new Error("the office never synced");
+      }
+      const frame = scene.frame(2, WHOLE_WORLD);
+      expect(
+        frame.hitRegions.some(
+          (region) =>
+            region.agentId === leaver.id &&
+            region.rect.height === OFFICE_CHARACTER_HEIGHT,
+        ),
+      ).toBe(atDesk);
+      expect(
+        frame.props.filter(
+          (drawable) =>
+            drawable.kind === "sprite" && drawable.sprite.name === "dust-sheet",
+        ),
+      ).toHaveLength(sheets);
+    },
+  );
+
+  const PAIR = [ORCHESTRATOR, REVIEWER];
+  const ONE_SHOWN = new Set([ORCHESTRATOR.id]);
+  const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
+  const ONE_EVENT = [REQUEST_EVENT];
+
+  it.each([
+    {
+      changed: "the drawn messages",
+      from: { ids: ONE_SHOWN, events: NO_EVENTS, placed: ONE_EVENT },
+      to: { ids: ONE_SHOWN, events: ONE_EVENT, placed: ONE_EVENT },
+      named: [true, true],
+    },
+    {
+      changed: "the placed messages",
+      from: { ids: ONE_SHOWN, events: NO_EVENTS, placed: NO_EVENTS },
+      to: { ids: ONE_SHOWN, events: NO_EVENTS, placed: ONE_EVENT },
+      named: [false, true],
+    },
+    {
+      changed: "who is shown",
+      from: { ids: ONE_SHOWN, events: NO_EVENTS, placed: ONE_EVENT },
+      to: {
+        ids: new Set(PAIR.map((one) => one.id)),
+        events: NO_EVENTS,
+        placed: ONE_EVENT,
+      },
+      named: [false, false],
+    },
+  ])(
+    "says who is named again when only $changed change",
+    ({ from, to, named }) => {
+      const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+      const at = (step: typeof from) =>
+        withQueryClient(
+          officeElement(step.ids, STATIC_OFFICE, {
+            agents: PAIR,
+            events: step.events,
+            placedEvents: step.placed,
+          }),
+        );
+      const view = render(at(from));
+      setIntersecting(true);
+
+      view.rerender(at(to));
+
+      const members = syncSpy.mock.lastCall?.[0].partition.members;
+      expect(PAIR.map((one) => members?.get(one.id)?.named)).toEqual(named);
+    },
+  );
+
+  it("plans a bench office from the bench's own naming, not the task's messages", () => {
+    const href = window.location.href;
+    window.history.replaceState({}, "", "?officeBench=60");
+    const agents = officeBenchOverride() ?? [];
+    const named = officeBenchNamedAgentIds() ?? new Set<string>();
+    const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+    render(
+      withQueryClient(
+        // Every other one, so the bench's naming is read for those who are
+        // shown and for those who are still to come.
+        officeElement(
+          new Set(agents.filter((_one, at) => at % 2 === 0).map((a) => a.id)),
+          STATIC_OFFICE,
+          { agents },
+        ),
+      ),
+    );
+    setIntersecting(true);
+    window.history.replaceState({}, "", href);
+
+    const members = syncSpy.mock.lastCall?.[0].partition.members;
+    expect(named.size).toBeGreaterThan(0);
+    expect(
+      [...(members?.values() ?? [])]
+        .filter((member) => member.named)
+        .map((member) => member.agentId)
+        .sort(),
+    ).toEqual([...named].sort());
+  });
+
+  it("names and opens an end of the pair that is not on the floor", () => {
+    const onOpenAgent = vi.fn();
+    const both = new Set([ORCHESTRATOR.id, REVIEWER.id]);
+    const view = render(
+      withQueryClient(officeElement(both, STATIC_OFFICE, {})),
+    );
+    setIntersecting(true);
+    view.rerender(withQueryClient(officeElement(both, IN_FLIGHT, {})));
+    const rect = envelopeRect(both);
+    const surface = screen.getByRole("img", {
+      name: "Office view of the communication graph",
+    });
+    const point = {
+      clientX: rect.x + rect.width / 2,
+      clientY: rect.y + rect.height / 2,
+    };
+    fireEvent.pointerDown(surface, { pointerId: 1, ...point });
+    fireEvent.pointerUp(surface, { pointerId: 1, ...point });
+
+    view.rerender(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), IN_FLIGHT, {
+          agents: [ORCHESTRATOR],
+          epicAgents: [ORCHESTRATOR, REVIEWER],
+          onOpenAgent,
+        }),
+      ),
+    );
+
+    const panel = screen.getByTestId("comm-graph-thread-panel");
+    expect(panel.textContent).toContain(REVIEWER.name);
+    fireEvent.click(
+      within(panel).getAllByRole("button", { name: /Reviewer/ })[0],
+    );
+    expect(onOpenAgent).toHaveBeenCalledWith(REVIEWER);
   });
 
   it("pans to an agent found through Find, aimed from the seat book (scene.locate), not a pixel result", async () => {
@@ -4714,7 +4934,11 @@ function officeElementWithView(
       tileInstanceId="comm-graph-instance-renderer"
       agents={agents}
       agentIds={visibleIds}
+      position={null}
       events={[]}
+      epicAgents={agents}
+      placedEvents={[]}
+      asOfEvents={[]}
       hosts={[]}
       initialHistoryCaughtUp={false}
       playing={false}
@@ -5120,6 +5344,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     const view: OfficeView = {
       ...OFFICE_VIEWS.floor,
       plan: () => layout,
+      // The hand-made board is the case's own, not one the Floor letters.
+      redress: (held) => held,
       painter: {
         ...OFFICE_VIEWS.floor.painter,
         projector: () => ({
@@ -5373,12 +5599,12 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     }): OfficeSceneInput {
       return {
         agents: args.agents,
+        recordedAgents: args.agents,
         visibleAgentIds: args.ids,
         statusById: new Map(),
-        partition: partitionOfficePopulation({
+        partition: shownOfficePopulation({
           agents: args.agents,
-          statusById: new Map(),
-          previous: null,
+          namedAgentIds: busyAgentIds(new Map()),
         }),
         activityById: new Map(),
         viewport: { width: 1200, height: 800 },
@@ -6335,12 +6561,12 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       const probeStatusById = new Map<string, OfficeAgentStatus>();
       probe.sync({
         agents,
+        recordedAgents: agents,
         visibleAgentIds: ids,
         statusById: probeStatusById,
-        partition: partitionOfficePopulation({
+        partition: shownOfficePopulation({
           agents,
-          statusById: probeStatusById,
-          previous: null,
+          namedAgentIds: busyAgentIds(probeStatusById),
         }),
         activityById: new Map(),
         viewport: { width: 1200, height: 800 },
@@ -7035,12 +7261,12 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
     const scene = new OfficeScene(OFFICE_VIEWS.towers, null);
     scene.sync({
       agents,
+      recordedAgents: agents,
       visibleAgentIds: new Set(agents.map((person) => person.id)),
       statusById,
-      partition: partitionOfficePopulation({
+      partition: shownOfficePopulation({
         agents,
-        statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(statusById),
       }),
       activityById: new Map(),
       viewport: { width: 1200, height: 800 },
@@ -7293,12 +7519,12 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       const scene = new OfficeScene(OFFICE_VIEWS.towers, null);
       scene.sync({
         agents,
+        recordedAgents: agents,
         visibleAgentIds: new Set(agents.map((person) => person.id)),
         statusById,
-        partition: partitionOfficePopulation({
+        partition: shownOfficePopulation({
           agents,
-          statusById,
-          previous: null,
+          namedAgentIds: busyAgentIds(statusById),
         }),
         activityById: new Map(),
         viewport: { width: 1200, height: 800 },
@@ -7621,10 +7847,9 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
     );
     return MISSION_CONTROL.plan({
       agents,
-      partition: partitionOfficePopulation({
+      partition: shownOfficePopulation({
         agents,
-        statusById,
-        previous: null,
+        namedAgentIds: busyAgentIds(statusById),
       }),
       occupancy: new Map(),
       needsCapacity: [],

@@ -25,7 +25,10 @@ import {
 } from "@/lib/comm-graph/office/views/oblique/oblique-plan";
 import { floorPainter } from "@/lib/comm-graph/office/views/floor/floor-painter";
 import { measureFloor } from "@/lib/comm-graph/office/views/floor/floor-measure";
-import { planFloor } from "@/lib/comm-graph/office/views/floor/floor-plan";
+import {
+  planFloor,
+  redressFloor,
+} from "@/lib/comm-graph/office/views/floor/floor-plan";
 import { MISSION_CONTROL_VIEW } from "@/lib/comm-graph/office/views/mission-control/mission-control-view";
 import { CAMPUS_VIEW } from "@/lib/comm-graph/office/views/isometric/campus-plan";
 import { CITY_VIEW } from "@/lib/comm-graph/office/views/isometric/city-plan";
@@ -48,15 +51,25 @@ import type {
 import { OFFICE_VIEW_IDS } from "@/lib/comm-graph/office/office-view-vocabulary";
 
 /**
+ * What an office SAYS at one play position, as against where it puts people.
+ * Both are computed from the messages around that position and from nothing
+ * else, so they are the same however the position was reached.
+ */
+export interface OfficeFacts {
+  /** Every agent with a place, not only the ones visible at the cursor. */
+  readonly agents: ReadonlyArray<OfficeAgentInput>;
+  /** HQ, teams and solos per host, and who a message names. */
+  readonly partition: OfficePopulation;
+  /** Edge counts over the displayed graph. Only City's heights read it. */
+  readonly activityById: ReadonlyMap<string, number>;
+}
+
+/**
  * Everything a plan is allowed to know. It is the whole input: a plan that
  * reached for anything else would be reading state the scene owns, and two
  * plans of the same input have to be the same layout for scrub-back to work.
  */
-export interface OfficePlanInput {
-  /** EVERY agent in the epic, not only the ones visible at the cursor. */
-  readonly agents: ReadonlyArray<OfficeAgentInput>;
-  /** HQ, teams and solos per host; frozen for agents that were here before. */
-  readonly partition: OfficePopulation;
+export interface OfficePlanInput extends OfficeFacts {
   /**
    * `seatId` to `agentId` from the seat book. A seat named here is SPOKEN
    * FOR - the plan may move it, but it may not give it to somebody else.
@@ -64,8 +77,6 @@ export interface OfficePlanInput {
   readonly occupancy: ReadonlyMap<string, string>;
   /** Agents the book could not seat; this plan has to make room for them. */
   readonly needsCapacity: ReadonlyArray<string>;
-  /** Edge counts over the displayed graph. Only City's heights read it. */
-  readonly activityById: ReadonlyMap<string, number>;
   /**
    * The canvas in CSS pixels at plan time. A shape decision reads the aspect
    * ONCE and freezes it; a plan that re-read it would re-shape the office
@@ -231,6 +242,19 @@ export interface OfficeView {
   /** One line under the label, saying what this view is good for. */
   readonly description: string;
   readonly plan: OfficePlanFn;
+  /**
+   * Whether this layout still has somebody where the facts no longer put them,
+   * so that a plan is owed although nobody arrived. `null` for a view that
+   * waits for an arrival, because its plan moves everybody.
+   */
+  readonly owesPlan:
+    | ((layout: OfficeLayout, facts: OfficeFacts) => boolean)
+    | null;
+  /**
+   * The same layout brought up to date with the facts, moving nobody and no
+   * tile; the very layout it was given when it already says them.
+   */
+  readonly redress: (layout: OfficeLayout, facts: OfficeFacts) => OfficeLayout;
   readonly measure: OfficeMeasureFn;
   readonly painter: OfficePainter;
 }
@@ -254,6 +278,8 @@ export const OFFICE_VIEWS: Readonly<Record<OfficeViewId, OfficeView>> = {
     description:
       "One walled cabin per team on a single storey. Every desk is drawn; best up to a few dozen agents.",
     plan: planFloor,
+    owesPlan: null,
+    redress: redressFloor,
     measure: measureFloor,
     painter: floorPainter,
   },

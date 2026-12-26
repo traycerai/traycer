@@ -1,3 +1,4 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it, vi } from "vitest";
 import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
 import {
@@ -10,7 +11,8 @@ import {
   officeSpriteOpaqueAt,
   officeSpriteSize,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
+import { type OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import {
   MAX_CONCURRENT_ERRANDS,
   OFFICE_CULL_MARGIN_PX,
@@ -252,12 +254,12 @@ function sceneInput(
   // spreading an optional over a concrete one leaves the result optional -
   // which `OfficeSceneInput` does not accept for a required boolean.
   const feedSettled = overrides.feedSettled ?? false;
+  const recordedAgents = overrides.recordedAgents ?? agents;
   return {
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: { width: 1040, height: 700 },
@@ -271,8 +273,23 @@ function sceneInput(
     playing: false,
     reducedMotion: false,
     ...overrides,
+    recordedAgents,
     feedSettled,
   };
+}
+
+/**
+ * The partition of an epic whose messages name the agents busy in `talking`,
+ * held while a case changes statuses, so that only the statuses change.
+ */
+function partitionNaming(
+  agents: ReadonlyArray<OfficeAgentInput>,
+  talking: ReadonlyMap<string, OfficeAgentStatus>,
+): OfficePopulation {
+  return shownOfficePopulation({
+    agents,
+    namedAgentIds: busyAgentIds(talking),
+  });
 }
 
 function characterRect(frame: OfficeFrame, agentId: string): OfficeRect {
@@ -4991,11 +5008,13 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     );
     if (secondTarget === undefined)
       throw new Error("expected a second team member");
+    const partition = partitionNaming(epic.agents, cold);
     const scene = newScene();
     const occupancySpy = vi.spyOn(OfficeSeatBook.prototype, "occupancy");
     const visibleAgentIds = new Set(epic.agents.map((person) => person.id));
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds,
         statusById: cold,
@@ -5039,6 +5058,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         blockerStatus.set(blocker.id, "working");
         scene.sync(
           sceneInput({
+            partition,
             agents: epic.agents,
             visibleAgentIds,
             statusById: blockerStatus,
@@ -5072,6 +5092,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
       );
       scene.sync(
         sceneInput({
+          partition,
           agents: epic.agents,
           visibleAgentIds,
           statusById: cooledStatus,
@@ -5124,6 +5145,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     const targetColdStatus = new Map(cooledStatus).set(target.id, "idle");
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds,
         statusById: hot,
@@ -5202,6 +5224,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
 
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds,
         statusById: targetColdStatus,
@@ -5258,6 +5281,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     expect(secondCubby.kind).toBe("cubby");
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds,
         statusById: new Map(targetColdStatus).set(secondTarget.id, "working"),
@@ -5288,9 +5312,11 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     const target = epic.agents.find((person) => person.id.startsWith("leaf-"));
     if (target === undefined) throw new Error("expected a team member");
     const visibleAgentIds = new Set(epic.agents.map((person) => person.id));
+    const partition = partitionNaming(epic.agents, cold);
     const scene = newScene();
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds,
         statusById: cold,
@@ -5370,6 +5396,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     seatPropsSpy.mockRestore();
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds,
         statusById: new Map(cold).set(target.id, "working"),
@@ -5630,9 +5657,11 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     const crashed = failureIds(script[0]);
     expect(crashed).toHaveLength(3);
 
+    const partition = partitionNaming(epic.agents, idle);
     const scene = newScene();
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds: visible,
         statusById: idle,
@@ -5650,6 +5679,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
 
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds: visible,
         statusById: script[0],
@@ -7572,9 +7602,11 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     const idle = idleStatusById(epic);
     const visible = unarchivedIdsOf(epic);
     const planSpy = vi.spyOn(view, "plan");
+    const partition = partitionNaming(epic.agents, idle);
     const scene = newScene();
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds: visible,
         statusById: idle,
@@ -7586,6 +7618,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     const outbreak = outbreakScript({ ...epic, statusById: idle }, 3);
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds: visible,
         statusById: outbreak[0],
@@ -7595,6 +7628,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
 
     scene.sync(
       sceneInput({
+        partition,
         agents: epic.agents,
         visibleAgentIds: visible,
         statusById: idle,
@@ -13598,9 +13632,15 @@ describe("OfficeScene fixup 1 - F19 a waking cubby stays under its occupant", ()
       },
     };
     const visibleAgentIds = new Set(epic.agents.map((person) => person.id));
+    const partition = partitionNaming(epic.agents, cold);
     const scene = new OfficeScene(view, null);
     scene.sync(
-      sceneInput({ agents: epic.agents, visibleAgentIds, statusById: cold }),
+      sceneInput({
+        partition,
+        agents: epic.agents,
+        visibleAgentIds,
+        statusById: cold,
+      }),
     );
     const layout = layoutOf(scene);
     const cubby = Array.from(layout.desks.values()).find(
@@ -13611,7 +13651,12 @@ describe("OfficeScene fixup 1 - F19 a waking cubby stays under its occupant", ()
       const next = new Map(cold);
       next.set(cubby.agentId, status);
       scene.sync(
-        sceneInput({ agents: epic.agents, visibleAgentIds, statusById: next }),
+        sceneInput({
+          partition,
+          agents: epic.agents,
+          visibleAgentIds,
+          statusById: next,
+        }),
       );
     };
     return {
@@ -14963,8 +15008,11 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
     const cold = new Map<string, OfficeAgentStatus>(
       agents.map((a) => [a.id, "idle" as const]),
     );
+    const partition = partitionNaming(agents, cold);
     const scene = new OfficeScene(OFFICE_VIEWS.building, null);
-    scene.sync(sceneInput({ agents, visibleAgentIds, statusById: cold }));
+    scene.sync(
+      sceneInput({ partition, agents, visibleAgentIds, statusById: cold }),
+    );
     const cubby = Array.from(layoutOf(scene).desks.values()).find(
       (desk) => desk.kind === "cubby",
     );
@@ -14973,7 +15021,9 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
 
     const working = new Map(cold);
     working.set(sleeper, "working");
-    scene.sync(sceneInput({ agents, visibleAgentIds, statusById: working }));
+    scene.sync(
+      sceneInput({ partition, agents, visibleAgentIds, statusById: working }),
+    );
 
     if (!tickUntilHome(scene, sleeper, 400)) {
       throw new Error(`expected ${sleeper} to settle onto a wake desk`);
@@ -14996,6 +15046,7 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
     failingWithCompetitor.set(competitor, "working");
     scene.sync(
       sceneInput({
+        partition,
         agents,
         visibleAgentIds,
         statusById: failingWithCompetitor,
@@ -15024,7 +15075,9 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
     }
     // Home, so the reserve is vacated and the ward is reachable now.
     expect(bookOf(scene).occupant(wakeDeskSeatId)).toBeNull();
-    scene.sync(sceneInput({ agents, visibleAgentIds, statusById: failing }));
+    scene.sync(
+      sceneInput({ partition, agents, visibleAgentIds, statusById: failing }),
+    );
 
     let bedded = false;
     for (let step = 0; step < 800 && !bedded; step += 1) {
@@ -15832,9 +15885,11 @@ describe("OfficeScene evidence - civic wanter under full beds and reserves", () 
     const idle = new Map<string, OfficeAgentStatus>(
       agents.map((person) => [person.id, "idle" as const]),
     );
+    const partition = partitionNaming(agents, idle);
     const scene = new OfficeScene(OFFICE_VIEWS.building, null);
     scene.sync(
       sceneInput({
+        partition,
         agents,
         visibleAgentIds,
         statusById: idle,
@@ -15859,6 +15914,7 @@ describe("OfficeScene evidence - civic wanter under full beds and reserves", () 
     for (const agentId of bedFillers) filled.set(agentId, "failure");
     scene.sync(
       sceneInput({
+        partition,
         agents,
         visibleAgentIds,
         statusById: filled,
@@ -15872,6 +15928,7 @@ describe("OfficeScene evidence - civic wanter under full beds and reserves", () 
     for (const agentId of reserveFillers) filled.set(agentId, "working");
     scene.sync(
       sceneInput({
+        partition,
         agents,
         visibleAgentIds,
         statusById: filled,
@@ -15885,6 +15942,7 @@ describe("OfficeScene evidence - civic wanter under full beds and reserves", () 
     filled.set(overflow, "failure");
     scene.sync(
       sceneInput({
+        partition,
         agents,
         visibleAgentIds,
         statusById: filled,
@@ -15916,6 +15974,7 @@ describe("OfficeScene evidence - civic wanter under full beds and reserves", () 
     // replan happened.
     scene.sync(
       sceneInput({
+        partition,
         agents,
         visibleAgentIds,
         statusById: filled,
@@ -15941,9 +16000,11 @@ describe("OfficeScene evidence - civic wanter under full beds and reserves", () 
     const idle = new Map<string, OfficeAgentStatus>(
       agents.map((person) => [person.id, "idle" as const]),
     );
+    const partition = partitionNaming(agents, idle);
     const scene = new OfficeScene(OFFICE_VIEWS.building, null);
     scene.sync(
       sceneInput({
+        partition,
         agents,
         visibleAgentIds,
         statusById: idle,
@@ -15965,6 +16026,7 @@ describe("OfficeScene evidence - civic wanter under full beds and reserves", () 
     for (const agentId of bedFillers) filled.set(agentId, "failure");
     scene.sync(
       sceneInput({
+        partition,
         agents,
         visibleAgentIds,
         statusById: filled,
@@ -15987,6 +16049,7 @@ describe("OfficeScene evidence - civic wanter under full beds and reserves", () 
     filled.set(overflow, "failure");
     scene.sync(
       sceneInput({
+        partition,
         agents,
         visibleAgentIds,
         statusById: filled,
@@ -16394,10 +16457,9 @@ describe("towers: an archived agent leaves by its own building's records door", 
   function towersWithTwoHosts(): TwoHostTowers {
     const epic = makeTestEpic("two-hosts", 120, 11);
     const statusById = new Map(epic.statusById);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const layout = VIEW.plan({
       agents: epic.agents,

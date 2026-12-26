@@ -1,3 +1,4 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { hitRegionFor } from "@/components/epic-canvas/comm-graph/office/office-hover-follow";
@@ -13,7 +14,7 @@ import {
   type OfficeBotMascotSizing,
   type RasterizedSprite,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
   OFFICE_CHARACTER_HEIGHT,
@@ -249,12 +250,12 @@ interface SceneSyncOptions {
 function buildSceneInput(options: SceneSyncOptions): OfficeSceneInput {
   return {
     agents: options.agents,
+    recordedAgents: options.agents,
     visibleAgentIds: new Set(options.agents.map((entry) => entry.id)),
     statusById: options.statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents: options.agents,
-      statusById: options.statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(options.statusById),
     }),
     activityById: new Map(),
     viewport: options.viewport,

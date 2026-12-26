@@ -48,6 +48,7 @@
  * `commGraphTrackFraction`.
  */
 import {
+  commGraphCursorForEvent,
   commGraphEventKey,
   commGraphUpperBoundIndex,
 } from "@/lib/comm-graph/comm-graph-timeline";
@@ -144,9 +145,9 @@ export function commGraphTransportTrack(
   const offsets: number[] = [0];
   let total = 0;
   for (let i = 1; i < events.length; i += 1) {
-    // The array is sorted by `(timestamp, hostId, id)`, so a gap is never
-    // negative - but two rows CAN share a millisecond, and clamping at zero
-    // costs nothing and keeps the sum monotone whatever the merge produces.
+    // The array is sorted by time first, so a gap is never negative - but two
+    // rows CAN share a millisecond, and clamping at zero costs nothing and keeps
+    // the sum monotone whatever the merge produces.
     const gap = events[i].timestamp - events[i - 1].timestamp;
     total += Math.min(Math.max(gap, 0), BASE_STEP_MS);
     offsets.push(total);
@@ -308,8 +309,8 @@ export function commGraphEventAtFraction(
   const targetMs = track.totalMs * clampFraction(fraction);
   // Binary search the OFFSETS, which is the same search the old wall-clock axis
   // ran against timestamps - the axis moved, the rule did not. The cursor that
-  // comes out is built from a real row, so the `(timestamp, hostId, id)`
-  // tiebreak is inherited rather than guessed at.
+  // comes out is built from a real row, so the order within a millisecond is
+  // inherited rather than guessed at.
   const offsets = track.offsets;
   let low = 0;
   let high = offsets.length;
@@ -352,7 +353,8 @@ export function commGraphCursorAtEnd(
  *
  * A cursor naming a row that is not present (it never was, or the array has
  * been re-merged) resolves to the last row at or before it, matching the as-of
- * projection rather than reporting "not found".
+ * projection rather than reporting "not found". Before every row that is no row
+ * at all, `-1`, as the projection is empty there.
  */
 export function commGraphCursorIndex(
   events: ReadonlyArray<CommGraphEvent>,
@@ -360,7 +362,20 @@ export function commGraphCursorIndex(
 ): number {
   if (events.length === 0) return -1;
   if (cursor === null) return events.length - 1;
-  const upper = commGraphUpperBoundIndex(events, cursor);
-  // Before every row: the graph is as-of the first row, never as-of nothing.
-  return upper === 0 ? 0 : upper - 1;
+  return commGraphUpperBoundIndex(events, cursor) - 1;
+}
+
+/**
+ * The position a cursor stands for: its own row's place, or that of the last row
+ * before it when its own is gone. The picture, the panels, the clocks and the
+ * bar all take theirs from here. `null` is live, "now", and only a live cursor
+ * gives it: held on the newest row is that row's time, not now.
+ */
+export function commGraphPositionOf(
+  events: ReadonlyArray<CommGraphEvent>,
+  cursor: CommGraphTimeCursor | null,
+): CommGraphTimeCursor | null {
+  if (cursor === null) return null;
+  const index = commGraphCursorIndex(events, cursor);
+  return index < 0 ? cursor : commGraphCursorForEvent(events[index]);
 }

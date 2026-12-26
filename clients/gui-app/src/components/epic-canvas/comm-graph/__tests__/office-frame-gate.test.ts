@@ -1,3 +1,4 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isElementInViewport,
@@ -10,7 +11,7 @@ import {
   type OfficeFloorMotion,
 } from "@/components/epic-canvas/comm-graph/office/office-frame-gate";
 import { commGraphPairId } from "@/lib/comm-graph/comm-graph-model";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
 import type {
@@ -401,11 +402,11 @@ function input(
 ): OfficeSceneInput {
   return {
     agents,
+    recordedAgents: agents,
     statusById: statuses,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById: statuses,
-      previous: null,
+      namedAgentIds: busyAgentIds(statuses),
     }),
     visibleAgentIds: new Set(agents.map((agent) => agent.id)),
     activityById: new Map(),

@@ -1,7 +1,8 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import {
   OfficeScene,
   OFFICE_CULL_MARGIN_PX,
@@ -83,10 +84,9 @@ function inputFor(
   viewport: OfficeSize,
 ): OfficePlanInput {
   const epic = makeTestEpic(shape, n, 1);
-  const partition = partitionOfficePopulation({
+  const partition = shownOfficePopulation({
     agents: epic.agents,
-    statusById: epic.statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(epic.statusById),
   });
   // Vary activity so the same fixture doubles for City's height tests too, and
   // so nothing about Campus's own plan accidentally depends on it being zero.
@@ -356,12 +356,12 @@ function sceneInputFor(
   const visibleAgentIds = new Set(agents.map((agent) => agent.id));
   return {
     agents,
+    recordedAgents: agents,
     visibleAgentIds,
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: VIEWPORT_1280,
@@ -711,10 +711,9 @@ describe("planCampus", () => {
     const first = inputFor("triage", 60, VIEWPORT_1280);
     const a = planCampus(first);
     const epic = makeTestEpic("triage", 61, 1);
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents: epic.agents,
-      statusById: epic.statusById,
-      previous: first.partition,
+      namedAgentIds: busyAgentIds(epic.statusById),
     });
     const secondInput: OfficePlanInput = {
       ...first,
@@ -1386,7 +1385,9 @@ describe("planCampus", () => {
     const bruteRooms = new Set(
       layout.rooms.filter((room) => isoRectsOverlap(room.bounds, window)),
     );
-    expect(new Set(rooms)).toEqual(bruteRooms);
+    expect(new Set(rooms.map((room) => room.rootAgentId))).toEqual(
+      new Set([...bruteRooms].map((room) => room.rootAgentId)),
+    );
     // Measured: 9 of the 32 rooms overlap this window - 12 before the
     // courtyard's bench row became the waiting room and took sixteen tiles
     // instead of two, which pushes three cabins out of a window anchored at the
@@ -1621,10 +1622,9 @@ describe("planCampus", () => {
           }));
     const statusById = new Map<string, OfficeAgentStatus>();
     for (const agent of agents) statusById.set(agent.id, "working");
-    const partition = partitionOfficePopulation({
+    const partition = shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     });
     const activityById = new Map<string, number>();
     for (const agent of agents) activityById.set(agent.id, 0);

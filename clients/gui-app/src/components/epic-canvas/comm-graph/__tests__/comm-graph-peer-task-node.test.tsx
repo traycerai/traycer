@@ -156,15 +156,18 @@ function renderCanvasOf(
         <CommGraphCanvas
           epicId="epic-1"
           tileInstanceId="comm-graph-instance-1"
+          epicAgents={agents}
           agents={agents}
           agentIds={new Set(agents.map((agent) => agent.id))}
           events={events}
-          allEvents={events}
+          placedEvents={events}
+          asOfEvents={events}
           hosts={[]}
           initialHistoryCaughtUp={false}
           playing={false}
           pulse={null}
           pulseKey={null}
+          position={null}
           modeToggle={null}
           view={DEFAULT_COMM_GRAPH_VIEW}
           onCameraChange={vi.fn()}

@@ -4,13 +4,8 @@ import {
   mergeCommGraphEvents,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
+import { commGraphPairId } from "@/lib/comm-graph/comm-graph-model";
 import {
-  commGraphPairId,
-  type CommGraphAgentNode,
-} from "@/lib/comm-graph/comm-graph-model";
-import {
-  commGraphAgentIdsAsOfCursor,
-  commGraphCreationCursorByAgentId,
   commGraphCursorForEvent,
   commGraphEventsAsOfCursor,
   commGraphNodePulse,
@@ -39,45 +34,6 @@ function a2a(
     originRefId: null,
     peerEpicId: null,
     ...overrides,
-  };
-}
-
-function created(
-  overrides: Partial<CommGraphEvent> & {
-    readonly id: number;
-    readonly timestamp: number;
-  },
-): CommGraphEvent {
-  return {
-    hostId: "host-a",
-    kind: "agent_created",
-    senderAgentId: "a",
-    receiverAgentId: "b",
-    responseId: null,
-    inReplyTo: null,
-    expectReply: null,
-    messageText: null,
-    noticeReason: null,
-    originKind: null,
-    originChatId: null,
-    originRefId: null,
-    peerEpicId: null,
-    ...overrides,
-  };
-}
-
-function agent(id: string, createdAt: number): CommGraphAgentNode {
-  return {
-    id,
-    kind: "chat",
-    name: id,
-    hostId: "host-a",
-    parentId: null,
-    harnessId: null,
-    model: null,
-    archivedAt: null,
-    archived: false,
-    createdAt,
   };
 }
 
@@ -154,39 +110,6 @@ describe("commGraphEventsAsOfCursor", () => {
     );
     expect(asOf).toHaveLength(1);
     expect(asOf[0]).toBe(events[0]);
-  });
-});
-
-describe("commGraphAgentIdsAsOfCursor", () => {
-  it("shows every agent when live", () => {
-    const agents = [agent("a", 10), agent("b", 500)];
-    expect(
-      [...commGraphAgentIdsAsOfCursor(agents, null, new Map())].sort(),
-    ).toEqual(["a", "b"]);
-  });
-
-  it("reveals an agent only at its createdAt", () => {
-    const agents = [agent("a", 10), agent("b", 500)];
-    const cursor = commGraphCursorForEvent(a2a({ id: 1, timestamp: 100 }));
-    expect([...commGraphAgentIdsAsOfCursor(agents, cursor, new Map())]).toEqual(
-      ["a"],
-    );
-  });
-
-  it("does not reveal an agent before its same-millisecond creation row", () => {
-    const agents = [agent("a", 10), agent("b", 500)];
-    const events = [
-      a2a({ id: 1, timestamp: 500 }),
-      created({ id: 2, timestamp: 500 }),
-    ];
-
-    expect([
-      ...commGraphAgentIdsAsOfCursor(
-        agents,
-        commGraphCursorForEvent(events[0]),
-        commGraphCreationCursorByAgentId(events),
-      ),
-    ]).toEqual(["a"]);
   });
 });
 

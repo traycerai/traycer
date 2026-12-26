@@ -6,13 +6,15 @@ import {
   commGraphAgentNodeId,
   commGraphEventNodes,
   commGraphPairId,
+  commGraphPairRows,
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
+  openCommGraphRequests,
 } from "@/lib/comm-graph/comm-graph-model";
 import {
+  commGraphLayoutCovers,
   commGraphTopology,
   layoutCommGraphNodes,
-  sameCommGraphTopology,
   type CommGraphLayoutNode,
 } from "@/lib/comm-graph/comm-graph-layout";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
@@ -42,6 +44,25 @@ function a2a(
 }
 
 const AGENT_IDS = new Set(["a", "b"]);
+
+describe("commGraphPairRows", () => {
+  it.each([
+    { what: "a pair without a row", pairId: commGraphPairId("a", "c") },
+    {
+      what: "a pair with an agent the task has no record of",
+      pairId: commGraphPairId("a", "stranger"),
+    },
+  ])("has nothing for $what", ({ pairId }) => {
+    const events = [
+      a2a({ id: 1, timestamp: 10 }),
+      a2a({ id: 2, timestamp: 20, receiverAgentId: "stranger" }),
+    ];
+
+    expect(
+      commGraphPairRows(events, new Set(["a", "b", "c"]), pairId),
+    ).toBeNull();
+  });
+});
 
 describe("aggregateCommGraphEdges", () => {
   it("draws exactly ONE edge for a pair with traffic in both directions", () => {
@@ -197,69 +218,6 @@ describe("aggregateCommGraphEdges", () => {
           inReplyTo: "r1",
         }),
         a2a({ id: 3, timestamp: 100, expectReply: true, responseId: "r1" }),
-      ],
-      AGENT_IDS,
-    );
-
-    expect(
-      edges.find((edge) => edge.id === commGraphPairId("a", "b"))
-        ?.hasOpenThread,
-    ).toBe(true);
-  });
-
-  it("keeps a post-rollback request open when its clock reads EARLIER than the reply", () => {
-    // The host's clock stepped backwards between the reply and the next
-    // request, so wall-clock ordering would place the new request before the
-    // reply that preceded it and mark it answered. Row id is the causal order.
-    const edges = aggregateCommGraphEdges(
-      [
-        a2a({ id: 1, timestamp: 100, expectReply: true, responseId: "r1" }),
-        a2a({
-          id: 2,
-          timestamp: 100,
-          senderAgentId: "b",
-          receiverAgentId: "a",
-          inReplyTo: "r1",
-        }),
-        a2a({ id: 3, timestamp: 90, expectReply: true, responseId: "r1" }),
-      ],
-      AGENT_IDS,
-    );
-
-    expect(
-      edges.find((edge) => edge.id === commGraphPairId("a", "b"))
-        ?.hasOpenThread,
-    ).toBe(true);
-  });
-
-  it("uses cloud ingestion order when an origin row id is reused", () => {
-    const edges = aggregateCommGraphEdges(
-      [
-        a2a({
-          id: 7,
-          timestamp: 100,
-          eventId: "cloud-request-1",
-          ingestVersion: 10,
-          expectReply: true,
-          responseId: "r1",
-        }),
-        a2a({
-          id: 7,
-          timestamp: 100,
-          eventId: "cloud-reply",
-          ingestVersion: 11,
-          senderAgentId: "b",
-          receiverAgentId: "a",
-          inReplyTo: "r1",
-        }),
-        a2a({
-          id: 7,
-          timestamp: 90,
-          eventId: "cloud-request-2",
-          ingestVersion: 12,
-          expectReply: true,
-          responseId: "r1",
-        }),
       ],
       AGENT_IDS,
     );
@@ -784,10 +742,10 @@ describe("commGraphTopology", () => {
     ]);
   });
 
-  it("is the same for the same nodes and pairs in another order", () => {
+  it("covers the same nodes and pairs in another order", () => {
     const swapped = commGraphTopology([OTHER, CHILD, ROOT], [], [AC, AB]);
 
-    expect(sameCommGraphTopology(HELD, swapped)).toBe(true);
+    expect(commGraphLayoutCovers(HELD, swapped)).toBe(true);
   });
 
   it.each([
@@ -808,19 +766,32 @@ describe("commGraphTopology", () => {
       ),
     ],
     ["a new pair", commGraphTopology(NODES, [], [AB, AC, BC])],
-    ["a pair gone", commGraphTopology(NODES, [], [AB])],
     ["another pair in place of one", commGraphTopology(NODES, [], [AB, BC])],
-  ])("differs on %s", (_change, next) => {
-    expect(sameCommGraphTopology(HELD, next)).toBe(false);
+  ])("does not cover %s", (_change, next) => {
+    expect(commGraphLayoutCovers(HELD, next)).toBe(false);
   });
 
-  it("differs on a node gone", () => {
+  it("does not cover a new node", () => {
+    const smaller = commGraphTopology([ROOT, CHILD], [], [AB]);
+
+    expect(
+      commGraphLayoutCovers(smaller, commGraphTopology(NODES, [], [AB])),
+    ).toBe(false);
+  });
+
+  it("covers a pair gone", () => {
+    expect(
+      commGraphLayoutCovers(HELD, commGraphTopology(NODES, [], [AB])),
+    ).toBe(true);
+  });
+
+  it("covers a node gone", () => {
     // `OTHER` is in no pair here, so the pairs are alike and only the nodes
     // differ.
     const withOther = commGraphTopology(NODES, [], [AB]);
     const without = commGraphTopology([ROOT, CHILD], [], [AB]);
 
-    expect(sameCommGraphTopology(withOther, without)).toBe(false);
+    expect(commGraphLayoutCovers(withOther, without)).toBe(true);
   });
 });
 
@@ -866,6 +837,104 @@ describe("open-thread lifecycle - the edge's only adornment", () => {
       AGENT_IDS,
     );
     expect(edges[0].hasOpenThread).toBe(false);
+  });
+});
+
+/**
+ * A cloud row: `ingestVersion` is the order it reached the cloud in, which need
+ * not be the order the two were sent in.
+ */
+function sent(
+  eventId: string,
+  timestamp: number,
+  ingestVersion: number,
+  overrides: Partial<CommGraphEvent>,
+): CommGraphEvent {
+  return a2a({
+    id: ingestVersion,
+    timestamp,
+    eventId,
+    ingestVersion,
+    ...overrides,
+  });
+}
+
+const ASK: Partial<CommGraphEvent> = { expectReply: true, responseId: "r1" };
+const ANSWER: Partial<CommGraphEvent> = {
+  senderAgentId: "b",
+  receiverAgentId: "a",
+  inReplyTo: "r1",
+};
+
+describe("whether an ask is open goes by when its thread's messages were sent", () => {
+  const THREADS: ReadonlyArray<{
+    readonly thread: string;
+    readonly rows: ReadonlyArray<CommGraphEvent>;
+    readonly open: ReadonlyArray<string>;
+  }> = [
+    {
+      thread: "answered later, by a reply that was uploaded first",
+      rows: [sent("e1", 100, 11, ASK), sent("e2", 200, 10, ANSWER)],
+      open: [],
+    },
+    {
+      thread: "asked after a reply that was uploaded last",
+      rows: [sent("e1", 200, 10, ASK), sent("e2", 100, 11, ANSWER)],
+      open: ["e1"],
+    },
+    {
+      thread: "asked again after the answer, and uploaded before it",
+      rows: [
+        sent("e1", 100, 10, ASK),
+        sent("e2", 200, 12, ANSWER),
+        sent("e3", 300, 11, ASK),
+      ],
+      open: ["e3"],
+    },
+    {
+      thread: "asked again before the answer, and uploaded after it",
+      rows: [
+        sent("e1", 100, 10, ASK),
+        sent("e2", 300, 11, ANSWER),
+        sent("e3", 200, 12, ASK),
+      ],
+      open: [],
+    },
+    {
+      thread: "replied to twice, the later reply uploaded first",
+      rows: [
+        sent("e1", 200, 10, ASK),
+        sent("e2", 100, 12, ANSWER),
+        sent("e3", 300, 11, ANSWER),
+      ],
+      open: [],
+    },
+    {
+      thread: "answered in the same millisecond, by the higher event id",
+      rows: [sent("e1", 100, 11, ASK), sent("e2", 100, 10, ANSWER)],
+      open: [],
+    },
+    {
+      thread: "asked in the same millisecond, by the higher event id",
+      rows: [sent("e2", 100, 10, ASK), sent("e1", 100, 11, ANSWER)],
+      open: ["e2"],
+    },
+  ];
+
+  describe.each(THREADS)("$thread", ({ rows, open }) => {
+    it.each([
+      { order: "as listed", given: rows },
+      { order: "the other way round", given: [...rows].reverse() },
+    ])("is read the same from rows given $order", ({ given }) => {
+      expect(openCommGraphRequests(given).map((row) => row.eventId)).toEqual(
+        open,
+      );
+      expect(
+        aggregateCommGraphEdges(given, AGENT_IDS).map(
+          (edge) => edge.hasOpenThread,
+        ),
+      ).toEqual([open.length > 0]);
+    });
   });
 });
 

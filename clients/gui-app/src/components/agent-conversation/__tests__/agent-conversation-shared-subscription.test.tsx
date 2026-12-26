@@ -57,11 +57,15 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
     nodes: [],
     hostIds: ["host-a"],
     agentIds: new Set(),
+    workerIds: new Set(),
   }),
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-timeline", () => ({
   useCommGraphTimelineProjection: () => ({
     asOfEvents: [],
+    drawnEvents: [],
+    placedEvents: [],
+    placedAgents: [],
     playing: false,
     pulse: null,
     pulseEventKey: null,

@@ -8,24 +8,23 @@
  * faces down, which is why a City agent reads as standing in its own doorway
  * rather than sitting behind a desk.
  *
- * HEIGHT IS FROZEN. A building's storeys come from `activityById` the first
- * time the agent is planned, `1 + min(6, floor(activity / 4))`, and never move
- * again: a skyline that re-shuffled itself every time a message landed would be
- * unreadable, and re-planning on activity is explicitly not a plan trigger. An
- * agent that arrives later is measured by its activity at arrival. Re-picking
- * Auto or reopening the tile rebuilds from scratch, which is the only way a
- * height ever changes.
+ * HEIGHT IS READ, NEVER REMEMBERED. A building stands as tall as the messages
+ * its agent has in the picture being drawn ({@link STOREYS_PER_ACTIVITY}), so
+ * one play position shows one skyline however it was reached. That is not a
+ * plan: {@link redressCity} restates the heights of the buildings already
+ * standing and moves nobody, because the world keeps the headroom of the
+ * tallest tower there can be.
  *
- * CITY IS APPEND-STABLE. Every block's rectangle, every lot index and every
- * height ride in `frozen`, and a later plan only ever ADDS: an arrival takes a
- * free lot in its own team's block, then any free lot in its district, and only
- * then an annex appended after everything already placed. Districts take column
- * bands, so a district that grows downward never displaces the one beside it
- * and no seat ever needs a `shiftFromPrevious`.
+ * CITY IS APPEND-STABLE. Every block's rectangle and every lot index ride in
+ * `frozen`, and a later plan only ever ADDS: an arrival takes a free lot in its
+ * own team's block, then any free lot in its district, and only then an annex
+ * appended after everything already placed. Only the HQ moves house, into and
+ * out of the block that is the corner office. Districts take column bands, so a
+ * district that grows downward never displaces the one beside it and no seat
+ * ever needs a `shiftFromPrevious`.
  */
 import {
   OFFICE_CHARACTER_HEIGHT,
-  type OfficeAgentInput,
   type OfficeCivicRoom,
   type OfficeDesk,
   type OfficeFloor,
@@ -62,6 +61,7 @@ import {
   isoFloorOf,
   isoHostKey,
   isoHostSign,
+  isoLetterRooms,
   isoNearSquareWidth,
   isoPaintDistrict,
   isoShelfPack,
@@ -95,6 +95,7 @@ import {
   type IsoOrigin,
 } from "@/lib/comm-graph/office/views/isometric/iso-projector";
 import type {
+  OfficeFacts,
   OfficePlanInput,
   OfficeView,
 } from "@/lib/comm-graph/office/views/office-view";
@@ -150,8 +151,11 @@ const TEAM_RESERVE_LOTS = 1;
 const SOLO_CHUNK_MEMBERS = 32;
 const SOLO_CHUNK_RESERVE = 4;
 
-/** `H` is never shorter than the tallest tree in the district's own park. */
-const MIN_STACK_HEIGHT = 24;
+/**
+ * `H`: the tallest tower there can be and the spire on it. One number for every
+ * City, so a skyline that rises moves no tile.
+ */
+const CITY_STACK_HEIGHT = CITY_MAX_STOREYS * ISO_STOREY_HEIGHT + ISO_SPIRE_LIFT;
 
 /**
  * THE DISTRICT'S FOOT, three rows deep where its sides keep one.
@@ -338,7 +342,7 @@ function cityContentBottom(district: PlacedDistrict): number {
 /**
  * ONE READING of a district's bands, for the two callers that need it.
  *
- * `raiseSkyline` sizes the world and `buildDistrict` lays the furniture out, and
+ * `extentOf` sizes the world and `buildDistrict` lays the furniture out, and
  * the second inside the first is the whole point: a world one row short of its
  * own hospital would put a bed off the grid. Both read it here so neither can
  * drift - the defect that shape invites is not a wrong formula, it is two right
@@ -785,6 +789,13 @@ function seatIdOf(block: CityPlacedBlock, index: number): string {
   return [block.hostId ?? ISO_SEAT_ID_NONE, block.blockId, index].join("/");
 }
 
+/** Every lot of a block, by seat. */
+function lotSeatIds(block: CityPlacedBlock): ReadonlyArray<string> {
+  return Array.from({ length: block.capacity }, (_, index) =>
+    seatIdOf(block, index),
+  );
+}
+
 /** A free-lot cursor per block, so seating a thousand agents stays linear. */
 class LotLedger {
   private readonly owners = new Map<string, string>();
@@ -828,25 +839,13 @@ class LotLedger {
 interface CityPack {
   readonly districts: ReadonlyArray<PlacedDistrict>;
   readonly ledger: LotLedger;
-  readonly storeysBySeatId: ReadonlyMap<string, number>;
-  readonly spireSeatIds: ReadonlySet<string>;
+  readonly skyline: Skyline;
   readonly cols: number;
   readonly rows: number;
-  readonly stackHeight: number;
 }
 
-function storeysFor(
-  agentId: string,
-  isHq: boolean,
-  input: OfficePlanInput,
-  previous: CityFrozen | null,
-): number {
-  // The corner office is the tallest thing on the skyline whatever it has been
-  // doing; the spire on it is what says which one it is.
-  if (isHq) return CITY_MAX_STOREYS;
-  const known = previous?.storeysByAgentId.get(agentId);
-  if (known !== undefined) return known;
-  const activity = input.activityById.get(agentId) ?? 0;
+/** Storeys for an agent with this many messages in the picture. */
+function storeysFor(activity: number): number {
   return (
     CITY_MIN_STOREYS +
     Math.min(
@@ -854,6 +853,36 @@ function storeysFor(
       Math.floor(activity / STOREYS_PER_ACTIVITY),
     )
   );
+}
+
+interface Skyline {
+  readonly storeysBySeatId: ReadonlyMap<string, number>;
+  readonly spireSeatIds: ReadonlySet<string>;
+}
+
+/** How tall the building of every seat stands, and which carry the spire. */
+function skylineOf(
+  seatIds: Iterable<string>,
+  ownerOf: (seatId: string) => string | null,
+  facts: OfficeFacts,
+): Skyline {
+  const hqIds = new Set(facts.partition.hosts.map((host) => host.hqAgentId));
+  const storeysBySeatId = new Map<string, number>();
+  const spireSeatIds = new Set<string>();
+  for (const seatId of seatIds) {
+    const agentId = ownerOf(seatId);
+    // The corner office is the tallest thing on the skyline whatever it has
+    // been doing; the spire on it is what says which one it is.
+    if (agentId !== null && hqIds.has(agentId)) {
+      storeysBySeatId.set(seatId, CITY_MAX_STOREYS);
+      spireSeatIds.add(seatId);
+      continue;
+    }
+    const activity =
+      agentId === null ? 0 : (facts.activityById.get(agentId) ?? 0);
+    storeysBySeatId.set(seatId, storeysFor(activity));
+  }
+  return { storeysBySeatId, spireSeatIds };
 }
 
 /**
@@ -910,7 +939,12 @@ function rightEdgeOf(district: CityFrozenDistrict): number {
   );
 }
 
-/** Seats the book has already spoken for, and the lots the last plan froze. */
+/**
+ * Seats the book has already spoken for, and the lots the last plan froze.
+ *
+ * The one move is the corner office: an HQ block's lot is for its HQ alone, and
+ * an HQ takes no other.
+ */
 function honourExistingSeats(
   input: OfficePlanInput,
   districts: ReadonlyArray<PlacedDistrict>,
@@ -918,16 +952,17 @@ function honourExistingSeats(
   ledger: LotLedger,
 ): void {
   const present = new Set(input.agents.map((agent) => agent.id));
-  const seatExists = new Set<string>();
-  for (const district of districts) {
-    for (const block of district.blocks) {
-      for (let index = 0; index < block.capacity; index += 1) {
-        seatExists.add(seatIdOf(block, index));
-      }
+  /** Every lot there is, with the HQ it is the corner office of. */
+  const cornerOf = new Map<string, string | null>();
+  for (const block of districts.flatMap((district) => district.blocks)) {
+    for (const seatId of lotSeatIds(block)) {
+      cornerOf.set(seatId, block.kind === "hq" ? block.ownerAgentId : null);
     }
   }
   const claim = (agentId: string, seatId: string): void => {
-    if (!present.has(agentId) || !seatExists.has(seatId)) return;
+    if (!present.has(agentId) || !cornerOf.has(seatId)) return;
+    const isHq = input.partition.classOf(agentId) === "hq";
+    if (cornerOf.get(seatId) !== (isHq ? agentId : null)) return;
     ledger.take(agentId, seatId);
   };
   for (const [seatId, agentId] of input.occupancy) claim(agentId, seatId);
@@ -942,7 +977,7 @@ function anyFreeLotIn(
   ledger: LotLedger,
 ): string | null {
   for (const block of district.blocks) {
-    if (block.capacity === 0) continue;
+    if (block.capacity === 0 || block.kind === "hq") continue;
     const spare = ledger.firstFree(block);
     if (spare !== null) return spare;
   }
@@ -1022,44 +1057,14 @@ function growForOverflow(
   });
 }
 
-interface Skyline {
-  readonly storeysBySeatId: ReadonlyMap<string, number>;
-  readonly spireSeatIds: ReadonlySet<string>;
+/** How much world the districts need, headroom aside. */
+function extentOf(districts: ReadonlyArray<PlacedDistrict>): {
   readonly cols: number;
   readonly rows: number;
-  readonly stackHeight: number;
-}
-
-/** How tall every building stands, and how much world that needs. */
-function raiseSkyline(
-  input: OfficePlanInput,
-  districts: ReadonlyArray<PlacedDistrict>,
-  ledger: LotLedger,
-  previous: CityFrozen | null,
-): Skyline {
-  const storeysBySeatId = new Map<string, number>();
-  const spireSeatIds = new Set<string>();
+} {
   let cols = 1;
   let rows = 1;
-  let stackHeight = MIN_STACK_HEIGHT;
   for (const district of districts) {
-    for (const block of district.blocks) {
-      for (let index = 0; index < block.capacity; index += 1) {
-        const seatId = seatIdOf(block, index);
-        const agentId = ledger.ownerOf(seatId);
-        const isHq = agentId !== null && agentId === district.work.hqAgentId;
-        const storeys =
-          agentId === null
-            ? CITY_MIN_STOREYS
-            : storeysFor(agentId, isHq, input, previous);
-        storeysBySeatId.set(seatId, storeys);
-        if (isHq) spireSeatIds.add(seatId);
-        stackHeight = Math.max(
-          stackHeight,
-          storeys * ISO_STOREY_HEIGHT + (isHq ? ISO_SPIRE_LIFT : 0),
-        );
-      }
-    }
     cols = Math.max(
       cols,
       district.frozen.col + district.frozen.widthBudget + ISO_DISTRICT_RING * 2,
@@ -1068,7 +1073,7 @@ function raiseSkyline(
     // everything placed, so the world has to come down to IT.
     rows = Math.max(rows, cityCivicBandsOf(district).rows);
   }
-  return { storeysBySeatId, spireSeatIds, cols, rows, stackHeight };
+  return { cols, rows };
 }
 
 function packCity(input: OfficePlanInput): CityPack {
@@ -1081,16 +1086,35 @@ function packCity(input: OfficePlanInput): CityPack {
     seatArrivals(input, placed, ledger),
     ledger,
   );
-  const skyline = raiseSkyline(input, districts, ledger, previous);
-  return {
-    districts,
-    ledger,
-    storeysBySeatId: skyline.storeysBySeatId,
-    spireSeatIds: skyline.spireSeatIds,
-    cols: skyline.cols,
-    rows: skyline.rows,
-    stackHeight: skyline.stackHeight,
-  };
+  const skyline = skylineOf(
+    districts.flatMap((district) => district.blocks.flatMap(lotSeatIds)),
+    (seatId) => ledger.ownerOf(seatId),
+    input,
+  );
+  return { districts, ledger, skyline, ...extentOf(districts) };
+}
+
+function originOf(world: { readonly rows: number }): IsoOrigin {
+  return { rows: world.rows, stackHeight: CITY_STACK_HEIGHT };
+}
+
+/**
+ * Where a building is PAINTED. It is centred on its occupant's own anchor - the
+ * door tile's foot, which is where the scene stands the character - and rises
+ * from its lot's corner, so its clickable box is neither the lot nor the door
+ * but the column the painter draws between them.
+ */
+function buildingBoxOf(
+  origin: IsoOrigin,
+  building: OfficeTilePos,
+  door: OfficeTilePos,
+  storeys: number,
+): OfficeRect {
+  return isoCityBuildingBox(
+    isoProjectAt(origin, building.col, building.row),
+    isoProjectAt(origin, door.col + 0.5, door.row + 1).x,
+    storeys,
+  );
 }
 
 interface CityBuild {
@@ -1327,11 +1351,7 @@ function buildCityCivic(args: CityCivicArgs): CityCivic {
   return { rooms, seats, props, blocked, signs, road };
 }
 
-function buildDistrict(
-  district: PlacedDistrict,
-  pack: CityPack,
-  agentById: ReadonlyMap<string, OfficeAgentInput>,
-): CityBuild {
+function buildDistrict(district: PlacedDistrict, pack: CityPack): CityBuild {
   const floorIndex = district.districtIndex;
   const park = district.blocks.find((block) => block.kind === "park");
   const cafeBlock = district.blocks.find((block) => block.kind === "cafe");
@@ -1358,13 +1378,12 @@ function buildDistrict(
 
   // The skyline is raised before a single building is built, so the plan can
   // say where each one is PAINTED while it is still laying them out.
-  const origin: IsoOrigin = { rows: pack.rows, stackHeight: pack.stackHeight };
+  const origin = originOf(pack);
 
   const rooms: OfficeRoom[] = [];
   const desks: OfficeDesk[] = [];
   const seats: OfficeSeat[] = [];
   const blocked: OfficeTilePos[] = [];
-  const signs: OfficeSign[] = [];
   for (const block of district.blocks) {
     if (block.capacity === 0) continue;
     let visitTile: OfficeTilePos | null = null;
@@ -1372,11 +1391,8 @@ function buildDistrict(
       const tiles = cityLotTiles(block, index);
       blocked.push(tiles.building, tiles.door);
       const seatId = seatIdOf(block, index);
-      // A building is centred on its occupant's own anchor - the door tile's
-      // foot, which is where the scene stands the character - and rises from
-      // its lot's corner, so its clickable box is neither the lot nor the
-      // door but the column the painter draws between them.
-      const storeys = pack.storeysBySeatId.get(seatId) ?? CITY_MIN_STOREYS;
+      const storeys =
+        pack.skyline.storeysBySeatId.get(seatId) ?? CITY_MIN_STOREYS;
       const seat: OfficeSeat = {
         seatId,
         kind: "desk",
@@ -1384,11 +1400,7 @@ function buildDistrict(
         chairTile: tiles.door,
         facing: "down",
         hitTiles: { width: 1, height: LOT_ROWS },
-        hitBox: isoCityBuildingBox(
-          isoProjectAt(origin, tiles.building.col, tiles.building.row),
-          isoProjectAt(origin, tiles.door.col + 0.5, tiles.door.row + 1).x,
-          storeys,
-        ),
+        hitBox: buildingBoxOf(origin, tiles.building, tiles.door, storeys),
         floorIndex,
         roomId: block.blockId,
         hostId: block.hostId,
@@ -1402,10 +1414,6 @@ function buildDistrict(
       // block, and the pavement outside it is where you wait.
       if (visitTile === null) visitTile = cityLotAisle(block, index);
     }
-    const ownerAgent =
-      block.ownerAgentId === null
-        ? undefined
-        : agentById.get(block.ownerAgentId);
     const signTile: OfficeTilePos = {
       col: block.rect.col,
       row: block.rect.row,
@@ -1414,27 +1422,13 @@ function buildDistrict(
       // A block is named by its own id rather than by a lead: a solos block and
       // an annex have no lead, and `roomId` still has to resolve to a room.
       rootAgentId: block.blockId,
-      name: ownerAgent?.name ?? "Solo lots",
+      name: "",
       bounds: block.rect,
       doorTile: cityLotAisle(block, 0),
       signTile,
       pods: [],
       visitTile,
     });
-    if (ownerAgent !== undefined) {
-      signs.push({
-        kind: "plate",
-        tile: signTile,
-        widthTiles: ISO_SIGN_WIDTH_TILES,
-        text: ownerAgent.name,
-        ownerAgentId: ownerAgent.id,
-        hostId: block.hostId,
-        // A plate names its lead. `agentIds` belongs to the BOARDS that
-        // summarise a block's statuses, which this change does not hang.
-        agentIds: [],
-        civicRoomId: null,
-      });
-    }
   }
 
   const bands = cityCivicBandsOf(district);
@@ -1464,7 +1458,7 @@ function buildDistrict(
     props: [...courtyard.props, ...cafe.props, ...civic.props],
     blocked: [...blocked, ...civic.blocked],
     spots: [],
-    signs: [...signs, ...civic.signs],
+    signs: civic.signs,
     civic: civic.rooms,
     road: civic.road,
   };
@@ -1473,9 +1467,8 @@ function buildDistrict(
 
 export function planCity(input: OfficePlanInput): OfficeLayout {
   const pack = packCity(input);
-  const agentById = new Map(input.agents.map((agent) => [agent.id, agent]));
   const builds = pack.districts.map((district) =>
-    buildDistrict(district, pack, agentById),
+    buildDistrict(district, pack),
   );
   const grid: IsoGrid = isoBlankGrid(pack.cols, pack.rows);
   for (const built of builds) isoPaintDistrict(grid, built.build);
@@ -1512,11 +1505,6 @@ export function planCity(input: OfficePlanInput): OfficeLayout {
     }
   }
 
-  const storeysByAgentId = new Map<string, number>();
-  for (const [agentId, seatId] of pack.ledger.assignments()) {
-    const storeys = pack.storeysBySeatId.get(seatId);
-    if (storeys !== undefined) storeysByAgentId.set(agentId, storeys);
-  }
   const frozen: CityFrozen = {
     kind: "city",
     index: buildIsoIndex({
@@ -1528,13 +1516,12 @@ export function planCity(input: OfficePlanInput): OfficeLayout {
     districts: pack.districts.map((district) => district.frozen),
     blocks: pack.districts.flatMap((district) => district.blocks),
     seatIdByAgentId: pack.ledger.assignments(),
-    storeysBySeatId: pack.storeysBySeatId,
-    storeysByAgentId,
-    spireSeatIds: pack.spireSeatIds,
-    stackHeight: pack.stackHeight,
+    storeysBySeatId: pack.skyline.storeysBySeatId,
+    spireSeatIds: pack.skyline.spireSeatIds,
+    stackHeight: CITY_STACK_HEIGHT,
   };
 
-  return {
+  const layout: OfficeLayout = {
     view: "city",
     cols: pack.cols,
     rows: pack.rows,
@@ -1553,6 +1540,74 @@ export function planCity(input: OfficePlanInput): OfficeLayout {
     shiftFromPrevious: null,
     stable: true,
   };
+  return letterCity(layout, frozen, input);
+}
+
+/**
+ * Names every block after whoever has a lot on it now. Solo lots have no plate:
+ * a street of them is not a group anybody leads.
+ */
+function letterCity(
+  layout: OfficeLayout,
+  frozen: CityFrozen,
+  facts: OfficeFacts,
+): OfficeLayout {
+  return isoLetterRooms(layout, facts, {
+    plannedFor: new Map(
+      frozen.blocks.map((block) => [block.blockId, block.ownerAgentId]),
+    ),
+    soloRoomName: () => "Solo lots",
+    platesSolos: false,
+  });
+}
+
+/** Whether a district's HQ now belongs in its corner office. */
+function cityOwesPlan(layout: OfficeLayout, facts: OfficeFacts): boolean {
+  return facts.partition.hosts.some(
+    ({ hqAgentId }) =>
+      hqAgentId !== null && layout.desks.get(hqAgentId)?.manager !== true,
+  );
+}
+
+/**
+ * The same city with every block named and every building as tall as the
+ * picture says NOW, and the spire on whoever has the corner office. Nobody
+ * moves and nothing is laid out again.
+ */
+function redressCity(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
+  const frozen = readCityFrozen(layout);
+  if (frozen === null) return layout;
+  const lettered = letterCity(layout, frozen, facts);
+  const ownerBySeatId = new Map(
+    Array.from(frozen.seatIdByAgentId, ([agentId, seatId]) => [
+      seatId,
+      agentId,
+    ]),
+  );
+  const skyline = skylineOf(
+    frozen.storeysBySeatId.keys(),
+    (seatId) => ownerBySeatId.get(seatId) ?? null,
+    facts,
+  );
+  const changed = Array.from(skyline.storeysBySeatId).filter(
+    ([seatId, storeys]) =>
+      storeys !== frozen.storeysBySeatId.get(seatId) ||
+      skyline.spireSeatIds.has(seatId) !== frozen.spireSeatIds.has(seatId),
+  );
+  if (changed.length === 0) return lettered;
+  const origin = originOf(layout);
+  const seats = new Map(layout.seats);
+  const desks = new Map(layout.desks);
+  for (const [seatId, storeys] of changed) {
+    const seat = seats.get(seatId);
+    if (seat === undefined) continue;
+    const { deskTile, chairTile } = seat;
+    const hitBox = buildingBoxOf(origin, deskTile, chairTile, storeys);
+    seats.set(seatId, { ...seat, hitBox });
+    const agentId = ownerBySeatId.get(seatId);
+    if (agentId !== undefined) desks.set(agentId, { ...seat, hitBox, agentId });
+  }
+  return { ...lettered, seats, desks, frozen: { ...frozen, ...skyline } };
 }
 
 export function measureCity(input: OfficePlanInput): OfficeSize {
@@ -1561,7 +1616,7 @@ export function measureCity(input: OfficePlanInput): OfficeSize {
     width: (pack.cols + pack.rows) * ISO_HALF_WIDTH,
     height:
       (pack.cols + pack.rows) * ISO_HALF_HEIGHT +
-      pack.stackHeight +
+      CITY_STACK_HEIGHT +
       OFFICE_CHARACTER_HEIGHT,
   };
 }
@@ -1572,6 +1627,8 @@ export const CITY_VIEW: OfficeView = {
   description:
     "A team is a city block and an agent is a building; height is how busy it has been, and lit windows are status.",
   plan: planCity,
+  owesPlan: cityOwesPlan,
+  redress: redressCity,
   measure: measureCity,
   painter: ISO_PAINTER,
 };

@@ -20,6 +20,13 @@
  */
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
 import {
+  officeRoomPlates,
+  officeShownGroupOf,
+  withOfficeLettering,
+  type OfficeGroupId,
+  type OfficePlate,
+} from "@/lib/comm-graph/office/office-room-plates";
+import {
   ISO_HALF_HEIGHT,
   ISO_HALF_WIDTH,
   ISO_STOREY_HEIGHT,
@@ -29,6 +36,7 @@ import type {
   OfficeAreaSign,
   OfficeCivicKind,
   OfficeCivicRoom,
+  OfficeDesk,
   OfficeErrandSpot,
   OfficeFloor,
   OfficeLayout,
@@ -43,7 +51,10 @@ import type {
   OfficeTilePos,
   OfficeTileRect,
 } from "@/lib/comm-graph/office/office-types";
-import type { OfficeProjector } from "@/lib/comm-graph/office/views/office-view";
+import type {
+  OfficeFacts,
+  OfficeProjector,
+} from "@/lib/comm-graph/office/views/office-view";
 
 /**
  * `H` for Campus: the tallest thing stacked on one of its tiles, measured up
@@ -105,6 +116,77 @@ export const ISO_CAFE_COLS = 7;
 export const ISO_CAFE_ROWS = 6;
 
 export const ISO_SIGN_WIDTH_TILES = 2;
+
+/** What one isometric view calls its rooms. */
+export interface IsoRoomNaming {
+  /** The group each room was laid out for, by the room's id. */
+  readonly plannedFor: ReadonlyMap<string, OfficeGroupId>;
+  /** A room of this many solos, or of nobody. */
+  readonly soloRoomName: (solos: number) => string;
+  /** Whether the solos have a plate, as a team has. */
+  readonly platesSolos: boolean;
+}
+
+/**
+ * The same world with every room saying who has a desk in it now. A room's
+ * title hangs at its sign, and any other plate at the first desk of whoever it
+ * names.
+ */
+export function isoLetterRooms(
+  layout: OfficeLayout,
+  facts: OfficeFacts,
+  naming: IsoRoomNaming,
+): OfficeLayout {
+  const names = new Map(facts.agents.map((agent) => [agent.id, agent.name]));
+  const desksByRoom = new Map<string | null, OfficeDesk[]>();
+  for (const desk of layout.desks.values()) {
+    const held = desksByRoom.get(desk.roomId);
+    if (held === undefined) desksByRoom.set(desk.roomId, [desk]);
+    else held.push(desk);
+  }
+  const plates = officeRoomPlates(
+    layout.rooms.map(({ rootAgentId: roomId }) => ({
+      roomId,
+      plannedFor: naming.plannedFor.get(roomId) ?? null,
+      agentIds: (desksByRoom.get(roomId) ?? []).map((desk) => desk.agentId),
+    })),
+    facts.partition,
+  );
+  const textOf = ({ agentIds, group }: OfficePlate): string =>
+    group === null
+      ? naming.soloRoomName(agentIds.length)
+      : (names.get(group) ?? "Team");
+  const rooms: OfficeRoom[] = [];
+  const signs: OfficeSign[] = [];
+  for (const room of layout.rooms) {
+    const roomPlates = plates.get(room.rootAgentId) ?? [];
+    const title = roomPlates.at(0);
+    rooms.push({
+      ...room,
+      name: title === undefined ? naming.soloRoomName(0) : textOf(title),
+    });
+    for (const plate of roomPlates) {
+      if (plate.group === null && !naming.platesSolos) continue;
+      const own = (desksByRoom.get(room.rootAgentId) ?? []).filter(
+        ({ agentId }) =>
+          officeShownGroupOf(facts.partition, agentId) === plate.group,
+      );
+      signs.push({
+        kind: "plate",
+        tile: plate === title ? room.signTile : own[0].chairTile,
+        widthTiles: ISO_SIGN_WIDTH_TILES,
+        text: textOf(plate),
+        ownerAgentId: plate.group,
+        hostId: own[0].hostId,
+        // A plate names a group. `agentIds` belongs to the BOARDS that summarise
+        // a room's statuses, which these views do not hang.
+        agentIds: [],
+        civicRoomId: null,
+      });
+    }
+  }
+  return withOfficeLettering(layout, { rooms, signs });
+}
 
 /** Where the district's own signage hangs, measured from its top-left. */
 const HOST_SIGN_COL_OFFSET = 1;
@@ -983,10 +1065,8 @@ export interface CityFrozen {
   readonly seatIdByAgentId: ReadonlyMap<string, string>;
   /** Storeys per seat, so the painter and `seatLift` agree on one number. */
   readonly storeysBySeatId: ReadonlyMap<string, number>;
-  /** Storeys per agent, FROZEN at first sight: activity never moves a roof. */
-  readonly storeysByAgentId: ReadonlyMap<string, number>;
   readonly spireSeatIds: ReadonlySet<string>;
-  /** `H`: the tallest tower plus whatever stands on it. */
+  /** `H`: the tallest tower there can be plus the spire on it. */
   readonly stackHeight: number;
 }
 

@@ -11,9 +11,9 @@
  * `event` frame carries snapshot overflow and reconnect gap-fill as well as
  * genuinely new rows (frame kind carries no activity semantics - see the
  * contract), and a second host's frames interleave by timestamp. An index would
- * silently slide onto a different row when that happens; the `(timestamp,
- * hostId, id)` key names one row for good and reuses the array's own total
- * order (`compareCommGraphEvents`).
+ * silently slide onto a different row when that happens; the sort key names one
+ * row for good and reuses the array's own total order
+ * (`compareCommGraphEvents`).
  *
  * `null` is LIVE: the cursor tracks the newest row as rows arrive. Live and
  * playback are the same projection - one cursor moves by itself, the other is
@@ -146,35 +146,6 @@ export function commGraphCreationCursorByAgentId(
     );
   }
   return creationCursorByAgentId;
-}
-
-/**
- * Agent ids that exist as of the cursor. A captured `agent_created` row is the
- * authoritative reveal boundary because the cursor names an ordered event, not
- * merely a millisecond. Older histories may have no such row, so those agents
- * retain the `createdAt` fallback instead of disappearing from playback.
- *
- * Only the RENDERED set is narrowed; the layout keeps working from the full
- * agent list so positions do not jump around as playback reveals nodes.
- */
-export function commGraphAgentIdsAsOfCursor(
-  agents: ReadonlyArray<{ readonly id: string; readonly createdAt: number }>,
-  cursor: CommGraphTimeCursor | null,
-  creationCursorByAgentId: ReadonlyMap<string, CommGraphTimeCursor>,
-): ReadonlySet<string> {
-  if (cursor === null) return new Set(agents.map((agent) => agent.id));
-  const visible = new Set<string>();
-  for (const agent of agents) {
-    const creationCursor = creationCursorByAgentId.get(agent.id);
-    if (
-      creationCursor === undefined
-        ? agent.createdAt <= cursor.timestamp
-        : compareCommGraphSortKeys(creationCursor, cursor) <= 0
-    ) {
-      visible.add(agent.id);
-    }
-  }
-  return visible;
 }
 
 /** Every row an agent takes part in, at either end. */

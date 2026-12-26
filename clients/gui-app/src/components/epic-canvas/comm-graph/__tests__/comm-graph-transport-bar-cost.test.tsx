@@ -43,7 +43,10 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import {
+  compareCommGraphEvents,
+  type CommGraphEvent,
+} from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphCursorForEvent,
   commGraphEventKey,
@@ -595,6 +598,49 @@ describe("the scrubber's own time readout", () => {
     });
 
     expect(screen.queryByTestId("comm-graph-transport-cursor-time")).toBeNull();
+  });
+
+  it("gives a row that arrives late its place by time, and leaves the cursor on its message", () => {
+    const held = [event(1), event(2), event(3), event(5), event(6)];
+    const late = { ...event(9), timestamp: 2_500 };
+    const view = render(<CommGraphTransportBar epicId={EPIC} events={held} />);
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, commGraphCursorForEvent(held[3]));
+    });
+    const track = () => screen.getByTestId("comm-graph-transport-track");
+    const time = () =>
+      screen.getByTestId("comm-graph-transport-cursor-time").textContent;
+    const marker = (row: CommGraphEvent) =>
+      screen.getByTestId(
+        `comm-graph-transport-marker-${commGraphEventKey(row)}`,
+      );
+    expect(track().getAttribute("aria-valuenow")).toBe("3");
+
+    view.rerender(
+      <CommGraphTransportBar
+        epicId={EPIC}
+        events={[...held, late].sort(compareCommGraphEvents)}
+      />,
+    );
+
+    expect(
+      screen
+        .getAllByTestId(/^comm-graph-transport-marker-host-a:/u)
+        .map((tick) => tick.dataset.testid),
+    ).toEqual(
+      [1, 2, 9, 3, 5, 6].map(
+        (id) => `comm-graph-transport-marker-host-a:${String(id)}`,
+      ),
+    );
+    // Steps of 700, 500, 500, 700 and 700 along the track.
+    expect(parseFloat(marker(late).style.left)).toBeCloseTo(100 * (12 / 31));
+    expect(track().getAttribute("aria-valuenow")).toBe("4");
+    expect(time()).toBe(expectedClock(5_000));
+    expect(screen.getByTestId("comm-graph-transport-playhead").style.left).toBe(
+      marker(held[3]).style.left,
+    );
   });
 
   it("holds the same footprint whether or not there is a cursor", () => {

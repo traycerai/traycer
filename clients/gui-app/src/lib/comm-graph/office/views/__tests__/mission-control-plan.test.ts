@@ -2,6 +2,7 @@
  * Mission control plan: amphitheatre packing, growth, hosts, and the shared
  * layout invariants at the scales the fit estimates are quoted at.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import {
@@ -10,7 +11,7 @@ import {
   officeSpriteSize,
   rasterizeSpriteMap,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
@@ -433,10 +434,9 @@ function planOffice(args: {
   readonly previousLayout: OfficeLayout | null;
   readonly previousPartition: OfficePopulation | null;
 }): Planned {
-  const partition = partitionOfficePopulation({
+  const partition = shownOfficePopulation({
     agents: args.agents,
-    statusById: args.statusById,
-    previous: args.previousPartition,
+    namedAgentIds: busyAgentIds(args.statusById),
   });
   const input: OfficePlanInput = {
     agents: args.agents,
@@ -972,6 +972,7 @@ const DESK_STATE: OfficeDeskState = {
 function sceneInputFor(input: OfficePlanInput): OfficeSceneInput {
   return {
     agents: input.agents,
+    recordedAgents: input.agents,
     partition: input.partition,
     activityById: input.activityById,
     viewport: input.viewport,
@@ -1070,10 +1071,9 @@ function grownFrom(
   }
   return {
     agents,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById: statuses,
-      previous: input.partition,
+      namedAgentIds: busyAgentIds(statuses),
     }),
     occupancy,
     needsCapacity: [],
@@ -1204,10 +1204,9 @@ function sceneAdvance(
   const next: OfficePlanInput = {
     ...input,
     agents,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById: statuses,
-      previous: input.partition,
+      namedAgentIds: busyAgentIds(statuses),
     }),
     occupancy: occupancyOf(previous),
     previous,
@@ -1260,7 +1259,7 @@ class CountingSeatMap extends Map<string, OfficeSeat> {
 }
 
 describe("mission-control cold-review findings", () => {
-  it("keeps the incumbent on the podium when an earlier HQ arrives from another host", () => {
+  it("gives the podium to an earlier HQ arriving from another host", () => {
     const fixture = makeTestEpic("many-roots", 2, 1);
     const agents = fixture.agents.map((agent, index) => ({
       ...agent,
@@ -1284,10 +1283,10 @@ describe("mission-control cold-review findings", () => {
     scene.sync({ ...sceneInputFor(next), reducedMotion: true });
     const layout = requireLayout(scene);
     expect(layout.desks.size).toBe(3);
-    expect(layout.desks.get(incumbent.id)?.seatId).toBe(
-      prior.desks.get(incumbent.id)?.seatId,
-    );
-    expect(layout.desks.get(arrival.id)?.seatId).not.toBe("-/0/hall/podium");
+    expect(prior.desks.get(incumbent.id)?.seatId).toBe("-/0/hall/podium");
+    expect(layout.desks.get(arrival.id)?.seatId).toBe("-/0/hall/podium");
+    expect(layout.desks.get(incumbent.id)?.kind).toBe("console");
+    expect(layout.desks.get(incumbent.id)?.seatId).not.toBe("-/0/hall/podium");
     expect(scene.locate(incumbent.id)).not.toEqual(scene.locate(arrival.id));
     expect(scene.locate(arrival.id)).not.toBeNull();
   });
@@ -1673,10 +1672,9 @@ describe("mission-control cold-review findings", () => {
       ...next,
       previous: consumed,
       occupancy: new Map(),
-      partition: partitionOfficePopulation({
+      partition: shownOfficePopulation({
         agents: next.agents,
-        statusById: statuses,
-        previous: next.partition,
+        namedAgentIds: busyAgentIds(statuses),
       }),
     });
     expect(statusOnly.seats.size).toBe(consumed.seats.size);

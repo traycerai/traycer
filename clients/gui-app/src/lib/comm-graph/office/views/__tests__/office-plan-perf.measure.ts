@@ -13,6 +13,7 @@
  * Every case runs once per registered view, so a view added tomorrow inherits
  * the whole budget for free.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it, vi } from "vitest";
 import { countingArrayCtor } from "@/lib/comm-graph/office/__tests__/counting-array-ctor";
 import {
@@ -23,7 +24,7 @@ import {
   officeSpriteCacheKey,
   OFFICE_SPRITE_CACHE_LIMIT,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import {
   officeTileRectOf,
   OFFICE_PROJECTION_BLEED_PX,
@@ -191,10 +192,9 @@ function planInputFor(args: {
   const { agents, statusById } = args;
   return {
     agents,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     occupancy: new Map<string, string>(),
     needsCapacity: [],
@@ -211,12 +211,12 @@ function sceneInputFor(args: {
   const { agents, statusById } = args;
   return {
     agents,
+    recordedAgents: agents,
     visibleAgentIds: new Set(agents.map((agent) => agent.id)),
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: CANVAS,

@@ -16,7 +16,10 @@ import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/u
 export interface CommGraphAgentDetailSurfaceProps {
   /** `null` closes the surface; nothing renders beside the canvas. */
   readonly agentId: string | null;
+  /** Every agent of the task. */
   readonly agents: ReadonlyArray<CommGraphAgentNode>;
+  /** The ones shown as of the cursor. */
+  readonly shownAgentIds: ReadonlySet<string>;
   readonly agentNames: ReadonlyMap<string, string>;
   /** The merged as-of array; filtered to the selected agent here. */
   readonly events: ReadonlyArray<CommGraphEvent>;
@@ -52,6 +55,7 @@ export function CommGraphAgentDetailSurface(
     onJumpToCreated,
     onJumpToSender,
     onOpenAgent,
+    shownAgentIds,
   } = props;
 
   const agent =
@@ -71,6 +75,9 @@ export function CommGraphAgentDetailSurface(
   const openAgentById = useCommGraphOpenAgentById(agents, onOpenAgent);
 
   if (agent === null) return null;
+  // Scrubbed to before the agent existed, there is nothing to show for it. A
+  // worker the picture has let go of can still have messages to read.
+  if (!shownAgentIds.has(agent.id) && agentEvents.length === 0) return null;
   return (
     <CommGraphAgentDetailPanel
       key={agent.id}

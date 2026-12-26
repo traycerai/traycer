@@ -1,8 +1,7 @@
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
-import {
-  partitionOfficePopulation,
-  type OfficePopulation,
-} from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
+import { type OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import {
   makeTestEpic,
   type OfficeTestEpic,
@@ -26,10 +25,9 @@ import { floorPainter } from "../floor/floor-painter";
 const VIEWPORT: OfficeSize = { width: 1280, height: 700 };
 
 function populationFor(epic: OfficeTestEpic): OfficePopulation {
-  return partitionOfficePopulation({
+  return shownOfficePopulation({
     agents: epic.agents,
-    statusById: epic.statusById,
-    previous: null,
+    namedAgentIds: busyAgentIds(epic.statusById),
   });
 }
 

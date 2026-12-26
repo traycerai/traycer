@@ -5,10 +5,11 @@
  * invariant this suite pins: "A first sync MATERIALIZES the floor as of the
  * cursor; it does not replay the row the cursor happens to be sitting on."
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { layoutOffice } from "@/lib/comm-graph/office/office-layout";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import type { OfficeView } from "@/lib/comm-graph/office/views/office-view";
 import {
@@ -78,12 +79,12 @@ function sceneInput(
   const agents = overrides.agents;
   const statusById =
     overrides.statusById ?? new Map<string, OfficeAgentStatus>();
+  const recordedAgents = overrides.recordedAgents ?? agents;
   return {
     statusById,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById,
-      previous: null,
+      namedAgentIds: busyAgentIds(statusById),
     }),
     activityById: new Map<string, number>(),
     viewport: { width: 1040, height: 700 },
@@ -97,6 +98,7 @@ function sceneInput(
     reducedMotion: false,
     feedSettled: false,
     ...overrides,
+    recordedAgents,
   };
 }
 

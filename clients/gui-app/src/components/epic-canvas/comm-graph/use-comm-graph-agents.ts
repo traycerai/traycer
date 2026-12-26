@@ -37,6 +37,12 @@ export interface CommGraphAgents {
    */
   readonly hostIds: ReadonlyArray<string>;
   readonly agentIds: ReadonlySet<string>;
+  /**
+   * The agents that are workers. The graph draws one only while a message it
+   * draws names it. A chat whose record does not say what it is, which older
+   * ones do not, is not among them.
+   */
+  readonly workerIds: ReadonlySet<string>;
 }
 
 function byText(left: string, right: string): number {
@@ -108,6 +114,15 @@ function chatModel(
     return null;
   }
   return tuple.model;
+}
+
+function sameIds(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): boolean {
+  return (
+    left.size === right.size && Array.from(left).every((id) => right.has(id))
+  );
 }
 
 /** Every field but `kind`, which has the one value `"chat"`. */
@@ -202,5 +217,18 @@ export function useCommGraphAgents(readsModels: boolean): CommGraphAgents {
     [nodes],
   );
 
-  return { nodes, hostIds, agentIds };
+  const workerIds = useStableValue(
+    useMemo(
+      () =>
+        new Set(
+          chats
+            .filter((chat) => chat.chatKind === "agent")
+            .map((chat) => chat.id),
+        ),
+      [chats],
+    ),
+    sameIds,
+  );
+
+  return { nodes, hostIds, agentIds, workerIds };
 }

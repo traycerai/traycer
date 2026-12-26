@@ -34,11 +34,9 @@
  * because the regression is in the scene's floor query meeting a shape or a
  * repeat count a hand-built layout literal cannot reproduce.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
-import {
-  partitionOfficePopulation,
-  type OfficePopulation,
-} from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
 import type {
@@ -75,13 +73,16 @@ const VIEWPORT = { width: 1280, height: 700 };
 function sceneInputFor(
   agents: ReadonlyArray<OfficeAgentInput>,
   statusById: ReadonlyMap<string, OfficeAgentStatus>,
-  previous: OfficePopulation | null,
 ): OfficeSceneInput {
   return {
     agents,
+    recordedAgents: agents,
     visibleAgentIds: new Set(agents.map((agent) => agent.id)),
     statusById,
-    partition: partitionOfficePopulation({ agents, statusById, previous }),
+    partition: shownOfficePopulation({
+      agents,
+      namedAgentIds: busyAgentIds(statusById),
+    }),
     activityById: new Map<string, number>(),
     viewport: VIEWPORT,
     openRequestsByReceiver: new Map<string, number>(),
@@ -190,8 +191,8 @@ function sweepSampleCount(view: OfficeView, layout: OfficeLayout): number {
 const CITY_APPEND_COUNTS: ReadonlyArray<number> = [0, 90, 1000];
 
 /**
- * Grows one City scene the way a real epic does: the previous partition and
- * scene layout are carried through every append, exactly as
+ * Grows one City scene the way a real epic does: the scene's layout is
+ * carried through every append, exactly as
  * `t5-overview-handoff.test.ts`'s `grown-city-sweep` probe does. City
  * deliberately freezes a district's WIDTH across appends, so the roster
  * growing 3 -> 93 -> 1,003 grows the same 19-wide district from 19x25 to
@@ -210,7 +211,6 @@ function growAppendedCity(): OfficeScene {
   const view = OFFICE_VIEWS.city;
   const scene = new OfficeScene(view, null);
   const base = makeTestEpic("one-team", 3, 1).agents;
-  let previous: OfficePopulation | null = null;
   for (const appended of CITY_APPEND_COUNTS) {
     const extra: ReadonlyArray<OfficeAgentInput> = Array.from(
       { length: appended },
@@ -228,8 +228,7 @@ function growAppendedCity(): OfficeScene {
     const statusById = new Map<string, OfficeAgentStatus>(
       agents.map((agent) => [agent.id, "working"]),
     );
-    const input = sceneInputFor(agents, statusById, previous);
-    previous = input.partition;
+    const input = sceneInputFor(agents, statusById);
     scene.sync(input);
   }
   return scene;
@@ -326,7 +325,7 @@ describe("the grown-City overview coverage (H1)", () => {
     for (const view of VIEWS) {
       const epic = makeTestEpic("triage", 1000, 1);
       const scene = new OfficeScene(view, null);
-      scene.sync(sceneInputFor(epic.agents, epic.statusById, null));
+      scene.sync(sceneInputFor(epic.agents, epic.statusById));
       const layout = scene.layout();
       if (layout === null) throw new Error("no layout");
       misses.push(...sweepOverviewBlocks(scene, view, layout));
@@ -453,7 +452,7 @@ describe("the per-frame room-population memo (H2)", () => {
         const overhangCounter: OverhangRecomputeCounter = { recomputes: 0 };
         const countedView = withCountedRooms(view, counter, overhangCounter);
         const scene = new OfficeScene(countedView, null);
-        scene.sync(sceneInputFor(agents, statusById, null));
+        scene.sync(sceneInputFor(agents, statusById));
         const layout = scene.layout();
         if (layout === null) throw new Error("no layout");
         const rect: OfficeRect = {
@@ -503,8 +502,8 @@ describe("the per-frame room-population memo (H2)", () => {
  * `blockOverhangPx` memoizes a scalar property of the LAYOUT alone, keyed on
  * `layoutVersion` - so its lifecycle has to survive three things the room-
  * population memo above never has to: a plan that replaces the layout
- * outright (growth or shrink), a sync that replaces nothing (a status flip,
- * which `agentSetSignature` never reads), and a suspend that drops every
+ * outright (growth), a sync that replaces nothing (a status flip,
+ * which brings no arrival), and a suspend that drops every
  * derived cache while leaving the layout itself in force. A memo that
  * dropped the version half of its check would still pass every H2 case
  * above - each builds a fresh scene for one population - because none of
@@ -513,7 +512,7 @@ describe("the per-frame room-population memo (H2)", () => {
  * `OfficeFrame.staticVersion` IS `layoutVersion`, so every check below reads
  * it off a frame already being taken rather than reaching into the scene.
  */
-const LIFECYCLE_RESYNC_COUNTS: ReadonlyArray<number> = [10, 1000, 10];
+const LIFECYCLE_RESYNC_COUNTS: ReadonlyArray<number> = [10, 1000];
 
 /** The same far-off rect the room-population memo above warms with: guaranteed empty, so nothing about the floor's CONTENT can mask a wrong call count. */
 const OFF_MAP_OVERVIEW_RECT: OfficeRect = {
@@ -525,13 +524,11 @@ const OFF_MAP_OVERVIEW_RECT: OfficeRect = {
 
 describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
   for (const view of VIEWS) {
-    it(`${view.id}: reuses the scalar through status changes, recomputes once per growth/shrink, and drops it on suspend`, () => {
+    it(`${view.id}: reuses the scalar through status changes, recomputes once per growth, keeps it through status changes, and drops it on suspend`, () => {
       const roomCounter: RoomReadCounter = { reads: 0 };
       const overhangCounter: OverhangRecomputeCounter = { recomputes: 0 };
       const countedView = withCountedRooms(view, roomCounter, overhangCounter);
       const scene = new OfficeScene(countedView, null);
-      let previous: OfficePopulation | null = null;
-      let currentInput: OfficeSceneInput | null = null;
       // No frame has run yet to read `staticVersion` off; the scene's own
       // `layoutVersion` starts at 0, which is exactly what `emptyFrame()`
       // reports before the first sync.
@@ -539,7 +536,7 @@ describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
       const roomReadsByPopulation: number[] = [];
       for (const count of LIFECYCLE_RESYNC_COUNTS) {
         const { agents, statusById } = manyRootsAgents(count);
-        const growthInput = sceneInputFor(agents, statusById, previous);
+        const growthInput = sceneInputFor(agents, statusById);
         scene.sync(growthInput);
 
         // ONE frame both proves the re-plan happened (the version moved) and
@@ -567,11 +564,7 @@ describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
         const layoutBefore = scene.layout();
         const movedStatusById = new Map(growthInput.statusById);
         movedStatusById.set(agents[0].id, "attention");
-        const statusInput = sceneInputFor(
-          agents,
-          movedStatusById,
-          growthInput.partition,
-        );
+        const statusInput = sceneInputFor(agents, movedStatusById);
         scene.sync(statusInput);
         expect(scene.layout()).toBe(layoutBefore);
 
@@ -582,11 +575,22 @@ describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
         }
         expect(overhangCounter.recomputes).toBe(callsBeforeStatusFrames);
 
-        previous = statusInput.partition;
-        currentInput = statusInput;
         versionBefore = growthFrame.staticVersion;
       }
-      expect(roomReadsByPopulation).toEqual([0, 0, 0]);
+      expect(roomReadsByPopulation).toEqual([0, 0]);
+
+      // Most of them leave: nobody arrives, so nothing is planned again. The
+      // rooms' lettering changes, which the floor's version carries.
+      const stayed = manyRootsAgents(10);
+      const layoutBeforeDeparture = scene.layout();
+      const callsBeforeDeparture = overhangCounter.recomputes;
+      const currentInput = sceneInputFor(stayed.agents, stayed.statusById);
+      scene.sync(currentInput);
+      expect(scene.layout()?.seats).toEqual(layoutBeforeDeparture?.seats);
+      const departed = scene.frame(0, OFF_MAP_OVERVIEW_RECT);
+      expect(departed.staticVersion).toBe(versionBefore + 1);
+      expect(overhangCounter.recomputes).toBe(callsBeforeDeparture + 1);
+      versionBefore = departed.staticVersion;
 
       // `suspend()` drops the cache but touches no layout: the next frame
       // recomputes, exactly once, and the version is untouched.
@@ -600,7 +604,6 @@ describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
 
       // A second suspend, this time recovered through `resume` rather than a
       // bare `sync`, drops the memo exactly the same way.
-      if (currentInput === null) throw new Error("no input");
       scene.suspend();
       scene.resume(currentInput);
       scene.frame(0, OFF_MAP_OVERVIEW_RECT);
@@ -638,7 +641,6 @@ describe("the overhang memo across a live City append (H2 fixup)", () => {
       }),
     );
     const scene = new OfficeScene(view, null);
-    let previous: OfficePopulation | null = null;
     // Frames at EVERY population, not only the last - that is what makes
     // this scene ALREADY PAINTED before it grows, so everything the growth
     // replaces (the layout, its index, the memoised projector, the origin
@@ -648,8 +650,7 @@ describe("the overhang memo across a live City append (H2 fixup)", () => {
       const statusById = new Map<string, OfficeAgentStatus>(
         agents.map((agent) => [agent.id, "working"]),
       );
-      const input = sceneInputFor(agents, statusById, previous);
-      previous = input.partition;
+      const input = sceneInputFor(agents, statusById);
       scene.sync(input);
 
       const layout = scene.layout();

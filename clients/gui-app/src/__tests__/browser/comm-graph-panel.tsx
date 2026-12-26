@@ -1,7 +1,10 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import { aggregateCommGraphEdges } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphPairId,
+  commGraphPairRows,
+} from "@/lib/comm-graph/comm-graph-model";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -63,8 +66,9 @@ const messengerFactory = createFixtureMessengerFactory({
 
 export function CommGraphPanelFixture(): ReactNode {
   const [events, setEvents] = useState(() => numberedEvents(1, ROW_COUNT));
-  const [edge] = useMemo(
-    () => aggregateCommGraphEdges(events, new Set(["a", "b"])),
+  const pair = useMemo(
+    () =>
+      commGraphPairRows(events, new Set(["a", "b"]), commGraphPairId("a", "b")),
     [events],
   );
   return (
@@ -95,22 +99,24 @@ export function CommGraphPanelFixture(): ReactNode {
             Drop the oldest rows
           </button>
         </div>
-        <CommGraphThreadPanel
-          edge={edge}
-          endNames={AGENT_NAMES}
-          epicId="comm-graph-panel-epic"
-          agentNames={AGENT_NAMES}
-          initialHistoryCaughtUp
-          canOpenAgentForEvent={() => true}
-          canJump={() => false}
-          onJump={() => undefined}
-          canJumpToSender={() => false}
-          onJumpToSender={() => undefined}
-          canJumpToCreated={() => false}
-          onJumpToCreated={() => undefined}
-          onOpenAgentId={() => undefined}
-          onClose={() => undefined}
-        />
+        {pair === null ? null : (
+          <CommGraphThreadPanel
+            pair={pair}
+            endNames={AGENT_NAMES}
+            epicId="comm-graph-panel-epic"
+            agentNames={AGENT_NAMES}
+            initialHistoryCaughtUp
+            canOpenAgentForEvent={() => true}
+            canJump={() => false}
+            onJump={() => undefined}
+            canJumpToSender={() => false}
+            onJumpToSender={() => undefined}
+            canJumpToCreated={() => false}
+            onJumpToCreated={() => undefined}
+            onOpenAgentId={() => undefined}
+            onClose={() => undefined}
+          />
+        )}
       </div>
     </FixtureProviders>
   );
