@@ -1944,6 +1944,20 @@ test.describe("the panel's handle", () => {
     });
   }
 
+  test("keeps the saved width past its limit when pressed and let go", async ({
+    page,
+  }) => {
+    await openPage(page, "width=700&height=500&font=16");
+    await openPanel(page, "office");
+    await expectDrawn(page, 350);
+
+    await pointAt(page, await boxOf(handle(page)));
+    await page.mouse.down();
+    await page.mouse.up();
+
+    await expectSaved(page, 384);
+  });
+
   test("saves the width it was drawn at when taken to its floor", async ({
     page,
   }) => {
