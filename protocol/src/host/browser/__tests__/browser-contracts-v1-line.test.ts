@@ -16,7 +16,8 @@ import {
   browserScreencastV212,
   browserScreencastV213,
   browserScreencastV214,
-  BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
+  browserScreencastV217,
+  BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
   browserSessionsClientFrameSchema,
   browserSessionsOpenRequestSchema,
   browserSessionsServerFrameSchema,
@@ -99,7 +100,7 @@ describe("browser stream majors", () => {
     expect(Object.keys(screencast).sort()).toEqual(["1", "2"]);
     expect(sessions[1].versions[0]?.contract).toBe(browserSessionsV10);
     expect(sessions[2].versions[0]?.contract).toBe(browserSessionsV20);
-    expect(sessions[2].latestMinor).toBe(15);
+    expect(sessions[2].latestMinor).toBe(16);
     expect(sessions[2].versions[1]?.contract).toBe(browserSessionsV21);
     expect(sessions[2].versions[2]?.contract).toBe(browserSessionsV22);
     expect(sessions[2].versions[3]?.contract).toBe(browserSessionsV23);
@@ -111,7 +112,7 @@ describe("browser stream majors", () => {
     expect(screencast[1].versions[0]?.contract).toBe(browserScreencastV10);
     expect(screencast[2].versions[0]?.contract).toBe(browserScreencastV20);
     expect(screencast[2].latestMinor).toBe(
-      BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
+      BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
     );
     expect(screencast[2].versions[1]?.contract).toBe(browserScreencastV21);
     expect(screencast[2].versions[2]?.contract).toBe(browserScreencastV22);
@@ -127,6 +128,7 @@ describe("browser stream majors", () => {
     expect(screencast[2].versions[12]?.contract).toBe(browserScreencastV212);
     expect(screencast[2].versions[13]?.contract).toBe(browserScreencastV213);
     expect(screencast[2].versions[14]?.contract).toBe(browserScreencastV214);
+    expect(screencast[2].versions[17]?.contract).toBe(browserScreencastV217);
   });
 
   it("keeps text-focus frames at screencast 2.4", () => {

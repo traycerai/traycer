@@ -462,7 +462,10 @@ jobs:
       'test "$BUN_ORIGIN" = "$EXPECTED_ORIGIN"',
     );
     expect(originAssertion.run).toContain(
-      'test "$(bunx --no-install node --version)" = v24.20.0',
+      'test "$(node --version)" = v24.24.0',
+    );
+    expect(originAssertion.run).toContain(
+      'test "$(bunx --no-install node --version)" = v24.24.0',
     );
 
     const aggregate = testWorkflow.jobs.tests;

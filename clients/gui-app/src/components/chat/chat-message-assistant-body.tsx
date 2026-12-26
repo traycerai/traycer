@@ -1,5 +1,8 @@
 import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { approvalSubject } from "./segments/request-card-text";
 import { personReactionOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { drawnPlaceLine } from "@/components/courier/courier-places";
 import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
@@ -14,6 +17,12 @@ import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
 import { RequestPermissionCard } from "./segments/request-permission-card";
+import { ChannelRequest } from "./segments/channel-request";
+import { ConnectorPlaceLine } from "./segments/connector-place-line";
+import {
+  ConnectorPostFiles,
+  ConnectorPostMark,
+} from "./segments/connector-post-mark";
 import { ExternalReplyStatus } from "./segments/external-reply-status";
 import { ReplyNextSteps } from "./segments/reply-next-steps";
 import { DashboardPreviewRequest } from "./segments/dashboard-preview-card";
@@ -24,6 +33,9 @@ import {
   ProposalRequestShell,
   type RenderProposalRequest,
 } from "./segments/request-shell";
+import { pastEventsOf } from "./segments/past-events";
+import { PastEventsCard } from "./segments/past-events-card";
+import { WaitedEventsCard } from "./segments/waited-events-card";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import {
@@ -101,9 +113,17 @@ import {
   isCourierLine,
   leadingLineCount,
 } from "@/components/courier/courier-lines";
+import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
+import {
+  drawnConnectorLine,
+  isConnectorLineOnly,
+} from "@/components/courier/courier-connector-lines";
 import { CourierLine } from "@/components/courier/courier-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
-import { courierSegmentKey } from "@/components/courier/courier-thread-marks";
+import {
+  courierSegmentKey,
+  isBarePost,
+} from "@/components/courier/courier-thread-marks";
 import { CourierBubbleQuote } from "@/components/courier/courier-bubble-quote";
 import { CourierStampedBubble } from "@/components/courier/courier-bubble-stamp";
 import {
@@ -127,6 +147,7 @@ import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
+import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
@@ -303,6 +324,8 @@ interface RecoveryProps {
   readonly settledNotice: RoutingSettledNotice | null;
   readonly settledNoticeFindUnitId: string | null;
 }
+
+const NO_FILES: ReadonlyArray<string> = [];
 
 const NO_RECOVERY: RecoveryProps = {
   turnId: null,
@@ -785,13 +808,29 @@ function courierRequestItem(
       );
     }
     const connector = segment.connectorProposal;
+    if (connector?.channel !== undefined) {
+      return (
+        <ChannelRequest
+          key={itemKey}
+          blockId={segment.id}
+          catalogueId={connector.catalogueId}
+          channel={connector.channel}
+          dismissed={connector.dismissed}
+          keepsDismissed
+          renderRequest={renderRequest}
+        />
+      );
+    }
     if (connector !== undefined) {
       return (
         <ConnectorProposalLive
           key={itemKey}
           blockId={segment.id}
           catalogueId={connector.catalogueId}
+          purpose={connector.purpose}
           dismissed={connector.dismissed}
+          repository={connector.repository}
+          place={connector.place}
           environmentResolver={undefined}
           connect={undefined}
           dismiss={undefined}
@@ -976,19 +1015,7 @@ function CourierBubbleWithNextSteps(props: {
   );
 }
 
-/**
- * A text block in a bot's conversation: the bot's bubble with its time in
- * its corner and its actions, the thread opened from it, and the pull
- * requests opened just before it.
- */
-function CourierTextItem({
-  id,
-  messageId,
-  segment,
-  nextStepActions,
-  sentAt,
-  turnDetails,
-}: {
+interface CourierTextItemProps {
   readonly id: string;
   readonly messageId: string;
   readonly segment: Extract<MessageSegment, { kind: "text" }>;
@@ -997,12 +1024,43 @@ function CourierTextItem({
   readonly sentAt: number;
   /** The turn's details card, as the Detailed view's turn footer draws it. */
   readonly turnDetails: ReactNode;
-}) {
+}
+
+/**
+ * A text block in a bot's conversation: its bubble, or only the line of a post
+ * that carried neither text nor files, such as one of the service's own blocks.
+ */
+function CourierTextItem(props: CourierTextItemProps) {
+  const { id, segment } = props;
+  const post = segment.connectorPost;
+  return post === undefined || !isBarePost(segment) ? (
+    <CourierTextBubble {...props} />
+  ) : (
+    <ChatBlockNavigationAnchor blockId={id} className="w-fit max-w-full">
+      <ConnectorPostMark blockId={segment.id} post={post} />
+    </ChatBlockNavigationAnchor>
+  );
+}
+
+/**
+ * The bot's bubble with its time in its corner and its actions, the thread
+ * opened from it, and the pull requests opened just before it.
+ */
+function CourierTextBubble({
+  id,
+  messageId,
+  segment,
+  nextStepActions,
+  sentAt,
+  turnDetails,
+}: CourierTextItemProps) {
   const marks = useCourierThreadMarks();
   const scope = useCourierChatScope();
   const scrollToBlock = useScrollToChatBlock();
   const key = courierSegmentKey(messageId, segment.id);
-  const time = marks?.botBubbleTime.get(key) ?? null;
+  // An open fold's box says one time, the message's own.
+  const boxed = useOutsideFoldBox() !== null;
+  const time = boxed ? null : (marks?.botBubbleTime.get(key) ?? null);
   const quote = courierSegmentQuote(segment);
   const nextSteps = segment.nextSteps ?? [];
   const hasNextSteps = nextSteps.length > 0;
@@ -1092,6 +1150,9 @@ function CourierTextItem({
                     nextStepActions={nextStepActions}
                     imageContext={segment.assistantImageContext}
                   />
+                  <ConnectorPostFiles
+                    files={segment.connectorPost?.files ?? NO_FILES}
+                  />
                 </CourierStampedBubble>
               </CourierBotBubble>
             </ChatBlockNavigationAnchor>
@@ -1107,6 +1168,12 @@ function CourierTextItem({
           <div className="self-start">
             <ExternalReplyStatus status={segment.externalReply.status} />
           </div>
+        )}
+        {segment.connectorPost === undefined ? null : (
+          <ConnectorPostMark
+            blockId={segment.id}
+            post={segment.connectorPost}
+          />
         )}
         <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
@@ -2044,7 +2111,7 @@ function ApprovalSegmentCard({
   if (segment.request !== undefined) {
     return (
       <RequestPermissionCard
-        subject={{ kind: "tool", segment }}
+        subject={approvalSubject(segment)}
         stamp={segment.request}
         forChild={null}
       />
@@ -2096,6 +2163,28 @@ function PromotedSubagentItem(props: {
         variant="promoted"
       />
     </ChatBlockNavigationAnchor>
+  );
+}
+
+/** A message the bot posted into a service, as the Detailed view draws it: its text, then what became of it. */
+function PostedMessage(props: {
+  readonly blockId: string;
+  readonly post: ConnectorPostStamp;
+  readonly findUnitId: string;
+}): ReactNode {
+  const { post } = props;
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <TextSegment
+        findUnitId={props.findUnitId}
+        markdown={post.text ?? ""}
+        isStreaming={false}
+        nextStepActions={null}
+        imageContext={undefined}
+      />
+      <ConnectorPostFiles files={post.files} />
+      <ConnectorPostMark blockId={props.blockId} post={post} />
+    </div>
   );
 }
 
@@ -2169,12 +2258,40 @@ export function AssistantSegment({
             findUnitId={findUnitId}
           />
         );
+      const past = pastEventsOf(segment);
+      if (past?.kind === "waited")
+        return (
+          <WaitedEventsCard
+            blockId={segment.id}
+            waited={past}
+            readAt={segment.startedAt}
+          />
+        );
+      if (past !== null)
+        return (
+          <PastEventsCard
+            blockId={segment.id}
+            past={past}
+            actionHandler={nextStepActions}
+          />
+        );
       if (segment.request !== undefined && segment.request.secret !== null)
         return (
           <RequestSecretCard
             stamp={segment.request}
             secret={segment.request.secret}
             askedAt={segment.startedAt}
+          />
+        );
+      if (segment.request?.listening !== undefined)
+        return (
+          <RequestPermissionCard
+            subject={{
+              kind: "listening",
+              listening: segment.request.listening,
+            }}
+            stamp={segment.request}
+            forChild={null}
           />
         );
       if (segment.request !== undefined)
@@ -2184,6 +2301,16 @@ export function AssistantSegment({
             askedAt={segment.startedAt}
           />
         );
+      if (segment.connectorPost !== undefined)
+        return (
+          <PostedMessage
+            blockId={segment.id}
+            post={segment.connectorPost}
+            findUnitId={findUnitId}
+          />
+        );
+      const place = drawnPlaceLine(segment.connectorLine);
+      if (place !== null) return <ConnectorPlaceLine line={place} />;
       // The bot's reaction to the person's message: a plain line, never a card.
       const reaction = personReactionOf(segment);
       if (reaction !== null)
@@ -2194,52 +2321,64 @@ export function AssistantSegment({
           />
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
+      const connectorLine = drawnConnectorLine(segment.connectorLine);
+      if (connectorLine !== null && isConnectorLineOnly(segment)) {
+        return (
+          <CourierConnectorLine segmentId={segment.id} line={connectorLine} />
+        );
+      }
       return (
-        <ToolSegment
-          id={segment.id}
-          toolName={segment.toolName}
-          inputSummary={segment.inputSummary}
-          inputDetail={segment.inputDetail}
-          error={segment.error}
-          agentMessageSend={segment.agentMessageSend}
-          externalReply={segment.externalReply}
-          managedCommand={segment.managedCommand}
-          agentMessageReceipt={segment.agentMessageReceipt}
-          agentMessageDelivery={segment.agentMessageDelivery}
-          status={segment.status}
-          isStreaming={segment.isStreaming || isBackgroundRunning}
-          endState={isBackgroundRunning ? null : segment.endState}
-          stopped={segment.stopped}
-          progress={segment.progress}
-          backgroundOutput={segment.backgroundOutput}
-          backgroundTask={segment.backgroundTask}
-          startedAt={segment.startedAt}
-          durationMs={segment.durationMs}
-          imageResults={segment.imageResults}
-          artifact={segment.artifact}
-          mcpApp={segment.mcpApp}
-          feedbackDraft={segment.feedbackDraft}
-          connectorProposal={segment.connectorProposal}
-          triggerProposal={segment.triggerProposal}
-          deferredTriggerProposal={segment.deferredTriggerProposal}
-          skillChange={segment.skillChange ?? null}
-          personNextSteps={
-            segment.nextSteps === undefined ? null : (
-              <ReplyNextSteps
-                blockId={segment.id}
-                steps={segment.nextSteps}
-                actionHandler={nextStepActions}
-                // The Detailed view draws the message as plain text, with no
-                // bubble whose corner the steps would match.
-                rowCorner={null}
-              />
-            )
-          }
-          variant="card"
-          headerFindUnitId={
-            segment.agentMessageSend === null ? findUnitId : null
-          }
-        />
+        <>
+          <ToolSegment
+            id={segment.id}
+            toolName={segment.toolName}
+            inputSummary={segment.inputSummary}
+            inputDetail={segment.inputDetail}
+            error={segment.error}
+            agentMessageSend={segment.agentMessageSend}
+            externalReply={segment.externalReply}
+            managedCommand={segment.managedCommand}
+            agentMessageReceipt={segment.agentMessageReceipt}
+            agentMessageDelivery={segment.agentMessageDelivery}
+            status={segment.status}
+            isStreaming={segment.isStreaming || isBackgroundRunning}
+            endState={isBackgroundRunning ? null : segment.endState}
+            stopped={segment.stopped}
+            progress={segment.progress}
+            backgroundOutput={segment.backgroundOutput}
+            backgroundTask={segment.backgroundTask}
+            startedAt={segment.startedAt}
+            durationMs={segment.durationMs}
+            imageResults={segment.imageResults}
+            artifact={segment.artifact}
+            mcpApp={segment.mcpApp}
+            feedbackDraft={segment.feedbackDraft}
+            connectorProposal={segment.connectorProposal}
+            triggerProposal={segment.triggerProposal}
+            deferredTriggerProposal={segment.deferredTriggerProposal}
+            webhook={segment.webhook}
+            skillChange={segment.skillChange ?? null}
+            personNextSteps={
+              segment.nextSteps === undefined ? null : (
+                <ReplyNextSteps
+                  blockId={segment.id}
+                  steps={segment.nextSteps}
+                  actionHandler={nextStepActions}
+                  // The Detailed view draws the message as plain text, with no
+                  // bubble whose corner the steps would match.
+                  rowCorner={null}
+                />
+              )
+            }
+            variant="card"
+            headerFindUnitId={
+              segment.agentMessageSend === null ? findUnitId : null
+            }
+          />
+          {connectorLine === null ? null : (
+            <CourierConnectorLine segmentId={segment.id} line={connectorLine} />
+          )}
+        </>
       );
     }
     case "file_change":

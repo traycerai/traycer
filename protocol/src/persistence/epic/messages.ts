@@ -1,4 +1,5 @@
 import { commonRecordRegistry } from "@traycer/protocol/common/registry";
+import { webhookRequestDrawingSchema } from "@traycer/protocol/environment/connector-webhooks";
 import { getRecordSchema } from "@traycer/protocol/framework/versioned-record";
 import {
   toolCallFeedbackDraftStampSchema,
@@ -24,6 +25,13 @@ import {
   imageSha256HexSchema,
   supportedImageMediaTypeSchema,
 } from "@traycer/protocol/persistence/epic/images";
+import {
+  externalMessageEventSchema,
+  externalMessageNoteSchema,
+  externalMessagePlaceSchema,
+  outsideIdSchema,
+  outsideTextSchema,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   agentSenderSchema,
   agentSenderSchemaPreInReplyTo,
@@ -342,16 +350,69 @@ const externalPersonStandingSchema = lazySchema(() =>
   z.enum(["member", "outside", "app"]),
 );
 
+/**
+ * What the server said about the person who wrote, when the message was
+ * delivered: `person` names their account in this conversation, `service` is
+ * the service's own word on it, `answer` the team's (`at` is `null` for someone
+ * who counts as yes without having been asked about), and `approvedOnly` marks
+ * a message to a bot that helps only people the team said yes to; a trigger
+ * never carries the mark. Neither name is a proof.
+ * `place` is where they wrote, for a later turn that answers them there.
+ */
+const externalWriterSchema = lazySchema(() =>
+  z.object({
+    person: z.string().min(1).max(64),
+    username: z.string().nullable(),
+    service: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("said"), line: z.string() }),
+      z.object({ kind: z.literal("silent") }),
+      z.object({ kind: z.literal("unchecked") }),
+    ]),
+    answer: z
+      .object({
+        value: z.enum(["yes", "yes_here", "no"]),
+        at: z.string().nullable(),
+      })
+      .nullable(),
+    approvedOnly: z.boolean(),
+    /**
+     * The account is linked and the bot has no team: the owner of a personal
+     * bot, who counts as yes whatever `answer` holds. Absent for anyone else.
+     */
+    linkedOwner: z.literal(true).optional(),
+    place: z.object({
+      title: z.string().nullable(),
+      url: z.string().nullable(),
+    }),
+  }),
+);
+
 /** An attributed message received from a conversation outside Traycer. */
 export const externalUserMessageSchema = lazySchema(() =>
   z.object({
     kind: z.literal("external"),
     content: jsonContentSchema,
+    /**
+     * What was written in the place before this message, oldest first and each
+     * under its writer's name. The bot reads it with the message; no row draws
+     * it. Absent: nothing came with it.
+     */
+    before: z.string().min(1).max(65_536).optional().catch(undefined),
     sender: z.object({
       displayName: z.string().nullable(),
       provider: z.string().min(1),
       /** Absent: not checked. A `null` `displayName` is an event no person sent. */
       standing: externalPersonStandingSchema.optional(),
+      /**
+       * What the service says about a writer the team does not know, "in Acme's
+       * Slack, not a guest". Shown beside the name. Absent: nothing to say.
+       */
+      detail: outsideTextSchema.optional().catch(undefined),
+      /**
+       * The writer's own id in the service, to mention them in a post. Never
+       * drawn and never logged. Absent: not known, or no person wrote.
+       */
+      accountId: outsideIdSchema.optional().catch(undefined),
     }),
     replyable: z.boolean(),
     late: z.boolean(),
@@ -375,6 +436,31 @@ export const externalUserMessageSchema = lazySchema(() =>
         standing: externalPersonStandingSchema.optional(),
       })
       .optional(),
+    /**
+     * What a webhook's request is drawn from. The bot reads `content`, never
+     * this. Absent for every other service.
+     */
+    webhook: webhookRequestDrawingSchema.optional(),
+    /**
+     * Absent: an older server sent none, or no person sent the message. One
+     * this build can't read is read as absent, never as a broken message.
+     */
+    writer: externalWriterSchema.optional().catch(undefined),
+    /** The server's id of the delivery that brought it, as the bot's usage names its last one. */
+    deliveryId: outsideIdSchema.optional().catch(undefined),
+    /** Absent: a conversation that is not kept by place. */
+    place: externalMessagePlaceSchema.optional().catch(undefined),
+    /** Absent: a message somebody wrote. */
+    note: externalMessageNoteSchema.optional().catch(undefined),
+    /** Absent: no trigger brought it. */
+    event: externalMessageEventSchema.optional().catch(undefined),
+    /**
+     * What the message did beside saying its text, in one line of Traycer's:
+     * a review that approved. The bot reads it above the text; it is not drawn.
+     */
+    happened: outsideTextSchema.optional().catch(undefined),
+    /** The work on this message is over. Absent: it is not, or was never told. */
+    ended: z.literal(true).optional().catch(undefined),
   }),
 );
 export type ExternalUserMessage = z.infer<typeof externalUserMessageSchema>;

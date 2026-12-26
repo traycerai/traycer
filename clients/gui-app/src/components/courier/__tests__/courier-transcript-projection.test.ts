@@ -8,6 +8,7 @@ import { personReactionContent } from "@traycer/protocol/host/courier/person-rea
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import { WEBHOOK_STAMP } from "@/components/chat/__tests__/webhook-chat-fixtures";
 import {
   courierLiftedSendCard,
   courierSegmentTime,
@@ -63,6 +64,29 @@ function drawn(messages: ReadonlyArray<ChatMessage>): ReadonlyArray<string> {
         ),
   );
 }
+
+describe("projectCourierTranscript: words nobody outside got", () => {
+  it("draws them once the message they answer has ended, on the same turn row", () => {
+    const [question, turn] = exchange([
+      { ...MAIN_TEXT, answersEvent: { messageId: "message-0" } },
+    ]);
+    const outside = (ended: boolean): ChatMessage => ({
+      ...question,
+      externalMessage: {
+        sender: { displayName: "Priya Shah", provider: "slack" },
+        replyable: true,
+        late: false,
+        ...(ended ? { ended: true as const } : {}),
+      },
+    });
+
+    expect(drawn([outside(false), turn])).toEqual(["person: what changed?"]);
+    expect(drawn([outside(true), turn])).toEqual([
+      "person: what changed?",
+      "plan: Let me check.",
+    ]);
+  });
+});
 
 describe("projectCourierTranscript: what an exchange draws", () => {
   it("draws a subagent's sends to the person, at any depth and in order, under each send's own id", () => {
@@ -706,5 +730,25 @@ describe("projectCourierTranscript: the worktree setup line", () => {
     ["a closed window's retry", false, "retrying"],
   ] as const)("drops %s", (_name, isActive, state) => {
     expect(drawn([setupRow(isActive, [state])])).toEqual([]);
+  });
+});
+
+describe("projectCourierTranscript: a webhook's card", () => {
+  it("stands on its own in the bot's conversation, from a subagent too", () => {
+    const card: ToolSegment = {
+      ...sendToPerson({
+        id: "webhook-card",
+        message: "",
+        status: "completed",
+        parentId: "scout",
+      }),
+      agentMessageSend: null,
+      webhook: WEBHOOK_STAMP,
+    };
+
+    expect(drawn(exchange([subagent("scout", null, [card])]))).toEqual([
+      "person: what changed?",
+      "webhook-card: tool",
+    ]);
   });
 });

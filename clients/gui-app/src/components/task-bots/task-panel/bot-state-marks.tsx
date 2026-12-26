@@ -15,15 +15,15 @@ import type { TaskBotState } from "./task-bots-model";
 import { needsYouAsk, type BotActivityParts } from "./task-thread-state";
 
 /**
- * A bot's three marks, left to right: what it is doing ("Working" with the
- * typing dots, "Waiting" without, else its resting word and when), then a
- * "Needs you" label while it waits on the person, then the red ping a task
- * row draws for a failure, while one is unread. Any of the marks shows beside
- * any activity.
+ * A bot's marks, left to right: what it is doing ("Working" with the typing
+ * dots, "Waiting" without, else its resting word and when), then a "Needs you"
+ * label while it waits on the person, then "Slack paused" while that service
+ * holds its messages back, then the red ping while a failure is unread.
  *
  * One rule for every surface when space runs short. The activity's word is
- * never cut. The resting time goes first, then "Needs you" folds to its dot,
- * keeping its words for a screen reader; the ping is one size throughout. The marks never get narrower than the word and the glyphs, so a
+ * never cut. The resting time goes first, then the labels fold to dots,
+ * keeping their words for a screen reader. The ping stays the same size.
+ * The marks never get narrower than the word and the glyphs, so a
  * name beside them gives up its space only after that; where a name shares
  * their line, the surface keeps it a readable floor.
  *
@@ -35,9 +35,13 @@ export function BotStateMarks(props: {
   readonly state: Pick<TaskBotState, "activity" | "needsYou" | "failed">;
   /** The activity's word and when, as the surface says them. */
   readonly activity: BotActivityParts;
+  /** The service that holds the bot's messages back, by name; else null. */
+  readonly pausedService: string | null;
   readonly className: string | undefined;
 }): ReactNode {
   const { state, activity } = props;
+  const paused =
+    props.pausedService === null ? null : `${props.pausedService} paused`;
   const ask = state.needsYou === null ? null : needsYouAsk(state.needsYou);
   const boxRef = useRef<HTMLSpanElement | null>(null);
   const measureRef = useRef<HTMLSpanElement | null>(null);
@@ -46,6 +50,7 @@ export function BotStateMarks(props: {
     activity.word,
     activity.detail ?? "",
     ask ?? "",
+    paused ?? "",
     String(state.failed),
   ].join("\n");
   const { fit, minWidth } = useMarksFit(
@@ -103,12 +108,21 @@ export function BotStateMarks(props: {
           />
         </TooltipWrapper>
       )}
+      {paused === null ? null : (
+        <NeedsYouLabel
+          words={paused}
+          ask={null}
+          glyph={glyphs}
+          testId="bot-paused-label"
+        />
+      )}
       {state.failed ? <FailedPing testId="bot-failed-ping" /> : null}
       <MarksMeasure
         measureRef={measureRef}
         working={state.activity === "working"}
         activity={activity}
         needsYou={ask !== null}
+        paused={paused}
         failed={state.failed}
       />
     </span>
@@ -128,6 +142,7 @@ function MarksMeasure({
   readonly working: boolean;
   readonly activity: BotActivityParts;
   readonly needsYou: boolean;
+  readonly paused: string | null;
   readonly failed: boolean;
 }): ReactNode {
   const word = (
@@ -140,14 +155,20 @@ function MarksMeasure({
     props.activity.detail === null ? null : (
       <span>{`· ${props.activity.detail}`}</span>
     );
-  const needsYou = (glyph: boolean): ReactNode =>
-    props.needsYou ? (
+  const amber = (words: string | null, glyph: boolean): ReactNode =>
+    words === null ? null : (
       <span className="flex items-center gap-1">
         <NeedsYouDot />
-        {glyph ? null : <span>Needs you</span>}
+        {glyph ? null : <span>{words}</span>}
       </span>
-    ) : null;
-  const failed = props.failed ? <FailedPingDisc /> : null;
+    );
+  const labels = (glyph: boolean): ReactNode => (
+    <>
+      {amber(props.needsYou ? "Needs you" : null, glyph)}
+      {amber(props.paused, glyph)}
+      {props.failed ? <FailedPingDisc /> : null}
+    </>
+  );
   const line = "flex w-max items-center gap-1.5 whitespace-nowrap";
   return (
     <span
@@ -159,18 +180,15 @@ function MarksMeasure({
       <span className={line}>
         {word}
         {time}
-        {needsYou(false)}
-        {failed}
+        {labels(false)}
       </span>
       <span className={line}>
         {word}
-        {needsYou(false)}
-        {failed}
+        {labels(false)}
       </span>
       <span className={line}>
         {word}
-        {needsYou(true)}
-        {failed}
+        {labels(true)}
       </span>
     </span>
   );

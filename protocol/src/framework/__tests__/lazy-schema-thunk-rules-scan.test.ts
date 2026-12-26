@@ -128,6 +128,46 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "parse-runs-callbacks chatServiceReaderSchema.safeParse (protocol/src/environment/connector-chat-services.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of plain fields with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks waitingBotReaderSchema.safeParse (protocol/src/environment/connector-chat-services.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of plain fields, one with a constant catch, with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks rowReaderSchema.safeParse (protocol/src/environment/connector-places.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.object of plain fields, one with a constant catch, with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks listeningLevelSchema.safeParse (protocol/src/environment/connector-places.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
+    "parse-runs-callbacks countNameSchema.safeParse (protocol/src/environment/connector-bot-settings.ts)",
+    {
+      count: 1,
+      reason:
+        "the schema is a z.enum with no refine or transform callback; the call sits in a transform callback, so it runs at parse time, not at build",
+    },
+  ],
+  [
     "method-on-non-schema admitted.includes (protocol/src/host/factory-dashboard/schemas.ts)",
     {
       count: 1,
@@ -157,6 +197,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
       count: 2,
       reason:
         "a module-level ReadonlySet that nothing writes to; `.has` only reads it, in the unknown-source refine and in isKnownFactoryWidgetV2, which the readers of widgets and of a preview's edits call from transform callbacks, at parse time",
+    },
+  ],
+  [
+    "method-on-non-schema knownStates.has (protocol/src/environment/github-accounts.ts)",
+    {
+      count: 1,
+      reason:
+        "a module-level ReadonlySet that nothing writes to; `.has` only reads it, in the refine that tells an account's unknown state, at parse time",
     },
   ],
   [
@@ -1528,7 +1576,7 @@ describe("allow-list premises", () => {
     );
   });
 
-  it("absoluteHostPathSchema, sha256HexSchema, commentClientIdSchema and the two connector-mentions schemas are each a lazySchema with no callback-running method in its initialiser", () => {
+  it("absoluteHostPathSchema, sha256HexSchema, commentClientIdSchema, the two connector-mentions schemas and the connector readers are each a lazySchema with no callback-running method in its initialiser", () => {
     for (const { file, name } of [
       {
         file: "protocol/src/host/workspace/unary-schemas.ts",
@@ -1549,6 +1597,26 @@ describe("allow-list premises", () => {
       {
         file: "protocol/src/environment/connector-mentions.ts",
         name: "connectorGitlabConnectedSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-chat-services.ts",
+        name: "chatServiceReaderSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-chat-services.ts",
+        name: "waitingBotReaderSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-places.ts",
+        name: "rowReaderSchema",
+      },
+      {
+        file: "protocol/src/persistence/epic/outside-conversation.ts",
+        name: "listeningLevelSchema",
+      },
+      {
+        file: "protocol/src/environment/connector-bot-settings.ts",
+        name: "countNameSchema",
       },
     ]) {
       const initializer = topLevelInitializer(file, name);

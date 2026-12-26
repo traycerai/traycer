@@ -46,6 +46,7 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useRouterState: () => false,
   useMatch: () => undefined,
   useNavigate: () => () => Promise.resolve(),
 }));

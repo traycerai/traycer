@@ -1,8 +1,13 @@
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import {
+  EpicSurfaceRoute,
+  OnActiveEpicSurface,
+} from "@/components/epic-tabs/epic-surface-route";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { FirstLanding } from "@/components/epic-canvas/first-landing";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
+import { epicPathname } from "@/lib/routes";
 import { routerAdapterFor } from "@/lib/keybindings/router-adapter";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
@@ -64,7 +69,11 @@ import type {
   ChatPublicationFact,
   ChatRoleFact,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { agentGuiListHarnessesV100 } from "@traycer/protocol/host/agent/gui/contracts";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { Toaster } from "@/components/ui/sonner";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
@@ -89,6 +98,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { parseChatModelLook } from "@/stores/epics/canvas/tile-schema/chat-model-look";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
@@ -229,6 +239,7 @@ if (options.has("typed")) {
   };
 }
 
+const PROFILE_ID = options.has("personal") ? "personal-account" : null;
 const actions: unknown[] = [];
 const sentFrames: string[] = [];
 /** When the transcript's message was written. */
@@ -310,14 +321,14 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         settings: options.has("missing")
           ? null
           : {
-              ultracode: false,
+              ultracode: options.has("ultracode"),
               harnessId: "claude",
               model: "claude-sonnet-4-5",
-              permissionMode: "supervised",
+              permissionMode: options.has("auto") ? "auto" : "supervised",
               reasoningEffort: options.has("personal") ? "high" : null,
               serviceTier: options.has("personal") ? "fast" : null,
               agentMode: "regular",
-              profileId: options.has("personal") ? "personal-account" : null,
+              profileId: PROFILE_ID,
             },
         activeSessionChain: null,
         claudePendingWakes: [],
@@ -559,7 +570,19 @@ if (restoring) {
 }
 
 const CURRENT_METHODS = BRANCH_COMPUTER_METHODS;
-recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS);
+if (options.has("auto"))
+  recordNegotiatedHostManifest(
+    HOST_ID,
+    Object.fromEntries(
+      CURRENT_METHODS.map((method) => [
+        method,
+        method === "agent.gui.listHarnesses"
+          ? agentGuiListHarnessesV100.schemaVersion
+          : { major: 1, minor: 0 },
+      ]),
+    ),
+  );
+else recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS);
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
 const HARNESS = guiHarnessOptionSchema.parse({
@@ -588,7 +611,54 @@ const MODEL = guiAgentModelOptionSchema.parse({
   supportedServiceTiers: options.has("personal")
     ? [{ id: "fast", label: "Fast", description: null }]
     : [],
-  metadata: {},
+  metadata: options.has("ultracode") ? { ultracodeOffered: true } : {},
+});
+
+/** What the tab kept of the pick, or its name alone as an earlier app did. */
+const MODEL_LABEL = parseChatModelLook({
+  key: JSON.stringify([
+    OWNER_ID,
+    OWNER_ID,
+    EPIC_ID,
+    "tab-unlabelled-closed",
+    "inst-unlabelled-closed",
+    CHAT_ID,
+    HOST_ID,
+    HOST_ID,
+    "claude",
+    PROFILE_ID,
+    MODEL.slug,
+  ]),
+  label: MODEL.label,
+  ...(options.has("personal") && !options.has("nameOnly")
+    ? {
+        model: {
+          ...MODEL,
+          ...(options.has("stale")
+            ? {
+                supportedReasoningEfforts: [
+                  { id: "high", label: "Highest", description: null },
+                ],
+              }
+            : {}),
+          // A row from before the chat's effort and speed were offered.
+          ...(options.has("olderRow")
+            ? {
+                defaultReasoningEffort: "low",
+                supportedReasoningEfforts: [
+                  { id: "low", label: "Low", description: null },
+                ],
+                supportedServiceTiers: [],
+              }
+            : {}),
+        },
+        account: {
+          profileId: "personal-account",
+          accentColor: null,
+          label: options.has("stale") ? "Old name" : "Work",
+        },
+      }
+    : {}),
 });
 
 const queryClient = createPageQueryClient();
@@ -624,7 +694,7 @@ if (!holdReads) {
   );
 }
 const modelKey = hostQueryKeys.method(HOST_ID, "agent.gui.listModels", {
-  ...(options.has("personal") ? { profileId: "personal-account" } : {}),
+  ...(PROFILE_ID === null ? {} : { profileId: PROFILE_ID }),
   harnessId: "claude",
   workingDirectory: null,
 });
@@ -782,25 +852,8 @@ const node = {
   name: "An older chat",
   hostId: HOST_ID,
 
-  ...(options.has("known")
-    ? {
-        modelLabel: {
-          key: JSON.stringify([
-            OWNER_ID,
-            OWNER_ID,
-            EPIC_ID,
-            tabId,
-            "inst-unlabelled-closed",
-            CHAT_ID,
-            HOST_ID,
-            HOST_ID,
-            "claude",
-            null,
-            MODEL.slug,
-          ]),
-          label: "Sonnet",
-        },
-      }
+  ...(options.has("known") && MODEL_LABEL !== null
+    ? { modelLabel: MODEL_LABEL }
     : {}),
 };
 const tabs = [
@@ -1002,6 +1055,11 @@ if (options.has("shell")) {
   }
 }
 function LandingRoute() {
+  const focusPaneId = useEpicCanvasStore((state) =>
+    options.has("closed")
+      ? (state.canvasByTabId[tabId]?.activePaneId ?? undefined)
+      : undefined,
+  );
   useEpicRouteSynchronization({
     epicId: EPIC_ID,
     tabId,
@@ -1009,13 +1067,40 @@ function LandingRoute() {
     focusArtifactId: undefined,
     focusAgentPublicId: undefined,
     focusThreadId: undefined,
-    focusPaneId: options.has("closed")
-      ? (useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId ??
-        undefined)
-      : undefined,
+    focusPaneId,
     focusTileInstanceId: undefined,
   });
   return null;
+}
+
+const warmRoute = Promise.withResolvers<void>();
+
+function LandingShell({
+  active,
+  ready,
+}: {
+  readonly active: boolean;
+  readonly ready: boolean;
+}) {
+  const task = (
+    <FirstLanding epicId={EPIC_ID} tabId={tabId}>
+      <EpicShell epicId={EPIC_ID} tabId={tabId} />
+      {ready ? (
+        <OnActiveEpicSurface>
+          <LandingRoute />
+        </OnActiveEpicSurface>
+      ) : null}
+    </FirstLanding>
+  );
+  if (options.has("warm"))
+    return (
+      <EpicSurfaceRoute epicId={EPIC_ID} tabId={tabId}>
+        {task}
+      </EpicSurfaceRoute>
+    );
+  return (
+    <EpicSurfaceActiveContext value={active}>{task}</EpicSurfaceActiveContext>
+  );
 }
 
 function FirstTask() {
@@ -1036,7 +1121,12 @@ function FirstTask() {
   const [active, activate] = useState(!options.has("history"));
   useLayoutEffect(() => {
     window.__mountTask = () => setOpen(true);
-    window.__activateHistoryTask = activate;
+    window.__activateHistoryTask = options.has("warm")
+      ? (ownRoute) => {
+          if (ownRoute) warmRoute.resolve();
+          else void router.navigate({ to: "/" });
+        }
+      : activate;
     window.__giveHandle = () => {
       getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
       giveHandle(true);
@@ -1052,7 +1142,17 @@ function FirstTask() {
   }, []);
   if (!open)
     return (
-      <button className="mt-32" type="button" onClick={() => setOpen(true)}>
+      <button
+        className="mt-32"
+        type="button"
+        onClick={() => {
+          setOpen(true);
+          if (options.has("warm"))
+            void router.navigate({
+              href: epicPathname({ epicId: EPIC_ID, tabId }),
+            });
+        }}
+      >
         Open task
       </button>
     );
@@ -1072,12 +1172,7 @@ function FirstTask() {
                 </BrowserSessionsProvider>
               ) : null}
               {landing ? (
-                <EpicSurfaceActiveContext value={active}>
-                  <FirstLanding epicId={EPIC_ID} tabId={tabId}>
-                    <EpicShell epicId={EPIC_ID} tabId={tabId} />
-                    {active && ready ? <LandingRoute /> : null}
-                  </FirstLanding>
-                </EpicSurfaceActiveContext>
+                <LandingShell active={active} ready={ready} />
               ) : (
                 !cancelled && <EpicShell epicId={EPIC_ID} tabId={tabId} />
               )}
@@ -1161,8 +1256,13 @@ const indexRoute = createRoute({
   path: "/",
   component: () => null,
 });
+const taskRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/epics/$epicId/$tabId",
+  loader: () => warmRoute.promise,
+});
 const router = createRouter({
-  routeTree: rootRoute.addChildren([indexRoute]),
+  routeTree: rootRoute.addChildren([indexRoute, taskRoute]),
   history: landing
     ? createPersistentMemoryHistory("/", null)
     : createMemoryHistory({ initialEntries: ["/"] }),

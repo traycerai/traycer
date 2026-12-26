@@ -40,7 +40,13 @@ import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
+import { ConnectorAppLinkInbox } from "../ipc/connector-app-link-ipc";
+import { ConnectorLinkInbox } from "../ipc/connector-link-ipc";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
+import { WebhookLinkInbox } from "../ipc/webhook-link-ipc";
+import { webhookLinkPressStorage } from "../app/webhook-link-presses";
+import type { WindowLink } from "@traycer-clients/shared/platform/app-link";
+import { WebhookLinkPresses } from "@traycer-clients/shared/platform/webhook-link";
 import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
@@ -402,12 +408,18 @@ export async function runDesktopStartup(): Promise<void> {
 
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
+  readonly connectorAppLinks: ConnectorAppLinkInbox;
+  readonly connectorLinks: ConnectorLinkInbox;
+  readonly webhookLinks: WebhookLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
   // Set when a browser-return deep link arrives before the bridge is installed;
   // drained once the window phase exposes a renderer. Coalesced - the signal is
   // a payload-free nudge, so repeated cold-start arrivals collapse.
   pendingAuthReturnSignal: boolean;
+  /** The newest link that arrived before `openAppLink` was set. */
+  pendingAppLink: WindowLink | null;
+  openAppLink: ((link: WindowLink) => void) | null;
   bridge: RunnerIpcBridge | null;
 }
 
@@ -492,7 +504,12 @@ async function runTestStartupPhases(
     ),
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorAppLinks: new ConnectorAppLinkInbox(),
+    connectorLinks: new ConnectorLinkInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
+    pendingAppLink: null,
+    openAppLink: null,
     bridge: null,
   };
   testHooks.runPreReady();
@@ -516,7 +533,12 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     ),
     config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorAppLinks: new ConnectorAppLinkInbox(),
+    connectorLinks: new ConnectorLinkInbox(),
+    webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
+    pendingAppLink: null,
+    openAppLink: null,
     bridge: null,
   };
 
@@ -683,6 +705,14 @@ export function runPreReady(state: BootState): void {
   registerDeepLinkHandling(
     () => deliverAuthReturnSignal(state),
     (delivery) => state.connectorReturns.receive(delivery),
+    (link) => state.connectorLinks.receive(link),
+    (link) => {
+      if (link.kind !== "chatLink" && link.kind !== "connectorLink")
+        state.connectorAppLinks.receive(link);
+      else if (state.openAppLink === null) state.pendingAppLink = link;
+      else state.openAppLink(link);
+    },
+    (link, live) => state.webhookLinks.receive(link, live),
   );
 }
 
@@ -1999,22 +2029,42 @@ function wireAppLifecycle(
   services: LifecycleServices,
   authorizeWindowTeardown: () => void,
 ): void {
-  state.connectorReturns.install(
-    services.bridge,
-    services.windowRegistry,
-    () => {
-      if (services.quitState.isQuitting()) return;
-      if (services.windowRegistry.records().length === 0) {
-        openWindowWithoutLiveWindow(services);
-      } else {
-        // Dead renderers still occupy their saved window IDs.
-        void services.windowRegistry.create({
-          initialRoute: null,
-          beforeLoad: null,
-        });
-      }
-    },
+  const reopenWindow = (): void => {
+    if (services.quitState.isQuitting()) return;
+    if (services.windowRegistry.records().length === 0) {
+      openWindowWithoutLiveWindow(services);
+    } else {
+      // Dead renderers still occupy their saved window IDs.
+      void services.windowRegistry.create({
+        initialRoute: null,
+        beforeLoad: null,
+      });
+    }
+  };
+  const { bridge, windowRegistry } = services;
+  for (const inbox of [
+    state.connectorReturns,
+    state.connectorAppLinks,
+    state.connectorLinks,
+  ])
+    inbox.install(bridge, windowRegistry, reopenWindow);
+  state.webhookLinks.install(
+    bridge,
+    windowRegistry,
+    reopenWindow,
+    new WebhookLinkPresses(webhookLinkPressStorage()),
   );
+  const openAppLink = (link: WindowLink): void => {
+    bridge.deliverAppLink(link);
+    if (windowRegistry.windowIdsByRecency().length === 0) {
+      reopenWindow();
+    }
+  };
+  state.openAppLink = openAppLink;
+  if (state.pendingAppLink !== null) {
+    openAppLink(state.pendingAppLink);
+    state.pendingAppLink = null;
+  }
 
   app.on("window-all-closed", () => {
     // macOS: keep the app alive so the dock / tray stays responsive.

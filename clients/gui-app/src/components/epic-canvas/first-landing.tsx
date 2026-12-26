@@ -1,5 +1,6 @@
 import { use, useCallback, useState, type ReactNode } from "react";
 import {
+  EpicSurfaceArrivingContext,
   useEpicSurfaceActive,
   useEpicSurfaceAddress,
 } from "@/components/epic-tabs/epic-surface-route-context";
@@ -76,6 +77,7 @@ function useInactiveLanding() {
   // History mounts the task before its route activates. A restored phone
   // or split pane may stay visible without ever mounting the route effects.
   const active = useEpicSurfaceActive();
+  const arriving = use(EpicSurfaceArrivingContext);
   const { visible } = useTabSurfaceActivity();
   const [wasActive, setWasActive] = useState(active);
   if (active && !wasActive) setWasActive(true);
@@ -83,5 +85,5 @@ function useInactiveLanding() {
     (state) => !active && visible && state.snapshotLoaded,
     false,
   );
-  return !active && (wasActive || live);
+  return !active && (wasActive || (live && !arriving));
 }

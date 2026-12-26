@@ -1385,6 +1385,7 @@ export function focusedTurns(
         records: turn.records,
         steeredUsers: turn.steeredUsers,
         events: turn.events,
+        outside: turn.outside,
         models: turn.models,
         live: false,
       }),
