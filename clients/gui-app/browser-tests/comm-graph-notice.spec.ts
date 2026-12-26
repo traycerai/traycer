@@ -1831,6 +1831,28 @@ test.describe("the panel's handle", () => {
     await expectDrawn(page, width);
   }
 
+  test("is in reach of the pointer along its whole height, beside the headings that stay in view", async ({
+    page,
+  }) => {
+    await openPage(page, "width=700&height=500&font=16&messages");
+    await openPanel(page, "office");
+    await expect(list(page).locator("[data-kind]").first()).toBeVisible();
+
+    await expect
+      .poll(() =>
+        handle(page).evaluate((element) => {
+          const { bottom, left, top, width } = element.getBoundingClientRect();
+          let missed = 0;
+          for (let y = top + 1; y < bottom; y += 2) {
+            const hit = document.elementFromPoint(left + width / 2, y);
+            if (!element.contains(hit)) missed += 1;
+          }
+          return missed;
+        }),
+      )
+      .toBe(0);
+  });
+
   // The panel is over the canvas, or half the tile is its least width.
   for (const { width, font } of [
     { width: 540, font: "" },

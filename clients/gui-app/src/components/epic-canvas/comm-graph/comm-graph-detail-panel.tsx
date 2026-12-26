@@ -347,7 +347,8 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
           <div
             ref={eventListRef}
             data-testid={`${testId}-events`}
-            className="col-span-full min-h-0 overflow-y-auto comm-graph-panel-short:col-span-1 comm-graph-panel-short:col-start-1 comm-graph-panel-short:row-span-full comm-graph-panel-short:row-start-1"
+            // Isolated, so that no heading that stays lies over the handle.
+            className="isolate col-span-full min-h-0 overflow-y-auto comm-graph-panel-short:col-span-1 comm-graph-panel-short:col-start-1 comm-graph-panel-short:row-span-full comm-graph-panel-short:row-start-1"
             onScroll={drawMore}
           >
             {listTitle === null ? null : (
