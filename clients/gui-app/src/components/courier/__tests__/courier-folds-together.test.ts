@@ -9,6 +9,7 @@ import {
   asListed,
   call,
   drawAs,
+  drawRun,
   issueRow,
   ownerRow,
   reply,
@@ -233,6 +234,25 @@ describe("a webhook's request and an issue in one chat", () => {
       expect(unreadSince(drawn.rows, after)).toEqual(mark);
     },
   );
+
+  it("shows the bot's words when the webhook opens without counting them as a reply", () => {
+    const messages = [...REQUEST.messages, ownerRow("later", DAY_ONE + 100)];
+    for (const open of [[], ["r1"]]) {
+      const drawn = drawRun(
+        messages,
+        { events: REQUEST.events, activeTurn: null },
+        open,
+        asListed,
+      );
+      expect(drawn.rows.some((row) => row.key === "assistant:t1")).toBe(
+        open.length > 0,
+      );
+      expect(unreadSince(drawn.rows, DAY_ONE)).toEqual({
+        from: null,
+        count: 0,
+      });
+    }
+  });
 
   const quiet = (blockId: string, at: number): ContentBlock => ({
     ...call(blockId, at),

@@ -320,14 +320,24 @@ describe("courierThreadMarks, the time on each bubble", () => {
     ]);
   });
 
+  function recovered(id: string): MessageSegment {
+    return {
+      kind: "text",
+      id,
+      markdown: id,
+      isStreaming: false,
+      externalReply: { sendId: id, status: "posted" },
+    };
+  }
+
   it("counts the unseen bubbles and puts the New line above the first of them", () => {
     const marks = courierThreadMarks(
       [
         row(person(0, START)),
-        row(bot(1, START + MINUTE, [text("seen")])),
+        row(bot(1, START + MINUTE, [recovered("seen")])),
         row(person(2, START + 2 * MINUTE)),
-        row(bot(3, START + 3 * MINUTE, [text("a"), text("b")])),
-        row(bot(4, START + 4 * MINUTE, [text("c")])),
+        row(bot(3, START + 3 * MINUTE, [recovered("a"), recovered("b")])),
+        row(bot(4, START + 4 * MINUTE, [recovered("c")])),
       ],
       {
         ...CONTEXT,
@@ -345,7 +355,7 @@ describe("courierThreadMarks, the time on each bubble", () => {
     ...CONTEXT,
     unseen: { after: START + MINUTE, upTo: START + 3 * MINUTE },
   };
-  const unseenReply = row(bot(2, START + 2 * MINUTE, [text("new")]));
+  const unseenReply = row(bot(2, START + 2 * MINUTE, [recovered("new")]));
 
   it("counts only loaded bubbles, as a floor, with a row not loaded after the last seen one", () => {
     const marks = courierThreadMarks(
