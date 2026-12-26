@@ -36,6 +36,11 @@ import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-sess
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { bubbleReply } from "./courier-bubble-reply";
+import {
+  choiceField,
+  inputRequest,
+  questionInput,
+} from "@/stores/chats/__tests__/request-test-support";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 /**
@@ -91,6 +96,11 @@ export interface NewTaskRealScreenApi {
  *   a new snapshot of the chat with the first message as it was (its id and
  *   time) and one courier reply, under `&started=1`, after the chat's own
  *   snapshot;
+ * - `deliverWorkingChat(name, exchanges)` is a chat well under way: after the
+ *   first message, `exchanges` messages of the person's, each answered by one
+ *   courier reply, the replies ending in turn on every kind of content a
+ *   bubble's time is placed for; with changed files and, under
+ *   `&requests=1`, one open question, the chip pinned to the dock's line;
  * - `deliverBotRecord()` delivers the bot's record the task's snapshot held
  *   back under `&holdBot=1`, once, after the task's snapshot;
  * - `deliverFollowUpQueued()` is the host's queue echo of the one message the
@@ -111,6 +121,7 @@ export interface NewTaskChatApi {
   }>;
   readonly deliverBotRecord: () => void;
   readonly deliverChatReply: (text: string) => void;
+  readonly deliverWorkingChat: (name: string, exchanges: number) => void;
   readonly deliverFollowUpQueued: () => void;
   readonly deliverFollowUpStarted: () => void;
 }
@@ -168,6 +179,7 @@ export function installNewTaskRealScreen(input: {
   const query = new URLSearchParams(window.location.search);
   const initialTurnStarted = query.get("started") === "1";
   const holdBot = query.get("holdBot") === "1";
+  const requestsSupported = query.get("requests") === "1";
   if (priorDraft !== null) {
     const stop = subscribeTaskReservations(() => {
       const [reserved = null] = taskReservationsSnapshot().values();
@@ -274,6 +286,7 @@ export function installNewTaskRealScreen(input: {
       sameTurnSteeringProtocolSupported: () => true,
       queuedWorktreeIntentProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
+      requestsProtocolSupported: () => requestsSupported,
       draftBlobBridgeSupported: () => false,
       heldRecordsLine: () => null,
       requestTranscriptRange: () => undefined,
@@ -349,6 +362,7 @@ export function installNewTaskRealScreen(input: {
   const chatSnapshotFrame = (
     messages: ChatSnapshotFrame["snapshot"]["chat"]["messages"],
     queue: ChatSnapshotFrame["snapshot"]["queue"],
+    changes: ChangedFiles,
   ): ChatSnapshotFrame => {
     const { epicId, chatId } = requireCreated();
     return {
@@ -410,7 +424,7 @@ export function installNewTaskRealScreen(input: {
         },
         missingWorktreePaths: [],
         pendingFileEditApprovals: [],
-        accumulatedFileChanges: [],
+        accumulatedFileChanges: changes,
         managedCommands: [],
         heldUpdates: [],
         portForwards: [],
@@ -482,32 +496,36 @@ export function installNewTaskRealScreen(input: {
     deliverFollowUpQueued: () => {
       const send = requireFollowUp();
       chatCallbacks?.onSnapshot(
-        chatSnapshotFrame([...firstMessageRow(), ...answer], {
-          status: "running",
-          items: [
-            {
-              kind: "prompt",
-              queueItemId: `host-queue-${send.messageId}`,
-              messageId: send.messageId,
-              message: {
-                kind: "user",
-                content: send.content,
-                browserAnnotations: [],
+        chatSnapshotFrame(
+          [...firstMessageRow(), ...answer],
+          {
+            status: "running",
+            items: [
+              {
+                kind: "prompt",
+                queueItemId: `host-queue-${send.messageId}`,
+                messageId: send.messageId,
+                message: {
+                  kind: "user",
+                  content: send.content,
+                  browserAnnotations: [],
+                },
+                sender: send.sender,
+                settings: send.settings,
+                accountContext: send.accountContext,
+                sentFromHostId: null,
+                delivery: "next_turn",
+                status: "pending",
+                targetTurnId: null,
+                steerRequest: null,
+                fallbackReason: null,
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
               },
-              sender: send.sender,
-              settings: send.settings,
-              accountContext: send.accountContext,
-              sentFromHostId: null,
-              delivery: "next_turn",
-              status: "pending",
-              targetTurnId: null,
-              steerRequest: null,
-              fallbackReason: null,
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-            },
-          ],
-        }),
+            ],
+          },
+          [],
+        ),
       );
     },
     deliverFollowUpStarted: () => {
@@ -531,6 +549,7 @@ export function installNewTaskRealScreen(input: {
             },
           ],
           idleQueue,
+          [],
         ),
       );
     },
@@ -553,7 +572,9 @@ export function installNewTaskRealScreen(input: {
       if (openedAt === 0) openedAt = Date.now();
       chatTransport.push("chat.snapshot");
       chatCallbacks.onConnectionStatus("open", null, null, null);
-      chatCallbacks.onSnapshot(chatSnapshotFrame(firstMessageRow(), idleQueue));
+      chatCallbacks.onSnapshot(
+        chatSnapshotFrame(firstMessageRow(), idleQueue, []),
+      );
     },
     deliverChatReply: (text) => {
       if (chatCallbacks === null) throw new Error("the chat has no stream");
@@ -562,8 +583,35 @@ export function installNewTaskRealScreen(input: {
         throw new Error("the chat holds no first message to answer");
       answer = [bubbleReply("new-task-first-reply", text, openedAt + 1)];
       chatCallbacks.onSnapshot(
-        chatSnapshotFrame([...first, ...answer], idleQueue),
+        chatSnapshotFrame([...first, ...answer], idleQueue, []),
       );
+    },
+    deliverWorkingChat: (name, exchanges) => {
+      if (chatCallbacks === null) throw new Error("the chat has no stream");
+      if (openedAt === 0) openedAt = Date.now();
+      answer = workingExchanges(name, exchanges, input.userId, openedAt);
+      chatCallbacks.onSnapshot(
+        chatSnapshotFrame(
+          [...firstMessageRow(), ...answer],
+          idleQueue,
+          CHANGED_FILES,
+        ),
+      );
+      if (!requestsSupported) return;
+      const { epicId, chatId } = requireCreated();
+      chatCallbacks.onRequestFrame({
+        kind: "requestOpened",
+        hasBinaryPayload: false,
+        epicId,
+        chatId,
+        request: inputRequest(
+          `${name}-question`,
+          questionInput("Which computer should run the release?", [
+            choiceField("computer", {}),
+          ]),
+          {},
+        ),
+      });
     },
   };
 
@@ -589,6 +637,66 @@ export function installNewTaskRealScreen(input: {
       return { roomInfo: null, task: null, initialTurnStarted };
     },
   };
+}
+
+type ChatMessages = ChatSnapshotFrame["snapshot"]["chat"]["messages"];
+
+type ChangedFiles = ChatSnapshotFrame["snapshot"]["accumulatedFileChanges"];
+
+const CHANGED_FILES: ChangedFiles = ["version", "changelog"].map((name) => ({
+  filePath: `/home/fixture/project/${name}.md`,
+  operation: "edit",
+  diffSource: "snapshot",
+  beforeContent: `${name} before\n`,
+  afterContent: `${name} after\nand one line more\n`,
+  reason: "snapshot",
+  undoable: true,
+}));
+
+/** One reply per kind of ending a bubble's time is placed for. */
+const REPLY_ENDINGS: ReadonlyArray<(name: string) => string> = [
+  (name) => `${name}: the release branch is cut and the checks are running.`,
+  (name) =>
+    `${name}: three things changed.\n\n- the version\n- the changelog\n- the signing step, which now runs on its own computer`,
+  (name) =>
+    `${name}: run this first.\n\n\`\`\`sh\ngit fetch --all\ngit switch release\n\`\`\``,
+  (name) =>
+    `${name}: two ways to go.\n\nThe first keeps the old key until Friday. The second replaces it now, which means every computer signs in again, so it is better done in the evening.`,
+  (name) => `${name}: as you wrote.\n\n> Ship it once the checks are green.`,
+  (name) =>
+    `${name}: the numbers.\n\n| Step | Time |\n| --- | --- |\n| Build | 4 min |\n| Sign | 1 min |`,
+];
+
+/** `count` messages of the person's, each with one reply, a minute apart. */
+function workingExchanges(
+  name: string,
+  count: number,
+  userId: string,
+  from: number,
+): ChatMessages {
+  return Array.from({ length: count }, (_unused, index): ChatMessages => {
+    const at = from + index * 60_000;
+    const label = `${name} ${String(index + 1)}`;
+    const ending = REPLY_ENDINGS[index % REPLY_ENDINGS.length];
+    return [
+      {
+        role: "user",
+        messageId: `${label}-asked`,
+        sender: { type: "user", userId },
+        message: {
+          kind: "user",
+          content: {
+            type: "doc",
+            content: plainTextParagraphs(`${label}: what is left to do?`),
+          },
+          browserAnnotations: [],
+        },
+        timestamp: at + 2,
+        sessionAnchor: null,
+      },
+      bubbleReply(`${label}-answered`, ending(label), at + 3),
+    ];
+  }).flat();
 }
 
 function workspaceContext(
