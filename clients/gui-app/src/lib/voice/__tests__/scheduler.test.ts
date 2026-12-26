@@ -3019,6 +3019,18 @@ describe("an item cut short", () => {
     expect(heard).toEqual([READING, "silent", "audible", "reply b"]);
   });
 
+  it("is silent for the rest of a reading cut short in a pause, its transcript already whole", () => {
+    reading();
+    starts(READING);
+    clock.advance(500);
+    stops();
+    clock.advance(OUTPUT_HANGOVER_MS);
+
+    scheduler.cutShort("a");
+
+    expect(heard).toEqual([READING, "silent"]);
+  });
+
   it("is audible 1 s after the sound of a text that sounded long enough", () => {
     reading();
     starts(READING);

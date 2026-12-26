@@ -79,6 +79,7 @@ describe("how long a text is as it is said", () => {
     { text: "да", letters: null },
     { text: "a → b", letters: null },
     { text: "½", letters: null },
+    { text: "٣", letters: null },
     { text: "¥5", letters: null },
   ])("counts $letters for $text", ({ text, letters }) => {
     expect(lettersSaid(text, text)).toBe(letters);

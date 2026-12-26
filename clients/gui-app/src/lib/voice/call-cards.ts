@@ -242,8 +242,11 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   let unheard: ReadonlyArray<CallUtterance> = [];
   /** The one of them the route has, if any. */
   let routing: CallUtterance | null = null;
-  /** Those it had when their card went: they can only still be for the bot. */
-  let outlived: ReadonlyArray<CallUtterance> = [];
+  /**
+   * The one it had when its card went, until it answers: that can only still
+   * be for the bot, and what was said after it waits, to reach the bot after it.
+   */
+  let outlived: CallUtterance | null = null;
   /** A store action is being called, and its write is looked at after it. */
   let sending = false;
   /**
@@ -442,17 +445,15 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
 
   /**
    * No card is being answered any more. Whoever waits to hear what their words
-   * meant for one waits no longer: they settle nothing now.
+   * meant for one waits no longer: they settle nothing now, and the next card
+   * is read at once.
    */
   const leave = (): void => {
     active = null;
     if (routing === null) return;
-    outlived = [...outlived, routing];
+    outlived = routing;
     routing = null;
     deps.onRouting(false);
-    // Words can wait behind those. This can run inside a write of the chat's
-    // store, a send of the bot's words among them, which goes first.
-    queueMicrotask(pump);
   };
 
   const takeUp = (card: SpokenCard): void => {
@@ -541,7 +542,12 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
 
   // ---- What the person said --------------------------------------------- //
   const pump = (): void => {
-    while (routing === null && unheard.length > 0 && deps.takesWords()) {
+    while (
+      routing === null &&
+      outlived === null &&
+      unheard.length > 0 &&
+      deps.takesWords()
+    ) {
       const [next, ...rest] = unheard;
       unheard = rest;
       take(next);
@@ -615,11 +621,14 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
           deps.onRouting(false);
         }
         pump();
-      } else if (outlived.includes(utterance)) {
-        outlived = outlived.filter((other) => other !== utterance);
+      } else if (outlived === utterance) {
+        outlived = null;
+        // Words can wait behind it for a chat that went away meanwhile.
+        deps.onRouting(false);
         if (outcome === null || outcome.outcome === "other") {
           toBot(utterance.said);
         }
+        pump();
       }
     });
   };
@@ -837,12 +846,12 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       if (active !== null) hush(active);
       active = null;
       const left = [
-        ...outlived,
+        ...(outlived === null ? [] : [outlived]),
         ...(routing === null ? [] : [routing]),
         ...unheard,
       ];
       if (routing !== null) deps.onRouting(false);
-      outlived = [];
+      outlived = null;
       routing = null;
       unheard = [];
       return left.map(({ said }) => said);

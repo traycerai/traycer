@@ -54,7 +54,12 @@ describe("answerVoiceCard", () => {
         );
       },
     ],
-    ["the person signed out", (service) => service.signOut()],
+    [
+      "the person signed out",
+      async (service) => {
+        await service.signOut();
+      },
+    ],
   ])("sends nothing once %s", async (_name, leave) => {
     const { service, authority, answerVoiceCard } = await startedCall();
     await leave(service);

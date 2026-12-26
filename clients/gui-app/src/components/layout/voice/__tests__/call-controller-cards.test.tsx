@@ -40,7 +40,6 @@ import {
   raise,
   raiseApproval,
   raiseInterview,
-  routes,
   soon,
   toolCall,
   SECRET,
@@ -759,15 +758,18 @@ describe("skipping and repeating", () => {
     await raise([question("r1")]);
     await hear();
 
-    await answer("say that again", { outcome: "repeat" });
-
-    expect(await hear()).toBe(questionReading("r1"));
-    expectSpoken([questionReading("r1"), questionReading("r1")]);
-    routes(picked(["2"], null, false));
-    await say("the second");
+    await say("say that again");
     await hear();
-    await answer("again", { outcome: "repeat" });
-    expect(await hear()).toBe("Option B. Is that right?");
+    await answer("the second", picked(["2"], null, false));
+    await hear();
+    await answer("what was that about", { outcome: "repeat" });
+    await hear();
+    expectSpoken([
+      questionReading("r1"),
+      questionReading("r1"),
+      "Option B. Is that right?",
+      "Option B. Is that right?",
+    ]);
   });
 
   it.each([

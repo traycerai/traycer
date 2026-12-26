@@ -876,14 +876,16 @@ export function createSpeechScheduler(
     },
     withdraw,
     cutShort(itemId) {
+      if (inFlight?.queued.item.id === itemId) {
+        // Before it is withdrawn, or a pause in it would pass for its end.
+        deps.setAudible(false);
+        if (silenceTimer !== null) deps.clearTimer(silenceTimer);
+        silenceTimer = deps.setTimer(
+          endSilence,
+          CONFIRM_WINDOW_MS + estimateSpeechMs(inFlight.text.text),
+        );
+      }
       withdraw(itemId);
-      if (inFlight?.queued.item.id !== itemId) return;
-      deps.setAudible(false);
-      if (silenceTimer !== null) deps.clearTimer(silenceTimer);
-      silenceTimer = deps.setTimer(
-        endSilence,
-        CONFIRM_WINDOW_MS + estimateSpeechMs(inFlight.text.text),
-      );
     },
     relabel(itemId, delegationId) {
       const entry = queue.find((candidate) => candidate.item.id === itemId);

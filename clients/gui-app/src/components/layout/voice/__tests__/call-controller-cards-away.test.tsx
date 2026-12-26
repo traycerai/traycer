@@ -70,7 +70,7 @@ const ALLOW = { outcome: "decision", decision: "allow" } as const;
 const OPTION_TWO = picked(["2"], null, true);
 
 /** The next words' route answers only when the test says so. */
-function holdRoute(): (outcome: VoiceAnswerOutcome) => Promise<void> {
+function holdRoute(): (outcome: VoiceAnswerOutcome | null) => Promise<void> {
   let decide: (result: VoiceAnswerFetchResult) => void = () => undefined;
   world().answer.mockReturnValueOnce(
     new Promise((resolve) => {
@@ -78,7 +78,11 @@ function holdRoute(): (outcome: VoiceAnswerOutcome) => Promise<void> {
     }),
   );
   return async (outcome) => {
-    decide({ kind: "ok", answer: outcome });
+    decide(
+      outcome === null
+        ? { kind: "unavailable" }
+        : { kind: "ok", answer: outcome },
+    );
     await settle();
   };
 }
@@ -193,7 +197,7 @@ onBothLists("words said while the chat is away ($list)", ({ focused }) => {
 describe("a card settled on screen while the route thinks", () => {
   /** A read question, and words for it that the route has. */
   async function routing(): Promise<
-    (outcome: VoiceAnswerOutcome) => Promise<void>
+    (outcome: VoiceAnswerOutcome | null) => Promise<void>
   > {
     await raise([question("r1")]);
     await hear();
@@ -215,35 +219,43 @@ describe("a card settled on screen while the route thinks", () => {
     expect(sentTexts(bot())).toEqual(SENT_NOTHING);
   });
 
-  it("takes the words that waited behind the ones the route has", async () => {
-    await routing();
-    await say("and also this");
-    expect(sentTexts(bot())).toEqual(SENT_NOTHING);
-
-    holdRequests([]);
-    await settle();
-
-    expect(sentTexts(bot())).toEqual(["and also this"]);
-  });
-
-  it("reads the next card at once, and takes an answer to it", async () => {
-    await routing();
+  it("reads the next card at once, and takes the answer to it after them", async () => {
+    const decide = await routing();
 
     holdRequests([question("r2")]);
     expect(await hear()).toBe(questionReading("r2"));
     await answer("option two", OPTION_TWO);
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+    await decide(OPTION_TWO);
 
-    expect(cardActions(bot())).toHaveLength(1);
+    expect(cardActions(bot())).toMatchObject([{ requestId: "r2" }]);
   });
 
   it.each([
-    { found: OTHER, sent: ["option two"] },
-    { found: OPTION_TWO, sent: [] },
+    {
+      finds: "they were for the bot",
+      found: OTHER,
+      sent: ["option two", "and also this", "and that"],
+    },
+    {
+      finds: "nothing",
+      found: null,
+      sent: ["option two", "and also this", "and that"],
+    },
+    {
+      finds: "they were for the card",
+      found: OPTION_TWO,
+      sent: ["and also this", "and that"],
+    },
   ])(
-    "gives the bot the words the route finds were $found.outcome: $sent",
+    "gives the bot what is its, in the order it was said, once the route finds $finds",
     async ({ found, sent }) => {
       const decide = await routing();
+      await say("and also this");
       holdRequests([]);
+      await settle();
+      await say("and that");
+      expect(sentTexts(bot())).toEqual(SENT_NOTHING);
 
       await decide(found);
 
@@ -251,14 +263,46 @@ describe("a card settled on screen while the route thinks", () => {
     },
   );
 
-  it("sends them as last words, once, when the call ends before the route answers", async () => {
+  it("holds nothing when the route has no words", async () => {
+    await raise([question("r1")]);
+    await hear();
+
+    holdRequests([]);
+    await settle();
+    await say("and that");
+
+    expect(sentTexts(bot())).toEqual(["and that"]);
+  });
+
+  it("ends the call after its limit when the chat went away with words behind them", async () => {
     const decide = await routing();
     holdRequests([]);
+    await settle();
+    await say("and that");
+    disconnect(bot());
+    await decide(OPTION_TWO);
+
+    await advance(CALL_AWAY_LIMIT_MS);
+    await untilQuiet();
+    voiceSays(callUnreachableLine("CI bot"));
+    await untilQuiet();
+    expect(phase()).toBe("idle");
+    openChat(bot());
+    await settle();
+
+    expect(sentTexts(bot())).toEqual(["and that"]);
+  });
+
+  it("sends all of it as last words, once, when the call ends before the route answers", async () => {
+    const decide = await routing();
+    holdRequests([]);
+    await settle();
+    await say("and that");
 
     await endCall();
     await decide(OTHER);
 
-    expect(sentTexts(bot())).toEqual(["option two"]);
+    expect(sentTexts(bot())).toEqual(["option two", "and that"]);
   });
 });
 
@@ -364,6 +408,18 @@ describe.each([
     await soon();
 
     expect(appendedTexts().at(-1)).toBe(questionReading("r1"));
+  });
+
+  it("takes the answer the route still had from the old one, once", async () => {
+    await raise([question("r1")]);
+    await hear();
+    const decide = holdRoute();
+    await say("number one");
+
+    await replace();
+    await decide(picked(["1"], null, true));
+
+    expect(cardActions(bot())).toHaveLength(1);
   });
 
   it("asks nothing again of an answer already sent", async () => {

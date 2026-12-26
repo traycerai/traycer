@@ -42,7 +42,7 @@ const WORD_RE = new RegExp(
   [
     String.raw`(?<alone>(?<![\p{L}\p{M}\p{N}])${LATIN}(?:[\s-]${LATIN})+(?![\p{L}\p{M}\p{N}]))`,
     String.raw`${LATIN}+(?:['’]${LATIN}+)*`,
-    String.raw`(?:(?!${LATIN})\p{L}\p{M}*)+`,
+    String.raw`(?:(?!${LATIN}|\d)[\p{L}\p{N}]\p{M}*)+`,
   ].join("|"),
   "gu",
 );
