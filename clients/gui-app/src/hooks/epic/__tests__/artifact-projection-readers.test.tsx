@@ -93,21 +93,26 @@ const PRESENTATION =
 
 describe("who can comment on an artifact read from the projection", () => {
   it.each([
-    { what: "a Markdown artifact", kind: "spec" as const },
-    { what: "a page", kind: "html" as const },
-    { what: "a canvas", kind: "canvas" as const },
-  ])("takes readers' comments on $what", ({ kind }) => {
-    render(
-      <QueryClientProvider client={createAppQueryClient()}>
-        {withArtifactEpicSession(
-          [projected({ id: "doc", kind })],
-          <TargetProbe id="doc" />,
-        )}
-      </QueryClientProvider>,
-    );
+    { what: "a Markdown artifact", kind: "spec" as const, readers: true },
+    { what: "a page", kind: "html" as const, readers: false },
+    { what: "a canvas", kind: "canvas" as const, readers: false },
+  ])(
+    "offers comments on $what, and takes readers': $readers",
+    ({ kind, readers }) => {
+      render(
+        <QueryClientProvider client={createAppQueryClient()}>
+          {withArtifactEpicSession(
+            [projected({ id: "doc", kind })],
+            <TargetProbe id="doc" />,
+          )}
+        </QueryClientProvider>,
+      );
 
-    expect(screen.getByRole("status").textContent).toBe("true|true");
-  });
+      expect(screen.getByRole("status").textContent).toBe(
+        `true|${String(readers)}`,
+      );
+    },
+  );
 
   it.each([
     { name: "Report.PDF", mediaType: "application/pdf", shown: "true|true" },
