@@ -3,6 +3,7 @@ import {
   connectorProviderLabel,
 } from "@traycer/protocol/environment/connector-provider-labels";
 import { traycerToolName } from "@traycer/protocol/host/agent/gui/traycer-tool-name";
+import { rowProvider } from "@/components/chat/segments/trigger-row-words";
 import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 
 /** The kinds of line this app draws. */
@@ -20,18 +21,27 @@ export function drawnConnectorLine(
     case "watching":
     case "receiver":
       return line;
+    // Each is a card of its own.
+    case "recent":
+    case "waited":
     case "place":
     case undefined:
       return null;
   }
 }
 
+/** The tools whose quiet lines the computer writes as blocks of their own. */
+const LINE_TOOLS: ReadonlySet<string> = new Set([
+  "traycer_propose_trigger",
+  "traycer_pagerduty_note",
+]);
+
 /**
- * Whether a call is the block the computer writes for a trigger's quiet line
- * (`traycer_propose_trigger` with no proposal of its own), which draws only
- * that line even in the Detailed view.
+ * Whether a call is a block the computer wrote for a quiet line alone, a
+ * trigger's or a PagerDuty note's, which draws only that line even in the
+ * Detailed view.
  */
-export function isTriggerConnectorLineOnly(segment: {
+export function isConnectorLineOnly(segment: {
   readonly toolName: string;
   readonly triggerProposal?: unknown;
   readonly deferredTriggerProposal?: unknown;
@@ -41,8 +51,27 @@ export function isTriggerConnectorLineOnly(segment: {
     drawnConnectorLine(segment.connectorLine) !== null &&
     segment.triggerProposal === undefined &&
     segment.deferredTriggerProposal === undefined &&
-    traycerToolName(segment.toolName) === "traycer_propose_trigger"
+    LINE_TOOLS.has(traycerToolName(segment.toolName))
   );
+}
+
+/** One of the bot's chats that gets a service's events now, for its card. */
+export interface HandedOver {
+  readonly chatId: string;
+  readonly name: string;
+  readonly gets: NonNullable<
+    Extract<ConnectorLine, { kind: "receiver" }>["gets"]
+  >;
+}
+
+/** What `line` says as a card, `null` where it stays a quiet line. */
+export function handedOver(line: DrawnConnectorLine): HandedOver | null {
+  if (line.kind !== "receiver" || rowProvider(line.provider) === null)
+    return null;
+  const { receiver, gets } = line;
+  if (receiver === null || gets === undefined) return null;
+  const name = receiver.name.trim();
+  return name === "" ? null : { chatId: receiver.chatId, name, gets };
 }
 
 /** A line's own words, as it draws them and find reads them. */
@@ -50,6 +79,12 @@ export function connectorLineText(
   line: DrawnConnectorLine,
   botName: string | null,
 ): string {
+  // Its card marks only the name of the chat for find.
+  const handed = handedOver(line);
+  if (handed !== null) return handed.name;
+  // Its card is live, and marks only the service's name for find.
+  if (line.kind === "watching" && rowProvider(line.provider) !== null)
+    return connectorProviderLabel(line.provider);
   if (line.kind !== "receiver") return line.line;
   const provider = connectorHeaderLabel(connectorProviderLabel(line.provider));
   const receiver =

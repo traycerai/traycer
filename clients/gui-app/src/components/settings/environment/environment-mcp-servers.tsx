@@ -52,10 +52,8 @@ import {
 import { AddToTeamButton } from "./add-to-team-button";
 import { connectFromSettings } from "./unified-connector-connect";
 import { useConnectorReturn } from "./use-connector-return";
-import {
-  ConnectorReturnCancel,
-  ConnectorReturnControls,
-} from "./connector-return-controls";
+import { ConnectorReturnCancel } from "./connector-return-controls";
+import { VisitAttempt, VisitWaysOn } from "./connector-visit-refusal";
 import {
   type ConnectorPress,
   type ReturnView,
@@ -403,6 +401,7 @@ function connectorGateRead(input: {
               catalogueId: gateFailure.catalogueId,
               name: failedRow.name,
               environment: input.environmentName,
+              connectorsUrl: null,
             }).line,
             origin: gateFailure.origin,
           }
@@ -945,9 +944,9 @@ function DisconnectServiceDialog(props: {
           ownTeamsConnection(props.teams, disconnect.ends.catalogueId),
           teamsBots(props.usage),
           disconnectReach(
-            personal,
-            name,
+            { personal, name },
             disconnect.name,
+            disconnect.ends.catalogueId,
             disconnect.bots?.length ?? null,
           ),
         )
@@ -1302,6 +1301,7 @@ function EnvironmentMcpServers({
       read: target.kind === "service" ? renderedRead : null,
       target,
       name: label,
+      needsBots: visit !== undefined,
       current: () =>
         pageCurrent() &&
         (target.kind === "custom" || renderedRead?.accessCurrent() === true),
@@ -2169,10 +2169,10 @@ function ConnectorVisitStep(props: {
           </div>
         </div>
       </div>
-      {connection ? (
-        <ConnectorReturnControls view={connection} />
-      ) : (
+      {connection === null ? (
         props.standing
+      ) : (
+        <VisitAttempt view={connection} catalogueId={visit.catalogueId} />
       )}
       {state.unavailable ? <span role="status">Unavailable</span> : null}
       {!state.active ? (
@@ -2206,16 +2206,23 @@ function ConnectorVisitStep(props: {
               onOpen={props.onAddToTeam}
             />
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant={addToTeam === undefined ? "default" : "outline"}
-            ref={button}
+          <VisitWaysOn
+            view={connection}
+            catalogueId={visit.catalogueId}
             disabled={state.continueDisabled}
-            onClick={press}
+            buttonRef={button}
           >
-            Continue in browser{pending ? <MutedAgentSpinner /> : null}
-          </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={addToTeam === undefined ? "default" : "outline"}
+              ref={button}
+              disabled={state.continueDisabled}
+              onClick={press}
+            >
+              Continue in browser{pending ? <MutedAgentSpinner /> : null}
+            </Button>
+          </VisitWaysOn>
         </div>
       ) : null}
     </div>

@@ -398,7 +398,12 @@ export function DisconnectJiraDialog(props: {
   const reach =
     connectorServiceConnection(service) === "not_connected"
       ? null
-      : disconnectReach(personal, team, props.name, props.bots?.length ?? null);
+      : disconnectReach(
+          { personal, name: team },
+          props.name,
+          service.catalogueId,
+          props.bots?.length ?? null,
+        );
   return (
     <ConfirmDestructiveDialog
       open

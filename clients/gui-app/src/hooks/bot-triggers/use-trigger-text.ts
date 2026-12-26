@@ -25,19 +25,34 @@ import {
   useListedChoices,
   type StoredChoice,
 } from "@/hooks/bot-triggers/use-listed-choices";
+import { useSharedTriggerLines } from "@/hooks/bot-triggers/use-shared-trigger-lines";
 
-/** What a trigger listens to, in words, with the names its service gives. */
-export function useTriggerText(input: {
+interface TriggerTextInput {
   readonly bot: ConnectorBotKey;
   readonly binding: ConnectorBindingDetails;
   readonly descriptor: ConnectorBindingSchema;
   /** Whether to ask the service for its names. */
   readonly read: boolean;
-}): {
+}
+
+interface TriggerText {
   readonly lines: readonly string[];
   /** Why it can't start the bot any more: its filter names something gone. */
   readonly gone: string | null;
-} {
+}
+
+/** What a trigger listens to, in words, with the names its service gives. */
+export function useTriggerText(input: TriggerTextInput): TriggerText {
+  const shared = useSharedTriggerLines(input);
+  const own = usePlaceAndFilterText({
+    ...input,
+    read: input.read && shared === null,
+  });
+  return shared === null ? own : { ...own, lines: shared };
+}
+
+/** The words of a trigger with one place, and one filter of its service's. */
+function usePlaceAndFilterText(input: TriggerTextInput): TriggerText {
   const { bot, binding, descriptor, read } = input;
   const { provider, installKey, scopeKey } = binding;
   const source = { bot, provider, installKey };

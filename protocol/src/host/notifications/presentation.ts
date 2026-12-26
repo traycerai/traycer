@@ -9,6 +9,7 @@ import {
   parseHostNotificationChatSender,
   parseHostOperationCommonPayload,
   parseKnownHostNotificationPayloadForKind,
+  type HostNotificationBotServicePayload,
   type HostNotificationChatSender,
   type HostOperationCommonPayload,
   type HostNotificationKnownPayload,
@@ -134,11 +135,19 @@ export function formatKnownHostNotificationPresentation(
         title,
         body: `${agentContext} • ${agentRequestStatus(entry.resolvedAt, known)}`,
       };
-    case "bot.service":
+    case "bot.service": {
+      const ended =
+        known?.kind === "bot_service" ? botAccessEndedCopy(known) : null;
+      if (ended !== null) {
+        return entry.resolvedAt === null
+          ? { title: `${ended.bot}${ended.needs}`, body: ended.body }
+          : { title: ended.bot, body: ended.back };
+      }
       return {
         title,
         body: `${agentContext} • ${botServiceStatus(entry.resolvedAt, known)}`,
       };
+    }
     case "host.operation.finished":
       return hostOperationFinishedPresentation(entry.outcome, common, known);
     // Host-composed title, agent-authored reason as the context. The reason is
@@ -1110,6 +1119,34 @@ function agentRequestStatus(
     "Question waiting",
     "Question resolved",
   );
+}
+
+/**
+ * The words of a row whose service ended its access, for the feed and a phone's
+ * push alike: `bot` with `needs` is the title. Null for any other cause.
+ */
+export function botAccessEndedCopy({
+  cause,
+  chatTitle,
+  otherBots,
+  service,
+}: HostNotificationBotServicePayload): {
+  readonly bot: string;
+  readonly needs: string;
+  readonly body: string;
+  readonly back: string;
+} | null {
+  if (cause !== "access_ended") return null;
+  const label = connectorProviderLabel(service);
+  return {
+    bot: chatNameOf(chatTitle, null) ?? "Your bot",
+    needs:
+      otherBots === undefined
+        ? " needs you"
+        : ` and ${otherBots} more need you`,
+    body: `${label} access ended`,
+    back: `${label} connected`,
+  };
 }
 
 function botServiceStatus(

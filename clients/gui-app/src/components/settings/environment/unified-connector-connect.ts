@@ -59,12 +59,14 @@ export async function connectUnifiedConnectorService(
               kind: "service",
               row: input.row,
               // It is still connected, so only a Reconnect starts anything.
-              reconnect: connectorApprovalEnded(input.row),
+              reconnect:
+                input.again === true || connectorApprovalEnded(input.row),
             },
       name,
       current: input.current,
       lifetime: input.lifetime,
       refused: (code, _serverId, failed) => input.refused(code, failed),
+      needsBots: true,
     },
     runtime,
   );

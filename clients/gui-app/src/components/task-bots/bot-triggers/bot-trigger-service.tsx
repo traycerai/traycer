@@ -20,12 +20,14 @@ import {
 import {
   allPlacesLabel,
   placeKind,
+  triggerServiceForm,
 } from "@/hooks/bot-triggers/trigger-form-services";
 import {
   useBotTriggerScopeOptions,
   type BotTriggerScopeOption,
   type BotTriggerScopeOptions,
 } from "@/hooks/bot-triggers/use-bot-connector-options";
+import { usePagerDutyPriorities } from "@/hooks/bot-triggers/use-pagerduty-priorities";
 import type { TriggerChange } from "@/hooks/bot-triggers/use-trigger-changes";
 import { useNamedService } from "@/hooks/bot-triggers/use-named-service";
 import {
@@ -41,6 +43,8 @@ function useTriggerDraftScopeEffects(args: {
   readonly provider: string;
   readonly scope: BotTriggerScopeOptions;
   readonly places: readonly BotTriggerScopeOption[];
+  /** A person picks among the places by name, so the list has to be read. */
+  readonly severalPlaces: boolean;
   readonly draftScopeKey: string | null;
   readonly controller: BotTriggersController;
 }): void {
@@ -52,6 +56,7 @@ function useTriggerDraftScopeEffects(args: {
   const blocked =
     draftScopeKey !== null &&
     ((complete && places.length === 0) ||
+      (args.severalPlaces && scope.status !== "ready") ||
       (draftScopeKey !== ALL_SCOPE && scope.status === "unavailable"));
   const onlyPlace =
     draftScopeKey === null && complete && places.length === 1
@@ -172,9 +177,14 @@ function OpenForm(props: {
     change: TriggerChange,
   ) => void;
 }) {
-  const { bot, controller, form, hostId, onChange, service, ...rest } = props;
+  const { bot, controller, form, hostId, onChange, service, ...fields } = props;
   const named = useNamedService(hostId, service);
   const { provider, descriptor } = service;
+  const priorities = usePagerDutyPriorities(
+    { bot, provider, installKey: service.installKey ?? "" },
+    installReady(service),
+  );
+  const rest = { ...fields, priorities };
   const { serviceName } = serviceLabels(service);
   if (form.kind === "new") {
     const { draft, serviceKey } = form;
@@ -188,8 +198,13 @@ function OpenForm(props: {
         placeFixed={false}
         idPrefix={`new-${provider}`}
         controller={controller}
+        saved={[]}
         onRemove={null}
         onScopeKey={(key) => controller.setNewScopeKey(serviceKey, key)}
+        onEverywhere={(next) => {
+          controller.setNewScopeKey(serviceKey, ALL_SCOPE);
+          controller.setNewTriggers(serviceKey, next);
+        }}
         onTriggers={(next) => controller.setNewTriggers(serviceKey, next)}
         onClose={() => controller.setAdding(null)}
       />
@@ -207,6 +222,7 @@ function OpenForm(props: {
       placeFixed={keptMentions(descriptor, binding) !== null}
       idPrefix={binding.id}
       controller={controller}
+      saved={binding.triggers}
       onRemove={
         removal === null
           ? null
@@ -220,6 +236,9 @@ function OpenForm(props: {
             }
       }
       onScopeKey={(scopeKey) => controller.setExisting({ ...draft, scopeKey })}
+      onEverywhere={(triggers) =>
+        controller.setExisting({ ...draft, scopeKey: ALL_SCOPE, triggers })
+      }
       onTriggers={(triggers) => controller.setExisting({ ...draft, triggers })}
       onClose={() => controller.setEditing(null)}
     />
@@ -315,6 +334,7 @@ function useTriggerServiceScope(
     provider: service.provider,
     scope,
     places,
+    severalPlaces: triggerServiceForm(service.provider).shared !== undefined,
     draftScopeKey: newDraft?.scopeKey ?? null,
     controller,
   });

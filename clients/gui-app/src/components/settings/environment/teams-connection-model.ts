@@ -114,6 +114,8 @@ export function teamsUse(
         environmentId,
         installKey: null,
         connectedBy: null,
+        // Only a paused trigger waits for this, and Teams has none.
+        connected: false,
         bots: read.bots,
         more: read.more ?? 0,
       };

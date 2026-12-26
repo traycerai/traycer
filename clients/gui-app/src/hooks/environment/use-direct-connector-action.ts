@@ -86,6 +86,14 @@ export async function invalidateBotConnectorSettings(
   await queries.invalidateQueries({ queryKey: BOT_CONNECTOR_SETTINGS });
 }
 
+/** Starts the same reads again without waiting for what they answer. */
+export async function startBotConnectorReread(
+  queries: QueryClient,
+): Promise<void> {
+  await queries.cancelQueries({ queryKey: BOT_CONNECTOR_SETTINGS });
+  void queries.invalidateQueries({ queryKey: BOT_CONNECTOR_SETTINGS });
+}
+
 export function useDirectConnectorDisconnect() {
   const queries = useQueryClient();
   const press = useCloudSavePress();

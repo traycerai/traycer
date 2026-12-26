@@ -158,6 +158,7 @@ export function TriggerProposalProvider(props: {
       : {
           bot,
           hostId,
+          tabId: surfaceId,
           canEdit,
           publishedCopy: false,
           connect,

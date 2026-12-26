@@ -13,11 +13,14 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import { eventsAfterReplacing } from "@traycer/protocol/environment/connector-trigger-replacement";
+import type { ProposedStart } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import type {
-  ConnectorBindingDetails,
-  ConnectorBindingWrite,
-  ConnectorBotKey,
+import {
+  connectorBindingAllowRequestSchema,
+  type ConnectorBindingDetails,
+  type ConnectorBindingWrite,
+  type ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   liveSignIn,
@@ -48,6 +51,12 @@ import {
   type BotBindingsList,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import {
+  sharedValues,
+  shownDraft,
+  withFiltersShared,
+} from "@/hooks/bot-triggers/shared-trigger-filters";
+import { chosenPlaces } from "@/hooks/bot-triggers/shared-trigger-places";
+import {
   everyListPicked,
   triggerServiceForm,
 } from "@/hooks/bot-triggers/trigger-form-services";
@@ -59,17 +68,18 @@ import {
 import {
   ALL_SCOPE,
   advertisementsFromDescriptors,
-  applyBindingTouch,
   bindingBelongsToCard,
   contentDirty,
   bindingWrite,
   createBindingWrite,
   draftFromBinding,
+  draftTriggers,
   eventBindings,
   installReady,
   isBotKey,
   isIdentifier,
   isMention,
+  retouch,
   touchFromEdit,
   sameTriggers,
   selectionComplete,
@@ -89,12 +99,18 @@ export type NewTriggerDraft = {
   readonly triggers: readonly TriggerDraft[];
   /** The events it opened with, of those the service offers. */
   readonly start: readonly TriggerDraft[];
+  /** What a bot proposed, which its save allows. */
+  readonly proposed?: ProposedStart;
 };
 
 /** The service "Add by hand" opened. A null install matches whichever one Connect brings. */
 export type PickedTriggerService = {
   readonly provider: ConnectorProviderId;
   readonly installKey: string | null;
+};
+
+type ProposedTriggerService = PickedTriggerService & {
+  readonly installKey: string;
 };
 
 /** "Add by hand": closed, listing the services, or open on one of them. */
@@ -139,6 +155,11 @@ export type BotTriggersController = {
   readonly adding: AddingTrigger;
   /** Closes the open form, dropping what it holds. */
   readonly setAdding: (adding: AddingTrigger) => void;
+  /** Opens a new trigger's form on what a bot proposed. */
+  readonly editProposed: (
+    picked: ProposedTriggerService,
+    proposed: ProposedStart,
+  ) => void;
   /** Opens a stored trigger's form in place of any other; null closes it. */
   readonly setEditing: (bindingId: string | null) => void;
   readonly form: OpenTriggerForm | null;
@@ -171,6 +192,11 @@ export type BotTriggersController = {
     triggers: readonly TriggerDraft[],
   ) => void;
   readonly setExisting: (draft: ExistingBindingDraft) => void;
+  /**
+   * Saves the trigger a new form starts with, without opening the form. It
+   * opens where that trigger can't be saved, or is there already.
+   */
+  readonly addAtOnce: (picked: PickedTriggerService) => Promise<void>;
   /**
    * Records that `serviceKey`'s options read answered `not_connected`, or
    * cleared that. Write planning treats the card as disconnected.
@@ -334,6 +360,7 @@ export function useBotTriggers(input: {
     planned,
     setHeld,
   });
+  const form = openForm(draft, read, planned, shown);
   const { canSave, saveBlocked, unsaved } = sectionSaveState({
     allowed,
     ready,
@@ -344,14 +371,20 @@ export function useBotTriggers(input: {
     shown,
     planned,
     scopeUnavailable,
+    placesHoldSave: placesHoldSave(form, scopeUnavailable),
   });
   const update = (change: (current: Held) => Held): void => {
     // What is in the form now is another trigger.
     if (saveFailure === "duplicate") setSaveFailure(null);
     setHeld((current) => change(ownsHeld(current, stamp, viewer.client)));
   };
-  const save = async (): Promise<BotTriggerSaveResult> => {
-    const result = await runSave({
+  const send = (
+    touches: Held["touches"],
+    newDrafts: Held["newDrafts"],
+    rereadsLost: boolean,
+  ): Promise<BotTriggerSaveResult> =>
+    runSave({
+      rereadsLost,
       savingRef,
       saveOwnerRef,
       saveGenerationRef,
@@ -365,16 +398,48 @@ export function useBotTriggers(input: {
       queryClient,
       bot,
       owned: read.owned,
-      touches: draft.touches,
+      touches,
       pruned: draft.pruned,
-      newDrafts: open,
+      newDrafts,
       planned,
       phase: read.phase,
       now,
       newId,
     });
+  const save = async (): Promise<BotTriggerSaveResult> => {
+    const result = await send(draft.touches, open, false);
     void rereadGitlabProjects(queryClient, draft.touches, open);
     return result;
+  };
+  /** Whether the bot has it now. The server can make it and its answer be lost. */
+  const makeAtOnce = async (
+    key: string,
+    start: NewTriggerDraft,
+  ): Promise<boolean> => {
+    if ((await send({}, { [key]: start }, true)) === "saved") return true;
+    const made = hasSameTrigger(
+      listedBindings(queryClient, viewer, bot),
+      start,
+    );
+    if (made) setSaveFailure(null);
+    return made;
+  };
+  const addAtOnce = async (picked: PickedTriggerService): Promise<void> => {
+    if (savingRef.current) return;
+    setSaveFailure(null);
+    const start = Object.entries(draft.newDrafts).find(
+      ([, { provider, installKey }]) =>
+        provider === picked.provider && installKey === picked.installKey,
+    );
+    const landed =
+      start !== undefined &&
+      !hasSameTrigger(read.owned, start[1]) &&
+      (await makeAtOnce(...start));
+    setHeld((current) =>
+      current.stamp === stamp && current.client === viewer.client
+        ? { ...withoutForms(current), adding: landed ? null : picked }
+        : current,
+    );
   };
   const reopen = (change: (closed: Held) => Held): void => {
     setSaveFailure(null);
@@ -393,8 +458,30 @@ export function useBotTriggers(input: {
     refused: isRefused(bindingsQuery.error),
     adding: openedOn(draft.adding, read.visible),
     setAdding: (adding) => reopen((closed) => ({ ...closed, adding })),
-    setEditing: (editing) => reopen((closed) => ({ ...closed, editing })),
-    form: openForm(draft, read, planned, shown),
+    editProposed: (picked, proposed) => {
+      const triggers = withFiltersShared(
+        picked.provider,
+        draftTriggers(picked.provider, proposed.triggers),
+      );
+      reopen((closed) => ({
+        ...closed,
+        adding: picked,
+        newDrafts: {
+          ...closed.newDrafts,
+          [serviceDraftKey(picked.provider, picked.installKey)]: {
+            ...picked,
+            scopeKey: proposed.scopeKey,
+            triggers,
+            start: triggers,
+            proposed,
+          },
+        },
+      }));
+    },
+    setEditing: (editing) =>
+      reopen((closed) => withSharedForm({ ...closed, editing }, read.owned)),
+    addAtOnce,
+    form,
     services: read.visible,
     accessEnded: (service) =>
       servicesForWrites([service], closed).some(({ connected }) => !connected),
@@ -464,6 +551,18 @@ function bindingsSettled(
   return succeeded && !fetching && !invalidated;
 }
 
+function listedBindings(
+  queryClient: QueryClient,
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey | null,
+): readonly ConnectorBindingDetails[] {
+  if (bot === null || !isBotKey(bot)) return [];
+  const list = queryClient.getQueryData<BotBindingsList>(
+    botConnectorQueryKeys.bindings(viewer, bot),
+  );
+  return list?.bindings ?? [];
+}
+
 function bindingReadInvalidated(
   queryClient: QueryClient,
   viewer: BotConnectorViewer,
@@ -525,6 +624,8 @@ type SaveOwner = {
 type SaveFailure = "duplicate" | "other";
 
 type SaveRun = {
+  /** Reads the triggers again when nobody can say whether the write landed. */
+  readonly rereadsLost: boolean;
   readonly savingRef: { current: boolean };
   readonly saveOwnerRef: { current: SaveOwner };
   readonly saveGenerationRef: { current: number };
@@ -673,16 +774,17 @@ function reconcileHeld(
 ): Held {
   const owned = ownsHeld(held, context.stamp, context.client);
   const settled = context.settled && !context.descriptorsFetching;
-  const confirmed =
-    owned.staleConfirm && settled && read.phase === "ready"
-      ? pruneConfirmed(owned, read.owned, context.planned)
-      : owned;
-  const newDrafts = settleNewDrafts(
+  const stopped = owned.staleConfirm && settled && read.phase === "ready";
+  const confirmed = stopped
+    ? pruneConfirmed(owned, read.owned, context.planned)
+    : owned;
+  const drafts = settleNewDrafts(
     confirmed.newDrafts,
     read.visible,
     read.phase,
     settled,
   );
+  const newDrafts = stopped ? replacingAsRead(drafts, read.owned) : drafts;
   if (confirmed === held && newDrafts === held.newDrafts) return held;
   return { ...confirmed, newDrafts };
 }
@@ -847,7 +949,7 @@ function asNewTrigger(
   { provider, installKey, descriptor }: BotTriggerServiceAdvertisement,
 ): Held {
   if (installKey === null) return held;
-  const { scopeKey, triggers } = applyBindingTouch(touch.row, touch);
+  const { scopeKey, triggers } = shownDraft(touch.row, touch);
   const draft: NewTriggerDraft = {
     provider,
     installKey,
@@ -866,6 +968,55 @@ function asNewTrigger(
   };
 }
 
+/**
+ * After a refused save, the open form of a proposal that takes a trigger's
+ * place is about that trigger as it is now. An event it got meanwhile joins
+ * the form, so that the next save drops nothing the form didn't show.
+ */
+function replacingAsRead(
+  drafts: Readonly<Record<string, NewTriggerDraft>>,
+  owned: readonly ConnectorBindingDetails[],
+): Readonly<Record<string, NewTriggerDraft>> {
+  return Object.fromEntries(
+    Object.entries(drafts).map(([key, draft]) => {
+      const { provider, proposed, start, triggers } = draft;
+      const replaces = proposed?.proposal.replaces;
+      if (proposed === undefined || replaces === undefined) return [key, draft];
+      const old = owned.find(({ id }) => id === replaces.bindingId);
+      const shown = new Set(
+        [...start, ...triggers].map((trigger) => trigger.kind),
+      );
+      const [asked] = proposed.triggers;
+      const gained =
+        old === undefined
+          ? []
+          : eventsAfterReplacing(old, { provider, triggers: [asked] }).filter(
+              ({ kind }) => !shown.has(kind),
+            );
+      return [
+        key,
+        {
+          ...draft,
+          triggers: withFiltersShared(provider, [
+            ...triggers,
+            ...gained.map(({ kind }) => ({
+              kind,
+              parameters: (triggers.at(0) ?? asked).parameters,
+            })),
+          ]),
+          proposed: {
+            ...proposed,
+            proposal: {
+              ...proposed.proposal,
+              replaces: old && { bindingId: old.id, updatedAt: old.updatedAt },
+            },
+          },
+        },
+      ];
+    }),
+  );
+}
+
 function activeTouch(
   touches: Readonly<Record<string, BindingTouch>>,
   pruned: Readonly<Record<string, true>>,
@@ -881,7 +1032,7 @@ function shownDrafts(
   pruned: Readonly<Record<string, true>>,
 ): readonly ExistingBindingDraft[] {
   return owned.map((binding) =>
-    applyBindingTouch(binding, activeTouch(touches, pruned, binding.id)),
+    shownDraft(binding, activeTouch(touches, pruned, binding.id)),
   );
 }
 
@@ -906,15 +1057,19 @@ function sectionSaveState(input: {
   readonly shown: readonly ExistingBindingDraft[];
   readonly planned: readonly BotTriggerServiceAdvertisement[];
   readonly scopeUnavailable: Readonly<Record<string, true>>;
+  /** Whether the places of the stored trigger being edited hold Save. */
+  readonly placesHoldSave: boolean;
 }): Pick<BotTriggersController, "canSave" | "saveBlocked"> & {
   /** Whether Save would send something a person set, not only what was laid. */
   readonly unsaved: boolean;
 } {
   const { ready, owned, touches, newDrafts, shown, planned } = input;
-  const scopeRetryBlocking = Object.entries(newDrafts).some(
-    ([key, draft]) =>
-      Object.hasOwn(input.scopeUnavailable, key) && hasNewDraftEdit(draft),
-  );
+  const scopeRetryBlocking =
+    input.placesHoldSave ||
+    Object.entries(newDrafts).some(
+      ([key, draft]) =>
+        Object.hasOwn(input.scopeUnavailable, key) && hasNewDraftEdit(draft),
+    );
   const edited = holdsEdit(touches, newDrafts, ready ? owned : []);
   if (
     !scopeRetryBlocking &&
@@ -926,6 +1081,25 @@ function sectionSaveState(input: {
     return { canSave, saveBlocked: false, unsaved: canSave && edited };
   }
   return { canSave: false, saveBlocked: edited, unsaved: false };
+}
+
+/**
+ * A person picks several places by name, so the list has to be read, and a
+ * trigger holds only so many.
+ */
+function placesHoldSave(
+  form: OpenTriggerForm | null,
+  scopeUnavailable: Readonly<Record<string, true>>,
+): boolean {
+  if (form?.kind !== "edit") return false;
+  const { shared } = triggerServiceForm(form.binding.provider);
+  if (shared === undefined) return false;
+  const { scopeKey, triggers } = form.draft;
+  const places = chosenPlaces(shared, scopeKey, sharedValues(shared, triggers));
+  return (
+    Object.hasOwn(scopeUnavailable, form.serviceKey) ||
+    (places !== null && places.length > shared.places.most)
+  );
 }
 
 /** A row that is not listed may still take its edit, so the edit counts. */
@@ -940,7 +1114,7 @@ function holdsEdit(
       const binding = listed.find((row) => row.id === id);
       return (
         binding === undefined ||
-        contentDirty(applyBindingTouch(binding, touch), binding)
+        contentDirty(shownDraft(binding, touch), binding)
       );
     })
   );
@@ -976,7 +1150,7 @@ function discardUnavailableAction(
     const service = connectedService(services, binding);
     return (
       service === undefined &&
-      contentDirty(applyBindingTouch(binding, held.touches[id]), binding)
+      contentDirty(shownDraft(binding, held.touches[id]), binding)
     );
   });
   const open = openDrafts(held);
@@ -1042,7 +1216,7 @@ function withExistingTouch(
 ): Held {
   const binding = owned.find((item) => item.id === next.bindingId);
   if (binding === undefined) return current;
-  const shown = applyBindingTouch(
+  const shown = shownDraft(
     binding,
     activeTouch(current.touches, current.pruned, next.bindingId),
   );
@@ -1052,7 +1226,12 @@ function withExistingTouch(
   ) {
     return current;
   }
-  const touch = touchFromEdit(draftFromBinding(binding), shown, next);
+  const baseline = draftFromBinding(binding);
+  // An event ticked again takes the form's filters, not the ones it had.
+  const touch =
+    triggerServiceForm(binding.provider).shared === undefined
+      ? touchFromEdit(baseline, shown, next)
+      : retouch(baseline, next);
   if (touch === null) return dropTouch(current, next.bindingId);
   const { id } = binding;
   return {
@@ -1060,6 +1239,23 @@ function withExistingTouch(
     touches: { ...current.touches, [id]: { ...touch, row: binding } },
     pruned: withoutId(current.pruned, id),
   };
+}
+
+/** A form that shows filters once opens with what all the events will store. */
+function withSharedForm(
+  held: Held,
+  owned: readonly ConnectorBindingDetails[],
+): Held {
+  const binding = owned.find((row) => row.id === held.editing);
+  if (binding === undefined) return held;
+  const shown = shownDraft(
+    binding,
+    activeTouch(held.touches, held.pruned, binding.id),
+  );
+  return withExistingTouch(held, owned, {
+    ...shown,
+    triggers: withFiltersShared(binding.provider, shown.triggers),
+  });
 }
 
 function dropTouch(current: Held, bindingId: string): Held {
@@ -1133,11 +1329,33 @@ function hasNewDraftEdit(draft: NewTriggerDraft): boolean {
   return draft.triggers.length > 0;
 }
 
+/** The server refuses a second trigger that listens to the same. */
+function hasSameTrigger(
+  owned: readonly ConnectorBindingDetails[],
+  { provider, installKey, scopeKey, triggers }: NewTriggerDraft,
+): boolean {
+  return owned.some(
+    (row) =>
+      row.provider === provider &&
+      row.installKey === installKey &&
+      row.scopeKey === scopeKey &&
+      row.triggers.some(
+        ({ kind, parameters }) =>
+          triggers.some((trigger) => trigger.kind === kind) &&
+          Object.values(parameters).every(
+            (value) =>
+              value === null || (Array.isArray(value) && value.length === 0),
+          ),
+      ),
+  );
+}
+
 /** Whether a person set something in it, beyond what the form opens with. */
 function newDraftChanged(draft: NewTriggerDraft): boolean {
   return (
     hasNewDraftEdit(draft) &&
-    (!sameTriggers(draft.triggers, draft.start) || draft.scopeKey !== ALL_SCOPE)
+    (!sameTriggers(draft.triggers, draft.start) ||
+      draft.scopeKey !== (draft.proposed?.scopeKey ?? ALL_SCOPE))
   );
 }
 
@@ -1297,7 +1515,7 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
     return outcome;
   } catch (error) {
     const outcome = stopOf(error);
-    await settleStopped(target, outcome, mine);
+    await settleStopped(input, target, outcome, mine);
     if (mine())
       input.setSaveFailure(
         isBotConnectorDuplicate(error) ? "duplicate" : "other",
@@ -1333,6 +1551,7 @@ async function settleWritten(
 
 /** Settles a save a write stopped, rereading what the stop leaves unknown. */
 async function settleStopped(
+  input: SaveRun,
   target: WriteIO,
   outcome: "stale" | "refused" | "unavailable",
   mine: () => boolean,
@@ -1340,7 +1559,7 @@ async function settleStopped(
   if (outcome !== "unavailable") {
     if (mine()) target.setHeld(markStaleConfirm);
     await refreshBotReads(target);
-  } else if (target.cacheBehind.current) {
+  } else if (target.cacheBehind.current || input.rereadsLost) {
     await refreshBindings(target);
   }
 }
@@ -1518,16 +1737,76 @@ async function sendCreates(
 ): Promise<DraftWriteResult> {
   for (const created of creates) {
     if (settledBindingList(io) === null) return "idle";
-    const seen = bindingsSnapshot(io);
-    const answer = await sendBotConnectorCall(
-      io.client,
-      { op: "bindings.create", binding: created.write },
-      io.origin,
-    );
-    holdBindings(io, seen, (list) => withAnswer(list, answer.binding));
+    const { proposed } = created.draft;
+    if (proposed === undefined) {
+      const seen = bindingsSnapshot(io);
+      const answer = await sendBotConnectorCall(
+        io.client,
+        { op: "bindings.create", binding: created.write },
+        io.origin,
+      );
+      holdBindings(io, seen, (list) => withAnswer(list, answer.binding));
+    } else if (!(await allowProposed(io, proposed, created.write)))
+      return "unavailable";
     io.setHeld(retireNewDraft(io.stamp, created.key, created.draft));
   }
   return "saved";
+}
+
+/**
+ * Allows a bot's proposal as the person changed it. The Allow takes one event,
+ * so an edit of the stored trigger brings the others.
+ */
+async function allowProposed(
+  io: WriteIO,
+  { proposal }: ProposedStart,
+  { provider, installKey, scopeKey, triggers }: ConnectorBindingWrite,
+): Promise<boolean> {
+  const [first] = triggers;
+  const write = connectorBindingAllowRequestSchema.safeParse({
+    ...io.bot,
+    ...proposal,
+    installKey,
+    catalogueId: provider,
+    scopeKey,
+    eventKind: first.kind,
+    filters: first.parameters,
+  });
+  if (!write.success) return false;
+  const seen = bindingsSnapshot(io);
+  const { binding, alreadyAdded } = await sendBotConnectorCall(
+    io.client,
+    { op: "bindings.allow", write: write.data },
+    io.origin,
+  );
+  holdBindings(io, seen, (list) => withAnswer(list, binding));
+  // One the bot had already keeps the events it had. Saved again after a lost
+  // answer, the proposal's own trigger is no such one.
+  const had = alreadyAdded && binding.originRef !== proposal.proposalRef;
+  const stored = new Set(binding.triggers.map(({ kind }) => kind));
+  const wanted = [
+    ...triggers,
+    ...(had
+      ? binding.triggers.filter(({ kind }) =>
+          triggers.every((trigger) => trigger.kind !== kind),
+        )
+      : []),
+  ];
+  if (
+    wanted.length === stored.size &&
+    wanted.every(({ kind }) => stored.has(kind))
+  )
+    return true;
+  const content = bindingWrite(binding, scopeKey, wanted);
+  if (content === null) return false;
+  const before = bindingsSnapshot(io);
+  const answer = await sendBotConnectorCall(
+    io.client,
+    { op: "bindings.update", binding: content },
+    io.origin,
+  );
+  holdBindings(io, before, (list) => withAnswer(list, answer.binding));
+  return true;
 }
 
 /** A trigger whose edit landed closes its form. */

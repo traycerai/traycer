@@ -1,10 +1,15 @@
 import { holdChatNotificationPresence } from "@/lib/notifications/notification-presence";
 import { CourierTouchLayer } from "@/components/courier/courier-touch-actions";
+import {
+  NewestConnectionNotesContext,
+  useNewestConnectionNotes,
+} from "@/components/chat/newest-connection-notes";
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   sameUsedReplyNextSteps,
   usedReplyNextSteps,
+  UnsentPersonMessagesContext,
   UsedReplyNextStepsContext,
 } from "@/components/chat/segments/used-reply-next-steps";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
@@ -34,6 +39,7 @@ import {
   sameReaderAnchorPlacements,
   type SavedCourierAnchorBodyInset,
 } from "@/components/chat/chat-reader-anchor";
+import { drawnChatBlock } from "@/components/chat/drawn-chat-block";
 import { useDrawnReplyQuoteReader } from "@/components/chat/drawn-reply-quote";
 import { useChatFindController } from "@/components/chat/use-chat-find-controller";
 import { type ChatMessageActions } from "@/components/chat/chat-message";
@@ -55,7 +61,6 @@ import {
   acceptExhaustedPersistedRestoreFallback,
   chatTimelineRowKeyForBlock,
   createLandingRowLookup,
-  drawnChatBlock,
   CHAT_ARROW_SCROLL_STEP_PX,
   CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
   chatTimelineLocationForMessage,
@@ -305,6 +310,14 @@ import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-ass
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
 import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
+import {
+  joinIncidentsAcrossRows,
+  newestIncidentNews,
+} from "@/components/courier/courier-incidents";
+import {
+  IncidentNewsContext,
+  sameIncidentNews,
+} from "./segments/incident-news";
 import { isLinesOnly } from "@/components/courier/courier-lines";
 import { useCourierExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import {
@@ -2305,16 +2318,26 @@ export function ChatMessages(props: ChatMessagesProps) {
   const [a2aOpenStore] = useState(() => getOrCreateA2AOpenStore(identity));
   // Once per transcript render, and kept by identity while no step's state
   // moves, so a streamed flush re-renders no step.
+  const unsent = use(UnsentPersonMessagesContext);
   const usedNextSteps = useStableValue(
-    useMemo(() => usedReplyNextSteps(props.messages), [props.messages]),
+    useMemo(
+      () => usedReplyNextSteps(props.messages, unsent),
+      [props.messages, unsent],
+    ),
     sameUsedReplyNextSteps,
+  );
+  const incidentNews = useStableValue(
+    useMemo(() => newestIncidentNews(props.messages), [props.messages]),
+    sameIncidentNews,
   );
   return (
     <A2AOpenStoreProvider store={a2aOpenStore}>
       <ChatFindForceStoreProvider tileInstanceId={props.instanceId}>
         <ChatTranscriptProvider value={transcriptIdentity}>
           <UsedReplyNextStepsContext value={usedNextSteps}>
-            <ChatMessagesInner {...props} identity={identity} />
+            <IncidentNewsContext value={incidentNews}>
+              <ChatMessagesInner {...props} identity={identity} />
+            </IncidentNewsContext>
           </UsedReplyNextStepsContext>
         </ChatTranscriptProvider>
       </ChatFindForceStoreProvider>
@@ -3526,17 +3549,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       outsideEvents.get(earlier.id)?.at(-1) ===
         outsideEvents.get(later.id)?.at(-1) &&
       loadedNextToEachOther(earlier, later);
-    const sandboxesJoined = joinSandboxesAcrossRows(
-      shown,
-      (earlier, later) =>
-        (oldHistoryCutNow === null ||
-          !isOldHistoryRow(oldHistoryCutNow, earlier)) &&
-        adjacent(earlier, later),
-    );
+    const adjacentNow = (earlier: ChatMessageModel, later: ChatMessageModel) =>
+      (oldHistoryCutNow === null ||
+        !isOldHistoryRow(oldHistoryCutNow, earlier)) &&
+      adjacent(earlier, later);
+    const sandboxesJoined = joinSandboxesAcrossRows(shown, adjacentNow);
     return {
-      renderedMessages: joinCourierLinesAcrossRows(
-        sandboxesJoined.rows,
-        adjacent,
+      renderedMessages: joinIncidentsAcrossRows(
+        joinCourierLinesAcrossRows(sandboxesJoined.rows, adjacent),
+        adjacentNow,
       ),
       movedSandboxes: sandboxesJoined.moved,
     };
@@ -3847,6 +3868,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     createChatTranscriptRowHeightMemory(),
   );
   const rowSkeleton = transcriptWindow?.skeleton ?? EMPTY_ROW_SKELETON;
+  const connectionNotes = useNewestConnectionNotes(messages, transcriptWindow);
   // The slice of the chat the list holds (`transcript-row-slice.ts`): bounded
   // by the browser's height cap, which a long chat's rows exceed. The mount
   // seats it around the restored row, or at the tail.
@@ -9190,6 +9212,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   // When a newly hydrated row collapses into the last drawn row before it
   // (`joinSandboxesAcrossRows` / `joinCourierLinesAcrossRows` /
+  // `joinIncidentsAcrossRows` /
   // `withoutHiddenRequestAnswers`), `listRows` keeps the same keys so
   // LegendList fires no viewability callback. Re-publish the extended visible
   // range from the committed list's current buffered bounds (or remapped
@@ -9704,6 +9727,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       </BlankPlaceholdersContext>
     </PlaceholderPaintLogContext>
   );
+  const transcript = (
+    <NewestConnectionNotesContext value={connectionNotes}>
+      {timeline}
+    </NewestConnectionNotesContext>
+  );
 
   return (
     <ChatOpenStoreScopeProvider value={instanceId}>
@@ -9761,11 +9789,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                     <CourierThreadProvider rows={chatRows} chatId={taskId}>
                       <CourierUnreadLineReport onChange={setUnreadLine} />
                       <CourierTouchLayer holdView={holdCourierView}>
-                        {timeline}
+                        {transcript}
                       </CourierTouchLayer>
                     </CourierThreadProvider>
                   ) : (
-                    timeline
+                    transcript
                   )}
                   {/* The minimap rail is untappable on touch and its hover-expand
                 never fires; hide it below md and reclaim the right edge.

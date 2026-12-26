@@ -1,5 +1,10 @@
 import { z } from "zod";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+  ConnectorReceivedEvent,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import {
   CONNECTOR_ACCESS_ENDED,
@@ -37,6 +42,9 @@ const CONNECTOR_USER = "u-1";
 /** What is open in every scope the server is asked to count. */
 const OPEN_NOW = 38;
 const SAVED_AT = "2026-12-12T08:30:00.000Z";
+/** What a trigger on every new PagerDuty incident listens to. */
+export const EVERY_INCIDENT =
+  "All services · Incident triggered · High and low urgency";
 
 /** The services whose events the server receives, by the name their install carries. */
 const EVENTS: Readonly<
@@ -154,10 +162,19 @@ export class ConnectorListWorld {
   firstBotName: string | null = null;
   /** What the server also says of each bot, where a scene has it say more. */
   botDetails: Partial<ConnectorUsageBot> = {};
+  /** What a service sent the first bot, where a scene opens that list. */
+  received: ConnectorReceivedEvent[] = [];
+  /** The trigger the page added last, on the bot of that number. */
+  private added: {
+    readonly bot: number;
+    readonly binding: ConnectorBindingDetails;
+  } | null = null;
   /** The name of who connected every service, where a scene gives one. */
   connectedBy: string | null = null;
   /** The bots this person may change, by the names of the bot and its task. */
   editable: readonly (readonly [title: string, taskTitle: string])[] = [];
+  /** What PagerDuty says no to when its webhook is switched on. */
+  webhookRefusal: string | null = null;
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
   differs: string | null = null;
@@ -228,8 +245,13 @@ export class ConnectorListWorld {
 
   /** Sentry ended the connection. Its bots still use it. */
   loseSentry(account: string, bots: number): void {
-    this.connect("sentry", account, bots);
-    this.change("sentry", {
+    this.loseAccess("sentry", account, bots);
+  }
+
+  /** The service `id` ended the connection. Its bots still use it. */
+  loseAccess(id: string, account: string, bots: number): void {
+    this.connect(id, account, bots);
+    this.change(id, {
       events: "disconnected",
       reason: CONNECTOR_ACCESS_ENDED,
     });
@@ -327,26 +349,52 @@ export class ConnectorListWorld {
             })),
           },
         };
-      case "bindings.list":
+      case "bindings.list": {
+        const { added } = this;
+        const mine = added?.binding.botChatId === request.bot.botChatId;
         return {
           kind: "ok",
           answer: {
             op: request.op,
             supportsPause: true,
-            bindings: (this.botDetails.triggers ?? []).map(({ bindingId }) => ({
-              ...request.bot,
-              id: bindingId,
-              environmentId: ENVIRONMENT_ID,
-              provider: "sentry",
-              installKey: this.installKey("sentry"),
-              scopeKey: "all",
-              triggers: [{ kind: "issue.created", parameters: {} }],
-              createdByUserId: "u-1",
-              createdAt: SAVED_AT,
-              updatedAt: SAVED_AT,
-              paused: false,
-              origin: "manual",
-            })),
+            bindings: mine ? [added.binding] : this.bindingsOf(request.bot),
+          },
+        };
+      }
+      case "bindings.state": {
+        const { bindingId, paused } = request.write;
+        const { paused: _paused, ...running } = this.botDetails;
+        this.botDetails = paused ? { ...running, paused } : running;
+        const binding = this.bindingsOf(request.write).find(
+          ({ id }) => id === bindingId,
+        );
+        return binding === undefined
+          ? { kind: "not_found" }
+          : { kind: "ok", answer: { op: request.op, binding } };
+      }
+      case "bindings.create": {
+        const { binding } = request;
+        const bot = this.bots.get(binding.provider) ?? 0;
+        this.added = {
+          bot,
+          binding: { ...binding, paused: false, origin: "manual" },
+        };
+        this.setBots(binding.provider, bot + 1);
+        return {
+          kind: "ok",
+          answer: { op: request.op, binding: this.added.binding },
+        };
+      }
+      case "bindings.remove":
+        this.added = null;
+        this.setBots("pagerduty", (this.bots.get("pagerduty") ?? 1) - 1);
+        return { kind: "ok", answer: { op: request.op } };
+      case "received.list":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            page: { received: this.received, next: null },
           },
         };
       case "counts.list":
@@ -367,6 +415,28 @@ export class ConnectorListWorld {
     }
   }
 
+  /** What `botDetails` says a bot listens to, as its own list has it. */
+  private bindingsOf(bot: ConnectorBotKey): ConnectorBindingDetails[] {
+    const { taskId, botOwnerKey, botChatId } = bot;
+    const { triggers = [], paused } = this.botDetails;
+    return triggers.map(({ bindingId }) => ({
+      taskId,
+      botOwnerKey,
+      botChatId,
+      id: bindingId,
+      environmentId: ENVIRONMENT_ID,
+      provider: "sentry",
+      installKey: this.installKey("sentry"),
+      scopeKey: "all",
+      triggers: [{ kind: "issue.created", parameters: {} }],
+      createdByUserId: "u-1",
+      createdAt: SAVED_AT,
+      updatedAt: SAVED_AT,
+      paused: paused === true,
+      origin: "manual",
+    }));
+  }
+
   private countedBots(count: number) {
     return {
       complete: true as const,
@@ -377,8 +447,15 @@ export class ConnectorListWorld {
         botChatId: `chat-${String(bot)}`,
         title:
           (bot === 0 ? this.firstBotName : null) ??
+          (bot === this.added?.bot ? this.editable[bot][0] : null) ??
           ["Release bot", "Triage bot", "Support bot"][bot % 3],
         ...this.botDetails,
+        ...(bot === this.added?.bot && {
+          lastEvent: null,
+          triggers: [
+            { bindingId: this.added.binding.id, line: EVERY_INCIDENT },
+          ],
+        }),
       })),
     };
   }
@@ -480,6 +557,18 @@ export class ConnectorListWorld {
           approval: undefined,
         });
       }
+      return jsonEnvironmentAnswer({});
+    }
+    if (route === "connector-services/pagerduty/webhook/switch-on") {
+      if (this.webhookRefusal !== null)
+        return {
+          status: 403,
+          text: JSON.stringify({
+            code: "connector_provider_refused",
+            reason: this.webhookRefusal,
+          }),
+        };
+      this.change("pagerduty", { reason: null });
       return jsonEnvironmentAnswer({});
     }
     if (route === "items/mcp_server")

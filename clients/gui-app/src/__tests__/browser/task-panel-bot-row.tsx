@@ -91,6 +91,7 @@ import {
 } from "@/hooks/epic/task-shared-reads-context";
 import type { EpicCollaboratorView } from "@/hooks/epics/use-epic-collaborators-query";
 import { createPageQueryClient } from "./page-query-client";
+import { pagerDutyTriggerAnswers } from "./pagerduty-trigger-world";
 import { signInTriggerRunner, triggerFormWorld } from "./trigger-form-world";
 
 /**
@@ -1426,23 +1427,33 @@ const PEOPLE: SharedTaskCollaborators = {
   },
 };
 
-/** `&settings-triggers=<scene>` gives the bot Sentry triggers, see the world. */
+/** `&settings-triggers=<scene>` gives the bot Sentry or PagerDuty triggers, see their worlds. */
 const SETTINGS_TRIGGERS = PARAMS.get("settings-triggers");
+const TRIGGER_BOT = {
+  taskId: EPIC_ID,
+  botOwnerKey: OWNER_ID,
+  botChatId: IDLE_BOT_ID,
+};
 const TRIGGER_WORLD =
   SETTINGS_TRIGGERS === null
     ? null
     : triggerFormWorld({
         scene: SETTINGS_TRIGGERS,
         long: PARAMS.has("settings-triggers-long"),
-        botKey: {
-          taskId: EPIC_ID,
-          botOwnerKey: OWNER_ID,
-          botChatId: IDLE_BOT_ID,
-        },
+        botKey: TRIGGER_BOT,
         viewerId: VIEWER_ID,
         authorId: OWNER_ID,
         workerId: SETTINGS_WORKER_ID,
       });
+const PAGERDUTY_ANSWER =
+  SETTINGS_TRIGGERS?.startsWith("pagerduty") === true
+    ? pagerDutyTriggerAnswers({
+        scene: SETTINGS_TRIGGERS,
+        botKey: TRIGGER_BOT,
+        viewerId: VIEWER_ID,
+        workerId: SETTINGS_WORKER_ID,
+      })
+    : null;
 /** The Slack rules as the server holds them: the dialog sends each change. */
 let slackBindings: ConnectorBindingDetails[] =
   SETTINGS_CHANNELS === null ? [] : SLACK_BINDINGS;
@@ -1737,10 +1748,11 @@ class FixtureConnectorClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     connectorOperations.push(request.op);
-    const sentry = TRIGGER_WORLD?.answer(request) ?? null;
-    if (sentry !== null) return sentry;
-    const webhooks = answerWebhooks(request);
-    if (webhooks !== null) return webhooks;
+    const answered =
+      PAGERDUTY_ANSWER?.(request) ??
+      TRIGGER_WORLD?.answer(request) ??
+      answerWebhooks(request);
+    if (answered !== null) return answered;
     const answer = discord?.answer(request) ?? connectorAnswer(request);
     if (SETTINGS_SLOW_WRITES && request.op === "channels.update") {
       return new Promise((resolve) => {

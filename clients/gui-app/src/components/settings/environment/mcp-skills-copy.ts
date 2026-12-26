@@ -1,3 +1,4 @@
+import { disconnectedFrom } from "@traycer/protocol/environment/connector-list";
 import type {
   ProviderNativeMutateErrorCode,
   ProviderNativeMutateErrorCodeV15,
@@ -123,17 +124,18 @@ export function disconnectTitle(entry: string): string {
  * that couldn't be read (`bots` null) is never told as none.
  */
 export function disconnectReach(
-  personal: boolean,
-  name: string,
+  { personal, name }: { readonly personal: boolean; readonly name: string },
   entry: string,
+  catalogueId: string | null,
   bots: number | null,
 ): string | null {
   if (bots === 0) return null;
-  if (bots === 1) return `1 bot stops working with ${entry}.`;
-  if (bots !== null) return `${bots} bots stop working with ${entry}.`;
+  const reach = disconnectedFrom(entry, catalogueId);
+  if (bots === 1) return `1 bot stops working with ${reach}.`;
+  if (bots !== null) return `${bots} bots stop working with ${reach}.`;
   return personal
-    ? `Your bots stop working with ${entry}.`
-    : `Bots in ${name} stop working with ${entry}.`;
+    ? `Your bots stop working with ${reach}.`
+    : `Bots in ${name} stop working with ${reach}.`;
 }
 
 export const ADD_BOT_TO_SLACK = "Add a bot to Slack";
