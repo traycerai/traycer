@@ -192,10 +192,9 @@ const AREA_SIGN_COL_OFFSET = 4;
 /**
  * THE ARCHIVE'S PLATE, in tiles: the one civic sign whose room cannot size it.
  *
- * The archive is a door in the outer wall, one tile wide (the count is the
- * whole room), and a one-tile plate can say nothing. Four is what its counter
- * needs at close-up (`Archive · 262` measures 96 px against 102), hung one tile
- * left of the door so the plate is centred over it - to within the half tile an
+ * The archive is a door in the outer wall, one tile wide, and a one-tile plate
+ * can say nothing. Four holds every view's word for it, hung one tile left of
+ * the door so the plate is centred over it - to within the half tile an
  * even span always is. FIVE WOULD REACH THE ENTRANCE: the building's own front
  * door stands two tiles to the archive's left, and a plate across it would read
  * as naming the way out.
@@ -3015,10 +3014,6 @@ function buildCivicRecord(request: CivicRoomRequest): CivicBuild {
       seatIds: seats.map((seat) => seat.seatId),
       floorIndex,
       hostId,
-      // A STOREY HERE IS ONE HOST'S. Every floor this builder makes belongs to
-      // one building, so its rooms count that building's things and nothing
-      // else's.
-      hostScope: "host",
       // WALLED, because `buildCivicRoom` gives every room this builder serves a
       // shell - `buildRoomShell` on the same bounds, walls and door - before the
       // record is made. The shell is why the bounds are 10x9 and 17x7 here
@@ -3194,7 +3189,6 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
       seatIds: [],
       floorIndex,
       hostId: build.hostId,
-      hostScope: "host",
       // OPEN: these bounds are the RECEPTION COUNTER, a piece of furniture
       // standing in the lobby. Its tiles are blocked because a counter is
       // solid, and a painter that read that as a wall would box in the one
@@ -3226,7 +3220,6 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
       seatIds: [],
       floorIndex,
       hostId: build.hostId,
-      hostScope: "host",
       // OPEN: one tile, and that tile is a DOOR in the building's own outer
       // wall. The wall is the building's, not this room's.
       enclosure: "open",

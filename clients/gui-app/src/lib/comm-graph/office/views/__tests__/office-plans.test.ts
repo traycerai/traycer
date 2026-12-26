@@ -370,8 +370,8 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
             ? bounds.chairs
             : 0,
         );
-        // A door with a counter and a counter with a queue. Neither
-        // is a room anybody sits down in.
+        // A door, and a counter with a queue. Neither is a room anybody sits
+        // down in.
         expect(seatsOf("archive")).toBe(0);
         expect(seatsOf("help-desk")).toBe(0);
       }
@@ -435,9 +435,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
         layout.floors
           .flatMap((floor) => floor.civic)
           .map((room) => [room.civicRoomId, 1]),
-      ),
-      archivedByHost: new Map(
-        layout.floors.map((floor) => [floor.hostId, 3] as const),
       ),
     };
     /** Wider than any plate a view hangs: the reading with room to spare. */
@@ -635,7 +632,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
           hostNameById: new Map(),
           civicTally: {
             occupiedByRoom: new Map<string, number>(),
-            archivedByHost: new Map<string | null, number>(),
           },
           projector,
           lod,
@@ -1771,7 +1767,6 @@ describe.each(["floor", "towers", "building"] as const)(
       const mine = wards[0];
       const theirs = wards[1];
       expect(mine.hostId).not.toBe(theirs.hostId);
-      expect(mine.hostScope).toBe("host");
       expect(theirs.seatIds.length).toBeGreaterThan(0);
 
       const mineHost = mine.hostId;

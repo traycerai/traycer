@@ -69,7 +69,6 @@ import { OBLIQUE_FIXTURES } from "../oblique/oblique-painter";
  */
 const NO_CIVIC_COUNTS = {
   occupiedByRoom: new Map<string, number>(),
-  archivedByHost: new Map<string | null, number>(),
 };
 
 /** A stopped clock with motion unreduced: no sign in these cases blinks. */

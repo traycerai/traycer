@@ -1168,9 +1168,6 @@ function buildPlazaCivic(
       seatIds: beds.map((seat) => seat.seatId),
       floorIndex,
       hostId,
-      // ONE PLAZA PER BUILDING. Towers and Building stack a storey per host, so
-      // every room here serves the one whose plaza it stands on.
-      hostScope: "host",
       // OPEN, like everything else on a plaza. The bay is an AREA of the plaza
       // floor, not a building on it: measured at 309 agents its top row is 1 of
       // 17 blocked. What IS blocked down its left is the run of GLASS
@@ -1202,7 +1199,6 @@ function buildPlazaCivic(
       seatIds: [],
       floorIndex,
       hostId,
-      hostScope: "host",
       // OPEN: the counter and the tile the queue stands on.
       enclosure: "open",
       kerbTile: kerbBelow(road, deskDoor.col),
@@ -1232,7 +1228,6 @@ function buildPlazaCivic(
       seatIds: [],
       floorIndex,
       hostId,
-      hostScope: "host",
       // OPEN: one tile, and it is a door in the plaza's edge.
       enclosure: "open",
       // Nobody is collected from the archive.

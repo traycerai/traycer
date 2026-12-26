@@ -7606,7 +7606,6 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
         : new Map([[ward.civicRoomId, args.occupied]]);
     const tally: OfficeCivicTally = {
       occupiedByRoom,
-      archivedByHost: new Map(),
     };
     const drawn = officeSignsToDraw({
       floors: args.layout.floors,

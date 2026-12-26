@@ -564,8 +564,7 @@ export type OfficePodStyle = "glass" | "planters" | "shelves";
  * The help desk and the archive carry no seats. The help desk is the view's
  * existing reception counter wearing this record so that its sign, its name and
  * its kerb come from the same place as the other three; the archive is a door
- * with a counter on it, and a room that kept one crate per archived agent would
- * grow without bound.
+ * that archived agents leave by.
  */
 export interface OfficeCivicRoom {
   /**
@@ -582,7 +581,7 @@ export interface OfficeCivicRoom {
    * Floor groups its rooms once per host; Campus and City build one quarter per
    * partition host; Towers and Building keep one civic plaza per building, with a
    * host-to-building map carrying it across growth; Mission control's hall builds
-   * one set globally, for every host at once (`hostScope: "every-host"`). Nothing
+   * one set globally, for every host at once. Nothing
    * here forbids a producer from wanting TWO rooms of one kind for one host - and
    * the day one does, this id is what it has to extend, with a discriminator that
    * is a fact about the room rather than its rank in a sort.
@@ -637,24 +636,6 @@ export interface OfficeCivicRoom {
   readonly seatIds: ReadonlyArray<string>;
   readonly floorIndex: number;
   readonly hostId: string | null;
-  /**
-   * WHO THIS ROOM SERVES, stated by the plan rather than inferred from
-   * `hostId`.
-   *
-   * `"host"` is a room of one building: its counters count that host's things,
-   * and `hostId` names the host. Every view whose storeys belong to one host
-   * each says this.
-   *
-   * `"every-host"` is a room the whole epic shares - Mission control's hall,
-   * which is ONE floor for every host, so its ward, gallery, dispatch desk and
-   * Records serve all of them. Such a room carries `hostId: null`, and THAT IS
-   * WHY THE SCOPE HAS TO BE A FIELD: `null` already means the unattributed
-   * host, a real host with its own agents and its own archived records, so a
-   * counter reading `null` as "everybody" would report the unattributed host's
-   * count on a shared room and a shared count on the unattributed one. The two
-   * are different answers and only the plan knows which it meant.
-   */
-  readonly hostScope: "host" | "every-host";
   /**
    * Where a vehicle stops for this room - a tile of the floor's `road` - or
    * `null` where nothing drives to it. Carried by the PLAN because the road is
@@ -1437,14 +1418,8 @@ export interface OfficeFrame {
 }
 
 /**
- * WHAT THE CIVIC SIGNS COUNT, as of this moment.
- *
- * Two numbers with two different sources, which is why they travel together
- * rather than being derived where they are read: a room's occupancy is the
- * SEAT BOOK's - it moves when a claim is made or released, and only the book
- * knows - while the archive's tally is the PARTITION's and the statuses', so
- * that it is right on the first frame and at any cursor rather than counting
- * the walk-outs somebody happened to watch.
+ * WHAT THE CIVIC SIGNS COUNT, as of this moment. It is the SEAT BOOK's: it moves
+ * when a claim is made or released, and only the book knows.
  *
  * Outside the frame because a sign is not culled: the frame is built for the
  * view rect, and a counter on a sign two screens away is still the same
@@ -1453,8 +1428,6 @@ export interface OfficeFrame {
 export interface OfficeCivicTally {
   /** Seats taken right now, by `civicRoomId`; a room with none is absent. */
   readonly occupiedByRoom: ReadonlyMap<string, number>;
-  /** Archived records by host, `null` being the unattributed building's own. */
-  readonly archivedByHost: ReadonlyMap<string | null, number>;
 }
 
 /** Center of a tile, in sprite space. */

@@ -212,10 +212,10 @@ const CITY_FOOT_RING_ROWS = 3;
  * `Bus stop` and `Warehouse` are bands for a weaker reason than the hospital's -
  * nothing is promised about either position - and one strong one, the plates.
  *
- * `Warehouse` IS A BAND TOO, and it started out packed. It is a door with
- * a counter, nothing drives to it, and nothing about its position is promised -
- * so the shelf looked like the right place for it, and the plan said so. What
- * the shelf cannot promise is the ROW its plate hangs on. Measured at a thousand
+ * `Warehouse` IS A BAND TOO, and it started out packed. It is a door, nothing
+ * drives to it, and nothing about its position is promised - so the shelf looked
+ * like the right place for it, and the plan said so. What the shelf cannot
+ * promise is the ROW its plate hangs on. Measured at a thousand
  * agents with the warehouse packed: its plate landed one row from the hospital's
  * and the two overprinted by 8.4 px at office zoom, and a shelf placement is not
  * something a population can be chosen to avoid - it is wherever that district's
@@ -1259,9 +1259,6 @@ function buildCityCivic(args: CityCivicArgs): CityCivic {
         .map((seat) => seat.seatId),
       floorIndex,
       hostId,
-      // ONE DISTRICT PER HOST, as Campus's quarter is: a City district is one
-      // host's city, so its rooms count that host's things.
-      hostScope: "host",
       enclosure: "walled",
       // The lane tile beside the ward's own door, one step from it.
       kerbTile: { col: args.bounds.col, row: wardDoor.row },
@@ -1284,7 +1281,6 @@ function buildCityCivic(args: CityCivicArgs): CityCivic {
         .map((seat) => seat.seatId),
       floorIndex,
       hostId,
-      hostScope: "host",
       // OPEN: a shelter and a row of chairs on a pavement. Nothing here is a
       // building, and the tiles the seats stand on are walkable street.
       enclosure: "open",
@@ -1302,7 +1298,6 @@ function buildCityCivic(args: CityCivicArgs): CityCivic {
       seatIds: [],
       floorIndex,
       hostId,
-      hostScope: "host",
       // OPEN: these bounds ARE the reception counter, two tiles of furniture in
       // the middle of an open park.
       enclosure: "open",
@@ -1318,7 +1313,6 @@ function buildCityCivic(args: CityCivicArgs): CityCivic {
       seatIds: [],
       floorIndex,
       hostId,
-      hostScope: "host",
       // WALLED: a shed is a building, and its bounds carry its own back wall.
       enclosure: "walled",
       // Nothing drives to the archive.

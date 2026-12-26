@@ -787,10 +787,6 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
         .map((seat) => seat.seatId),
       floorIndex,
       hostId,
-      // ONE DISTRICT PER HOST. The campus lays a district per host and this
-      // quarter stands inside one of them, so every room here counts that
-      // host's things - the Towers reading, not the hall's.
-      hostScope: "host",
       // WALLED: the ward is a building. Its top row is its back wall at every
       // population - 17 of 17 blocked at 309 - and the aisle down its first
       // column is the way in, which is why the walls it gets are filtered by
@@ -818,7 +814,6 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
         .map((seat) => seat.seatId),
       floorIndex,
       hostId,
-      hostScope: "host",
       // OPEN: a row of benches on the courtyard lawn. Every tile of these
       // bounds is walkable - 0 of 16 blocked at 309 - and there is no structure
       // here to draw. Not the same claim as the desk's below: this one is open
@@ -840,7 +835,6 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
       seatIds: [],
       floorIndex,
       hostId,
-      hostScope: "host",
       // OPEN, AND THIS IS THE ONE THE PAINTER GOT WRONG. These bounds ARE the
       // existing reception counter: two tiles of solid furniture, blocked
       // exactly as a wall is blocked, in the middle of an open gate. Reading
@@ -861,7 +855,6 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
       seatIds: [],
       floorIndex,
       hostId,
-      hostScope: "host",
       // WALLED: the records hut is a building, four by three, with its door on
       // its last row. Top row 4 of 4 blocked; its first column is blocked for
       // the rows BETWEEN the corners and open at the last one, which is the
