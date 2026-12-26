@@ -177,7 +177,7 @@ describe("a just-sent task's opening preview across an account switch", () => {
 
   it("forgets at sign-out the focus a chat's next box was to take", () => {
     const box = document.createElement("div");
-    box.setAttribute("data-restored-chat-composer", CHAT_ID);
+    box.setAttribute("data-opening-chat-composer", CHAT_ID);
     const field = document.createElement("div");
     field.setAttribute("data-composer-editor", "");
     field.tabIndex = 0;

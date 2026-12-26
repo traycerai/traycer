@@ -1,0 +1,496 @@
+import { expect, test, type Page } from "@playwright/test";
+import { fixture, nextFrames } from "./support/fixtures.ts";
+import { installFrameReader } from "./support/painted-frames.ts";
+
+declare global {
+  interface Window {
+    __restoreChat?: {
+      stop: () => void;
+      arrive: () => void;
+      directory: () => void;
+      folders: () => void;
+      models: () => void;
+      present: () => void;
+      bindings: () => void;
+      refuse: () => void;
+      fatal: () => void;
+      claim: () => void;
+      saved: () => string;
+      actions: () => string;
+    };
+  }
+}
+
+function launchCase(variant: string, hold: boolean) {
+  const saved = variant.includes("saved");
+  const typed = variant.includes("typing");
+  const background = variant.includes("background");
+  const url =
+    fixture("chat-unlabelled-closed") +
+    "?restore" +
+    (hold ? "&holdReads&known" : "") +
+    (background ? "&background" : "") +
+    (typed ? "&typed&long" : "") +
+    (saved ? "&saved&holdClaim" : "");
+  let selector = "[data-message-id]";
+  if (typed) selector = '[data-message-id="message-35"]';
+  if (saved) selector = '[data-message-id="message-10"]';
+  return { saved, typed, background, url, selector };
+}
+
+for (const { width, variant, answers } of [
+  { width: 960, variant: "", answers: [] },
+  { width: 390, variant: "", answers: [] },
+  {
+    width: 960,
+    variant: " with delayed model",
+    answers: ["directory", "folders", "models"],
+  },
+  {
+    width: 390,
+    variant: " in a background tab",
+    answers: ["models", "directory", "folders"],
+  },
+  {
+    width: 390,
+    variant: " with wrapped typing",
+    answers: ["models", "folders", "directory"],
+  },
+  {
+    width: 390,
+    variant: " with late typing at a saved position",
+    answers: ["directory", "models", "folders"],
+  },
+] as const) {
+  test(`messages and controls arrive together at ${String(width)}px${variant}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: 740 });
+    const { saved, typed, background, url, selector } = launchCase(
+      variant,
+      answers.length > 0,
+    );
+    await page.goto(url);
+    await page.waitForFunction(() => window.__restoreChat !== undefined);
+    await installFrameReader(page);
+    const film = await page.evaluateHandle((selector) => {
+      const frames: {
+        message: number[] | null;
+        box: number[] | null;
+        controls: string;
+      }[] = [];
+      function bounds(node: Element) {
+        const { left, top, width, height } = node.getBoundingClientRect();
+        return [left, top, width, height];
+      }
+      function visibleRect(selector: string) {
+        const node = document.querySelector(selector);
+        return node?.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+        })
+          ? bounds(node)
+          : null;
+      }
+      window.__inEveryFrame((frame) => {
+        frames[frame - 1] = {
+          message: visibleRect(selector),
+          box: visibleRect("[data-chat-composer] [contenteditable=true]"),
+          controls: Array.from(
+            document.querySelectorAll("[data-chat-composer] button"),
+          )
+            .filter((b) =>
+              b.checkVisibility({
+                opacityProperty: true,
+                visibilityProperty: true,
+              }),
+            )
+            .map((b) =>
+              [
+                b.getAttribute("aria-label") ?? b.textContent,
+                b.matches(":disabled"),
+                ...bounds(b),
+              ].join(","),
+            )
+            .join("|"),
+        };
+      });
+      return frames;
+    }, selector);
+    await nextFrames(page, 12);
+    await page.screenshot({ path: info.outputPath("loading.png") });
+    expect.soft(await page.locator("[contenteditable=true]").count()).toBe(0);
+    await page.evaluate(() => window.__restoreChat?.stop());
+    await nextFrames(page, 5);
+    expect.soft(await page.locator("[contenteditable=true]").count()).toBe(0);
+    const words =
+      "Please check the saved conversation and retry the last operation with the original settings.";
+    if (typed && !saved) await page.keyboard.type(words);
+    await page.evaluate(() => window.__restoreChat?.arrive());
+    if (background) {
+      await nextFrames(page, 8);
+      await expect(page.getByRole("textbox")).toHaveCount(0);
+      await page.evaluate(() => window.__restoreChat?.present());
+    }
+    const message = page.getByText(
+      saved ? "Earlier request 10" : "An earlier message",
+    );
+    await page
+      .locator("[data-message-id]")
+      .first()
+      .waitFor({ state: "attached", timeout: 6000 });
+    if (saved) {
+      await page.keyboard.type(words);
+      await page.evaluate(() => window.__restoreChat?.claim());
+    }
+    await expect(message).toBeVisible({ timeout: 2000 });
+    await page.screenshot({ path: info.outputPath("pending.png") });
+    for (const answer of answers) {
+      await nextFrames(page, 6);
+      await expect(message).toBeVisible();
+      await expect(page.locator("[contenteditable=true]")).toBeVisible();
+      await page.evaluate((key) => window.__restoreChat?.[key](), answer);
+    }
+    await expect(message).toBeVisible();
+    await nextFrames(page, 18);
+    await page.screenshot({ path: info.outputPath("arrived.png") });
+    if (typed) await expect(page.getByRole("textbox")).toHaveText(words);
+    const frames = await film.jsonValue();
+    const last = frames.at(-1);
+    expect(last?.message).toBeTruthy();
+    expect(last?.box).toBeTruthy();
+    if (saved) await expect(message).toBeInViewport();
+    for (const label of [
+      "Sonnet",
+      "Supervised",
+      "This computer",
+      "project",
+      "Send",
+    ])
+      expect(last?.controls).toContain(label);
+    for (const frame of frames) {
+      if (frame.message === null && frame.box === null) continue;
+      expect(frame).toEqual(last);
+    }
+  });
+}
+
+test("a published read-only copy shows its message without an editor", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&copy");
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await installFrameReader(page);
+  const appearances = await page.evaluateHandle(() => {
+    const frames: number[] = [];
+    window.__inEveryFrame((frame) => {
+      if (document.querySelector("[contenteditable=true]")) frames.push(frame);
+    });
+    return frames;
+  });
+  await nextFrames(page, 6);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await expect(page.getByText("An earlier message")).toBeVisible();
+  await nextFrames(page, 12);
+  expect(await appearances.jsonValue()).toEqual([]);
+});
+
+test("a restored empty conversation can open without measuring a message", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&empty");
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await expect(page.getByRole("textbox")).toBeVisible();
+  await expect(page.getByText("Sonnet", { exact: true })).toBeVisible();
+});
+
+test("shows the draft while inherited folders still block Send", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&typed&inherit");
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.keyboard.type("Ready to send");
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  const message = page.getByText("An earlier message");
+  await page
+    .locator("[data-message-id]")
+    .first()
+    .waitFor({ state: "attached", timeout: 6000 });
+  await nextFrames(page, 8);
+  await expect(message).toBeVisible();
+  const box = page.getByRole("textbox");
+  await expect(box).toHaveText("Ready to send");
+  await expect(
+    page.getByRole("button", { name: "Send", exact: true }),
+  ).toBeDisabled();
+  await box.press("Enter");
+  await expect(box).toHaveText("Ready to send");
+  expect(
+    await page.evaluate(() => window.__restoreChat?.actions()),
+  ).not.toContain("send");
+  const folder = page.getByTestId("workspace-summary-trigger");
+  await expect(folder).toHaveAttribute("aria-busy", "true", { timeout: 1000 });
+  await expect(folder).toContainText("Linking folder");
+  await page.evaluate(() => window.__restoreChat?.bindings());
+  await expect(folder).toContainText("project", { timeout: 1000 });
+  await expect(message).toBeVisible();
+  await expect(page.getByRole("textbox")).toHaveText("Ready to send");
+  await expect(
+    page.getByRole("button", { name: "Send", exact: true }),
+  ).toBeEnabled();
+});
+
+test("a terminal refusal before the snapshot saves the text without a box", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&typed");
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.keyboard.type("Keep these words");
+  await page.evaluate(() => window.__restoreChat?.refuse());
+  await expect(
+    page.getByTestId("chat-tile-set-aside-chat-unlabelled-closed"),
+  ).toBeVisible();
+  await expect(page.locator("[contenteditable=true]")).toHaveCount(0);
+  expect(await page.evaluate(() => window.__restoreChat?.saved())).toContain(
+    "Keep these words",
+  );
+});
+
+test("a stream refusal saves typing before the first snapshot without a migration result", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&typed");
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.keyboard.type("Before refusal");
+  await page.evaluate(() => window.__restoreChat?.fatal());
+  await expect(
+    page.getByText(/couldn't be updated to the new version/),
+  ).toBeVisible();
+  await page.keyboard.type("after refusal");
+  expect(await page.evaluate(() => window.__restoreChat?.saved())).toContain(
+    "Before refusal",
+  );
+  expect(
+    await page.evaluate(() => window.__restoreChat?.saved()),
+  ).not.toContain("after refusal");
+});
+test("a late claim never exposes an empty editor ahead of wrapped startup words", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&typed&holdClaim",
+  );
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  const words =
+    "This should wrap across a couple of lines without a blank editor appearing first.";
+  await page.keyboard.type(words);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  const message = page.getByText("An earlier message");
+  await message.waitFor({ state: "attached", timeout: 6000 });
+  await nextFrames(page, 20);
+  await expect(message).toBeHidden({ timeout: 1000 });
+  await expect(page.locator("[contenteditable=true]")).toBeHidden();
+  await page.keyboard.type(" More");
+  await page.evaluate(() => window.__restoreChat?.claim());
+  await expect(message).toBeVisible();
+  await expect(page.getByRole("textbox")).toHaveText(words + " More");
+});
+
+test("a foreign row neither receives the prefix nor holds the live chat", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&typed&foreign");
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.keyboard.type("private prefix");
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await expect(page.getByText("An earlier message")).toBeVisible();
+  await expect(page.getByRole("textbox")).toBeVisible();
+  await expect(page.getByRole("textbox")).not.toContainText("private prefix");
+  expect(
+    await page.evaluate(() => window.__restoreChat?.saved()),
+  ).not.toContain("private prefix");
+});
+
+function holdFrames(page: Page) {
+  return page.evaluateHandle(() => {
+    const original = window.requestAnimationFrame;
+    let playing = false;
+    window.requestAnimationFrame = (callback) => {
+      function frame(time: number) {
+        if (playing) callback(time);
+        else original(frame);
+      }
+      return original(frame);
+    };
+    return () => {
+      window.requestAnimationFrame = original;
+      playing = true;
+    };
+  });
+}
+
+test("one undo removes words typed on either side of a layout wait", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&typed&holdReads",
+  );
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  const resume = await holdFrames(page);
+  await page.keyboard.type("part one");
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  const input = page.locator("[contenteditable=true]");
+  await expect(input).toHaveText("part one");
+  await expect(input).toBeHidden();
+  await page.evaluate(
+    () => new Promise<void>((resolve) => setTimeout(resolve, 570)),
+  );
+  await page.keyboard.type(" and part two");
+  await expect(input).toHaveText("part one and part two");
+  await resume.evaluate((play) => play());
+  await expect(input).toBeVisible();
+  await input.press("Control+z");
+  await expect(input).toHaveText("");
+});
+
+test("both chunks land at the saved caret and undo together", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&typed&holdReads&caret",
+  );
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  const resume = await holdFrames(page);
+  await page.keyboard.type("X");
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  const input = page.locator("[contenteditable=true]");
+  await expect(input).toHaveText("abXcd");
+  await expect(input).toBeHidden();
+  await page.evaluate(
+    () => new Promise<void>((resolve) => setTimeout(resolve, 570)),
+  );
+  await page.keyboard.type("Y");
+  await expect(input).toHaveText("abXYcd");
+  await resume.evaluate((play) => play());
+  await expect(input).toBeVisible();
+  await input.press("Control+z");
+  await expect(input).toHaveText("abcd");
+});
+
+for (const action of ["click", "Enter", "control"]) {
+  test(
+    "uses saved settings for " + action + " with the model list stalled",
+    async ({ page }, info) => {
+      await page.goto(
+        fixture("chat-unlabelled-closed") +
+          "?restore&typed&personal" +
+          (action === "control" ? "" : "&holdReads"),
+      );
+      await page.waitForFunction(() => window.__restoreChat !== undefined);
+      await page.keyboard.type("Keep my settings");
+      await page.evaluate(() => window.__restoreChat?.arrive());
+      await expect(page.getByText("An earlier message")).toBeVisible({
+        timeout: 2000,
+      });
+      await page.screenshot({ path: info.outputPath("without-name.png") });
+      await expect(page.locator("[data-chat-composer]")).toContainText(
+        action === "control" ? "Sonnet" : "claude-sonnet-4-5",
+      );
+      if (action === "click")
+        await page
+          .getByRole("button", { name: "Send", exact: true })
+          .click({ timeout: 2200 });
+      else await page.getByRole("textbox").press("Enter");
+      await nextFrames(page, 5);
+      const sent = await page.evaluate(() => window.__restoreChat?.actions());
+      expect(JSON.parse(sent ?? "[]")).toEqual([
+        expect.objectContaining({
+          kind: "send",
+          chatId: "chat-unlabelled-closed",
+          sentFromHostId: "host-unlabelled-closed",
+          worktreeIntent: null,
+          settings: {
+            harnessId: "claude",
+            model: "claude-sonnet-4-5",
+            permissionMode: "supervised",
+            reasoningEffort: "high",
+            serviceTier: "fast",
+            profileId: "personal-account",
+            agentMode: "regular",
+            ultracode: false,
+          },
+        }),
+      ]);
+      expect(sent).toContain("Keep my settings");
+      await page.evaluate(() => window.__restoreChat?.models());
+      await expect(page.locator("[data-chat-composer]")).toContainText(
+        "Sonnet",
+        { timeout: 2000 },
+      );
+      await nextFrames(page, 10);
+      expect(await page.evaluate(() => window.__restoreChat?.actions())).toBe(
+        sent,
+      );
+    },
+  );
+}
+
+for (const variant of ["missing", "longLabel"])
+  test(
+    "the model chip alone changes for " + variant,
+    async ({ page }, info) => {
+      await page.setViewportSize({ width: 390, height: 740 });
+      await page.goto(
+        fixture("chat-unlabelled-closed") +
+          "?restore&typed&holdReads&" +
+          variant,
+      );
+      await page.waitForFunction(() => window.__restoreChat !== undefined);
+      await page.keyboard.type("My saved request");
+      await page.evaluate(() => window.__restoreChat?.arrive());
+      const message = page.getByText("An earlier message");
+      await expect(message).toBeVisible({ timeout: 2000 });
+      const input = page.getByRole("textbox");
+      await expect(input).toHaveText("My saved request");
+      const send = page.getByRole("button", { name: "Send", exact: true });
+      const bounds = () =>
+        Promise.all([
+          message.boundingBox(),
+          input.boundingBox(),
+          send.boundingBox(),
+        ]);
+      const chip = page.locator("[data-chat-composer]");
+      await expect(chip).toContainText(
+        variant === "missing" ? "Select model" : "claude-sonnet-4-5",
+      );
+      const before = await bounds();
+      await page.screenshot({ path: info.outputPath("pending.png") });
+      await page.evaluate(() => {
+        window.__restoreChat?.models();
+        window.__restoreChat?.folders();
+        window.__restoreChat?.directory();
+      });
+      await nextFrames(page, 12);
+      await expect(chip).toContainText(
+        variant === "missing"
+          ? "Sonnet"
+          : "Sonnet with an unusually long provider name",
+      );
+      expect(await bounds()).toEqual(before);
+      await page.screenshot({ path: info.outputPath("settled.png") });
+    },
+  );
+
+test("an explicitly folderless chat has no folder slot", async ({ page }) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&folderless");
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await expect(page.getByText("An earlier message")).toBeVisible();
+  await expect(
+    page
+      .getByTestId("workspace-summary-trigger")
+      .or(page.getByTestId("folder-add")),
+  ).toHaveCount(0, { timeout: 1000 });
+});

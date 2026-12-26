@@ -20,7 +20,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
-} from "@/components/chat/composer/restored-chat-composer";
+} from "@/components/chat/composer/opening-chat-composer";
 import {
   OpeningBotContext,
   useCourierChatSkin,
@@ -39,7 +39,7 @@ import {
   type OpeningRecord,
 } from "@/components/epic-canvas/surface-host/opening-record";
 import type { TileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import {
   holdPendingTaskSelection,
   holdPendingTaskText,
@@ -135,7 +135,7 @@ function OpeningChatDockOwner(
             onSubmitMessage: (input) =>
               queueOpeningFollowUp(chat, input, steerByDefault),
             topSpacing: lineDrawn || queued ? "connected" : "normal",
-            restoredDraft: unsent,
+            openingDraft: unsent,
             sendDisabled: false,
             sendDisabledHint: null,
             sendDisabledNotice: "toast",
@@ -182,10 +182,10 @@ const mayAlwaysEdit = (): boolean => true;
  * in the same editor; a Send that ends without the task takes it back.
  * `undefined` once the create is answered.
  */
-function useUnsentOpeningDraft(epicId: string): RestoredChatDraft | undefined {
+function useUnsentOpeningDraft(epicId: string): OpeningChatDraft | undefined {
   const pending = useTaskCreatePending(epicId);
   const confirmRef = useRef<(() => void) | null>(null);
-  const draft = useMemo<RestoredChatDraft>(
+  const draft = useMemo<OpeningChatDraft>(
     () => ({
       mayEdit: mayAlwaysEdit,
       onConfirmation: (confirm) => {
