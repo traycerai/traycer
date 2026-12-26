@@ -234,6 +234,7 @@ function FailedAttemptRow(props: {
     catalogueId: "gitlab",
     name: GITLAB,
     environment: props.environment,
+    connectorsUrl: null,
   });
   return (
     <PlainRow
@@ -246,6 +247,7 @@ function FailedAttemptRow(props: {
               <CopyMessageButton
                 look="row"
                 message={failure.message}
+                shown={false}
                 label={COPY.copyMessage}
                 describedBy={undefined}
               />

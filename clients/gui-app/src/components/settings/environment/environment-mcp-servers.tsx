@@ -86,7 +86,6 @@ import {
 } from "@traycer/protocol/environment/connector-installs";
 import {
   gitlabAccountsStay,
-  gitlabBotsStop,
   CONNECTOR_LIST_COPY,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
@@ -887,19 +886,6 @@ function disconnectName(
   );
 }
 
-/** The bots that stop, then their accounts that a Disconnect leaves at GitLab. */
-function gitlabDisconnectEffect(
-  bots: number | null,
-  accountsIn: readonly string[],
-  place: string | null,
-): string | null {
-  const stops =
-    gitlabBotsStop(bots, place) ??
-    disconnectReach(place === null, place ?? "", "GitLab", bots);
-  const stays = gitlabAccountsStay(bots, accountsIn);
-  return stays === null ? stops : `${stops} ${stays}`;
-}
-
 function DisconnectServiceDialog(props: {
   readonly disconnect: ServiceDisconnect;
   readonly teams: TeamsListing | null;
@@ -1115,15 +1101,20 @@ function EnvironmentMcpServers({
   const slack = useSlackServiceQuery(usageEnvId);
   const gitlabAccountsIn = useGitlabAccountsIn(usageEnvId);
   const disconnectEffect = (
-    service: EnvironmentConnectorSummary,
-  ): string | null =>
-    service.catalogueId === "gitlab"
-      ? gitlabDisconnectEffect(
-          botsStopping(service, usage)?.length ?? null,
-          gitlabAccountsIn(),
-          personal ? null : name,
-        )
-      : null;
+    catalogueId: string,
+    bots: readonly ConnectorUsageBot[] | null,
+  ): string | null => {
+    if (catalogueId !== "gitlab") return null;
+    const count = bots?.length ?? null;
+    const stops = disconnectReach(
+      { personal, name },
+      "GitLab",
+      catalogueId,
+      count,
+    );
+    const stays = gitlabAccountsStay(count, gitlabAccountsIn());
+    return stays === null ? stops : `${stops} ${stays}`;
+  };
   const github = useGithubConnect(
     services,
     canEdit,
@@ -1417,16 +1408,16 @@ function EnvironmentMcpServers({
           .catch(() => setIssue({ kind: "refused", line: DISCONNECT_FAILED }))
           .finally(release);
       };
-      const words = reach ?? disconnectEffect(service);
+      const bots =
+        reach === null
+          ? listedStopping(service, catalogueId, ownTeams, usage)
+          : null;
       setDisconnect({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pastedServer(server),
         name: disconnectName(catalogueId, withOwnRow(server)),
-        bots:
-          words === null
-            ? listedStopping(service, catalogueId, ownTeams, usage)
-            : null,
-        reach: words,
+        bots,
+        reach: reach ?? disconnectEffect(catalogueId, bots),
         opener,
         send,
       });

@@ -8,7 +8,6 @@ import {
   connectorFailureLine,
   connectorTileParts,
   gitlabAccountsStay,
-  gitlabBotsStop,
   connectRequestMessage,
   sentryAdminMessage,
   shownCommandLine,
@@ -916,22 +915,6 @@ describe("gitlabAccountsStay", () => {
     { title: "no group holds an account", bots: 3, groups: [] },
   ])("says nothing where $title", ({ bots, groups }) => {
     expect(gitlabAccountsStay(bots, groups)).toBeNull();
-  });
-});
-
-describe("gitlabBotsStop", () => {
-  it.each([
-    [3, "Acme", "3 bots in Acme stop working with GitLab."],
-    [1, "Acme", "1 bot in Acme stops working with GitLab."],
-    [3, null, "3 bots stop working with GitLab."],
-    [1, null, "1 bot stops working with GitLab."],
-  ])("says %s bot(s), in %s", (bots, place, line) => {
-    expect(gitlabBotsStop(bots, place)).toBe(line);
-  });
-
-  it.each([0, null])("says nothing for %s bots", (bots) => {
-    expect(gitlabBotsStop(bots, "Acme")).toBeNull();
-    expect(gitlabBotsStop(bots, null)).toBeNull();
   });
 });
 

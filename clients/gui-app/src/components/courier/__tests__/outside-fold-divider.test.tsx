@@ -8,6 +8,7 @@ import type { OutsideFoldHead } from "@/stores/chats/transcript-list-rows";
 const HEAD: OutsideFoldHead = {
   events: ["message-1"],
   label: "PagerDuty · search",
+  number: null,
   count: 1,
   written: false,
   open: false,

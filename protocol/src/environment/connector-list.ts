@@ -146,21 +146,6 @@ function withPlace(line: string, place: string | null): string {
 }
 
 /**
- * How many bots a Disconnect of GitLab stops, and where: `place` is null for
- * the person's own environment. Null where there is no number to say.
- */
-export function gitlabBotsStop(
-  bots: number | null,
-  place: string | null,
-): string | null {
-  if (bots === null || bots === 0) return null;
-  const where = place === null ? "" : ` in ${place}`;
-  return bots === 1
-    ? `1 bot${where} stops working with GitLab.`
-    : `${bots} bots${where} stop working with GitLab.`;
-}
-
-/**
  * What a Disconnect of GitLab leaves there: the bots' accounts, in the root
  * groups `accountsIn` names. Null where no bot has one. `bots` is null while
  * nobody knows how many there are.
