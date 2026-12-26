@@ -9,7 +9,10 @@ import {
   ChunkPacer,
   type OutboundChunkSource,
 } from "@traycer/protocol/host-transport/chunking";
-import { BulkSendWindow } from "@traycer/protocol/host-transport/bulk-send-window";
+import {
+  BulkSendWindow,
+  SESSION_BULK_SEND_WINDOW_LIMITS,
+} from "@traycer/protocol/host-transport/bulk-send-window";
 
 /**
  * Priority scheduler with per-session bulk credits (Architecture §3, audit C2).
@@ -176,7 +179,10 @@ export class PriorityScheduler {
    * negotiated it (`negotiatesPacedCredits`).
    */
   paceBulk(): void {
-    this.bulkWindow = new BulkSendWindow(this.now);
+    this.bulkWindow = new BulkSendWindow(
+      this.now,
+      SESSION_BULK_SEND_WINDOW_LIMITS,
+    );
   }
 
   availableCredits(): number {

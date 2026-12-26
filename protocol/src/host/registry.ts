@@ -768,6 +768,7 @@ import {
   hostFileTransferEnumerateV10,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
+  hostFileTransferReadV10,
   hostOneOffShellRunV10,
   hostResolveRepoPathsV10,
   browserReplReleaseRealmV10,
@@ -12536,6 +12537,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: hostFileTransferOpenV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.fileTransfer.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFileTransferReadV10,
           upgradeFromPreviousVersion: null,
         },
       },

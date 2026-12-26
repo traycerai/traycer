@@ -25,6 +25,7 @@ import {
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
 import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
+import { hostRpcRegistry } from "../../../host/registry";
 import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
   defineStreamRpcContract,
@@ -145,6 +146,7 @@ const rpcRegistry: VersionedRpcRegistry = defineFloorAwareVersionedRpcRegistry(
         downgradePathsFromLatest: {},
       },
     },
+    "host.fileTransfer.read": hostRpcRegistry["host.fileTransfer.read"],
   },
 );
 
@@ -1395,6 +1397,34 @@ describe("RemoteSession relink on an own-leg loss", () => {
     }
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("rejects a batched read before sending a frame to a peer without the method", async () => {
+    const { relay, session } = await readyFixture(LIVE);
+    const { manifest } = relay.openPayloads[0];
+    const method = "host.fileTransfer.read";
+    expect(manifest.optionalRpc[method]).toEqual({ major: 1, minor: 0 });
+    expect(manifest.rpc[method]).toBeUndefined();
+    const leg = relay.currentLeg();
+    const sent = leg.binarySends;
+    await expect(
+      session.sendUnary(
+        method,
+        {
+          epicId: "epic",
+          sourcePath: "/source",
+          reads: [{ relativePath: "file", offset: 0, length: 1 }],
+        },
+        null,
+        null,
+        null,
+        undefined,
+        false,
+        null,
+      ),
+    ).rejects.toMatchObject({ code: "E_HOST_UNSUPPORTED", method });
+    await settleNoise();
+    expect(leg.binarySends).toBe(sent);
   });
 
   describe("entry paths keep the session and claim it back", () => {

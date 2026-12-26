@@ -568,6 +568,77 @@ export const hostFileTransferReadChunkV10 = defineRpcContract({
   responseSchema: hostFileTransferReadChunkResponseSchema,
 });
 
+export const HOST_FILE_TRANSFER_MAX_BATCH_READS = 64;
+export const HOST_FILE_TRANSFER_MAX_BATCH_BYTES = 256 * 1024;
+
+export const hostFileTransferReadRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    sourcePath: z.string().min(1),
+    reads: z
+      .array(
+        z.object({
+          relativePath: z.string(),
+          offset: z.number().int().nonnegative(),
+          length: z
+            .number()
+            .int()
+            .positive()
+            .max(HOST_FILE_TRANSFER_MAX_BATCH_BYTES),
+        }),
+      )
+      .min(1)
+      .max(HOST_FILE_TRANSFER_MAX_BATCH_READS)
+      .refine(
+        (reads) =>
+          reads.reduce((total, read) => total + read.length, 0) <=
+          HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+        { message: "Requested ranges exceed the batch byte limit" },
+      ),
+  }),
+);
+export type HostFileTransferReadRequest = z.infer<
+  typeof hostFileTransferReadRequestSchema
+>;
+
+export const hostFileTransferReadResponseSchema = lazySchema(() =>
+  z.object({
+    // An early answer covers a nonempty prefix of the requested ranges.
+    results: z
+      .array(
+        z.discriminatedUnion("ok", [
+          z.object({
+            ok: z.literal(true),
+            sizeBytes: z.number().int().nonnegative(),
+            pin: z.string().min(1),
+            bytesBase64: z
+              .base64()
+              .max(Math.ceil(HOST_FILE_TRANSFER_MAX_BATCH_BYTES / 3) * 4),
+          }),
+          z.object({
+            ok: z.literal(false),
+            operation: z.enum(["open", "read"]),
+            message: z
+              .string()
+              .max(HOST_FILE_TRANSFER_UNREADABLE_MESSAGE_MAX_LENGTH),
+          }),
+        ]),
+      )
+      .min(1)
+      .max(HOST_FILE_TRANSFER_MAX_BATCH_READS),
+  }),
+);
+export type HostFileTransferReadResponse = z.infer<
+  typeof hostFileTransferReadResponseSchema
+>;
+
+export const hostFileTransferReadV10 = defineRpcContract({
+  method: "host.fileTransfer.read",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostFileTransferReadRequestSchema,
+  responseSchema: hostFileTransferReadResponseSchema,
+});
+
 export const hostFileTransferCloseRequestSchema = lazySchema(() =>
   z.object({
     handleId: z.string().min(1),
