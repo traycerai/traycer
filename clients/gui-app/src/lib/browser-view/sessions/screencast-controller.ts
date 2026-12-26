@@ -1685,6 +1685,8 @@ export function createScreencastController(options: {
   let wordRefusedAt: string | null = null;
   let mirrorReadyToSend = false;
   let lastSentEditSeq = 0;
+  // A refusal rewinds the mirror, but does not confirm the later physical keys.
+  let highestPhysicalEdit = 0;
   // Unanswered on this stream, in the order sent.
   let lettersAhead: LetterAhead[] = [];
   let preserveFieldOnLoss = false;
@@ -3780,6 +3782,7 @@ export function createScreencastController(options: {
     sendUnheld({ kind: "key", identity, frame: { ...key.char, editSeq } });
     sendWireInput(read, inputChannel(read));
     lastSentEditSeq = editSeq;
+    highestPhysicalEdit = Math.max(highestPhysicalEdit, editSeq);
     lettersAhead.push({ key, editSeq, release: null });
   };
 
@@ -4529,10 +4532,13 @@ export function createScreencastController(options: {
       !moved &&
       frame.refusedSeq === null &&
       frame.appliedSeq >= lastSentEditSeq &&
+      frame.appliedSeq >= highestPhysicalEdit &&
       pendingKey === null &&
       fieldMirror.unacknowledged().length === 0
-    )
+    ) {
+      highestPhysicalEdit = 0;
       options.clearTyping?.();
+    }
   };
 
   const noteTextField = (frame: TextField): void => {
@@ -8878,6 +8884,7 @@ export function createScreencastController(options: {
         fieldMirror.expectNewSubscription(lastSentEditSeq);
         mirrorReadyToSend = false;
         lastSentEditSeq = 0;
+        highestPhysicalEdit = 0;
         lettersAhead = [];
       }
       // Both document revisions belong to one subscription, even when
@@ -9003,6 +9010,7 @@ export function createScreencastController(options: {
       if (redials && wasStreamOpen)
         fieldMirror.expectNewSubscription(lastSentEditSeq);
       lastSentEditSeq = 0;
+      highestPhysicalEdit = 0;
       lettersAhead = [];
       // Typing under way on the stream that was lost is retired with its arm.
       // Input made while no stream was open goes once one opens, as if made

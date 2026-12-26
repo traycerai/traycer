@@ -59,4 +59,47 @@ describe("a physical press in a mirrored field", () => {
       expect(freezeTyping).toHaveBeenCalledTimes(mode === "video" ? 1 : 0);
     },
   );
+
+  it("keeps the typing picture when a new field repeats the last applied sequence after refusing an older edit", () => {
+    const clearTyping = vi.fn();
+    const create = controller.createScreencastController;
+    vi.spyOn(controller, "createScreencastController").mockImplementation(
+      (options) =>
+        create({
+          ...options,
+          readNumberedKeys: () => true,
+          freezeTyping: () => ({ segment: 3, negotiationId: 9 }),
+          clearTyping,
+        }),
+    );
+    const mounted = mirroredPhoneOf(field({ sampleSeq: 1 }));
+    mounted.controller.setCaptureMode("video");
+    mounted.setVideoPainting(true);
+    hardLetter(mounted, "a", "KeyA");
+    hardLetter(mounted, "b", "KeyB");
+    hardLetter(mounted, "c", "KeyC");
+    expect(
+      mounted.sent.flatMap((frame) =>
+        frame.kind === "textRead" ? [frame.editSeq] : [],
+      ),
+    ).toEqual([1, 2, 3]);
+
+    const newField = field({
+      documentToken: "document-2",
+      targetToken: "field-2",
+      sampleSeq: 2,
+      appliedSeq: 0,
+    });
+    clearTyping.mockClear();
+    mounted.controller.noteTextField({ ...newField, refusedSeq: 1 });
+    mounted.controller.noteTextField({ ...newField, sampleSeq: 3 });
+    expect(clearTyping).not.toHaveBeenCalled();
+
+    mounted.controller.noteTextField({
+      ...newField,
+      sampleSeq: 4,
+      appliedSeq: 3,
+    });
+    expect(clearTyping).toHaveBeenCalledTimes(1);
+  });
 });
