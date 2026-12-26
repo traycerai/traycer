@@ -275,6 +275,7 @@ export function scene(
     transcriptWindow: null,
     heightCap: null,
     courierSkin: true,
+    teamChat: false,
     visible: true,
     getMessageActions: null,
     tileFind: null,
