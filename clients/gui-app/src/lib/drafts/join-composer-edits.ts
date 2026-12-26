@@ -813,6 +813,48 @@ function aroundDeletion(base: string, left: string, right: string) {
   return { text: left.slice(0, start) + right, start };
 }
 
+// Find the longest suffix of left that starts right. The prefix table
+// keeps a run of repeated words linear even when only the last one differs.
+function sharedEnding(left: string, right: string): number {
+  const limit = Math.min(left.length, right.length);
+  const borders = new Uint32Array(limit);
+  const extend = (length: number, letter: string) => {
+    while (length && right[length] !== letter) length = borders[length - 1];
+    return right[length] === letter ? length + 1 : length;
+  };
+  for (let i = 1; i < limit; i++) {
+    borders[i] = extend(borders[i - 1], right[i]);
+  }
+  let length = 0;
+  for (let i = left.length - limit; i < left.length; i++) {
+    length = extend(length, left[i]);
+  }
+  return length;
+}
+
+function oppositeAdditions(base: string, left: string, right: string) {
+  // Ignore a shared trailing separator only while matching. The right
+  // version supplies it in the result, after the writer's continuation.
+  const tail = base.slice(base.trimEnd().length);
+  const first =
+    tail && left.endsWith(tail) && right.endsWith(tail)
+      ? left.slice(0, -tail.length)
+      : left;
+  const length = sharedEnding(first, right);
+  const start = first.length - length;
+  if (
+    !length ||
+    !/\s/u.test(left.charAt(start - 1)) ||
+    !/^(?:\s|\p{P}(?:\p{P}|\s|$))/u.test(right.slice(length))
+  )
+    return null;
+  const shared = right.slice(0, length);
+  // Matching part of a word or a phrase already in the original is
+  // insufficient evidence that both writers made the same correction.
+  if (!shared.trim() || phraseOffset(base, shared) >= 0) return null;
+  return { text: left.slice(0, start) + right, start };
+}
+
 function plainJoin(base: string, local: string, saved: string) {
   const common = sharedReplacement(base, local, saved);
   if (common) return common;
@@ -820,6 +862,11 @@ function plainJoin(base: string, local: string, saved: string) {
   if (front) return { text: front.text, map: (pos: number) => pos };
   const back = aroundDeletion(base, saved, local);
   if (back) return { text: back.text, map: (pos: number) => pos + back.start };
+  const left = oppositeAdditions(base, local, saved);
+  const right = oppositeAdditions(base, saved, local);
+  if (left && !right) return { text: left.text, map: (pos: number) => pos };
+  if (right && !left)
+    return { text: right.text, map: (pos: number) => pos + right.start };
   if (saved.startsWith(base) || !local.startsWith(base)) return null;
   const suffix = local.slice(base.length);
   if (!/^\p{P}+$/u.test(suffix) || saved.endsWith(suffix)) return null;

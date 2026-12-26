@@ -181,6 +181,10 @@ function joinOverSlot(
         current?.editId === (row.draftEditId ?? null)))
   )
     return row;
+  // A sibling can author exactly the same row. Admit its new stamp without
+  // making the writer project a second revision for an unchanged payload.
+  if (held && jsonValuesEqual({ ...row, draftEditId: held.draftEditId }, held))
+    return row;
   const caret = row.selection;
   const selection =
     isFieldRecord(caret) &&

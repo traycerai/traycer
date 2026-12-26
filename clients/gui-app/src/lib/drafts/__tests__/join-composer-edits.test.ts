@@ -505,3 +505,43 @@ it("keeps the spaces in a replacement phrase after the previous draft was sent",
   );
   expect(plainText(joined.content)).toBe("blue0 blue1");
 });
+
+it.each([
+  ["call Jane", "call John"],
+  ["testing", "test"],
+  ["ask George", "email Alice"],
+  ["old words", "new words"],
+  ["send report", "send send report"],
+])(
+  "keeps both additions at opposite ends of a shared correction to %s",
+  (original, corrected) => {
+    const prefix = "please ";
+    const left = prefix + corrected;
+    const right = corrected + " today";
+    for (const [local, saved, shift] of [
+      [left, right, 0],
+      [right, left, prefix.length],
+    ] as const) {
+      const result = joinComposerEdits(
+        textDoc(original),
+        textDoc(local),
+        caret(3),
+        textDoc(saved),
+      );
+      expect(plainText(result.content)).toBe(left + " today");
+      expect(result.selection).toEqual(caret(3 + shift));
+    }
+  },
+);
+
+it("preserves the formatting around a shared correction with additions at opposite ends", () => {
+  const marked = (text: string) =>
+    doc(`<p>Reference</p><p><strong>${text}</strong></p>`);
+  const result = joinComposerEdits(
+    marked("file one"),
+    marked("file two today"),
+    null,
+    marked("please file two"),
+  );
+  expect(result.content).toEqual(marked("please file two today"));
+});
