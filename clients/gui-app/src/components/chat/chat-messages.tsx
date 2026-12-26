@@ -286,6 +286,7 @@ import {
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { rememberClosedCourierPosition } from "@/stores/epics/canvas/store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
@@ -6397,6 +6398,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (snapshot === null) return;
       if (isLive) return saveChatTabState({ identity, ...snapshot });
       const saved = commitChatTabStateToDurable({ identity, ...snapshot });
+      rememberClosedCourierPosition(instanceId, identity, saved);
       if (snapshot !== mirror)
         rememberClosedReading(
           saved,

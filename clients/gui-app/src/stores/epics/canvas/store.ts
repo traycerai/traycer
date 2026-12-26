@@ -72,9 +72,18 @@ import type {
   DesktopPerWindowStatePatch,
 } from "@/lib/windows/types";
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
-import { evictChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import {
+  evictChatTabState,
+  exactChatTabState,
+  seedChatTabView,
+  type SavedChatTabScrollState,
+} from "@/stores/chats/chat-tab-state-cache";
 import { evictChatTileLoadEpisodes } from "@/stores/chats/chat-tile-load-waits";
-import { evictPendingHydrationRestores } from "@/stores/chats/chat-tab-pending-hydration-restore";
+import {
+  evictPendingHydrationRestores,
+  pendingHydrationRestore,
+  rememberPendingHydrationRestore,
+} from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
 import type { ActivityGroupOpenChoices } from "@/stores/chats/activity-group-open-store-context";
 import {
@@ -105,6 +114,7 @@ import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
 import {
   chatViewTabKeys,
+  chatViewPersistenceIdentity,
   courierTabKey,
   type ChatTabPersistenceIdentity,
 } from "@/stores/chats/chat-tab-persistence-key";
@@ -399,9 +409,12 @@ export interface TabSplitArgs {
 
 export interface ClosedTilePayload {
   readonly node: EpicCanvasTileRef;
-  // Keep choices only for Back, which returns to this exact instance.
-  // A new tile of the same chat must start with its own courier cards.
-  readonly courierCards?: {
+  // Back returns to this exact instance. A new tile of the same chat
+  // starts with its own cards and the shared reading position.
+  readonly courier?: {
+    readonly identity: ChatTabPersistenceIdentity;
+    readonly pending: SavedChatTabScrollState | null;
+    readonly exact: SavedChatTabScrollState | null;
     readonly sentAndReceived: A2AOpenSnapshot | undefined;
     readonly groups: ActivityGroupOpenChoices | undefined;
   };
@@ -1488,6 +1501,57 @@ function pendingCreateForClosedRef(
   return state.pendingCreateArtifactIds.has(ref.id);
 }
 
+function closedCourier(
+  node: EpicCanvasTileRef,
+  epicId: string | undefined,
+): ClosedTilePayload["courier"] {
+  if (node.type !== "chat" || epicId === undefined) return undefined;
+  const identity = chatViewPersistenceIdentity(
+    {
+      tileInstanceId: node.instanceId,
+      chatId: node.id,
+      hostId: node.hostId,
+      epicId,
+    },
+    true,
+  );
+  const sentAndReceived = readA2AChoices(identity.tileInstanceId);
+  const groups = readActivityGroupChoices(identity.tileInstanceId);
+  const pending = pendingHydrationRestore(identity);
+  const exact = exactChatTabState(identity);
+  if (!sentAndReceived && !groups && !pending && !exact) return undefined;
+  return { identity, sentAndReceived, groups, pending, exact };
+}
+
+// The close sweep precedes layout cleanup. Keep the final DOM measurement
+// with the bounded history entry, without reviving an evicted view.
+const finalReading = new WeakMap<
+  NonNullable<ClosedTilePayload["courier"]>,
+  SavedChatTabScrollState
+>();
+
+export function rememberClosedCourierPosition(
+  instanceId: string,
+  identity: ChatTabPersistenceIdentity,
+  place: SavedChatTabScrollState,
+): void {
+  if (identity.tileInstanceId !== courierTabKey(instanceId)) return;
+  for (const entries of Object.values(
+    useEpicCanvasStore.getState().closedTilePayloadsByTabId,
+  )) {
+    const saved = entries?.[instanceId]?.courier;
+    if (
+      saved &&
+      saved.identity.chatId === identity.chatId &&
+      saved.identity.hostId === identity.hostId &&
+      saved.identity.epicId === identity.epicId
+    ) {
+      finalReading.set(saved, place);
+      return;
+    }
+  }
+}
+
 function captureClosedTilePayloads(
   state: EpicCanvasStore,
   tabId: string,
@@ -1509,15 +1573,11 @@ function captureClosedTilePayloads(
   );
   for (const ref of removed) {
     payloads.delete(ref.instanceId);
-    const key = courierTabKey(ref.instanceId);
-    const sentAndReceived = readA2AChoices(key);
-    const groups = readActivityGroupChoices(key);
+    const courier = closedCourier(ref, state.tabsById[tabId]?.epicId);
     payloads.set(ref.instanceId, {
       node: ref,
       pendingCreate: pendingCreateForClosedRef(state, ref),
-      ...(sentAndReceived || groups
-        ? { courierCards: { sentAndReceived, groups } }
-        : {}),
+      ...(courier ? { courier } : {}),
     });
   }
   return {
@@ -1528,19 +1588,22 @@ function captureClosedTilePayloads(
 
 // Seed fresh stores only after a successful placement and before the canvas
 // publishes it. A new instance of this chat has no history payload to read.
-function restoreCourierCards(
+function restoreClosedCourier(
   saved: ClosedTilePayload | undefined,
   node: EpicCanvasTileRef,
 ): void {
   if (
-    !saved?.courierCards ||
+    !saved?.courier ||
     saved.node.type !== "chat" ||
     node.type !== "chat" ||
     node.id !== saved.node.id ||
     node.hostId !== saved.node.hostId
   )
     return;
-  const { sentAndReceived, groups } = saved.courierCards;
+  const { identity, sentAndReceived, groups, pending, exact } = saved.courier;
+  const place = pending ?? finalReading.get(saved.courier) ?? exact;
+  if (place) seedChatTabView(identity, place);
+  if (pending) rememberPendingHydrationRestore(identity, pending);
   const key = courierTabKey(node.instanceId);
   if (sentAndReceived) restoreA2AChoices(key, sentAndReceived);
   if (groups) restoreActivityGroupChoices(key, groups);
@@ -3123,7 +3186,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                 ? state
                 : { closedTilePayloadsByTabId: withoutRestored };
             }
-            restoreCourierCards(restoredPayload, node);
+            restoreClosedCourier(restoredPayload, node);
             const pendingUnchanged =
               pendingCreateArtifactIds === state.pendingCreateArtifactIds &&
               pendingCreateTerminalIdentities ===

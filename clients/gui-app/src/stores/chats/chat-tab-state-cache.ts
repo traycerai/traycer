@@ -550,22 +550,42 @@ export function commitChatTabStateToDurable(
   return anchor;
 }
 
+export function exactChatTabState(
+  identity: ChatTabPersistenceIdentity,
+): SavedChatTabScrollState | null {
+  return readExactReadingPosition(
+    readingPositionIdentityForChat(identity),
+    "chat",
+    isSavedChatTabScrollState,
+  );
+}
+
+// Back restores this instance without moving the shared place another tile
+// may have written while it was closed.
+export function seedChatTabView(
+  identity: ChatTabPersistenceIdentity,
+  place: SavedChatTabScrollState,
+): void {
+  saveReadingPosition(
+    { ...readingPositionIdentityForChat(identity), contentKey: null },
+    "chat",
+    place,
+  );
+}
+
 export function promoteChatTabStateToDurable(
   identity: ChatTabPersistenceIdentity,
 ): void {
   const globalIdentity = readingPositionIdentityForChat(identity);
-  const exact = readExactReadingPosition(
-    globalIdentity,
-    "chat",
-    isSavedChatTabScrollState,
-  );
+  const exact = exactChatTabState(identity);
   if (exact === null) return;
   saveReadingPositionContentFallback(globalIdentity, "chat", exact);
 }
 
 export function evictChatTabState(keys: ReadonlyArray<string>): void {
-  forgetDrawnScreens(chatViewTabKeys(keys));
-  deleteReadingPositionViews(keys);
+  const views = chatViewTabKeys(keys);
+  forgetDrawnScreens(views);
+  deleteReadingPositionViews(views);
 }
 
 export function evictChatTabStateForChat(
