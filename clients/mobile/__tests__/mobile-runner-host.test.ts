@@ -46,6 +46,7 @@ import {
 } from "./connector-return-fixtures";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
 import {
@@ -2605,6 +2606,11 @@ describe("MobileRunnerHost", () => {
       publicKey: remoteS,
       pqPublicKey,
     });
+    const teamComputer: HostListItem = {
+      ...registryRow("team-computer", "connectable", null),
+      kind: "machine",
+      owner: { kind: "team", id: "team-1", name: "Team" },
+    };
     const listing = (row: HostListItem): Promise<HostListFetchResult> =>
       Promise.resolve({ kind: "ok", response: { hosts: [row] } });
     const unreachable = (): Promise<HostListFetchResult> =>
@@ -2614,6 +2620,38 @@ describe("MobileRunnerHost", () => {
         .snapshot()
         .hosts.map((entry) => entry.hostId)
         .sort();
+
+    it.each(["installed app", "dev page"])(
+      "keeps a team computer out of selection when the personal computer goes offline in the %s",
+      async (entry) => {
+        const host =
+          entry === "dev page"
+            ? devFleet([() => listing(teamComputer)])
+            : (
+                await signedInOverRegistry([
+                  registryRow(devEntry.hostId, "connectable", null),
+                  teamComputer,
+                ])
+              ).host;
+        if (entry === "dev page") await host.refreshHostFleet();
+
+        const authority = mountTestSelectionAuthority({
+          hosts: host.selectionFleet.snapshot().hosts,
+          readyComputers: [devEntry.hostId, teamComputer.hostId],
+          authenticatedSessions: true,
+        });
+        expect(authority.snapshot().servingPeer).toEqual({
+          kind: "computer",
+          hostId: devEntry.hostId,
+        });
+
+        authority.goCold(devEntry.hostId);
+        authority.finishReturnDamping();
+
+        expect(authority.hasLiveTransport(teamComputer.hostId)).toBe(true);
+        expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+      },
+    );
 
     it("does not serve a retained keyless remote once its K is held", async () => {
       const host = devFleet([() => listing(remote(null)), unreachable]);

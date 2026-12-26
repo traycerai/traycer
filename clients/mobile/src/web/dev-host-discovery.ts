@@ -171,10 +171,7 @@ export function fleetRowsOf(
             }
           : {}),
         sandbox: isRemoteHostDirectoryEntry(entry) && entry.sandbox !== null,
-        teamOwned:
-          isRemoteHostDirectoryEntry(entry) &&
-          entry.sandbox !== null &&
-          entry.sandbox.ownerTeamId !== null,
+        teamOwned: entry.owner?.kind === "team",
         route: directoryFleetRoute(entry),
       }))
     : null;
