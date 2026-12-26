@@ -62,7 +62,15 @@ import {
   getBasename,
   relativizeToWorkspaceRoot,
 } from "@/lib/path/cross-platform-path";
+import {
+  DROPPED_PATH_ATTR,
+  type DroppedPath,
+} from "@traycer/protocol/common/dropped-path";
 import { MAX_FILE_ATTACHMENTS_PER_MESSAGE } from "@traycer/protocol/common/file-attachment";
+import {
+  readHostNameSnapshot,
+  readLocalHostIdSnapshot,
+} from "@/lib/host/local-host-id-snapshot";
 import {
   fileAttachmentIdentities,
   fileAttachmentIdentity,
@@ -536,8 +544,16 @@ export function composerAttachmentsHoldSend(
   return isAttachmentIngestPending(paste) || draftHasUnconfirmedFile;
 }
 
+/** A path to insert: the text shown, and the file it names. */
+export interface InsertedPath {
+  readonly text: string;
+  readonly droppedPath: DroppedPath | null;
+}
+
 /** Commits resolved paths at the position captured when the paste began. */
-export type PathInsertionCommit = (paths: ReadonlyArray<string>) => boolean;
+export type PathInsertionCommit = (
+  paths: ReadonlyArray<InsertedPath>,
+) => boolean;
 
 /**
  * Non-image paste/drop ingest: resolves every non-image file (and any
@@ -663,11 +679,24 @@ async function resolveUrlPathToPath(
   }
 }
 
-function displayPathForInsertion(
-  path: string,
+/**
+ * The paths as they are inserted: each shown relative to the chat's folder
+ * where it is inside one, and keeping its full path on this computer, which
+ * the agent is told. Without this computer's id only the text goes in.
+ */
+function pathsForInsertion(
+  paths: ReadonlyArray<string>,
   mentionRoots: ReadonlyArray<string>,
-): string {
-  return relativizeToWorkspaceRoot(mentionRoots, path) ?? path;
+): InsertedPath[] {
+  const hostId = readLocalHostIdSnapshot();
+  const hostName = hostId === null ? null : readHostNameSnapshot(hostId);
+  return paths.map((path) => {
+    const text = relativizeToWorkspaceRoot(mentionRoots, path) ?? path;
+    return {
+      text,
+      droppedPath: hostId === null ? null : { hostId, hostName, path, text },
+    };
+  });
 }
 
 function showFilePathResolutionToast(
@@ -768,15 +797,15 @@ async function resolveAndInsertFilePaths(input: {
   const failedNames = unresolved
     .filter((result) => attachUnresolved === null || result.file === null)
     .map((result) => result.name);
-  const displayPaths = resolvedPaths.map((path) =>
-    displayPathForInsertion(path, filePaths.mentionRoots),
-  );
   const reaches = input.stillReaches();
+  const paths = reaches
+    ? pathsForInsertion(resolvedPaths, filePaths.mentionRoots)
+    : [];
   // `commit` returns `false` when the editor was torn down (unmounted or
   // replaced) while this resolution was in flight - skip both the insertion
   // it already skipped internally and the toast, since there's no longer a
   // composer surface for either to land on.
-  if (!commit(reaches ? displayPaths : [])) return;
+  if (!commit(paths)) return;
   if (!reaches) {
     input.reroute();
     return;
@@ -847,10 +876,10 @@ async function resolveAndInsertNativeClipboardFilePaths(input: {
     return;
   }
   const reaches = input.stillReaches();
-  const displayPaths = resolvedPaths.map((path) =>
-    displayPathForInsertion(path, filePaths.mentionRoots),
-  );
-  if (!commit(reaches ? displayPaths : [])) return;
+  const paths = reaches
+    ? pathsForInsertion(resolvedPaths, filePaths.mentionRoots)
+    : [];
+  if (!commit(paths)) return;
   // These paths have no bytes to send to a target that moved meanwhile.
   if (!reaches) input.refuse(resolvedPaths.map(pathDisplayName));
 }
@@ -2061,21 +2090,30 @@ export function insertImageAttachmentsCommand(
   }
 }
 
-function pathSpansContent(paths: ReadonlyArray<string>): Array<{
+function pathSpansContent(
+  paths: ReadonlyArray<InsertedPath>,
+  afterCode: boolean,
+): Array<{
   readonly type: string;
   readonly text: string;
-  readonly marks?: ReadonlyArray<{ readonly type: string }>;
+  readonly marks?: ReadonlyArray<{
+    readonly type: string;
+    readonly attrs: Readonly<Record<string, DroppedPath | null>>;
+  }>;
 }> {
-  const content = paths.flatMap((path, index) => {
-    const span = { type: "text", text: path, marks: [{ type: "code" }] };
-    return index === 0 ? [span] : [{ type: "text", text: " " }, span];
+  const content = paths.flatMap(({ text, droppedPath }, index) => {
+    const attrs = { [DROPPED_PATH_ATTR]: droppedPath };
+    const span = { type: "text", text, marks: [{ type: "code", attrs }] };
+    return index === 0 && !afterCode
+      ? [span]
+      : [{ type: "text", text: " " }, span];
   });
   content.push({ type: "text", text: " " });
   return content;
 }
 
 export interface InsertPathSpansCommandInput {
-  readonly paths: ReadonlyArray<string>;
+  readonly paths: ReadonlyArray<InsertedPath>;
   readonly position: number;
 }
 
@@ -2083,6 +2121,8 @@ export interface InsertPathSpansCommandInput {
  * Inserts resolved paths in one history group at a mapped caret position.
  * Each path is its own inline-code span, separated by plain spaces, followed
  * by a plain trailing space so continued typing resumes outside the code mark.
+ * Right after other inline code a plain space goes first too: joined to that
+ * code, the path would read as part of it.
  */
 export function insertPathSpansCommand(
   editor: Editor,
@@ -2090,6 +2130,8 @@ export function insertPathSpansCommand(
 ): void {
   const { paths, position } = input;
   if (paths.length === 0) return;
+  const { nodeBefore } = editor.state.doc.resolve(position);
+  const afterCode = nodeBefore?.marks.some(({ type }) => type.name === "code");
   let chain = editor
     .chain()
     .command(({ tr }) => {
@@ -2097,7 +2139,9 @@ export function insertPathSpansCommand(
       return true;
     })
     .setTextSelection(position);
-  chain = chain.insertContent(pathSpansContent(paths)).unsetMark("code");
+  chain = chain
+    .insertContent(pathSpansContent(paths, afterCode ?? false))
+    .unsetMark("code");
   chain.run();
   editor.view.dispatch(closeHistory(editor.state.tr));
 }

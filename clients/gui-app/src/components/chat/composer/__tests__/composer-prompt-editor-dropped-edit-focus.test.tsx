@@ -119,7 +119,9 @@ describe("an edit dropped into a box that was not focused", () => {
 
     let focusedDuringCall = false;
     act(() => {
-      handle.beginPathInsertion()?.(["src/app.ts"]);
+      handle.beginPathInsertion()?.([
+        { text: "src/app.ts", droppedPath: null },
+      ]);
       focusedDuringCall = focusIsInEditor();
     });
 

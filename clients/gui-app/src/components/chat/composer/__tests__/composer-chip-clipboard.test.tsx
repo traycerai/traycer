@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
+import type { Transaction } from "@tiptap/pm/state";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer/composer-content-renderer";
@@ -12,6 +13,16 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { composerClipboardTextSerializer } from "@/lib/composer/composer-clipboard";
 import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
 import { chatMention } from "./chat-mention-fixture";
+import {
+  droppedPathAfterCode,
+  droppedPathDocument,
+  DROPPED_PATH_RECORD,
+} from "./dropped-path-test-support";
+
+const DROPPED_PATH = droppedPathDocument(
+  DROPPED_PATH_RECORD,
+  DROPPED_PATH_RECORD.text,
+);
 
 const TINY_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -25,6 +36,82 @@ const editors: Editor[] = [];
 afterEach(() => {
   cleanup();
   editors.splice(0).forEach((editor) => editor.destroy());
+});
+
+describe("a dropped path on the clipboard", () => {
+  it.each(["copy", "cut"] as const)(
+    "carries its record in a %s of the whole path",
+    (operation) => {
+      const editor = editorWith(DROPPED_PATH);
+      editor.commands.setTextSelection({ from: 1, to: 16 });
+      const html = outgoingHtml(editor, operation);
+      expect(html).toContain("data-dropped-path");
+      expect(html).toContain(DROPPED_PATH_RECORD.path);
+    },
+  );
+
+  it.each([
+    {
+      name: "a copy of a part of it",
+      document: DROPPED_PATH,
+      edit: () => {},
+      operation: "copy" as const,
+      selection: { from: 1, to: 5 },
+      copied: "data",
+    },
+    {
+      name: "a cut of a part of it",
+      document: DROPPED_PATH,
+      edit: () => {},
+      operation: "cut" as const,
+      selection: { from: 1, to: 5 },
+      copied: "data",
+    },
+    {
+      name: "a copy while an edit is composed",
+      document: DROPPED_PATH,
+      edit: (editor: Editor) => {
+        compose(editor, (tr) => tr.insertText("x", 6));
+      },
+      operation: "copy" as const,
+      selection: { from: 1, to: 17 },
+      copied: "data/xorders.csv",
+    },
+    {
+      name: "a copy while it is joined to other code",
+      document: droppedPathAfterCode(),
+      edit: (editor: Editor) => {
+        compose(editor, (tr) => tr.delete(4, 5));
+      },
+      operation: "copy" as const,
+      selection: { from: 1, to: 19 },
+      copied: "abc",
+    },
+    {
+      name: "a copy once a composed edit is taken back",
+      document: DROPPED_PATH,
+      edit: (editor: Editor) => {
+        compose(editor, (tr) => tr.insertText("x", 6));
+        compose(editor, (tr) => tr.delete(6, 7));
+      },
+      operation: "copy" as const,
+      selection: { from: 1, to: 16 },
+      copied: "data/orders.csv",
+    },
+  ])(
+    "leaves its record out of $name",
+    ({ document, edit, operation, selection, copied }) => {
+      const editor = editorWith(document);
+      edit(editor);
+      editor.commands.setTextSelection(selection);
+      const html = outgoingHtml(editor, operation);
+      expect(html).toContain(copied);
+      expect(html).not.toContain("data-dropped-path");
+      expect(html).not.toContain(DROPPED_PATH_RECORD.hostId);
+      expect(html).not.toContain("Ava");
+      expect(html).not.toContain(DROPPED_PATH_RECORD.path);
+    },
+  );
 });
 
 describe("sent chip clipboard twins", () => {
@@ -464,6 +551,28 @@ function clipboardData(entries: Readonly<Record<string, string>>) {
     items: [],
     getData: (type: string) => entries[type] ?? "",
   };
+}
+
+function editorWith(document: JsonContent): Editor {
+  const editor = makeEditor(createComposerPickerStore());
+  editor.commands.setContent(document);
+  return editor;
+}
+
+/** An edit as an input method makes it. */
+function compose(editor: Editor, edit: (tr: Transaction) => Transaction): void {
+  editor.view.dispatch(edit(editor.state.tr).setMeta("composition", 1));
+}
+
+/** The HTML that `operation` hands to every other app. */
+function outgoingHtml(editor: Editor, operation: "copy" | "cut"): string {
+  const setData = vi.fn<(type: string, value: string) => void>();
+  fireEvent[operation](editor.view.dom, {
+    clipboardData: { clearData: () => {}, setData },
+  });
+  const html = setData.mock.calls.find(([type]) => type === "text/html");
+  if (html === undefined) throw new Error(`the ${operation} wrote no HTML`);
+  return html[1];
 }
 
 function inlineSummary(content: JsonContent): ReadonlyArray<

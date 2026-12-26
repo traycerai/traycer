@@ -557,7 +557,7 @@ describe("composer paste core - onPaste", () => {
       fileDrops: makeFileDrops({ "notes.txt": ["/repo/notes.txt"] }, {}),
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -580,7 +580,7 @@ describe("composer paste core - onPaste", () => {
       fileDrops: makeFileDrops({ "notes.txt": ["/repo/notes.txt"] }, {}),
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -607,7 +607,7 @@ describe("composer paste core - onPaste", () => {
       fileDrops: makeFileDrops({ "doc.pdf": ["/repo/external/doc.pdf"] }, {}),
       mentionRoots: [],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -633,7 +633,7 @@ describe("composer paste core - onPaste", () => {
       fileDrops: makeFileDrops({ "my-folder": ["/repo/my-folder"] }, {}),
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -661,7 +661,7 @@ describe("composer paste core - onPaste", () => {
       ),
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -695,7 +695,7 @@ describe("composer paste core - onPaste", () => {
       fileDrops,
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -725,7 +725,7 @@ describe("composer paste core - onPaste", () => {
       fileDrops: makeFileDrops({}, {}),
       mentionRoots: [],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -762,7 +762,7 @@ describe("composer paste core - onPaste", () => {
       ),
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -793,7 +793,7 @@ describe("composer paste core - onPaste", () => {
       fileDrops: makeFileDrops({ "notes.txt": ["/repo/notes.txt"] }, {}),
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -829,7 +829,7 @@ describe("composer paste core - onPaste", () => {
       },
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -867,7 +867,7 @@ describe("composer paste core - onPaste", () => {
       },
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -909,7 +909,7 @@ describe("composer paste core - isResolvingFilePaths / attachment pending", () =
       },
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -974,7 +974,7 @@ describe("composer paste core - isResolvingFilePaths / attachment pending", () =
       },
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -1051,7 +1051,7 @@ describe("composer paste core - drag-and-drop", () => {
       fileDrops: makeFileDrops({ "doc.pdf": ["/repo/doc.pdf"] }, {}),
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -1084,7 +1084,7 @@ describe("composer paste core - drag-and-drop", () => {
       ),
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -1113,7 +1113,7 @@ describe("composer paste core - drag-and-drop", () => {
       ),
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };
@@ -1214,7 +1214,7 @@ describe("composer paste core - drag-and-drop", () => {
       },
       mentionRoots: ["/repo"],
       beginPathInsertion: () => (paths) => {
-        if (paths.length > 0) insertPaths(paths);
+        if (paths.length > 0) insertPaths(paths.map((path) => path.text));
         return true;
       },
     };

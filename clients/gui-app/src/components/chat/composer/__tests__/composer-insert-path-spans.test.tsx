@@ -1,4 +1,10 @@
 import { useState } from "react";
+import { Editor } from "@tiptap/core";
+import StarterKit from "@tiptap/starter-kit";
+import {
+  composerDocumentJson,
+  DroppedPathExtension,
+} from "../editor/extensions/dropped-path-extension";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -18,6 +24,11 @@ import {
   createComposerPickerStore,
   type ComposerPickerStore,
 } from "../picker/composer-picker-store";
+import {
+  droppedPathAfterCode,
+  droppedPathDocument,
+  DROPPED_PATH_RECORD,
+} from "./dropped-path-test-support";
 
 afterEach(() => {
   cleanup();
@@ -35,7 +46,17 @@ describe("insertPathSpansCommand via the real composer editor", () => {
     const handleRef = await mountedHandle(undefined);
 
     act(() => {
-      handleRef.current?.beginPathInsertion()?.(["src/app.ts"]);
+      handleRef.current?.beginPathInsertion()?.([
+        {
+          text: "src/app.ts",
+          droppedPath: {
+            hostId: "H1",
+            hostName: "Ava's Mac",
+            path: "/repo/src/app.ts",
+            text: "src/app.ts",
+          },
+        },
+      ]);
     });
 
     expect(pathSpanRuns(handleRef.current)).toEqual([
@@ -44,13 +65,32 @@ describe("insertPathSpansCommand via the real composer editor", () => {
     ]);
     const codeEl = screen.getByText("src/app.ts");
     expect(codeEl.tagName).toBe("CODE");
+    expect(codeEl.getAttribute("title")).toBeNull();
+    expect(
+      handleRef.current?.getJSON().content?.[0]?.content?.[0]?.marks,
+    ).toEqual([
+      {
+        type: "code",
+        attrs: {
+          droppedPath: {
+            hostId: "H1",
+            hostName: "Ava's Mac",
+            path: "/repo/src/app.ts",
+            text: "src/app.ts",
+          },
+        },
+      },
+    ]);
   });
 
   it("inserts multiple paths as separate code spans joined by plain spaces", async () => {
     const handleRef = await mountedHandle(undefined);
 
     act(() => {
-      handleRef.current?.beginPathInsertion()?.(["a.ts", "nested/b.ts"]);
+      handleRef.current?.beginPathInsertion()?.([
+        { text: "a.ts", droppedPath: null },
+        { text: "nested/b.ts", droppedPath: null },
+      ]);
     });
 
     expect(pathSpanRuns(handleRef.current)).toEqual([
@@ -72,7 +112,9 @@ describe("insertPathSpansCommand via the real composer editor", () => {
         from: 2,
         to: 5,
       });
-      handleRef.current?.beginPathInsertion()?.(["src/app.ts"]);
+      handleRef.current?.beginPathInsertion()?.([
+        { text: "src/app.ts", droppedPath: null },
+      ]);
     });
 
     expect(composerText(handleRef.current)).toBe("abcdsrc/app.ts ef");
@@ -98,7 +140,10 @@ describe("insertPathSpansCommand via the real composer editor", () => {
     const before = handleRef.current?.getJSON();
 
     act(() => {
-      handleRef.current?.beginPathInsertion()?.(["a.ts", "b.ts"]);
+      handleRef.current?.beginPathInsertion()?.([
+        { text: "a.ts", droppedPath: null },
+        { text: "b.ts", droppedPath: null },
+      ]);
     });
     expect(handleRef.current?.isEmpty()).toBe(false);
 
@@ -109,6 +154,15 @@ describe("insertPathSpansCommand via the real composer editor", () => {
     // one ProseMirror transaction (one chain().insertContent(...).unsetMark(
     // "code").run() call), not one transaction per span.
     expect(handleRef.current?.getJSON()).toEqual(before);
+  });
+
+  it("saves and reloads dropped-path facts through the composer handle", async () => {
+    const handleRef = await mountedHandle(undefined);
+    const saved = droppedPathDocument(DROPPED_PATH_RECORD, "data/orders.csv");
+
+    act(() => handleRef.current?.setContent(saved, null));
+
+    expect(handleRef.current?.getJSON()).toEqual(saved);
   });
 
   it("inserts a dropped attachment as the same mention node used by @", async () => {
@@ -155,6 +209,238 @@ describe("insertPathSpansCommand via the real composer editor", () => {
       artifactId: "spec-1",
     });
     expect(nodes[1]).toEqual({ type: "text", text: " " });
+  });
+});
+
+describe("dropped-path editor mark lifecycle", () => {
+  it("keeps the path as code in an older editor that does not know the facts", () => {
+    const editor = new Editor({
+      extensions: [StarterKit],
+      content: droppedPathDocument(DROPPED_PATH_RECORD, "data/orders.csv"),
+    });
+    try {
+      expect(editor.getText()).toBe("data/orders.csv");
+      expect(editor.getJSON().content[0].content?.[0]?.marks).toEqual([
+        { type: "code" },
+      ]);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it.each([
+    {
+      name: "one character typed inside the path",
+      edit: (editor: Editor) =>
+        editor.view.dispatch(editor.state.tr.insertText("x", 6)),
+    },
+    {
+      name: "one character deleted from the path",
+      edit: (editor: Editor) =>
+        editor.view.dispatch(editor.state.tr.delete(6, 7)),
+    },
+  ])(
+    "removes facts after $name and undo restores them with the text",
+    ({ edit }) => {
+      const editor = new Editor({
+        extensions: [StarterKit, DroppedPathExtension],
+        content: droppedPathDocument(DROPPED_PATH_RECORD, "data/orders.csv"),
+      });
+      try {
+        edit(editor);
+        expect(editor.getJSON().content[0].content?.[0]?.marks).toEqual([
+          { type: "code", attrs: { droppedPath: null } },
+        ]);
+        expect(
+          composerDocumentJson(editor).content?.[0]?.content?.[0]?.marks,
+        ).toEqual([{ type: "code" }]);
+        expect(editor.commands.undo()).toBe(true);
+        expect(composerDocumentJson(editor)).toEqual(
+          droppedPathDocument(DROPPED_PATH_RECORD, "data/orders.csv"),
+        );
+      } finally {
+        editor.destroy();
+      }
+    },
+  );
+
+  it("does not save facts after an edit carrying composition metadata", () => {
+    const editor = new Editor({
+      extensions: [StarterKit, DroppedPathExtension],
+      content: droppedPathDocument(DROPPED_PATH_RECORD, "data/orders.csv"),
+    });
+    try {
+      editor.view.dispatch(
+        editor.state.tr.insertText("x", 6).setMeta("composition", true),
+      );
+      expect(
+        composerDocumentJson(editor).content?.[0]?.content?.[0]?.marks,
+      ).toEqual([{ type: "code" }]);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("does not save facts of a path that a composed edit joins to other code", () => {
+    const editor = new Editor({
+      extensions: [StarterKit, DroppedPathExtension],
+      content: droppedPathAfterCode(),
+    });
+    try {
+      editor.view.dispatch(
+        editor.state.tr.delete(4, 5).setMeta("composition", true),
+      );
+      expect(editor.getText()).toBe("abcdata/orders.csv");
+      expect(JSON.stringify(composerDocumentJson(editor))).not.toContain(
+        "droppedPath",
+      );
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("does not save facts again once a composed edit is taken back", () => {
+    const editor = new Editor({
+      extensions: [StarterKit, DroppedPathExtension],
+      content: droppedPathDocument(DROPPED_PATH_RECORD, "data/orders.csv"),
+    });
+    try {
+      editor.view.dispatch(
+        editor.state.tr.insertText("x", 6).setMeta("composition", true),
+      );
+      editor.view.dispatch(
+        editor.state.tr.delete(6, 7).setMeta("composition", true),
+      );
+      expect(editor.getText()).toBe("data/orders.csv");
+      expect(
+        composerDocumentJson(editor).content?.[0]?.content?.[0]?.marks,
+      ).toEqual([{ type: "code" }]);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("clears an edited path's facts when the composition ends, and undo restores them", async () => {
+    const secondRecord = {
+      ...DROPPED_PATH_RECORD,
+      path: "/repo/notes.txt",
+      text: "notes.txt",
+    };
+    const [first] = droppedPathDocument(
+      DROPPED_PATH_RECORD,
+      "data/orders.csv",
+    ).content;
+    const [second] = droppedPathDocument(secondRecord, "notes.txt").content;
+    const editor = new Editor({
+      extensions: [StarterKit, DroppedPathExtension],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              ...first.content,
+              { type: "text", text: " " },
+              ...second.content,
+            ],
+          },
+        ],
+      },
+    });
+    try {
+      fireEvent.compositionStart(editor.view.dom);
+      editor.view.dispatch(
+        editor.state.tr.insertText("x", 6).setMeta("composition", true),
+      );
+      fireEvent.compositionEnd(editor.view.dom);
+      await waitFor(() => {
+        const nodes: JsonContent[] = editor.getJSON().content[0]?.content ?? [];
+        expect(
+          nodes.find((node) => node.text === "data/xorders.csv")?.marks,
+        ).toEqual([{ type: "code", attrs: { droppedPath: null } }]);
+        expect(nodes.find((node) => node.text === "notes.txt")?.marks).toEqual([
+          { type: "code", attrs: { droppedPath: secondRecord } },
+        ]);
+      });
+      expect(editor.commands.undo()).toBe(true);
+      expect(editor.getText()).toBe("data/orders.csv notes.txt");
+      const saved = composerDocumentJson(editor).content?.[0]?.content ?? [];
+      expect(
+        saved.find((node) => node.text === "data/orders.csv")?.marks,
+      ).toEqual([
+        { type: "code", attrs: { droppedPath: DROPPED_PATH_RECORD } },
+      ]);
+      expect(saved.find((node) => node.text === "notes.txt")?.marks).toEqual([
+        { type: "code", attrs: { droppedPath: secondRecord } },
+      ]);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("saves hand-typed inline code with no attributes", () => {
+    const editor = new Editor({
+      extensions: [StarterKit, DroppedPathExtension],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: "data/orders.csv",
+                marks: [{ type: "code" }],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    try {
+      expect(
+        composerDocumentJson(editor).content?.[0]?.content?.[0]?.marks,
+      ).toEqual([{ type: "code" }]);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("clears dropped-path facts when the path joins adjacent inline code", () => {
+    const editor = new Editor({
+      extensions: [StarterKit, DroppedPathExtension],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "existing", marks: [{ type: "code" }] },
+              {
+                type: "text",
+                text: "data/orders.csv",
+                marks: [
+                  {
+                    type: "code",
+                    attrs: { droppedPath: DROPPED_PATH_RECORD },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    try {
+      editor.commands.setContent(editor.getJSON());
+      expect(
+        composerDocumentJson(editor).content?.[0]?.content?.map(
+          (node) => node.marks,
+        ),
+      ).toEqual([[{ type: "code" }]]);
+    } finally {
+      editor.destroy();
+    }
   });
 });
 

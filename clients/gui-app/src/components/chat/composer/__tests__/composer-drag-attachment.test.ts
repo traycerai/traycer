@@ -50,6 +50,12 @@ const { peekOpenEpicMock, epicTreeRecordMock, canvasMock } = vi.hoisted(() => ({
   epicTreeRecordMock: vi.fn(),
   canvasMock: vi.fn(),
 }));
+const hostBinding = vi.hoisted(() => ({ current: null as object | null }));
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  getHostBindingSnapshot: () => hostBinding.current,
+}));
 
 vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: { getState: canvasMock },
@@ -106,6 +112,7 @@ beforeEach(() => {
   canvasMock.mockReset();
   canvasMock.mockReturnValue({ canvasByTabId: {} });
   peekOpenEpicMock.mockReturnValue(null);
+  hostBinding.current = null;
 });
 
 function chatRecord(overrides: Partial<ChatProjection>): ChatProjection {
@@ -441,6 +448,8 @@ describe("mentionAttachmentFromDragSource", () => {
       relPath: "src/components/button.tsx",
       absolutePath: "/repo/src/components/button.tsx",
       workspacePath: "/repo",
+      hostId: "host-1",
+      hostName: null,
       label: "button.tsx",
       description: "src/components",
     });
@@ -452,6 +461,8 @@ describe("mentionAttachmentFromDragSource", () => {
       relPath: "src/components/",
       absolutePath: "D:\\repo\\src\\components",
       workspacePath: "D:\\repo",
+      hostId: TARGET_HOST_ID,
+      hostName: null,
       label: "components",
       description: "src",
     });
@@ -1193,8 +1204,19 @@ describe("mentionAttachmentFromDragSource for a workspace file's tab", () => {
   it("gives the path mention the file's row in the Files panel gives", () => {
     holdTask([]);
     holdTab(FILE_REF);
+    hostBinding.current = {
+      directory: {
+        findById: (hostId: string) =>
+          hostId === TARGET_HOST_ID ? { label: "Ava's Mac" } : undefined,
+      },
+    };
     const fromRow = mentionAttachmentFromDragSource(ROW_SOURCE, TARGET);
-    expect(fromRow).toMatchObject({ contextType: "file", path: "src/app.ts" });
+    expect(fromRow).toMatchObject({
+      contextType: "file",
+      path: "src/app.ts",
+      hostId: TARGET_HOST_ID,
+      hostName: "Ava's Mac",
+    });
     expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toEqual(
       fromRow,
     );

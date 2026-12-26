@@ -31,6 +31,10 @@
 
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import {
+  droppedPathDocument,
+  DROPPED_PATH_RECORD,
+} from "../../../common/__tests__/dropped-path-test-support";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   FOCUSED_MENTION_ATTRIBUTES,
@@ -130,12 +134,16 @@ const DECLARED_MENTION_ATTRIBUTES: Readonly<
     path: `${D}:234`,
     relPath: `${S}:975`,
     absolutePath: `${D}:237`,
+    hostId: `${D}:237`,
+    hostName: `${D}:237`,
   },
   folder: {
     id: `${S}:975`,
     path: `${D}:234`,
     relPath: `${S}:975`,
     absolutePath: `${D}:237`,
+    hostId: `${D}:237`,
+    hostName: `${D}:237`,
   },
   worktree: {
     id: `${S}:980`,
@@ -1529,6 +1537,8 @@ describe("focused-rich-text allowlist", () => {
         path: "src/index.ts",
         relPath: "src/index.ts",
         absolutePath: "/repo/src/index.ts",
+        hostId: "H1",
+        hostName: "Ava's Mac",
       },
       expected: {
         contextType: "file",
@@ -1536,6 +1546,8 @@ describe("focused-rich-text allowlist", () => {
         path: "src/index.ts",
         relPath: "src/index.ts",
         absolutePath: "/repo/src/index.ts",
+        hostId: "H1",
+        hostName: "Ava's Mac",
       },
     },
     {
@@ -1545,6 +1557,8 @@ describe("focused-rich-text allowlist", () => {
         path: "src/lib",
         relPath: "src/lib",
         absolutePath: "/repo/src/lib",
+        hostId: "H1",
+        hostName: "Ava's Mac",
       },
       expected: {
         contextType: "folder",
@@ -1552,6 +1566,8 @@ describe("focused-rich-text allowlist", () => {
         path: "src/lib",
         relPath: "src/lib",
         absolutePath: "/repo/src/lib",
+        hostId: "H1",
+        hostName: "Ava's Mac",
       },
     },
     {
@@ -1841,6 +1857,52 @@ describe("focused-rich-text allowlist", () => {
 });
 
 describe("focused-rich-text review regression probes", () => {
+  it("keeps valid dropped-path facts on code and drops malformed facts while keeping code", () => {
+    const validRecord = {
+      ...DROPPED_PATH_RECORD,
+      path: "/repo/a.ts",
+      text: "a.ts",
+    };
+    const validDocument = droppedPathDocument(validRecord, "a.ts");
+    const paragraph = validDocument.content?.[0];
+    if (paragraph === undefined) throw new Error("expected path paragraph");
+    const content: JsonContent = {
+      ...validDocument,
+      content: [
+        {
+          ...paragraph,
+          content: [
+            ...(paragraph.content ?? []),
+            {
+              type: "text",
+              text: "b.ts",
+              marks: [
+                {
+                  type: "code",
+                  attrs: { droppedPath: { hostId: "H1" } },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(richTextCopy(content).content?.[0]?.content).toEqual([
+      {
+        type: "text",
+        text: "a.ts",
+        marks: [
+          {
+            type: "code",
+            attrs: { droppedPath: validRecord },
+          },
+        ],
+      },
+      { type: "text", text: "b.ts", marks: [{ type: "code" }] },
+    ]);
+  });
+
   it("keeps heading and projects unknown wrapper children without leaking hardBreak or attachmentGroup prose", () => {
     const sharedChildren: JsonContent[] = [
       { type: "text", text: "Title" },
