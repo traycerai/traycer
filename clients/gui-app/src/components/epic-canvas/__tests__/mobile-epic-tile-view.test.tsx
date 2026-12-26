@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import "../../../../__tests__/test-browser-apis";
 import {
   act,
@@ -359,6 +360,8 @@ const epicHandleMock = vi.hoisted(() => {
     };
     artifacts: { allIds: never[]; byId: Record<string, never> };
     deletedArtifacts: { allIds: never[]; byId: Record<string, never> };
+    readonly artifactRecordMode: typeof WHOLE_LIST_MODE;
+    readonly artifactRecordDisplayMode: typeof WHOLE_LIST_MODE;
     readonly chatMigration: ChatMigrationSlice;
     readonly chatRetractions: Record<string, never>;
     readonly chatRecordRefs: ChatRecordRefs;
@@ -367,6 +370,12 @@ const epicHandleMock = vi.hoisted(() => {
     artifacts: { allIds: [], byId: {} },
     deletedArtifacts: { allIds: [], byId: {} },
     chatRetractions: {},
+    get artifactRecordMode() {
+      return WHOLE_LIST_MODE;
+    },
+    get artifactRecordDisplayMode() {
+      return WHOLE_LIST_MODE;
+    },
     get chatRecordRefs() {
       return EMPTY_CHAT_RECORD_REFS;
     },

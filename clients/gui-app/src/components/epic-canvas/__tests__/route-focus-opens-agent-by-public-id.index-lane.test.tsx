@@ -1,3 +1,4 @@
+import { sentPlanSince } from "@/stores/epics/artifact-index/test-support/sent-plan";
 import { waitForPinFrame } from "@/stores/epics/artifact-index/test-support/pin-frame";
 import { useEffect, useRef, type ReactNode } from "react";
 import {
@@ -2029,6 +2030,7 @@ describe("a route that names an agent by its public id, on a task read through t
       held();
 
       // The answer stops counting: the pin reads pending again.
+      const beforeHold = lane.session.sentFrames.length;
       act(() => {
         lane.setIndexConfirmed(false);
       });
@@ -2045,9 +2047,15 @@ describe("a route that names an agent by its public id, on a task read through t
       await waitFor(() => {
         expect(holds[1].released).toBe(true);
       });
+      expect(lane.session.sentFrames.slice(beforeHold)).toEqual([]);
+      expect(task.isPinned(session, CHAT_ID)).toBe(true);
+      act(() => lane.setIndexConfirmed(true));
       await waitFor(() => {
         expect(task.isPinned(session, CHAT_ID)).toBe(false);
       });
+      expect(sentPlanSince(lane.session, beforeHold)).toEqual([
+        `unpin ${CHAT_ID}`,
+      ]);
       held();
       expect(holds).toHaveLength(2);
     });

@@ -196,8 +196,8 @@ function reads(): number {
   return sessionReads.length + mocks.tabHostReads.length;
 }
 
-/** The tile first drawn while the task's index is held. */
-async function drawTileInHold() {
+/** A standing task with a page that the tile can ask for. */
+async function openTaskWithPage() {
   rig.lane.upsert([
     placed(
       {
@@ -218,12 +218,23 @@ async function drawTileInHold() {
       getEpicSessionController().readArtifactIndexSession(EPIC_ID),
     ).not.toBeNull(),
   );
+  return view;
+}
+
+function holdIndex(): void {
   act(() => rig.lane.setIndexConfirmed(false));
   expect(
     getEpicSessionController().readArtifactIndexSession(EPIC_ID),
   ).toBeNull();
+}
+
+/** Ask through the same frame the viewer drew before the hold. */
+async function drawTileBeforeHold() {
+  const view = await openTaskWithPage();
   view.rerender(tree(true));
   await screen.findByTestId("sandbox-frame");
+  holdIndex();
+  expect(screen.getByTestId("sandbox-frame")).toBeTruthy();
   const source = mocks.frameSource;
   if (source === null) throw new Error("no frame source");
   return { view, source };
@@ -247,9 +258,29 @@ afterEach(() => {
   mocks.sessionClient = null;
 });
 
+it("keeps a fresh viewer quiet until the task's index stands", async () => {
+  const view = await openTaskWithPage();
+  holdIndex();
+  const beforeHold = rig.lane.session.sentFrames.length;
+
+  view.rerender(tree(true));
+  await settle();
+
+  expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+  expect(rig.lane.session.sentFrames.slice(beforeHold)).toEqual([]);
+
+  act(() => rig.lane.setIndexConfirmed(true));
+
+  await screen.findByTestId("sandbox-frame");
+  const pins = rig.lane.session
+    .sentOfKind("pin")
+    .flatMap((frame) => frame.pins);
+  expect(pins).toEqual([{ artifactId: "page", grade: "content" }]);
+});
+
 describe("a page read asked for while the task's index is held", () => {
   it("waits, then answers that request with one host read", async () => {
-    const { source } = await drawTileInHold();
+    const { source } = await drawTileBeforeHold();
     const asked = askForPage(source, new AbortController().signal);
     await settle();
     expect(asked.outcome()).toBeNull();
@@ -263,7 +294,7 @@ describe("a page read asked for while the task's index is held", () => {
   });
 
   it("ends unavailable without a host read once access is lost", async () => {
-    const { source } = await drawTileInHold();
+    const { source } = await drawTileBeforeHold();
     const asked = askForPage(source, new AbortController().signal);
     await settle();
     expect(asked.outcome()).toBeNull();
@@ -281,7 +312,7 @@ describe("a page read asked for while the task's index is held", () => {
   it.each(["its signal aborts", "the tile goes away"])(
     "makes no host read once %s",
     async (end) => {
-      const { view, source } = await drawTileInHold();
+      const { view, source } = await drawTileBeforeHold();
       const abort = new AbortController();
       const asked = askForPage(source, abort.signal);
       await settle();

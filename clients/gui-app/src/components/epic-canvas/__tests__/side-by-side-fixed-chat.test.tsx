@@ -3,6 +3,10 @@
  * pane and every other pane is drawn as one strip to its right. Over the real
  * surface, canvas and store; only tile bodies and the task's panel are faked.
  */
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
   act,
   cleanup,
@@ -13,7 +17,15 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSurface } from "@/components/epic-tabs/epic-surface";
@@ -49,10 +61,6 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
-}));
-
-vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => null,
 }));
 
 vi.mock("@/providers/epic-session-provider", () => ({
@@ -222,11 +230,24 @@ function open(state: EpicCanvasState): void {
     canvasByTabId: { [TAB_ID]: state },
   });
   showSideBySide();
+  const session = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: "user-1",
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  session.store.setState({
+    artifactRecordMode: WHOLE_LIST_MODE,
+    artifactRecordDisplayMode: WHOLE_LIST_MODE,
+  });
+  onTestFinished(() => session.dispose());
   render(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
         <TabSurfaceActivityProvider activity={{ visible: true, focused: true }}>
-          <EpicSurface epicId={EPIC_ID} tabId={TAB_ID} />
+          <EpicSessionContext value={session}>
+            <EpicSurface epicId={EPIC_ID} tabId={TAB_ID} />
+          </EpicSessionContext>
         </TabSurfaceActivityProvider>
       </TooltipProvider>
     </QueryClientProvider>,

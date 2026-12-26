@@ -745,7 +745,7 @@ function CommentWriteButton(props: {
     <button
       type="button"
       onClick={() =>
-        void mutation.mutateAsync(COMMENT_REQUEST).catch(() => undefined)
+        void mutation.mutateAsync({ ...COMMENT_REQUEST }).catch(() => undefined)
       }
     >
       Create comment
@@ -1650,12 +1650,9 @@ describe("open-session durability status in the connection pill", () => {
         null,
       );
       const registry = registerCloseGate(handle);
-      const dispatched = Promise.withResolvers<void>();
       const answer = Promise.withResolvers<CreateCommentThreadResponse>();
-      const client = poolCommentClient(() => {
-        dispatched.resolve();
-        return answer.promise;
-      });
+      const send = vi.fn(() => answer.promise);
+      const client = poolCommentClient(send);
       signInForCommentWrite();
 
       try {
@@ -1664,10 +1661,10 @@ describe("open-session durability status in the connection pill", () => {
         fireEvent.click(
           await screen.findByRole("button", { name: "Create comment" }),
         );
-        await act(async () => {
-          await dispatched.promise;
+        await waitFor(() => {
+          expect(send).toHaveBeenCalledOnce();
+          expect(pill().getAttribute("aria-label")).toBe("Saving changes");
         });
-        expect(pill().getAttribute("aria-label")).toBe("Saving changes");
 
         if (detach) {
           await act(async () => {

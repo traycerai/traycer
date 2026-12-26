@@ -176,7 +176,10 @@ export function openTaskLanes(
   act(() => {
     session.status.onConnectionStatus("open", null, null, null);
     session.state.onConnectionStatus("open", null, null, null);
-    session.status.onSnapshot(poolStatusLaneSnapshot(epoch), true);
+    session.status.onSnapshot(
+      { ...poolStatusLaneSnapshot(epoch), artifactPair: "state1" },
+      true,
+    );
     session.state.onSnapshot(stateSnapshot(epoch, artifactIds, deletedIds));
   });
 }
