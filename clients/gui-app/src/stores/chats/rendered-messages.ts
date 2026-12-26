@@ -260,17 +260,17 @@ export interface RenderedMessagesInput {
   /**
    * The opening the host's delivery view says is withdrawn, or `null`
    * (`withdrawnMessageDeliveryId`). Its user row, persisted or optimistic, is
-   * hidden once its prompt has been restored to the composer (or the restore
-   * failed or timed out); the host's own removal can trail the view by a round
-   * trip.
+   * hidden once its prompt has been restored to the composer (or a visible
+   * draft-save failure action has taken over); the host's own removal can trail
+   * the view by a round trip.
    */
   readonly withdrawnMessageId: string | null;
   /**
    * The withdrawn opening whose prompt is still being written back into the
    * composer (`useChatMessageDeliveryRestoreDriver`), or `null` once the
-   * restore has landed, failed, or timed out. Keeps the user row on screen
-   * across the asynchronous draft write so no frame shows the prompt missing
-   * from both the transcript and the composer.
+   * restore has landed or a visible draft-save failure action has taken over.
+   * Keeps the user row on screen across the asynchronous draft write so no
+   * frame shows the prompt missing from both the transcript and the composer.
    */
   readonly restoringWithdrawnDelivery?: {
     readonly messageId: string;

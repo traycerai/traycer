@@ -20569,10 +20569,22 @@ function buildChatSessionStore(
           messageId
         ) {
           handledMessageDeliveryIds.add(messageId);
+          if (state.restoringWithdrawnMessageId === messageId) {
+            set({
+              restoringWithdrawnMessageId: null,
+              restoringWithdrawnOrigin: null,
+            });
+          }
           return null;
         }
         if (withdrawn.restore === null) {
           handledMessageDeliveryIds.add(messageId);
+          if (state.restoringWithdrawnMessageId === messageId) {
+            set({
+              restoringWithdrawnMessageId: null,
+              restoringWithdrawnOrigin: null,
+            });
+          }
           return null;
         }
         if (
@@ -20602,7 +20614,7 @@ function buildChatSessionStore(
         const { messageId, content } = restoration;
         if (handledMessageDeliveryIds.has(messageId)) return;
         handledMessageDeliveryIds.add(messageId);
-        releasedDeliveryRestoreHoldIds.add(messageId);
+        releasedDeliveryRestoreHoldIds.delete(messageId);
         // Arm 5 of the class in {@link forgetRefusedContentBlobAcks}: the host
         // can withdraw an opening for bytes it no longer holds
         // (`missingHashes`), and the resend of this prompt must not trust the

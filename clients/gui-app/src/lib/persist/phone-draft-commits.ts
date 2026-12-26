@@ -221,10 +221,6 @@ export class PhoneDraftCommits {
   }
 }
 
-export function hasDisplayedPhoneDraftSaveFailure(): boolean {
-  return displayed !== null;
-}
-
 export function pendingPhoneDraftWrite(
   draftId: string,
 ): Promise<boolean> | null {

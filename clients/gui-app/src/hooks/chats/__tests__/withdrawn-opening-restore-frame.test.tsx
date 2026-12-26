@@ -51,7 +51,7 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import { COMPOSER_DRAFTS_KEY } from "@traycer-clients/shared/draft-entry-operations";
 import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
-import { hasDisplayedPhoneDraftSaveFailure } from "@/lib/persist/phone-draft-commits";
+import { PhoneDraftCommits } from "@/lib/persist/phone-draft-commits";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
   buildAttachmentsFromJSONContent,
@@ -763,7 +763,7 @@ describe("withdrawn opening restore frame handoff", () => {
     expect(renderedIds(view.result.current)).not.toContain(messageId);
   });
 
-  it("(2) keeps the prompt rendered in a real DOM view past 500 ms during a slow lock grant, then settles one copy into the mounted editor", async () => {
+  it("(2) keeps the prompt rendered in a mounted DOM subscriber view past 500 ms during a slow lock grant, then settles one copy into the draft store subscriber", async () => {
     vi.useFakeTimers();
 
     const harness = createHarness(CHAT_ID);
@@ -855,13 +855,26 @@ describe("withdrawn opening restore frame handoff", () => {
     expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
   });
 
-  it("(4a) holds the withdrawn row on a silent pending-image refusal, then merges and drops the row once replaced with a typed draft", async () => {
-    const pendingDraft = pendingInlineImageDraft();
-    useComposerDraftStore.getState().replaceDraft(ADDRESS, pendingDraft, null);
-    await settleRestore();
-
+  it("(4a) holds the withdrawn row on a silent pending-image refusal even when an unrelated writer displays a save failure, then merges and drops the row once replaced with a typed draft", async () => {
     const notices = vi.spyOn(reportableToast, "reportableErrorToast");
+    const unrelatedCommits = new PhoneDraftCommits(
+      () => true,
+      () => undefined,
+    );
     try {
+      unrelatedCommits.deferRecovery(() => undefined, new Set(["other-draft"]));
+      const unrelatedNotice = notices.mock.calls.find(
+        ([message]) => message === "Your draft hasn't been saved.",
+      );
+      expect(unrelatedNotice).toBeDefined();
+      notices.mockClear();
+
+      const pendingDraft = pendingInlineImageDraft();
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(ADDRESS, pendingDraft, null);
+      await settleRestore();
+
       const harness = createHarness(CHAT_ID);
       emitSnapshot(harness.callbacks(), {
         chatId: CHAT_ID,
@@ -883,11 +896,17 @@ describe("withdrawn opening restore frame handoff", () => {
       await settleRestore();
 
       expect(notices).not.toHaveBeenCalled();
-      expect(hasDisplayedPhoneDraftSaveFailure()).toBe(false);
       expect(restorePendingId(harness.handle)).toBe(sent.messageId);
       expect(renderedIds(view.result.current)).toContain(sent.messageId);
       expect(restoredFrames(harness)).toHaveLength(0);
       expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(pendingDraft);
+
+      act(() => clickSaveRetry(unrelatedNotice?.[1]?.action));
+      await settleRestore();
+
+      expect(restorePendingId(harness.handle)).toBe(sent.messageId);
+      expect(renderedIds(view.result.current)).toContain(sent.messageId);
+      expect(restoredFrames(harness)).toHaveLength(0);
 
       const normalDraft = typedDraft("normal draft");
       act(() => {
@@ -905,6 +924,7 @@ describe("withdrawn opening restore frame handoff", () => {
       );
       expect(restoredFrames(harness)).toHaveLength(1);
     } finally {
+      unrelatedCommits.cancel();
       notices.mockRestore();
     }
   });
@@ -951,7 +971,6 @@ describe("withdrawn opening restore frame handoff", () => {
 
       await settleRestore();
 
-      expect(hasDisplayedPhoneDraftSaveFailure()).toBe(true);
       expect(restorePendingId(harness.handle)).toBeNull();
       expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
       expect(
@@ -967,7 +986,6 @@ describe("withdrawn opening restore frame handoff", () => {
       act(() => clickSaveRetry(notice?.[1]?.action));
       await settleRestore();
 
-      expect(hasDisplayedPhoneDraftSaveFailure()).toBe(false);
       expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
       expect(
         harness.handle.store.getState().peekMessageDeliveryRestoration(),
@@ -1123,6 +1141,79 @@ describe("withdrawn opening restore frame handoff", () => {
     expect(restorePendingId(window2.handle)).toBeNull();
     expect(renderedIds(view1.result.current)).not.toContain(sent.messageId);
     expect(renderedIds(view2.result.current)).not.toContain(sent.messageId);
+  });
+
+  it("(e2) clears a delayed-target second window via the persisted restore ack without another host frame or duplicate merge", async () => {
+    const window1 = createHarness(CHAT_ID);
+    const window2 = createHarness(CHAT_ID);
+    emitSnapshot(window1.callbacks(), {
+      chatId: CHAT_ID,
+      messages: [],
+      messageDelivery: null,
+    });
+    emitSnapshot(window2.callbacks(), {
+      chatId: CHAT_ID,
+      messages: [],
+      messageDelivery: null,
+    });
+
+    const view1 = mountRestoreFrameHarness(
+      harnessProps({ handle: window1.handle }),
+    );
+    const view2 = mountRestoreFrameHarness(
+      harnessProps({
+        handle: window2.handle,
+        draftTarget: targetAt(null),
+      }),
+    );
+
+    const sent = sendOpeningPrompt(window1, RESTORED);
+    act(() => {
+      emitMessageDeliveryChanged(
+        window1.callbacks(),
+        CHAT_ID,
+        pendingDelivery(sent.messageId, 1),
+      );
+      emitMessageDeliveryChanged(
+        window2.callbacks(),
+        CHAT_ID,
+        pendingDelivery(sent.messageId, 1),
+      );
+      emitMessageDeliveryChanged(
+        window1.callbacks(),
+        CHAT_ID,
+        withdrawnDelivery(sent.messageId, 2, RESTORED),
+      );
+      emitMessageDeliveryChanged(
+        window2.callbacks(),
+        CHAT_ID,
+        withdrawnDelivery(sent.messageId, 2, RESTORED),
+      );
+    });
+
+    await settleRestore();
+
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    expect(restorePendingId(window1.handle)).toBeNull();
+    expect(restoredFrames(window1)).toHaveLength(1);
+    expect(renderedIds(view1.result.current)).not.toContain(sent.messageId);
+    expect(restorePendingId(window2.handle)).toBe(sent.messageId);
+    expect(renderedIds(view2.result.current)).toContain(sent.messageId);
+
+    view2.rerender(
+      harnessProps({
+        handle: window2.handle,
+        draftTarget: plainRestoreTarget(EPIC_ID, CHAT_ID),
+      }),
+    );
+    await settleRestore();
+
+    expect(
+      window2.handle.store.getState().peekMessageDeliveryRestoration(),
+    ).toBeNull();
+    expect(restorePendingId(window2.handle)).toBeNull();
+    expect(renderedIds(view2.result.current)).not.toContain(sent.messageId);
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
   });
 
   it("(5) preserves custom sender label and transcript ordering between history and queued items across mid-restore removal", async () => {

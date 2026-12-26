@@ -29,7 +29,6 @@ import {
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
-import { hasDisplayedPhoneDraftSaveFailure } from "@/lib/persist/phone-draft-commits";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import {
   messageDeliveryIsFrom,
@@ -278,9 +277,13 @@ export function useChatMessageDeliveryRestoreDriver(
         : restoration.content;
       return mergedIntoDraft(prompt, draft);
     };
+    let recoveryRegistered = false;
+    const onRecovery = (): void => {
+      recoveryRegistered = true;
+    };
     const settle = (result: ComposerDraftRestore): void => {
       if (result === "refused") {
-        if (!desktop && current() && hasDisplayedPhoneDraftSaveFailure()) {
+        if (!desktop && recoveryRegistered && current()) {
           store.releaseMessageDeliveryRestoreHold(messageId);
         }
         return;
@@ -313,7 +316,9 @@ export function useChatMessageDeliveryRestoreDriver(
         address,
         merge,
         claim,
-        ordinary ? { ordinaryDeliveryCurrent: current } : current,
+        ordinary
+          ? { ordinaryDeliveryCurrent: current, onRecovery }
+          : { current, onRecovery },
       ).then(settle);
       return () => {
         active = false;
