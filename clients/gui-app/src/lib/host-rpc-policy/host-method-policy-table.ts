@@ -1507,6 +1507,14 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Read when an artifact, its menu or its share settings open.
+  "epic.getArtifactShare": { ...LATEST_SCHEDULING, poll: null },
+  // Changing a share can replace its link and send invitation emails.
+  "epic.updateArtifactShare": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Creating a comment persists a new collaboration annotation.
   "epic.createCommentThread": {
     mode: "fifo",

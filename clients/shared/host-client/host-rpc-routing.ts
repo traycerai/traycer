@@ -88,8 +88,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`),
  *   the change hints for both catalogs (`host.catalog.subscribe`),
  *   its agent graph feed (`host.communicationGraph.subscribe`), the agent
- *   a reference names (`agent.resolveReference`), and a canvas with its board
- *   edits (`canvas.subscribe`, `epic.editArtboard`).
+ *   a reference names (`agent.resolveReference`), a canvas with its board
+ *   edits (`canvas.subscribe`, `epic.editArtboard`), and an artifact's share
+ *   (`epic.getArtifactShare`, `epic.updateArtifactShare`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it runs and has the chat, the pool otherwise. Which one is the
  *   caller's choice; both are allowed here. The
@@ -803,6 +804,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.editComment": "addressed-peer",
   "epic.fetchArtifactAttachment": "addressed-peer",
   "epic.finishArtifactImage": "addressed-peer",
+  "epic.getArtifactShare": "addressed-peer",
   "epic.getChatRunSettings": "target-host",
   "epic.getChatRunSettingsBatch": "target-host",
   "epic.getChatTitle": "account-wide",
@@ -886,6 +888,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // The task move asks each computer about its own chats and folders.
   "epic.move.sourceFacts": "target-host",
   "courier.lastSends": "target-host",
+  "epic.updateArtifactShare": "addressed-peer",
   "epic.updateArtifactStatus": "addressed-peer",
   "epic.updateChatProfile": "target-host",
   "epic.updateChatRunSettings": "target-host",
