@@ -25,6 +25,8 @@ export interface UnifiedConnectorConnectInput {
   readonly captured: ConnectorServicesFencedRead;
   /** The combined-list row on screen. Create is fenced to this snapshot. */
   readonly row: EnvironmentConnectorSummary;
+  /** Connects a connected service again, for more than it may do now. */
+  readonly again?: boolean | undefined;
   readonly githubConnected?: (choice: GithubChoice) => void;
   /** The bot it was pressed for, told how it ended. */
   readonly forBot: ConnectorForBot | null;

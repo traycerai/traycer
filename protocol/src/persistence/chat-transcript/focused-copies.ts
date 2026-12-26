@@ -30,6 +30,8 @@ import type {
   ExternalMessagePlace,
   OutsidePlace,
   OutsidePostCount,
+  PastEvent,
+  WaitedEvent,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type {
   AgentFailure,
@@ -431,6 +433,7 @@ function connectorLineCopy(line: ConnectorLine): ConnectorLine {
         provider: line.provider,
         bindingId: line.bindingId,
         line: line.line,
+        originRef: line.originRef,
       };
       return copy;
     }
@@ -439,6 +442,7 @@ function connectorLineCopy(line: ConnectorLine): ConnectorLine {
         kind: "receiver",
         provider: line.provider,
         receiver: receiverCopy(line.receiver),
+        gets: Array.isArray(line.gets) ? [...line.gets] : line.gets,
       };
       return copy;
     }
@@ -465,7 +469,45 @@ function connectorLineCopy(line: ConnectorLine): ConnectorLine {
       };
       return copy;
     }
+    case "recent": {
+      const copy: LineOf<"recent"> = {
+        kind: "recent",
+        provider: line.provider,
+        events: line.events.map(pastEventCopy),
+      };
+      return copy;
+    }
+    case "waited": {
+      const copy: LineOf<"waited"> = {
+        kind: "waited",
+        provider: line.provider,
+        events: line.events.map(waitedEventCopy),
+      };
+      return copy;
+    }
   }
+}
+
+function pastEventCopy(event: PastEvent): Every<PastEvent> {
+  return {
+    id: event.id,
+    title: event.title,
+    at: event.at,
+    level: event.level,
+    place: event.place,
+    url: event.url,
+  };
+}
+
+function waitedEventCopy(event: WaitedEvent): Every<WaitedEvent> {
+  return {
+    id: event.id,
+    title: event.title,
+    at: event.at,
+    place: event.place,
+    url: event.url,
+    resolvedAt: event.resolvedAt,
+  };
 }
 
 function requestChangeCopy(
@@ -565,11 +607,30 @@ function messageNoteCopy(note: ExternalMessageNote): ExternalMessageNote {
       };
       return copy;
     }
+    case "events_ended": {
+      const copy: NoteOf<"events_ended"> = {
+        kind: "events_ended",
+        reason: note.reason,
+        at: note.at,
+      };
+      return copy;
+    }
+    case "account_changed": {
+      const copy: NoteOf<"account_changed"> = {
+        kind: "account_changed",
+        from: note.from,
+        to: note.to,
+      };
+      return copy;
+    }
   }
 }
 
 type EventTrigger = ExternalMessageEvent["triggers"][number];
 type EventBatch = NonNullable<ExternalMessageEvent["batch"]>;
+type EventWait = NonNullable<ExternalMessageEvent["waited"]>;
+type EventState = NonNullable<ExternalMessageEvent["state"]>;
+type EventIncident = NonNullable<ExternalMessageEvent["incidents"]>[number];
 
 function messageEventCopy(
   event: ExternalMessageEvent,
@@ -579,9 +640,19 @@ function messageEventCopy(
       ? null
       : {
           count: event.batch.count,
+          open: event.batch.open,
           firstAt: event.batch.firstAt,
           lastAt: event.batch.lastAt,
         };
+  const waited: Every<EventWait> | undefined = event.waited && {
+    computer: event.waited.computer,
+    offAt: event.waited.offAt,
+    onAt: event.waited.onAt,
+  };
+  const state: Every<EventState> | undefined = event.state && {
+    resolved: event.state.resolved,
+    at: event.state.at,
+  };
   return {
     title: event.title,
     url: event.url,
@@ -591,6 +662,19 @@ function messageEventCopy(
       ({ bindingId, line }): Every<EventTrigger> => ({ bindingId, line }),
     ),
     batch,
+    waited,
+    state,
+    incidents: event.incidents?.map((incident): Every<EventIncident> => ({
+      id: incident.id,
+      title: incident.title,
+      at: incident.at,
+      level: incident.level,
+      place: incident.place,
+      url: incident.url,
+      reference: incident.reference,
+      priority: incident.priority,
+      state: { resolved: incident.state.resolved, at: incident.state.at },
+    })),
   };
 }
 
@@ -629,6 +713,7 @@ function connectorProposalCopy(
     catalogueId: stamp.catalogueId,
     dismissed: stamp.dismissed,
     reason: NEUTRAL_ID,
+    purpose: stamp.purpose,
     channel:
       stamp.channel === undefined ? undefined : channelCopy(stamp.channel),
     place: stamp.place === undefined ? undefined : placeCopy(stamp.place),
@@ -745,6 +830,14 @@ function triggerProposalCopy(
         ? stamp.to
         : (receiverCopy(stamp.to) ?? undefined),
     heldBecause: stamp.heldBecause,
+    replaces: stamp.replaces,
+    replaced: stamp.replaced && {
+      scopeKey: stamp.replaced.scopeKey,
+      triggers: stamp.replaced.triggers.map(({ kind, parameters }) => ({
+        kind,
+        parameters: structuredClone(parameters),
+      })),
+    },
   };
 }
 

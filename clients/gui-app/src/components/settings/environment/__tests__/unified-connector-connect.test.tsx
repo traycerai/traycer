@@ -650,8 +650,10 @@ function harness(options: Partial<HarnessOptions>): Harness {
       if (value !== null) writes.push(`copy:${value}`);
     },
     stillCurrent: () => live.value,
-    refresh: async (_environmentId, isConnected, githubChanged, fresh) => {
-      writes.push(`refresh:${isConnected}`);
+    refresh: async (_environmentId, bots, githubChanged, fresh) => {
+      writes.push(
+        bots === "started" ? "refresh:started" : `refresh:${bots !== "none"}`,
+      );
       if (githubChanged) writes.push("grants");
       if (fresh) await options.rereadGate;
     },
@@ -668,6 +670,7 @@ function harness(options: Partial<HarnessOptions>): Harness {
     refused: () => undefined,
     read: null,
     target: { kind: "service", row: offered },
+    needsBots: true,
   };
   return {
     requests,
@@ -2753,6 +2756,24 @@ describe("a claim the server has yet to decide", () => {
       test.requests.filter(({ path }) => path.endsWith("/redeem")),
     ).toHaveLength(1);
   });
+
+  it.each([
+    { joins: false, refresh: "refresh:started" },
+    { joins: true, refresh: "refresh:true" },
+  ])(
+    "waits for who uses it only where a page that pressed needs that (a second page joins: $joins)",
+    async ({ joins, refresh }) => {
+      const test = harness({ readbackRow: COMMITTED, statusResult: CONNECTED });
+      const list = { ...test.press, needsBots: false };
+      await claimUndecided(test, list, "slack");
+      if (joins) await beginConnector(test.press, test.runtime);
+
+      await advance(3_000);
+
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(test.writes.at(-1)).toBe(refresh);
+    },
+  );
 
   it("cancels from the row, and reads nothing after it", async () => {
     const test = harness({ statusResult: PENDING });
@@ -5117,6 +5138,27 @@ describe("adding a bot to another Discord server", () => {
       returnView(connectorKey(ENVIRONMENT_ID, "discord", null)),
     ).toBeNull();
   });
+
+  it("reads the servers before the trip ends, whichever page it began on", async () => {
+    const test = harness({
+      row: discordRow(firstKey),
+      readbackRow: discordRow(firstKey),
+      capabilities: { ...capabilities, discordBots: true },
+      startResult: {
+        kind: "connected",
+        actionSnapshot: { tools: null, install: install(secondKey) },
+        githubLink: null,
+      },
+    });
+
+    await beginConnector(
+      { ...anotherServer(test, null), needsBots: false },
+      test.runtime,
+    );
+
+    expect(test.writes).toContain("refresh:true");
+    expect(test.writes).not.toContain("refresh:started");
+  });
 });
 
 describe("a trip for bots' own Teams apps", () => {
@@ -5147,6 +5189,8 @@ describe("a trip for bots' own Teams apps", () => {
       ...test.press,
       name: "Teams",
       target: { kind: "teams", approval: "full", botAddress: BOT_ADDRESS },
+      // As Settings presses it. The row there is drawn from the bots anyway.
+      needsBots: false,
     };
     return { test, press };
   }

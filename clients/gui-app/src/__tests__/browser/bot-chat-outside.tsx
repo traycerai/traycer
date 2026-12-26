@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, type ReactNode } from "react";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   BotConnectorSettingsRequest,
@@ -18,7 +19,18 @@ import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-sc
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
-import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
+import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
+import {
+  INCIDENT,
+  incidentMessage,
+  offerSegment,
+  waitedIncidents,
+} from "@/components/chat/__tests__/incident-fixtures";
+import {
+  ProposalEditContext,
+  TriggerProposalContext,
+  type TriggerProposalSession,
+} from "@/components/chat/segments/trigger-proposal-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
@@ -33,6 +45,7 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
   EpicSessionContext,
@@ -81,6 +94,10 @@ import "@/index.css";
  * `cant`, `added`, `dismissed`), `lines`, `lines-permissions`,
  * `lines-teams-<state>` (a key of `TEAMS_NEEDS`), `raise`, and Discord's `hears`
  * and, in the Detailed view, `allow` with `&service=discord`.
+ * `incidents` is a card of five PagerDuty incidents with one of them resolved,
+ * and `incidents-resolved` a day of resolved ones before an open one.
+ * `notes` is what the bot added to them: a note on one, then on five at once.
+ * `waited` is what came in while the bot's computer, a Mac, was off.
  * `&long=1` gives the channel a 60-letter name and the writer a 40-letter one.
  */
 const { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID } = REQUEST_IDS;
@@ -381,6 +398,127 @@ function foldTranscript(): ChatMessage[] {
   ];
 }
 
+/** What broke, and the PagerDuty service it is of. */
+type Broken = readonly [title: string, service: string];
+
+const STORM: ReadonlyArray<Broken> = [
+  ["Checkout API error rate above 5%", "checkout-api"],
+  ["Payments webhook retries", "payments"],
+  ["Search latency above 2 s", "search"],
+  ["Checkout API slow responses", "checkout-api"],
+  ["Payments queue is not draining", "payments"],
+];
+
+/** What PagerDuty tells `at` the minute given: `broken`, a minute apart, each by its number from `first` on. */
+function incidents(
+  at: number,
+  first: number,
+  broken: ReadonlyArray<Broken>,
+  told: "triggered" | "resolved",
+): ChatMessage[] {
+  return broken.map(([title, service], offset) =>
+    incidentMessage(at + offset, START + (at + offset) * MINUTE, {
+      ...INCIDENT,
+      title,
+      url: `https://acme.pagerduty.com/incidents/Q${String(first + offset)}`,
+      reference: `#${String(first + offset)}`,
+      facts: [`Incident ${told}`, "High", service],
+    }),
+  );
+}
+
+/** The bot's message to the person about the event of message `about`. */
+function wrote(index: number, about: number, text: string): ChatMessage {
+  return turn(index, [
+    {
+      ...sendTool(`wrote-${String(index)}`, text),
+      answersEvent: { messageId: `message-${String(about)}` },
+    },
+  ]);
+}
+
+function incidentsTranscript(): ChatMessage[] {
+  return [
+    ...incidents(0, 27, STORM, "triggered"),
+    wrote(5, 0, "One database failover caused all five."),
+    ...incidents(6, 27, STORM.slice(0, 1), "resolved"),
+    wrote(7, 6, "The first one is over. Four are still open."),
+  ];
+}
+
+function resolvedIncidentsTranscript(): ChatMessage[] {
+  const checkout = STORM.map(([title]): Broken => [title, "checkout-api"]);
+  const search: ReadonlyArray<Broken> = [
+    ["Search latency above 2 s", "search"],
+  ];
+  return [
+    ...incidents(0, 20, search, "triggered"),
+    wrote(1, 0, "A slow query, gone since the cache filled."),
+    ...incidents(2, 20, search, "resolved"),
+    turn(3, []),
+    ...incidents(4, 27, STORM, "triggered"),
+    wrote(9, 4, "One database failover caused all five."),
+    ...incidents(10, 27, STORM, "resolved"),
+    turn(15, []),
+    ...incidents(16, 40, checkout, "triggered"),
+    wrote(21, 16, "The deploy was rolled back."),
+    ...incidents(22, 40, checkout, "resolved"),
+    turn(27, []),
+    ...incidents(28, 50, STORM.slice(0, 1), "triggered"),
+    wrote(29, 28, "Checkout errors started two minutes after the deploy."),
+  ];
+}
+
+/** The row under the bot's words for the notes it added in PagerDuty. */
+function noted(id: string, line: string, page: string): ToolSegment {
+  return {
+    ...toolSegment(id, "traycer_pagerduty_note"),
+    connectorLine: {
+      kind: "changed",
+      provider: "pagerduty",
+      outcome: "done",
+      line,
+      url: `https://acme.pagerduty.com/${page}`,
+      always: null,
+    },
+  };
+}
+
+function notesTranscript(): ChatMessage[] {
+  return [
+    ...incidents(0, 27, STORM.slice(0, 1), "triggered"),
+    turn(1, [
+      sendTool(
+        "cause",
+        "Checkout errors started two minutes after the 14:20 deploy.",
+      ),
+      noted("note", "Added a note on the incident", "incidents/Q27"),
+      post("told-slack", "Checkout is failing since the deploy.", POSTED),
+    ]),
+    ...incidents(2, 28, STORM, "triggered"),
+    turn(7, [
+      sendTool("failover", "One database failover caused all five."),
+      noted("notes", "Added a note on 5 incidents", "incidents"),
+    ]),
+  ];
+}
+
+function waitedTranscript(): ChatMessage[] {
+  return [
+    turn(0, [
+      sendTool(
+        "was-off",
+        "Sam’s Mac was off from 02:10 to 08:05. 3 incidents came in, and I’ve looked at all of them.",
+      ),
+      offerSegment("waited", waitedIncidents(START)),
+      sendTool(
+        "still-open",
+        "The payments one still needs someone. I only answer while Sam’s Mac is on.",
+      ),
+    ]),
+  ];
+}
+
 const ASK_STATE = VIEW.startsWith("ask-") ? VIEW.slice("ask-".length) : null;
 
 function askTranscript(state: string): ChatMessage[] {
@@ -557,6 +695,10 @@ function transcript(): ChatMessage[] {
   if (VIEW === "fold") return foldTranscript();
   if (VIEW === "m-mention") return gitlabTranscript(false);
   if (VIEW === "m-mention-fold") return gitlabTranscript(true);
+  if (VIEW === "incidents") return incidentsTranscript();
+  if (VIEW === "incidents-resolved") return resolvedIncidentsTranscript();
+  if (VIEW === "notes") return notesTranscript();
+  if (VIEW === "waited") return waitedTranscript();
   if (VIEW === "raise") return raiseTranscript();
   if (VIEW.startsWith("lines")) return linesTranscript();
   return rowsTranscript();
@@ -842,6 +984,27 @@ if (TEAMS_STATE !== null) {
   ]);
 }
 
+/** The computer the bot is on, and the bot as its chat's cards act for it. */
+const BOT_COMPUTER: HostDirectoryEntry = {
+  hostId: HOST_ID,
+  label: "Sam’s Mac",
+  kind: "local",
+  websocketUrl: "ws://127.0.0.1:9/bot-chat-outside",
+  version: "0.0.0-fixture",
+  transportDialability: "dialable",
+};
+const COMPUTERS = { entries: [BOT_COMPUTER], loading: false };
+const BOT_SESSION: TriggerProposalSession = {
+  bot: { taskId: EPIC_ID, botOwnerKey: OWNER_ID, botChatId: CHAT_ID },
+  hostId: HOST_ID,
+  tabId: VIEW_TAB_ID,
+  canEdit: true,
+  publishedCopy: false,
+  connecting: false,
+  connect: () => undefined,
+  confirmation: () => null,
+};
+
 const MESSAGES = transcript();
 const connectorClient = new FixtureConnectorClient();
 const queryClient = createPageQueryClient();
@@ -933,7 +1096,15 @@ export function BotChatOutsideFixture(): ReactNode {
                   <ProposalEditContext value>
                     <CourierSkinContext value={VIEW !== "allow"}>
                       <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
-                        <Conversation />
+                        {VIEW === "waited" ? (
+                          <HostDirectoryReadingContext value={COMPUTERS}>
+                            <TriggerProposalContext value={BOT_SESSION}>
+                              <Conversation />
+                            </TriggerProposalContext>
+                          </HostDirectoryReadingContext>
+                        ) : (
+                          <Conversation />
+                        )}
                       </div>
                     </CourierSkinContext>
                   </ProposalEditContext>

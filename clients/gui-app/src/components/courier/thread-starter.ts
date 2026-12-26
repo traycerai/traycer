@@ -1,4 +1,8 @@
 import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
+import {
   externalSenderOwnName,
   isExternalNoteLine,
 } from "@/components/chat/external-sender-label";
@@ -18,9 +22,9 @@ export type ThreadStarter =
 
 /**
  * Who wrote a thread's first message: someone outside, by the name their
- * service gives (`null` for none), the same from the linked account of the
- * person the thread's record names (`creator`), or a member, by id (`null`
- * for the reader).
+ * service gives (`null` for none), or the service itself for an event a trigger
+ * brought, the same from the linked account of the person the thread's record
+ * names (`creator`), or a member, by id (`null` for the reader).
  */
 export interface ThreadOpener {
   readonly kind: "outside" | "creator" | "member";
@@ -70,9 +74,16 @@ function isPersonMessage(message: ChatMessage): boolean {
 
 function openerOfMessage(message: ChatMessage): ThreadOpener | null {
   if (message.externalMessage !== undefined) {
+    const { event, fromCreator, sender } = message.externalMessage;
+    if (event !== undefined) {
+      return {
+        kind: "outside",
+        value: connectorHeaderLabel(connectorProviderLabel(sender.provider)),
+      };
+    }
     return {
-      kind: message.externalMessage.fromCreator ? "creator" : "outside",
-      value: externalSenderOwnName(message.externalMessage.sender),
+      kind: fromCreator ? "creator" : "outside",
+      value: externalSenderOwnName(sender),
     };
   }
   if (message.slackMessage !== undefined) {

@@ -299,6 +299,67 @@ for (const { scene, line, buttons } of SENTRY_SCENES) {
   });
 }
 
+test("PagerDuty's webhook is switched on from the keyboard on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await open(page, "pagerDutyWebhookOff");
+  const row = connector(page, "pagerduty");
+  const line = row.getByText("Webhook switched off in PagerDuty", {
+    exact: true,
+  });
+  const bots = buttonIn(page, "pagerduty", "1 bot");
+  await expect(line).toBeVisible();
+  await expect(bots).toBeVisible();
+  const [lineBox, botsBox] = [
+    await line.boundingBox(),
+    await bots.boundingBox(),
+  ];
+  // The buttons leave the line the row's whole width.
+  expect(botsBox?.y).toBeGreaterThanOrEqual(
+    (lineBox?.y ?? 0) + (lineBox?.height ?? Number.POSITIVE_INFINITY),
+  );
+  for (const button of await row.getByRole("button").all())
+    await expect(button).toBeInViewport({ ratio: 1 });
+  expect((await ids(rows(page)))[0]).toBe("pagerduty");
+  expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+
+  await buttonIn(page, "pagerduty", "Switch on PagerDuty").press("Enter");
+
+  await expect(row.getByText("Connected · acme")).toBeVisible();
+  await expectFocusIn(page, "pagerduty");
+});
+
+test("the message for a PagerDuty admin fits a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await open(page, "empty");
+  await connectByKeyboard(page, "pagerduty", "PagerDuty");
+
+  await page.evaluate(() => {
+    window.__connectorList?.answer("status", {
+      kind: "result",
+      result: {
+        kind: "refused",
+        code: "connector_provider_refused",
+        reason: "app_not_installed",
+        approvalUrl: `https://app.pagerduty.com/oauth_apps/${"traycer".repeat(12)}`,
+        accounts: { signedIn: "acme" },
+      },
+    });
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  const row = connector(page, "pagerduty");
+  await expect(
+    row.getByText("Can you install Traycer in our PagerDuty account (acme)?", {
+      exact: false,
+    }),
+  ).toBeInViewport({ ratio: 1 });
+  for (const button of await row.getByRole("button").all())
+    await expect(button).toBeInViewport({ ratio: 1 });
+  expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+});
+
 test("focus stays in Sentry's row when it turns out an admin has to approve", async ({
   page,
 }) => {
@@ -381,6 +442,26 @@ test("focus stays on the row when the connector connects", async ({ page }) => {
 
   await expect(buttonIn(page, "slack", "More for Slack")).toBeVisible();
   await expectFocusIn(page, "slack");
+});
+
+test("a row lights up when its connector has just connected", async ({
+  page,
+}) => {
+  await open(page, "settled");
+  await addTab(page).click();
+  await connectByKeyboard(page, "pagerduty", "PagerDuty");
+
+  await page.evaluate(() => {
+    window.__connectorList?.finish("pagerduty", "acme", 0);
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  const row = connector(page, "pagerduty");
+  await expect(row.getByText("Connected · acme")).toBeVisible();
+  await expect(row).toHaveCSS("animation-name", "connector-row-connected");
+  await expect(connector(page, "slack")).toHaveCSS("animation-name", "none");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(row).toHaveCSS("animation-name", "none");
 });
 
 test("Having trouble? works from the keyboard, and Enter return code puts focus in the field", async ({
@@ -1354,6 +1435,434 @@ test("a bot picked for a connector leaves focus off the page body", async ({
 
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.locator("body")).not.toBeFocused();
+});
+
+for (const { surface, width, row, search: field } of [
+  { surface: "popover", width: 1280, row: "option", search: "combobox" },
+  { surface: "sheet", width: 390, row: "button", search: "searchbox" },
+] as const)
+  test(`PagerDuty's ${surface} of bots has a search, a tick and New bot`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyBots");
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
+    const has = picker.getByRole(row, { name: /^Incident triage/u });
+    const newBot = picker.getByRole(row, { name: "New bot" });
+
+    await expect(has).toBeDisabled();
+    await expect(has).toContainText("On-call");
+    await expect(picker.getByRole(row, { name: /Added$/u })).toHaveCount(1);
+    await expect(newBot).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath(`bots-${surface}.png`) });
+
+    await picker.getByRole(field, { name: "Search bots" }).fill("check");
+    await expect(has).toHaveCount(0);
+    await expect(
+      picker.getByRole(row, { name: /^Code review/u }),
+    ).toBeVisible();
+    await picker.getByRole(field, { name: "Search bots" }).fill("zebra");
+    await expect(picker.getByText("No bots match “zebra”")).toBeVisible();
+    await page.screenshot({
+      path: info.outputPath(`bots-none-${surface}.png`),
+    });
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+
+    await newBot.click();
+
+    await expect(
+      page.getByRole("dialog", { name: "New bot: choose a task" }),
+    ).toBeVisible();
+    await expect(picker).toHaveCount(0);
+  });
+
+for (const { surface, width, row } of [
+  { surface: "desktop", width: 1280, row: "option" },
+  { surface: "phone", width: 390, row: "button" },
+] as const) {
+  test(`Undo leaves PagerDuty's bots open while they are read again, ${surface}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyIncident");
+    const pagerDuty = connector(page, "pagerduty");
+    const before = pagerDuty.getByText("Incident triage", { exact: true });
+    const added = pagerDuty.getByText("Code review", { exact: true });
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    await page
+      .getByRole("dialog", { name: "Add PagerDuty to a bot" })
+      .getByRole(row, { name: /^Code review/u })
+      .click();
+    const undo = buttonIn(page, "pagerduty", "Undo");
+    await expect(undo).toBeVisible();
+    await page.screenshot({ path: info.outputPath(`undo-1-${surface}.png`) });
+    await hold(page, "bots usage.list");
+
+    await undo.click();
+
+    await expect(undo).toHaveCount(0);
+    await expect(before).toBeVisible();
+    await expect(added).toBeVisible();
+    await expect(buttonIn(page, "pagerduty", "2 bots")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    await page.screenshot({ path: info.outputPath(`undo-2-${surface}.png`) });
+
+    await page.evaluate(() => window.__connectorList?.release());
+
+    await expect(added).toHaveCount(0);
+    await expect(before).toBeVisible();
+    await page.screenshot({ path: info.outputPath(`undo-3-${surface}.png`) });
+  });
+
+  test(`each row a bot received from PagerDuty says what happened, ${surface}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: 844 });
+    await open(page, "pagerDutyIncident");
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    await connector(page, "pagerduty")
+      .getByRole("button", { name: /^Last incident/u })
+      .click();
+    const list = page.getByRole("dialog", { name: /Incident triage/u });
+
+    await expect(list.getByRole("listitem")).toContainText([
+      "Resolved · High · checkout-api",
+      "Acknowledged · High · checkout-api",
+      "Triggered · High · checkout-api",
+      "Missed · 1 was still open",
+      "Low · search",
+    ]);
+    for (const colorScheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.screenshot({
+        path: info.outputPath(`received-${surface}-${colorScheme}.png`),
+        animations: "disabled",
+      });
+    }
+  });
+}
+
+for (const [width, height] of [
+  [1152, 844],
+  [390, 844],
+  [320, 800],
+] as const) {
+  test(`at ${width}, a paused bot stays in PagerDuty's list and goes on from there`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height });
+    await open(page, "pagerDutyPaused");
+    await buttonIn(page, "pagerduty", "1 bot").click();
+    const row = connector(page, "pagerduty");
+    const resume = buttonIn(page, "pagerduty", "Resume Incident triage");
+    const edit = buttonIn(page, "pagerduty", "Edit Incident triage");
+
+    await expect(row.getByText("Paused", { exact: true })).toBeVisible();
+    await expect(row.getByText(/Last incident/u)).toHaveCount(0);
+    expect((await box(resume)).top).toBe((await box(edit)).top);
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+    for (const colorScheme of ["dark", "light"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.screenshot({
+        path: info.outputPath(`paused-${width}-${colorScheme}.png`),
+        animations: "disabled",
+      });
+    }
+
+    await resume.press("Enter");
+
+    await expect(row.getByText(/Last incident/u)).toBeVisible();
+    await expect(resume).toHaveCount(0);
+    await expect(edit).toBeFocused();
+  });
+}
+
+/** Ends the open PagerDuty attempt with a refusal. */
+async function refusePagerDuty(
+  page: Page,
+  refusal: Readonly<Record<string, unknown>>,
+): Promise<void> {
+  await buttonIn(page, "pagerduty", "Connect PagerDuty").click();
+  await expect(
+    connector(page, "pagerduty").getByText("Waiting for PagerDuty").first(),
+  ).toBeVisible();
+  await page.evaluate((result) => {
+    window.__connectorList?.answer("status", { kind: "result", result });
+    window.dispatchEvent(new Event("focus"));
+  }, refusal);
+  await expect(buttonIn(page, "pagerduty", "Dismiss")).toBeVisible();
+}
+
+async function box(
+  locator: Locator,
+): Promise<{ top: number; bottom: number; left: number; right: number }> {
+  const at = await locator.boundingBox();
+  if (at === null) throw new Error("not drawn");
+  return {
+    top: at.y,
+    bottom: at.y + at.height,
+    left: at.x,
+    right: at.x + at.width,
+  };
+}
+
+/** PagerDuty's "⋯" or "✕" is at the row's top right, beside the name. */
+async function expectCorner(page: Page, control: string): Promise<void> {
+  const row = connector(page, "pagerduty");
+  const corner = await box(buttonIn(page, "pagerduty", control));
+  const name = await box(row.getByText("PagerDuty", { exact: true }).first());
+  expect(Math.round((await box(row)).right - corner.right)).toBe(12);
+  // Level with the name, and off the letters of the line below, which start a
+  // few pixels into the line's box.
+  expect(
+    Math.abs(corner.top + corner.bottom - name.top - name.bottom),
+  ).toBeLessThanOrEqual(2);
+  expect(corner.bottom - name.bottom).toBeLessThanOrEqual(3.5);
+}
+
+/** The state line, and that no button stands beside it. */
+async function expectButtonsBelow(
+  page: Page,
+  line: Locator,
+  buttons: readonly string[],
+): Promise<void> {
+  const words = await box(line);
+  for (const name of buttons)
+    expect(
+      (await box(buttonIn(page, "pagerduty", name))).top,
+    ).toBeGreaterThanOrEqual(words.bottom);
+}
+
+/** The block holding the name and state line reaches the row's far padding. */
+async function expectWholeWidth(page: Page): Promise<void> {
+  const row = connector(page, "pagerduty");
+  const block = row.locator("[data-connector-name]").locator("../..");
+  expect(Math.round((await box(row)).right - (await box(block)).right)).toBe(
+    12,
+  );
+}
+
+test("in a wide list a refused Switch on puts its buttons below the line, not beside it in pieces", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 704, height: 900 });
+  await open(page, "pagerDutyWebhookLimit");
+  await buttonIn(page, "pagerduty", "Switch on PagerDuty").click();
+  const line = connector(page, "pagerduty").getByText(
+    "acme already has 10 webhooks, PagerDuty's limit",
+  );
+  await expect(line).toBeVisible();
+
+  const row = await box(connector(page, "pagerduty"));
+  expect(row.right - row.left).toBeGreaterThan(560);
+  await expectButtonsBelow(page, line, [
+    "1 bot",
+    "Open PagerDuty",
+    "Switch on PagerDuty",
+  ]);
+  await expectWholeWidth(page);
+});
+
+for (const width of [390, 320]) {
+  test(`at ${width}, a stopped webhook keeps ⋯ beside the name and its buttons in one row below`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "pagerDutyWebhookOff");
+    const line = connector(page, "pagerduty").getByText(
+      "Webhook switched off in PagerDuty",
+    );
+
+    await expectCorner(page, "More for PagerDuty");
+    await expectButtonsBelow(page, line, ["1 bot", "Switch on PagerDuty"]);
+    expect((await box(buttonIn(page, "pagerduty", "1 bot"))).top).toBe(
+      (await box(buttonIn(page, "pagerduty", "Switch on PagerDuty"))).top,
+    );
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+  });
+
+  test(`at ${width}, a refused Connect gives its line the row's width and keeps ✕ beside the name`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "empty");
+    await refusePagerDuty(page, {
+      kind: "refused",
+      code: "connector_account_mismatch",
+      reason: null,
+      accounts: { signedIn: "globex", connected: "acme" },
+    });
+    const line = connector(page, "pagerduty").getByText(
+      /^You signed in to globex/,
+    );
+
+    await expectCorner(page, "Dismiss");
+    await expectButtonsBelow(page, line, ["Try again"]);
+    await expectWholeWidth(page);
+    // The line runs on under "✕" without touching it.
+    const cross = buttonIn(page, "pagerduty", "Dismiss").locator("svg");
+    expect((await box(cross)).bottom).toBeLessThanOrEqual(
+      (await box(line)).top,
+    );
+  });
+
+  test(`at ${width}, buttons that need two rows leave ✕ at the top`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "empty");
+    await refusePagerDuty(page, {
+      kind: "refused",
+      code: "connector_provider_refused",
+      reason: "service_permission",
+      accounts: { signedIn: "acme" },
+    });
+
+    await expectCorner(page, "Dismiss");
+    await expectWholeWidth(page);
+    await expectButtonsBelow(
+      page,
+      connector(page, "pagerduty").getByText(
+        "A PagerDuty admin has to connect this",
+      ),
+      ["Copy message", "Try again"],
+    );
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+  });
+}
+
+test("a row that fits a phone keeps its bots beside its name", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await open(page, "settled");
+  const name = await box(
+    connector(page, "slack").getByText("Slack", { exact: true }),
+  );
+
+  const bots = await box(buttonIn(page, "slack", "3 bots"));
+  expect(bots.top).toBeLessThan(name.bottom + 8);
+  // "⋯" stays level with the button before it, on GitHub's account line too.
+  const repositories = await box(buttonIn(page, "github", "12 repositories"));
+  for (const [id, before] of [
+    ["slack", bots],
+    ["github", repositories],
+  ] as const) {
+    const menu = await box(
+      connector(page, id).locator("[data-connector-menu]").last(),
+    );
+    expect(menu.top + menu.bottom).toBe(before.top + before.bottom);
+  }
+});
+
+for (const [width, scene, beside] of [
+  [520, "sentryApprovalEnded", "Reconnect"],
+  [390, "sentryApprovalEnded&role=viewer", "1 bot"],
+] as const) {
+  test(`${scene}: ⋯ is level with the button beside two state lines at ${width}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, scene);
+    const button = await box(buttonIn(page, "sentry", beside));
+    const menu = await box(buttonIn(page, "sentry", "More for Sentry"));
+
+    expect(button.right).toBeLessThanOrEqual(menu.left);
+    expect(
+      Math.abs(menu.top + menu.bottom - button.top - button.bottom),
+    ).toBeLessThanOrEqual(1);
+  });
+}
+
+// A line of words or a link is lower than one of buttons.
+for (const [scene, id, name] of [
+  ["unreadBots", "slack", "Slack"],
+  ["services", "notion", "Notion"],
+] as const) {
+  test(`${scene}: ⋯ is level with the name over a low second line at 320`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await open(page, scene);
+    const label = await box(
+      connector(page, id).getByText(name, { exact: true }).first(),
+    );
+    const menu = await box(buttonIn(page, id, `More for ${name}`));
+
+    expect(
+      Math.abs(menu.top + menu.bottom - label.top - label.bottom),
+    ).toBeLessThanOrEqual(2);
+  });
+}
+
+for (const width of [320, 390, 1152]) {
+  test(`at ${width}, a viewer reads whom to ask over the connectors to add`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "settled&role=viewer");
+    const line = page.getByText("Ask an admin to add one", { exact: true });
+    await expect(line).toBeHidden();
+
+    await addTab(page).click();
+
+    await expect(line).toBeInViewport({ ratio: 1 });
+    const words = await box(line);
+    const chips = await box(page.getByRole("group", { name: "Category" }));
+    expect(words.top).toBeGreaterThanOrEqual((await box(addTab(page))).bottom);
+    expect(words.bottom).toBeLessThanOrEqual(chips.top);
+    expect(words.left).toBe(chips.left);
+    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+  });
+}
+
+test("a viewer with nothing connected reads it under the heading everyone has", async ({
+  page,
+}) => {
+  await open(page, "empty&role=viewer");
+
+  const title = await box(heading(page, /^Add a connector/));
+  const line = await box(
+    page.getByText("Ask an admin to add one", { exact: true }),
+  );
+  expect(line.top).toBeGreaterThanOrEqual(title.bottom);
+  expect(line.left).toBe(title.left);
+});
+
+test("a refused PagerDuty is on the tab the page opens on", async ({
+  page,
+}) => {
+  await open(page, "settled");
+  await addTab(page).click();
+  await refusePagerDuty(page, {
+    kind: "refused",
+    code: "connector_provider_refused",
+    reason: "service_permission",
+    accounts: { signedIn: "acme" },
+  });
+
+  await expectOpen(page, "yours");
+  expect((await ids(rows(page)))[0]).toBe("pagerduty");
+  await expect(
+    connector(page, "pagerduty").getByText(
+      "A PagerDuty admin has to connect this",
+    ),
+  ).toBeInViewport({ ratio: 1 });
+});
+
+test("on a desktop ⋯ stays in the line of buttons", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "pagerDutyWebhookOff");
+
+  await expect(buttonIn(page, "pagerduty", "More for PagerDuty")).not.toHaveCSS(
+    "position",
+    "absolute",
+  );
 });
 
 for (const [scene, id, count, control] of [

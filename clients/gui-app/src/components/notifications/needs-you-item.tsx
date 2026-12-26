@@ -25,6 +25,7 @@ const REASON_TONE: Readonly<Record<FiledNeedsYouReason, IndicatorTone>> = {
   secret: APPROVAL_TONE,
   credits: APPROVAL_TONE,
   sign_in: APPROVAL_TONE,
+  access_ended: APPROVAL_TONE,
 };
 
 /**

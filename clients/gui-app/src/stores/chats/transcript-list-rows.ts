@@ -150,6 +150,8 @@ export interface OutsideFoldHead {
   readonly number: string | null;
   /** How many messages it stands for. */
   readonly count: number;
+  /** What they are, where the label doesn't say it: "PagerDuty · 4 incidents". */
+  readonly noun?: string;
   /**
    * Whether someone wrote one of them, rather than each being a note of what
    * happened or a webhook's request.

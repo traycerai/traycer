@@ -23,6 +23,8 @@ export interface ProposalConfirmation {
 export interface TriggerProposalSession {
   readonly bot: ConnectorBotKey;
   readonly hostId: string;
+  /** The task tab that draws the chat. */
+  readonly tabId?: string | undefined;
   readonly waitingTriggers?: WaitingTriggers | undefined;
   readonly canEdit: boolean;
   /**

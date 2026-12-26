@@ -4,7 +4,11 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   connectorBindingSchema,
   connectorProviderIdSchema,
+  CONNECTOR_TRIGGER_ANSWERS_MAX,
+  connectorBotComputerSchema,
+  connectorTriggerAnswersSchema,
   triggerProposalRuleSchema,
+  type ConnectorProviderId,
 } from "./connector-bindings";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 
@@ -54,6 +58,17 @@ export const connectorBindingAllowRequestSchema = lazySchema(() =>
       ...triggerProposalRuleSchema.shape,
       /** The agent the card's `to` names; left out when that is the bot. */
       to: z.strictObject({ chatId: identifier }).optional(),
+      /**
+       * The trigger the card's `replaces` names, which is changed in its place,
+       * and the version of it that the card showed. The Allow of a card that
+       * showed another one is refused: it named other events, or lost some.
+       */
+      replaces: z
+        .strictObject({
+          bindingId: identifier,
+          updatedAt: connectorBindingSchema.shape.updatedAt,
+        })
+        .optional(),
     })
     .refine(
       ({ installKey, installSnapshot }) =>
@@ -167,6 +182,8 @@ export const connectorBindingDetailsReaderSchema = lazySchema(() =>
      * asked any more. Null when none was saved.
      */
     scopeName: z.string().max(255).nullable().optional().catch(undefined),
+    /** Absent from an older server. */
+    answers: connectorTriggerAnswersSchema.optional().catch(undefined),
   }),
 );
 export type ConnectorBindingDetails = z.infer<
@@ -177,7 +194,19 @@ export type ConnectorBindingDetails = z.infer<
 const proposalDecisionSchema = lazySchema(() =>
   z.discriminatedUnion("state", [
     z.object({ state: z.literal("unseen") }),
-    z.object({ state: z.literal("removed") }),
+    z.object({
+      state: z.literal("removed"),
+      /** The bot set another trigger in its place; nobody stopped it. */
+      replaced: z.boolean().optional().catch(undefined),
+      /** A person changed the trigger this proposal added. It is still there. */
+      edited: z
+        .object({
+          bindingId: identifier,
+          createdAt: connectorBindingWriteSchema.shape.createdAt,
+        })
+        .optional()
+        .catch(undefined),
+    }),
     z.object({ state: z.literal("disconnected") }),
     z.object({
       state: z.literal("bound"),
@@ -194,6 +223,8 @@ export const connectorBindingDetailsListResponseReaderSchema = lazySchema(() =>
       bindings: z.array(connectorBindingDetailsReaderSchema).max(1_000),
       supportsPause: z.boolean().default(false),
       proposalDecision: proposalDecisionSchema.optional(),
+      /** Absent from an older server, and when it couldn't be read. */
+      computer: connectorBotComputerSchema.optional().catch(undefined),
     })
     .refine(({ bindings, proposalDecision }) => {
       if (proposalDecision?.state !== "bound") return true;
@@ -505,6 +536,83 @@ export const CONNECTOR_NOT_CONNECTED = "CONNECTOR_NOT_CONNECTED";
 export const CONNECTOR_BOT_SETTINGS_STALE = "CONNECTOR_BOT_SETTINGS_STALE";
 export const CONNECTOR_BINDING_STALE = "CONNECTOR_BINDING_STALE";
 
+/**
+ * `PUT /api/connector-bindings/answers`: a bot says where one trigger's answers
+ * go. The server makes one line of it. Null, or nothing but spaces, clears it.
+ * It leaves the trigger's version alone, so an open form stays current.
+ */
+export const connectorTriggerAnswersWriteSchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    bindingId: identifier,
+    answers: z.string().max(CONNECTOR_TRIGGER_ANSWERS_MAX).nullable(),
+  }),
+);
+export type ConnectorTriggerAnswersWrite = z.infer<
+  typeof connectorTriggerAnswersWriteSchema
+>;
+export const connectorTriggerAnswersResponseSchema = lazySchema(() =>
+  z.strictObject({ answers: connectorTriggerAnswersSchema }),
+);
+
+/**
+ * `GET /api/connector-bindings/received`: what one service sent a bot, newest
+ * first. `before` is the last page's `next`.
+ */
+export const connectorReceivedQuerySchema = lazySchema(() =>
+  connectorBotKeySchema.extend({
+    environmentId: identifier,
+    provider: connectorProviderIdSchema,
+    installKey: identifier,
+    before: z.string().min(1).max(255).optional(),
+  }),
+);
+export type ConnectorReceivedQuery = z.infer<
+  typeof connectorReceivedQuerySchema
+>;
+const connectorReceivedEventSchema = lazySchema(() =>
+  z.strictObject({
+    /** The same id is on the message the computer stored for it. */
+    deliveryId: identifier,
+    at: z.string().datetime({ offset: true }),
+    title: z.string().min(1).max(2_048),
+    /** What happened, as a trigger names it: "incident.resolved". Absent where
+     * a service's events aren't told apart by it, and from an older server. */
+    kind: identifier.optional(),
+    /** Set on a message about events their bot couldn't be told of in time: how
+     * many, and how many of them still need someone. Absent from an older server. */
+    missed: z
+      .object({
+        count: z.number().int().positive(),
+        open: z.number().int().nonnegative(),
+      })
+      .optional(),
+    /** The service's own words: "high" and "checkout-api". */
+    level: z.string().min(1).max(64).nullable(),
+    place: z.string().min(1).max(255).nullable(),
+    /** The chat it went to. Absent when this reader can't open it. */
+    chatId: identifier.optional(),
+  }),
+);
+export type ConnectorReceivedEvent = z.infer<
+  typeof connectorReceivedEventSchema
+>;
+export const connectorReceivedResponseSchema = lazySchema(() =>
+  z.strictObject({
+    received: z.array(connectorReceivedEventSchema).max(100),
+    /** Null when there is nothing older. */
+    next: z.string().min(1).max(255).nullable(),
+  }),
+);
+export const connectorReceivedResponseReaderSchema = lazySchema(() =>
+  z.object({
+    received: z.array(connectorReceivedEventSchema.strip()).max(100),
+    next: connectorReceivedResponseSchema.shape.next,
+  }),
+);
+export type ConnectorReceivedResponse = z.infer<
+  typeof connectorReceivedResponseSchema
+>;
+
 /** The value at which a count stops: this many or more. */
 export const CONNECTOR_COUNT_LIMIT = 1_000;
 /** The most scopes one read may ask about. */
@@ -527,6 +635,12 @@ export const connectorCountsQuerySchema = lazySchema(() =>
     want: z.enum(["week", "levels", "open"]),
     /** Counts only these levels for `week` and `open`. Left out: every level. */
     levels: z.array(identifier).min(1).max(10).optional(),
+    /**
+     * PagerDuty: a trigger's own services and priorities, as its parameters
+     * hold them. Left out: every one. Its levels are its urgencies.
+     */
+    serviceIds: z.array(identifier).min(1).max(64).optional(),
+    priorityIds: z.array(identifier).min(1).max(100).optional(),
   }),
 );
 export type ConnectorCountsQuery = z.infer<typeof connectorCountsQuerySchema>;
@@ -612,6 +726,8 @@ export const connectorStandingActionSchema = lazySchema(() =>
     provider: connectorProviderIdSchema,
     /** `resolve`, `set_up`, or `tool:<name>` for one of the service's tools. */
     action: identifier,
+    /** The account this counts for, where {@link setUpIsPerAccount}. */
+    installKey: identifier.optional(),
   }),
 );
 export type ConnectorStandingAction = z.infer<
@@ -622,6 +738,14 @@ export type ConnectorStandingAction = z.infer<
  * and in Discord the servers it joins.
  */
 export const CONNECTOR_SET_UP_ACTION = "set_up";
+/**
+ * Whether a yes to {@link CONNECTOR_SET_UP_ACTION} counts only for the account
+ * it was given for, and so names its `installKey`. Elsewhere it stays whatever
+ * is connected.
+ */
+export function setUpIsPerAccount(provider: ConnectorProviderId): boolean {
+  return provider === "pagerduty";
+}
 /** That action's `label`, for every service. */
 export function connectorSetUpLabel(service: string): string {
   return `Set up in ${service}`;

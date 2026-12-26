@@ -60,8 +60,9 @@ interface ServiceStop {
 }
 
 /**
- * What keeps the bot of this chat from answering in a chat service, under its
- * last message: one line for each cause, with the way out of it.
+ * What keeps the bot of this chat from answering in a chat service, or from
+ * hearing from a service, under its last message: one line for each cause,
+ * with the way out of it.
  */
 export function BotServiceLines(): ReactNode {
   const session = useChatTileSession();
@@ -94,6 +95,8 @@ function BotChatServiceLines(props: {
   const stops = items.flatMap((item): ServiceStop[] => {
     const payload = item.row.botService ?? null;
     if (payload === null || needsYouItemChatId(item) !== chatId) return [];
+    // The bot's own message says it, to everyone who reads the chat.
+    if (payload.cause === "access_ended") return [];
     const key = `${item.row.feedId}@${String(item.createdAt)}`;
     return dismissedStops.has(key) ? [] : [{ key, payload }];
   });
@@ -123,11 +126,7 @@ function BotChatServiceLines(props: {
           disabled={false}
           onDismiss={() => dismissStop(key)}
         >
-          {payload.cause === "credits" ? (
-            <OutOfCredits />
-          ) : (
-            <AccountStopped payload={payload} hostId={hostId} />
-          )}
+          <ServiceStopLine payload={payload} hostId={hostId} />
         </ServiceLine>
       ))}
       {bot === null || serviceNeeds.kept.length === 0 ? null : (
@@ -326,6 +325,30 @@ function ServiceLine(props: {
       </Button>
     </div>
   );
+}
+
+function ServiceStopLine({
+  payload,
+  hostId,
+}: {
+  readonly payload: HostNotificationBotServicePayload;
+  readonly hostId: string;
+}): ReactNode {
+  switch (payload.cause) {
+    case "credits":
+      return <OutOfCredits />;
+    case "sign_in":
+      return <AccountStopped payload={payload} hostId={hostId} />;
+    // Its card says it.
+    case "access_ended":
+    case "post_failed":
+      return null;
+    default: {
+      // A ReactNode may be undefined, so only this fails on an unlisted cause.
+      const unlisted: never = payload.cause;
+      return unlisted;
+    }
+  }
 }
 
 function OutOfCredits(): ReactNode {

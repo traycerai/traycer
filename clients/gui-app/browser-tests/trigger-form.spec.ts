@@ -679,3 +679,384 @@ test.describe("trigger form, by keyboard", () => {
     }
   });
 });
+
+function services(form: Locator): Locator {
+  return form.getByTestId("bot-trigger-scope-pagerduty");
+}
+
+async function openPagerDuty(
+  page: Page,
+  size: Size,
+  scene: string,
+): Promise<Locator> {
+  const dialog = await openTriggers(page, size, scene);
+  await dialog.getByRole("button", { name: /^Edit / }).click();
+  const form = dialog.getByRole("group", { name: "Edit PagerDuty trigger" });
+  await expect(form.getByText(/^acme/)).toBeVisible();
+  return form;
+}
+
+/** The last field is there to press, with Save in view under it. */
+async function expectAboveFoot(form: Locator, name: string): Promise<void> {
+  const field = form.getByRole("checkbox", { name });
+  const save = form.getByRole("button", { name: "Save" });
+  await expect(field).toBeInViewport({ ratio: 1 });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  const [above, below] = await Promise.all([
+    field.boundingBox(),
+    save.boundingBox(),
+  ]);
+  expect((above?.y ?? 0) + (above?.height ?? 0)).toBeLessThan(below?.y ?? 0);
+}
+
+test("a low window keeps Save in view, and a field moved to above it", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: WIDE.width, height: 460 });
+  const form = await openPagerDuty(page, WIDE, "pagerduty-stored");
+  await expect(form.getByRole("button", { name: "Save" })).toBeInViewport({
+    ratio: 1,
+  });
+  await form.getByRole("checkbox", { name: "Incident triggered" }).focus();
+  for (let press = 0; press < 12; press += 1) await page.keyboard.press("Tab");
+  await expect(
+    form.getByRole("checkbox", { name: "No priority" }),
+  ).toBeFocused();
+  await expectAboveFoot(form, "No priority");
+});
+
+/** Cancel and Save are whole inside the window, with nothing scrolled to them. */
+async function expectFootUnscrolled(form: Locator): Promise<void> {
+  const dialog = form.page().getByRole("dialog", { name: "Chat settings" });
+  const scrolled = await dialog.evaluate((root) =>
+    [root, ...root.querySelectorAll("*")].some((node) => node.scrollTop > 0),
+  );
+  expect(scrolled).toBe(false);
+  const outer = await boxOf(dialog);
+  for (const name of ["Cancel", "Save"]) {
+    const button = form.getByRole("button", { name });
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const box = await boxOf(button);
+    expect(box.y + box.height).toBeLessThan(outer.y + outer.height);
+  }
+}
+
+const SMALL = { name: "small", width: 1024, height: 640, touch: false };
+
+for (const size of [WIDE, SMALL, PHONE])
+  test.describe(`Cancel and Save without scrolling, ${size.name}`, () => {
+    test.use({ viewport: { width: size.width, height: size.height } });
+
+    test("under every event of GitHub", async ({ page }, info) => {
+      const dialog = await openTriggers(page, size, "github-events");
+      await dialog.getByRole("button", { name: "Add by hand" }).click();
+      await dialog.getByRole("button", { name: "GitHub" }).click();
+      const form = dialog.getByRole("group", { name: /^New GitHub / });
+      await expect(form.getByRole("checkbox")).toHaveCount(11);
+      await shoot(page, info, `foot-github-${size.name}`);
+      await expectFootUnscrolled(form);
+    });
+
+    test("under a long count, a hidden filter and a failed save", async ({
+      page,
+    }, info) => {
+      const form = await openPagerDuty(page, size, "pagerduty-longest");
+      const week = form.getByText(
+        "Last 7 days: 2,000 or more incidents, 1,000 or more high",
+      );
+      await expect(week).toBeVisible();
+      const lines = await week.evaluate(
+        (node) =>
+          node.getBoundingClientRect().height /
+          Number.parseFloat(getComputedStyle(node).lineHeight),
+      );
+      // The window holds the longest count on one line, a phone doesn't.
+      expect(lines > 1.5).toBe(size.touch);
+      await expect(form.getByText("A priority filter is on")).toBeVisible();
+      await event(form, "Incident reopened").click();
+      await form.getByRole("button", { name: "Save" }).click();
+      await expect(form.getByText("Couldn't save")).toBeVisible();
+      await shoot(page, info, `foot-pagerduty-${size.name}`);
+      await expectFootUnscrolled(form);
+      // The foot stands in view by itself, so the fields have to clear it too.
+      await expect(form.getByText("A priority filter is on")).toBeInViewport({
+        ratio: 1,
+      });
+    });
+  });
+
+for (const size of [WIDE, PHONE]) {
+  const prefix = size.touch ? "phone-pagerduty" : "pagerduty";
+  test.describe(`PagerDuty trigger form, ${size.name}`, () => {
+    test.use({ viewport: { width: size.width, height: size.height } });
+
+    test("the form, its services and its filters", async ({ page }, info) => {
+      const form = await openPagerDuty(page, size, "pagerduty-stored");
+      const week = form.getByText("Last 7 days: 31 incidents, 4 high");
+      await expect(week).toBeVisible();
+      await expect(form.getByRole("checkbox", { name: "P5" })).toBeChecked();
+      await shoot(page, info, `${prefix}-form`);
+      await expectInside(form);
+      await expectWhole(week);
+      await expectAboveFoot(form, "No priority");
+      if (size.touch) {
+        await expectTouchHeights(eventRows(form));
+        await expectTouchHeights(services(form));
+        await expectShareTheRow(form);
+      }
+
+      await services(form).click();
+      const list = page.getByRole("dialog", { name: "Choose a service" });
+      await expect(list.getByRole("option")).toHaveCount(5);
+      for (const name of ["checkout-api", "payments"])
+        await list.getByRole("option", { name }).click();
+      await expect(
+        form.getByText("Last 7 days: 9 incidents, 3 high"),
+      ).toBeVisible();
+      await shoot(page, info, `${prefix}-services`);
+      await expectInside(list);
+      const [control, box] = await Promise.all([
+        boxOf(services(form)),
+        boxOf(list),
+      ]);
+      expect(Math.abs(box.width - control.width)).toBeLessThanOrEqual(1);
+      if (size.touch) await expectTouchHeights(list.getByRole("option"));
+
+      await list.getByRole("combobox").fill("billing");
+      await expect(list.getByText("No services match “billing”")).toBeVisible();
+      await shoot(page, info, `${prefix}-search-none`);
+      await page.keyboard.press("Escape");
+      await expect(list).toHaveCount(0);
+      await expect(services(form)).toBeFocused();
+      await expect(services(form)).toHaveText("checkout-api, payments");
+    });
+
+    test("Add makes the trigger at once", async ({ page }, info) => {
+      const dialog = await openTriggers(page, size, "pagerduty");
+      await dialog.getByRole("button", { name: "Add by hand" }).click();
+      const add = dialog.getByRole("button", { name: "Add PagerDuty" });
+      await expect(add).toBeVisible();
+      await shoot(page, info, `${prefix}-add`);
+      if (size.touch) await expectTouchHeights(add);
+      await add.click();
+      const row = dialog
+        .getByRole("list", { name: "Event triggers" })
+        .getByRole("listitem");
+      await expect(row.getByText("High and low urgency")).toBeVisible();
+      if (!size.touch)
+        await expect(
+          dialog.getByRole("button", { name: "Add by hand" }),
+        ).toBeFocused();
+      await shoot(page, info, `${prefix}-added`);
+      await expectInside(row);
+    });
+
+    test("the list stays while Add is saved", async ({ page }, info) => {
+      const dialog = await openTriggers(page, size, "pagerduty-adding");
+      await dialog.getByRole("button", { name: "Add by hand" }).click();
+      const add = dialog.getByRole("button", { name: "Add PagerDuty" });
+      await add.click();
+      await expect(dialog.getByTestId("bot-trigger-adding")).toBeVisible();
+      await expect(add).toBeDisabled();
+      await shoot(page, info, `${prefix}-adding`);
+      await expectInside(dialog.getByRole("list", { name: "Services" }));
+    });
+
+    for (const [scene, line] of [
+      ["high", "High urgency"],
+      ["priorities", "High and low urgency · P1 and P2"],
+    ])
+      test(`a row says its filters: ${scene}`, async ({ page }, info) => {
+        const dialog = await openTriggers(page, size, `pagerduty-${scene}`);
+        const text = dialog.getByText(line, { exact: true });
+        await expect(text).toBeVisible();
+        await shoot(page, info, `${prefix}-row-${scene}`);
+        await expectWhole(text);
+      });
+
+    test("a row says where answers go and when an incident last came", async ({
+      page,
+    }, info) => {
+      const dialog = await openTriggers(page, size, "pagerduty-incident");
+      const row = dialog
+        .getByRole("list", { name: "Event triggers" })
+        .getByRole("listitem");
+      const last = row.getByRole("button", { name: /^Last incident /u });
+      await expect(last).toBeVisible();
+      await expect(
+        row.getByText("Answers: a note on the incident"),
+      ).toBeVisible();
+      await expect(row.getByText(/By hand/u)).toHaveCount(0);
+      await expect(
+        row.getByRole("button", { name: "Try an incident" }),
+      ).toHaveCount(0);
+      await shoot(page, info, `${prefix}-row-incident`);
+      await expectInside(row);
+      await last.click();
+      await expect(
+        page.getByRole("dialog", {
+          name: size.touch
+            ? "Incident triage"
+            : "What Incident triage received",
+          exact: true,
+        }),
+      ).toBeVisible();
+    });
+
+    test("a row offers an incident to try before the first", async ({
+      page,
+    }, info) => {
+      if (size.touch) await page.setViewportSize({ width: 320, height: 640 });
+      const dialog = await openTriggers(page, size, "pagerduty-high");
+      const row = dialog
+        .getByRole("list", { name: "Event triggers" })
+        .getByRole("listitem");
+      const offer = row.getByRole("button", { name: "Try an incident" });
+      const line = row.getByText(
+        /^No incidents yet · PagerDuty test arrived .*1?[13]:58/u,
+      );
+      await expect(offer).toBeVisible();
+      await expect(line).toBeVisible();
+      await shoot(page, info, `${prefix}-row-none-yet`);
+      const [button, words, toggle, bin, card] = await Promise.all([
+        boxOf(offer),
+        boxOf(line),
+        boxOf(row.getByRole("switch")),
+        boxOf(row.getByRole("button", { name: /^Remove /u })),
+        boxOf(row),
+      ]);
+      expect(button.x + button.width).toBeLessThanOrEqual(toggle.x);
+      if (size.touch) {
+        expect(button.y).toBeGreaterThanOrEqual(words.y + words.height);
+        const free = card.x + card.width - (bin.x + bin.width);
+        expect(button.x - card.x).toBeGreaterThanOrEqual(free);
+      } else expect(button.x).toBeGreaterThanOrEqual(words.x + words.width);
+      await expectInside(row);
+      await expectWhole(offer);
+      if (size.touch) await expectTouchHeights(offer);
+      await offer.click();
+      await expect(dialog).toHaveCount(0);
+    });
+
+    for (const { name, scene, board } of [
+      { name: "Notes worker", scene: "", board: "worker" },
+      {
+        name: "Payments and billing alerts, first look",
+        scene: "&settings-listening=long",
+        board: "worker-long",
+      },
+    ])
+      test(`a row says which worker gets its events: ${board}`, async ({
+        page,
+      }, info) => {
+        if (size.touch) await page.setViewportSize({ width: 320, height: 640 });
+        const dialog = await openTriggers(
+          page,
+          size,
+          `pagerduty-worker${scene}`,
+        );
+        const row = dialog
+          .getByRole("list", { name: "Event triggers" })
+          .getByRole("listitem");
+        const worker = row.getByRole("button", { name, exact: true });
+        const last = row.getByRole("button", { name: /^Last incident /u });
+        await expect(last).toBeVisible();
+        await expect(row.getByText(name, { exact: true })).toHaveCount(1);
+        await shoot(page, info, `${prefix}-row-${board}`);
+        const [answers, goesTo, incident] = await Promise.all([
+          boxOf(row.getByText("Answers: a note on the incident")),
+          boxOf(worker),
+          boxOf(last),
+        ]);
+        expect(goesTo.y).toBeGreaterThanOrEqual(answers.y + answers.height);
+        expect(incident.y).toBeGreaterThanOrEqual(goesTo.y + goesTo.height);
+        await expectInside(row);
+        await expectWhole(worker);
+        if (size.touch) await expectTouchHeights(worker);
+        await worker.click();
+        await expect(dialog).toHaveCount(0);
+      });
+
+    test("a paused row says Paused", async ({ page }, info) => {
+      const dialog = await openTriggers(page, size, "pagerduty-paused");
+      await expect(dialog.getByText("Paused", { exact: true })).toBeVisible();
+      await expect(dialog.getByText(/Last incident/u)).toHaveCount(0);
+      await shoot(page, info, `${prefix}-row-paused`);
+    });
+
+    for (const [scene, line] of [
+      ["unread", "A priority filter is on"],
+      ["gone", "A chosen service is no longer in PagerDuty"],
+      ["differ", "Urgency and priority now apply to every event"],
+      ["loading", "Loading services"],
+      ["load-failed", "Couldn't load services from PagerDuty"],
+    ])
+      test(`the form says it: ${scene}`, async ({ page }, info) => {
+        const form = await openPagerDuty(page, size, `pagerduty-${scene}`);
+        await expect(form.getByText(line)).toBeVisible();
+        await expect(form.getByText(/^Last 7 days: /)).toBeVisible();
+        await expect(
+          form.getByRole("button", { name: "Try again" }),
+        ).toHaveCount(scene === "load-failed" ? 1 : 0);
+        await shoot(page, info, `${prefix}-${scene}`);
+        await expectInside(form);
+        if (size.touch) await expectShareTheRow(form);
+      });
+
+    test("asks for a service once the last one is unticked", async ({
+      page,
+    }, info) => {
+      const form = await openPagerDuty(page, size, "pagerduty-stored");
+      await event(form, "Incident reopened").click();
+      const save = form.getByRole("button", { name: "Save" });
+      await expect(save).toBeEnabled();
+      await services(form).click();
+      const list = page.getByRole("dialog", { name: "Choose a service" });
+      const option = list.getByRole("option", { name: "checkout-api" });
+      await option.click();
+      await expect(services(form)).toHaveText("checkout-api");
+
+      await option.click();
+
+      await expect(services(form)).toHaveText("Choose services");
+      await expect(
+        list.getByRole("option", { name: "All services" }),
+      ).toHaveAttribute("aria-checked", "false");
+      await shoot(page, info, `${prefix}-services-none`);
+      await page.keyboard.press("Escape");
+      await expect(save).toBeDisabled();
+      await expect(form.getByText(/^Last 7 days: /)).toHaveCount(0);
+      await shoot(page, info, `${prefix}-none-chosen`);
+      await expectInside(form);
+    });
+
+    test("64 services are the most", async ({ page }, info) => {
+      const form = await openPagerDuty(page, size, "pagerduty-full");
+      await services(form).click();
+      const list = page.getByRole("dialog", { name: "Choose a service" });
+      await expect(list.getByRole("option")).toHaveCount(71);
+      await expect(list.getByText("64 services at most")).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(
+        list.getByRole("option", { name: "service-65" }),
+      ).toBeDisabled();
+      await shoot(page, info, `${prefix}-full`);
+      await expectInside(list);
+    });
+
+    for (const [scene, shown] of [
+      ["saving", "[data-testid=bot-triggers-save-spinner]"],
+      ["save-failed", "text=Couldn't save"],
+    ])
+      test(`a save: ${scene}`, async ({ page }, info) => {
+        const form = await openPagerDuty(page, size, `pagerduty-${scene}`);
+        await expect(form.getByText("Last 7 days: 3 incidents")).toBeVisible();
+        await event(form, "Incident reopened").click();
+        await form.getByRole("button", { name: "Save" }).click();
+        await expect(form.locator(shown)).toBeVisible();
+        await shoot(page, info, `${prefix}-${scene}`);
+        await expectInside(form);
+      });
+  });
+}

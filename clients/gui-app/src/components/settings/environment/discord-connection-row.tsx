@@ -153,6 +153,7 @@ export function DiscordTrip(props: {
       catalogueId: DISCORD,
       name: NAME,
       environment,
+      connectorsUrl: null,
     });
     return (
       <DiscordFailed

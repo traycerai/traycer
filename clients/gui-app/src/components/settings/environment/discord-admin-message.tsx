@@ -17,6 +17,7 @@ export function CopyDiscordAdminMessage(props: {
       <CopyMessageButton
         look="row"
         message={data}
+        shown={false}
         label={COPY.copyMessage}
         describedBy={undefined}
       />

@@ -258,11 +258,36 @@ export function draftFromBinding(
     bindingId: binding.id,
     baseUpdatedAt: binding.updatedAt,
     scopeKey: binding.scopeKey,
-    triggers: binding.triggers.map((trigger) => ({
-      kind: trigger.kind,
-      parameters: { ...trigger.parameters },
-    })),
+    triggers: draftTriggers(binding.provider, binding.triggers),
   };
+}
+
+/** The triggers as a draft of them starts. */
+export function draftTriggers(
+  provider: ConnectorProviderId,
+  triggers: readonly TriggerDraft[],
+): readonly TriggerDraft[] {
+  return triggers.map(({ kind, parameters }) => ({
+    kind,
+    parameters:
+      provider === "pagerduty"
+        ? withoutEmptyLists(parameters)
+        : { ...parameters },
+  }));
+}
+
+/**
+ * PagerDuty reads a stored empty list as no filter. A draft leaves it out, so
+ * that an empty list in a draft is only ever one the person emptied.
+ */
+function withoutEmptyLists(
+  parameters: TriggerDraft["parameters"],
+): TriggerDraft["parameters"] {
+  return Object.fromEntries(
+    Object.entries(parameters).filter(
+      ([, value]) => !Array.isArray(value) || value.length > 0,
+    ),
+  );
 }
 
 export function sameTriggers(
@@ -281,11 +306,11 @@ export function sameTriggers(
 
 export function contentDirty(
   draft: ExistingBindingDraft,
-  binding: ConnectorBindingRead,
+  binding: ConnectorBindingDetails,
 ): boolean {
   return (
     draft.scopeKey !== binding.scopeKey ||
-    !sameTriggers(draft.triggers, binding.triggers)
+    !sameTriggers(draft.triggers, draftFromBinding(binding).triggers)
   );
 }
 
@@ -406,6 +431,7 @@ const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
   toStatuses: "New status",
   stateTypes: "State type",
   urgencies: "Urgency",
+  priorityIds: "Priority",
   levels: "Level",
   rules: "Rule",
   emoji: "Emoji",

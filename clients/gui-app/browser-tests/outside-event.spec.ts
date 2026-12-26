@@ -135,6 +135,78 @@ test("several events stand as one line that opens on a press", async ({
   }
 });
 
+for (const theme of ["dark", "light"] as const) {
+  for (const { name, open: still, resolved, line, more } of [
+    {
+      name: "one is open",
+      open: 1,
+      resolved: 1,
+      line: /^1 incident ·/,
+      more: null,
+    },
+    {
+      name: "more are open than the card names",
+      open: 5,
+      resolved: 2,
+      line: /^2 incidents ·/,
+      more: /^2 more incidents, /,
+    },
+    {
+      name: "all are resolved",
+      open: 0,
+      resolved: 3,
+      line: /^3 incidents ·/,
+      more: null,
+    },
+  ] as const) {
+    test(`missed incidents, ${name}: the open ones stand over one line of the rest, ${theme}`, async ({
+      page,
+    }) => {
+      for (const width of WIDTHS) {
+        await open(
+          page,
+          width,
+          `scene=missed-incidents&open=${String(still)}&resolved=${String(resolved)}&theme=${theme}`,
+        );
+        const openCard = page.getByRole("group", {
+          name: "PagerDuty incidents still open",
+        });
+        const resolvedCard = page.getByRole("group", {
+          name: "Resolved PagerDuty incidents",
+        });
+        const rest = page.getByRole("button", { name: line });
+        await expect(rest).toHaveAttribute("aria-expanded", "false");
+        await expect(openCard).toHaveCount(still === 0 ? 0 : 1);
+        await expect(openCard.getByText(/ · Still open · /)).toHaveCount(
+          Math.min(still, 3),
+        );
+        await expect(openCard.getByText(/more incident/)).toHaveCount(
+          more === null ? 0 : 1,
+        );
+        if (more !== null) await expect(openCard.getByText(more)).toBeVisible();
+        await expect(resolvedCard).toHaveCount(0);
+        await nextFrames(page, 2);
+        const shot = `missed-${String(still)}-open-${theme}-${String(width)}`;
+        await saveShot(page, `${shot}.png`);
+
+        await rest.click();
+        await expect(rest).toHaveAttribute("aria-expanded", "true");
+        await expect(resolvedCard.getByText(/ · Resolved at /)).toHaveCount(
+          resolved,
+        );
+        if (still > 0) {
+          const card = await boxOf(openCard);
+          expect(card.y + card.height).toBeLessThanOrEqual(await top(rest));
+        }
+        await expect(page.getByText(/could not reach you/)).toHaveCount(0);
+        await nextFrames(page, 2);
+        expect(await pageWidth(page)).toBeLessThanOrEqual(width);
+        await saveShot(page, `${shot}-all.png`);
+      }
+    });
+  }
+}
+
 test("the trigger's row stands in the card, and a press pauses it", async ({
   page,
 }) => {

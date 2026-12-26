@@ -158,8 +158,11 @@ function reconnectConnectStep(
   service: EnvironmentConnectorSummary,
 ): UnifiedConnectStep {
   const { catalogueId } = service;
+  // PagerDuty connected for reading is connected again for notes.
   if (
-    (catalogueId === "slack" || catalogueId === "discord") &&
+    (catalogueId === "slack" ||
+      catalogueId === "pagerduty" ||
+      catalogueId === "discord") &&
     hasDirectEvents(service)
   ) {
     return { kind: "start", provider: catalogueId };

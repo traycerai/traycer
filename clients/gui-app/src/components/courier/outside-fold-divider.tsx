@@ -22,12 +22,13 @@ import { cn } from "@/lib/utils";
 export function OutsideFoldDivider(props: {
   readonly head: OutsideFoldHead;
 }): ReactNode {
-  const { events, label, number, count, requests, open } = props.head;
+  const { events, label, number, count, noun, requests, open } = props.head;
+  const unit = requests === true ? "requests" : noun;
   const setOpen = useSetActivityGroupOpen();
   const Chevron = open ? ChevronDown : ChevronRight;
   const counted =
     count > 1 ? (
-      <span className="shrink-0 whitespace-pre text-muted-foreground/80">{` · ${String(count)}${requests === true ? " requests" : ""}`}</span>
+      <span className="shrink-0 whitespace-pre text-muted-foreground/80">{` · ${String(count)}${unit === undefined ? "" : ` ${unit}`}`}</span>
     ) : null;
   return (
     <Collapsible

@@ -1035,6 +1035,31 @@ describe("connector return admin approval link", () => {
   });
 });
 
+describe("the accounts of a refused sign-in", () => {
+  const refusal = {
+    kind: "refused",
+    code: "connector_account_mismatch",
+    reason: null,
+  };
+
+  it.each([{ signedIn: "globex", connected: "acme" }, { signedIn: "globex" }])(
+    "names %o to the app",
+    (accounts) => {
+      const named = envelope({ ...refusal, accounts });
+      expect(connectorReturnEnvelopeSchema.parse(named)).toEqual(named);
+      expect(connectorReturnEnvelopeReaderSchema.parse(named)).toEqual(named);
+    },
+  );
+
+  it("never names only the account that the bots use", () => {
+    const half = envelope({ ...refusal, accounts: { connected: "acme" } });
+    expect(connectorReturnEnvelopeSchema.safeParse(half).success).toBe(false);
+    expect(connectorReturnEnvelopeReaderSchema.parse(half)).toEqual(
+      envelope(refusal),
+    );
+  });
+});
+
 describe("connector return browser answers", () => {
   const names = {
     workspaceLabel: "Acme Labs",
@@ -1049,6 +1074,7 @@ describe("connector return browser answers", () => {
     cause: "service_permission",
     reference: "7F3A-91C2",
     approvalUrl: "https://slack.com/admin/approve",
+    accounts: { signedIn: "globex", connected: "acme" },
     retry,
     adminMessage: true,
   };
