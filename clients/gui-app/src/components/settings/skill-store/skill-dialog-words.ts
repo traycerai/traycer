@@ -319,7 +319,12 @@ export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
 /** The tooltip on Restore this version of a skill whose text stays as it is. */
-export const UNAVAILABLE_WHILE_FROZEN = "Unavailable while it is Frozen.";
+export const FROZEN_NO_RESTORE = "Frozen. Change the mode to restore it.";
+
+/** The tooltip on Restore this version of a skill whose text its repository has. */
+export function restoreInRepository({ label }: SkillSource): string {
+  return `Its text comes from ${label}. Restore it there.`;
+}
 
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
 

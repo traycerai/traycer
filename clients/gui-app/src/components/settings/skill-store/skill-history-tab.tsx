@@ -25,11 +25,13 @@ import { cn } from "@/lib/utils";
 import {
   HISTORY_DIFF_HEADINGS,
   HISTORY_EVENTS,
+  LOCK_TOOLTIP_MEMBER,
+  FROZEN_NO_RESTORE,
   READ_SKILL_FAILED,
   RESTORE_STOPS_FOLLOWING_TITLE,
-  UNAVAILABLE_WHILE_FROZEN,
   UNAVAILABLE_WHILE_WAITING,
   derivedFromLine,
+  restoreInRepository,
   restoreStopsFollowingDescription,
 } from "./skill-dialog-words";
 import {
@@ -70,8 +72,7 @@ export function SkillHistoryTab(props: {
 }): ReactNode {
   const { skill } = props;
   const locked = useViewerLock();
-  // A followed skill goes back to an earlier text in its repository.
-  const changeable = skillIsFollowed(skill) ? null : changeableSkill(skill);
+  const changeable = changeableSkill(skill);
   return (
     <SkillHistory
       environmentId={props.environmentId}
@@ -85,8 +86,7 @@ export function SkillHistoryTab(props: {
           : {
               skill: changeable,
               unavailable: locked ?? restoreUnavailable(skill),
-              confirmStopsFollowing:
-                skill.mode === "auto_update" && skill.reviewer,
+              confirmStopsFollowing: skill.mode === "auto_update",
               personal: skill.owner.kind === "user",
               markerVersion: skill.source?.settled ?? null,
             }
@@ -97,7 +97,10 @@ export function SkillHistoryTab(props: {
 
 /** Why "Restore this version" is off on the skill; null while it is offered. */
 function restoreUnavailable(skill: ListedSkill): string | null {
-  if (skill.mode === "frozen") return UNAVAILABLE_WHILE_FROZEN;
+  if (!skill.reviewer) return LOCK_TOOLTIP_MEMBER;
+  if (skill.mode === "frozen") return FROZEN_NO_RESTORE;
+  if (skill.source !== null && skillIsFollowed(skill))
+    return restoreInRepository(skill.source);
   return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
 }
 
