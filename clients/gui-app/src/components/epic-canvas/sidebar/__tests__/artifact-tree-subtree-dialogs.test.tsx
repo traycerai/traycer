@@ -911,7 +911,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     expect(mutations.deletes).toEqual([]);
   });
 
-  it("shows no cascade line for an answer about another artifact, and keeps Delete disabled", async () => {
+  it("says it couldn't load, with no cascade line, for an answer about another artifact, and keeps Delete disabled", async () => {
     rig?.questions.answer(
       "summarizeSubtrees",
       answerOf({ ...NONE, ticket: 2 }, "p-child"),
@@ -922,13 +922,14 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
     await waitForLaneDialog();
 
+    within(dialog()).getByText("Couldn't load this selection.");
     expect(within(dialog()).queryByText(/\d+ tickets?/)).toBeNull();
     expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
       true,
     );
   });
 
-  it("shows no cascade line for an answer with a page still to come, keeps Delete disabled and asks no further page", async () => {
+  it("says it couldn't load, with no cascade line, for an answer with a page still to come, keeps Delete disabled and asks no further page", async () => {
     rig?.questions.answer("summarizeSubtrees", {
       ...answerOf({ ...NONE, ticket: 2 }, TARGET),
       nextCursor: "cursor-1",
@@ -939,6 +940,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
     await waitForLaneDialog();
 
+    within(dialog()).getByText("Couldn't load this selection.");
     expect(within(dialog()).queryByText(/\d+ tickets?/)).toBeNull();
     expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
       true,
@@ -948,7 +950,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     ]);
   });
 
-  it("shows no cascade line when an entry is too large, keeps Delete disabled and asks no further page", async () => {
+  it("says it couldn't load, with no cascade line, when an entry is too large, keeps Delete disabled and asks no further page", async () => {
     rig?.questions.answer("summarizeSubtrees", {
       kind: "unavailable",
       reason: "entryTooLarge",
@@ -959,6 +961,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
     await waitForLaneDialog();
 
+    within(dialog()).getByText("Couldn't load this selection.");
     expect(within(dialog()).queryByText(/\d+ (tickets?|specs?)/)).toBeNull();
     expect(isDisabled(within(dialog()).getByTestId("confirm-action"))).toBe(
       true,

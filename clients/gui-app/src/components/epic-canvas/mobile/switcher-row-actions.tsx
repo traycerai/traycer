@@ -92,6 +92,8 @@ interface SwitcherRowActionsProps {
   /** Content id: the node id for chats/artifacts, the session id for a PTY. */
   readonly nodeId: string;
   readonly name: string;
+  /** Set while the index has not answered `name` in its present confirmation. */
+  readonly nameUnconfirmed?: boolean;
   /**
    * Set where the row's own long press opens the menu (`SwitcherRowMenuPress`):
    * the row opens it through this, and no "…" is drawn. `null` draws the "…".
@@ -677,7 +679,7 @@ function SwitcherRowActionsBody(
           session={laneDeleteSession}
           tabId={tabId}
           nodeId={nodeId}
-          name={name}
+          name={props.nameUnconfirmed === true ? null : name}
           titleOf={(current) => `Delete "${current}"?`}
           open={confirmOpen}
           returnFocusTo={returnFocusTo}

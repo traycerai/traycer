@@ -4,7 +4,10 @@ import {
   epicIndexConfirmationOf,
   useEpicIndexConfirmation,
 } from "@/hooks/epic/use-epic-index-question";
-import { UNTITLED_DELETE_TITLE } from "@/components/epic-canvas/sidebar/sidebar-bulk-delete-copy";
+import {
+  indexedDeleteBlockedReason,
+  UNTITLED_DELETE_TITLE,
+} from "@/components/epic-canvas/sidebar/sidebar-bulk-delete-copy";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -14,8 +17,9 @@ import { useApplyCheckedArtifactDeletes } from "@/hooks/epic/use-apply-checked-a
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicIndexCheckedDelete } from "@/hooks/epic/use-epic-index-checked-delete";
 import {
-  useEpicIndexSubtreeAnswer,
+  useEpicIndexSubtreeRead,
   type EpicIndexSubtreeAnswer,
+  type EpicIndexSubtreeRead,
 } from "@/hooks/epic/use-epic-index-subtree-descendants";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -35,21 +39,21 @@ import {
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 
-interface HeldSubtreeAnswer {
+interface HeldSubtreeRead extends EpicIndexSubtreeRead {
   readonly session: ArtifactIndexSession;
   readonly artifactId: string;
-  readonly answer: EpicIndexSubtreeAnswer;
+  readonly confirmation: string;
 }
 
 function ReadSubtree(props: {
   readonly session: ArtifactIndexSession;
   readonly artifactId: string;
-  readonly onAnswer: (answer: HeldSubtreeAnswer | null) => void;
+  readonly onRead: (read: HeldSubtreeRead) => void;
 }): null {
   const passId = useId();
   const client = useEpicSessionHostClient();
   const confirmation = useEpicIndexConfirmation(props.session);
-  const answer = useEpicIndexSubtreeAnswer(
+  const { answer, failed } = useEpicIndexSubtreeRead(
     {
       session: props.session,
       client,
@@ -58,12 +62,12 @@ function ReadSubtree(props: {
     },
     passId,
   );
-  const { artifactId, onAnswer, session } = props;
+  const { artifactId, onRead, session } = props;
   useLayoutEffect(() => {
     // Held, the question answers nothing and the dialog keeps what it drew.
     if (confirmation === null) return;
-    onAnswer(answer === null ? null : { session, artifactId, answer });
-  }, [answer, artifactId, confirmation, onAnswer, session]);
+    onRead({ session, artifactId, confirmation, answer, failed });
+  }, [answer, artifactId, confirmation, failed, onRead, session]);
   return null;
 }
 
@@ -79,17 +83,16 @@ function useSubtreeSummary(args: {
   readonly standing: string | null;
 }) {
   const { session, nodeId, open, standing } = args;
-  const [held, setSummary] = useState<HeldSubtreeAnswer | null>(null);
+  const [held, setHeld] = useState<HeldSubtreeRead | null>(null);
   const [wasOpen, setWasOpen] = useState(open);
   const [read, setRead] = useState(0);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (open) setSummary(null);
+    if (open) setHeld(null);
   }
-  const last =
-    held?.session === session && held.artifactId === nodeId
-      ? held.answer
-      : null;
+  const lastRead =
+    held?.session === session && held.artifactId === nodeId ? held : null;
+  const last = lastRead?.answer ?? null;
   const current =
     standing !== null && last?.authority.confirmation === standing
       ? last
@@ -105,13 +108,17 @@ function useSubtreeSummary(args: {
   return {
     current,
     drawn: standing === null ? last : current,
+    failed:
+      standing !== null &&
+      lastRead?.confirmation === standing &&
+      lastRead.failed,
     /** Keys the read, so each one asks afresh. */
     read,
-    setSummary,
+    setHeld,
     isCommitted: (summary: EpicIndexSubtreeAnswer): boolean =>
       committed.current === summary,
     refresh: (): void => {
-      setSummary(null);
+      setHeld(null);
       setRead((value) => value + 1);
     },
   };
@@ -152,9 +159,10 @@ function useOpenedRow(args: {
   readonly nodeId: string;
   readonly open: boolean;
   readonly standing: string | null;
-  readonly name: string;
+  readonly name: string | null;
 }): {
   readonly name: string | null;
+  readonly known: KnownDeleteRows;
   readonly refused: boolean;
   /** Reads whether no answer refuses the row now, as a request leaves. */
   readonly isCurrent: () => boolean;
@@ -193,6 +201,7 @@ function useOpenedRow(args: {
   }
   return {
     name,
+    known,
     refused,
     isCurrent: () =>
       !pinRefusesDelete(session, nodeId, known.get(nodeId) ?? null),
@@ -203,8 +212,11 @@ export function LaneArtifactDeleteDialog(props: {
   readonly session: ArtifactIndexSession;
   readonly tabId: string;
   readonly nodeId: string;
-  /** The opener's name for the row. */
-  readonly name: string;
+  /**
+   * The opener's name for the row, or `null` while the index has not answered
+   * it in its present confirmation.
+   */
+  readonly name: string | null;
   readonly titleOf: (name: string) => string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -215,7 +227,7 @@ export function LaneArtifactDeleteDialog(props: {
   const confirmation = useEpicIndexConfirmation(session);
   const standing = active ? confirmation : null;
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
-  const { name, refused, isCurrent } = useOpenedRow({
+  const { name, known, refused, isCurrent } = useOpenedRow({
     session,
     nodeId,
     open,
@@ -244,6 +256,7 @@ export function LaneArtifactDeleteDialog(props: {
     const action = deleteSubtrees(
       current.authority,
       [{ artifactId: nodeId, subtreeToken, identityIsCurrent: isCurrent }],
+      known,
       () => summary.isCommitted(current),
     );
     if (action === null) {
@@ -311,7 +324,7 @@ export function LaneArtifactDeleteDialog(props: {
           key={summary.read}
           session={session}
           artifactId={nodeId}
-          onAnswer={summary.setSummary}
+          onRead={summary.setHeld}
         />
       ) : null}
       <LazySidebarConfirmDialog
@@ -323,7 +336,7 @@ export function LaneArtifactDeleteDialog(props: {
         cascadeSummary={disclosure.cascadeSummary}
         cascadeNestedUnder={disclosure.cascadeNestedUnder}
         actionLabel="Delete"
-        blockedReason={canConfirm ? null : ""}
+        blockedReason={indexedDeleteBlockedReason(canConfirm, summary.failed)}
         isPending={isPending}
         onConfirm={() => void confirm()}
       />

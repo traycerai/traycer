@@ -31,6 +31,7 @@ import {
   type EpicIndexCheckedDeleteResult,
 } from "@/hooks/epic/use-epic-index-checked-delete";
 import type { EpicIndexSummaryAuthority } from "@/hooks/epic/use-epic-index-selection-summary";
+import type { KnownDeleteRows } from "@/hooks/epic/use-index-delete-refusal";
 import type { HostRpcRegistry } from "@/lib/host";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
@@ -108,6 +109,7 @@ interface Mounted {
   readonly deleteSubtrees: (
     authority: EpicIndexSummaryAuthority,
     targets: readonly { artifactId: string; subtreeToken: string }[],
+    picked: KnownDeleteRows,
     selectionIsCurrent: () => boolean,
   ) => CheckedAction | null;
   /** Whether the computer's delete is known, so the dialogs may offer it. */
@@ -154,10 +156,11 @@ async function mount(): Promise<Mounted> {
   });
   return {
     session,
-    deleteSubtrees: (authority, targets, selectionIsCurrent) =>
+    deleteSubtrees: (authority, targets, picked, selectionIsCurrent) =>
       view.result.current.deleteSubtrees(
         authority,
         targets,
+        picked,
         selectionIsCurrent,
       ),
     canDelete: () => view.result.current.canDelete,
@@ -179,6 +182,9 @@ function target(id: string) {
   return { artifactId: id, subtreeToken: `token-${id}` };
 }
 
+/** Roots selected with their level: the dialog has no row of theirs. */
+const NO_PICKS: KnownDeleteRows = new Map();
+
 /** Confirms the selection `ids` as the summary the person saw, and sends it. */
 function send(
   mounted: Mounted,
@@ -188,6 +194,7 @@ function send(
   return mounted.deleteSubtrees(
     authority,
     ids.map(target),
+    NO_PICKS,
     () => selection.current,
   );
 }

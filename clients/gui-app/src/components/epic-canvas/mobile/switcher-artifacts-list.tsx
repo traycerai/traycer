@@ -327,6 +327,8 @@ function IndexedSwitcherArtifacts(
       openArtifact={openArtifact}
       openDisabled={openDisabled || searchQuery !== debouncedQuery}
       pressOpensMenu={props.pressOpensMenu}
+      // The index answers a Type result's title. It does not answer a search.
+      nameUnconfirmed={!typeActive || !page.resultsAnswered}
     />
   );
   if (typeActive) {
@@ -1143,6 +1145,7 @@ interface SwitcherArtifactRowProps {
   readonly onSelect: () => void;
   readonly openDisabled: boolean;
   readonly pressOpensMenu: boolean;
+  readonly nameUnconfirmed?: boolean;
 }
 
 function SwitcherArtifactRow(props: SwitcherArtifactRowProps) {
@@ -1193,6 +1196,7 @@ function SwitcherArtifactRow(props: SwitcherArtifactRowProps) {
                 kind="artifact"
                 nodeId={record.id}
                 name={record.name}
+                nameUnconfirmed={props.nameUnconfirmed}
                 pressHandle={pressOpensMenu ? menuRef : null}
               />
             }

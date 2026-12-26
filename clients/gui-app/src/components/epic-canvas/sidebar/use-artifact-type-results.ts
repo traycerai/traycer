@@ -50,6 +50,8 @@ export interface ArtifactTypeHit {
 export interface ArtifactTypeResults {
   readonly state: "idle" | "loading" | "ready" | "unavailable" | "error";
   readonly results: readonly ArtifactTypeHit[];
+  /** `false` while the results are only drawn, not answered by the present index. */
+  readonly resultsAnswered: boolean;
   readonly isFetching: boolean;
   readonly hasPreviousPage: boolean;
   readonly previousPageLabel: "Previous" | "First page";
@@ -77,6 +79,16 @@ function useTypePage(scope: object) {
   const page = saved.scope === scope ? saved : firstPage(scope);
   if (page !== saved) setPage(page);
   return { page, setPage };
+}
+
+function displayedTypeHits(args: {
+  readonly state: ArtifactTypeResults["state"];
+  readonly indexed: boolean;
+  readonly indexedHits: readonly ArtifactTypeHit[];
+  readonly projectedHits: readonly ArtifactTypeHit[];
+}): readonly ArtifactTypeHit[] {
+  if (args.state !== "ready") return EMPTY_HITS;
+  return args.indexed ? args.indexedHits : args.projectedHits;
 }
 
 /** Browse one bounded page of the selected types without a text search. */
@@ -216,11 +228,15 @@ export function useArtifactTypeResults({
     state,
     setPage,
   });
-  let results = EMPTY_HITS;
-  if (state === "ready") results = indexed ? indexedHits : projected.hits;
   return {
     state,
-    results,
+    results: displayedTypeHits({
+      state,
+      indexed,
+      indexedHits,
+      projectedHits: projected.hits,
+    }),
+    resultsAnswered: !indexed || answer?.kind === "answer",
     isFetching: canShowIndexAnswer && query.isFetching,
     ...navigation,
     retry: () => {

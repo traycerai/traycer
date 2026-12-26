@@ -46,6 +46,7 @@ import {
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
+  indexedDeleteBlockedReason,
   sidebarBulkDeleteCopy,
   UNTITLED_DELETE_TITLE,
 } from "./sidebar-bulk-delete-copy";
@@ -284,6 +285,7 @@ function useSelectionOpening(
   }, [empty]);
 
   return {
+    known,
     /** The read to confirm from, `null` until it is complete. */
     answer: empty ? null : answer,
     unavailable: result.kind === "unavailable",
@@ -383,7 +385,7 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
     requiresCurrentSelection,
     isPending: deleting,
   } = useEpicIndexCheckedDelete(session);
-  const { answer, unavailable, reopened, refresh } = useSelectionOpening(
+  const { known, answer, unavailable, reopened, refresh } = useSelectionOpening(
     props,
     deleting,
   );
@@ -410,6 +412,7 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
     const action = deleteSubtrees(
       authority,
       summary.subtrees,
+      known,
       props.selectionIsCurrent,
     );
     if (action === null) {
@@ -462,14 +465,13 @@ export function IndexedBulkDeleteDialog(props: IndexedBulkDeleteDialogProps) {
       cascadeSummary={disclosure.cascadeSummary}
       cascadeNestedUnder={disclosure.cascadeNestedUnder}
       actionLabel="Delete"
-      blockedReason={
+      blockedReason={indexedDeleteBlockedReason(
         standing &&
-        answer !== null &&
-        canDelete &&
-        (!requiresCurrentSelection || props.selectionIsCurrent())
-          ? null
-          : ""
-      }
+          answer !== null &&
+          canDelete &&
+          (!requiresCurrentSelection || props.selectionIsCurrent()),
+        unavailable,
+      )}
       isPending={deleting || (answer === null && !unavailable)}
       dismissableWhilePending={!deleting}
       onConfirm={() => void confirm()}

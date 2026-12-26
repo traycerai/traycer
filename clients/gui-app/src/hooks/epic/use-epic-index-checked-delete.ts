@@ -32,7 +32,6 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
@@ -42,7 +41,11 @@ import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifac
 import { epicIndexConfirmationOf } from "./use-epic-index-question";
 import type { EpicIndexSummaryAuthority } from "./use-epic-index-selection-summary";
 import { useEpicSessionHostClient } from "./use-epic-session-host-client";
-import { pinRefusesDelete } from "./use-index-delete-refusal";
+import {
+  confirmedPinRow,
+  pinRefusesDelete,
+  type KnownDeleteRows,
+} from "./use-index-delete-refusal";
 
 const DELETE_SUBTREE = "epic.index.deleteSubtree";
 const DELETE_ARTIFACT = "epic.deleteArtifact";
@@ -73,6 +76,7 @@ interface CheckedDelete {
 interface CheckedTarget {
   readonly artifactId: EpicIndexDeleteSubtreeRequest["artifactId"];
   readonly subtreeToken: EpicIndexDeleteSubtreeRequest["subtreeToken"];
+  /** Read as a checked delete leaves. */
   readonly identityIsCurrent?: () => boolean;
 }
 
@@ -266,16 +270,18 @@ async function sendLegacyDelete(
 }
 
 /**
- * A summary supplies a root ID. An answered pin can withdraw that evidence,
- * and one still unanswered in the present confirmation cannot.
+ * A summary supplies a root ID. An answered pin can withdraw that evidence
+ * when it contradicts the picked row, and one still unanswered in the present
+ * confirmation cannot. A root that was not picked by its row is held to what
+ * its pin answers at the press.
  */
 function legacyPinGuard(
   session: ArtifactIndexSession,
   artifactId: string,
+  picked: KnownDeleteRows,
 ): () => boolean {
-  const answer = indexPinOf(session.store.getState(), artifactId)?.answer;
-  const original = answer?.state === "live" ? answer.row.artifact : null;
-  return () => !pinRefusesDelete(session, artifactId, original);
+  const row = picked.get(artifactId) ?? confirmedPinRow(session, artifactId);
+  return () => !pinRefusesDelete(session, artifactId, row);
 }
 
 /**
@@ -338,6 +344,8 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
   const deleteSubtrees = (
     authority: EpicIndexSummaryAuthority,
     targets: readonly CheckedTarget[],
+    /** The rows the person picked, for a delete that carries no token. */
+    picked: KnownDeleteRows,
     legacySelectionIsCurrent: () => boolean,
   ): {
     readonly results: Promise<EpicIndexCheckedDeleteResult[]>;
@@ -373,14 +381,12 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
         mayEdit,
         press,
         targets: targets.map((target) => {
-          const pinIsCurrent = legacyPinGuard(session, target.artifactId);
-          return {
-            target,
-            pinIsCurrent: () =>
-              mayEdit() &&
-              pinIsCurrent() &&
-              (target.identityIsCurrent?.() ?? true),
-          };
+          const pinIsCurrent = legacyPinGuard(
+            session,
+            target.artifactId,
+            picked,
+          );
+          return { target, pinIsCurrent: () => mayEdit() && pinIsCurrent() };
         }),
       }),
     };

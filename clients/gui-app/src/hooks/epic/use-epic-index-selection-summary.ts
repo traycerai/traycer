@@ -20,6 +20,7 @@ import {
   epicIndexConfirmationOf,
   useEpicIndexConfirmation,
   useEpicIndexQuestion,
+  useEpicIndexQuestionFailed,
 } from "./use-epic-index-question";
 
 type SummaryPage = Extract<
@@ -51,12 +52,9 @@ interface Reading {
 type Progress =
   | Reading
   | { readonly kind: "answer"; readonly summary: EpicIndexSelectionSummary }
-  | { readonly kind: "unavailable"; readonly retryOnNewConfirmation: boolean };
+  | { readonly kind: "unavailable" };
 
-const UNAVAILABLE: Progress = {
-  kind: "unavailable",
-  retryOnNewConfirmation: false,
-};
+const UNAVAILABLE: Progress = { kind: "unavailable" };
 
 interface Pass {
   readonly selection: EpicIndexSelection;
@@ -131,23 +129,15 @@ function advance(
     return null;
   if (data.kind === "cursorExpired" && reading.cursor !== null)
     return "cursorExpired";
-  if (data.kind === "answer") return addPage(reading, data);
-  return data.kind === "unavailable" && data.reason === "notOpen"
-    ? { kind: "unavailable", retryOnNewConfirmation: true }
-    : UNAVAILABLE;
+  return data.kind === "answer" ? addPage(reading, data) : UNAVAILABLE;
 }
 
 function resultForPass(
   pass: Pass,
   current: boolean,
-  queryUnavailable: boolean,
+  failed: boolean,
 ): SelectionSummaryResult {
   const { confirmation, hostId, progress } = pass;
-  if (
-    progress.kind === "unavailable" &&
-    (current || !progress.retryOnNewConfirmation)
-  )
-    return { kind: "unavailable" };
   if (!current) return { kind: "pending" };
   if (confirmation !== null && hostId !== null && progress.kind === "answer") {
     return {
@@ -156,12 +146,16 @@ function resultForPass(
       summary: progress.summary,
     };
   }
-  return { kind: queryUnavailable ? "unavailable" : "pending" };
+  return {
+    kind: failed || progress.kind === "unavailable" ? "unavailable" : "pending",
+  };
 }
 
 /**
  * Reads one selection while its confirmation dialog is open, and reads again
- * from the first page when given another. The caller keeps the object stable.
+ * from the first page when given another or when the index is confirmed again.
+ * `unavailable` is a read that ended without an answer; a held index leaves it
+ * `pending`. The caller keeps the object stable.
  * Only a completed pass exposes tokens or counts. Each dialog owns its query
  * keys, so discarding an expired cursor cannot evict another reader's answer.
  */
@@ -216,7 +210,7 @@ export function useEpicIndexSelectionSummary(args: {
       session,
     ],
   );
-  const { data, fetchStatus, isError, isEnabled } = useEpicIndexQuestion({
+  const question = useEpicIndexQuestion({
     session,
     client,
     method: "epic.index.summarizeSubtrees",
@@ -226,6 +220,8 @@ export function useEpicIndexSelectionSummary(args: {
     passId,
     passIsCurrent,
   });
+  const { data, fetchStatus, isError, isEnabled } = question;
+  const failed = useEpicIndexQuestionFailed(question);
   const discardPages = useCallback(() => {
     queryClient.removeQueries({
       predicate: (query) => query.queryKey.at(-2) === passId,
@@ -287,8 +283,6 @@ export function useEpicIndexSelectionSummary(args: {
         }),
       );
     };
-    if (progress.kind === "unavailable" && !progress.retryOnNewConfirmation)
-      return;
     if (!current) {
       // The requester can point at the new host before the stream reports its
       // new standing. The previous host's confirmation cannot authorize B.
@@ -320,12 +314,9 @@ export function useEpicIndexSelectionSummary(args: {
     isError,
     pass,
     passIsCurrent,
-    progress,
     reading,
     selection,
   ]);
 
-  const queryUnavailable =
-    fetchStatus === "idle" && data?.kind === "unavailable";
-  return { result: resultForPass(pass, current, queryUnavailable), refresh };
+  return { result: resultForPass(pass, current, failed), refresh };
 }

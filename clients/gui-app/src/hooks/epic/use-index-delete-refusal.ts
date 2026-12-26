@@ -12,6 +12,16 @@ import { useEpicIndexConfirmation } from "./use-epic-index-question";
 /** The rows the index stated when Delete was pressed. A row it had not is absent. */
 export type KnownDeleteRows = ReadonlyMap<string, EpicIndexArtifact>;
 
+/** The live row `artifactId`'s pin answers in the present confirmation. */
+export function confirmedPinRow(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): EpicIndexArtifact | null {
+  if (!session.pinAnswerConfirmed(artifactId)) return null;
+  const pin = readArtifactPin(session, artifactId, "row");
+  return pin.state === "live" ? pin.row.artifact : null;
+}
+
 export function knownDeleteRows(
   session: ArtifactIndexSession,
   artifactIds: readonly string[],
@@ -19,9 +29,8 @@ export function knownDeleteRows(
   const wanted = new Set(artifactIds);
   const known = new Map<string, EpicIndexArtifact>();
   for (const artifactId of wanted) {
-    if (!session.pinAnswerConfirmed(artifactId)) continue;
-    const pin = readArtifactPin(session, artifactId, "row");
-    if (pin.state === "live") known.set(artifactId, pin.row.artifact);
+    const row = confirmedPinRow(session, artifactId);
+    if (row !== null) known.set(artifactId, row);
   }
   if (known.size === wanted.size) return known;
   for (const level of Object.values(session.store.getState().levels)) {

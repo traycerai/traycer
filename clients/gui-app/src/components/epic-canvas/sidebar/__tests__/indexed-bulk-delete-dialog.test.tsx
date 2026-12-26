@@ -526,7 +526,7 @@ describe("IndexedBulkDeleteDialog while the computer has not said which delete i
 });
 
 describe("IndexedBulkDeleteDialog when the summary cannot be completed", () => {
-  it("shows no counts, keeps Delete disabled and asks no more when a later page is too large", async () => {
+  it("shows no counts, says the selection couldn't load, keeps Delete disabled and asks no more when a later page is too large", async () => {
     rig.questions.answer("summarizeSubtrees", (request) =>
       request.cursor === null
         ? page([root("a-1", 1, "p1")], "cursor-1", { ...NONE, ticket: 4 })
@@ -538,6 +538,7 @@ describe("IndexedBulkDeleteDialog when the summary cannot be completed", () => {
     await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
 
     const shown = await dialog();
+    within(shown).getByText("Couldn't load this selection.");
     expect(within(shown).queryByText(/\d+ tickets?/)).toBeNull();
     expect(isDisabled(await confirmButton())).toBe(true);
     fireEvent.click(await confirmButton());

@@ -26,6 +26,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
 import {
   holdRenames,
@@ -150,18 +151,21 @@ function searchFinds(): void {
   };
 }
 
-function typeFilterFinds(): void {
-  rig.questions.answer("searchTitles", {
+function typeAnswer(title: string): EpicIndexSearchTitlesResponse {
+  return {
     kind: "answer",
     hits: [
       {
-        artifact: entryOf(TARGET, { kind: "ticket", title: "Far ticket" })
-          .artifact,
+        artifact: entryOf(TARGET, { kind: "ticket", title }).artifact,
         ancestors: [],
       },
     ],
     nextCursor: null,
-  });
+  };
+}
+
+function typeFilterFinds(): void {
+  rig.questions.answer("searchTitles", typeAnswer("Far ticket"));
   act(() => {
     useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "ticket");
   });
@@ -244,17 +248,25 @@ describe("the phone's Delete on a result row", () => {
   }
 
   it.each([
-    { from: "a search hit", find: searchFinds },
-    { from: "a type-filter result", find: typeFilterFinds },
+    {
+      from: "a search hit",
+      find: searchFinds,
+      title: "Delete selected item?",
+    },
+    {
+      from: "a type-filter result",
+      find: typeFilterFinds,
+      title: 'Delete "Far ticket"?',
+    },
   ])(
     "sends one checked delete for $from on the summary alone, before the row's pin has an answer",
-    async ({ find }) => {
+    async ({ find, title }) => {
       await drawResult(find);
       act(() => rig.lane.session.hold());
 
       await openDelete();
       expect(rig.lane.session.deliveredOfKind("pins")).toEqual([]);
-      within(screen.getByRole("dialog")).getByText('Delete "Far ticket"?');
+      within(screen.getByRole("dialog")).getByText(title);
       fireEvent.click(confirmButton());
 
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -264,6 +276,72 @@ describe("the phone's Delete on a result row", () => {
           .map((request) => [request.artifactId, request.subtreeToken]),
       ).toEqual([[TARGET, "token-far"]]);
       expect(rig.questions.requests("deleteArtifact")).toEqual([]);
+    },
+  );
+
+  it("names a search hit in Delete only by its pin's title, and leaves the hit as the search drew it", async () => {
+    act(() =>
+      rig.lane.upsert([
+        entryOf(TARGET, {
+          kind: "ticket",
+          title: "Renamed far",
+          parentId: "p-1",
+        }),
+      ]),
+    );
+    await drawResult(searchFinds);
+    act(() => rig.lane.session.hold());
+
+    await openDelete();
+    within(screen.getByRole("dialog")).getByText("Delete selected item?");
+    act(() => rig.lane.session.resume());
+
+    await within(screen.getByRole("dialog")).findByText(
+      'Delete "Renamed far"?',
+    );
+    expect(isDisabled(confirmButton())).toBe(false);
+    within(screen.getByTestId(`switcher-artifact-row-${TARGET}`)).getByText(
+      "Far ticket",
+    );
+  });
+
+  interface HeldTypeAnswer {
+    readonly release: (response: EpicIndexSearchTitlesResponse) => void;
+  }
+
+  it.each([
+    {
+      from: "the Type results are",
+      supply: (type: HeldTypeAnswer) => type.release(typeAnswer("Renamed far")),
+    },
+    { from: "the row's pin is", supply: () => rig.lane.session.resume() },
+  ])(
+    "names no title for a Type result kept from before a hold until $from answered, with Delete enabled before and after",
+    async ({ supply }) => {
+      await drawResult(typeFilterFinds);
+      act(() => rig.lane.setIndexConfirmed(false));
+      const type = rig.questions.holdNext("searchTitles");
+      act(() => {
+        rig.lane.upsert([
+          entryOf(TARGET, {
+            kind: "ticket",
+            title: "Renamed far",
+            parentId: "p-1",
+          }),
+        ]);
+        rig.lane.setIndexConfirmed(true);
+        rig.lane.session.hold();
+      });
+      await type.requested;
+
+      await openDelete();
+      within(screen.getByRole("dialog")).getByText("Delete selected item?");
+      act(() => supply(type));
+
+      await within(screen.getByRole("dialog")).findByText(
+        'Delete "Renamed far"?',
+      );
+      expect(isDisabled(confirmButton())).toBe(false);
     },
   );
 

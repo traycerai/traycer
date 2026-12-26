@@ -56,7 +56,9 @@ import {
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS } from "@traycer/protocol/host/epic/index-delete";
@@ -204,18 +206,35 @@ function regainStandingWithPinsWithheld(): void {
   });
 }
 
-function pinAnswered(id: string): boolean {
+function indexSession(): ArtifactIndexSession {
   const { artifactIndexDisplaySession: session } =
     getEpicSessionController().readTabSnapshot(EPIC_ID, TAB_ID);
   if (session === null) throw new Error("expected the index session");
-  return session.pinAnswerConfirmed(id);
+  return session;
+}
+
+function pinAnswered(id: string): boolean {
+  return indexSession().pinAnswerConfirmed(id);
+}
+
+/** Holds back only the pin answers, while levels go on. Returns their release. */
+function withholdPinAnswers(): () => void {
+  const lane = rig.lane.session;
+  const deliver = lane.deliver.bind(lane);
+  const withheld: Parameters<typeof deliver>[0][] = [];
+  const spy = vi.spyOn(lane, "deliver").mockImplementation((frame) => {
+    if (frame.kind === "pins") withheld.push(frame);
+    else deliver(frame);
+  });
+  return () => {
+    spy.mockRestore();
+    for (const frame of withheld) deliver(frame);
+  };
 }
 
 /** The row the pin last carried, answered in this confirmation or before it. */
 function pinHeard(id: string): unknown {
-  const { artifactIndexDisplaySession: session } =
-    getEpicSessionController().readTabSnapshot(EPIC_ID, TAB_ID);
-  const answer = session?.store.getState().pins[id]?.answer;
+  const answer = indexPinOf(indexSession().store.getState(), id)?.answer;
   return answer?.state === "live" ? answer.row.artifact : null;
 }
 
@@ -285,6 +304,10 @@ async function openRowDialog(): Promise<void> {
 async function enterSelectionMode(): Promise<void> {
   renderSection();
   await screen.findByTestId("epic-sidebar-more-artifacts");
+  await startSelecting();
+}
+
+async function startSelecting(): Promise<void> {
   act(() => {
     usePanelHeaderMenuStore
       .getState()
@@ -375,7 +398,9 @@ describe("an artifact row's Delete dialog across a loss of the index's standing"
     computer.tickets = 3;
     act(() => next.release(summaryOf(request)));
     await confirmEnabled();
-    expect(shows(/^Delete spec "Renamed one"\?$/)).toBe(true);
+    await waitFor(() =>
+      expect(shows(/^Delete spec "Renamed one"\?$/)).toBe(true),
+    );
     expect(shows(/3 tickets/)).toBe(true);
 
     fireEvent.click(confirmButton());
@@ -970,7 +995,7 @@ describe("the selection's Delete dialog across a loss of the index's standing", 
       regainStanding(rig);
 
       await confirmEnabled();
-      expect(shows(/^Delete "Spec three"\?$/)).toBe(true);
+      await waitFor(() => expect(shows(/^Delete "Spec three"\?$/)).toBe(true));
       await screen.findByText("Spec one");
       expectOnlySpecThreePicked();
       expect(summarizedIds().slice(1)).toEqual([["a-3"]]);
@@ -1435,6 +1460,227 @@ describe("the selection's Delete dialog across a loss of the index's standing", 
       expect(tiles.stateOf("a-4")).toEqual(TILES_UNTOUCHED);
       expect(screen.queryByRole("dialog")).not.toBeNull();
       expect(isDisabled(confirmButton())).toBe(true);
+    },
+  );
+});
+
+describe("an unchecked delete still waiting for a slot when its pick's pin answers", () => {
+  const PICKS = ["a-1", "a-2", "a-3", "a-4"];
+
+  beforeEach(() => {
+    act(() => {
+      recordNegotiatedHostMethods(mockLocalHostEntry.hostId, LEGACY_COMPUTER);
+      rig.lane.upsert([
+        entryOf("p-1", { kind: "spec", title: "Parent" }),
+        entryOf("c-1", { kind: "spec", title: "Child", parentId: "p-1" }),
+        rowEntry("a-4", 1),
+      ]);
+    });
+  });
+
+  /** What left once a-4, waiting behind the other three, had its pin answered. */
+  async function sentOnceAnswered(answerPins: () => void): Promise<string[]> {
+    const holds = PICKS.slice(0, 3).map(() =>
+      rig.questions.holdNext("deleteArtifact"),
+    );
+    fireEvent.click(await confirmEnabled());
+    await waitFor(() => expect(legacyIds()).toHaveLength(3));
+    expect(pinAnswered("a-4")).toBe(false);
+    act(answerPins);
+    expect(pinAnswered("a-4")).toBe(true);
+    act(() => {
+      for (const hold of holds) hold.release({ deleted: true });
+    });
+    await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+    return legacyIds();
+  }
+
+  it("sends a pick made after the row moved, though its pin still had the old parent at the press", async () => {
+    await enterSelectionMode();
+    await expandRow("p-1");
+    await screen.findByTestId("epic-sidebar-select-c-1");
+    act(() => {
+      indexSession().acquirePin("a-4", "row");
+    });
+    await waitFor(() => expect(pinAnswered("a-4")).toBe(true));
+    loseStanding(rig);
+    const answerPins = withholdPinAnswers();
+    act(() =>
+      rig.lane.upsert([
+        entryOf("a-4", {
+          kind: "spec",
+          title: "Spec four",
+          createdAt: 1,
+          parentId: "p-1",
+        }),
+      ]),
+    );
+    regainStanding(rig);
+    await waitFor(() =>
+      expect(
+        screen
+          .getByTestId("epic-sidebar-item-a-4")
+          .closest("[aria-level]")
+          ?.getAttribute("aria-level"),
+      ).toBe("2"),
+    );
+    await toggleAndPressDelete(PICKS);
+    await confirmEnabled();
+    expect(pinHeard("a-4")).toMatchObject({ parentId: null });
+
+    expect(await sentOnceAnswered(answerPins)).toEqual(PICKS);
+  });
+
+  it("does not send a pick replaced during a hold, though its pin was first taken after it and had no answer at the press", async () => {
+    await openBulkDialog(PICKS);
+    await confirmEnabled();
+    loseStanding(rig);
+    act(() => {
+      rig.lane.remove([markerOf("a-4")]);
+      rig.lane.upsert([rowEntry("a-4", 2)]);
+    });
+    const answerPins = withholdPinAnswers();
+    regainStanding(rig);
+    act(() => {
+      indexSession().acquirePin("a-4", "row");
+    });
+
+    expect(await sentOnceAnswered(answerPins)).toEqual(PICKS.slice(0, 3));
+  });
+});
+
+describe("a Delete dialog whose summary cannot be loaded", () => {
+  const REASON = "Couldn't load this selection.";
+  const DIALOGS = [
+    { kind: "row", findDelete: findRowDelete },
+    { kind: "selection", findDelete: findSelectionDelete },
+  ];
+
+  /** The row menu's Delete, once the menu's own read of the row is over. */
+  async function findRowDelete(): Promise<HTMLElement> {
+    fireEvent.pointerDown(
+      await screen.findByRole("button", {
+        name: "Artifact actions for Spec one",
+      }),
+      { button: 0 },
+    );
+    const item = await screen.findByTestId("epic-sidebar-delete-a-1");
+    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
+    return item;
+  }
+
+  async function findSelectionDelete(): Promise<HTMLElement> {
+    await startSelecting();
+    for (const id of ["a-1", "a-3"])
+      fireEvent.click(await screen.findByTestId(`epic-sidebar-select-${id}`));
+    return screen.getByTestId("epic-sidebar-delete-selected-artifacts");
+  }
+
+  async function pressDelete(press: HTMLElement): Promise<void> {
+    fireEvent.click(press);
+    await screen.findByRole("dialog");
+  }
+
+  function reason(): string | null {
+    const shown = within(dialog()).queryByTestId("confirm-blocked-reason");
+    return shown === null ? null : shown.textContent;
+  }
+
+  beforeEach(async () => {
+    const defaults = rig.queryClient.getDefaultOptions();
+    rig.queryClient.setDefaultOptions({
+      ...defaults,
+      queries: { ...defaults.queries, retryDelay: 0 },
+    });
+    renderSection();
+    await screen.findByTestId("epic-sidebar-more-artifacts");
+  });
+
+  it.each(DIALOGS)(
+    "says so when the $kind's request fails, keeps Delete disabled, and closes on Cancel",
+    async ({ findDelete }) => {
+      const press = await findDelete();
+      rig.questions.fail("summarizeSubtrees", "the computer failed");
+      await pressDelete(press);
+
+      await waitFor(() => expect(reason()).toBe(REASON));
+      expect(isDisabled(confirmButton())).toBe(true);
+      fireEvent.click(confirmButton());
+      expectNothingSent();
+      fireEvent.click(within(dialog()).getByText("Cancel"));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    },
+  );
+
+  it.each(DIALOGS)(
+    "drops the reason while the $kind's index is held, and reads again once it stands",
+    async ({ findDelete }) => {
+      const press = await findDelete();
+      rig.questions.fail("summarizeSubtrees", "the computer failed");
+      await pressDelete(press);
+      await waitFor(() => expect(reason()).toBe(REASON));
+
+      loseStanding(rig);
+      expect(reason()).toBeNull();
+      const next = rig.questions.holdNext("summarizeSubtrees");
+      regainStanding(rig);
+      const request = await next.requested;
+      expect(reason()).toBeNull();
+      expect(isDisabled(confirmButton())).toBe(true);
+      act(() => next.release(summaryOf(request)));
+
+      await confirmEnabled();
+      expect(reason()).toBeNull();
+    },
+  );
+
+  it("opens the row's dialog again without the reason its last read left", async () => {
+    const press = await findRowDelete();
+    rig.questions.fail("summarizeSubtrees", "the computer failed");
+    await pressDelete(press);
+    await waitFor(() => expect(reason()).toBe(REASON));
+    fireEvent.click(within(dialog()).getByText("Cancel"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const again = await findRowDelete();
+    const next = rig.questions.holdNext("summarizeSubtrees");
+
+    await pressDelete(again);
+    expect(reason()).toBeNull();
+    const request = await next.requested;
+    act(() => next.release(summaryOf(request)));
+
+    await confirmEnabled();
+  });
+
+  it.each(DIALOGS)(
+    "says so for the $kind only once an index that was loading is loading at the second ask too",
+    async ({ findDelete }) => {
+      const press = await findDelete();
+      const asked = rig.questions.requests("summarizeSubtrees").length;
+      const first = rig.questions.holdNext("summarizeSubtrees");
+      const second = rig.questions.holdNext("summarizeSubtrees");
+      const drawn: string[] = [];
+      const watcher = new MutationObserver((changes) => {
+        for (const change of changes)
+          for (const node of change.addedNodes)
+            drawn.push(node.textContent ?? "");
+      });
+      watcher.observe(document.body, { childList: true, subtree: true });
+      await pressDelete(press);
+      await first.requested;
+
+      await act(async () => {
+        first.release({ kind: "unavailable", reason: "loading" });
+        await second.requested;
+      });
+      expect(drawn.filter((text) => text.includes(REASON))).toEqual([]);
+      watcher.disconnect();
+      act(() => second.release({ kind: "unavailable", reason: "loading" }));
+
+      await waitFor(() => expect(reason()).toBe(REASON));
+      expect(rig.questions.requests("summarizeSubtrees")).toHaveLength(
+        asked + 2,
+      );
     },
   );
 });
