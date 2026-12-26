@@ -132,7 +132,11 @@ describe("the model chip before the computer's lists are there", () => {
         effort: "xhigh",
         tier: "priority",
       }),
-    ).toMatchObject({ reasoningLabel: "Some", serviceTierActive: false });
+    ).toMatchObject({
+      reasoningLabel: "Some",
+      serviceTierActive: false,
+      maxModeRequired: true,
+    });
   });
 
   it("draws the model's default for a chat with no effort of its own", () => {

@@ -188,6 +188,8 @@ function Name(props: {
   readonly signedOut?: boolean;
   /** The message box has yet to take the list. */
   readonly late?: boolean;
+  /** The list is still the one of an earlier question. */
+  readonly placeholder?: boolean;
   readonly accounts?: typeof account | null;
 }) {
   const models = props.slug ? LISTED[props.slug] : undefined;
@@ -203,7 +205,7 @@ function Name(props: {
   const look = useSavedModelLook({
     ...picks,
     target: props.target,
-    placeholder: false,
+    placeholder: props.placeholder === true,
     edited: props.edited === true,
     catalog: models && { harnessId: picks.selection.harnessId, models },
     account: props.accounts ?? null,
@@ -360,8 +362,13 @@ it.each(["m[1m]", "claude-m", "claude-m[1m]"])(
     expect(idle.size).toBe(0);
   },
 );
-it("keeps what it has while the computer lists no model at all", () => {
-  render(<Chat changes={{ node: keeping(kept) }} profile="work" slug="none" />);
+it.each([
+  { answer: "a list with no model at all", slug: "none", placeholder: false },
+  { answer: "the list before its own", slug: "another", placeholder: true },
+])("keeps what it has on $answer", ({ slug, placeholder }) => {
+  const changes = { node: keeping(kept) };
+  const shown = { placeholder };
+  render(<Chat changes={changes} profile="work" slug={slug} shown={shown} />);
   expect(idle.size).toBe(0);
 });
 it.each([
