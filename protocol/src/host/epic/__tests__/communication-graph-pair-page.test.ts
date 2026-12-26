@@ -2,14 +2,20 @@ import { describe, expect, it } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
+  environmentCommunicationGraphPairPageRequestSchemaV10,
+  environmentCommunicationGraphReadPairPageV10,
   hostCommunicationGraphPairPageRequestSchemaV10,
   hostCommunicationGraphPairPageResponseSchemaV10,
   hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 
-const METHOD = "host.communicationGraph.readPairPage";
+const METHOD = "host.communicationGraph.readPairPage" as const;
 const cursor = {
   ingestVersion: 4,
+  eventId: "018f2e34-1234-7abc-8def-0123456789a4",
+};
+const position = {
+  capturedAt: 123,
   eventId: "018f2e34-1234-7abc-8def-0123456789a4",
 };
 const resumeSentinel = {
@@ -43,21 +49,27 @@ const cloudFeedEvent = {
   historicalUpload: false,
 };
 
-describe(METHOD, () => {
+describe.each([
+  { method: METHOD, contract: hostCommunicationGraphReadPairPageV10 },
+  {
+    method: "environment.communicationGraph.readPairPage" as const,
+    contract: environmentCommunicationGraphReadPairPageV10,
+  },
+])("$method registration", ({ method, contract }) => {
   it("registers as optional 1.0 and stays off the released floor", () => {
-    const entry = hostRpcRegistry[METHOD];
+    const entry = hostRpcRegistry[method];
     expect(entry.degrade).toEqual({ kind: "unsupported" });
     expect(entry[1].latestMinor).toBe(0);
-    expect(entry[1].versions[0].contract).toBe(
-      hostCommunicationGraphReadPairPageV10,
-    );
+    expect(entry[1].versions[0].contract).toBe(contract);
     expect(entry[1].versions[0].contract.schemaVersion).toEqual({
       major: 1,
       minor: 0,
     });
-    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(METHOD);
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
   });
+});
 
+describe(METHOD, () => {
   it("accepts side, identifier, row and byte boundaries", () => {
     expect(
       hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
@@ -82,13 +94,34 @@ describe(METHOD, () => {
     ).toBe(true);
   });
 
-  it("accepts the cloud resume sentinel as a pair cursor", () => {
+  it("pages by a stored position and refuses an arrival cursor", () => {
     expect(
       hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
         ...request,
-        before: resumeSentinel,
+        before: position,
       }).success,
     ).toBe(true);
+    expect(
+      hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
+        ...request,
+        before: cursor,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("requires an environment id of 1 to 36 characters on the environment method", () => {
+    const schema = environmentCommunicationGraphPairPageRequestSchemaV10;
+    for (const environmentId of ["e", "e".repeat(36)]) {
+      expect(schema.safeParse({ ...request, environmentId }).success).toBe(
+        true,
+      );
+    }
+    for (const environmentId of ["", "e".repeat(37)]) {
+      expect(schema.safeParse({ ...request, environmentId }).success).toBe(
+        false,
+      );
+    }
+    expect(schema.safeParse(request).success).toBe(false);
   });
 
   it("refuses empty or oversized sides, invalid bounds, and missing epic identity", () => {
@@ -143,7 +176,7 @@ describe(METHOD, () => {
     ).toBe(false);
   });
 
-  it("refuses invalid pair cursor UUIDs and negative versions", () => {
+  it("refuses invalid position UUIDs and negative times", () => {
     for (const eventId of [
       cursor.eventId.toUpperCase(),
       "018f2e34-1234-4abc-8def-0123456789a4",
@@ -152,14 +185,14 @@ describe(METHOD, () => {
       expect(
         hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
           ...request,
-          before: { ingestVersion: 4, eventId },
+          before: { capturedAt: 4, eventId },
         }).success,
       ).toBe(false);
     }
     expect(
       hostCommunicationGraphPairPageRequestSchemaV10.safeParse({
         ...request,
-        before: { ingestVersion: -1, eventId: cursor.eventId },
+        before: { capturedAt: -1, eventId: cursor.eventId },
       }).success,
     ).toBe(false);
   });
@@ -180,7 +213,7 @@ describe(METHOD, () => {
       hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
         result: "page",
         events: [],
-        before: null,
+        next: null,
         resumeCursor: null,
       }).success,
     ).toBe(true);
@@ -191,38 +224,40 @@ describe(METHOD, () => {
       hostCommunicationGraphPairPageResponseSchemaV10.parse({
         result: "page",
         events: [cloudFeedEvent],
-        before: null,
+        next: null,
         resumeCursor: null,
       }),
     ).toEqual({
       result: "page",
       events: [{ ...cloudFeedEvent, peerEpicId: null }],
-      before: null,
+      next: null,
       resumeCursor: null,
     });
   });
 
-  it("accepts before and resume cursors independently as nullable fields", () => {
-    const laterCursor = {
-      ingestVersion: 5,
-      eventId: "018f2e34-1234-7abc-8def-0123456789a5",
-    };
-    expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.parse({
-        result: "page",
-        events: [],
-        before: null,
-        resumeCursor: cursor,
-      }),
-    ).toMatchObject({ before: null, resumeCursor: cursor });
-    expect(
-      hostCommunicationGraphPairPageResponseSchemaV10.parse({
-        result: "page",
-        events: [],
-        before: laterCursor,
-        resumeCursor: null,
-      }),
-    ).toMatchObject({ before: laterCursor, resumeCursor: null });
+  it("carries a resume cursor on the first page and on a later one", () => {
+    for (const answer of [
+      { result: "page", events: [], next: position, resumeCursor: cursor },
+      { result: "page", events: [], next: null, resumeCursor: resumeSentinel },
+      { result: "page", events: [], next: position, resumeCursor: null },
+    ]) {
+      expect(
+        hostCommunicationGraphPairPageResponseSchemaV10.parse(answer),
+      ).toEqual(answer);
+    }
+  });
+
+  it("refuses an arrival cursor as next, and an answer without next", () => {
+    for (const answer of [
+      { result: "page", events: [], next: cursor, resumeCursor: null },
+      { result: "page", events: [], resumeCursor: null },
+      { result: "page", events: [], before: null, resumeCursor: null },
+    ]) {
+      expect(
+        hostCommunicationGraphPairPageResponseSchemaV10.safeParse(answer)
+          .success,
+      ).toBe(false);
+    }
   });
 
   it("caps page events at 200", () => {
@@ -234,7 +269,7 @@ describe(METHOD, () => {
       hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
         result: "page",
         events,
-        before: null,
+        next: null,
         resumeCursor: null,
       }).success,
     ).toBe(true);
@@ -242,7 +277,7 @@ describe(METHOD, () => {
       hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
         result: "page",
         events: [...events, { ...cloudFeedEvent, eventId: "event-200" }],
-        before: null,
+        next: null,
         resumeCursor: null,
       }).success,
     ).toBe(false);
@@ -253,7 +288,7 @@ describe(METHOD, () => {
       hostCommunicationGraphPairPageResponseSchemaV10.safeParse({
         result: "page",
         events: [{ ...cloudFeedEvent, kind: "a2a_notice" }],
-        before: null,
+        next: null,
         resumeCursor: null,
       }).success,
     ).toBe(false);
@@ -263,7 +298,7 @@ describe(METHOD, () => {
     const base = {
       result: "page",
       events: [],
-      before: null,
+      next: null,
     };
     expect(
       hostCommunicationGraphPairPageResponseSchemaV10.safeParse(base).success,
@@ -283,7 +318,7 @@ describe(METHOD, () => {
         events: [
           { ...cloudFeedEvent, messageText: "x".repeat(2 * 1024 * 1024) },
         ],
-        before: null,
+        next: null,
         resumeCursor: null,
       }).success,
     ).toBe(true);

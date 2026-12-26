@@ -1662,6 +1662,7 @@ import { cloudRecoveredV10 } from "@traycer/protocol/host/cloud-recovered-stream
 import {
   environmentCommunicationGraphReadDetailsV10,
   environmentCommunicationGraphReadPageV10,
+  environmentCommunicationGraphReadPairPageV10,
   epicCommunicationGraphSubscribeV10,
   epicCommunicationGraphSubscribeV11,
   hostCommunicationGraphCloudFeedSubscribeV10,
@@ -11644,6 +11645,20 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: hostCommunicationGraphReadPairPageV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // The same page of a team environment's feed. Only the pool serves it.
+  "environment.communicationGraph.readPairPage": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentCommunicationGraphReadPairPageV10,
           upgradeFromPreviousVersion: null,
         },
       },

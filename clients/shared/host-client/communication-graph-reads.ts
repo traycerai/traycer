@@ -3,8 +3,10 @@ import {
   answersEventDetailsRequest,
   hostCommunicationGraphEventDetailsResponseSchemaV10,
   hostCommunicationGraphFeedPageResponseSchemaV10,
+  hostCommunicationGraphPairPageResponseSchemaV10,
   type HostCommunicationGraphEventDetailsResponseV10,
   type HostCommunicationGraphFeedPageResponseV10,
+  type HostCommunicationGraphPairPageResponseV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
@@ -14,8 +16,8 @@ import {
 import type { HostRequestDispatchOptions, HostRequester } from "./host-client";
 
 /**
- * The only way for a view to read a page of a task's message history, or the
- * text and origin of its rows.
+ * The only way for a view to read a page of a task's message history, the text
+ * and origin of its rows, or a page of one pair's messages.
  *
  * Two peers of the same version hand an answer through as it came off the wire,
  * without parsing it. Here it is parsed whatever the peer's version, so a row
@@ -34,6 +36,9 @@ type GraphReadOptions = Pick<
 type PageMethod =
   | "host.communicationGraph.readPage"
   | "environment.communicationGraph.readPage";
+type PairPageMethod =
+  | "host.communicationGraph.readPairPage"
+  | "environment.communicationGraph.readPairPage";
 type DetailsMethod =
   | "host.communicationGraph.readDetails"
   | "environment.communicationGraph.readDetails";
@@ -74,8 +79,23 @@ export async function readCommunicationGraphDetails<
   return answer;
 }
 
+export function readCommunicationGraphPairPage<Method extends PairPageMethod>(
+  reader: GraphReader,
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+  options: GraphReadOptions,
+): Promise<HostCommunicationGraphPairPageResponseV10> {
+  return readParsed(
+    reader,
+    method,
+    params,
+    options,
+    hostCommunicationGraphPairPageResponseSchemaV10,
+  );
+}
+
 async function readParsed<
-  Method extends PageMethod | DetailsMethod,
+  Method extends PageMethod | PairPageMethod | DetailsMethod,
   Schema extends z.ZodType,
 >(
   reader: GraphReader,

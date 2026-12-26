@@ -18,6 +18,7 @@ import { WsRpcClient } from "../../host-transport/ws-rpc-client";
 import {
   readCommunicationGraphDetails,
   readCommunicationGraphPage,
+  readCommunicationGraphPairPage,
 } from "../communication-graph-reads";
 import { HostClient } from "../host-client";
 import { HostRequestControlFlowError } from "../host-request-coordinator";
@@ -307,6 +308,137 @@ describe.each([
       responseTimeoutMs: RESPONSE_TIMEOUT_MS,
       signal: caller.signal,
     });
+    await peer.requested();
+    caller.abort();
+
+    await expect(pending).rejects.toBeInstanceOf(HostRequestControlFlowError);
+  });
+});
+
+const PAIR_PARAMS = {
+  epicId: "epic-1",
+  sides: { a: ["bot-a"], b: ["bot-b"] },
+  before: { capturedAt: 200, eventId: B },
+  maxRows: 50,
+  maxBytes: 4096,
+};
+
+const PAIR_EVENT = {
+  eventId: A,
+  originHostId: "host-1",
+  originSequence: 1,
+  ingestVersion: 1,
+  kind: "a2a_message",
+  capturedAt: 100,
+  senderAgentId: "bot-a",
+  receiverAgentId: "bot-b",
+  responseId: "thread-1",
+  inReplyTo: null,
+  expectReply: true,
+  messageText: "hello",
+  noticeReason: null,
+  originKind: "gui_message",
+  originChatId: "chat-a",
+  originRefId: "message-1",
+  historicalUpload: false,
+  peerEpicId: null,
+};
+
+const PAIR_ANSWER = {
+  result: "page" as const,
+  events: [PAIR_EVENT],
+  next: { capturedAt: 100, eventId: A },
+  resumeCursor: {
+    ingestVersion: 1,
+    eventId: "ffffffff-ffff-7fff-bfff-ffffffffffff",
+  },
+};
+
+describe.each([
+  {
+    method: "host.communicationGraph.readPairPage" as const,
+    params: PAIR_PARAMS,
+  },
+  {
+    method: "environment.communicationGraph.readPairPage" as const,
+    params: { ...PAIR_PARAMS, environmentId: "environment-1" },
+  },
+])("$method read", ({ method, params }) => {
+  async function read(result: unknown) {
+    const peer = hostAnswering();
+    const settled = readCommunicationGraphPairPage(
+      peer.reader,
+      method,
+      params,
+      OPTIONS,
+    ).then(
+      (value) => ({ value, error: null }),
+      (error: unknown) => ({ value: null, error }),
+    );
+    await peer.answer(method, { result, error: null });
+    return settled;
+  }
+
+  it("parses an answer and drops a key the contract leaves out", async () => {
+    const outcome = await read({
+      ...PAIR_ANSWER,
+      events: [{ ...PAIR_EVENT, extra: true }],
+      before: null,
+    });
+
+    expect(outcome.value).toStrictEqual(PAIR_ANSWER);
+  });
+
+  it("refuses an older peer's answer with before and no next", async () => {
+    const outcome = await read({
+      result: "page",
+      events: [PAIR_EVENT],
+      before: { ingestVersion: 1, eventId: A },
+      resumeCursor: null,
+    });
+
+    expect(outcome.error).toSatisfy(isUnreadable);
+  });
+
+  it("gives an unavailable answer as it is", async () => {
+    const result = { result: "unavailable", reason: "index-missing" };
+
+    const outcome = await read(result);
+
+    expect(outcome.value).toStrictEqual(result);
+  });
+
+  it("asks with the caller's timeout and no idempotency key", async () => {
+    const peer = hostAnswering();
+    const sent = vi.spyOn(peer.messenger, "requestWithResponseTimeout");
+
+    const pending = readCommunicationGraphPairPage(
+      peer.reader,
+      method,
+      params,
+      OPTIONS,
+    );
+    await peer.answer(method, { result: PAIR_ANSWER, error: null });
+    await pending;
+
+    expect(sent).toHaveBeenCalledWith(
+      method,
+      params,
+      RESPONSE_TIMEOUT_MS,
+      expect.objectContaining({ idempotencyKey: null }),
+    );
+  });
+
+  it("ends when the caller's signal aborts", async () => {
+    const peer = hostAnswering();
+    const caller = new AbortController();
+
+    const pending = readCommunicationGraphPairPage(
+      peer.reader,
+      method,
+      params,
+      { responseTimeoutMs: RESPONSE_TIMEOUT_MS, signal: caller.signal },
+    );
     await peer.requested();
     caller.abort();
 

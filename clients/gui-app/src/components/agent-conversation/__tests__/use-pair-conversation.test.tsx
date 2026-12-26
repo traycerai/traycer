@@ -72,12 +72,18 @@ function event(
   };
 }
 
+type PairPosition = NonNullable<PairPage["next"]>;
+
+function position(id: number): PairPosition {
+  return { capturedAt: id * 1000, eventId: cursor(id, id).eventId };
+}
+
 function page(
   events: PairPage["events"],
-  before: HostCommunicationGraphCloudFeedCursor | null,
+  next: PairPosition | null,
   resumeCursor: HostCommunicationGraphCloudFeedCursor | null,
 ): PairPage {
-  return { result: "page", events, before, resumeCursor };
+  return { result: "page", events, next, resumeCursor };
 }
 
 function deferred<T>(): {
@@ -184,7 +190,7 @@ describe("usePairConversation", () => {
     const olderPage = deferred<PairResponse>();
     const fake = createClient((request) =>
       request.before === null
-        ? page([newest], cursor(4, 4), INITIAL_CURSOR)
+        ? page([newest], position(4), INITIAL_CURSOR)
         : olderPage.promise,
     );
     const tail = createOpener();
@@ -198,7 +204,8 @@ describe("usePairConversation", () => {
     act(() => result.current.loadOlder());
     await waitFor(() => expect(result.current.loadingOlder).toBe(true));
     await act(async () => {
-      olderPage.resolve(page([older], null, null));
+      // A later page has a resume cursor of its own, past the first one's.
+      olderPage.resolve(page([older], null, cursor(20, 20)));
       await olderPage.promise;
     });
     await waitFor(() => expect(result.current.reachedStart).toBe(true));
@@ -207,6 +214,47 @@ describe("usePairConversation", () => {
       normalizeCloudEvent(newest),
     ]);
     expect(tail.calls[0]?.readSinceCursor()).toEqual(liveCursor);
+  });
+
+  it("opens the feed at the first page's resume cursor after an older page", async () => {
+    const fake = createClient((request) =>
+      request.before === null
+        ? page([event(9, "bot-a", "bot-b")], position(4), INITIAL_CURSOR)
+        : page([event(4, "bot-b", "bot-a")], null, cursor(20, 20)),
+    );
+    const tail = createOpener();
+    const { result, rerender } = renderHook(
+      ({ visible }: { readonly visible: boolean }) =>
+        usePair(fake.client, tail.opener, visible, SIDES),
+      { initialProps: { visible: false } },
+    );
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    act(() => result.current.loadOlder());
+    await waitFor(() => expect(result.current.reachedStart).toBe(true));
+
+    rerender({ visible: true });
+    await waitFor(() => expect(tail.calls).toHaveLength(1));
+    expect(tail.calls[0]?.readSinceCursor()).toEqual(INITIAL_CURSOR);
+  });
+
+  it("asks from next after an empty page that has one", async () => {
+    const fake = createClient((request) =>
+      request.before === null
+        ? page([], position(7), INITIAL_CURSOR)
+        : page([event(4, "bot-b", "bot-a")], null, null),
+    );
+    const { result } = renderHook(() =>
+      usePair(fake.client, () => ({ close: vi.fn() }), true, SIDES),
+    );
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(result.current.reachedStart).toBe(false);
+
+    act(() => result.current.loadOlder());
+    await waitFor(() => expect(result.current.reachedStart).toBe(true));
+    expect(fake.requests.map((request) => request.before)).toStrictEqual([
+      null,
+      position(7),
+    ]);
   });
 
   it("opens the tail only while visible and resumes after applied rows and caught-up cursors", async () => {
@@ -293,6 +341,22 @@ describe("usePairConversation", () => {
     );
 
     await waitFor(() => expect(result.current.status).toBe("fallback"));
+  });
+
+  it("falls back on an older peer's answer with before and no next", async () => {
+    // What a peer of the earlier shape sends: the response type does not allow it.
+    const older = page([event(9, "bot-a", "bot-b")], null, INITIAL_CURSOR);
+    Reflect.deleteProperty(older, "next");
+    Object.assign(older, { before: null });
+    const fake = createClient(() => older);
+    const tail = createOpener();
+    const { result } = renderHook(() =>
+      usePair(fake.client, tail.opener, true, SIDES),
+    );
+
+    await waitFor(() => expect(result.current.status).toBe("fallback"));
+    expect(result.current.events).toEqual([]);
+    expect(tail.calls).toHaveLength(0);
   });
 
   it("falls back when the page request rejects", async () => {
@@ -410,7 +474,7 @@ describe("usePairConversation", () => {
   it("retries an older read after the relay returns", async () => {
     const fake = createClient((request) =>
       request.before === null
-        ? page([event(9, "bot-a", "bot-b")], cursor(4, 4), INITIAL_CURSOR)
+        ? page([event(9, "bot-a", "bot-b")], position(4), INITIAL_CURSOR)
         : page([event(4, "bot-b", "bot-a")], null, null),
     );
     const initialProps: {
@@ -462,7 +526,7 @@ describe("usePairConversation", () => {
     const pending = deferred<PairResponse>();
     const fake = createClient((request) =>
       request.before === null
-        ? page([event(9, "bot-a", "bot-b")], cursor(4, 4), INITIAL_CURSOR)
+        ? page([event(9, "bot-a", "bot-b")], position(4), INITIAL_CURSOR)
         : pending.promise,
     );
     const { result } = renderHook(() =>
@@ -487,13 +551,13 @@ describe("usePairConversation", () => {
   it("ignores an in-flight first page after unmount aborts it", async () => {
     const pending = deferred<PairResponse>();
     const fake = createClient(() => pending.promise);
-    const requestForWithSignal = vi.spyOn(fake.spine, "requestForWithSignal");
+    const requestForWithOptions = vi.spyOn(fake.spine, "requestForWithOptions");
     const { result, unmount } = renderHook(() =>
       usePair(fake.client, () => ({ close: vi.fn() }), true, SIDES),
     );
     await waitFor(() => expect(fake.requests).toHaveLength(1));
     unmount();
-    expect(requestForWithSignal.mock.calls[0]?.[3]?.aborted).toBe(true);
+    expect(requestForWithOptions.mock.calls[0]?.[3].signal?.aborted).toBe(true);
 
     await act(async () => {
       pending.resolve(page([event(9, "bot-a", "bot-b")], null, INITIAL_CURSOR));
