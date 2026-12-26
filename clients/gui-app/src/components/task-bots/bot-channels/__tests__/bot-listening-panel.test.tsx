@@ -596,6 +596,21 @@ describe("picking a level", () => {
     },
   );
 
+  it("closes an open list of levels once the window takes every control", async () => {
+    const server = slackServer([ENG]);
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+    await loadedPanel(user);
+    openCombobox("What it hears in #eng");
+    expect(screen.queryAllByRole("option")).not.toEqual([]);
+
+    view.rerender({ ...EDITABLE, saving: true }, server);
+    expect(screen.queryByRole("option")).toBeNull();
+    view.rerender(EDITABLE, server);
+
+    expect(screen.queryByRole("option")).toBeNull();
+  });
+
   it("shows the levels, unopenable, to someone who may not edit", async () => {
     const user = userEvent.setup();
     mount(slackServer([ENG]), { ...EDITABLE, canEdit: false });
@@ -1079,6 +1094,32 @@ describe("who can message", () => {
         audience: "approved",
       }),
     ]);
+  });
+
+  it("holds the choice and each Remove once the window takes every control", async () => {
+    const server = peopleServer([ENG]);
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+    const panel = await loadedPanel(user);
+    const remove = await within(panel).findByRole<HTMLButtonElement>("button", {
+      name: "Remove Dan Kim",
+    });
+    const who = await within(panel).findByRole("combobox", {
+      name: "Who can message",
+    });
+    expect(remove.disabled).toBe(false);
+    openCombobox("Who can message");
+    expect(screen.queryAllByRole("option")).not.toEqual([]);
+
+    view.rerender({ ...EDITABLE, saving: true }, server);
+
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(who.hasAttribute("disabled")).toBe(true);
+    expect(remove.disabled).toBe(true);
+
+    view.rerender(EDITABLE, server);
+
+    expect(screen.queryByRole("option")).toBeNull();
   });
 
   it("leaves with the first view and comes back with it", async () => {

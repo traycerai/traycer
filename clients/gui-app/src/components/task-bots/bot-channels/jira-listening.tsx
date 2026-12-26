@@ -41,6 +41,7 @@ import {
   useJiraTriggerPause,
   useJiraWhereSave,
 } from "@/hooks/bot-connectors/use-jira-listening";
+import { useListCollisionPadding } from "@/components/task-bots/bot-triggers/use-list-collision-padding";
 import {
   useBotTriggerScopeOptions,
   useNextPages,
@@ -405,6 +406,7 @@ function WhereMenu(props: {
   readonly onWrite: (scopeKeys: readonly string[]) => void;
 }): ReactNode {
   const { label, picked, saving, places, projects } = props;
+  const collisionPadding = useListCollisionPadding();
   // What was ticked as the list opened; null while it is closed.
   const [opened, setOpened] = useState<readonly string[] | null>(null);
   const atTop = new Set(opened ?? []);
@@ -445,7 +447,11 @@ function WhereMenu(props: {
           <ChevronDown aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-max max-w-72">
+      <DropdownMenuContent
+        align="end"
+        collisionPadding={collisionPadding}
+        className="w-max max-w-72"
+      >
         <DropdownMenuCheckboxItem
           checked={props.everywhere}
           disabled={saving}
@@ -598,8 +604,8 @@ export function JiraListening(props: {
     <div className="-m-3 flex min-w-0 flex-col divide-y divide-border/60">
       <div className="flex min-w-0 flex-col px-3.5 py-0.5 has-[>div:empty]:hidden">
         <div className="flex min-w-0 flex-col [&>section]:border-t-0">
-          <BotServiceAudience bot={bot} provider="jira" />
-          <BotKnownPeople bot={bot} provider="jira" />
+          <BotServiceAudience bot={bot} provider="jira" locked={locked} />
+          <BotKnownPeople bot={bot} provider="jira" locked={locked} />
         </div>
       </div>
       <Hears bot={bot} installKey={installKey} locked={locked} />

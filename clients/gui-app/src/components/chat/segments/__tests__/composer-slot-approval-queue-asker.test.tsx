@@ -115,16 +115,29 @@ function fromDiscord(
   };
 }
 
-/** The line that says somebody there deleted a message. */
-function deletion(messageId: string): Message {
+/** A line of the turn that is not a message somebody wrote. */
+function line(
+  messageId: string,
+  kind: "deleted" | "told",
+  displayName: string | null,
+): Message {
   const message = fromDiscord(messageId, "Event", 1);
   if (message.role !== "user" || message.message.kind !== "external") {
     throw new Error("an outside message is a user row");
   }
   return {
     ...message,
-    message: { ...message.message, note: { kind: "deleted" } },
+    message: {
+      ...message.message,
+      sender: { ...message.message.sender, displayName },
+      note: { kind },
+    },
   };
+}
+
+/** The line that says somebody there deleted a message. */
+function deletion(messageId: string): Message {
+  return line(messageId, "deleted", "Dan Kim");
 }
 
 type Block = NonNullable<
@@ -326,6 +339,28 @@ describe("the asker on a card that holds the turn", () => {
     showCommandCard();
 
     expect(asker()).toBe("Priya K asked for it in #web");
+  });
+
+  it("names who asked where their message joined the turn a line of Traycer's own started", () => {
+    runTurn(
+      [line("m-0", "told", null), fromDiscord("m-1", "Priya K", 1)],
+      "m-0",
+      "turn-1",
+    );
+    showCommandCard();
+
+    expect(asker()).toBe("Priya K asked for it in #web");
+  });
+
+  it("names nobody where a message joined a vote's turn", () => {
+    runTurn(
+      [line("m-0", "told", "Dan Kim"), fromDiscord("m-1", "Priya K", 1)],
+      "m-0",
+      "turn-1",
+    );
+    showCommandCard();
+
+    expect(asker()).toBeNull();
   });
 
   it("names nobody where two messages joined a deletion's turn", () => {

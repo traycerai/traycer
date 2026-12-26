@@ -16,7 +16,10 @@ import {
   DISCORD_ACCOUNT_USER_PATH,
   DISCORD_ADMIN_LINK_USER_PATH,
 } from "@traycer/protocol/environment/connector-discord-pages";
-import type { DiscordBot } from "@traycer/protocol/environment/connector-discord-bots";
+import type {
+  DiscordBot,
+  DiscordServer,
+} from "@traycer/protocol/environment/connector-discord-bots";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { ConnectorListDiscord } from "@/__tests__/browser/connector-list-discord";
 import {
@@ -25,7 +28,13 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
-import { DiscordTrip } from "@/components/settings/environment/discord-connection-row";
+import { DiscordBotPicker } from "@/components/settings/environment/discord-bot-picker";
+import {
+  DiscordServerRow,
+  DiscordTrip,
+} from "@/components/settings/environment/discord-connection-row";
+import type { DiscordListing } from "@/components/settings/environment/discord-connection-model";
+import type { ConnectorListPage } from "@/components/settings/environment/connector-settled-row";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
   createServer,
@@ -71,6 +80,7 @@ vi.mock(
 );
 
 const ACME = "Acme HQ";
+const WAITING = "Checkout Reviewer · Waiting for a server admin";
 const SIGN_IN: BotConnectorSignIn = {
   identity: TEAM_TEST_VIEWER,
   session: 1,
@@ -326,6 +336,156 @@ describe("a trip to Discord's page while the window holds every control", () => 
       offered.map(() => held),
     );
   });
+});
+
+/** A server's row on its own, which the test can hold at any moment. */
+function serverRowUnder(): { readonly hold: () => void } {
+  const harness = mountSignedInTeamPage(
+    poolSource("editor"),
+    handlers({ servers: () => [], hostServers: [] }),
+  );
+  const server: DiscordServer = {
+    serverId: "900000000000000001",
+    name: ACME,
+    state: "connected",
+    install: {
+      installKey: "66666666-0000-4000-8000-000000000001",
+      ownershipGeneration: "88888888-0000-4000-8000-000000000001",
+      credentialRevision: 1,
+    },
+    openUrl: "https://discord.com/channels/900000000000000001",
+    reconnectingSince: null,
+    answersAsTraycer: false,
+    bots: [],
+    botCount: 0,
+  };
+  const listing: DiscordListing = {
+    servers: [server],
+    answered: true,
+    waits: [],
+    trip: null,
+    adding: null,
+    failed: null,
+    cancelFailed: null,
+    joined: null,
+    arrived: null,
+    busy: false,
+    addBot: vi.fn(),
+    allowAgain: vi.fn(),
+    cancelWait: vi.fn(),
+    leaving: new Set(),
+    disconnect: () => Promise.resolve(),
+    account: "Sam Rivera",
+    unlink: () => Promise.resolve(),
+    picker: {
+      open: false,
+      onOpenChange: vi.fn(),
+      opener: null,
+      bots: [],
+      retry: null,
+      onPick: vi.fn(),
+      onNewBot: vi.fn(),
+    },
+  };
+  const page: ConnectorListPage = {
+    canEdit: true,
+    held: false,
+    usage: undefined,
+    providers: [],
+    overrideHosts: new Map(),
+    differences: new Map(),
+    onIssue: vi.fn(),
+    onAddJiraBot: vi.fn(),
+    environmentId: "env-a",
+    rows: { rows: [], read: null },
+    slack: null,
+    disconnectingKey: null,
+    onPress: vi.fn(),
+    onDisconnect: vi.fn(),
+    onReconnect: vi.fn(),
+    onCancelApproval: vi.fn(),
+    onEdit: vi.fn(),
+    onAddToTeam: vi.fn(),
+    teams: null,
+  };
+  const row = (held: boolean) => (
+    <DiscordServerRow
+      server={server}
+      discord={listing}
+      page={{ ...page, held }}
+    />
+  );
+  const view = render(row(false), { wrapper: harness.Wrapper });
+  return { hold: () => view.rerender(row(true)) };
+}
+
+describe("what was open when the window took every control", () => {
+  it("holds every item of a server's menu", async () => {
+    const { hold } = serverRowUnder();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More for Discord" }),
+    );
+    const items = await screen.findAllByRole("menuitem");
+    const off = (): (string | null)[] =>
+      items.map((item) => item.getAttribute("aria-disabled"));
+    expect(off()).toEqual([null, null, null]);
+
+    hold();
+
+    expect(off()).toEqual(["true", "true", "true"]);
+  });
+
+  it("holds the answer to a server's Disconnect", async () => {
+    const { hold } = serverRowUnder();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "More for Discord" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /^Disconnect/ }),
+    );
+    const answer = within(
+      await opened("Disconnect Discord?"),
+    ).getByRole<HTMLButtonElement>("button", { name: "Disconnect" });
+    expect(answer.disabled).toBe(false);
+
+    hold();
+
+    expect(answer.disabled).toBe(true);
+  });
+
+  it.each([true, false])(
+    "holds the bots to pick, and still leads to a new one: %s",
+    async (locked) => {
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({ servers: () => [], hostServers: [] }),
+      );
+      render(
+        <DiscordBotPicker
+          picker={{
+            open: true,
+            onOpenChange: vi.fn(),
+            opener: null,
+            bots: discord.bots,
+            retry: null,
+            onPick: vi.fn(),
+            onNewBot: vi.fn(),
+          }}
+          locked={locked}
+        />,
+        { wrapper: harness.Wrapper },
+      );
+      const dialog = await opened("Add a bot to Discord");
+      const disabled = (name: string): boolean =>
+        within(dialog).getByRole<HTMLButtonElement>("button", { name })
+          .disabled;
+
+      expect(discord.bots.map(({ title }) => disabled(title))).toEqual(
+        discord.bots.map(() => locked),
+      );
+      expect(disabled("New bot")).toBe(false);
+    },
+  );
 });
 
 describe("connecting Discord from the list", () => {
@@ -912,6 +1072,33 @@ describe("the browser fixture's Discord", () => {
     query: { environmentId: "env-a" },
   } as const;
 
+  it("takes a removed bot out of its server, which the row then counts", async () => {
+    discord.join(ACME, 2, {});
+    await mountPage("editor");
+    await rowSaying("Connected · Acme HQ · 2 bots");
+    const { taskId, botOwnerKey, botChatId } = discord.bots[0];
+
+    discord.answer(
+      {
+        op: "discord.remove",
+        write: {
+          taskId,
+          botOwnerKey,
+          botChatId,
+          id: "77777777-0000-4000-8000-000000000001",
+        },
+      },
+      "env-a",
+    );
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    const row = await rowSaying("Connected · Acme HQ · 1 bot");
+    choose(row, "Add a bot");
+    await pickBot(discord.bots[0].title);
+  });
+
   it("leaves the list of bots to a server without Discord's", () => {
     const without = new ConnectorListDiscord();
 
@@ -1074,7 +1261,7 @@ describe("a bot that waits for a server's admin", () => {
     discord.waitForAdmin();
     await mountPage("editor");
 
-    const row = await rowSaying("Waiting for a server admin");
+    const row = await rowSaying(WAITING);
     await waitFor(() =>
       expect(offeredBy(row)).toEqual(["Copy message", "Cancel"]),
     );
@@ -1092,10 +1279,23 @@ describe("a bot that waits for a server's admin", () => {
     discord.waitForAdmin();
     const client = await mountPage("editor");
 
-    choose(await rowSaying("Waiting for a server admin"), "Cancel");
+    choose(await rowSaying(WAITING), "Cancel");
 
     await waitFor(() => expect(standings()).toEqual([]));
     expect(client.writes.map(({ op }) => op)).toEqual(["discord.remove"]);
+  });
+
+  it("names its bot, which tells two of them apart, also where ✕ failed", async () => {
+    discord.waitForAdmin();
+    discord.waitForAdmin();
+    await mountPage("editor");
+
+    const row = await rowSaying(WAITING);
+    expect(standings()).toContain("Release Notes · Waiting for a server admin");
+    discord.fail("discord.remove");
+    choose(row, "Cancel");
+
+    await rowSaying("Checkout Reviewer · Couldn't cancel. Try again.");
   });
 });
 

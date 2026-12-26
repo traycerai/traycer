@@ -55,8 +55,10 @@ function choicesOf(audience: BotAudience, teamBot: boolean): ChoiceLabels {
 export function BotServiceAudience(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: ConnectorServiceAudienceQuery["provider"];
+  /** The choice shows, and cannot be changed. */
+  readonly locked: boolean;
 }): ReactNode {
-  const { bot, provider } = props;
+  const { bot, provider, locked } = props;
   const read = useBotServiceAudienceQuery(bot, provider);
   const save = useBotServiceAudienceSave(bot, provider);
   // Holds the choice being saved, which is drawn until its save has settled.
@@ -88,6 +90,8 @@ export function BotServiceAudience(props: {
     ) : null;
   }
   const saving = slot.holder;
+  // Shut for good, so that it does not open by itself once the lock lifts.
+  if (locked && open) setOpen(false);
   const choices = choicesOf(audience, teamBot);
   function pick(value: string): void {
     const choice = choices.find(([offered]) => offered === value)?.[0];
@@ -116,6 +120,7 @@ export function BotServiceAudience(props: {
         <Select
           value={saving ?? audience.choice}
           open={open}
+          disabled={locked}
           onOpenChange={(next) => setOpen(next && saving === null)}
           onValueChange={pick}
         >
