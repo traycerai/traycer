@@ -861,7 +861,11 @@ export function useChatComposerSubmit(
           ...buildAttachmentsFromJSONContent(submittedContent),
           ...liveAnnotationRecords,
         ];
-        const custody = storedDraftDeliveries(storedDraft, targetHostId);
+        const custody = storedDraftDeliveries(
+          storedDraft,
+          targetHostId,
+          liveContent,
+        );
         const restore: ChatSendRestore = {
           content: liveContent,
           browserAnnotations: liveAnnotationRecords,
@@ -1689,10 +1693,14 @@ interface ComposerDraftSidecars {
 function storedDraftDeliveries(
   storedDraft: ChatDraftAddress | undefined,
   hostId: string | null,
+  submittedContent: JsonContent,
 ): Pick<ChatSendRestore, "draftDeliveries"> {
   return storedDraft === undefined
     ? {}
-    : captureComposerDraftDeliveries(storedDraft, hostId);
+    : captureComposerDraftDeliveries(
+        { address: storedDraft, submittedContent },
+        hostId,
+      );
 }
 
 /**

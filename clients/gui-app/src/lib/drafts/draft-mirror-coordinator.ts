@@ -18,7 +18,7 @@ import {
 } from "@/lib/persist/phone-draft-commits";
 import type { WritePress } from "@/hooks/use-write-press";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
+import { composerDraftTakeSourceForContent } from "@/stores/composer/composer-draft-store";
 import {
   guardHostDispatch,
   hostDispatchIsCurrent,
@@ -2616,9 +2616,17 @@ export function captureMirroredDraftDelivery(
 }
 
 export function captureComposerDraftDeliveries(
-  address: ChatDraftAddress,
+  target:
+    | ChatDraftAddress
+    | {
+        readonly address: ChatDraftAddress;
+        readonly submittedContent: JsonContent;
+      },
   hostId: string | null,
 ): { readonly draftDeliveries?: readonly DesktopDraftDelivery[] } {
+  const address = "address" in target ? target.address : target;
+  const submittedContent =
+    "submittedContent" in target ? target.submittedContent : undefined;
   const row = readComposerDraftSnapshot(address);
   const delivery = captureMirroredDraftDelivery(
     row.draftId,
@@ -2633,7 +2641,10 @@ export function captureComposerDraftDeliveries(
           {
             ...delivery,
             sourceChatId: address.chatId,
-            source: composerDraftTakeSource(address),
+            source: composerDraftTakeSourceForContent(
+              address,
+              submittedContent,
+            ),
           },
         ]),
     ...(ancestor === null

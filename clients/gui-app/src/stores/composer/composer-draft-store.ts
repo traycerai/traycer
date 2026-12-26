@@ -1485,8 +1485,34 @@ function sameFences(
  * goes with it.
  */
 export function composerDraftTakeSource(address: ChatDraftAddress) {
+  return composerDraftTakeSourceForContent(address, undefined);
+}
+
+export function composerDraftTakeSourceForContent(
+  address: ChatDraftAddress,
+  submittedContent: JsonContent | undefined,
+) {
   const draft = readComposerDraftSnapshot(address);
   const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  if (submittedContent !== undefined) {
+    const stripped = stripBase64ImageNodesWithSelection(
+      submittedContent,
+      null,
+    ).content;
+    if (!sameDraftHostContent(stripped, row.content)) {
+      return desktopDraftTakeSource(
+        { kind: "chat-composer", key: chatDraftKey(address) },
+        draft.draftId,
+        {
+          ...row,
+          content: stripped,
+          selection: null,
+          draftEditId: undefined,
+          hostRevision: 0,
+        },
+      );
+    }
+  }
   return desktopDraftTakeSource(
     { kind: "chat-composer", key: chatDraftKey(address) },
     draft.draftId,
