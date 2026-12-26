@@ -1135,12 +1135,21 @@ export function createHostTokenSource(deps: {
         };
       const cached = latest?.get(partition);
       if (cached !== undefined && held(userId, hostId) === null) {
+        const before = heldFor(userId);
         const next = new Map(table);
         next.set(
           partition,
           new Map([...cached, ...(table.get(partition) ?? [])]),
         );
         table = next;
+        announceHeldSince(userId, before);
+        if (eraOf(userId) !== era)
+          return {
+            outcome: { kind: "superseded" },
+            signIn: null,
+            order: null,
+            purchase: null,
+          };
       }
     }
     const token = held(userId, hostId);
