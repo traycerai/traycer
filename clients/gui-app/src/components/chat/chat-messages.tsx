@@ -1,4 +1,5 @@
 import {
+  releaseScreenForJump,
   rememberDrawnScreen,
   screenFor,
   showDrawnScreen,
@@ -892,6 +893,29 @@ function requestTargetKey(
     request.unread.blockId,
     row.part !== null,
   );
+}
+
+// A held screen contains only the bubbles still on screen. Compare the
+// counted reply with the confirmed replacement range, never with the
+// positions those bubbles used to occupy.
+function unreadSideOutsideScreen(
+  target: CourierUnreadLine["target"],
+  range: OrdinalRange | null | undefined,
+  current: TranscriptWindow | null,
+): UnreadLineSide | null {
+  if (!range || !target?.firstRowId || !current || current.invalidated)
+    return null;
+  const { ordinal, firstRowId } = target;
+  if (
+    ordinal === null ||
+    (!current.skeletonComplete &&
+      ordinal >= current.skeletonStreamCoveredThrough) ||
+    current.skeleton[ordinal]?.rowId !== firstRowId
+  )
+    return null;
+  if (ordinal < range.fromOrdinal) return "above";
+  if (ordinal >= range.toOrdinal) return "below";
+  return null;
 }
 
 // The reply survives an index replacement, but the number used to load it
@@ -6291,7 +6315,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // side. `null` while nothing can answer: no list, a box with no room, a
   // row with no position yet.
   const unreadLinePlacement = useCallback(
-    (rowKey: string): UnreadLineSide | "in-view" | null => {
+    (
+      rowKey: string,
+      target: CourierUnreadLine["target"],
+    ): UnreadLineSide | "in-view" | null => {
       const list = chatTimelineRef.current;
       if (list === null) return null;
       const scrollNode = list.getScrollableNode();
@@ -6303,7 +6330,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const index = rowIndexByKeyRef.current.get(rowKey);
       if (index === undefined) {
         const at = chatRowsRef.current.findIndex((row) => row.key === rowKey);
-        if (at === -1) return null;
+        if (at === -1)
+          return unreadSideOutsideScreen(
+            target,
+            heldScreenRef.current?.demand,
+            transcriptWindowRef.current,
+          );
         return at < listStartRef.current ? "above" : "below";
       }
       const row = queryMountedChatRowRoot(scrollNode, rowKey);
@@ -6330,9 +6362,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     const placement =
-      unreadLinePlacement(line.rowKey) ??
+      unreadLinePlacement(line.rowKey, line.target) ??
       (line.target && line.target.ordinal !== null
-        ? unreadLinePlacement(unplacedRowKey(line.target.ordinal))
+        ? unreadLinePlacement(unplacedRowKey(line.target.ordinal), null)
         : null);
     if (placement === "in-view" && !unreadChipHeldRef.current) {
       unreadChipArmedRef.current = false;
@@ -7163,6 +7195,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         return false;
       }
 
+      if (request.unread)
+        releaseScreenForJump(
+          screenOwner,
+          identity,
+          transcriptWindowRef.current,
+          initialKey,
+        );
+
       // Superseding an earlier landing of THIS request is a re-issue, not a
       // cancellation; any other active navigation is torn down as cancelled.
       reissuingScrollRequestIdRef.current = requestId;
@@ -7608,8 +7648,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       courierSkin,
       claimNavigationSettle,
       finishImperativeScrollOperation,
+      identity,
       resumeRestoreAfterCancellation,
       revealRowInSlice,
+      screenOwner,
       settleScrollRequest,
       showNavigationHighlight,
       splitLongTurns,
@@ -9584,6 +9626,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const last = lastTimelineVisibleRowsRef.current;
     const wasHeld = usedDrawnScreen.current;
     usedDrawnScreen.current = chatRows !== projectedRows;
+    // The displayed rows can change without a scroll or a new count.
+    if ((heldScreen || wasHeld) && unreadChipArmedRef.current) syncUnreadChip();
     if (heldScreen) {
       onVisibleOrdinalRangeChange(heldScreen.demand);
       return;
@@ -9654,6 +9698,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     chatRows,
     projectedRows,
     heldScreen,
+    syncUnreadChip,
     dependentOmittedRowIds,
     exchangePeers,
     lineEnds,
