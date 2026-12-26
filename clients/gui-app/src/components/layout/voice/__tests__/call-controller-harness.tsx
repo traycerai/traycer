@@ -55,6 +55,7 @@ import {
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
 import type { GptLivePeer } from "@/lib/voice/gpt-live-engine";
 import { OUTPUT_HANGOVER_WITHOUT_LEVEL_MS } from "@/lib/voice/scheduler";
+import { LATE_WORD_WAIT_MS } from "@/lib/voice/utterance-boundary";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -159,7 +160,8 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => {
   };
   return { useDurableStreamTransportFactory: () => open };
 });
-vi.mock("@/lib/voice/audio-level", () => ({
+vi.mock("@/lib/voice/audio-level", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/voice/audio-level")>()),
   watchAudioLevel: (
     _remote: object,
     speaking: (speaking: boolean) => void,
@@ -1039,11 +1041,14 @@ export function voiceSays(words: string): void {
   act(() => events().onOutputTranscriptDelta(words));
 }
 
-/** The person says `deltas` and the voice acknowledges them: one utterance. */
+/**
+ * The person says `deltas` and the voice acknowledges them: one utterance,
+ * closed once the wait for its last word is over.
+ */
 export async function say(...deltas: ReadonlyArray<string>): Promise<void> {
   speak(...deltas);
   voiceSays("Okay.");
-  await settle();
+  await advance(LATE_WORD_WAIT_MS);
 }
 
 /** Every line the current engine was given to say. */

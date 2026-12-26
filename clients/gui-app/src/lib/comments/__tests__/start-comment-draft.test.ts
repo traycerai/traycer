@@ -12,6 +12,8 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { useTabsStore } from "@/stores/tabs/store";
 
 const editors: Editor[] = [];
 
@@ -34,6 +36,8 @@ function resetLeftPanelStore(): void {
     acknowledgedRootCreatePendingByEpicPanel: {},
     chatFilterByEpicId: {},
   });
+  useMobileTaskPanelStore.setState({ openTabId: null, openedFrom: null });
+  useTabsStore.setState({ items: [], activeItemId: null });
 }
 
 beforeEach(resetLeftPanelStore);
@@ -107,5 +111,49 @@ describe("startCommentDraft", () => {
 
     expect(result).toEqual({ started: false, draft: null });
     expect(called).toBe(false);
+  });
+
+  it("selects the Comments panel without opening the modal drawer or forcing ungrouped expansion in side-by-side mode", () => {
+    useTabsStore.setState({
+      items: [
+        {
+          kind: "split",
+          id: "split-1",
+          left: { kind: "tab", ref: { kind: "epic", id: "tab-a" } },
+          right: { kind: "tab", ref: { kind: "epic", id: "tab-b" } },
+          focusedSide: "left",
+          routeBackingSide: "left",
+          leftRatio: 0.5,
+        },
+      ],
+      activeItemId: "split-1",
+    });
+    useLeftPanelStore.getState().setMainCollapsed("tab-a", true);
+
+    const editor = makeEditor("hello world");
+    const bodyDoc = new Y.Doc();
+    editor.commands.setTextSelection({ from: 1, to: 6 });
+
+    const result = startCommentDraft(
+      editor,
+      {
+        epicId: "epic-a",
+        tabId: "tab-a",
+        tileId: "tile-a",
+        artifactId: "spec-a",
+        bodyDoc,
+      },
+      () => undefined,
+    );
+
+    expect(result.started).toBe(true);
+    expect(useLeftPanelStore.getState().getActivePanelId("tab-a")).toBe(
+      "comments",
+    );
+    expect(useLeftPanelStore.getState().isCommentsPanelRevealed("tab-a")).toBe(
+      true,
+    );
+    expect(useLeftPanelStore.getState().isMainCollapsed("tab-a")).toBe(true);
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
   });
 });

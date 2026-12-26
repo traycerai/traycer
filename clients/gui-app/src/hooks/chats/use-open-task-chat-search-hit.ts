@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import type { ChatSearchOpenTarget } from "@/components/chat-search/chat-search-results-view";
+import type { ChatSearchOpenTarget } from "@/lib/chat-search/chat-search-results";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
@@ -38,10 +38,14 @@ export function useOpenTaskChatSearchHit(
       // that host when the app is pointed elsewhere. The store is keyed by
       // (host, chat), so no tile on the effective host can take it.
       if (effectiveHostId === hostId || target.messageId === null) return;
-      useChatTranscriptJumpStore.getState().requestJump(hostId, target.chatId, {
-        kind: "message",
-        messageId: target.messageId,
-      });
+      useChatTranscriptJumpStore.getState().requestJump(
+        hostId,
+        target.chatId,
+        target.replyTarget ?? {
+          kind: "message",
+          messageId: target.messageId,
+        },
+      );
     },
     [effectiveHostId, hostId, navigate],
   );

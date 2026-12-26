@@ -7896,8 +7896,32 @@ level`, `Host log level` and the host's log tails described the selected host.
   host resolver's cloud-unavailable path is a plain `RPC_ERROR` on this
   transport, so `isTransientHostRpcFailure` cannot classify it - the card
   offers Retry unconditionally instead).
+  - **Two panes under one top bar: Models and Sandboxes.** Model cost is an
+    estimate at list prices and a sandbox charge is billed, so no figure on
+    the page adds the two. The top bar holds what both panes obey: the
+    "Usage for" picker, the window picker and the date-range label, which
+    names the days the open pane's own read covers. The host filter and the
+    image actions are drawn on Models only; a picked host is kept while
+    Sandboxes is open, which ignores it, because charges are per account and
+    not per host. Models opens first and the choice is not saved. The tabs
+    are drawn only while Sandboxes can be read, that is with a resolved owner
+    and off the `local-only` plane; otherwise the page is the Models content
+    alone.
+    - **Models** is everything the bullets below describe.
+    - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) leads with
+      "Sandbox charges", then lists the sandboxes of the account's one
+      `host.usage.sandboxSummary` read, largest charge first, ten at a time.
+      A row's name selects that sandbox and draws its `ResourceCharts` under
+      the list, with `HistoricalSandboxDetails` for a destroyed one. The
+      owner-wide `host.usage.sandboxResources` read is kept for its roster,
+      which names the destroyed sandboxes; its totals are never drawn. When
+      it fails, the rows it would have named stay, with a Retry under the
+      list. The installed mobile app draws no resource charts, so its rows
+      select nothing.
   - **Ticket 11 dashboard build-out (t3code shape).** Window picker
-    (7/30/90 days) + a date-range label beside it + cost/token toggle;
+    (7/30/90 days) + a date-range label beside it; a cost/token/turns toggle
+    in the daily chart's header row, beside its Harness/Model toggle, which
+    the activity calendar follows too;
     per-harness cost split under the headline (share bar, % of cost, token
     total - colors keyed off the same series scale as the chart's legend);
     a per-day stacked chart (harness breakdown, custom SVG/CSS per the
