@@ -1543,6 +1543,7 @@ function TaskBotRow(props: {
       );
   const { epicId, bot, revealed } = props;
   const startsThreads = useBotStartsThreads(
+    epicId,
     bot.chat.hostId,
     props.sessionHostId,
   );

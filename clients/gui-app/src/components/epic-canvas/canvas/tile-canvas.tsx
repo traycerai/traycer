@@ -12,8 +12,6 @@ import {
 } from "react";
 import { closeCopiesBesideTheirChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { AssistantCanvas } from "@/components/epic-canvas/assistant/assistant-canvas";
-import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   EpicCanvasState,
@@ -84,9 +82,8 @@ export function TileCanvas(props: TileCanvasProps) {
     selectShowsInitialChatHandoff(state, epicId, userId),
   );
   const isMobile = useIsMobileViewport();
-  const assistantTask = useIsAssistantTask(epicId);
   const inTopLevelSplit = useEpicTabInTopLevelSplit(tabId);
-  const inSideBySide = !isMobile && !assistantTask && inTopLevelSplit;
+  const inSideBySide = !isMobile && inTopLevelSplit;
   const sidebarSide = useArrangementValue("sidebarSide");
   const surfaceContainer = use(EpicSurfaceContainerContext);
   const [canvasElement, setCanvasElement] = useState<HTMLDivElement | null>(
@@ -221,7 +218,6 @@ function TileCanvasLive(
   );
   const resizeSplitInTab = useEpicCanvasStore((s) => s.resizeSplitInTab);
   const isMobile = useIsMobileViewport();
-  const assistantTask = useIsAssistantTask(epicId);
   const inSideBySide = useEpicTabInTopLevelSplit(tabId);
   const restoredOnly = props.restoreGeometryOnly === true;
   // Counted, not only on mount: a chat can learn its owner once it is on screen.
@@ -274,13 +270,6 @@ function TileCanvasLive(
       return <CanvasSkeleton />;
     }
     return <EmptyEpicRoot tabId={tabId} />;
-  }
-  // The assistant's task has one chat and no panes, at any width. Only its
-  // records say which chat that is, so a restored geometry places none.
-  if (assistantTask) {
-    return restoredOnly ? null : (
-      <AssistantCanvas epicId={epicId} tabId={tabId} />
-    );
   }
   // Below the mobile breakpoint an open epic shows exactly ONE tile
   // full-screen instead of the recursively-splitting canvas. The split tree is

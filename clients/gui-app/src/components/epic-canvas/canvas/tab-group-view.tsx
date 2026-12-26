@@ -1165,7 +1165,6 @@ function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
             tabId={tabId}
             selected={selected}
             globallyActive={bodyGloballyActive}
-            hosted
           />
         </TabBodySelectedContext.Provider>
       </div>
@@ -1180,11 +1179,6 @@ export interface ActiveTabBodyProps {
   readonly tabId: string;
   readonly selected: boolean;
   readonly globallyActive: boolean;
-  /**
-   * Whether a chat paints in the stable surface host, which lies under the
-   * app's dialogs. A tile in one draws its chat in place.
-   */
-  readonly hosted: boolean;
 }
 
 // Mirrors `ChatSessionAccessError`'s code on the host
@@ -3647,7 +3641,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     );
   }
 
-  if (paintsHosted(props, isRemoteDeleted)) {
+  if (surfaceOwnerFor({ node: activeTab, isRemoteDeleted }) === "hosted") {
     return (
       <>
         {poolStreamProbe}
@@ -3676,16 +3670,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
         />
       </div>
     </>
-  );
-}
-
-function paintsHosted(
-  props: ActiveTabBodyProps,
-  isRemoteDeleted: boolean,
-): boolean {
-  return (
-    props.hosted &&
-    surfaceOwnerFor({ node: props.activeTab, isRemoteDeleted }) === "hosted"
   );
 }
 

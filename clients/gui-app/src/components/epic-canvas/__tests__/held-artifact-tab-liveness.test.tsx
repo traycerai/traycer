@@ -104,7 +104,6 @@ function SpecPane() {
       groupId={canvas.root.id}
       selected
       globallyActive
-      hosted
     />
   );
 }

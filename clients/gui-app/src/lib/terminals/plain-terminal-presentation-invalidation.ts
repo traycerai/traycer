@@ -11,7 +11,6 @@ import {
   type PlainTerminalCollection,
 } from "@/lib/terminals/plain-terminal-authority";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tabTiles } from "@/stores/epics/canvas/tile-modal";
 import {
   isHostEpicTerminalRef,
   isUnsupportedEpicTerminalRef,
@@ -97,7 +96,9 @@ export function acknowledgedPlainTerminalPresentationIdsForScope(
   const pendingCreateTerminalIdentities = epic.pendingCreateTerminalIdentities;
   for (const tab of Object.values(epic.tabsById)) {
     if (tab?.epicId !== scope.epicId) continue;
-    for (const ref of tabTiles(epic, tab.tabId)) {
+    for (const ref of Object.values(
+      epic.canvasByTabId[tab.tabId]?.tilesByInstanceId ?? {},
+    )) {
       addAcknowledgedTerminalId(
         terminalIds,
         ref,
@@ -134,10 +135,10 @@ function hasPlainTerminalPresentationRefs(
   terminalId: string,
 ): boolean {
   const epic = useEpicCanvasStore.getState();
-  const live = Object.keys(epic.canvasByTabId).some((tabId) =>
-    tabTiles(epic, tabId).some(
+  const live = Object.values(epic.canvasByTabId).some((canvas) =>
+    Object.values(canvas?.tilesByInstanceId ?? {}).some(
       (ref) =>
-        ref.type === "terminal" &&
+        ref?.type === "terminal" &&
         !isUnsupportedEpicTerminalRef(ref) &&
         ref.hostId === hostId &&
         ref.id === terminalId,
