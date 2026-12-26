@@ -20,7 +20,11 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
-import { currentMentionRows } from "@/components/task-bots/bot-channels/use-bot-mentions";
+import { botTriggerDescriptorsQueryOptions } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import {
+  botMentionsQueryOptions,
+  currentMentionRows,
+} from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import type { MentionListing } from "@/components/task-bots/bot-channels/mention-model";
@@ -52,6 +56,32 @@ function githubUnread({ client, viewer, bot }: Pressed): boolean {
 export function useGithubUnread(bot: ConnectorBotKey): () => boolean {
   const capture = useCapture(bot);
   return () => githubUnread(capture());
+}
+
+/** Closing settings leaves the previous press's invalidated reads inactive.
+ * Fetch them for the captured bot, joining any refresh already in flight.
+ */
+async function settleGithubReads({
+  client,
+  viewer,
+  bot,
+}: Pressed): Promise<void> {
+  const descriptors = botTriggerDescriptorsQueryOptions(viewer, bot, true);
+  const mentions = botMentionsQueryOptions(viewer, bot, true);
+  const needsRead = (key: readonly unknown[]): boolean => {
+    const state = client.getQueryState(key);
+    return (
+      state === undefined || state.isInvalidated || state.fetchStatus !== "idle"
+    );
+  };
+  await Promise.all([
+    needsRead(descriptors.queryKey)
+      ? client.fetchQuery({ ...descriptors, staleTime: 0 })
+      : undefined,
+    needsRead(mentions.queryKey)
+      ? client.fetchQuery({ ...mentions, staleTime: 0 })
+      : undefined,
+  ]);
 }
 
 /** A preceding press refreshes the accounts before the next one can run. */
@@ -125,6 +155,7 @@ export function useGithubBotReachSave<Reach>(
     mutationKey: botConnectorMutationKeys.githubReach(viewer, bot),
     scope: inPressOrder(viewer, bot),
     mutationFn: async ({ write }, pressed) => {
+      await settleGithubReads(pressed);
       requireGithub(pressed, [write, ...(write.otherInstalls ?? [])]);
       try {
         await sendBotConnectorRead(pressed.viewer, {
@@ -247,6 +278,7 @@ export function useGithubBotRemove(
     mutationKey: botConnectorMutationKeys.githubRemove(viewer, bot),
     scope: inPressOrder(viewer, bot),
     mutationFn: async (_none, pressed) => {
+      await settleGithubReads(pressed);
       requireGithub(pressed, []);
       try {
         await sendBotConnectorRead(pressed.viewer, {
@@ -289,6 +321,7 @@ async function sendNames(
   name: string,
   targets: readonly GithubNameTarget[],
 ): Promise<void> {
+  await settleGithubReads(pressed);
   const { viewer, bot } = pressed;
   const inAccount = async (
     target: GithubNameTarget,

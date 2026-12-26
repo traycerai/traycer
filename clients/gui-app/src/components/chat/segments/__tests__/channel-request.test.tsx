@@ -755,6 +755,23 @@ describe("a request to add the bot to Slack", () => {
     expect(writes(server)).toEqual(["slack-app.disconnect"]);
   });
 
+  it("keeps a Slack request open when Cancel cannot read the wait", async () => {
+    const server = new SlackChatServer({ state: "sign_in" });
+    server.base.state.onSlackAppConnect = () => ({ state: "sign_in" });
+    mount(server, proposal("slack", ASKED, false), CONVERSATION);
+    await waitFor(() => expect(button("Add to Slack").disabled).toBe(false));
+    fireEvent.click(button("Add to Slack"));
+    await waitFor(() => expect(slackPage.trips).toHaveLength(1));
+    server.statusFailure = "service";
+    fireEvent.click(button("Cancel"));
+    await screen.findByText("Couldn't load Slack.");
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(
+      server.serviceRequests.filter(({ op }) => op === "chat-services.update"),
+    ).toEqual([]);
+    expect(dismissals).toEqual([]);
+  });
+
   it("ends a wait that it has not read yet on ✕ during a trip", async () => {
     const server = new SlackChatServer({ state: "sign_in" });
     server.base.state.onSlackAppConnect = () => ({ state: "sign_in" });

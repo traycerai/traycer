@@ -5,7 +5,10 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
-import { TriggerRow } from "@/components/task-bots/bot-triggers/trigger-row";
+import {
+  TriggerRow,
+  UnreadTriggerRow,
+} from "@/components/task-bots/bot-triggers/trigger-row";
 import { Button } from "@/components/ui/button";
 import {
   serviceLabels,
@@ -48,12 +51,13 @@ export function TriggerList(props: {
   const { controller, triggers, sandboxRemoved } = props;
   const { services, accessEnded } = controller;
   const disabled = controller.saving || !controller.canEdit;
-  const rows = triggers.flatMap((item) => {
-    const service = serviceOf(services, item.binding);
-    return service === undefined
-      ? []
-      : [{ item, service, unread: controller.unread(service.provider) }];
-  });
+  const rows = triggers
+    .map((item) => ({
+      item,
+      service: serviceOf(services, item.binding),
+      unread: controller.unread(item.binding.provider),
+    }))
+    .filter(({ service, unread }) => service !== undefined || unread);
   const ended = controller.available.filter(
     (service) =>
       accessEnded(service) &&
@@ -105,27 +109,31 @@ export function TriggerList(props: {
         aria-label="Event triggers"
         className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60"
       >
-        {rows.map(({ item, service, unread }) => (
-          <TriggerRow
-            key={item.binding.id}
-            bot={props.bot}
-            hostId={props.hostId}
-            item={item}
-            service={service}
-            unread={unread}
-            live={!sandboxRemoved && !unread && !accessEnded(service)}
-            shown={props.shown}
-            namesHeld={props.readsHeld}
-            readOnly={props.readOnly}
-            supportsPause={controller.supportsPause}
-            projectOff={!unread && props.projectOff(item.binding)}
-            disabled={disabled || unread}
-            stacked={props.stacked}
-            onChange={(change) => props.onChange(item.binding, change)}
-            onEdit={() => controller.setEditing(item.binding.id)}
-            onFocusLost={props.onFocusLost}
-          />
-        ))}
+        {rows.map(({ item, service, unread }) =>
+          service === undefined ? (
+            <UnreadTriggerRow key={item.binding.id} item={item} />
+          ) : (
+            <TriggerRow
+              key={item.binding.id}
+              bot={props.bot}
+              hostId={props.hostId}
+              item={item}
+              service={service}
+              unread={unread}
+              live={!sandboxRemoved && !unread && !accessEnded(service)}
+              shown={props.shown}
+              namesHeld={props.readsHeld}
+              readOnly={props.readOnly}
+              supportsPause={controller.supportsPause}
+              projectOff={!unread && props.projectOff(item.binding)}
+              disabled={disabled || unread}
+              stacked={props.stacked}
+              onChange={(change) => props.onChange(item.binding, change)}
+              onEdit={() => controller.setEditing(item.binding.id)}
+              onFocusLost={props.onFocusLost}
+            />
+          ),
+        )}
       </ul>
     </>
   );

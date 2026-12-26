@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { Bot, Pencil, Trash2 } from "lucide-react";
 import type {
   ConnectorBindingDetails,
@@ -63,6 +64,31 @@ interface TriggerRowProps {
 /** A switch is drawn smaller than a finger; what it takes a press on isn't. */
 const SWITCH_FINGER_AREA =
   "relative pointer-coarse:after:absolute pointer-coarse:after:top-1/2 pointer-coarse:after:left-1/2 pointer-coarse:after:size-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2";
+
+/** Before the first descriptor arrives, only the stored binding can label this row. */
+export function UnreadTriggerRow({
+  item,
+}: {
+  readonly item: ListedTrigger;
+}): ReactNode {
+  const { binding } = item;
+  const place = binding.scopeName?.trim() || binding.scopeKey;
+  return (
+    <li className="flex min-w-0 items-center gap-3 p-3">
+      <TriggerServiceMark provider={binding.provider} />
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="flex min-w-0 items-center gap-1.5 text-ui-sm">
+          {connectorProviderLabel(binding.provider)}
+          <Receiver taskId={binding.taskId} chatId={headingReceiver(binding)} />
+        </span>
+        <span className="text-ui-xs wrap-anywhere text-muted-foreground">
+          {binding.triggers.map(({ kind }) => kind).join(", ")} · {place}
+        </span>
+        <Standing item={item} gone={null} />
+      </div>
+    </li>
+  );
+}
 
 /** One trigger of a bot, with what a press can do to it. */
 export function TriggerRow(props: TriggerRowProps): ReactNode {

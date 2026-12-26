@@ -608,6 +608,48 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
   });
 
+  it.each(["Profile", "Linear"])(
+    "asks before losing an unread Jira edit from %s",
+    async (tab) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        bindings: [LINEAR_ROW, JIRA_ROW],
+        descriptors: [LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
+      });
+      const user = userEvent.setup();
+      openDialogAtTab(server, OWNER_ID, false, "triggers");
+      const dialog = await screen.findByRole("dialog");
+      await editTriggerService(user, dialog, "Jira");
+      const field = await within(dialog).findByTestId(
+        "bot-trigger-param-jt1-push-branch",
+      );
+      fireEvent.change(field, { target: { value: "held" } });
+      if (tab === "Profile")
+        await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
+      server.state.descriptors = [LINEAR_DESCRIPTOR];
+      server.state.descriptorsFailed = ["jira"];
+      await act(() =>
+        dialogState.queryClient.invalidateQueries({
+          queryKey: ["bot-connector-settings", "descriptors"],
+        }),
+      );
+      await waitFor(() => expect(field.isConnected).toBe(false));
+      if (tab === "Linear") {
+        await editTriggerService(user, dialog, "Linear");
+        await within(dialog).findByTestId("bot-trigger-param-lt1-push-branch");
+        await user.click(within(dialog).getByRole("tab", { name: "Profile" }));
+      }
+      await user.keyboard("{Escape}");
+      const asked = await screen.findByRole("dialog", {
+        name: "Save changes to Triage Bot?",
+      });
+      await user.click(within(asked).getByRole("button", { name: /^Save/ }));
+      await within(dialog).findByText("Couldn't load Triggers.");
+      expect(opsOf(server, "bindings.update")).toEqual([]);
+      expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+    },
+  );
+
   it("keeps a closed provider's edit when another provider's save lands", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],

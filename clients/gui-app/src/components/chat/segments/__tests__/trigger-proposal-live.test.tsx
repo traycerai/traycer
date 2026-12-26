@@ -80,6 +80,7 @@ const state = vi.hoisted(() => ({
   invalidationSettled: 0,
   descriptorProvider: "sentry" as "sentry" | "github" | "gitlab",
   descriptorFailure: false,
+  failNextGithub: false,
   failedServices: [] as ConnectorTriggerDescriptor["provider"][],
   listFailure: false,
   decision: { state: "unseen" } as ConnectorProposalDecision | undefined,
@@ -379,6 +380,16 @@ function answer(
         },
       };
     case "descriptors.list":
+      if (state.failNextGithub) {
+        state.failNextGithub = false;
+        return {
+          kind: "ok",
+          answer: {
+            op: "descriptors.list",
+            descriptors: { providers: [], failed: ["github"] },
+          },
+        };
+      }
       if (state.descriptorFailure) return { kind: "not_found" };
       return {
         kind: "ok",
@@ -507,6 +518,7 @@ beforeEach(() => {
   state.invalidationSettled = 0;
   state.descriptorProvider = "sentry";
   state.descriptorFailure = false;
+  state.failNextGithub = false;
   state.failedServices = [];
   state.listFailure = false;
   state.decision = { state: "unseen" };
@@ -1107,6 +1119,27 @@ describe("TriggerProposalLive", () => {
       fireEvent.click(await pressable("Connect"));
       await screen.findByTestId("connector-settings-visit");
     }
+
+    it("keeps the confirmed GitHub account when only the read before Allow fails", async () => {
+      offer([FIRST]);
+      await openVisit();
+      state.returnedInstallKey = FIRST.installKey;
+      state.returnedGithub = chosen(FIRST);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Finish connection" }),
+      );
+      const allow = await pressable("Allow");
+      state.failNextGithub = true;
+      fireEvent.click(allow);
+      await screen.findByText("Couldn’t add trigger");
+      expect(state.allowWrites).toEqual([]);
+      expect(screen.queryByText("Connection changed")).toBeNull();
+      fireEvent.click(await pressable("Allow"));
+      await screen.findByText("Trigger added");
+      expect(state.allowWrites).toMatchObject([
+        { installKey: FIRST.installKey },
+      ]);
+    });
 
     it("requires explicit account selection for disconnected GitHub even with one offer", async () => {
       offer([FIRST]);

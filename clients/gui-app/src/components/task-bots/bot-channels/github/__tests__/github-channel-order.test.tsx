@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { toast } from "sonner";
+import { describe, expect, it, vi } from "vitest";
 import {
   opsOf,
   type Server,
@@ -89,6 +90,48 @@ async function pressAddHeld(
 }
 
 describe("what is written about a bot goes out in the order of the presses", () => {
+  it("saves both healthy ticks after the settings window closes", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = githubServer([ACME], { mentionsUpdateGate: gate.promise });
+    const user = userEvent.setup();
+    const view = await world.mountConnect(server, {}, {});
+    await openPanel(user);
+    await tick(user, "All repositories", "acme/api");
+    await tick(user, "acme/api", "acme/docs");
+    view.close();
+    const descriptors = opsOf(server, "descriptors.list").length;
+    const mentions = opsOf(server, "mentions.list").length;
+    await release(gate);
+    await world.writesSettled();
+    expect(opsOf(server, "descriptors.list")).toHaveLength(descriptors + 1);
+    expect(opsOf(server, "mentions.list")).toHaveLength(mentions + 1);
+    expect(writesOf(server)).toEqual(["repo:1", "repo:1+repo:2"]);
+  });
+
+  it("reports a queued Remove once outside the lost GitHub dialog", async () => {
+    const failed = vi.spyOn(toast, "error").mockClear();
+    const gate = Promise.withResolvers<void>();
+    const server = githubServer([ACME], { mentionsUpdateGate: gate.promise });
+    const user = userEvent.setup();
+    world.mount(server, {});
+    await openPanel(user);
+    await tick(user, "All repositories", "acme/api");
+    await closePanel(user);
+    await remove(user);
+    server.state.descriptors = [];
+    server.state.descriptorsFailed = ["github"];
+    await release(gate);
+    await world.writesSettled();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Remove Reviewer from GitHub?" }),
+      ).toBeNull(),
+    );
+    expect(writesOf(server)).toEqual(["repo:1"]);
+    expect(failed).toHaveBeenCalledOnce();
+    expect(failed).toHaveBeenCalledWith("Couldn’t remove Reviewer. Try again.");
+  });
+
   it("stops a queued tick and Remove when the previous tick refreshes to unread GitHub", async () => {
     const gate = Promise.withResolvers<void>();
     const server = githubServer([ACME], { mentionsUpdateGate: gate.promise });

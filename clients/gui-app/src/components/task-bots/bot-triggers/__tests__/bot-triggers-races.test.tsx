@@ -38,6 +38,7 @@ import {
   MAIN_ONLY,
   GITHUB_ROW,
   JIRA_ROW,
+  SENTRY_ROW,
   createServer,
   bindingsKey,
   cachedTriggers,
@@ -76,6 +77,37 @@ beforeEach(startTriggersTest);
 afterEach(endTriggersTest);
 
 describe("Triggers held across sign-in, disconnect, and undo", () => {
+  it("lists a stored Sentry trigger read-only on a first failed read", async () => {
+    const server = createServer({
+      descriptors: {
+        ...linearDescriptors(PUSH_DESCRIPTOR),
+        failed: ["sentry"],
+      },
+      bindings: [
+        MAIN_ONLY,
+        {
+          ...SENTRY_ROW,
+          scopeName: "Inbox",
+          triggers: [{ kind: "issue.resolved", parameters: {} }],
+        },
+      ],
+    });
+    mount(server, { ...BASE, services: [] });
+    await screen.findByText("Couldn't load Triggers.");
+    const list = await screen.findByRole("list", { name: "Event triggers" });
+    const row = within(list)
+      .getAllByRole("listitem")
+      .find((item) => item.textContent.includes("Sentry"));
+    if (!row) throw new Error("Missing Sentry trigger");
+    expect(row.textContent).toContain("Inbox");
+    expect(row.textContent).toContain("issue.resolved");
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(within(row).queryByRole("switch")).toBeNull();
+    expect(
+      within(list).getByRole("button", { name: /^Edit Linear/ }),
+    ).toBeTruthy();
+  });
+
   it("does not show an empty tab or refresh bindings when a first read fails for two services", async () => {
     const server = createServer({
       descriptors: { providers: [], failed: ["jira", "linear"] },

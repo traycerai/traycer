@@ -29,7 +29,10 @@ import type { BotWebhooksForm } from "@/components/task-bots/bot-triggers/webhoo
 import { SandboxRemovedLine } from "@/components/task-bots/sandbox-removed-line";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { eventBindings } from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  eventBindings,
+  serviceOf,
+} from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   serviceDraftKey,
   type BotTriggersController,
@@ -112,7 +115,14 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
   const phone = useBotEditorSheet();
   const { triggers, change } = useListedTriggers(
     bot,
-    eventBindings(services, controller.bindings),
+    [
+      ...eventBindings(services, controller.bindings),
+      ...controller.bindings.filter(
+        (binding) =>
+          controller.unread(binding.provider) &&
+          serviceOf(services, binding) === undefined,
+      ),
+    ],
     controller.bindingsSettled,
   );
   const listening = useListeningTriggers(bot, "slack");

@@ -302,6 +302,7 @@ export function useBotTriggers(input: {
     viewerReady: viewer.ready,
     services: offered.services,
     partial,
+    unread,
     descriptorOutage: offered.outage,
     descriptorFetching: descriptors.isFetching,
     bindings: bindingsQuery,
@@ -764,7 +765,8 @@ function openEdits(
     touches,
     open,
     unreadEdit,
-    heldEdit: !unreadEdit && holdsEdit(touches, open, read.owned),
+    // Closing would lose every edit, even those parked for another service.
+    heldEdit: holdsEdit(draft.touches, draft.newDrafts, read.owned),
     failedEdit: saveFailure !== null || unreadEdit,
   };
 }
@@ -915,6 +917,7 @@ function triggerRead(input: {
   readonly viewerReady: boolean;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly partial: boolean;
+  readonly unread: (provider: string) => boolean;
   readonly descriptorOutage: boolean;
   readonly descriptorFetching: boolean;
   readonly bindings: UseQueryResult<BotBindingsList>;
@@ -943,19 +946,23 @@ function triggerRead(input: {
     loadFailed: input.partial,
     loadFetching: input.partial && input.descriptorFetching,
     visible,
-    owned: ownedBindings(bindings.data.bindings, visible),
+    owned: ownedBindings(bindings.data.bindings, visible, input.unread),
   };
 }
 
 function ownedBindings(
   data: readonly ConnectorBindingDetails[],
   visible: readonly BotTriggerServiceAdvertisement[],
+  unread: (provider: string) => boolean,
 ): readonly ConnectorBindingDetails[] {
-  return data.filter((binding) =>
-    visible.some(
-      (service) =>
-        bindingBelongsToCard(binding, service) && showsStoredTriggers(service),
-    ),
+  return data.filter(
+    (binding) =>
+      (triggerProvider(binding.provider) && unread(binding.provider)) ||
+      visible.some(
+        (service) =>
+          bindingBelongsToCard(binding, service) &&
+          showsStoredTriggers(service),
+      ),
   );
 }
 
@@ -1450,7 +1457,8 @@ function newDraftChanged(draft: NewTriggerDraft): boolean {
   return (
     hasNewDraftEdit(draft) &&
     (!sameTriggers(draft.triggers, draft.start) ||
-      draft.scopeKey !== (draft.proposed?.scopeKey ?? ALL_SCOPE))
+      (draft.scopeKey !== null &&
+        draft.scopeKey !== (draft.proposed?.scopeKey ?? ALL_SCOPE)))
   );
 }
 

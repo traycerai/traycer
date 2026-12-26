@@ -102,6 +102,7 @@ export function GithubChannel(props: {
     readonly opener: HTMLElement | null;
   } | null>(null);
   const remove = useGithubBotRemove(bot);
+  const unread = useGithubUnread(bot);
   const removeSlot = useWriteSlot<"remove">();
   const removingNow = removeSlot.holder !== null;
   const copy = useCopy();
@@ -225,7 +226,9 @@ export function GithubChannel(props: {
           void remove
             .mutateAsync()
             .then(() => setRemoving(null))
-            .catch(() => undefined)
+            .catch(() => {
+              if (unread()) toast.error(COPY.removeFailed(botName));
+            })
             .finally(release);
         }}
       >
