@@ -1271,6 +1271,11 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
  * answered the footer must not name a collaborator.
  */
 describe("PublishedChatTile - footer ownership", () => {
+  const TEAM_NODE: PublishedChatTileRef = {
+    ...NODE,
+    id: "published:task-1:env_team:chat-1",
+    ownerUserId: "env_team",
+  };
   const TEAM_ENVIRONMENTS: EnvironmentListResponse = {
     environments: [
       {
@@ -1317,12 +1322,12 @@ describe("PublishedChatTile - footer ownership", () => {
     });
   }
 
-  function renderFooter(): string | null {
+  function renderFooter(node: PublishedChatTileRef): string | null {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
     mockUseChatReplicaRead.mockReturnValue(replicaOk());
     render(
       <PublishedChatTile
-        node={NODE}
+        node={node}
         viewTabId="tab-1"
         tileId="pane-1"
         isActive
@@ -1332,21 +1337,75 @@ describe("PublishedChatTile - footer ownership", () => {
     return screen.getByTestId("chat-tile-session-view").textContent;
   }
 
-  it("keeps the own-chat sentence, never a collaborator's, while the environment list has not answered", () => {
+  /** The copy of a chat a team may own, over a row its creator, another member, published. */
+  async function renderTeamCopy(): Promise<void> {
+    const state = await readyStateWithCreator("another-member");
+    if (state.kind !== "ready" || state.read.chat === null) {
+      throw new Error("expected a published row");
+    }
+    mockUseCloudChatTranscript.mockReturnValue({
+      ...state,
+      read: {
+        ...state.read,
+        chat: {
+          ...state.read.chat,
+          identity: {
+            taskId: TEAM_NODE.taskId,
+            chatId: TEAM_NODE.chatId,
+            ownerUserId: TEAM_NODE.ownerUserId,
+          },
+          ownerHostId: TEAM_NODE.ownerHostId,
+        },
+      },
+    });
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+    render(
+      <PublishedChatTile
+        node={TEAM_NODE}
+        viewTabId="tab-1"
+        tileId="pane-1"
+        isActive
+        epicId="epic-1"
+      />,
+    );
+    await screen.findByTestId("chat-tile-session-view");
+  }
+
+  it("keeps the own-chat sentence, never a collaborator's, while the environment list has not answered for a team's id", () => {
     signInAsAnotherUser();
     environments.list = undefined;
 
-    const footer = renderFooter();
+    const footer = renderFooter(TEAM_NODE);
 
     expect(footer).toContain("This agent lives on Ada's Mac, which is offline");
     expect(footer).not.toContain("belongs to another collaborator");
   });
 
-  it("names another collaborator once the list has answered without the owner", () => {
+  it("keeps the banner over a team's copy, in step with its footer, while the environment list has not answered", async () => {
     signInAsAnotherUser();
-    environments.list = PERSONAL_ONLY_ENVIRONMENTS;
+    environments.list = undefined;
 
-    expect(renderFooter()).toContain("belongs to another collaborator");
+    await renderTeamCopy();
+
+    expect(screen.getByTestId("published-chat-dead-tile-chat-1")).toBeTruthy();
+    expect(footerText()).toContain(
+      "This agent lives on Ada's Mac, which is offline",
+    );
+    expect(footerText()).not.toContain("belongs to");
+  });
+
+  it.each([
+    { when: "before the list has answered", list: undefined },
+    {
+      when: "once it has answered without the owner",
+      list: PERSONAL_ONLY_ENVIRONMENTS,
+    },
+  ])("names another collaborator $when", ({ list }) => {
+    signInAsAnotherUser();
+    environments.list = list;
+
+    expect(renderFooter(NODE)).toContain("belongs to another collaborator");
+    expectNoBanner();
   });
 
   function collaboratorRow(
@@ -1531,6 +1590,52 @@ describe("PublishedChatTile - footer ownership", () => {
     });
   });
 
+  it("calls it a bot by its own published row while the task's cloud list has not answered, also while a newer copy is read", async () => {
+    signInAsAnotherUser();
+    environments.list = PERSONAL_ONLY_ENVIRONMENTS;
+    const state = await readyState([FIRST_COHORT]);
+    if (state.kind !== "ready" || state.read.chat === null) {
+      throw new Error("expected a published row");
+    }
+    mockUseCloudChatTranscript.mockReturnValue({
+      ...state,
+      read: {
+        ...state.read,
+        chat: {
+          ...state.read.chat,
+          identity: {
+            taskId: NODE.taskId,
+            chatId: NODE.chatId,
+            ownerUserId: NODE.ownerUserId,
+          },
+          ownerHostId: NODE.ownerHostId,
+          chatKind: "bot",
+        },
+      },
+    });
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+    const copyTile = (): ReactNode => (
+      <PublishedChatTile
+        node={NODE}
+        viewTabId="tab-1"
+        tileId="pane-1"
+        isActive
+        epicId="epic-1"
+      />
+    );
+    const { rerender } = render(copyTile());
+
+    await waitFor(() => {
+      expect(footerText()).toContain("This bot belongs to");
+    });
+
+    mockUseCloudChatTranscript.mockReturnValue({ kind: "loading" });
+    rerender(copyTile());
+
+    expect(footerText()).toContain("This bot belongs to");
+    expect(footerText()).toContain("A newer copy is being fetched.");
+  });
+
   it("falls back to the email when the profile has no display name", async () => {
     await renderCollaboratorTile(
       [
@@ -1576,7 +1681,7 @@ describe("PublishedChatTile - footer ownership", () => {
     environments.list = undefined;
     seedOwnerHostRow(remoteEntry("owner-host-1", sandboxFacts("team-1")));
 
-    const footer = renderFooter();
+    const footer = renderFooter(NODE);
 
     expect(footer).toContain("This agent's host isn't available");
     expect(footer).not.toContain("belongs to another collaborator");
@@ -1586,7 +1691,7 @@ describe("PublishedChatTile - footer ownership", () => {
     signInAsAnotherUser();
     environments.list = TEAM_ENVIRONMENTS;
 
-    expect(renderFooter()).toContain("This agent's host isn't available");
+    expect(renderFooter(NODE)).toContain("This agent's host isn't available");
   });
 });
 

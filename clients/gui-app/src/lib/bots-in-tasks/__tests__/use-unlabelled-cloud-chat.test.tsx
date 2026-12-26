@@ -17,6 +17,7 @@ import {
   useListedChatTitleKind,
   useListedCloudChat,
 } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -92,7 +93,7 @@ function listedAnswer(chatId: string, ownerUserId: string | null) {
         unlabelled: listed !== null && isUnlabelledCloudChat(listed),
         kind: useListedChatTitleKind(
           { chatId, ownerUserId, ownerHostId: "their-host" },
-          listed,
+          listed === null ? "chat" : statedChatTitleKind(listed),
         ),
       };
     },

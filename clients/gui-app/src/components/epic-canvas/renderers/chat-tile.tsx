@@ -873,7 +873,10 @@ import {
 } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
-import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  statedChatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
 import { ThreadStartTileScope } from "@/components/courier/thread-start-tile-scope";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -2569,7 +2572,7 @@ function useNoticeChatTitleKind(
 ): ChatTitleKind {
   const listedKind = useListedChatTitleKind(
     { ...chat, ownerUserId: chat.ownerUserId ?? null },
-    listed,
+    listed === null ? "chat" : statedChatTitleKind(listed),
   );
   const streamedKind = useStreamedChatTitleKind(chat.handle);
   return listedKind === "chat" ? streamedKind : listedKind;

@@ -8006,8 +8006,7 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(0);
   });
 
-  it("says whose bot it is while the task's chat list has not answered", async () => {
-    taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
+  it("says whose bot it is while neither the task's chat list nor the environment list has answered", async () => {
     harness.teardown();
     chatHarness.teardown();
     harness.install(null, "editor");

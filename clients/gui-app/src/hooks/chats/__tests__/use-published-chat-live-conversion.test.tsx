@@ -6,11 +6,15 @@
  */
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { selectMobileSecondaryTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import {
+  selectMobileSecondaryTile,
+  selectMobileTile,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { usePublishedChatLiveConversion } from "../use-published-chat-live-conversion";
 
 const owner = vi.hoisted((): { poolState: ChatOwnerPoolState } => ({
@@ -93,6 +97,16 @@ describe("usePublishedChatLiveConversion while the owner's computer is away", ()
 
   it("keeps the phone's second tile on the chat the copy became", () => {
     const tabId = openTaskWithCopy();
+    useEpicCanvasStore.getState().openTileInTab(
+      tabId,
+      makeOpenableNodeRef({
+        id: "my-bot",
+        instanceId: "my-bot-tab",
+        type: "chat",
+        name: "My bot",
+        hostId: "my-host",
+      }),
+    );
     useEpicCanvasStore.getState().setMobileSecondaryTile(tabId, {
       instanceId: COPY.instanceId,
       transient: false,
@@ -104,15 +118,20 @@ describe("usePublishedChatLiveConversion while the owner's computer is away", ()
         isTeammateCloudCopy: true,
         ownerRefusesStore: false,
       }),
-    ).toEqual(["chat"]);
+    ).toEqual(["chat", "chat"]);
 
     const { canvasByTabId, mobileSecondaryTileByTabId } =
       useEpicCanvasStore.getState();
     const canvas = canvasByTabId[tabId];
     if (canvas === undefined) throw new Error("expected the task's canvas");
+    const primary = selectMobileTile(canvas);
+    expect(primary?.ref.id).toBe("my-bot");
     expect(
-      selectMobileSecondaryTile(canvas, mobileSecondaryTileByTabId[tabId], null)
-        ?.ref,
+      selectMobileSecondaryTile(
+        canvas,
+        mobileSecondaryTileByTabId[tabId],
+        primary,
+      )?.ref,
     ).toMatchObject({ type: "chat", id: COPY.chatId });
   });
 

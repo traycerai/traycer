@@ -4,7 +4,7 @@ import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { collaboratorReference } from "@/lib/chats/collaborator-reference";
-import { statedChatTitleKind, type ChatTitleKind } from "./chat-title-kind";
+import type { ChatTitleKind } from "./chat-title-kind";
 import { useChatTitleKind } from "./use-chat-title-kind";
 
 /**
@@ -47,8 +47,8 @@ export function useListedCloudChat(input: {
 
 /**
  * The kind a chat on screen is named by when it may be a teammate's: its
- * owner's record in the task, else the kind its cloud list row (`listed`)
- * states, else a record of that id on the same host. Another person's chat on
+ * owner's record in the task, else the kind Traycer cloud states for it
+ * (`stated`), else a record of that id on the same host. Another person's chat on
  * another computer can share the id, and its record says nothing here.
  */
 export function useListedChatTitleKind(
@@ -57,7 +57,7 @@ export function useListedChatTitleKind(
     readonly ownerUserId: string | null;
     readonly ownerHostId: string;
   },
-  listed: CloudChatSummaryV13 | null,
+  stated: ChatTitleKind,
 ): ChatTitleKind {
   const { chatId, ownerUserId, ownerHostId } = chat;
   const record = useMaybeEpicStore<"owner" | "host" | null>((state) => {
@@ -68,7 +68,6 @@ export function useListedChatTitleKind(
   }, null);
   const held = useChatTitleKind(record === null ? null : chatId);
   if (record === "owner" && held !== "chat") return held;
-  const stated = listed === null ? "chat" : statedChatTitleKind(listed);
   return stated === "chat" ? held : stated;
 }
 
