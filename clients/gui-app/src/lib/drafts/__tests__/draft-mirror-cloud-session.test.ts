@@ -441,7 +441,7 @@ describe("a cloud session's saves", () => {
     COMPOSER.type(COMPUTER, "mine");
     await session.flush([draftId]);
     expect(COMPOSER.held()).toMatchObject({
-      text: "mine",
+      text: "from another device mine",
       hostRevision: 7,
       unsaved: true,
     });
@@ -451,7 +451,7 @@ describe("a cloud session's saves", () => {
       0, 1, 7,
     ]);
     expect(COMPOSER.held()).toMatchObject({
-      text: "mine",
+      text: "from another device mine",
       hostRevision: 8,
       unsaved: false,
     });

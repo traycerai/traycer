@@ -159,6 +159,7 @@ import {
   pendingSubmittedDraftDeleteHostId,
   submittedDraftReceiptsForHost,
   readComposerDraftSnapshot,
+  reconcileComposerDraft,
   renumberComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -717,6 +718,8 @@ export function bindComposerDraftHost(
   hostId: string,
 ): void {
   composerHostByDraftKey.set(chatDraftKey(address), hostId);
+  const { draftId } = readComposerDraftSnapshot(address);
+  if (draftId !== null) sessions.get(hostId)?.session.composerOpened(draftId);
 }
 
 /**
@@ -850,6 +853,35 @@ function collectHeldDraftIds(): ReadonlySet<string> {
 }
 
 const sink: DraftMirrorSink = {
+  async reconcileComposer(draftId, document, hostId, stillCurrent) {
+    const address = findComposerDraftAddressByDraftId(draftId);
+    if (!address || composerBoundHostId(address) !== hostId) return;
+    if (
+      document &&
+      (document.kind !== "chat-composer" ||
+        document.ownerHostId !== hostId ||
+        document.origin !== "own" ||
+        document.target.chatId !== address.chatId ||
+        document.target.epicId !== address.epicId ||
+        predatesComposerDelete(document))
+    )
+      return;
+    if (!document) {
+      if (stillCurrent()) reconcileComposerDraft(address, draftId, null);
+      return;
+    }
+    const holder = holdDocumentBlobs(document);
+    try {
+      if (
+        (await prefetchDocumentBlobs(document, 0, stillCurrent)) !== "continue"
+      )
+        return;
+      if (stillCurrent() && composerBoundHostId(address) === hostId)
+        reconcileComposerDraft(address, draftId, document);
+    } finally {
+      if (holder !== null) releasePendingIngestImageHashes(holder);
+    }
+  },
   heldDraftIds() {
     return collectHeldDraftIds();
   },
@@ -2147,6 +2179,14 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
       notOpenHere: boundTo === undefined,
+      composerCurrent: () => {
+        const live = readComposerDraftSnapshot(address);
+        return (
+          live.draftId === draft.draftId &&
+          live.generation === draft.generation &&
+          live.generation > live.syncedGeneration
+        );
+      },
       write: composerDraftWrite({
         draftId: draft.draftId,
         kind: "chat-composer",

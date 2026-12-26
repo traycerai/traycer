@@ -385,14 +385,14 @@ describe("why the cloud did not take a save", () => {
     );
   }
 
-  it("names the stored revision of a conflict", async () => {
+  it("returns the stored document on conflict", async () => {
     cloud.put({
       ...composerDocument("draft-1", 7, { epicId: "epic-1", chatId: "chat-1" }),
       ownerHostId: COMPUTER,
     });
     await expect(refusalOfSave(writeOf("draft-1", 2))).resolves.toEqual({
       kind: "conflict",
-      storedRevision: 7,
+      stored: { ...cloud.document("draft-1"), numberedBy: "cloud" },
     });
   });
 
