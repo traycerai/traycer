@@ -86,8 +86,13 @@ import {
   useLeftPanelStore,
   useMainPanelCollapsed,
 } from "@/stores/epics/left-panel-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { tabRefKey } from "@/stores/tabs/layout";
+import {
+  useUsesModalTaskPanel,
+  usesModalTaskPanel,
+} from "@/stores/tabs/tab-split-mode";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { useHeaderStripItems } from "@/stores/tabs/use-header-tabs";
 import { HEADER_STRIP_SCROLL_TEST_ID } from "../header-strip-geometry";
@@ -357,15 +362,28 @@ export function TaskList(props: {
   const activeTabId = useActiveTabId();
   const panelCollapsed = useMainPanelCollapsed(activeTabId ?? "");
   const inDrawer = useTaskListInDrawer();
+  const modalTaskPanel = useUsesModalTaskPanel(activeTabId ?? "");
+  const modalPanelOpen = useMobileTaskPanelStore(
+    (state) => activeTabId !== null && state.openTabId === activeTabId,
+  );
   const hasOpenHeadedSection = drawn.some(
     (section) => section.heading !== null && !section.folded,
   );
   const stacked =
     !inDrawer && headedSectionKeys.length >= 2 && hasOpenHeadedSection;
-  const panelShown = !inDrawer && !panelCollapsed;
+  const panelShown =
+    !inDrawer && (modalTaskPanel ? modalPanelOpen : !panelCollapsed);
   const columnDrawn = !useIsMobileViewport() && !inDrawer;
   const onTogglePanel = useCallback(() => {
     if (activeTabId === null) return;
+    if (usesModalTaskPanel(activeTabId)) {
+      if (!panelShown && activeEpicId !== null) {
+        showTaskPanel(activeEpicId, "bots", null);
+        return;
+      }
+      useMobileTaskPanelStore.getState().setOpen(activeTabId, false);
+      return;
+    }
     if (!panelShown && activeEpicId !== null) {
       showTaskPanel(activeEpicId, "bots", null);
       return;

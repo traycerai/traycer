@@ -1045,6 +1045,11 @@ export interface EpicCanvasStore {
     tabId: string,
     paneId: string,
   ) => NestedFocusTarget | null;
+  closeCanvasTabs: (tabId: string, instanceIds: ReadonlyArray<string>) => void;
+  prepareCloseCanvasTabsFocusTarget: (
+    tabId: string,
+    instanceIds: ReadonlyArray<string>,
+  ) => NestedFocusTarget | null;
   closeCanvasPane: (tabId: string, paneId: string) => void;
   prepareCloseCanvasPaneFocusTarget: (
     tabId: string,
@@ -4182,6 +4187,45 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         prepareCloseAllCanvasTabsFocusTarget: (tabId, paneId) => {
           const before = currentNestedFocusTargetForTab(get(), tabId);
           get().closeAllCanvasTabs(tabId, paneId);
+          const after = currentNestedFocusTargetForTab(get(), tabId);
+          const target = changedNestedFocusTarget(before, after);
+          return target;
+        },
+
+        closeCanvasTabs: (tabId, instanceIds) => {
+          if (instanceIds.length === 0) return;
+          const beforeCanvas = get().canvasByTabId[tabId];
+          if (beforeCanvas === undefined || beforeCanvas.root === null) return;
+          const requestedSet = new Set(instanceIds);
+          for (const pane of collectPanes(beforeCanvas.root)) {
+            if (
+              pane.tabInstanceIds.length > 0 &&
+              pane.tabInstanceIds.every((id) => requestedSet.has(id))
+            ) {
+              flushChatTabViewportHandoff(
+                paneRemovalDissolveHandoffTargets(beforeCanvas.root, pane.id),
+              );
+            }
+          }
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) => {
+              const localIds = requestedLocalCloseIds(canvas, instanceIds);
+              if (localIds.length === 0) return canvas;
+              return localIds.reduce((current, instanceId) => {
+                const owner = collectPanes(current.root).find((pane) =>
+                  pane.tabInstanceIds.includes(instanceId),
+                );
+                if (owner === undefined) return current;
+                return closeTileTab(current, owner.id, instanceId);
+              }, canvas);
+            }),
+          );
+          trackClosedCanvasTiles(beforeCanvas, get().canvasByTabId[tabId]);
+        },
+
+        prepareCloseCanvasTabsFocusTarget: (tabId, instanceIds) => {
+          const before = currentNestedFocusTargetForTab(get(), tabId);
+          get().closeCanvasTabs(tabId, instanceIds);
           const after = currentNestedFocusTargetForTab(get(), tabId);
           const target = changedNestedFocusTarget(before, after);
           return target;

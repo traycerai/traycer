@@ -181,6 +181,8 @@ import {
   useLandingIndexArtifacts,
 } from "@/components/epic-canvas/hooks/use-landing-index-artifacts";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
 import { getHistoryController } from "@/lib/persistent-history";
@@ -2797,7 +2799,12 @@ function showRoutedComment(args: {
   const { epicId, tabId, artifactId, threadId, inPlace } = args;
   if (!inPlace) {
     useLeftPanelStore.getState().revealCommentsPanel(tabId);
-    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "comments");
+    if (usesModalTaskPanel(tabId)) {
+      useLeftPanelStore.getState().setActivePanelId(tabId, "comments");
+      useMobileTaskPanelStore.getState().setOpen(tabId, true);
+    } else {
+      useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "comments");
+    }
   }
   useCommentThreadsStore.getState().setActiveThread(epicId, threadId);
   if (inPlace) {

@@ -166,7 +166,7 @@ class FakeNode {
   /** Of a frame element, the window of the document in it. */
   contentWindow: object | null = null;
   /** Of a frame element, the window of the document it stands in. */
-  ownerDocument: { readonly defaultView: object } | null = null;
+  ownerDocument: { readonly defaultView: object } = { defaultView: {} };
   scrollHeight = 32;
   /** A right-to-left row is drawn mirrored in the box. */
   rightToLeft = false;
@@ -187,6 +187,10 @@ class FakeNode {
 
   hasAttribute(name: string): boolean {
     return name in this.attributes;
+  }
+
+  matches(): boolean {
+    return false;
   }
 
   getBoundingClientRect(): FakeRect & { readonly bottom: number } {
@@ -666,6 +670,11 @@ class TouchGesturesVmHarness {
     );
   }
 
+  /** The true ends before the viewer hides any that are clipped. */
+  readSelection(): unknown {
+    return runInNewContext("traycerTouchGesture.read()", this.ensureVm());
+  }
+
   /** How the page's script says the embed of `frame` is shown. */
   viewOfEmbed(frame: FakeNode): unknown {
     const scope = this.ensureVm();
@@ -930,6 +939,7 @@ class TouchGesturesVmHarness {
 
     const scope: Record<string, unknown> = {
       Date,
+      performance: { now: () => Date.now() },
       setTimeout: (fn: (...args: unknown[]) => void, ms: number | undefined) =>
         setTimeout(fn, ms ?? 0),
       clearTimeout: (id: NodeJS.Timeout) => clearTimeout(id),
@@ -3727,6 +3737,7 @@ describe("DesktopTouchGestures", () => {
     box.value = rows.join("");
     box.rect = { left: 20, top: 100, width, height };
     box.clientWidth = width;
+    box.offsetWidth = width;
     box.clientHeight = height;
     box.offsetHeight = height;
     box.scrollHeight = Math.max(height, rows.length * ROW_HEIGHT);
@@ -5016,6 +5027,74 @@ describe("DesktopTouchGestures", () => {
       release();
     });
 
+    it("copies the entire word while both ends are outside the textarea", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["first row", "second row", "third row"],
+        width: 120,
+        height: 20,
+      });
+      const release = await pressSelection(harness, [0, 5], {
+        x: 28,
+        y: 110,
+      });
+
+      harness.input.scrollTop = 40;
+      await readAgain(harness);
+
+      expect(selections(harness).at(-1)).toEqual(
+        handles(-10_000, 60, 10_000, 60),
+      );
+      await expect(
+        harness.session.dispatch(ROOT_TARGET, {
+          kind: "cdpTouchMenuAction",
+          frameDocument: null,
+          action: "copy",
+          text: null,
+        }),
+      ).resolves.toEqual({
+        kind: "cdpTouchMenuAction",
+        ok: true,
+        outcome: { kind: "clipboard", text: "first" },
+      });
+      release();
+    });
+
+    it("restores a field end when it scrolls back into view", async () => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      drawTextarea(harness, {
+        rows: ["hello there ", "wonderful world", "and more"],
+        width: 120,
+        height: 40,
+      });
+      const release = await pressSelection(harness, [0, 15], {
+        x: 28,
+        y: 110,
+      });
+      await harness.session.setViewportDensityOverride({
+        width: 160,
+        height: 400,
+        deviceScaleFactor: 1,
+        scale: 1,
+        boxScale: 1,
+      });
+
+      harness.input.scrollTop = ROW_HEIGHT;
+      await readAgain(harness);
+      expect(selections(harness).at(-1)).toEqual({
+        start: { x: -10_000, y: 100, width: 0, height: ROW_HEIGHT },
+        end: { x: 44, y: 100, width: 0, height: ROW_HEIGHT },
+        editable: true,
+      });
+
+      harness.input.scrollTop = 0;
+      await readAgain(harness);
+      expect(selections(harness).at(-1)).toEqual(handles(20, 100, 44, 120));
+      release();
+    });
+
     it.each([
       {
         what: "padding",
@@ -5097,20 +5176,22 @@ describe("DesktopTouchGestures", () => {
     // Only the first row shows: the end is on it, or hidden below the box.
     it.each([
       {
-        name: "puts the end handle below the textarea when a blank line follows the visible row",
+        name: "hides the end handle below the textarea when a blank line follows the visible row",
         rows: ["a\n", "\n", "b"],
         width: 120,
         selected: [0, 3],
         press: { x: 28, y: 110 },
         expected: handles(20, 100, 20, 140),
+        shown: false,
       },
       {
-        name: "puts the end handle below the textarea when a line break and a space follow the visible row",
+        name: "hides the end handle below the textarea when a line break and a space follow the visible row",
         rows: ["abc\n", " def"],
         width: 120,
         selected: [0, 5],
         press: { x: 36, y: 110 },
         expected: handles(20, 100, 28, 120),
+        shown: false,
       },
       {
         name: "keeps the end handle on the visible row when only its line break follows",
@@ -5119,26 +5200,34 @@ describe("DesktopTouchGestures", () => {
         selected: [0, 4],
         press: { x: 36, y: 110 },
         expected: handles(20, 100, 52, 100),
+        shown: true,
       },
       {
         // The space hangs past the box's right edge.
-        name: "keeps the end handle on the visible row when a space and its line break follow",
+        name: "hides the end beyond the right edge when a space and its line break follow",
         rows: ["abc \n", "def"],
         width: 24,
         selected: [0, 5],
         press: { x: 36, y: 110 },
         expected: handles(20, 100, 60, 100),
+        shown: false,
       },
-    ] as const)("$name", async ({ rows, width, selected, press, expected }) => {
-      vi.useFakeTimers();
-      const harness = new TouchGesturesVmHarness();
-      drawTextarea(harness, { rows, width, height: ROW_HEIGHT });
+    ] as const)(
+      "$name",
+      async ({ rows, width, selected, press, expected, shown }) => {
+        vi.useFakeTimers();
+        const harness = new TouchGesturesVmHarness();
+        drawTextarea(harness, { rows, width, height: ROW_HEIGHT });
 
-      const release = await pressSelection(harness, selected, press);
+        const release = await pressSelection(harness, selected, press);
 
-      expect(selections(harness).at(-1)).toEqual(expected);
-      release();
-    });
+        expect(harness.readSelection()).toMatchObject(expected);
+        expect(selections(harness).at(-1)).toEqual(
+          shown ? expected : handles(20, 100, 10_000, 100),
+        );
+        release();
+      },
+    );
 
     it("measures again once a font has loaded", async () => {
       vi.useFakeTimers();
@@ -5179,7 +5268,12 @@ describe("DesktopTouchGestures", () => {
       harness.input.rightToLeft = true;
       await readAgain(harness);
 
-      expect(selections(harness).at(-1)).toEqual(handles(100, 100, 124, 100));
+      expect(harness.readSelection()).toMatchObject(
+        handles(100, 100, 124, 100),
+      );
+      expect(selections(harness).at(-1)).toEqual(
+        handles(100, 100, 10_000, 100),
+      );
       release();
     });
 
@@ -5252,7 +5346,12 @@ describe("DesktopTouchGestures", () => {
         y: 130,
       });
 
-      expect(selections(harness).at(-1)).toEqual(handles(100, 100, 124, 100));
+      expect(harness.readSelection()).toMatchObject(
+        handles(100, 100, 124, 100),
+      );
+      expect(selections(harness).at(-1)).toEqual(
+        handles(100, 100, 10_000, 100),
+      );
       release();
     });
 
@@ -5370,9 +5469,10 @@ describe("DesktopTouchGestures", () => {
       });
       const box = harness.input;
       box.rightToLeft = rightToLeft;
-      box.style.paddingLeft = "8px";
-      box.style.paddingRight = "4px";
-      box.clientLeft = 2;
+      // The drawing starts at the left edge. A border there would clip
+      // the first two pixels of its letters.
+      box.style.paddingLeft = "10px";
+      box.style.paddingRight = "2px";
       const before = value.slice(0, start).split("\n");
       const across = 8 * before[before.length - 1].length;
       const press = {
@@ -6117,13 +6217,13 @@ describe("DesktopTouchGestures", () => {
         name: "no further than the box's edge",
         value: "ab\ncd",
         selected: [0, 3],
-        // The last letter ends 2 px short of the edge.
+        // The last letter ends at the edge.
         drawing: [
           [...Array<null>(23).fill(null), 0, 1],
           [3, 4],
         ],
         style: {},
-        expected: handles(204, 100, 222, 100),
+        expected: handles(204, 100, 220, 100),
       },
       {
         name: "a space past where an empty row begins",
@@ -6247,6 +6347,7 @@ describe("DesktopTouchGestures", () => {
         inner: { clientLeft: 2, clientWidth: 193 },
         drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
         expected: handles(204, 100, 215, 100),
+        shown: true,
       },
       {
         name: "holds a selected space that ends past the left edge of a right-to-left box",
@@ -6257,6 +6358,7 @@ describe("DesktopTouchGestures", () => {
         inner: { clientLeft: 13, clientWidth: 200 },
         drawing: [[2, 1, 0]],
         expected: handles(44, 100, 33, 100),
+        shown: true,
       },
       {
         name: "leaves a selected space past the edge of a box that doesn't wrap",
@@ -6267,6 +6369,7 @@ describe("DesktopTouchGestures", () => {
         inner: { clientLeft: 2, clientWidth: 193 },
         drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
         expected: handles(204, 100, 228, 100),
+        shown: false,
       },
       {
         name: "leaves a letter that isn't a space past the edge",
@@ -6277,6 +6380,7 @@ describe("DesktopTouchGestures", () => {
         inner: { clientLeft: 2, clientWidth: 193 },
         drawing: [[...Array<null>(23).fill(null), 0, 1, 2]],
         expected: handles(204, 100, 228, 100),
+        shown: false,
       },
       {
         name: "doesn't pull a selected break back to the edge from a line that ends past it",
@@ -6290,6 +6394,7 @@ describe("DesktopTouchGestures", () => {
           [3, 4],
         ],
         expected: handles(220, 100, 236, 100),
+        shown: false,
       },
     ] as const)(
       "$name",
@@ -6301,6 +6406,7 @@ describe("DesktopTouchGestures", () => {
         inner,
         drawing,
         expected,
+        shown,
       }) => {
         vi.useFakeTimers();
         const { harness, box, press } = textBox(value, rightToLeft, selected);
@@ -6310,7 +6416,10 @@ describe("DesktopTouchGestures", () => {
 
         const release = await pressSelection(harness, selected, press);
 
-        expect(selections(harness).at(-1)).toEqual(expected);
+        expect(harness.readSelection()).toMatchObject(expected);
+        expect(selections(harness).at(-1)).toEqual(
+          shown ? expected : handles(expected.start.x, 100, 10_000, 100),
+        );
         release();
       },
     );
@@ -6323,6 +6432,7 @@ describe("DesktopTouchGestures", () => {
         borderTopWidth: "1.5px",
         borderBottomWidth: "1.5px",
         borderLeftWidth: "1.5px",
+        paddingLeft: "8px",
         paddingTop: "3.3px",
         paddingBottom: "9.7px",
         lineHeight: "16px",
@@ -6730,7 +6840,12 @@ describe("the menu of a finger held in an embed", () => {
       });
       await vi.advanceTimersByTimeAsync(0);
     };
-    const mark = async (): Promise<void> => {
+    type Cut = {
+      readonly start: boolean;
+      readonly end: boolean;
+      readonly moving: "start" | "end" | null;
+    };
+    const mark = async (cut: Cut | undefined): Promise<void> => {
       const caret = { y: 40, width: 0, height: 20 };
       tell({
         type: "selection",
@@ -6739,6 +6854,7 @@ describe("the menu of a finger held in an embed", () => {
           end: { x: 70, ...caret },
           editable: false,
           view: OWN,
+          ...(cut === undefined ? {} : { cut }),
         },
       });
       await vi.advanceTimersByTimeAsync(0);
@@ -6764,6 +6880,7 @@ describe("the menu of a finger held in an embed", () => {
       gestures,
       step,
       hold,
+      tell,
       mark,
       menus,
       lastMarked,
@@ -6779,6 +6896,178 @@ describe("the menu of a finger held in an embed", () => {
       editable: false,
     },
   };
+
+  it("keeps crossed and held ends visible, then puts cut ends beside the picture on release", async () => {
+    const { harness, release, gestures, hold, mark, lastMarked } =
+      await onEmbed("another process");
+    await harness.session.setViewportDensityOverride({
+      width: 320,
+      height: 400,
+      deviceScaleFactor: 1,
+      scale: 1,
+      boxScale: 1,
+    });
+    await hold("text", PRESSED);
+    await mark(undefined);
+    await gestures.moveHandle("end", "start", 170, 250, SCOPE);
+    await mark({ start: true, end: true, moving: "start" });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(lastMarked()).toEqual(SHOWN_MARK);
+
+    await gestures.moveHandle("end", "end", 170, 250, SCOPE);
+    await gestures.moveHandle("end", "start", 170, 250, SCOPE);
+    await mark({ start: true, end: true, moving: "end" });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(lastMarked()).toEqual({
+      kind: "touchSelection",
+      selection: {
+        start: { x: 10_000, y: 240, width: 0, height: 20 },
+        end: { x: 170, y: 240, width: 0, height: 20 },
+        editable: false,
+      },
+    });
+
+    await gestures.moveHandle("end", "end", 170, 250, SCOPE);
+    await mark({ start: true, end: true, moving: null });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(lastMarked()).toEqual({
+      kind: "touchSelection",
+      selection: {
+        start: { x: -10_000, y: 240, width: 0, height: 20 },
+        end: { x: 10_000, y: 240, width: 0, height: 20 },
+        editable: false,
+      },
+    });
+    release();
+  });
+
+  describe.each([false, true])("with the other end cut: %s", (peerCut) => {
+    // Edge, distance, true position, held position, hidden after lift, side of a hidden peer.
+    it.each([
+      ["left", 0, 0, 60, 0, 60, false, -10_000],
+      ["left", 1, -1, 60, 0, 60, false, -10_000],
+      ["left", 2, -2, 60, 0, 60, true, -10_000],
+      ["left", 400, -400, 60, 0, 60, true, -10_000],
+      ["right", 0, 300, 60, 300, 60, false, 10_000],
+      ["right", 1, 301, 60, 300, 60, false, 10_000],
+      ["right", 2, 302, 60, 300, 60, true, 10_000],
+      ["right", 400, 700, 60, 300, 60, true, 10_000],
+      ["top", 0, 80, -19, 80, -19, false, -10_000],
+      ["top", 1, 80, -20, 80, -19, false, -10_000],
+      ["top", 2, 80, -21, 80, -19, true, -10_000],
+      ["top", 400, 80, -419, 80, -19, true, -10_000],
+      ["bottom", 0, 80, 200, 80, 200, false, -10_000],
+      ["bottom", 1, 80, 201, 80, 200, false, -10_000],
+      ["bottom", 2, 80, 202, 80, 200, true, -10_000],
+      ["bottom", 400, 80, 600, 80, 200, true, -10_000],
+    ] as const)(
+      "keeps a drag at the %s edge %i px out, even after crossing",
+      async (_edge, _distance, rawX, rawY, x, y, hidden, besideX) => {
+        const view = {
+          ...OWN,
+          clip: { left: 0, top: 0, right: 300, bottom: 200 },
+        };
+        const {
+          release,
+          harness,
+          hold,
+          embed,
+          mark,
+          gestures,
+          lastMarked,
+          tell,
+        } = await onEmbed("another process");
+        await harness.session.setViewportDensityOverride({
+          width: 390,
+          height: 600,
+          deviceScaleFactor: 1,
+          scale: 1,
+          boxScale: 1,
+        });
+        await hold("text", PRESSED);
+        await mark(undefined);
+        embed.shown = view;
+        harness.report(
+          { type: "frameMoved", frame: 1, view },
+          OUTER_CONTEXT,
+          undefined,
+        );
+        const size = { width: 0, height: 19 };
+        const peer = { ...size, x: 40, y: peerCut ? -40 : 80 };
+        const raw = { ...size, x: rawX, y: rawY };
+        const clamped = { ...size, x, y };
+        const report = (start: typeof peer, end: typeof peer) => ({
+          kind: "touchSelection",
+          selection: { start, end, editable: false },
+        });
+        const markEnds = async (moving: "start" | "end" | null) => {
+          const start = moving === "start" ? raw : peer;
+          const end = moving === "start" ? peer : raw;
+          harness.gestureEvents.length = 0;
+          tell({
+            type: "selection",
+            selection: {
+              start,
+              end,
+              editable: false,
+              view: OWN,
+              ...(moving === null
+                ? {}
+                : { cut: { start: false, end: false, moving } }),
+            },
+          });
+          await vi.advanceTimersByTimeAsync(20);
+        };
+        await gestures.moveHandle("end", "start", 170, 250, SCOPE);
+        await markEnds("end");
+        expect(lastMarked()).toEqual(
+          report(peerCut ? { ...clamped, x: besideX } : peer, clamped),
+        );
+
+        await markEnds("start");
+        expect(lastMarked()).toEqual(
+          report(clamped, peerCut ? { ...peer, y: -19 } : peer),
+        );
+
+        await gestures.moveHandle("end", "end", 170, 250, SCOPE);
+        await markEnds(null);
+        const after = hidden
+          ? peerCut
+            ? report({ ...peer, x: -10_000 }, { ...raw, x: 10_000 })
+            : report(peer, { ...peer, x: -10_000 })
+          : report(peerCut ? { ...raw, x: besideX } : peer, raw);
+        expect(lastMarked()).toEqual(after);
+        release();
+      },
+    );
+  });
+  it("puts an end beside the picture when its embed frame cuts it off", async () => {
+    const { harness, release, embed, hold, mark, lastMarked } =
+      await onEmbed("another process");
+    await harness.session.setViewportDensityOverride({
+      width: 320,
+      height: 400,
+      deviceScaleFactor: 1,
+      scale: 1,
+      boxScale: 1,
+    });
+    embed.shown = {
+      ...SHOWN,
+      clip: { left: 135, top: 200, right: 320, bottom: 400 },
+    };
+    await hold("text", PRESSED);
+    await mark(undefined);
+
+    expect(lastMarked()).toEqual({
+      kind: "touchSelection",
+      selection: {
+        start: { x: 10_000, y: 240, width: 0, height: 20 },
+        end: { x: 170, y: 240, width: 0, height: 20 },
+        editable: false,
+      },
+    });
+    release();
+  });
 
   type Sent = readonly [string, Record<string, unknown>, string | undefined];
 
@@ -6845,7 +7134,7 @@ describe("the menu of a finger held in an embed", () => {
       const { harness, release, hold, mark, menus, lastMarked } =
         await onEmbed(where);
       await hold("text", PRESSED);
-      await mark();
+      await mark(undefined);
       expect(menus()).toEqual(["text"]);
       expect(lastMarked()).toEqual(SHOWN_MARK);
 
@@ -7012,7 +7301,7 @@ describe("the menu of a finger held in an embed", () => {
     const { release, gestures, hold, mark, askedIn } =
       await onEmbed("another process");
     await hold("text", PRESSED);
-    await mark();
+    await mark(undefined);
     await gestures.moveHandle("end", "start", 170, 250, SCOPE);
     expect(askedIn('?.moveHandle("end", "start"')).toEqual([
       ["child", EMBED_CONTEXT],

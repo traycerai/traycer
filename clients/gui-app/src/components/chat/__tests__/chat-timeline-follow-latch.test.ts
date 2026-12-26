@@ -5957,7 +5957,7 @@ describe("useChatTimelineFollowLatch", () => {
     result.current.beginOwnedFreeNavigation();
     // The target is already at the strict end, so the programmatic navigation
     // emits no scroll event. Its settle callback must release the arm.
-    result.current.completeOwnedFreeNavigation();
+    result.current.completeOwnedFreeNavigation(undefined);
     shim.setGeometry(node, { scrollHeight: 1700 });
     result.current.followEndIfPermitted();
 
@@ -8780,7 +8780,7 @@ describe("useChatTimelineFollowLatch", () => {
 
       result.current.beginOwnedFreeNavigation();
       shim.setGeometry(node, { scrollTop: DETACHED_TOP_PX });
-      result.current.completeOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(undefined);
 
       expectHeldThroughShrinkAndRegrowth(mounted, DETACHED_TOP_PX);
     });
@@ -9033,7 +9033,7 @@ describe("useChatTimelineFollowLatch", () => {
       // A navigation lands them 50px farther on, unreported.
       result.current.beginOwnedFreeNavigation();
       shim.setGeometry(node, { scrollTop: 950 });
-      result.current.completeOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(undefined);
 
       expectHeldThroughShrinkAndRegrowth(mounted, 950);
     });
@@ -9048,7 +9048,7 @@ describe("useChatTimelineFollowLatch", () => {
 
       result.current.beginOwnedFreeNavigation();
       shim.setGeometry(node, { scrollTop: DETACHED_TOP_PX });
-      result.current.completeOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(undefined);
 
       shim.setGeometry(node, { scrollTop: 950 });
       result.current.followEndIfPermitted();
@@ -9101,7 +9101,7 @@ describe("useChatTimelineFollowLatch", () => {
         const { node, onFollowIntentChange, result } = mounted;
         result.current.beginOwnedFreeNavigation();
         shim.setGeometry(node, { scrollTop: DETACHED_TOP_PX });
-        result.current.completeOwnedFreeNavigation();
+        result.current.completeOwnedFreeNavigation(undefined);
 
         node.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
         shim.setGeometry(node, { scrollTop: 1000 });
@@ -9119,7 +9119,7 @@ describe("useChatTimelineFollowLatch", () => {
         const { node, onFollowIntentChange, result } = mounted;
         result.current.beginOwnedFreeNavigation();
         shim.setGeometry(node, { scrollTop: DETACHED_TOP_PX });
-        result.current.completeOwnedFreeNavigation();
+        result.current.completeOwnedFreeNavigation(undefined);
         shim.setGeometry(node, {
           scrollHeight: DETACHED_TOP_PX + VIEW_HEIGHT_PX,
         });
@@ -9175,7 +9175,7 @@ describe("useChatTimelineFollowLatch", () => {
       );
 
       result.current.beginOwnedFreeNavigation();
-      result.current.completeOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(undefined);
 
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
     });
@@ -9202,7 +9202,7 @@ describe("useChatTimelineFollowLatch", () => {
 
       result.current.beginOwnedFreeNavigation();
       shim.setGeometry(node, { scrollTop: 200 });
-      result.current.completeOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(undefined);
 
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
     });
@@ -9241,7 +9241,7 @@ describe("useChatTimelineFollowLatch", () => {
       fireNativeScroll(node);
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
 
-      result.current.completeOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(undefined);
 
       expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
     });
@@ -9275,7 +9275,7 @@ describe("useChatTimelineFollowLatch", () => {
       // Land away from the bottom - a landing an owned navigation would
       // otherwise read as its own detaching landing.
       shim.setGeometry(node, { scrollTop: 300 });
-      result.current.completeOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(undefined);
 
       expect(onFollowIntentChange).not.toHaveBeenCalled();
     });
@@ -9303,7 +9303,7 @@ describe("useChatTimelineFollowLatch", () => {
       result.current.beginOwnedFreeNavigation();
       fireTouch(node, "touchstart", 100);
       shim.setGeometry(node, { scrollTop: 300 });
-      result.current.completeOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(undefined);
 
       expect(onFollowIntentChange).not.toHaveBeenCalled();
     });
@@ -9328,7 +9328,7 @@ describe("useChatTimelineFollowLatch", () => {
         }),
       );
 
-      result.current.completeOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(undefined);
 
       expect(onFollowIntentChange).not.toHaveBeenCalled();
     });
@@ -12080,7 +12080,7 @@ describe("useChatTimelineFollowLatch", () => {
         name: "a navigation",
         land: (latch: ChatTimelineFollowLatch): void => {
           latch.beginOwnedFreeNavigation();
-          latch.completeOwnedFreeNavigation();
+          latch.completeOwnedFreeNavigation(undefined);
         },
       },
       {
@@ -12111,10 +12111,40 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    it("holds the message under New when a skills line sits at the usual jump offset", () => {
+      const { result, listRef } = mountDetached(
+        [
+          {
+            item: hydratedItem("skills", "skills"),
+            screenTop: -12,
+            height: 84,
+            blocks: [{ screenTop: 30, height: 34, text: "Updated notes" }],
+          },
+          {
+            item: hydratedItem("reply", "reply"),
+            screenTop: 72,
+            height: 118,
+            blocks: [
+              { screenTop: 72, height: 28, text: "New" },
+              { screenTop: 100, height: 82, text: "Reply" },
+            ],
+          },
+        ],
+        {},
+      );
+      const [, divider, reply] = listRef.blockElements;
+      divider.setAttribute("data-legend-list-anchor-skip", "");
+
+      result.current.beginOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(73);
+
+      expect(captureOf(result)?.reading?.element).toBe(reply);
+    });
+
     it("takes the top-edge anchor after an unreported detached touch pan", () => {
       const { node, result } = mountDetached([ROW_A, ROW_B], {});
       result.current.beginOwnedFreeNavigation();
-      result.current.completeOwnedFreeNavigation();
+      result.current.completeOwnedFreeNavigation(undefined);
       const capture = captureOf(result);
       expect(capture?.reading?.screenOffset).toBe(40);
       result.current.noteReaderAnchorSupplied(
@@ -12468,7 +12498,7 @@ describe("useChatTimelineFollowLatch", () => {
         expect(captureOf(result)).toBeNull();
 
         result.current.beginOwnedFreeNavigation();
-        result.current.completeOwnedFreeNavigation();
+        result.current.completeOwnedFreeNavigation(undefined);
         expect(captureOf(result)?.generation).toBe(2);
       });
 
@@ -12816,7 +12846,7 @@ describe("useChatTimelineFollowLatch", () => {
         const { result } = mountDetached([ROW_A], {});
 
         result.current.beginOwnedFreeNavigation();
-        result.current.completeOwnedFreeNavigation();
+        result.current.completeOwnedFreeNavigation(undefined);
 
         expect(captureOf(result)).not.toBeNull();
       });
