@@ -892,14 +892,14 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * - `includeCursor` says whether the row with exactly the cursor's key belongs
  *   to the page: the last row of a `before` page or the first of an `after`
  *   page. It changes nothing when there is no such row, or none this read can
- *   give. A page of one row can then hold a neighbour, so a caller looking for
- *   one row checks the `eventId` it is given.
- * - To read by time, use a cursor with the lowest event id there is,
- *   `00000000-0000-7000-8000-000000000000`. A stored row can have that id, so
+ *   give.
+ * - To read by time, use a cursor with `capturedAt: T` and the lowest or the
+ *   highest event id there is, `00000000-0000-7000-8000-000000000000` or
+ *   `ffffffff-ffff-7fff-bfff-ffffffffffff`. A stored row can have either, so
  *   `includeCursor` matters:
- *   - sent at T or later: `after`, `capturedAt: T`, `includeCursor: true`;
- *   - sent before T: `before`, `capturedAt: T`, `includeCursor: false`;
- *   - sent at T or before: the second form with `capturedAt: T + 1`.
+ *   - sent at T or later: `after` the lowest, `includeCursor: true`;
+ *   - sent before T: `before` the lowest, `includeCursor: false`;
+ *   - sent at T or before: `before` the highest, `includeCursor: true`.
  * - Go by `next`, never by the number of rows. It is the position the page
  *   covered up to, counting the rows it served and those it withheld. Send it
  *   back with `includeCursor: false` to continue the same way. Null alone
@@ -916,11 +916,28 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * - A read with `includeCursor: true` can return its own cursor as `next`: its
  *   page then ends at that row. A read with `includeCursor: false` never does.
  *   Its `next` is always further on, or null.
- * - Where more rows than one read judges share a millisecond, `next` can carry
- *   the id of one the caller may not read: the id alone, and no content.
- * - A page can be short, or empty, and still have a `next`: a read judges a
- *   bounded number of rows and looks for a bounded number of chats, and a peer
- *   leaves out a row whose `kind` this version cannot represent.
+ * - `next` is a place to go on from, and not a row the caller holds or may
+ *   fetch. It can name a row the caller could read in the page's snapshot,
+ *   also one hidden since and not in the page; the edge of a millisecond,
+ *   whether or not a row is there; or, where every row a read judged is of one
+ *   millisecond, the last of them, readable or not. An id is all it tells of
+ *   such a row.
+ * - A page can be short, or empty, and still have a `next`. That says to
+ *   continue, and nothing about why the page ended or what was left out.
+ * - Of the rows a read judged, the first one in the asked direction that the
+ *   caller may read is always in the page, whatever its size: no limit on
+ *   rows, bytes or chats leaves it out. Only two things do: a `kind` this
+ *   version cannot represent, and being hidden from the caller while the page
+ *   is read.
+ * - To find the nearest row from a position, such as the first one sent at T
+ *   or later, ask with `maxRows: 1` and follow `next` through empty pages
+ *   until a page has a row or `next` is null.
+ * - To read one row by its position, ask with its `capturedAt` and `eventId`
+ *   as the cursor, `includeCursor: true` and `maxRows: 1`. That row is the
+ *   first one judged, so one read answers. A page with that `eventId` is the
+ *   row. A page with another row, or an empty one, even with a `next`, means
+ *   that the caller cannot be given it: it is withheld, deleted, was never
+ *   there or cannot be represented. Do not go on from `next` to look for it.
  * - What a page does not hold proves nothing. An empty page is not the end, a
  *   partial page is not a deletion, a missing entry is not a deleted chat,
  *   and `unknown` is not "no such agent".
@@ -948,10 +965,11 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * rows were picked, not of the moment the answer is sent. Opening
  * `host.communicationGraph.subscribe` with it as `sinceCursor` delivers, each
  * once, exactly the rows ingested after that snapshot that the caller may read
- * and the stream's negotiated version can represent. A row uploaded while the
- * page is still being read is one of them. The stream moves its cursor past
- * any other row without a frame, and does not go back to it. On a feed with no
- * rows yet `resumeCursor` is a position before the first one.
+ * and the stream's negotiated version can represent. A row ingested before it
+ * is not delivered there, also when it was uploaded after the page was asked
+ * for. The stream moves its cursor past any other row without a frame, and
+ * does not go back to it. On a feed with no rows yet `resumeCursor` is a
+ * position before the first one.
  *
  * - Open the stream with the first page's `resumeCursor`. A later page's is
  *   past rows that may have been uploaded into a stretch already read. A
@@ -963,15 +981,13 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *   row's position and the caller may still read it.
  * - Any number of rows can be uploaded between the page and the open. They
  *   come in the order they arrived, so a reader must hold a bounded number of
- *   them. One it lets go can still be read by its position, as below. A reader
- *   that did not keep the positions drops what it holds and starts again from
- *   a new first page and its `resumeCursor`.
+ *   them. One it lets go can still be read by its position. A reader that did
+ *   not keep the positions drops what it holds and starts again from a new
+ *   first page and its `resumeCursor`.
  * - Never open the stream with a null `sinceCursor` in its place: that
  *   delivers the whole history.
  * - A live row brings no entry for the chats it names. For one the reader does
- *   not hold, read the page of that row alone: its `capturedAt` and `eventId`
- *   as the cursor, `includeCursor: true` and `maxRows: 1`. Check the `eventId`
- *   that comes back.
+ *   not hold, read that row by its position and use the page's `chats`.
  *
  * ## Refusals
  *

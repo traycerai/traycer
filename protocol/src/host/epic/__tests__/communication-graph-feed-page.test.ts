@@ -20,6 +20,11 @@ const startOfTime = {
   capturedAt: 123,
   eventId: "00000000-0000-7000-8000-000000000000",
 };
+/** The highest position of its millisecond, which a stored row can have too. */
+const endOfTime = {
+  capturedAt: 123,
+  eventId: "ffffffff-ffff-7fff-bfff-ffffffffffff",
+};
 const resumeSentinel = {
   ingestVersion: 9,
   eventId: "ffffffff-ffff-7fff-bfff-ffffffffffff",
@@ -150,10 +155,11 @@ describe("communication graph feed page requests", () => {
     refusesRequest({ ...request, direction: "around" });
   });
 
-  it("accepts a read from the start of a time on, and one of all before it", () => {
+  it("accepts a read from a time on, of all before it, and of all up to its end", () => {
     for (const form of [
       { direction: "after", cursor: startOfTime, includeCursor: true },
       { direction: "before", cursor: startOfTime, includeCursor: false },
+      { direction: "before", cursor: endOfTime, includeCursor: true },
     ]) {
       expect(
         hostCommunicationGraphFeedPageRequestSchemaV10.parse({
@@ -276,13 +282,15 @@ describe("communication graph feed page responses", () => {
     ).toBe(false);
   });
 
-  it("parses a page that holds and ends at the lowest position of a time", () => {
-    const row = { ...event, ...startOfTime };
-    const atStart = { ...page, events: [row], next: startOfTime };
-    expect(
-      hostCommunicationGraphFeedPageResponseSchemaV10.parse(atStart),
-    ).toEqual(atStart);
-  });
+  it.each([startOfTime, endOfTime])(
+    "parses a page that holds and ends at $eventId of a time",
+    (edge) => {
+      const atEdge = { ...page, events: [{ ...event, ...edge }], next: edge };
+      expect(
+        hostCommunicationGraphFeedPageResponseSchemaV10.parse(atEdge),
+      ).toEqual(atEdge);
+    },
+  );
 
   it("parses a head page of an empty feed with a version 0 resume cursor", () => {
     const empty = {
