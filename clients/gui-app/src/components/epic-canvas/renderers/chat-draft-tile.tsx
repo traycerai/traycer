@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -46,6 +47,9 @@ import { NewBotTabHostNotice } from "@/components/epic-canvas/renderers/new-bot-
 import { useChatDraftPrestart } from "@/components/epic-canvas/renderers/use-chat-draft-prestart";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { OpeningContextUsage } from "@/components/chat/context-usage-chip";
+import { OpeningBotBoxContext } from "@/components/layout/voice/composer-call-context";
+import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import { ComposerBody } from "@/components/home/composer/composer-body";
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import { ActiveHostWorkspaceControls } from "@/components/home/host-workspace-selector/host-workspace-selector";
@@ -1524,7 +1528,11 @@ function useDraftWorkspace(input: {
   // Once sent, the folders the message went with, as its chat shows them.
   const controls =
     sentTo !== null && ownsWorkspace ? (
-      <OpeningWorkspaceControls chat={sentTo} viewTabId={viewTabId ?? ""} />
+      <OpeningWorkspaceControls
+        usageChip={null}
+        chat={sentTo}
+        viewTabId={viewTabId ?? ""}
+      />
     ) : (
       pickers
     );
@@ -2606,7 +2614,7 @@ function DraftEditor(props: {
       }}
     />
   );
-  return (
+  const frame = (
     <ChatDraftFrame
       draft={draft}
       sentTo={sentTo}
@@ -2682,7 +2690,14 @@ function DraftEditor(props: {
             saveFailed={saveFailed}
           />
         }
-        workspaceControls={controls}
+        workspaceControls={
+          <>
+            {controls}
+            {rule !== null ? (
+              <OpeningContextUsage harnessId={selection.harnessId} />
+            ) : null}
+          </>
+        }
         dictationControl={dictationControl}
         dictationPreparing={dictationPreparing}
         paste={paste}
@@ -2699,6 +2714,24 @@ function DraftEditor(props: {
         onSelectionChange={local.onSelectionChange}
       />
     </ChatDraftFrame>
+  );
+  return (
+    <DraftBoxScope hostId={activeHostId} newBot={rule !== null}>
+      {frame}
+    </DraftBoxScope>
+  );
+}
+
+function DraftBoxScope(props: {
+  readonly hostId: string;
+  readonly newBot: boolean;
+  readonly children: ReactNode;
+}) {
+  const older = useHostRunsOlderTraycer(props.hostId);
+  return (
+    <OpeningBotBoxContext value={props.newBot && !older ? "draft" : null}>
+      {props.children}
+    </OpeningBotBoxContext>
   );
 }
 

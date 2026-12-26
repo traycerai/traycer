@@ -192,7 +192,11 @@ import {
   TeammateTaskBotsContext,
   TeammateThreadsOfOwnBotsContext,
 } from "./use-teammate-task-bots";
-import { useDraftTaskBots, type DraftTaskBot } from "./use-draft-task-bots";
+import {
+  useDraftTaskBots,
+  useFrontSentBotId,
+  type DraftTaskBot,
+} from "./use-draft-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
 import {
   RowPressMenuContext,
@@ -228,12 +232,13 @@ export function TaskPanelBotsTab(props: {
   readonly frontBotId: string | null;
 }): ReactNode {
   const { frontBotId, ...body } = props;
+  const sentBot = useFrontSentBotId(props.epicId, props.tabId, props.bots);
   const chatSharing = useChatSharingValue(props.epicId);
   const { open: openSkills } = useOpenBotSkills();
   return (
     <SidebarChatSharingContext.Provider value={chatSharing}>
       <OpenBotSkillsContext value={openSkills}>
-        <FrontBotContext value={frontBotId}>
+        <FrontBotContext value={frontBotId ?? sentBot}>
           <BotsTabBody {...body} />
         </FrontBotContext>
       </OpenBotSkillsContext>
