@@ -5000,15 +5000,47 @@ describe("WsRpcClient", () => {
   it.each([
     {
       method: "host.communicationGraph.readPage" as const,
-      scope: {},
+      params: {
+        epicId: "epic-1",
+        direction: "before" as const,
+        cursor: null,
+        includeCursor: false,
+        maxRows: 100,
+        maxBytes: 4096,
+      },
     },
     {
       method: "environment.communicationGraph.readPage" as const,
-      scope: { environmentId: "environment-1" },
+      params: {
+        environmentId: "environment-1",
+        epicId: "epic-1",
+        direction: "before" as const,
+        cursor: null,
+        includeCursor: false,
+        maxRows: 100,
+        maxBytes: 4096,
+      },
+    },
+    {
+      method: "host.communicationGraph.readDetails" as const,
+      params: {
+        epicId: "epic-1",
+        eventIds: ["018f2e34-1234-7abc-8def-000000000001"],
+        maxBytes: 4096,
+      },
+    },
+    {
+      method: "environment.communicationGraph.readDetails" as const,
+      params: {
+        environmentId: "environment-1",
+        epicId: "epic-1",
+        eventIds: ["018f2e34-1234-7abc-8def-000000000001"],
+        maxBytes: 4096,
+      },
     },
   ])(
     "refuses $method on a peer that does not list it, without sending it",
-    async ({ method, scope }) => {
+    async ({ method, params }) => {
       const { manifest: releasedFloorManifest } = splitConnectionManifest(
         hostRpcRegistry,
         RELEASED_FLOOR_METHOD_NAMES,
@@ -5020,7 +5052,7 @@ describe("WsRpcClient", () => {
         new WsRpcClient<typeof hostRpcRegistry>({
           clientIdentity: TEST_CLIENT_IDENTITY,
           registry: hostRpcRegistry,
-          requestId: () => "req-feed-page",
+          requestId: () => "req-graph-read",
           webSocketFactory: factory,
           dialTimeoutMs: 1000,
           frameTimeoutMs: 1000,
@@ -5031,15 +5063,7 @@ describe("WsRpcClient", () => {
       );
 
       const socketCreated = nextSocket();
-      const pending = client.request(method, {
-        ...scope,
-        epicId: "epic-1",
-        direction: "before",
-        cursor: null,
-        includeCursor: false,
-        maxRows: 100,
-        maxBytes: 4096,
-      });
+      const pending = client.request(method, params);
       await socketCreated;
       const openSent = sockets[0].socket.nextSend();
       sockets[0].socket.fireOpen();

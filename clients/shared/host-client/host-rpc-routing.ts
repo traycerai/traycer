@@ -64,7 +64,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `pool-only` - what no host serves: the environment arm
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe` with its pages,
- *   `environment.communicationGraph.readPage`) and the chat serving witness
+ *   `environment.communicationGraph.readPage`, and the text and origin of
+ *   their rows, `.readDetails`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
  *   agent guide (`environment.configuration.guide.*`), a person's drafts
  *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`) and
@@ -90,7 +91,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`),
  *   the change hints for both catalogs (`host.catalog.subscribe`),
  *   its agent graph feed (`host.communicationGraph.subscribe`) and that feed's
- *   pages (`host.communicationGraph.readPage`), the agent a reference names
+ *   pages (`host.communicationGraph.readPage`) with the text and origin of
+ *   their rows (`.readDetails`), the agent a reference names
  *   (`agent.resolveReference`), a canvas with its board edits
  *   (`canvas.subscribe`, `epic.editArtboard`), and an artifact's share
  *   (`epic.getArtifactShare`, `epic.updateArtifactShare`).
@@ -703,8 +705,9 @@ export const HOST_UNARY_RPC_ROUTES = {
   // list and the host scope read every row's binding here,
   // without a connection to each host.
   "environment.binding.read": "account-wide",
-  // A page of a team environment's graph feed, from the peer that serves its
-  // stream (`environment.communicationGraph.subscribe`).
+  // A team environment's graph feed, from the peer that serves its stream
+  // (`environment.communicationGraph.subscribe`).
+  "environment.communicationGraph.readDetails": "pool-only",
   "environment.communicationGraph.readPage": "pool-only",
   // The team's guide from its record: read and written with no computer of
   // the team running.
@@ -908,7 +911,9 @@ export const HOST_UNARY_RPC_ROUTES = {
   "git.listChangedFiles": "target-host",
   "host.agent.createFromRemoteSender": "target-host",
   "host.chatFork.get": "target-host",
-  // A page follows the feed it resumes: the same peer serves both.
+  // A page follows the feed it resumes: the same peer serves both, and the
+  // text and origin of the page's rows.
+  "host.communicationGraph.readDetails": "addressed-peer",
   "host.communicationGraph.readPage": "addressed-peer",
   "host.communicationGraph.readPairPage": "addressed-peer",
   "host.doctor": "target-host",

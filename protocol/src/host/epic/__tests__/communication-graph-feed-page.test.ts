@@ -60,11 +60,7 @@ const event = {
   responseId: "thread-1",
   inReplyTo: null,
   expectReply: true,
-  messageText: "hello",
   noticeReason: null,
-  originKind: "gui_message",
-  originChatId: "chat-a",
-  originRefId: "message-1",
   historicalUpload: false,
   peerEpicId: null,
   peerEnd: null,
@@ -338,7 +334,6 @@ describe("communication graph feed page responses", () => {
         eventId: eventId(7),
         ingestVersion: 7,
         kind: "host_agent_verb",
-        originKind: "remote_host",
       },
     ];
     // An `after` page, so it continues from its last row.
@@ -346,6 +341,22 @@ describe("communication graph feed page responses", () => {
     expect(
       hostCommunicationGraphFeedPageResponseSchemaV10.parse(everyKind),
     ).toEqual(everyKind);
+  });
+
+  it("drops a row's text and origin", () => {
+    const withText = {
+      ...event,
+      messageText: "hello",
+      originKind: "gui_message",
+      originChatId: "chat-a",
+      originRefId: "message-1",
+    };
+    expect(
+      hostCommunicationGraphFeedPageResponseSchemaV10.parse({
+        ...page,
+        events: [withText],
+      }),
+    ).toStrictEqual(page);
   });
 
   it("accepts either end, or neither, as the peer end", () => {
