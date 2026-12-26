@@ -1075,9 +1075,10 @@ Account; the rest is the app itself.
   `RETIRED_SETTINGS_SECTION_IDS`: `/settings/diagnostics` opens Hosts on its
   Diagnostics tab (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
 - **Worktrees** (section id `worktrees`, route `/settings/worktrees`) sits
-  directly under Hosts, for every pick. It shows one host's worktrees and
-  names that host in its description, and on a phone in the scope line too.
-  Its header holds a host picker (`host-scope/worktrees-host-picker.tsx`) over
+  directly under Hosts, for every pick. The header names the host in the
+  picker or, when there is no picker, in the description. This keeps the
+  picker in place when the name changes. Phones also show the host in the
+  scope line. The picker (`panels/worktrees-panel-shell.tsx`) lists
   the picked environment's hosts, agent sandboxes included. The choice is the
   same host scope Hosts uses (`useHostScope`), so each page opens on the host
   the other showed. Picking a sandbox does not wake it. With no other host to

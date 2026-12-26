@@ -33,3 +33,35 @@ test("the environment and host halves share one box and meet on a straight edge"
   await expect(host).toHaveAttribute("aria-pressed", "true");
   await expectJoined();
 });
+
+for (const { width, layout } of [
+  { width: 810, layout: "inline" },
+  { width: 390, layout: "stacked" },
+]) {
+  test(`switching worktree hosts keeps the ${layout} picker and inventory in place`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 600 });
+    await page.goto(`${fixture("settings-scope-controls")}?worktrees`);
+    const picker = page.getByTestId("settings-host-switcher");
+    const inventory = page.locator("[data-settings-panel-body]");
+    const heading = page.getByRole("heading", { name: "Worktrees", level: 1 });
+    await expect(picker).toHaveText("Studio");
+    await page.evaluate(() => document.fonts.ready);
+    const initial = await boxOf(picker);
+    const title = await boxOf(heading);
+    if (layout === "inline") expect(initial.y).toBe(title.y);
+    else expect(initial.y).toBeGreaterThan(title.y + title.height);
+    const top = (await boxOf(inventory)).y;
+
+    for (const name of ["build-remote-vm", "Studio"]) {
+      await picker.click();
+      const option = page.getByRole("option", { name });
+      await option.click();
+      await expect(option).not.toBeAttached();
+      await expect(picker).toContainText(name);
+      expect(await boxOf(picker)).toEqual(initial);
+      expect((await boxOf(inventory)).y).toBe(top);
+    }
+  });
+}
