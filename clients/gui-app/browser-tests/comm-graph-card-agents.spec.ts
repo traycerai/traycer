@@ -106,15 +106,18 @@ test.describe("communication graph agents known only by their cards", () => {
     await expect(node(page, "reviewer")).toBeVisible();
   });
 
-  test("pressing a card worker opens its panel, which offers to open it", async ({
+  test("pressing a card worker opens its panel, which has no link to its chat", async ({
     page,
   }) => {
     await openPage(page, "?feed=worker");
     await pressNode(page, WORKER);
 
-    await expect(
-      agentPanel(page).getByRole("button", { name: "Open worker" }),
-    ).toBeInViewport();
+    const panel = agentPanel(page);
+    const row = panel.getByTestId(/^comm-graph-detail-row-/).first();
+    await expect(row.getByText("Card worker")).toBeVisible();
+    await expect(panel.getByRole("button", { name: /worker/i })).toHaveCount(0);
+    // The row's other end is a link, so a missing one is about this end.
+    await expect(row.getByRole("button", { name: /Lead/ })).toBeVisible();
   });
 
   test("a message to another task ends at that task's stand-in", async ({

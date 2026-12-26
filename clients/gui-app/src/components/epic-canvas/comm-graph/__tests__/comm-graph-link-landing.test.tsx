@@ -15,7 +15,6 @@ import {
   watchHighlights,
 } from "./comm-graph-link-landing-test-support";
 import { useGraph } from "./comm-graph-link-landing-graph";
-import { environments } from "@/components/epic-canvas/renderers/__tests__/published-chat-tile-test-support";
 
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -153,15 +152,6 @@ describe("which tab a graph link moves", () => {
     expect(highlights.filter((text) => !text.includes(FIRST_ROW.text))).toEqual(
       [],
     );
-
-    // The copy's rows do take a link that opens it: its own owner's agent.
-    environments.pool = false;
-    graph.goOffline();
-    graph.knowOnlyByCard("u-2");
-    await follow(START_LINK);
-    expect(graph.frontTab()).toBe(fork.instanceId);
-    await settleLegendList();
-    expect(highlightedIn(fork.instanceId)).not.toBeNull();
   });
 
   it("moves neither the chat's tab showing its copy nor another owner's copy", async () => {

@@ -17,6 +17,7 @@ import {
   type Mock,
 } from "vitest";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
 import {
   CommGraphThreadPanel,
   type CommGraphThreadPanelProps,
@@ -107,6 +108,11 @@ const NO_EXTRA_JUMPS: PanelCapabilities = {
   createdJump: false,
 };
 
+/** A link for each agent that has a name here. */
+function openerTo(open: (agentId: string) => void): CommGraphAgentOpener {
+  return (agentId) => (AGENT_NAMES.has(agentId) ? () => open(agentId) : null);
+}
+
 /** The rows `a` and `b` sent each other, as the panel is handed them. */
 function pairOfAB(events: ReadonlyArray<CommGraphEvent>): CommGraphPairRows {
   const pair = commGraphPairRows(
@@ -168,7 +174,7 @@ function renderPanelWithCapabilities(
           capabilities.createdJump && event.kind === "agent_created"
         }
         onJumpToCreated={onJumpToCreated}
-        onOpenAgentId={onOpenAgentId}
+        openerOf={openerTo(onOpenAgentId)}
         onClose={onClose}
       />
     </TooltipProvider>,
@@ -204,7 +210,7 @@ function renderPanel(events: ReadonlyArray<CommGraphEvent>): () => void {
         onJumpToSender={() => undefined}
         canJumpToCreated={() => false}
         onJumpToCreated={() => undefined}
-        onOpenAgentId={() => undefined}
+        openerOf={openerTo(() => undefined)}
         onClose={onClose}
       />
     </TooltipProvider>,
@@ -282,7 +288,7 @@ describe("CommGraphThreadPanel", () => {
           onJumpToSender={() => undefined}
           canJumpToCreated={() => false}
           onJumpToCreated={() => undefined}
-          onOpenAgentId={() => undefined}
+          openerOf={openerTo(() => undefined)}
           onClose={() => undefined}
         />
       </TooltipProvider>
@@ -849,7 +855,7 @@ function LongPanel(props: LongPanelProps) {
         onJumpToSender={() => undefined}
         canJumpToCreated={() => false}
         onJumpToCreated={() => undefined}
-        onOpenAgentId={() => undefined}
+        openerOf={openerTo(() => undefined)}
         onClose={() => undefined}
       />
     </TooltipProvider>

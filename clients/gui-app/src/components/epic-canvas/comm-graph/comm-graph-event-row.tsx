@@ -62,6 +62,7 @@ import {
   CommGraphDirectionLabel,
   type CommGraphEndpointAction,
 } from "@/components/epic-canvas/comm-graph/comm-graph-direction-label";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
 import {
   commGraphAgentAt,
   commGraphDirectionEnds,
@@ -97,7 +98,7 @@ export interface CommGraphEventRowProps {
   readonly canJumpToCreated: boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
   /** Open an endpoint's tile when this row has no transcript anchor for it. */
-  readonly onOpenAgent: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
 }
 
 type CommGraphRowKind = "request" | "reply" | "notice" | "created";
@@ -196,7 +197,7 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     testIdPrefix,
   } = props;
   return (
@@ -214,7 +215,7 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
       onJumpToSender={onJumpToSender}
       canJumpToCreated={canJumpToCreated}
       onJumpToCreated={onJumpToCreated}
-      onOpenAgent={onOpenAgent}
+      openerOf={openerOf}
     />
   );
 });
@@ -237,7 +238,7 @@ function CommGraphRowHeader(props: {
   readonly onJumpToSender: (event: CommGraphEvent) => void;
   readonly canJumpToCreated: boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  readonly onOpenAgent: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
 }) {
   const {
     agentNames,
@@ -250,7 +251,7 @@ function CommGraphRowHeader(props: {
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     rowId,
     testIdPrefix,
     trailing,
@@ -269,7 +270,7 @@ function CommGraphRowHeader(props: {
           onJumpToSender={onJumpToSender}
           canJumpToCreated={canJumpToCreated}
           onJumpToCreated={onJumpToCreated}
-          onOpenAgent={onOpenAgent}
+          openerOf={openerOf}
           testIdPrefix={`${testIdPrefix}-${rowId}`}
         />
         <time
@@ -359,7 +360,7 @@ function anchorEnd(event: CommGraphEvent, chatId: string): CommGraphEnd | null {
  * A capability being on never by itself grants a claim: `canJump` is also true
  * for rows whose jump degrades to a plain tile open, so the claim must match
  * the ENDPOINT too. Claiming a landing the jump cannot deliver reads as broken
- * navigation, not honesty. An agent this epic does not project renders as plain
+ * navigation, not honesty. An agent the task holds no record of renders as plain
  * text - a dead-looking link is the one wrong answer.
  */
 function CommGraphSubject(props: {
@@ -372,7 +373,7 @@ function CommGraphSubject(props: {
   readonly onJumpToSender: (event: CommGraphEvent) => void;
   readonly canJumpToCreated: boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  readonly onOpenAgent: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
   readonly testIdPrefix: string;
 }) {
   const {
@@ -385,7 +386,7 @@ function CommGraphSubject(props: {
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     testIdPrefix,
   } = props;
   const { from, to } = commGraphDirectionEnds(event.kind);
@@ -424,18 +425,16 @@ function CommGraphSubject(props: {
   };
   const endpointAction = (end: CommGraphEnd): CommGraphEndpointAction => {
     const agentId = commGraphAgentAt(event, end);
-    if (agentId === null || end === foreignEnd || !agentNames.has(agentId)) {
-      return { onOpen: null, scrollSuffix: null };
-    }
+    const onOpen =
+      agentId === null || end === foreignEnd ? null : openerOf(agentId);
+    if (onOpen === null) return { onOpen: null, scrollSuffix: null };
     const claim = SCROLL_CLAIMS.find(
       (candidate) =>
         (candidate.rowKind === null || candidate.rowKind === event.kind) &&
         jumps[candidate.jump].enabled &&
         claimedEnds[candidate.endpoint] === end,
     );
-    if (claim === undefined) {
-      return { onOpen: () => onOpenAgent(agentId), scrollSuffix: null };
-    }
+    if (claim === undefined) return { onOpen, scrollSuffix: null };
     return { onOpen: jumps[claim.jump].open, scrollSuffix: claim.landing };
   };
   return (
@@ -486,7 +485,7 @@ function CommGraphSectionedRow(props: {
   readonly onJumpToSender: (event: CommGraphEvent) => void;
   readonly canJumpToCreated: boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  readonly onOpenAgent: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
 }) {
   const {
     agentNames,
@@ -500,7 +499,7 @@ function CommGraphSectionedRow(props: {
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     rowId,
     testIdPrefix,
   } = props;
@@ -544,7 +543,7 @@ function CommGraphSectionedRow(props: {
       onJumpToSender={onJumpToSender}
       canJumpToCreated={canJumpToCreated}
       onJumpToCreated={onJumpToCreated}
-      onOpenAgent={onOpenAgent}
+      openerOf={openerOf}
     />
   );
 

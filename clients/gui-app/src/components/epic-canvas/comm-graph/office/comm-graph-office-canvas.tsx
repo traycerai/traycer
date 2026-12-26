@@ -4508,7 +4508,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   );
   useRegisterTileFindAdapter(findAdapter);
 
-  const openAgentById = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
+  const openerOf = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
   const closePanel = useCallback(() => setSelectedDetail(null), []);
 
   return (
@@ -4671,7 +4671,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           onJumpToSender={onJumpToSender}
           canJumpToCreated={canJumpToCreated}
           onJumpToCreated={onJumpToCreated}
-          onOpenAgentId={openAgentById}
+          openerOf={openerOf}
           onClose={closePanel}
         />
       )}

@@ -155,62 +155,6 @@ describe("where a graph link lands when the chat's computer cannot serve it", ()
     await expectHighlighted(graph.frontTab(), COPY_ROW.text);
   });
 
-  it("lands in the published copy of an agent known by its card, without a pool", async () => {
-    graph.readTaskElsewhere();
-    environments.pool = false;
-    graph.knowOnlyByCard("u-1");
-    graph.goOffline();
-    useGraph.setState({ events: [received(1, COPY_ROW.messageId)] });
-    await graph.renderTask();
-
-    await follow(MESSAGE_LINK);
-
-    expect(graph.frontTile()).toMatchObject({ type: "published-chat" });
-    await expectHighlighted(graph.frontTab(), COPY_ROW.text);
-  });
-
-  it("lands in the chat's own tab reading from the pool, for an agent known by its card", async () => {
-    canvas.createCanvasAuthority("dead");
-    graph.knowOnlyByCard("u-1");
-    graph.goOffline();
-    useGraph.setState({ events: [received(1, FIRST_ROW.messageId)] });
-    await graph.renderTask();
-
-    await follow(MESSAGE_LINK);
-
-    const node = graph.frontTile();
-    expect(node).toMatchObject({
-      type: "chat",
-      hostId: OWNER_NODE.hostId,
-      ownerUserId: "u-1",
-    });
-    await canvas.waitForCanvasHandle(node, "pool");
-    graph.deliverRows(canvas.canvasStreamCallbacks[0], [FIRST_ROW]);
-    await expectHighlighted(node.instanceId, FIRST_ROW.text);
-  });
-
-  it("says there is no published copy when an agent known by its card has none", async () => {
-    graph.readTaskElsewhere();
-    environments.pool = false;
-    const fork = graph.otherOwnersCopy("u-2", LEGACY_TEAM_SANDBOX_HOST_ID);
-    canvas.openCanvasChat(fork);
-    graph.knowOnlyByCard("u-1");
-    graph.goOffline();
-    useGraph.setState({ events: [received(1, COPY_ROW.messageId)] });
-    await graph.renderTask();
-    await shownIn(fork.instanceId, COPY_ROW.text);
-    publishNothing();
-    const before = graph.canvasState();
-    const highlights = watchHighlights();
-
-    await follow(MESSAGE_LINK);
-
-    await shownIn(graph.frontTab(), NEVER_PUBLISHED);
-    await settleLegendList();
-    expect(highlights).toEqual([]);
-    expectOneTabAdded(before);
-  });
-
   it.each(["a published copy", "no published copy"] as const)(
     "keeps the link of a computer gone offline, opening the chat's tab with %s and scrolling nothing",
     async (published) => {

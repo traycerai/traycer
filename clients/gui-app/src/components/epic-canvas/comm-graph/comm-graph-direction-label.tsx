@@ -18,7 +18,7 @@
  * - a PLAIN OPEN (name + ↗) only focuses the agent's tile. The glyph is the
  *   same "opens elsewhere" cue the detail panel's header button uses.
  *
- * An endpoint with no id, or one this epic does not project, renders as plain
+ * An endpoint with no id, or one the task holds no record of, renders as plain
  * text: a dead-looking link is the one wrong answer.
  */
 import { ArrowUpRight } from "lucide-react";

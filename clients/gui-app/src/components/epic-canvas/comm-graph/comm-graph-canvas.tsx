@@ -714,7 +714,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     [onCameraChange],
   );
 
-  const openAgentById = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
+  const openerOf = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
 
   const closePanel = useCallback(() => setSelectedDetail(null), []);
 
@@ -823,7 +823,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
           onJumpToSender={onJumpToSender}
           canJumpToCreated={canJumpToCreated}
           onJumpToCreated={onJumpToCreated}
-          onOpenAgentId={openAgentById}
+          openerOf={openerOf}
           onClose={closePanel}
         />
       )}

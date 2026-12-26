@@ -185,8 +185,7 @@ function sameNode(
     left.archived === right.archived &&
     left.archivedAt === right.archivedAt &&
     left.createdAt === right.createdAt &&
-    left.card?.kind === right.card?.kind &&
-    left.card?.ownerUserId === right.card?.ownerUserId
+    left.card?.kind === right.card?.kind
   );
 }
 

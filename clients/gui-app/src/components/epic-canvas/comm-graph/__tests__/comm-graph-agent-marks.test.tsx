@@ -238,7 +238,7 @@ function panelElement(subject: CommGraphAgentNode): ReactElement {
       onJumpToSender={nothing}
       canJumpToCreated={none}
       onJumpToCreated={nothing}
-      onOpenAgentId={nothing}
+      openerOf={() => null}
       onOpenAgent={nothing}
       onClose={nothing}
     />
@@ -282,7 +282,6 @@ describe("the detail panel header of a chat agent", () => {
         ...agent(CARD_ID),
         card: {
           kind: cardKind === "unstated" ? null : cardKind,
-          ownerUserId: "user-1",
         },
       });
 
@@ -293,7 +292,7 @@ describe("the detail panel header of a chat agent", () => {
 });
 
 describe("a card agent beside another owner's bot of the same id", () => {
-  const WORKER_CARD = { kind: "agent", ownerUserId: "user-1" } as const;
+  const WORKER_CARD = { kind: "agent" } as const;
 
   /**
    * The cloud's list of the task's chats, cached with that bot on the card's
@@ -361,14 +360,14 @@ describe("a card agent beside another owner's bot of the same id", () => {
     expect(markCounts(container)).toEqual(WORKER_MARK);
   });
 
-  it("wears the worker mark in the panel's header, which offers to open a worker", () => {
+  it("wears the worker mark in the panel's header, which calls it a worker", () => {
     const { container } = renderBeside(
       cloudListWithTheBot().client,
       panelElement({ ...agent(CARD_ID), card: WORKER_CARD }),
     );
 
     expect(markCounts(container)).toEqual(WORKER_MARK);
-    expect(screen.getByRole("button", { name: "Open worker" })).toBeTruthy();
+    expect(container.textContent).toContain("for this worker yet");
   });
 
   it("never reads that list for its node, through a rename of another chat", () => {

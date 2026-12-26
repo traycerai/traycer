@@ -21,6 +21,7 @@ import type {
 } from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
 
 export interface CommGraphThreadPanelProps {
   readonly pair: CommGraphPairRows;
@@ -40,7 +41,7 @@ export interface CommGraphThreadPanelProps {
   readonly canJumpToCreated: (event: CommGraphEvent) => boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
   /** Opens an agent's tile with no scroll - an anchor-less heading link. */
-  readonly onOpenAgentId: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
   readonly onClose: () => void;
 }
 
@@ -59,7 +60,7 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgentId,
+    openerOf,
     pair,
   } = props;
   return (
@@ -88,7 +89,7 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
       onJumpToSender={onJumpToSender}
       canJumpToCreated={canJumpToCreated}
       onJumpToCreated={onJumpToCreated}
-      onOpenAgentId={onOpenAgentId}
+      openerOf={openerOf}
       onClose={onClose}
     />
   );

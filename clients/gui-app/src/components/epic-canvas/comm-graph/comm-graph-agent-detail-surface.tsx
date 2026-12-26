@@ -78,7 +78,7 @@ export function CommGraphAgentDetailSurface(
     );
   }, [agent, events, foreignEndOf]);
 
-  const openAgentById = useCommGraphOpenAgentById(agents, onOpenAgent);
+  const openerOf = useCommGraphOpenAgentById(agents, onOpenAgent);
 
   if (agent === null) return null;
   // Scrubbed to before the agent existed, there is nothing to show for it. A
@@ -101,7 +101,7 @@ export function CommGraphAgentDetailSurface(
       canJumpToCreated={canJumpToCreated}
       onJumpToCreated={onJumpToCreated}
       onOpenAgent={onOpenAgent}
-      onOpenAgentId={openAgentById}
+      openerOf={openerOf}
       onClose={onClose}
     />
   );

@@ -5,6 +5,7 @@ import {
   render,
   renderHook,
   screen,
+  within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,14 +33,6 @@ import {
   resetJumpWorld,
   tileNavigation,
 } from "./comm-graph-jump-world";
-
-vi.mock("@/lib/host", async (importOriginal) => {
-  const { hostDirectory } = await import("./comm-graph-jump-world");
-  return {
-    ...(await importOriginal<typeof import("@/lib/host")>()),
-    useHostDirectory: () => hostDirectory,
-  };
-});
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", async () => {
   const { tileNavigation } = await import("./comm-graph-jump-world");
@@ -189,6 +182,7 @@ afterEach(() => {
 
 describe("useCommGraphJump", () => {
   it("keeps a row's open-agent links when its host goes offline", () => {
+    followDirectoryInRegistry();
     hostDirectory.entries.set("host-a", localHost("dialable"));
     render(<JumpSurface agents={AGENTS} events={EVENTS} agentId="a" />);
 
@@ -264,25 +258,12 @@ function recordOf(chatId: string, hostId: string): CompatibleChatRecordSummary {
 }
 
 const SESSION_HOST_ID = "host-session";
-const CARD_HOST_ID = "host-card";
+const LISTED_HOST_ID = "host-listed";
 
-/** An agent the chat list does not hold, on a computer of its own. */
-const CARD_AGENT: CommGraphAgentNode = {
-  ...agent("card-chat", "Fixer"),
-  hostId: CARD_HOST_ID,
-  card: { kind: "agent", ownerUserId: "user-2" },
-};
-
-/** An agent of the chat list on that computer. */
+/** An agent of the chat list, on a computer of its own. */
 const LISTED_AGENT: CommGraphAgentNode = {
   ...agent("listed-chat", "Planner"),
-  hostId: CARD_HOST_ID,
-};
-
-const FROM_CARD_AGENT: CommGraphEvent = {
-  ...EVENTS[0],
-  senderAgentId: CARD_AGENT.id,
-  receiverAgentId: "a",
+  hostId: LISTED_HOST_ID,
 };
 
 /** The graph's jumps in a task on `SESSION_HOST_ID`. */
@@ -310,58 +291,6 @@ describe("what opening an agent opens", () => {
     hostDirectory.entries.set("host-a", localHost("dialable"));
   });
 
-  function renderJump() {
-    return renderJumpOver([...AGENTS, CARD_AGENT, LISTED_AGENT]);
-  }
-
-  it("opens a card agent's chat, with its owner, while its computer is off in a build with a pool", () => {
-    build.pool = true;
-    const { result } = renderJump();
-
-    act(() => result.current.openAgent(CARD_AGENT));
-
-    expect(openedNode()).toMatchObject({
-      type: "chat",
-      id: CARD_AGENT.id,
-      hostId: CARD_HOST_ID,
-      ownerUserId: "user-2",
-    });
-  });
-
-  it("opens a card agent's copy while its computer is off in a build without a pool", () => {
-    const { result } = renderJump();
-
-    act(() => result.current.openAgent(CARD_AGENT));
-
-    expect(openedNode()).toMatchObject({
-      type: "published-chat",
-      chatId: CARD_AGENT.id,
-      ownerUserId: "user-2",
-      ownerHostId: CARD_HOST_ID,
-      hostId: SESSION_HOST_ID,
-    });
-  });
-
-  it.each([
-    { build: "with", pool: true },
-    { build: "without", pool: false },
-  ])(
-    "opens a card agent's chat on its reachable computer in a build $build a pool",
-    ({ pool }) => {
-      build.pool = pool;
-      reach(CARD_HOST_ID, "dialable");
-      const { result } = renderJump();
-
-      act(() => result.current.openAgent(CARD_AGENT));
-
-      expect(openedNode()).toMatchObject({
-        type: "chat",
-        id: CARD_AGENT.id,
-        hostId: CARD_HOST_ID,
-      });
-    },
-  );
-
   it.each([
     { build: "with", pool: true },
     { build: "without", pool: false },
@@ -369,7 +298,7 @@ describe("what opening an agent opens", () => {
     "opens a listed agent's chat naming no owner while its computer is off, in a build $build a pool",
     ({ pool }) => {
       build.pool = pool;
-      const { result } = renderJump();
+      const { result } = renderJumpOver([...AGENTS, LISTED_AGENT]);
 
       act(() => result.current.openAgent(LISTED_AGENT));
 
@@ -377,47 +306,11 @@ describe("what opening an agent opens", () => {
       expect(node).toMatchObject({
         type: "chat",
         id: LISTED_AGENT.id,
-        hostId: CARD_HOST_ID,
+        hostId: LISTED_HOST_ID,
       });
       expect(node).not.toHaveProperty("ownerUserId");
     },
   );
-
-  it("reuses the tab that was opened for that chat without an owner", () => {
-    build.pool = true;
-    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
-    const { result } = renderJump();
-    const tiles = () =>
-      Object.values(
-        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
-          {},
-      );
-    // The same chat as the list's agent: its tab names no owner.
-    act(() => result.current.openAgent({ ...CARD_AGENT, card: undefined }));
-    expect(tiles()).toHaveLength(1);
-
-    act(() => result.current.openAgent(CARD_AGENT));
-
-    expect(tiles()).toHaveLength(1);
-    expect(tiles()[0]).toMatchObject({
-      id: CARD_AGENT.id,
-      ownerUserId: "user-2",
-    });
-  });
-
-  it("opens the same tile from a message row's link to a card agent that sent it", () => {
-    build.pool = true;
-    const { result } = renderJump();
-
-    act(() => result.current.jumpToSender(FROM_CARD_AGENT));
-
-    expect(openedNode()).toMatchObject({
-      type: "chat",
-      id: CARD_AGENT.id,
-      hostId: CARD_HOST_ID,
-      ownerUserId: "user-2",
-    });
-  });
 });
 
 const MOVED_ID = "moved-chat";
@@ -429,9 +322,10 @@ const MOVED_LISTED: CommGraphAgentNode = {
   ...agent(MOVED_ID, "Moved"),
   hostId: AGENT_HOST_ID,
 };
+/** The same chat where the task holds no record of it. */
 const MOVED_CARD: CommGraphAgentNode = {
   ...MOVED_LISTED,
-  card: { kind: "agent", ownerUserId: "user-2" },
+  card: { kind: "agent" },
 };
 
 /** A message of `MESSAGE_HOST_ID`, with `parts` in place of its own. */
@@ -513,38 +407,34 @@ describe.each(WAYS)("$way", ({ event, place, landing }) => {
     followDirectoryInRegistry();
   });
 
-  it.each([
-    { known: "by its card", moved: MOVED_CARD },
-    { known: "by the chat list", moved: MOVED_LISTED },
-  ])(
-    "goes to the agent's own computer, the message's being off, its agent known $known",
-    ({ moved }) => {
-      reach(MESSAGE_HOST_ID, "not-dialable");
-      reach(AGENT_HOST_ID, "dialable");
-      renderRow(moved, event);
-
-      click(`Open Moved${landing}`);
-
-      expect(onlyTile()).toMatchObject({
-        type: "chat",
-        hostId: AGENT_HOST_ID,
-      });
-      expectOpenedTabSentTo(place);
-    },
-  );
-
-  it("goes to the published copy while both computers are off", () => {
+  it("goes to the agent's own computer, the message's being off", () => {
     reach(MESSAGE_HOST_ID, "not-dialable");
-    reach(AGENT_HOST_ID, "not-dialable");
-    renderRow(MOVED_CARD, event);
+    reach(AGENT_HOST_ID, "dialable");
+    renderRow(MOVED_LISTED, event);
 
     click(`Open Moved${landing}`);
 
-    expect(onlyTile()).toMatchObject({
-      type: "published-chat",
-      hostId: SESSION_HOST_ID,
-    });
+    expect(onlyTile()).toMatchObject({ type: "chat", hostId: AGENT_HOST_ID });
     expectOpenedTabSentTo(place);
+  });
+
+  it("is no link for an agent known only by its card, whose name stays", () => {
+    reach(AGENT_HOST_ID, "dialable");
+    renderRow(MOVED_CARD, event);
+
+    const panel = screen.getByTestId("comm-graph-agent-panel");
+    const row = within(panel).getByTestId(/^comm-graph-detail-row-/u);
+    expect(within(row).getByText("Moved")).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: /Moved/u })).toBeNull();
+    expect(
+      within(panel).queryByTestId("comm-graph-agent-panel-open"),
+    ).toBeNull();
+    // The other end has a record, so the row still links to it.
+    expect(
+      within(row).getByRole("button", {
+        name: /^Open (Orchestrator|Reviewer)/u,
+      }),
+    ).toBeTruthy();
   });
 });
 
@@ -580,91 +470,6 @@ describe("an agent the task holds a record of", () => {
     click(SCROLL_LINK);
 
     expect(onlyTile()).toMatchObject({ type: "chat", hostId: SESSION_HOST_ID });
-    expectOpenedTabSentTo("message");
-  });
-});
-
-describe("a chat and its fork on one computer", () => {
-  beforeEach(() => {
-    followDirectoryInRegistry();
-  });
-
-  it.each([
-    { order: "the chat first", first: "live" },
-    { order: "the fork first", first: "fork" },
-  ] as const)(
-    "sends each tile it opened to its own place, clicked $order",
-    ({ first }) => {
-      reach(SESSION_HOST_ID, "dialable");
-      const chats = {
-        live: {
-          moved: { ...MOVED_CARD, hostId: SESSION_HOST_ID },
-          event: WAYS[1].event,
-        },
-        // Another owner's chat of the same id, on a computer that is off.
-        fork: {
-          moved: {
-            ...MOVED_CARD,
-            hostId: AGENT_HOST_ID,
-            card: { kind: "agent", ownerUserId: "user-3" },
-          } satisfies CommGraphAgentNode,
-          event: WAYS[0].event,
-        },
-      };
-      const surface = (chat: (typeof chats)["live" | "fork"]) => (
-        <JumpSurface
-          agents={[...AGENTS, chat.moved]}
-          events={[chat.event]}
-          agentId={MOVED_ID}
-        />
-      );
-      const second = first === "live" ? "fork" : "live";
-
-      const view = render(surface(chats[first]), {
-        wrapper: taskSession().wrapper,
-      });
-      click(SCROLL_LINK);
-      view.rerender(surface(chats[second]));
-      click(SCROLL_LINK);
-
-      const tiles = canvasTiles();
-      const liveTile = tiles.find((tile) => tile.type === "chat");
-      const copyTile = tiles.find((tile) => tile.type === "published-chat");
-      if (liveTile === undefined || copyTile === undefined) {
-        throw new Error("expected a live tile and a copy");
-      }
-      expect([liveTile.hostId, copyTile.hostId]).toEqual([
-        SESSION_HOST_ID,
-        SESSION_HOST_ID,
-      ]);
-      const sent = jumpSenders.requestTileJump.mock.calls;
-      expect(sent).toHaveLength(2);
-      expect(sent).toContainEqual([
-        SESSION_HOST_ID,
-        MOVED_ID,
-        liveTile.instanceId,
-        { kind: "message", messageId: "message-1" },
-      ]);
-      expect(sent).toContainEqual([
-        SESSION_HOST_ID,
-        MOVED_ID,
-        copyTile.instanceId,
-        { kind: "block", blockId: "block-1" },
-      ]);
-    },
-  );
-});
-
-describe("a click", () => {
-  it("opens the copy of a chat whose computer went away, though nobody was told", () => {
-    followDirectoryInRegistry();
-    reach(AGENT_HOST_ID, "dialable");
-    renderRow(MOVED_CARD, WAYS[1].event);
-    reach(AGENT_HOST_ID, "not-dialable");
-
-    click(SCROLL_LINK);
-
-    expect(onlyTile()).toMatchObject({ type: "published-chat" });
     expectOpenedTabSentTo("message");
   });
 });

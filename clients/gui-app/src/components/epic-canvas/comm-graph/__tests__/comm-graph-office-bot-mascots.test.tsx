@@ -249,7 +249,7 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
     const { drawnCharacters, runtime } = renderOffice(handle, [
       {
         ...makeAgent("card-bot", "Carded bot", HOST_ID, null),
-        card: { kind: "bot", ownerUserId: "user-1" },
+        card: { kind: "bot" },
       },
     ]);
 

@@ -123,7 +123,7 @@ export function CommGraphPanelFixture(): ReactNode {
             onJumpToSender={() => undefined}
             canJumpToCreated={() => false}
             onJumpToCreated={() => undefined}
-            onOpenAgentId={() => undefined}
+            openerOf={() => () => undefined}
             onClose={() => undefined}
           />
         )}

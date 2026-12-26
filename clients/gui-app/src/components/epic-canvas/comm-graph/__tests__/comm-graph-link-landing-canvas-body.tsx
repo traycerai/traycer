@@ -23,7 +23,7 @@ function ignoreClose(): void {}
 function GraphPanel(props: { readonly epicId: string }) {
   const { agents, events, panel } = useGraph();
   const jump = useCommGraphJump(props.epicId, agents);
-  const openAgentById = useCommGraphOpenAgentById(agents, jump.openAgent);
+  const openerOf = useCommGraphOpenAgentById(agents, jump.openAgent);
   const ids = new Set(agents.map((node) => node.id));
   const names = new Map(agents.map((node) => [node.id, node.name]));
   const foreignEndOf = commGraphForeignEndAmong(ids);
@@ -70,7 +70,7 @@ function GraphPanel(props: { readonly epicId: string }) {
       foreignEndOf={foreignEndOf}
       held={HELD}
       initialHistoryCaughtUp
-      onOpenAgentId={openAgentById}
+      openerOf={openerOf}
       onClose={ignoreClose}
     />
   );

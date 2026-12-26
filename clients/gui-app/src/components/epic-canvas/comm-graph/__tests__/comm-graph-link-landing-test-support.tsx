@@ -353,19 +353,6 @@ export function mountGraphCanvas() {
     onTestFinished(() => clearHostOlderThanDataRefusal(refusal));
   }
 
-  /** The task holds no record of the agent; its card names the owner. */
-  function knowOnlyByCard(ownerUserId: string): void {
-    act(() => {
-      canvas.session.store.setState({
-        chats: { allIds: [], byId: {} },
-        chatRecordHeads: {},
-      });
-      useGraph.setState({
-        agents: [{ ...AGENT, card: { kind: "agent", ownerUserId } }, SENDER],
-      });
-    });
-  }
-
   async function renderTask(): Promise<void> {
     canvas.renderCanvas();
     await advanceLegendListTime(0);
@@ -500,7 +487,6 @@ export function mountGraphCanvas() {
     frontTab,
     frontTile,
     goOffline,
-    knowOnlyByCard,
     openSideBySide,
     otherOwnersCopy,
     readTaskElsewhere,

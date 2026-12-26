@@ -70,8 +70,9 @@ export interface CommGraphAgentNode {
   readonly archivedAt: number | null;
   readonly createdAt: number;
   /**
-   * What only its card says of it. Absent on an agent the app holds a record
-   * of: the record says it, wherever it is drawn or opened.
+   * What only its card says of it, for an agent the app holds no record of.
+   * Absent on any other: the record says it. An agent with one has no link to
+   * its chat.
    */
   readonly card?: CommGraphAgentCard;
 }
@@ -79,7 +80,6 @@ export interface CommGraphAgentNode {
 export interface CommGraphAgentCard {
   /** `null` when the card does not say. */
   readonly kind: ChatKind | null;
-  readonly ownerUserId: string;
 }
 
 /** What an agent's card says it is; `null` for one with a record, not a card. */

@@ -1,7 +1,7 @@
 /**
  * What opening an agent reads outside its task, for the suites that open one
  * for real: the host directory, the tile navigation and the build's
- * server pool. A suite mocks `useHostDirectory`, `useEpicTileNavigation` and
+ * server pool. A suite mocks `useEpicTileNavigation` and
  * `readProcessHostRpcTierPlan` with these, importing this module inside each
  * `vi.mock` factory.
  */
@@ -28,7 +28,7 @@ const listeners = new Set<() => void>();
 const entries = new Map<string, HostDirectoryEntry>();
 
 /**
- * A mutable directory with the surface the jump hook reads: `findById` answers
+ * A mutable directory with what the connection registry reads: `findById` answers
  * from whatever the entry is NOW, and `onChange` tells subscribers it moved.
  */
 export const hostDirectory = {
@@ -39,8 +39,6 @@ export const hostDirectory = {
     listeners.add(listener);
     return { dispose: () => listeners.delete(listener) };
   },
-  hasConcludedDiscovery: () => true,
-  hasFailedDiscovery: () => false,
   emit: () => {
     for (const listener of [...listeners]) listener();
   },

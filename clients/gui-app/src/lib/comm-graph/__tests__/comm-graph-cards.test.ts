@@ -334,7 +334,7 @@ describe("commGraphCardAgents", () => {
         archived: true,
         archivedAt: 50,
         createdAt: 1,
-        card: { kind: "agent", ownerUserId: "user-1" },
+        card: { kind: "agent" },
       },
       {
         id: "titled",
@@ -347,7 +347,7 @@ describe("commGraphCardAgents", () => {
         archived: false,
         archivedAt: null,
         createdAt: 2,
-        card: { kind: null, ownerUserId: "user-1" },
+        card: { kind: null },
       },
     ]);
   });
