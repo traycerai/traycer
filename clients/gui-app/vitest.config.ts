@@ -122,11 +122,15 @@ const MAX_TEST_WORKERS = Math.min(
 //   store/viewer getters directly during render, so the compiled hook cached
 //   the initial unresolved configuration or viewer generation and
 //   `readHostAtDispatch` refused every host pick after it changed.
+// - `deferred-component` with its caller `deferred-pages`: a selector written
+//   inside the `useLoaded` hook read the factory's own `state`. The compiler
+//   moves such a function to module level, where that name does not exist, so
+//   the built app threw at start.
 // `workspace-file-tile`, `split-slot-chooser`, `resource-monitor-popover`,
 // `sidebar-artwork` and `dock-modes` read the same kind of source and are
 // correct as they stand; their cases hold that once they run compiled.
 const REACT_COMPILER_REGRESSION_FILES =
-  /[/\\](?:composer-prompt-editor|use-workspace-file-list-subscription|shared-stream-subscription|use-header-tabs|use-header-tab-appearance|use-pr-(?:list|detail)-subscription|auth-brand-splash|auth-landing-page|use-auth-splash-cover|relative-time|routing-card|use-environment-members-query|use-git-list-changed-files-subscription|workspace-file-tile|worktrees-enrichment|use-worktree-task-titles|teardown-agent-names|resource-monitor-popover|use-comm-graph-jump|comm-graph-agent-detail-surface|top-level-tab-host|split-slot-chooser|landing-terminal-tile|use-terminal-tile-bootstrap|use-host-terminal-bootstrap|terminal-tile|use-diff-highlight-ready|composer\.source|command-palette|sidebar-artwork|dock-modes|use-host-client-for|use-host-stream-client-for|use-providers-login-ownership|epic-tab-existence-reconciler|chat-routing-menu|tab-appearance-menu|chat-accumulated-changes-panel|chat-pinned-stack|react-compiler-harness-probe|chat-serving-witness|sandbox-tile-state-frame|code-block|use-chat-migration-run|use-sandbox-list-query|use-sandbox-resources-query|use-sandbox-settings-status|pending-sandbox-sends|new-conversation-modal|use-host-scope)\.(?:ts|tsx)$/;
+  /[/\\](?:composer-prompt-editor|use-workspace-file-list-subscription|shared-stream-subscription|use-header-tabs|use-header-tab-appearance|use-pr-(?:list|detail)-subscription|auth-brand-splash|auth-landing-page|use-auth-splash-cover|relative-time|routing-card|use-environment-members-query|use-git-list-changed-files-subscription|workspace-file-tile|worktrees-enrichment|use-worktree-task-titles|teardown-agent-names|resource-monitor-popover|use-comm-graph-jump|comm-graph-agent-detail-surface|top-level-tab-host|split-slot-chooser|landing-terminal-tile|use-terminal-tile-bootstrap|use-host-terminal-bootstrap|terminal-tile|use-diff-highlight-ready|composer\.source|command-palette|sidebar-artwork|dock-modes|use-host-client-for|use-host-stream-client-for|use-providers-login-ownership|epic-tab-existence-reconciler|chat-routing-menu|tab-appearance-menu|chat-accumulated-changes-panel|chat-pinned-stack|react-compiler-harness-probe|chat-serving-witness|sandbox-tile-state-frame|code-block|use-chat-migration-run|use-sandbox-list-query|use-sandbox-resources-query|use-sandbox-settings-status|pending-sandbox-sends|new-conversation-modal|use-host-scope|deferred-component|deferred-pages)\.(?:ts|tsx)$/;
 
 // The compiler runs after the JSX transform, and the suite's transform is the
 // development one: `jsxDEV(..., this)` passes `this`, the compiler bails on
@@ -136,20 +140,30 @@ const REACT_COMPILER_REGRESSION_FILES =
 // compiles components too, so the listed files get that transform before
 // anything else touches them; the rest of the suite keeps development JSX.
 // `react-compiler-harness.test.tsx` fails if a listed component stops compiling.
-const shippedJsxForCompilerRegressionFiles = {
-  name: "traycer:shipped-jsx-for-compiler-regression-files",
-  enforce: "pre" as const,
-  async transform(code: string, id: string) {
-    const file = id.split("?")[0];
-    if (!file.endsWith(".tsx") || !REACT_COMPILER_REGRESSION_FILES.test(file)) {
-      return null;
-    }
-    const result = await transformWithOxc(code, file, {
-      jsx: { runtime: "automatic", development: false },
-    });
-    return { code: result.code, map: result.map };
-  },
-};
+export function compiledAsShipped(files: RegExp[]) {
+  return [
+    {
+      name: "traycer:shipped-jsx-for-compiled-files",
+      enforce: "pre" as const,
+      async transform(code: string, id: string) {
+        const file = id.split("?")[0];
+        if (
+          !file.endsWith(".tsx") ||
+          !files.some((pattern) => pattern.test(file))
+        ) {
+          return null;
+        }
+        const result = await transformWithOxc(code, file, {
+          jsx: { runtime: "automatic", development: false },
+        });
+        return { code: result.code, map: result.map };
+      },
+    },
+    babel({ include: files, presets: [reactCompilerPreset()] }).then(
+      (plugin) => ({ ...plugin, enforce: "post" as const }),
+    ),
+  ];
+}
 
 export default defineConfig({
   // Run the affected composer boundary through the packaged desktop
@@ -159,7 +173,7 @@ export default defineConfig({
   // keeps unrelated GUI tests on their existing fast transform path.
   plugins: [
     vitestRunTemp(),
-    shippedJsxForCompilerRegressionFiles,
+    ...compiledAsShipped([REACT_COMPILER_REGRESSION_FILES]),
     react(),
     // This config is ALSO what the browser regressions serve their fixtures
     // from - every driver in `scripts/*-browser.mjs` spawns vite with
@@ -179,13 +193,6 @@ export default defineConfig({
     // jsdom runs are unaffected: vitest does not process CSS by default, so
     // this changes what the dev server serves, not what the suite transforms.
     tailwindcss(),
-    babel({
-      include: REACT_COMPILER_REGRESSION_FILES,
-      presets: [reactCompilerPreset()],
-    }).then((plugin) => ({
-      ...plugin,
-      enforce: "post" as const,
-    })),
   ],
   resolve: {
     alias: [

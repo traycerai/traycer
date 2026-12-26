@@ -60,6 +60,7 @@ import type { StreamProxyManifest } from "@traycer-clients/shared/replica-runtim
 import type { StreamMethodSupportSource } from "@traycer-clients/shared/host-transport/host-stream-client";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import {
   NO_TRANSFER,
   takeBytesForTransfer,
@@ -625,6 +626,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
         epicId: options.epicId,
         hostId: options.hostId,
         windowLabel: options.windowLabel,
+        taskStateSelectionSupported: TASK_STATE_SELECTION_SUPPORTED,
       },
     },
     NO_TRANSFER,

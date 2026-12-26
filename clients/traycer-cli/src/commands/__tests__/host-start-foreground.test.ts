@@ -60,6 +60,11 @@ vi.mock("../../host/log-tail", async (importOriginal) => {
   };
 });
 
+// On a sandbox the real answer would start the service.
+vi.mock("../../host/sandbox-service-cgroup", () => ({
+  startsOutsideSandboxService: () => false,
+}));
+
 import { buildProgram } from "../../index";
 
 function setIsTty(value: boolean | undefined): void {

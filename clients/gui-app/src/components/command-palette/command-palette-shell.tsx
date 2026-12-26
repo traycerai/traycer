@@ -386,6 +386,7 @@ function GroupBlock(props: GroupBlockProps) {
                   chatId: item.botMark.chatId,
                   appearance: item.botMark.appearance,
                 }}
+                taskId={item.botMark.taskId}
                 className="size-4"
                 fallback={null}
               />

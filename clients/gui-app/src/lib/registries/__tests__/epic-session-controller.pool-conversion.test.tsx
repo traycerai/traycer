@@ -53,9 +53,8 @@ const TAB_ID = "tab-pool-conversion";
 const TITLE = "Older task";
 const CONVERTING = "converting-epoch";
 const CONVERTED = "converted-epoch";
-const CHAT_FAILURE =
-  "One of this task's conversations couldn't be moved. Try again.";
-const PUBLISH_FAILURE = "The updated task couldn't be saved. Try again.";
+const CHAT_FAILURE = "One of this task's conversations couldn't be moved.";
+const PUBLISH_FAILURE = "The updated task couldn't be saved.";
 const RUNNING = {
   state: "running",
   progress: { phase: "upload", chunksDone: 1, chunksTotal: 2 },

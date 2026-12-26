@@ -2,6 +2,7 @@ import { use, useEffect, useMemo, type ReactNode } from "react";
 import {
   CourierChatIdContext,
   CourierRowAuthorsContext,
+  CourierTeamChatContext,
   CourierThreadContext,
 } from "@/components/courier/courier-thread-context";
 import {
@@ -36,6 +37,7 @@ export function CourierThreadProvider(props: {
   const shownGroup = useCourierGroupChat(chatId);
   const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
   const authors = use(CourierRowAuthorsContext);
+  const teamChat = use(CourierTeamChatContext);
   // Read where a task is open; a conversation drawn outside one names no owner.
   const ownerUserId = useMaybeEpicStore(
     (s) => chatRow(s.chats.byId, chatId)?.userId ?? null,
@@ -47,6 +49,7 @@ export function CourierThreadProvider(props: {
         now: today,
         unseen,
         greetedAt,
+        teamChat,
         group: shownGroup,
         viewerUserId,
         ownerUserId,
@@ -57,6 +60,7 @@ export function CourierThreadProvider(props: {
       today,
       unseen,
       greetedAt,
+      teamChat,
       shownGroup,
       viewerUserId,
       ownerUserId,

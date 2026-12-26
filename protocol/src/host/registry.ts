@@ -6,10 +6,12 @@ import {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -77,6 +79,8 @@ import {
   chatSubscribeV168,
   chatSubscribeV169,
   chatSubscribeV170,
+  chatSubscribeV171,
+  chatSubscribeV172,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -787,8 +791,10 @@ import { hostRebindLocalStoreV10 } from "@traycer/protocol/host/local-store/cont
 import { chatForkGetV10 } from "@traycer/protocol/host/chat-fork/contracts";
 import {
   chatFindUpgradeV10ToV11,
+  chatFindUpgradeV11ToV12,
   chatFindV10,
   chatFindV11,
+  chatFindV12,
 } from "@traycer/protocol/host/chat-find/contracts";
 import {
   chatSearchUpgradeV10ToV11,
@@ -844,9 +850,12 @@ import {
   draftsDeleteForHostV10,
   draftsListForHostV10,
   draftsSaveForHostV10,
+  draftsSubscribeChangesV10,
 } from "@traycer/protocol/host/drafts/for-host";
 import {
+  chatLocateRowUpgradeV10ToV11,
   chatLocateRowV10,
+  chatLocateRowV11,
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
@@ -874,17 +883,27 @@ import {
 import {
   hostFactoryDashboardCopyLayoutV10,
   hostFactoryDashboardEditV10,
-  hostFactoryDashboardGetDowngradeV20ToV10,
+  hostFactoryDashboardEditV11,
+  hostFactoryDashboardEditUpgradeV10ToV11,
+  hostFactoryDashboardGetDowngradeV21ToV10,
   hostFactoryDashboardGetUpgradeV10ToV20,
   hostFactoryDashboardGetV10,
   hostFactoryDashboardGetV20,
+  hostFactoryDashboardGetV21,
+  hostFactoryDashboardGetUpgradeV20ToV21,
   hostFactoryDashboardLayoutDefaultV10,
   hostFactoryDashboardRequestV10,
-  hostFactoryDashboardResetDowngradeV20ToV10,
+  hostFactoryDashboardRequestV11,
+  hostFactoryDashboardRequestUpgradeV10ToV11,
+  hostFactoryDashboardResetDowngradeV21ToV10,
   hostFactoryDashboardResetUpgradeV10ToV20,
   hostFactoryDashboardResetV10,
   hostFactoryDashboardResetV20,
+  hostFactoryDashboardResetV21,
+  hostFactoryDashboardResetUpgradeV20ToV21,
   hostFactoryDashboardUndoV10,
+  hostFactoryDashboardUndoV11,
+  hostFactoryDashboardUndoUpgradeV10ToV11,
   hostFactoryMetricsCustomV10,
   hostFactoryMetricsPublishV10,
   hostFactoryMetricsV10,
@@ -1160,10 +1179,6 @@ import {
   epicDeletedArtifactsListV20,
   epicDeletedArtifactsReadV20,
   epicDeletedArtifactsReviveV20,
-  epicKeptFilesListV10,
-  epicKeptFilesReadV10,
-  epicKeptFilesRemoveV10,
-  epicKeptFilesRestoreV10,
   epicRefusedChangesDismissV10,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
@@ -1180,6 +1195,7 @@ import {
   epicStateSubscribeV16,
   epicStateSubscribeV17,
   epicStateSubscribeV18,
+  epicStateSubscribeV19,
   epicStateSubscribeV20,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
@@ -1190,6 +1206,7 @@ import {
   epicStatusSubscribeV12,
   epicStatusSubscribeV13,
   epicStatusSubscribeV14,
+  epicStatusSubscribeV15,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1202,6 +1219,7 @@ import {
   artifactSubscribeV17,
   artifactSubscribeV18,
   artifactSubscribeV19,
+  artifactSubscribeV110,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   canvasSubscribeV10,
@@ -1247,6 +1265,12 @@ import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import { pageEgressOpenForSessionV10 } from "@traycer/protocol/host/page-egress";
 import {
+  nativeCaptureOpenV10,
+  nativeCaptureOpenV11,
+  nativeCaptureOpenV12,
+  nativeCaptureOpenV13,
+} from "@traycer/protocol/host/browser/native-capture";
+import {
   terminalCreateDowngradeV21ToV10,
   terminalCreateV10,
   terminalCreateV20,
@@ -1290,11 +1314,25 @@ import {
   browserScreencastV29,
   browserScreencastV210,
   browserScreencastV211,
+  browserScreencastV212,
+  browserScreencastV213,
+  browserSessionsV20,
+  browserSessionsV21,
+  browserSessionsV22,
+  browserSessionsV23,
+  browserSessionsV24,
+  browserSessionsV25,
+  browserSessionsV26,
+  browserSessionsV27,
+  browserSessionsV28,
+  browserSessionsV29,
+  browserSessionsV210,
+  browserSessionsV211,
+  browserSessionsV212,
+  browserSessionsV213,
+  browserSessionsV214,
 } from "@traycer/protocol/host/browser/contracts";
-import {
-  BROWSER_SESSIONS_STREAM_DEFINITION,
-  DESKTOP_MAIN_STREAM_DEFINITION,
-} from "@traycer/protocol/host/desktop-main-streams";
+import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
 import {
   configSimulatorGetUpgradeV10ToV11,
@@ -1339,7 +1377,10 @@ import {
   sandboxRepairGuestConfigurationV11,
   sandboxRepairGuestConfigurationUpgradeV10ToV11,
 } from "@traycer/protocol/host/sandbox-egress";
-import { browserScreencastV10 } from "@traycer/protocol/host/browser/contracts-v1";
+import {
+  browserScreencastV10,
+  browserSessionsV10,
+} from "@traycer/protocol/host/browser/contracts-v1";
 import {
   terminalPlainCloseDowngradeV21ToV10,
   terminalPlainCloseUpgradeV10ToV21,
@@ -1376,9 +1417,11 @@ import {
   hostNotificationsClearAllV11,
   hostNotificationsIndicatorStateUpgradeV10ToV11,
   hostNotificationsIndicatorStateUpgradeV11ToV12,
+  hostNotificationsIndicatorStateUpgradeV12ToV13,
   hostNotificationsIndicatorStateV10,
   hostNotificationsIndicatorStateV11,
   hostNotificationsIndicatorStateV12,
+  hostNotificationsIndicatorStateV13,
   hostNotificationsListUpgradeV10ToV20,
   hostNotificationsListUpgradeV20ToV21,
   hostNotificationsListUpgradeV21ToV22,
@@ -1576,6 +1619,12 @@ import {
 } from "@traycer/protocol/host/epic/communication-graph";
 import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
 import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
+import {
+  hostInventorySubscribeV10,
+  hostInventorySubscribeV11,
+  hostInventorySubscribeV12,
+  hostInventorySubscribeV13,
+} from "@traycer/protocol/host/host-inventory";
 import {
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV17,
@@ -9076,9 +9125,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.locateRow": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: chatLocateRowV10, upgradeFromPreviousVersion: null },
+        // An answer in the positions of Focused view's own index.
+        1: {
+          contract: chatLocateRowV11,
+          upgradeFromPreviousVersion: chatLocateRowUpgradeV10ToV11,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -9088,13 +9142,18 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.find": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: { contract: chatFindV10, upgradeFromPreviousVersion: null },
         // A request names the text to match.
         1: {
           contract: chatFindV11,
           upgradeFromPreviousVersion: chatFindUpgradeV10ToV11,
+        },
+        // A request can name ids to match too.
+        2: {
+          contract: chatFindV12,
+          upgradeFromPreviousVersion: chatFindUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -11297,58 +11356,6 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicDeletedArtifactsReviveV20,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.keptFiles.list": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicKeptFilesListV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.keptFiles.read": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicKeptFilesReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.keptFiles.restore": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicKeptFilesRestoreV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.keptFiles.remove": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicKeptFilesRemoveV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -13743,7 +13750,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
   "host.notifications.indicatorState": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         0: {
           contract: hostNotificationsIndicatorStateV10,
@@ -13758,6 +13765,11 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           contract: hostNotificationsIndicatorStateV12,
           upgradeFromPreviousVersion:
             hostNotificationsIndicatorStateUpgradeV11ToV12,
+        },
+        3: {
+          contract: hostNotificationsIndicatorStateV13,
+          upgradeFromPreviousVersion:
+            hostNotificationsIndicatorStateUpgradeV12ToV13,
         },
       },
       downgradePathsFromLatest: {},
@@ -16054,15 +16066,19 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
     },
     // Every tab. `@1` stays the Work tab alone, without the new sources.
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardGetV20,
           upgradeFromPreviousVersion: hostFactoryDashboardGetUpgradeV10ToV20,
         },
+        1: {
+          contract: hostFactoryDashboardGetV21,
+          upgradeFromPreviousVersion: hostFactoryDashboardGetUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostFactoryDashboardGetDowngradeV20ToV10,
+        1: hostFactoryDashboardGetDowngradeV21ToV10,
       },
     },
   },
@@ -16080,15 +16096,19 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
     },
     // A MAJOR: the request is `.strict()`. `@1` resets the Work tab.
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardResetV20,
           upgradeFromPreviousVersion: hostFactoryDashboardResetUpgradeV10ToV20,
         },
+        1: {
+          contract: hostFactoryDashboardResetV21,
+          upgradeFromPreviousVersion: hostFactoryDashboardResetUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostFactoryDashboardResetDowngradeV20ToV10,
+        1: hostFactoryDashboardResetDowngradeV21ToV10,
       },
     },
   },
@@ -16148,14 +16168,22 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+} as const;
+
+/** The rest of the dashboard's methods, cut once more for TS7056. */
+const HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION = {
   "host.factory.dashboard.edit": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardEditV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFactoryDashboardEditV11,
+          upgradeFromPreviousVersion: hostFactoryDashboardEditUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -16164,11 +16192,15 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
   "host.factory.dashboard.undo": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardUndoV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFactoryDashboardUndoV11,
+          upgradeFromPreviousVersion: hostFactoryDashboardUndoUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -16177,11 +16209,16 @@ const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
   "host.factory.dashboard.request": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostFactoryDashboardRequestV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostFactoryDashboardRequestV11,
+          upgradeFromPreviousVersion:
+            hostFactoryDashboardRequestUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -16659,7 +16696,7 @@ type HostRpcNotificationMethodMap = {
   readonly "host.notifications.indicatorState": {
     readonly degrade: { readonly kind: "unsupported" };
     readonly 1: {
-      readonly latestMinor: 2;
+      readonly latestMinor: 3;
       readonly versions: {
         readonly 0: {
           readonly contract: typeof hostNotificationsIndicatorStateV10;
@@ -16672,6 +16709,10 @@ type HostRpcNotificationMethodMap = {
         readonly 2: {
           readonly contract: typeof hostNotificationsIndicatorStateV12;
           readonly upgradeFromPreviousVersion: typeof hostNotificationsIndicatorStateUpgradeV11ToV12;
+        };
+        readonly 3: {
+          readonly contract: typeof hostNotificationsIndicatorStateV13;
+          readonly upgradeFromPreviousVersion: typeof hostNotificationsIndicatorStateUpgradeV12ToV13;
         };
       };
       readonly downgradePathsFromLatest: Record<never, never>;
@@ -16700,6 +16741,9 @@ type HostRpcBaseMethods = typeof HOST_RPC_REGISTRY_BASE_DEFINITION &
   typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION &
   typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION;
 
+type HostRpcDashboardMethods = typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION &
+  typeof HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION;
+
 type DuplicateHostRpcMethodNames =
   | Extract<
       keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
@@ -16712,6 +16756,10 @@ type DuplicateHostRpcMethodNames =
     >
   | Extract<
       keyof typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
+      keyof typeof HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION
+    >
+  | Extract<
+      keyof HostRpcDashboardMethods,
       | keyof typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION
       | keyof HostRpcEnvironmentRedesignMethods
       | keyof HostRpcEnvironmentMethods
@@ -16840,7 +16888,7 @@ type HostRpcRegistryDefinition = HostRpcBaseMethods &
   typeof HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION &
   typeof HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION &
   typeof HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION &
-  typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION &
+  HostRpcDashboardMethods &
   HostRpcNotificationMethodMap &
   Record<AssertNever<DuplicateHostRpcMethodNames>, never>;
 
@@ -16857,6 +16905,7 @@ const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION,
   ...HOST_RPC_RATE_LIMIT_REGISTRY_DEFINITION,
   ...HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
+  ...HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION,
   ...HOST_RPC_NOTIFICATION_METHODS,
 };
 
@@ -17209,7 +17258,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // released floor (`released-floor.ts`), which is fail-closed on the name set.
   "epic.state.subscribe": {
     1: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         0: {
           contract: epicStateSubscribeV10,
@@ -17237,6 +17286,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         7: { contract: epicStateSubscribeV17 },
         // 1.8's thread rows gain the drawn item a comment is on.
         8: { contract: epicStateSubscribeV18 },
+        // 1.9's tombstones gain optional removal attribution and takeover pointers;
+        // the host strips both for subscribers below 1.9.
+        9: { contract: epicStateSubscribeV19 },
       },
     },
     // `@2` drops the artifact rows and tombstones, which ride
@@ -17285,7 +17337,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -17301,6 +17353,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         4: {
           contract: epicStatusSubscribeV14,
+        },
+        5: {
+          contract: epicStatusSubscribeV15,
         },
       },
     },
@@ -17322,8 +17377,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       // @1.7 ask what saved revisions hold of its earlier documents. @1.8 lets
       // it state what it placed again, and the server refuse such a placing.
       // @1.9 carries the identity guard on the open and adds the
-      // `identityChanged` code that refuses it.
-      latestMinor: 9,
+      // `identityChanged` code that refuses it. @1.10 lets the server name the
+      // earlier documents whose records it could not read.
+      latestMinor: 10,
       versions: {
         0: {
           contract: artifactSubscribeV10,
@@ -17354,6 +17410,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         9: {
           contract: artifactSubscribeV19,
+        },
+        10: {
+          contract: artifactSubscribeV110,
         },
       },
     },
@@ -17446,6 +17505,23 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
+  // Two majors each, and both served: `@1.0` is what the v1.3.0 release
+  // shipped, frozen in `browser/contracts-v1.ts` and addressed by `epicId`;
+  // `@2.0` is the live line in `browser/contracts.ts`, addressed by a scope so
+  // the Start Page can speak for the device's epic-less inventory, and
+  // carrying the placement handoff token, window-bound tabs and the
+  // `attachTab` / `moveTab` frames. A major rather than a minor because the
+  // open request changed shape and the released peer's `.strict()` frame
+  // schemas reject every added field - version-gated emission cannot reach a
+  // client that drops the frame. The GUI feature-detects browser support by
+  // these two NAMES in the host's openAck manifest, so a served major is the
+  // only way to evolve them (`released-stream-surface-compat.test.ts`).
+  "host.browserPreparation.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: browserDesktopControlV10 } },
+    },
+  },
   // A sandbox host's typed egress events (refusals, teardowns, holds,
   // unsupported modes). A new name, so it is implicitly optional: a peer that
   // does not advertise it is "unsupported" for this one feature, and the
@@ -17463,6 +17539,77 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   },
 } as const;
 
+// Keep the browser session contracts in their own literal so declaration
+// emission can retain each version's precise type without hitting TS7056.
+const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
+  "browser.sessions": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: browserSessionsV10,
+        },
+      },
+    },
+    2: {
+      latestMinor: 14,
+      versions: {
+        0: {
+          contract: browserSessionsV20,
+        },
+        1: {
+          contract: browserSessionsV21,
+        },
+        2: {
+          contract: browserSessionsV22,
+        },
+        // Native capture of desktop-app tabs, history navigation, reload and
+        // dialog control. Emitted only at a negotiated 2.3; a sender projects
+        // for a 2.2 peer with `projectBrowserSessions*FrameToV22`.
+        3: {
+          contract: browserSessionsV23,
+        },
+        // Jar-free remote desktop lifecycle readiness, acceptance, and explicit
+        // `openTabOnWindow` placement. Emitted only at a negotiated 2.4; a
+        // sender projects for a 2.3 peer with `projectBrowserSessions*FrameToV23`.
+        4: {
+          contract: browserSessionsV24,
+        },
+        // Explicit "Continue here" / "Continue on phone" (`reopenTabHere`),
+        // `nativePlacement` on tab info and `openedBy` on session info.
+        // Emitted only at a negotiated 2.5; projected down via
+        // `projectBrowserSessions*FrameToV24`.
+        5: {
+          contract: browserSessionsV25,
+        },
+        // Per-account remote-partition cookie write-back. Emitted only at a
+        // negotiated 2.6; a sender projects for a 2.5 or older peer with
+        // `projectBrowserSessionsClientFrameToV25`.
+        6: {
+          contract: browserSessionsV26,
+        },
+        // A witnessed cookie removal carries the removed value's digest, so a
+        // home removes only the copy it ended, and a remote partition's
+        // removal is answered once the home holds it. Emitted only at a
+        // negotiated 2.7; a sender projects for a 2.6 or older peer with
+        // `projectBrowserSessions*FrameToV26`.
+        7: {
+          contract: browserSessionsV27,
+        },
+        8: {
+          contract: browserSessionsV28,
+        },
+        9: { contract: browserSessionsV29 },
+        10: { contract: browserSessionsV210 },
+        11: { contract: browserSessionsV211 },
+        12: { contract: browserSessionsV212 },
+        13: { contract: browserSessionsV213 },
+        14: { contract: browserSessionsV214 },
+      },
+    },
+  },
+} as const;
+
 const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   "browser.screencast": {
     1: {
@@ -17474,7 +17621,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 11,
+      latestMinor: 13,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17502,6 +17649,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         9: { contract: browserScreencastV29 },
         10: { contract: browserScreencastV210 },
         11: { contract: browserScreencastV211 },
+        12: { contract: browserScreencastV212 },
+        13: { contract: browserScreencastV213 },
       },
     },
   },
@@ -17649,6 +17798,24 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
   },
+  // Binary JPEG frames of one desktop-app tab, desktop to host on the local
+  // link. Not a `browser.*` name: that namespace is frozen to its two
+  // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
+  "nativeCapture.open": {
+    1: {
+      latestMinor: 3,
+      versions: {
+        0: {
+          contract: nativeCaptureOpenV10,
+        },
+        1: {
+          contract: nativeCaptureOpenV11,
+        },
+        2: { contract: nativeCaptureOpenV12 },
+        3: { contract: nativeCaptureOpenV13 },
+      },
+    },
+  },
 } as const;
 
 const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
@@ -17780,6 +17947,38 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
     1: {
       latestMinor: 0,
       versions: { 0: { contract: catalogSubscribeV10 } },
+    },
+  },
+  // Additive, post-v1.0.0 OPTIONAL stream method: the account's host registry,
+  // pushed by the viewer's own host instead of fetched by every window. The
+  // rows are the cloud's own `HostListItem`s, so a client keeps the projection
+  // it already runs. A host that predates it never advertises it and the
+  // client's subscription degrades to `unsupported`, whose contract is simply
+  // that the app's 60s `GET /api/v3/hosts` poll remains the directory's only
+  // refresh - one extra read per window, never a missing fleet. Never add it
+  // to the unary released floor - that list is fail-closed on the name set.
+  // @1.1 carries the live registry row (the sandbox fields, and `kind:
+  // sandbox` rows). @1.0 stays installed and FROZEN on the pre-sandbox row;
+  // the host strips the fields and drops sandbox rows for a 1.0 subscriber.
+  "host.hostInventory.subscribe": {
+    1: {
+      latestMinor: 3,
+      versions: {
+        0: {
+          contract: hostInventorySubscribeV10,
+        },
+        1: {
+          contract: hostInventorySubscribeV11,
+        },
+        // @1.2 may carry a team's own computer (`kind: machine`, Tracy Bots
+        // T141); the serving host drops those rows for a 1.1 subscriber.
+        2: {
+          contract: hostInventorySubscribeV12,
+        },
+        3: {
+          contract: hostInventorySubscribeV13,
+        },
+      },
     },
   },
   // Additive, post-v1.0.0 OPTIONAL stream method: the chat-RECORD delta push,
@@ -18060,27 +18259,30 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
+  "drafts.subscribeChanges": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: draftsSubscribeChangesV10 } },
+    },
+  },
 } as const;
 
 // Keep declaration inference below TypeScript's serialization limit without
 // widening any method contract. Each part has its own named inferred type.
 const HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION: typeof HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION &
-  typeof BROWSER_SESSIONS_STREAM_DEFINITION &
-  typeof DESKTOP_MAIN_STREAM_DEFINITION &
+  typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION &
   Record<
     AssertNever<
       | Extract<
           keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION,
-          | keyof typeof BROWSER_SESSIONS_STREAM_DEFINITION
-          | keyof typeof DESKTOP_MAIN_STREAM_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
         >
       | Extract<
-          | keyof typeof BROWSER_SESSIONS_STREAM_DEFINITION
-          | keyof typeof DESKTOP_MAIN_STREAM_DEFINITION,
+          keyof typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION,
           | keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
         >
@@ -18092,8 +18294,7 @@ const HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION: typeof HOST_STREAM_RPC_REGISTRY
     never
   > = {
   ...HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION,
-  ...BROWSER_SESSIONS_STREAM_DEFINITION,
-  ...DESKTOP_MAIN_STREAM_DEFINITION,
+  ...HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION,
 };
@@ -18105,7 +18306,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18410,6 +18611,14 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.70: a secret request answered by the app's own save (`requestSecretSaved`), and the snapshot's `environmentSecretsUsable` (stripped below).
         [CHAT_SUBSCRIBE_SECRET_SAVED_MINOR]: {
           contract: chatSubscribeV170,
+        },
+        // @1.71: a send whose words were spoken on a call (`spoken`), and the same mark on a queued prompt (stripped below in both directions).
+        [CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR]: {
+          contract: chatSubscribeV171,
+        },
+        // @1.72: Focused view's own index (`focused` on the open, `snapshot.focusedIndex`, entries' `focusedClass`; stripped below).
+        [CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR]: {
+          contract: chatSubscribeV172,
         },
       },
     },

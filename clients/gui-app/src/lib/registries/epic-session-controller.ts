@@ -143,7 +143,7 @@ import type {
   OpenEpicStoreHandle,
   PendingChatCreationsRead,
 } from "@/stores/epics/open-epic/store";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
+import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -359,6 +359,7 @@ interface MountedSessionState {
   readonly handle: OpenEpicStoreHandle;
   readonly hostId: string;
   readonly ownerIdentityKey: string | null;
+  readonly hostOwner: string | null;
 }
 
 /**
@@ -401,23 +402,57 @@ type IdentityDiscardCause =
  *    completion the stored side stays `null` for ever, "absent is not a
  *    rotation" holds for ever, and the rotation boundary silently dies.
  */
+interface OwnerIdentityReading {
+  readonly ownerIdentityKey: string | null;
+  readonly ownerIdentityKeyHostId: string | null;
+  readonly hostOwner: string | null;
+  readonly ownerFloorAdmitted: boolean;
+}
+
 function readOwnerIdentityVerdict(
   current: MountedSessionState | null,
-  ownerIdentityKey: string | null,
-  ownerIdentityKeyHostId: string | null,
-  ownerFloorAdmitted: boolean,
+  reading: OwnerIdentityReading,
 ): OwnerIdentityVerdict {
   if (current === null) return OWNER_IDENTITY_STABLE;
+  const {
+    ownerIdentityKey,
+    ownerIdentityKeyHostId,
+    hostOwner,
+    ownerFloorAdmitted,
+  } = reading;
   if (ownerIdentityKeyHostId !== current.hostId) return OWNER_IDENTITY_STABLE;
   // An older host cannot own the session: below the version floor releases it
   // like a rotation does.
   if (!ownerFloorAdmitted) return { kind: "rotated" };
-  if (ownerIdentityKey === null) return OWNER_IDENTITY_STABLE;
+  const completedHostOwner =
+    current.hostOwner === null && hostOwner !== null
+      ? hostOwner
+      : current.hostOwner;
+  if (ownerIdentityKey === null) {
+    return completedHostOwner !== current.hostOwner
+      ? {
+          kind: "completed",
+          session: { ...current, hostOwner: completedHostOwner },
+        }
+      : OWNER_IDENTITY_STABLE;
+  }
   if (current.ownerIdentityKey === null) {
-    return { kind: "completed", session: { ...current, ownerIdentityKey } };
+    return {
+      kind: "completed",
+      session: {
+        ...current,
+        ownerIdentityKey,
+        hostOwner: completedHostOwner,
+      },
+    };
   }
   if (current.ownerIdentityKey === ownerIdentityKey) {
-    return OWNER_IDENTITY_STABLE;
+    return completedHostOwner !== current.hostOwner
+      ? {
+          kind: "completed",
+          session: { ...current, hostOwner: completedHostOwner },
+        }
+      : OWNER_IDENTITY_STABLE;
   }
   return { kind: "rotated" };
 }
@@ -441,6 +476,14 @@ function ownerIdentityKeyForHost(
   ownerIdentityKeyHostId: string | null,
 ): string | null {
   return ownerIdentityKeyHostId === hostId ? ownerIdentityKey : null;
+}
+
+function hostOwnerForHost(
+  hostId: string,
+  hostOwner: string | null,
+  ownerIdentityKeyHostId: string | null,
+): string | null {
+  return ownerIdentityKeyHostId === hostId ? hostOwner : null;
 }
 
 /**
@@ -501,6 +544,7 @@ interface ReconcileInputs {
   readonly mounted: boolean;
   readonly ownerIdentityKey: string | null;
   readonly ownerIdentityKeyHostId: string | null;
+  readonly hostOwner: string | null;
   readonly ownerFloorAdmitted: boolean;
   readonly awaitsHostListing: boolean;
 }
@@ -511,6 +555,7 @@ interface RunInputs {
   readonly targetHostId: string;
   readonly ownerIdentityKey: string | null;
   readonly ownerIdentityKeyHostId: string | null;
+  readonly hostOwner: string | null;
   readonly ownerFloorAdmitted: boolean;
   readonly mounted: boolean;
 }
@@ -582,6 +627,13 @@ interface ControllerEntry {
    * derivation move, a Retry, or the user naming a host.
    */
   seededCreateHost: boolean;
+  /**
+   * The team computer this task moved away from, while the window follows it
+   * to the pool. Not a host anybody asked for: it counts only while the window
+   * would otherwise go to that computer, and once the task is back there the
+   * ordinary automatic return happens. Gone on restart, which asks again.
+   */
+  movedAwayFrom: string | null;
   /** The last peer observed for the create seed, including the pool. */
   lastServingHostId: string | null;
   lastLoggedServingHostId: string | null;
@@ -767,6 +819,13 @@ function readOwnerIdentityKey(
   );
 }
 
+function readHostOwner(
+  client: HostClient<HostRpcRegistry> | null,
+): string | null {
+  const owner = client?.getActiveHost()?.owner ?? null;
+  return owner === null ? null : `${owner.kind}:${owner.id}`;
+}
+
 function readOwnerFloorAdmitted(
   client: HostClient<HostRpcRegistry> | null,
 ): boolean {
@@ -810,6 +869,16 @@ export interface EpicSessionController {
   ): () => void;
   retry(epicId: string): void;
   openOnOriginalHost(epicId: string): void;
+  /**
+   * The task moved away from the computer `fromHostId`, which refuses it now:
+   * the window goes on through the pool. `false` when it is not on its way to
+   * that computer, or could not leave it.
+   */
+  followMovedTask(epicId: string, fromHostId: string): boolean;
+  /** The task is back: the window returns as it does after an outage. */
+  movedTaskIsBack(epicId: string): void;
+  /** The computer the task moved away from, while the window follows it. */
+  readMovedAwayFrom(epicId: string): string | null;
   /**
    * The host this window holds the epic on: its live session's host, or,
    * with none live, the host its entry targets (a create or original-host
@@ -1474,12 +1543,75 @@ function createEpicSessionController(): EpicSessionController {
       entry.run?.hasPendingSuccessor() === true
     )
       next = { ...next, successorPending: true };
+    if (
+      next.kind === "failed" &&
+      next.targetHostId === POOL_HOST_ID &&
+      isFollowingMovedTask(entry)
+    ) {
+      stopFollowingMovedTask(entry);
+      return;
+    }
     if (!showsUnserved(next)) stopUnservedLifts(entry);
     // Idempotent by value: a run re-presents on every pass, and a fresh object
     // per pass would wake every subscriber for nothing.
     if (presentationEquals(entry.presentation, next)) return;
     entry.presentation = next;
     publishSnapshots(entry);
+  }
+
+  // ── A task that moved away from its computer ──────────────────────────────
+
+  /** The registry keeps the words of a task that is being followed. */
+  function setMovedAwayFrom(
+    entry: ControllerEntry,
+    hostId: string | null,
+  ): void {
+    entry.movedAwayFrom = hostId;
+    if (hostId === null) registry.followedEpics.delete(entry.epicId);
+    else registry.followedEpics.add(entry.epicId);
+  }
+
+  /** The window still shows the old computer's session, words included. */
+  function isFollowingMovedTask(entry: ControllerEntry): boolean {
+    return (
+      entry.movedAwayFrom !== null &&
+      entry.session?.hostId === entry.movedAwayFrom
+    );
+  }
+
+  /**
+   * The pool did not take the window over. It stays as it was, on the old
+   * computer's session, without a failure card: the next question about the
+   * move tries again.
+   */
+  function stopFollowingMovedTask(entry: ControllerEntry): void {
+    setMovedAwayFrom(entry, null);
+    entry.poolRetry = null;
+    emit();
+    requestReconcile(entry.epicId);
+  }
+
+  function followMovedTask(epicId: string, fromHostId: string): boolean {
+    const entry = entries.get(epicId);
+    if (entry === undefined || readChosenHostId(entry) !== fromHostId)
+      return false;
+    setMovedAwayFrom(entry, fromHostId);
+    emit();
+    requestReconcile(epicId);
+    return entries.get(epicId)?.movedAwayFrom === fromHostId;
+  }
+
+  function movedTaskIsBack(epicId: string): void {
+    const entry = entries.get(epicId);
+    if (entry === undefined || entry.movedAwayFrom === null) return;
+    setMovedAwayFrom(entry, null);
+    // The seed named the create race's host; a return is the ordinary one.
+    if (entry.seededCreateHost) {
+      entry.seededCreateHost = false;
+      entry.requestedHostId = null;
+    }
+    emit();
+    requestReconcile(epicId);
   }
 
   // ── Environment, selection and identity ───────────────────────────────────
@@ -1761,6 +1893,7 @@ function createEpicSessionController(): EpicSessionController {
       clearAutomaticReturn(entry);
       entry.requestedHostId = null;
       entry.seededCreateHost = false;
+      setMovedAwayFrom(entry, null);
       entry.poolRetry = null;
       resetDesktopMemberships(entry, true);
       if (!surfaceIsSeen(entry.epicId)) suspend(entry);
@@ -1823,6 +1956,7 @@ function createEpicSessionController(): EpicSessionController {
       constructionFailed: false,
       requestedHostId,
       seededCreateHost: requestedHostId !== null,
+      movedAwayFrom: null,
       lastServingHostId: servingHostId,
       lastLoggedServingHostId: servingHostId,
       originalHostId: null,
@@ -1969,6 +2103,14 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   function readTargetHostId(entry: ControllerEntry): string | null {
+    const chosen = readChosenHostId(entry);
+    return chosen !== null && chosen === entry.movedAwayFrom
+      ? POOL_HOST_ID
+      : chosen;
+  }
+
+  /** The host the window goes to by request or selection, moved task or not. */
+  function readChosenHostId(entry: ControllerEntry): string | null {
     const selection = useSelectionAuthorityStore.getState();
     return (
       entry.requestedHostId ??
@@ -2008,6 +2150,7 @@ function createEpicSessionController(): EpicSessionController {
   function leave(entry: ControllerEntry): void {
     retireNewTaskOpening(entry.epicId);
     entries.delete(entry.epicId);
+    setMovedAwayFrom(entry, null);
     detachWriteThroughs(entry);
     detachArtifactIndex(entry);
     stopUnservedLifts(entry);
@@ -2314,6 +2457,7 @@ function createEpicSessionController(): EpicSessionController {
       // with the host the reading DESCRIBES, so the two cannot drift.
       ownerIdentityKey: readOwnerIdentityKey(entry.sessionHostClient),
       ownerIdentityKeyHostId: sessionOrTargetHostId,
+      hostOwner: readHostOwner(entry.sessionHostClient),
       ownerFloorAdmitted: readOwnerFloorAdmitted(entry.sessionHostClient),
       awaitsHostListing:
         entry.session === null && awaitsHostListing(targetHostId),
@@ -2502,6 +2646,7 @@ function createEpicSessionController(): EpicSessionController {
             targetHostId: inputs.targetHostId,
             ownerIdentityKey: inputs.ownerIdentityKey,
             ownerIdentityKeyHostId: inputs.ownerIdentityKeyHostId,
+            hostOwner: inputs.hostOwner,
             ownerFloorAdmitted: inputs.ownerFloorAdmitted,
             mounted: inputs.mounted,
           });
@@ -2512,6 +2657,12 @@ function createEpicSessionController(): EpicSessionController {
           entry.session?.handle.refreshDisplayedWriterAuthority?.();
         }
       }
+    } else {
+      const verdict = readOwnerIdentityVerdict(entry.session, inputs);
+      // Filled in on the same object: a move that is running knows the session
+      // it leaves by reference, and would throw its successor away.
+      if (verdict.kind === "completed" && entry.session !== null)
+        Object.assign(entry.session, verdict.session);
     }
     settleDemand(entry);
     restampHostClient(entry);
@@ -2753,6 +2904,7 @@ function createEpicSessionController(): EpicSessionController {
     entry: ControllerEntry,
     current: MountedSessionState,
     cause: IdentityDiscardCause,
+    nextHostOwner: string | null,
   ): void {
     appLogger.info("[epic-session] session discarded for an identity change", {
       epicId: entry.epicId,
@@ -2763,9 +2915,11 @@ function createEpicSessionController(): EpicSessionController {
       registry.releaseForSignOut(entry.epicId, "discard", null);
       return;
     }
+    const sameHostOwner = current.hostOwner === nextHostOwner;
     registry.releaseForRetryRebuild(entry.epicId, "keep", {
       hostStamp: current.hostId,
       ownerIdentityKey: current.ownerIdentityKey,
+      ...(sameHostOwner ? { keepsBodyCarrySource: true as const } : {}),
     });
   }
 
@@ -2843,6 +2997,11 @@ function createEpicSessionController(): EpicSessionController {
         inputs.ownerIdentityKey,
         inputs.ownerIdentityKeyHostId,
       ),
+      hostOwner: hostOwnerForHost(
+        stampedHostId,
+        inputs.hostOwner,
+        inputs.ownerIdentityKeyHostId,
+      ),
     };
     setMountedSession(entry, nextSession);
     watchSessionReplacement(entry, nextSession);
@@ -2903,12 +3062,7 @@ function createEpicSessionController(): EpicSessionController {
     entry: ControllerEntry,
     inputs: RunInputs,
   ): MountedSessionState | null {
-    const verdict = readOwnerIdentityVerdict(
-      entry.session,
-      inputs.ownerIdentityKey,
-      inputs.ownerIdentityKeyHostId,
-      inputs.ownerFloorAdmitted,
-    );
+    const verdict = readOwnerIdentityVerdict(entry.session, inputs);
     if (verdict.kind === "completed") {
       // A write, not a terminal arm: control continues to the host
       // comparison in this same run. Honest by construction - the verdict is
@@ -2928,7 +3082,12 @@ function createEpicSessionController(): EpicSessionController {
     } else if (!inputs.ownerFloorAdmitted) {
       cause = "below-version-floor";
     }
-    discardForIdentityChange(entry, current, cause);
+    const nextHostOwner = hostOwnerForHost(
+      current.hostId,
+      inputs.hostOwner,
+      inputs.ownerIdentityKeyHostId,
+    );
+    discardForIdentityChange(entry, current, cause, nextHostOwner);
     return null;
   }
 
@@ -3254,7 +3413,12 @@ function createEpicSessionController(): EpicSessionController {
   ): void {
     const { entry, run, current, inputs } = args;
     const { epicId } = entry;
-    const { targetHostId, ownerIdentityKey, ownerIdentityKeyHostId } = inputs;
+    const {
+      targetHostId,
+      ownerIdentityKey,
+      ownerIdentityKeyHostId,
+      hostOwner,
+    } = inputs;
     const restartingComputer =
       args.replacingHost !== null && args.replacingHost !== POOL_HOST_ID;
     const poolRetry = targetHostId === POOL_HOST_ID ? entry.poolRetry : null;
@@ -3663,6 +3827,11 @@ function createEpicSessionController(): EpicSessionController {
           ownerIdentityKey,
           ownerIdentityKeyHostId,
         ),
+        hostOwner: hostOwnerForHost(
+          stampedHostId,
+          hostOwner,
+          ownerIdentityKeyHostId,
+        ),
       };
       setMountedSession(entry, nextSession);
       entry.published = winner;
@@ -3901,6 +4070,22 @@ function createEpicSessionController(): EpicSessionController {
       return true;
     }
 
+    function installRevokedCandidate(): boolean {
+      // The rights can lag right after a move, so a refusal is no verdict on
+      // the words the old computer's session still holds.
+      if (
+        targetHostId === POOL_HOST_ID &&
+        nextHandle.store.getState().epicDeleted === null &&
+        isFollowingMovedTask(entry)
+      ) {
+        stopFollowingMovedTask(entry);
+        return false;
+      }
+      if (!refusedOwnComputerTask()) return true;
+      holdUnserved("computer");
+      return false;
+    }
+
     function candidateReady(): boolean {
       const state = nextHandle.store.getState();
       // A session that proves the task gone is installed, first open or
@@ -3908,11 +4093,7 @@ function createEpicSessionController(): EpicSessionController {
       // coordinator closes the tab. Presenting it "failed" offered a Retry
       // that meets the same verdict. A refusal of the owner's own computer's
       // task is held instead (`refusedOwnComputerTask`).
-      if (candidateRevoked()) {
-        if (!refusedOwnComputerTask()) return true;
-        holdUnserved("computer");
-        return false;
-      }
+      if (candidateRevoked()) return installRevokedCandidate();
       if (replaceLostPoolWinner()) return false;
       if (showsConversion(nextHandle, current)) return true;
       if (targetHostId !== POOL_HOST_ID && !restartingComputer) {
@@ -4046,6 +4227,7 @@ function createEpicSessionController(): EpicSessionController {
           ownerIdentityKey,
           ownerIdentityKeyHostId,
         ),
+        hostOwner: hostOwnerForHost(hostId, hostOwner, ownerIdentityKeyHostId),
       };
       setMountedSession(entry, nextSession);
       entry.published = nextHandle;
@@ -4492,6 +4674,9 @@ function createEpicSessionController(): EpicSessionController {
     },
     retry,
     openOnOriginalHost,
+    followMovedTask,
+    movedTaskIsBack,
+    readMovedAwayFrom: (epicId) => entries.get(epicId)?.movedAwayFrom ?? null,
     openStatusTransport: (hostId) => environment?.openTransport(hostId) ?? null,
     readEpicHostId: (epicId) => {
       const entry = entries.get(epicId);
@@ -4559,6 +4744,7 @@ function createEpicSessionController(): EpicSessionController {
       surfaces.clear();
       refusedReleases.clear();
       registry.owedWrites.clear();
+      registry.followedEpics.clear();
       pendingReconcile.clear();
       reconcileAllPending = false;
       authEpoch += 1;

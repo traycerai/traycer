@@ -25,6 +25,14 @@
  * page of nothing but held messages is paged past on the reader's press like
  * any other.
  */
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  chatQueryFence,
+  currentChatStream,
+  useChatTranscriptRequester,
+  type ChatReadPeer,
+} from "./use-chat-locate-row";
 import { useMemo, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -44,6 +52,7 @@ import {
   type ChatFindIndexHit,
   type ChatFindSearch,
 } from "@/components/chat/chat-find-index";
+import { useCourierNames } from "@/components/courier/use-courier-names";
 import { CHAT_SEARCH_QUERY_OPTIONS } from "@/hooks/chats/use-chat-search-query";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -57,6 +66,7 @@ type ChatFindIndexPages =
   | { readonly kind: "idle" }
   | { readonly kind: "loading" }
   | { readonly kind: "failed" }
+  | { readonly kind: "restart" }
   | {
       readonly kind: "ready";
       readonly hits: ReadonlyArray<ChatFindIndexHit>;
@@ -91,14 +101,30 @@ function combineChatFindIndexPages(
   };
 }
 
+// A continuation can reach a newer served head before its index frame
+// reaches this tile. Its empty restart reply belongs to neither page set.
+function combinePoolFindPages(
+  results: Array<UseQueryResult<ChatFindResponse, HostRpcError>>,
+): ChatFindIndexPages {
+  if (
+    results.some(
+      ({ data }) =>
+        data?.hits.length === 0 && data.nextCursor?.startsWith("restart."),
+    )
+  )
+    return { kind: "restart" };
+  return combineChatFindIndexPages(results);
+}
+
 interface IndexWalk {
+  readonly restarted: boolean;
   /** The request the cursors were issued for; any other starts over. */
   readonly key: string | null;
   readonly cursors: ReadonlyArray<string>;
 }
 
 const NO_CURSORS: ReadonlyArray<string> = [];
-const NO_WALK: IndexWalk = { key: null, cursors: NO_CURSORS };
+const NO_WALK: IndexWalk = { restarted: false, key: null, cursors: NO_CURSORS };
 
 /** Whether the host is worth asking: past the protocol's cap it refuses. */
 function askable(search: ChatFindSearch): boolean {
@@ -126,31 +152,75 @@ function nextIndexCursor(
   return cursors.length + 1 < upTo ? cursor : null;
 }
 
-export function useChatFindIndexHits(args: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly hostId: string | null;
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly corpus: ChatFindCorpus;
-  /** `null` while there is nothing to ask: no query, or nothing unhydrated. */
-  readonly demand: ChatFindIndexDemand | null;
-}): ChatFindIndexAnswer {
-  const { chatId, client, corpus, demand, epicId, hostId } = args;
+export function useChatFindIndexHits(
+  args: Pick<ChatReadPeer, "poolStream"> & {
+    readonly client: HostClient<HostRpcRegistry> | null;
+    readonly hostId: string | null;
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly corpus: ChatFindCorpus;
+    readonly drawsNames: boolean;
+    /** `null` while there is nothing to ask: no query, or nothing unhydrated. */
+    readonly demand: ChatFindIndexDemand | null;
+  },
+): ChatFindIndexAnswer {
+  const { chatId, corpus, demand, drawsNames, epicId, poolStream } = args;
+  const hostId = poolStream === undefined ? args.hostId : POOL_HOST_ID;
+  const client = useChatTranscriptRequester(args);
+  const fence = chatQueryFence(poolStream);
   const served = useHostMethodSupport(hostId, "chat.find") === true;
   const { canExecute } = useReactiveHostReadiness(client);
   const search = demand === null ? null : demand.search;
+  const readNames = useCourierNames();
   const base = useMemo<ChatFindBaseRequest | null>(
     () =>
-      search === null || !served || !canExecute || !askable(search)
+      search === null ||
+      !fence.open ||
+      !served ||
+      !canExecute ||
+      !askable(search)
         ? null
-        : { epicId, chatId, corpus, ...search },
-    [canExecute, chatId, corpus, epicId, search, served],
+        : {
+            epicId,
+            chatId,
+            corpus,
+            ...search,
+            ids: drawsNames ? readNames().idsNamed(search) : [],
+          },
+    [
+      canExecute,
+      chatId,
+      corpus,
+      drawsNames,
+      epicId,
+      fence.open,
+      readNames,
+      search,
+      served,
+    ],
   );
 
-  // The host is part of the walk's identity: a cursor is the answering host's.
-  const walkKey = base === null ? null : JSON.stringify([hostId, base]);
+  // A pool reconnect can open a different published head. Neither a cursor
+  // nor a still-fresh page belongs to the new subscription.
+  const streamKey =
+    poolStream === undefined ? undefined : JSON.stringify(fence.identity);
+  const walkKey =
+    base === null ? null : JSON.stringify([hostId, streamKey, base]);
   const [walk, setWalk] = useState<IndexWalk>(NO_WALK);
+  const restarted = walk.key === walkKey && walk.restarted;
+  const poolWalk = restarted
+    ? JSON.stringify([streamKey, "restart"])
+    : streamKey;
   const cursors = walk.key === walkKey ? walk.cursors : NO_CURSORS;
+  const dispatchSignal = useMemo(
+    () =>
+      poolStream === undefined
+        ? undefined
+        : guardHostDispatch(new AbortController().signal, () =>
+            currentChatStream(poolStream),
+          ),
+    [poolStream],
+  );
   const pages = useHostQueries<
     HostRpcRegistry,
     "chat.find",
@@ -162,11 +232,16 @@ export function useChatFindIndexHits(args: {
         ? []
         : [null, ...cursors].map((cursor) => ({
             method: "chat.find" as const,
+            ...(dispatchSignal === undefined ? {} : { dispatchSignal }),
             params: { ...base, cursor, limit: CHAT_FIND_MAX_PAGE_SIZE },
           })),
-    cacheKeyIdentity: undefined,
+    cacheKeyIdentity: poolWalk,
+    ...fence.dispatchGuard,
     options: CHAT_SEARCH_QUERY_OPTIONS,
-    combine: combineChatFindIndexPages,
+    combine:
+      poolStream === undefined
+        ? combineChatFindIndexPages
+        : combinePoolFindPages,
   });
   // React's "adjust state during render" idiom: the walk settles in one
   // extra pass.
@@ -175,20 +250,27 @@ export function useChatFindIndexHits(args: {
     cursors,
     Math.min(demand === null ? 1 : demand.pages, CHAT_FIND_INDEX_MAX_PAGES),
   );
-  if (next !== null) setWalk({ key: walkKey, cursors: [...cursors, next] });
+  // One restart per checked window. If the head moves again, use the
+  // loaded scan until the index update gives the walk a fresh identity.
+  if (pages.kind === "restart" && !restarted)
+    setWalk({ key: walkKey, restarted: true, cursors: NO_CURSORS });
+  if (next !== null)
+    setWalk({ key: walkKey, restarted, cursors: [...cursors, next] });
 
   return useMemo<ChatFindIndexAnswer>(() => {
     if (search === null) return CHAT_FIND_INDEX_ABSENT;
-    if (pages.kind === "loading") return { kind: "pending", search };
+    const identity = poolWalk === undefined ? {} : { poolWalk };
+    if (pages.kind === "loading")
+      return { kind: "pending", search, ...identity };
     if (pages.kind !== "ready") return CHAT_FIND_INDEX_ABSENT;
     return {
       kind: "ready",
       search,
-      corpus,
+      ...identity,
       hits: pages.hits,
       pages: pages.pagesRead,
       more: pages.loadingMore || pages.nextCursor !== null,
       loadingMore: pages.loadingMore,
     };
-  }, [corpus, pages, search]);
+  }, [pages, search, poolWalk]);
 }

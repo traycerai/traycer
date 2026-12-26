@@ -241,15 +241,30 @@ vi.mock("@/hooks/host/use-effective-host-id", async () => {
     useDerivedEffectiveHostId: () => support.HOST_ID,
   };
 });
+// How often a mounted reader of the team list was switched off after it had
+// been on. Switched on again, the real query would read at once, also within
+// the pause it keeps after a failure.
+const teamList = vi.hoisted(() => ({ switchedOff: 0 }));
 vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const support = await import("./chat-tile-evicted-send-mock-state");
+  const { useEffect } = await import("react");
   return {
-    useEnvironmentListQuery: () => ({
-      data: support.environmentListTestState.data,
-      error: null,
-      isError: false,
-      refetch: () => Promise.resolve(),
-    }),
+    useEnvironmentListQuery: (
+      enabled: boolean | "personal" | "history" | "at-once",
+    ) => {
+      useEffect(() => {
+        if (enabled === false) return undefined;
+        return () => {
+          teamList.switchedOff += 1;
+        };
+      }, [enabled]);
+      return {
+        data: support.environmentListTestState.data,
+        error: null,
+        isError: false,
+        refetch: () => Promise.resolve(),
+      };
+    },
   };
 });
 
@@ -1550,4 +1565,21 @@ describe("the folders row over the cloud's copy of a chat", () => {
       ).toBeNull();
     },
   );
+});
+
+describe("the list of the person's teams", () => {
+  it("stays switched on when a mounted chat leaves its rest", async () => {
+    const { mounted } = await openChat({
+      serving: AT_REST,
+      messages: [],
+      snapshotMessages: [],
+      poolHandlers: {},
+      computerHandlers: null,
+    });
+    teamList.switchedOff = 0;
+
+    await servingMovesTo(mounted, OWNER_LIVE, POOL_VIEWER_ACCESS);
+
+    expect(teamList.switchedOff).toBe(0);
+  });
 });

@@ -6,7 +6,7 @@ import {
   INTERVIEW_TONE,
   type IndicatorTone,
 } from "@/components/notifications/notification-indicator-tones";
-import { StatusGlyph } from "@/components/notifications/status-glyph";
+import { StatusDot } from "@/components/notifications/status-dot";
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import type { ChatDescendantStatusKind } from "./use-chat-archive-hidden-ids";
 
@@ -29,9 +29,9 @@ export function ChatRowIdleTime(props: {
   );
 }
 
-// Glyph and color come from the shared notification tones so a nested status
-// cannot drift from a row's own icon; "running" and "background" stay local
-// because they are activity tiers, not notification states.
+// The tone each nested status takes its dot's colour from; "running" and
+// "background" stay local because they are activity tiers, not notification
+// states.
 const CHAT_DESCENDANT_STATUS_TONES: Record<
   Exclude<ChatDescendantStatusKind, "running" | "background">,
   IndicatorTone
@@ -44,22 +44,22 @@ const CHAT_DESCENDANT_STATUS_TONES: Record<
 };
 
 /**
- * A status kind's glyph, the shared `StatusGlyph`: each row of the side
- * strip's live agents list (D9).
+ * A status kind's dot, the shared `StatusDot` in the box the row's other
+ * leading marks take: each row of the side strip's live agents list (D9).
  */
-export function NestedChatStatusGlyph(props: {
+export function NestedChatStatusDot(props: {
   readonly kind: ChatDescendantStatusKind;
 }): ReactNode {
   return (
-    <StatusGlyph
-      status={
-        props.kind === "running" || props.kind === "background"
-          ? props.kind
-          : CHAT_DESCENDANT_STATUS_TONES[props.kind]
-      }
-      className="size-3.5"
-      testId={undefined}
-      label={null}
-    />
+    <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
+      <StatusDot
+        status={
+          props.kind === "running" || props.kind === "background"
+            ? props.kind
+            : CHAT_DESCENDANT_STATUS_TONES[props.kind]
+        }
+        testId={undefined}
+      />
+    </span>
   );
 }

@@ -35,8 +35,21 @@ import {
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tileModalView } from "@/stores/epics/canvas/tile-modal";
 import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 import type { BrowserSessionsState } from "@/components/epic-canvas/renderers/browser-sessions-context";
+
+/** The task a case makes the person's assistant task; `null` for none. */
+const assistantTask = vi.hoisted((): { epicId: string | null } => ({
+  epicId: null,
+}));
+
+vi.mock("@/hooks/epic/use-is-assistant-task", () => ({
+  useAssistantTaskId: () => assistantTask.epicId,
+  readAssistantTaskId: () => assistantTask.epicId,
+  useIsAssistantTask: (epicId: string | null) =>
+    epicId !== null && epicId === assistantTask.epicId,
+}));
 
 /** The jsdom setup file's coreless worker, put back in `afterEach`. */
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
@@ -210,6 +223,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useRemoteSessionPollReadiness: () => false,
+  isListedHostOffline: () => false,
   useHostReachability: (hostId: string) => {
     return { status: "reachable" as const, hostLabel: hostId };
   },
@@ -307,6 +321,7 @@ export const INSTANCE = "pending-instance";
 export const TITLE = "Pending agent";
 export const OTHER_OWNER = "other-owner";
 const SPEC = "pending-spec";
+const BOT = "pending-bot";
 export const MISMATCH =
   "Another agent in this task shares this one's id, so it could not be opened safely. Try opening it from the list again.";
 const settleSession = () => Promise.resolve("settled");
@@ -488,6 +503,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  assistantTask.epicId = null;
   __resetChatOpenExpectationsForTests();
   resetNegotiatedManifests();
   resetNegotiatedStreamVersions();
@@ -556,17 +572,29 @@ export function chatTiles(): Array<[string, string | undefined]> {
   );
 }
 
+/** From here the task is the person's assistant task, or no task is. */
+export function makeAssistantTask(epicId: string | null): void {
+  assistantTask.epicId = epicId;
+}
+
+/** The agent a lookup of the chat's public id names. */
+export const PENDING_AGENT = referencedAgent({
+  taskId: TASK,
+  chatId: CHAT,
+  publicId: AGENT_ID,
+  ownerHostId: HOST,
+  ownerUserId: OWNER,
+  title: TITLE,
+});
+
 type TileState = "loaded" | "loading" | "reconnecting";
 
 /**
- * The chat's tile mounted live in `TARGET`, in the state asked for, then hidden:
- * behind a spec in the same pane, or in a header retained behind another. The
- * chip is rendered beside it. The host answers no lookup unless `answers`.
+ * The app over the task, `TARGET` in front with the tiles `seed` puts in it,
+ * once the task's stream has opened. A chat is loading until `state` says
+ * otherwise.
  */
-export async function mountHiddenTile(input: {
-  readonly state: TileState;
-  readonly behind: "pane" | "header";
-}) {
+async function mountApp(state: TileState, seed: () => void) {
   const chatStreams: ChatStreamCallbacks[] = [];
   const taskStreams: string[] = [];
   __setEpicRuntimeWorkerFactoryForTests(() =>
@@ -578,7 +606,7 @@ export async function mountHiddenTile(input: {
     if (chatId === CHAT) chatStreams.push(callbacks);
     queueMicrotask(() => {
       callbacks.onConnectionStatus("open", null, null, null);
-      if (chatId === CHAT && input.state !== "loading") {
+      if (chatId === CHAT && state !== "loading") {
         snapshot(callbacks, OWNER);
       }
     });
@@ -593,7 +621,7 @@ export async function mountHiddenTile(input: {
     };
   });
   openHeader(TARGET, TASK);
-  tile();
+  seed();
 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -638,6 +666,19 @@ export async function mountHiddenTile(input: {
   );
   const handle = __getOpenEpicRegistryForTests().get(TASK);
   if (handle === null) throw new Error("no task session");
+  return { app, view, handle, chatStreams };
+}
+
+/**
+ * The chat's tile mounted live in `TARGET`, in the state asked for, then hidden:
+ * behind a spec in the same pane, or in a header retained behind another. The
+ * chip is rendered beside it. The host answers no lookup unless `answers`.
+ */
+export async function mountHiddenTile(input: {
+  readonly state: TileState;
+  readonly behind: "pane" | "header";
+}) {
+  const { app, view, handle, chatStreams } = await mountApp(input.state, tile);
   act(() => {
     handle.store.setState({
       chats: {
@@ -678,15 +719,71 @@ export async function mountHiddenTile(input: {
   return { chip, handle, stream, chatStreams };
 }
 
+/**
+ * The task as the assistant's screen, its bot's chat under a modal that shows
+ * the worker's chat, still loading.
+ */
+export async function mountModalTile() {
+  makeAssistantTask(TASK);
+  const { handle, chatStreams } = await mountApp("loading", () => undefined);
+  const worker = {
+    ...chatProjection(CHAT, TITLE),
+    userId: OWNER,
+    hostId: HOST,
+  };
+  act(() => {
+    handle.store.setState({
+      chats: {
+        allIds: [BOT, CHAT],
+        byId: {
+          [BOT]: {
+            ...chatProjection(BOT, "Tracy"),
+            chatKind: "bot",
+            userId: OWNER,
+            hostId: HOST,
+          },
+          [CHAT]: { ...worker, parentId: BOT, parentKind: "chat" },
+        },
+      },
+    });
+  });
+  listAs(handle, AGENT_ID);
+  act(() => {
+    useEpicCanvasStore.getState().placeTileInModalFromSource(
+      TARGET,
+      makeOpenableNodeRef({
+        type: "chat",
+        instanceId: INSTANCE,
+        id: CHAT,
+        hostId: HOST,
+        name: TITLE,
+      }),
+      "direct_ui",
+      undefined,
+    );
+  });
+  await waitFor(() => expect(chatStreams).toHaveLength(1));
+  const instanceId = tileModalView(
+    useEpicCanvasStore.getState().modalCanvasByTabId[TARGET],
+  )?.tile.instanceId;
+  if (instanceId === undefined) throw new Error("no modal is open");
+  return { handle, stream: chatStreams[0], instanceId };
+}
+
+/** The stream opens and sends its current baseline, showing `owner`. */
+export function sendBaseline(stream: ChatStreamCallbacks, owner: string): void {
+  act(() => {
+    stream.onConnectionStatus("open", null, null, null);
+    snapshot(stream, owner);
+  });
+}
+
 /** The tile's stream delivers its current baseline, showing `owner`. */
 export async function baselineArrives(
   stream: ChatStreamCallbacks,
   owner: string,
 ): Promise<void> {
-  act(() => {
-    stream.onConnectionStatus("open", null, null, null);
-    snapshot(stream, owner);
-  });
+  sendBaseline(stream, owner);
   await waitFor(() => expect(readOwner()).toBe(owner));
 }
 

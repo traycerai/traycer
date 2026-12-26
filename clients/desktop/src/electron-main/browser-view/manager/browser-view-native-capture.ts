@@ -308,6 +308,7 @@ export class BrowserViewNativeCapture {
               trigger(entry, clientX, clientY, issuedAt, refusal),
           );
         }
+        debugSession.setDrawnHold(() => this.options.drawing.hold(entry));
         releaseTouchZoom = debugSession.subscribeTouchZoom({
           pageScale: (pageScaleFactor, ended) => {
             this.observeGuestScroll(entry, ended ? "end" : "update");

@@ -1296,7 +1296,10 @@ const restyleExemptions = [
     // its glyph stays legible over the wrapped text underneath; and
     // `@max-[30rem]:px-0` folds a row's stop control to an icon when its
     // CONTAINER narrows, which no size can be conditional on.
-    files: ["src/components/layout/shell/mobile-nav-drawer.tsx"],
+    files: [
+      "src/components/layout/shell/mobile-nav-drawer.tsx",
+      "src/components/layout/shell/sidebar-task-history.tsx",
+    ],
     contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
   },
   {
@@ -3345,6 +3348,34 @@ export default tseslint.config(
       "shadcn/no-arbitrary-values": [
         "error",
         { allow: [...sanctionedArbitraryValues, "size-[44px]"] },
+      ],
+    },
+  },
+  {
+    // The small controls in the phone's panels each take a tap within a REAL
+    // 44px at every root font size, and the computer list's heading keeps
+    // clear of one or two of them.
+    files: [
+      "src/components/epic-canvas/git-diff/diff-tab-toolbar.tsx",
+      "src/components/home/host-workspace-selector/recent-workspaces-section.tsx",
+      "src/components/layout/header/rate-limit-popover.tsx",
+      "src/components/resources/resource-monitor-popover.tsx",
+      "src/components/settings/host-scope/host-choice-list.tsx",
+      "src/components/settings/host-scope/host-refresh-buttons.tsx",
+      "src/components/settings/panels/shell/shell-program-combobox.tsx",
+      "src/components/ui/label.tsx",
+    ],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        {
+          allow: [
+            ...sanctionedArbitraryValues,
+            "*-[44px]",
+            "pe-[48px]",
+            "pe-[92px]",
+          ],
+        },
       ],
     },
   },

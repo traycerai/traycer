@@ -228,8 +228,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 37 binds a task-authorized state line to the status subscription
  * cycle that selected it.
+ *
+ * Version 38 adds `taskStateSelectionSupported` to the bootstrap, the page's
+ * answer for the worker's lane selection.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 37;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 38;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -354,6 +357,16 @@ export interface RuntimeWorkerBootstrap {
    * of log lines that are otherwise indistinguishable.
    */
   readonly windowLabel: string;
+  /**
+   * Whether the page offers the task state stream that carries no artifact
+   * rows. The reader is the worker's lane selection, which asks the status
+   * stream for its selection proof only when this is true.
+   *
+   * Handed over rather than computed in the worker: the answer needs the list
+   * of every host method, and importing that list would more than double the
+   * code each task's worker loads before it can answer.
+   */
+  readonly taskStateSelectionSupported: boolean;
 }
 
 export interface RuntimeWorkerLogEntry {
@@ -1367,9 +1380,22 @@ export interface RuntimeWorkerCallMap {
       readonly docGuid: string;
       readonly generation: number;
       readonly update: Uint8Array | null;
+      /**
+       * `update` as the edits it was joined from, in their order. The body's
+       * queue sends them apart where one write would be too large.
+       */
+      readonly parts?: readonly Uint8Array[];
       readonly seedSnapshot: Uint8Array;
       /** What `update` places of earlier documents, when that can be said. */
       readonly placed?: ArtifactPlacing;
+      /**
+       * What the parts up to and including `part` place of earlier documents:
+       * stated with a write that ends there while later parts still wait.
+       */
+      readonly placedThrough?: readonly {
+        readonly part: number;
+        readonly placed: ArtifactPlacing;
+      }[];
     } & (
       | { readonly admission?: undefined; readonly attemptId?: undefined }
       | {
@@ -1420,7 +1446,15 @@ export interface RuntimeWorkerCallMap {
       readonly docGuid: string;
       readonly sessions: readonly string[];
     };
-    readonly response: { readonly records: readonly ArtifactSeedCoverage[] };
+    readonly response: {
+      readonly records: readonly ArtifactSeedCoverage[];
+      /** Set when at least one asked document came back `unread` with `askAgain: true`. */
+      readonly askAgain?: true;
+      /** Set when the answer contained an entry this app could not read. */
+      readonly unreadableEntry?: true;
+      /** Set when a `@1.10` server answered without naming an asked document. */
+      readonly missingAsked?: true;
+    };
   };
   readonly "body/read-carry": {
     readonly request: {
@@ -2522,7 +2556,14 @@ export const CALL_RESPONSE_PARSERS: {
       const record = artifactSeedCoverageSchema.safeParse(entry);
       return record.success ? [record.data] : [];
     });
-    return { records };
+    return {
+      records,
+      ...(value.askAgain === true ? { askAgain: true as const } : {}),
+      ...(value.unreadableEntry === true
+        ? { unreadableEntry: true as const }
+        : {}),
+      ...(value.missingAsked === true ? { missingAsked: true as const } : {}),
+    };
   },
   "body/pause-sending": (value) => (isRecord(value) ? {} : null),
   "body/read-carry": (value) => {

@@ -14,7 +14,9 @@ import {
 import {
   InvalidMarkdownRevisionError,
   markdownRevisionManifestSchema,
+  markdownRevisionScalarsAsStoredSchema,
   markdownRevisionScalarsSchema,
+  withoutStoredAssignee,
   type MarkdownRevisionManifest,
   type MarkdownRevisionScalars,
 } from "./markdown-revision";
@@ -197,11 +199,14 @@ export function readMarkdownRevisionProjection(
     reader.take(',"markdown":');
     reader.stringTo(visitor.markdown);
     reader.take(',"scalars":');
-    const scalars = checked(reader.value(), markdownRevisionScalarsSchema);
+    const scalars = checked(
+      reader.value(),
+      markdownRevisionScalarsAsStoredSchema,
+    );
     reader.take("}");
     if (!reader.end() || !reader.ordered())
       throw new InvalidMarkdownRevisionError("not canonically encoded");
-    return { manifest, scalars };
+    return { manifest, scalars: withoutStoredAssignee(scalars) };
   } finally {
     reader.close();
   }

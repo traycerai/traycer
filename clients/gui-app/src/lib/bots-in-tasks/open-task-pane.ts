@@ -1,10 +1,14 @@
 import { v4 as uuidv4 } from "uuid";
 import { readHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   commitWithoutNavigation,
   MANUAL_TILE_OPEN,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
+import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   chatOpensPublishedCopy,
@@ -276,6 +280,27 @@ export function openInMobileTile(
 }
 
 /**
+ * Opens `node` where the assistant's screen shows it, and says whether `taskId`
+ * is the assistant's: that screen is one chat with no pane to open beside it,
+ * and the central open decides what comes over it.
+ */
+function openOnAssistantScreen(
+  taskId: string,
+  node: EpicCanvasTileRef,
+): boolean {
+  if (taskId !== readAssistantTaskId()) return false;
+  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(taskId);
+  if (tabId !== null) {
+    openTileWithNavigation(
+      tileIntent(node, { tabId }, "explicit", "direct_ui"),
+      readNestedFocusNavigation() ?? commitWithoutNavigation,
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+  }
+  return true;
+}
+
+/**
  * Open `node` as a tab in the task's side pane, creating that pane when
  * the task has none. An id already open anywhere is focused where it is.
  *
@@ -285,11 +310,14 @@ export function openInMobileTile(
  * only while the URL has no nested focus of its own.
  */
 export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
+  if (openOnAssistantScreen(taskId, node)) return;
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
   if (tabId === null) return;
-  const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenSidePaneTileFocusTarget(tabId, node);
+  const prepare = (): NestedFocusTarget | null => {
+    replacePublishedCopyTabs(tabId, node);
+    return store.prepareOpenSidePaneTileFocusTarget(tabId, node);
+  };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();
@@ -310,11 +338,14 @@ export function openInBotsPaneOnLeft(
   taskId: string,
   node: EpicCanvasTileRef,
 ): void {
+  if (openOnAssistantScreen(taskId, node)) return;
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
   if (tabId === null) return;
-  const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenBotsPaneTileFocusTarget(tabId, node);
+  const prepare = (): NestedFocusTarget | null => {
+    replacePublishedCopyTabs(tabId, node);
+    return store.prepareOpenBotsPaneTileFocusTarget(tabId, node);
+  };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();
@@ -370,7 +401,7 @@ export function closeTaskTile(
   const pane = collectPanes(canvas.root).find((candidate) =>
     candidate.tabInstanceIds.includes(instanceId),
   );
-  if (pane === undefined) return;
+  if (pane === undefined || !mayCloseTiles(tabId, [instanceId])) return;
   const prepare = (): NestedFocusTarget | null =>
     store.prepareCloseCanvasTabFocusTarget(tabId, pane.id, instanceId);
   const navigate = readNestedFocusNavigation();

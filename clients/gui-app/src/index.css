@@ -22,7 +22,7 @@
 /* A phone on its side: too short for what stacks comfortably upright. */
 @custom-variant short-landscape (@media (max-height: 560px) and (orientation: landscape));
 @plugin "tailwindcss-animate";
-@plugin "@tailwindcss/typography";
+@plugin "../vite/tailwindcss-typography.ts";
 
 /* In-progress "thinking" indicator: a foreground highlight sweeps across the
    muted verb text, alongside a 3-dot typing loader. The STATIC half lives
@@ -545,10 +545,10 @@
   transition: z-index 0s linear 100ms;
 }
 
+[data-chat-transcript] div[data-courier-pointed]:has(> [data-courier-row-box]),
 [data-chat-transcript]
   div:has(
     > [data-courier-row-box]:is(
-      :hover,
       :focus-within,
       :has([data-courier-line] [data-state="open"])
     )
@@ -562,16 +562,20 @@
    menu is in it; the item's containment is the virtual list's own inline
    style, hence `!important`. */
 @supports not (overflow-clip-margin: 1.5rem) {
+  [data-chat-transcript]
+    div[data-courier-pointed]
+    > [data-courier-row-box]
+    > [data-row-key],
   [data-courier-row-box]:is(
-      :hover,
       :focus-within,
       :has([data-courier-line] [data-state="open"])
     )
     > [data-row-key],
   [data-chat-transcript]
+    div[data-courier-pointed]:has(> [data-courier-row-box]),
+  [data-chat-transcript]
     div:has(
       > [data-courier-row-box]:is(
-        :hover,
         :focus-within,
         :has([data-courier-line] [data-state="open"])
       )
@@ -1651,6 +1655,15 @@ html[data-chips-as-twins]
  * the surface the scope stands on would show in it.
  */
 [data-theme-scope] {
+  background: linear-gradient(var(--background), var(--background)) Canvas;
+}
+
+/*
+ * `bg-background` for a surface that floats over other content: a custom
+ * theme's background can be see-through, so it is painted on the page colour of
+ * its scheme. Pair it with `text-foreground`.
+ */
+@utility opaque-background {
   background: linear-gradient(var(--background), var(--background)) Canvas;
 }
 

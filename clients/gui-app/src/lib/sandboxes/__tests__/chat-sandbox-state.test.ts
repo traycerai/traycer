@@ -4,6 +4,7 @@ import {
   boxSandboxOf,
   footerReplacesBox,
   resolveChatSandbox,
+  sandboxLineTakesMove,
   sandboxSendRefusal,
   type ChatSandboxState,
   type ChatSandboxViewer,
@@ -154,21 +155,94 @@ describe("resolveChatSandbox", () => {
   );
 
   it.each([
-    [false, "waiting"],
-    [true, "wake"],
+    ["suspended", "Resuming e2e-sbx-p1 · pending"],
+    ["stopped", "Starting e2e-sbx-p1 · pending"],
   ] as const)(
-    "waits on a resting sandbox with a start just asked (frozen: %s gives the %s composer)",
-    (frozen, composer) => {
+    "says a %s sandbox is on its way once its start is asked, and waits in the box for it to be awake",
+    (state, text) => {
+      for (const role of ["owner", "team member"]) {
+        const view = resolveChatSandbox(
+          {
+            kind: "resting",
+            sandbox: { ...SANDBOX, state },
+            configuration: PERSONAL,
+          },
+          { ...roleOf(role), startAsked: "recent" },
+        );
+
+        expect(view.line).toMatchObject({ place: "footer", text });
+        expect(view.composer).toMatchObject({
+          kind: "waiting",
+          sandbox: { configuration: PERSONAL, until: "awake" },
+        });
+      }
+    },
+  );
+
+  it.each(["recent", "overdue"] as const)(
+    "keeps a frozen sandbox's resting line and wake with a start that is %s",
+    (startAsked) => {
+      for (const role of ["owner", "team member"]) {
+        const view = resolveChatSandbox(
+          {
+            kind: "resting",
+            sandbox: { ...SANDBOX, state: "suspended", frozen: true },
+            configuration: PERSONAL,
+          },
+          { ...roleOf(role), startAsked },
+        );
+
+        expect(view.line).toMatchObject({
+          place: "footer",
+          text: "e2e-sbx-p1 is suspended",
+        });
+        expect(view.composer.kind).toBe("wake");
+      }
+    },
+  );
+
+  it.each([
+    ["owner", { kind: "waiting", sandbox: { until: "awake" } }],
+    ["team member", { kind: "waiting", sandbox: { until: "awake" } }],
+    ["collaborator", { kind: "ordinary" }],
+  ] as const)(
+    "gives the %s the resting line back once an asked start is overdue",
+    (role, composer) => {
       const view = resolveChatSandbox(
         {
           kind: "resting",
-          sandbox: { ...SANDBOX, state: "suspended", frozen },
+          sandbox: { ...SANDBOX, state: "suspended" },
           configuration: PERSONAL,
         },
-        { ...roleOf("owner"), startAsked: true },
+        { ...roleOf(role), startAsked: "overdue" },
       );
 
-      expect(view.composer.kind).toBe(composer);
+      expect(view.line).toMatchObject({
+        place: "footer",
+        text: "e2e-sbx-p1 is suspended",
+        state: { kind: "resting" },
+      });
+      expect(view.composer).toMatchObject(composer);
+    },
+  );
+
+  it.each([
+    ["a viewer who may not wake it", "collaborator", PERSONAL],
+    ["an owner whose payer is unknown", "owner", null],
+  ] as const)(
+    "says an asked start in the box's place to %s, with no new starts",
+    (_who, role, configuration) => {
+      const view = resolveChatSandbox(resting(configuration), {
+        ...roleOf(role),
+        startAsked: "recent",
+      });
+
+      expect(view.line).toMatchObject({
+        place: "slot",
+        text: "Starting e2e-sbx-p1 · pending",
+        allowsPoolActions: false,
+      });
+      expect(view.composer).toEqual({ kind: "line" });
     },
   );
 
@@ -272,5 +346,49 @@ describe("resolveChatSandbox", () => {
 
   it("refuses nothing where no box stands over a sandbox", () => {
     expect(sandboxSendRefusal(undefined, "waiting")).toBeNull();
+  });
+});
+
+const unreachable: ChatSandboxState = {
+  kind: "unreachable",
+  sandbox: SANDBOX,
+  configuration: PERSONAL,
+  lastSeenAt: null,
+};
+
+describe("a sandbox that runs where Traycer can't connect", () => {
+  it.each([
+    ["owner", "waiting"],
+    ["team member", "waiting"],
+    ["collaborator", "ordinary"],
+  ] as const)("gives the %s a composer that is %s", (role, composer) => {
+    const view = resolveChatSandbox(unreachable, roleOf(role));
+
+    expect(view.composer.kind).toBe(composer);
+    expect(view.line?.state).toBe(unreachable);
+  });
+});
+
+describe("sandboxLineTakesMove", () => {
+  const connecting = (late: boolean): ChatSandboxState => ({
+    kind: "connecting",
+    sandbox: SANDBOX,
+    configuration: PERSONAL,
+    late,
+    lastSeenAt: null,
+    otherwise: unreachable,
+  });
+
+  it.each([
+    ["at rest", resting(PERSONAL), true],
+    ["running but not connected", unreachable, true],
+    ["too long in connecting", connecting(true), true],
+    ["still connecting", connecting(false), false],
+    ["waking", moving("resuming", PERSONAL), false],
+    ["at rest with no box over it", resting(null), false],
+  ] as const)("over a sandbox %s", (_case, state, takes) => {
+    const { line } = resolveChatSandbox(state, roleOf("owner"));
+
+    expect(sandboxLineTakesMove(line)).toBe(takes);
   });
 });

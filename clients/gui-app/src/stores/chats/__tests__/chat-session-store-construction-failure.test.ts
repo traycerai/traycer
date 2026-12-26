@@ -15,7 +15,15 @@
  * evict. `touchedAt` is stuck at its initial `0`, so this dead holder sorts
  * FIRST in the book's LRU walk and is always asked before anything else.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
@@ -27,6 +35,14 @@ import {
   setProcessMemoryRuntimeForTests,
   type ProcessMemoryRuntime,
 } from "@/stores/replica-memory/process-memory-accountant";
+import {
+  answer,
+  fakeStreams,
+  inIndex,
+  oneRow,
+  storeOptions,
+  streamAt,
+} from "./chat-transcript-views-harness";
 
 const HOST_ID = "host-construction-failure";
 const EPIC_ID = "epic-construction-failure";
@@ -88,6 +104,27 @@ describe("a chat session store whose construction failed", () => {
     expect(() => {
       runtime.accountant.reconcile(BUDGET_PLANE_IDS.chatWindows);
     }).not.toThrow();
+  });
+
+  it("leaves the peers usable when the window beside it cannot be built", () => {
+    const session = fakeStreams(true, null);
+    const failing = vi.fn(() => {
+      throw new Error("transport failed to construct");
+    });
+    const handle = createChatSessionStore({
+      ...storeOptions(session),
+      transcriptViews: { opensIn: "focused", streamClientFactory: failing },
+    });
+    onTestFinished(handle.dispose);
+    answer(streamAt(session, 0), inIndex("focused", oneRow("mine", 1)));
+    handle.transcripts?.open("detailed");
+    expect(failing).toHaveBeenCalledOnce();
+
+    const peers = new Set(["agent-worker"]);
+    expect(() => {
+      handle.setExchangePeers?.(peers);
+    }).not.toThrow();
+    expect(handle.store.getState().transcriptWindow.exchangePeers).toBe(peers);
   });
 
   it("the book has no holder for the failed construction's id", () => {

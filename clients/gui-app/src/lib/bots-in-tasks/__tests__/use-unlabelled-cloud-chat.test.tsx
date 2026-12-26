@@ -12,7 +12,12 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import {
+  isUnlabelledCloudChat,
+  useListedChatTitleKind,
+  useListedCloudChat,
+} from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -25,8 +30,9 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * Whether the open task's cloud list holds a chat with no label, from the
- * real hook over the real list query: the host answers `epic.listCloudChats`.
+ * The row the open task's cloud list holds for a chat, whether it has a label
+ * and the kind it is named by, from the real hooks over the real list query:
+ * the host answers `epic.listCloudChats`.
  */
 
 const EPIC_ID = "epic-unlabelled-hook";
@@ -74,14 +80,23 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function unlabelledAnswer(chatId: string, ownerUserId: string | null) {
+function listedAnswer(chatId: string, ownerUserId: string | null) {
   return renderHook(
-    () =>
-      useUnlabelledCloudChat({
+    () => {
+      const listed = useListedCloudChat({
         epicId: EPIC_ID,
         ownerUserId,
         chatId,
-      }),
+      });
+      return {
+        chatId: listed?.identity.chatId ?? null,
+        unlabelled: listed !== null && isUnlabelledCloudChat(listed),
+        kind: useListedChatTitleKind(
+          { chatId, ownerUserId, ownerHostId: "their-host" },
+          listed === null ? "chat" : statedChatTitleKind(listed),
+        ),
+      };
+    },
     { wrapper: Providers },
   );
 }
@@ -129,29 +144,62 @@ afterEach(() => {
   queryClient.clear();
 });
 
-describe("useUnlabelledCloudChat", () => {
-  it("is true for a teammate's chat with no label, and false for a labelled one", async () => {
-    const unlabelled = unlabelledAnswer(UNLABELLED, OWNER);
-    const labelled = unlabelledAnswer(LABELLED, OWNER);
+describe("useListedCloudChat", () => {
+  it("answers a teammate's chat, with a label and without one", async () => {
+    const unlabelled = listedAnswer(UNLABELLED, OWNER);
+    const labelled = listedAnswer(LABELLED, OWNER);
 
     await waitFor(() => {
-      expect(unlabelled.result.current).toBe(true);
+      expect(unlabelled.result.current).toMatchObject({
+        chatId: UNLABELLED,
+        unlabelled: true,
+      });
     });
-    expect(labelled.result.current).toBe(false);
+    expect(labelled.result.current).toMatchObject({
+      chatId: LABELLED,
+      unlabelled: false,
+    });
   });
 
-  it("is false for a chat the list does not hold", async () => {
-    const unlabelled = unlabelledAnswer(UNLABELLED, OWNER);
-    const missing = unlabelledAnswer("not-in-the-list", OWNER);
+  it("names a teammate's bot by the kind its row states", async () => {
+    const labelled = listedAnswer(LABELLED, OWNER);
+    // The task's own records do not hold a teammate's chat.
+    expect(labelled.result.current.kind).toBe("chat");
 
     await waitFor(() => {
-      expect(unlabelled.result.current).toBe(true);
+      expect(labelled.result.current.kind).toBe("bot");
     });
-    expect(missing.result.current).toBe(false);
   });
 
-  it("is false without asking when the chat has no owner", () => {
-    const unowned = unlabelledAnswer(UNLABELLED, null);
+  it("names a teammate's bot by its row beside the viewer's thread of the same id", async () => {
+    coolAllEpics();
+    warmEpic(EPIC_ID, [
+      chatProjection(LABELLED, { userId: "viewer-1", chatKind: "thread" }),
+    ]);
+    const theirs = listedAnswer(LABELLED, OWNER);
+    const own = listedAnswer(LABELLED, "viewer-1");
+
+    expect(own.result.current.kind).toBe("thread");
+    await waitFor(() => {
+      expect(theirs.result.current.kind).toBe("bot");
+    });
+  });
+
+  it("answers nothing for a chat the list does not hold, or holds for someone else", async () => {
+    const listed = listedAnswer(LABELLED, OWNER);
+    const missing = listedAnswer("not-in-the-list", OWNER);
+    const otherOwner = listedAnswer(LABELLED, "someone-else");
+
+    await waitFor(() => {
+      expect(listed.result.current.chatId).toBe(LABELLED);
+    });
+    const none = { chatId: null, unlabelled: false, kind: "chat" };
+    expect(missing.result.current).toEqual(none);
+    expect(otherOwner.result.current).toEqual(none);
+  });
+
+  it("answers nothing without asking when the chat has no owner", () => {
+    const unowned = listedAnswer(UNLABELLED, null);
     const listQueries = queryClient.getQueryCache().findAll({
       predicate: (query) =>
         hostQueryKeys.matchesMethodOnAnyHost(
@@ -160,7 +208,7 @@ describe("useUnlabelledCloudChat", () => {
         ),
     });
 
-    expect(unowned.result.current).toBe(false);
+    expect(unowned.result.current.chatId).toBeNull();
     expect(listQueries.map((query) => query.state.fetchStatus)).toEqual([
       "idle",
     ]);

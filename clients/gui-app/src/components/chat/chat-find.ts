@@ -20,6 +20,7 @@ export {
   chatFindNextStepsUnitId,
   chatFindSegmentUnitId,
   chatFindBackgroundCommandUnitId,
+  chatFindGoalUnitId,
   chatFindToolImageGalleryUnitId,
   chatFindActivityGroupChildHeaderUnitId,
   chatFindSubagentHeaderUnitId,

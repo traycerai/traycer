@@ -242,6 +242,7 @@ function createRpc(handlers: {
     upsert: handlers.upsert,
     delete: handlers.delete,
     retract: handlers.retract ?? (() => Promise.resolve({ retracted: true })),
+    listCloud: () => null,
   };
 }
 
@@ -345,6 +346,9 @@ function createSink(options: {
           ...options.dirty,
           ...options.writes.map((entry) => entry.write.draftId),
         ])),
+    heldDraftsForHost: () => [],
+    renumber: () => undefined,
+    copySpentDraft: () => null,
     isDirty: (draftId) => options.dirty.has(draftId),
     isDeletePending: (draftId) => options.pendingDeletes?.has(draftId) ?? false,
     pendingDeletesForHost: () =>
@@ -418,6 +422,9 @@ function createRetractTrackingSink(
   return {
     settles,
     heldDraftIds: () => new Set(),
+    heldDraftsForHost: () => [],
+    renumber: () => undefined,
+    copySpentDraft: () => null,
     isDirty: (_draftId) => {
       void _draftId;
       return false;
@@ -2360,6 +2367,9 @@ describe("DraftMirrorSession", () => {
     };
     const sink: DraftMirrorSink = {
       heldDraftIds: () => new Set(["draft-x"]),
+      heldDraftsForHost: () => [],
+      renumber: () => undefined,
+      copySpentDraft: () => null,
       isDirty: (draftId) => composerDraftIsDirty(draftId),
       isDeletePending: () => false,
       pendingDeletesForHost: () => [],
@@ -2520,6 +2530,9 @@ describe("DraftMirrorSession", () => {
     };
     const sink: DraftMirrorSink = {
       heldDraftIds: () => new Set(["draft-x"]),
+      heldDraftsForHost: () => [],
+      renumber: () => undefined,
+      copySpentDraft: () => null,
       isDirty: (draftId) => composerDraftIsDirty(draftId),
       isDeletePending: () => false,
       pendingDeletesForHost: () => [],
@@ -2747,8 +2760,21 @@ describe("DraftMirrorSession", () => {
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
     bindLandingAdoptionHost(HOST_ID);
     const upserted: string[] = [];
+    const rememberSynced: DraftMirrorSink["rememberSynced"] = (
+      draftId,
+      hostRevision,
+      collectedGeneration,
+      ownerHostId,
+    ) => {
+      landingDraftRememberSynced(draftId, hostRevision, collectedGeneration, {
+        ownerHostId,
+      });
+    };
     const sink: DraftMirrorSink = {
       heldDraftIds: () => new Set(),
+      heldDraftsForHost: () => [],
+      renumber: () => undefined,
+      copySpentDraft: () => null,
       isDeletePending: () => false,
       pendingDeletesForHost: () => [],
       settleDelete: (_hostId, _draftId, _outcome) => {
@@ -2760,7 +2786,7 @@ describe("DraftMirrorSession", () => {
       applyUpsert: () => Promise.resolve(),
       openListing: openListingThrough(
         queueThroughApply(() => Promise.resolve()),
-        landingDraftRememberSynced,
+        rememberSynced,
       ),
       flushEdit: () => undefined,
       applyDelete: () => undefined,
@@ -2783,7 +2809,7 @@ describe("DraftMirrorSession", () => {
             }),
           })),
         ),
-      rememberSynced: landingDraftRememberSynced,
+      rememberSynced,
       prepareWrite: (_hostId, write) => Promise.resolve(write),
       dropAbsentFromList: () => undefined,
       adoptUnadoptedLandingDrafts: (hostId, wanted) =>

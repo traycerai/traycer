@@ -2,6 +2,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostNotificationsIndicatorStateResponse } from "@traycer/protocol/host/notifications/contracts";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { joinUnreadWorthReading } from "@/stores/notifications/notification-indicator-state";
 
 /** No answer yet: nothing held, and not known to be the whole origin. */
 const EMPTY_INDICATOR_STATE: HostNotificationsIndicatorStateResponse = {
@@ -61,6 +62,7 @@ function mergeEntityIndicatorStates(
         // Crossed chunks ask one host about one entity more than once: the
         // answers count the same rows, so they agree rather than add.
         unreadCount: sameRowsUnreadCount(prior.unreadCount, state.unreadCount),
+        unreadWorthReading: joinUnreadWorthReading(prior, state),
       };
     }
   }

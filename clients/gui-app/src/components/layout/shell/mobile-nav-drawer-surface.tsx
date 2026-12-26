@@ -459,7 +459,12 @@ export function MobileNavDrawerSurface(
           armPointerRelease(
             { id: event.pointerId, x: event.clientX, y: event.clientY },
             {
-              onTap: dismiss,
+              // Settled rather than only requested: a second quick tap stops
+              // the slide the first one started, and the request it would
+              // repeat is already made, so nothing else would finish it.
+              onTap: () => {
+                settle(false);
+              },
               // A flick that the engine never adopted still travelled, and a
               // rightward one asked for the drawer to STAY - dismissing it
               // would be the opposite of what the hand did.

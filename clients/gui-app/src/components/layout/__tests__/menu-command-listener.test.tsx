@@ -426,11 +426,12 @@ function renderMenuWithAnchoredDraft(menu: FakeDesktopMenu): void {
             artifactId={COMMENT_ARTIFACT_ID}
             tileId={COMMENT_TILE_ID}
             hostClient={null}
+            isOnPage={(target) => target.closest("[data-page]") !== null}
             onCreated={() => undefined}
             onClosed={() => undefined}
             sendToChat={null}
           />
-          <button type="button">Outside comment</button>
+          <p data-page>The page commented on</p>
         </>
       </RunnerHostProvider>
     </QueryClientProvider>,
@@ -470,6 +471,16 @@ function renderMenuWithThemeEditor(
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
+}
+
+// ThemeEditorHost loads the panel's module when a draft opens, and renders
+// nothing until then. Loading it cold can outlast findBy's default wait, so
+// await that load itself and look for the dialog afterwards.
+async function findThemeEditor(): Promise<HTMLElement> {
+  await act(async () => {
+    await import("@/components/settings/themes/theme-editor-panel");
+  });
+  return screen.findByRole("dialog", { name: "Theme editor" });
 }
 
 describe("<MenuCommandListener />", () => {
@@ -623,7 +634,8 @@ describe("<MenuCommandListener />", () => {
         draftStored: true,
       });
 
-      await user.click(screen.getByRole("button", { name: "Outside comment" }));
+      // The box asks about a press on the page again once the question is gone.
+      await user.click(screen.getByText("The page commented on"));
 
       expect(confirm).toHaveBeenCalledOnce();
       expect(composerEditorAt(0).getText()).toBe("Keep this comment draft");
@@ -642,7 +654,7 @@ describe("<MenuCommandListener />", () => {
     renderMenuWithThemeEditor(menu, vi.fn());
 
     fireEvent.click(screen.getByRole("button", { name: "Create theme" }));
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
     fireEvent.change(within(editor).getByLabelText("Theme name"), {
       target: { value: "Draft preserved" },
     });
@@ -721,7 +733,7 @@ describe("<MenuCommandListener />", () => {
     renderMenuWithThemeEditor(menu, onOutsideClick);
 
     fireEvent.click(screen.getByRole("button", { name: "Create theme" }));
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
     fireEvent.click(
       within(editor).getByRole("button", { name: "Pick from interface" }),
     );

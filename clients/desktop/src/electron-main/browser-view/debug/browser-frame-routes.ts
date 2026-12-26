@@ -327,6 +327,13 @@ export class BrowserFrameRoutes {
     );
   }
 
+  /** The frame `sessionId` is for; undefined for the tab's own page. */
+  pageOf(sessionId: string | undefined): string | undefined {
+    for (const [frameId, child] of this.childSessionByTargetId)
+      if (child.sessionId === sessionId) return frameId;
+    return undefined;
+  }
+
   handleFrameDetached(
     params: Record<string, unknown>,
     sessionId: string | undefined,
@@ -862,6 +869,9 @@ export class BrowserFrameRoutes {
         continue;
       }
       this.childSessionByTargetId.delete(targetId);
+      childSession.rejectReadiness(
+        new Error("Child debugger session ended while enabling"),
+      );
       if (matchesKnownSession) {
         this.detachedChildSessionIds.delete(sessionId);
       }

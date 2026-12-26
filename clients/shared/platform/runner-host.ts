@@ -663,8 +663,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   /**
    * Tells the shell what this window's live session is doing, for the item
    * the desktop shows while the window is away (macOS menu bar, the Windows
-   * and Linux notification area): listening, muted, or paused for
-   * dictation. Shells with no such item take no action.
+   * and Linux notification area): listening or muted. Shells with no such
+   * item take no action.
    */
   setVoiceSessionIndicator(indicator: VoiceSessionIndicator): Promise<void>;
   /**

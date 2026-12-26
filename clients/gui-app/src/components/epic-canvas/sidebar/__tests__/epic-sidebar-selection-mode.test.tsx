@@ -950,6 +950,7 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => {
       selector({
         clearAcknowledgedRootCreatePending: vi.fn(),
         clearLocalRootCreatePending: vi.fn(),
+        panelSectionCollapsedByPanelId: {},
         setAcknowledgedRootCreatePending: vi.fn(),
         setActivePanelId: vi.fn(),
         setLocalRootCreatePending: vi.fn(),
@@ -1208,11 +1209,17 @@ function fakeEpicStoreState() {
 }
 
 const taskStateSelection = vi.hoisted(() => ({ supported: false }));
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
-  get TASK_STATE_SELECTION_SUPPORTED(): boolean {
-    return taskStateSelection.supported;
-  },
-}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED(): boolean {
+      return taskStateSelection.supported;
+    },
+  }),
+);
 
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (state: unknown) => unknown) =>
@@ -2474,7 +2481,7 @@ describe("artifact tree on a mounting surface", () => {
     ]);
   });
 
-  it("shows the row's controls with their own row-tall hit area when the surface reveals them", () => {
+  it("shows the row's controls with their own hit area when the surface reveals them", () => {
     renderArtifactsOnSurface(mountedArtifactSurface({}));
 
     const more = screen.getByTestId("epic-sidebar-more-spec-root");
@@ -2483,16 +2490,7 @@ describe("artifact tree on a mounting surface", () => {
 
     const add = screen.getByTestId("epic-sidebar-add-spec-root");
     expect(add.className).not.toContain("opacity-0");
-    expect(add.className).toContain("before:inset-x-[calc(");
     expect(add.hasAttribute("data-own-hit-area")).toBe(true);
-  });
-
-  it("keeps the row 28px tall on touch too", () => {
-    renderArtifactsOnSurface(mountedArtifactSurface({}));
-
-    const row = screen.getByTestId("epic-sidebar-item-spec-root");
-    expect(row.className).toContain("h-7");
-    expect(row.className).not.toContain("h-11");
   });
 
   it("keeps the controls hover-revealed and compact when the surface does not reveal them", () => {

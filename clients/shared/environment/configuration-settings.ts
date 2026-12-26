@@ -36,7 +36,7 @@ import {
   isConnectorKey,
 } from "@traycer/protocol/environment/custom-connector-requests";
 import {
-  ITEM_ROUTE_KINDS,
+  type ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
   managedProfileEntryId,
   authnHarnessConnectionsResponseSchema,
@@ -135,28 +135,26 @@ export async function readConfigurationRevision(
   );
 }
 
-/** `capabilities` is what this reader declares to authn; none reads the released value shapes. */
+export type ConfigurationItemRouteKind = (typeof ITEM_ROUTE_KINDS)[number];
+
+/**
+ * Reads the items of each of `kinds`, one request a kind; one that fails fails
+ * the read. `capabilities` is what this reader declares to authn; none reads the
+ * released value shapes.
+ */
 export async function readConfigurationItems(
   cloud: EnvironmentCloud,
   environmentId: string,
+  kinds: readonly ConfigurationItemRouteKind[],
   capabilities: readonly string[],
 ): Promise<EnvironmentConfigurationItemsResponse> {
-  return readConfigurationItemsWithSettlement(
-    cloud,
-    environmentId,
-    false,
-    capabilities,
+  const pages = await Promise.all(
+    kinds.map((kind) =>
+      readConfigurationItemKind(cloud, environmentId, kind, capabilities, null),
+    ),
   );
+  return { items: pages.flatMap((page) => page.items) };
 }
-
-export async function readConfigurationItemsSettled(
-  cloud: EnvironmentCloud,
-  environmentId: string,
-): Promise<EnvironmentConfigurationItemsResponse> {
-  return readConfigurationItemsWithSettlement(cloud, environmentId, true, []);
-}
-
-type ConfigurationItemRouteKind = (typeof ITEM_ROUTE_KINDS)[number];
 
 /**
  * Reads one `kind`'s items in `environmentId`. `capabilities` is what this
@@ -182,32 +180,6 @@ export async function readConfigurationItemKind(
   return parseSettings(answer, authnItemsResponseSchema);
 }
 
-async function readConfigurationItemsWithSettlement(
-  cloud: EnvironmentCloud,
-  environmentId: string,
-  settleAll: boolean,
-  capabilities: readonly string[],
-): Promise<EnvironmentConfigurationItemsResponse> {
-  const reads = ITEM_ROUTE_KINDS.map((kind) =>
-    readConfigurationItemKind(cloud, environmentId, kind, capabilities, null),
-  );
-  if (!settleAll) {
-    const pages = await Promise.all(reads);
-    return { items: pages.flatMap((page) => page.items) };
-  }
-  const results = await Promise.allSettled(reads);
-  const failures = results.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : [],
-  );
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) throw new AggregateError(failures);
-  return {
-    items: results.flatMap((result) =>
-      result.status === "fulfilled" ? result.value.items : [],
-    ),
-  };
-}
-
 /**
  * Which row a refused put named: a rename's renamed row (`from`, moved or
  * gone) or the row at the put's own address (`key`; for a rename, its new
@@ -217,7 +189,17 @@ export interface ConfigurationItemPutRefusal {
   readonly refusedAt: "from" | "key" | null;
 }
 
-interface ItemWriteAnswer {
+/** What a write's answer proves about its environment. */
+export interface ConfigurationItemWriteProof {
+  /**
+   * The revision this write, and nothing else, moved its environment to. Null
+   * for a write that changed nothing, and for one whose answer can't tell: a
+   * delete's names no revision.
+   */
+  readonly movedTo: number | null;
+}
+
+interface ItemWriteAnswer extends ConfigurationItemWriteProof {
   readonly response: EnvironmentConfigurationItemWriteResponse;
   /** The row a 409 named; null for a gone row and for every other answer. */
   readonly conflicting: AuthnItemRow | null;
@@ -226,11 +208,15 @@ interface ItemWriteAnswer {
 async function itemWriteOutcome(
   cloud: EnvironmentCloud,
   environmentId: string,
-  kind: string,
+  { kind, revision: sentRevision }: ConfigurationItemWrite["request"],
   answer: EnvironmentAnswer,
 ): Promise<ItemWriteAnswer> {
   if (answer.status === 403)
-    return { response: { outcome: "forbidden" }, conflicting: null };
+    return {
+      response: { outcome: "forbidden" },
+      conflicting: null,
+      movedTo: null,
+    };
   if (kind === "mcp_server") checkMcpWrite(answer);
   if (answer.status === 409) {
     const conflict = authnItemConflictSchema.safeParse(answer.body);
@@ -240,6 +226,7 @@ async function itemWriteOutcome(
         return {
           response: { outcome: "conflict", current: null },
           conflicting: null,
+          movedTo: null,
         };
       let changedBy: string | null = null;
       try {
@@ -266,6 +253,7 @@ async function itemWriteOutcome(
           },
         },
         conflicting: current,
+        movedTo: null,
       };
     }
   }
@@ -273,12 +261,27 @@ async function itemWriteOutcome(
     return {
       response: { outcome: "saved", revision: null },
       conflicting: null,
+      movedTo: null,
     };
   const written = parseSettings(answer, authnItemWriteResponseSchema);
   return {
     response: { outcome: "saved", revision: written.revision },
     conflicting: null,
+    movedTo: movedToOf(written, sentRevision),
   };
+}
+
+/** `sentRevision` is the row's as the put named it. */
+function movedToOf(
+  { item, revision }: z.infer<typeof authnItemWriteResponseSchema>,
+  sentRevision: number | null,
+): number | null {
+  // A put that changed nothing leaves its row where it was, and one that did
+  // puts it at the commit's revision. The row is read after the commit: at any
+  // other revision, somebody else changed it in between.
+  return item?.revision === revision && revision !== sentRevision
+    ? revision
+    : null;
 }
 
 /** A rename's refusal is its renamed row's when authn names that row, or no row (it is gone). */
@@ -329,15 +332,21 @@ export async function putConfigurationItem(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationItemPutRequest,
 ): Promise<
-  EnvironmentConfigurationItemWriteResponse & ConfigurationItemPutRefusal
+  EnvironmentConfigurationItemWriteResponse &
+    ConfigurationItemPutRefusal &
+    ConfigurationItemWriteProof
 > {
   const answer = await itemWriteOutcome(
     cloud,
     request.environmentId,
-    request.kind,
+    request,
     await sendItemWrite(cloud, { method: "PUT", request }, null),
   );
-  return { ...answer.response, refusedAt: refusalOf(answer, request.from) };
+  return {
+    ...answer.response,
+    refusedAt: refusalOf(answer, request.from),
+    movedTo: answer.movedTo,
+  };
 }
 
 export async function deleteConfigurationItem(
@@ -347,7 +356,7 @@ export async function deleteConfigurationItem(
   const answer = await itemWriteOutcome(
     cloud,
     request.environmentId,
-    request.kind,
+    request,
     await sendItemWrite(cloud, { method: "DELETE", request }, null),
   );
   return answer.response;
@@ -355,7 +364,7 @@ export async function deleteConfigurationItem(
 
 /** An item write's answer, or authn's refusal of one whose computer left its environment. */
 export type ConfigurationItemWriteForHostAnswer =
-  | EnvironmentConfigurationItemWriteResponse
+  | (EnvironmentConfigurationItemWriteResponse & ConfigurationItemWriteProof)
   | { readonly outcome: "host_not_bound" };
 
 /**
@@ -371,8 +380,13 @@ export async function writeConfigurationItemForHost(
   const answer = await sendItemWrite(cloud, write, hostId);
   if (isHostNotBound(answer.status, answer.body))
     return { outcome: "host_not_bound" };
-  const { environmentId, kind } = write.request;
-  return (await itemWriteOutcome(cloud, environmentId, kind, answer)).response;
+  const { response, movedTo } = await itemWriteOutcome(
+    cloud,
+    write.request.environmentId,
+    write.request,
+    answer,
+  );
+  return { ...response, movedTo };
 }
 
 interface McpServerItem {
@@ -435,7 +449,7 @@ function sameMcpServerItemValue(a: McpServerItem, b: McpServerItem): boolean {
   );
 }
 
-/** Only the picker and the removal preview need credential metadata. */
+/** The live secrets' names, kinds and allowed sites, without the rest of the whole list. */
 export async function readConnectorSecrets(
   cloud: EnvironmentCloud,
   environmentId: string,
@@ -532,13 +546,12 @@ function withRenderedFence(
 
 /** `offFor` omitted when empty, as released hosts parse it. */
 function mcpServerItemValue(
-  mcpServerId: string,
   toolToggles: EnvironmentConfigurationMcpServerPutRequestV11["toolToggles"],
   offFor: readonly string[],
 ): Record<string, unknown> {
   return offFor.length === 0
-    ? { mcpServerId, toolToggles }
-    : { mcpServerId, toolToggles, offFor: [...offFor] };
+    ? { toolToggles }
+    : { toolToggles, offFor: [...offFor] };
 }
 
 export type ConfigurationConnectorServer =
@@ -680,13 +693,41 @@ export async function writeConfigurationMcpServer(
 ): Promise<McpServerWriteResult> {
   const { environmentId, serverId, offFor, ...body } = request;
   const path = environmentPath(environmentId);
-  const items = await readMcpServerItems(cloud, environmentId);
-  const held =
-    serverId === null
-      ? undefined
-      : items.find((row) => row.mcpServerId === serverId);
   // Hosts name the server by its item's key, which harnesses take without spaces.
   const key = connectorKey(body.name);
+  if (serverId === null) {
+    // One request: authn checks the name and writes the row, its credentials and
+    // its item in one commit.
+    const answer = await sendMcpWrite(
+      cloud,
+      "POST",
+      `${path}/mcp-servers`,
+      withRenderedFence(
+        {
+          ...body,
+          ...credential.fields,
+          ...(credential.awaitsSignIn
+            ? {}
+            : {
+                item: {
+                  key,
+                  value: mcpServerItemValue(body.toolToggles, offFor),
+                  revision: null,
+                  retire: null,
+                },
+              }),
+        },
+        fence,
+      ),
+    );
+    const written = mcpServerCreateOutcome(answer);
+    return {
+      ...written,
+      server: written.outcome === "saved" ? savedMcpServer(answer) : null,
+    };
+  }
+  const items = await readMcpServerItems(cloud, environmentId);
+  const held = items.find((row) => row.mcpServerId === serverId);
   if (
     items.some(
       (row) =>
@@ -695,111 +736,54 @@ export async function writeConfigurationMcpServer(
   ) {
     return { outcome: "refused", reason: "name_taken", server: null };
   }
-  if (serverId !== null && (held?.revision ?? null) !== seenItemRevision) {
+  if ((held?.revision ?? null) !== seenItemRevision) {
     return { outcome: "refused", reason: "revision_conflict", server: null };
   }
-  if (serverId !== null) {
-    // One request: authn writes the row, its item and a rename's old key in one commit.
-    // A server switched off has no item and stays off: only its row is written.
-    const { toolToggles, ...definition } = body;
-    const released =
-      held === undefined || credential.awaitsSignIn
-        ? { ...definition, ...credential.fields }
-        : {
-            ...body,
-            ...credential.fields,
-            item: {
-              key,
-              value: mcpServerItemValue(serverId, toolToggles, offFor),
-              revision: held.key === key ? held.revision : null,
-              retire:
-                held.key === key
-                  ? null
-                  : { key: held.key, revision: held.revision },
+  // One request: authn writes the row, its item and a rename's old key in one commit.
+  // A server switched off has no item and stays off: only its row is written.
+  const { toolToggles, ...definition } = body;
+  const released =
+    held === undefined || credential.awaitsSignIn
+      ? { ...definition, ...credential.fields }
+      : {
+          ...body,
+          ...credential.fields,
+          item: {
+            key,
+            value: {
+              mcpServerId: serverId,
+              ...mcpServerItemValue(toolToggles, offFor),
             },
-          };
-    const answer = await sendMcpWrite(
-      cloud,
-      "PATCH",
-      `${path}/mcp-servers/${encodeURIComponent(serverId)}`,
-      withRenderedFence(released, fence),
-    );
-    if (answer.status === 403) {
-      return { outcome: "forbidden", reason: null, server: null };
-    }
-    if (isRedirect(answer)) throw settingsRefusal(answer);
-    if (!isSuccess(answer)) {
-      return {
-        outcome: "refused",
-        reason:
-          errorBodyCode(answer.body) ??
-          (answer.status === 409 ? "revision_conflict" : "item_refused"),
-        server: null,
-      };
-    }
-    return {
-      outcome: "saved",
-      reason: null,
-      server: savedMcpServer(answer),
-    };
-  }
+            revision: held.key === key ? held.revision : null,
+            retire:
+              held.key === key
+                ? null
+                : { key: held.key, revision: held.revision },
+          },
+        };
   const answer = await sendMcpWrite(
     cloud,
-    "POST",
-    `${path}/mcp-servers`,
-    withRenderedFence({ ...body, ...credential.fields }, fence),
+    "PATCH",
+    `${path}/mcp-servers/${encodeURIComponent(serverId)}`,
+    withRenderedFence(released, fence),
   );
-  const written = mcpServerCreateOutcome(answer);
-  if (written.outcome !== "saved") return { ...written, server: null };
-  const saved = savedMcpServer(answer);
-  if (credential.awaitsSignIn) return { ...written, server: saved };
-  // The row reaches hosts only through its item: a row whose item cannot be written
-  // is removed, and authn revokes its credentials with it.
-  const rollBack = async (): Promise<void> => {
-    try {
-      await sendMcpWrite(
-        cloud,
-        "DELETE",
-        `${path}/mcp-servers/${encodeURIComponent(saved.id)}`,
-        null,
-      );
-    } catch {
-      // The refusal below is what the person reads; a failed rollback leaves
-      // a row with no item, which reaches no host.
-    }
-  };
-  let itemAnswer: EnvironmentAnswer;
-  try {
-    itemAnswer = await sendMcpWrite(cloud, "PUT", `${path}/items/mcp_server`, {
-      key,
-      os: null,
-      value: mcpServerItemValue(saved.id, body.toolToggles, offFor),
-      revision: null,
-      upload: null,
-    });
-  } catch (error) {
-    await rollBack();
-    throw error;
+  if (answer.status === 403) {
+    return { outcome: "forbidden", reason: null, server: null };
   }
-  if (isSuccess(itemAnswer)) {
-    return { outcome: "saved", reason: null, server: saved };
-  }
-  await rollBack();
-  if (itemAnswer.status === 401 || itemAnswer.status === 403) {
+  if (isRedirect(answer)) throw settingsRefusal(answer);
+  if (!isSuccess(answer)) {
     return {
       outcome: "refused",
-      reason: itemAnswer.status === 401 ? "unauthorized" : "forbidden",
+      reason:
+        errorBodyCode(answer.body) ??
+        (answer.status === 409 ? "revision_conflict" : "item_refused"),
       server: null,
     };
   }
-  if (isRedirect(itemAnswer)) throw settingsRefusal(itemAnswer);
   return {
-    outcome: "refused",
-    reason:
-      itemAnswer.status === 409
-        ? "name_taken"
-        : (errorBodyCode(itemAnswer.body) ?? "item_refused"),
-    server: null,
+    outcome: "saved",
+    reason: null,
+    server: savedMcpServer(answer),
   };
 }
 
@@ -958,6 +942,22 @@ export async function deleteConfigurationMcpServer(
   return outcome;
 }
 
+/** The write of a server's item that switched it. */
+type McpServerItemWritten =
+  | ({ readonly method: "PUT" } & ConfigurationItemWriteProof)
+  | { readonly method: "DELETE"; readonly revision: number };
+
+export type McpServerSwitchAnswer = EnvironmentConfigurationWriteResponse & {
+  /** Null for a switch that was refused, or that the server already stood at. */
+  readonly itemWritten: McpServerItemWritten | null;
+};
+
+function itemUntouched(
+  answer: EnvironmentConfigurationWriteResponse,
+): McpServerSwitchAnswer {
+  return { ...answer, itemWritten: null };
+}
+
 /**
  * A server's Enabled switch. Switching a catalogue row off carries the fence
  * its combined row rendered: the server PATCH answers first, so a refused
@@ -969,12 +969,13 @@ export async function setConfigurationMcpServerEnabled(
     typeof environmentConfigurationMcpServerSetEnabledRequestSchema
   >,
   fence: RenderedMcpServerFence | null,
-): Promise<EnvironmentConfigurationWriteResponse> {
+): Promise<McpServerSwitchAnswer> {
   const path = environmentPath(request.environmentId);
   const items = await readMcpServerItems(cloud, request.environmentId);
   const held = items.find((row) => row.mcpServerId === request.serverId);
   if (!request.enabled) {
-    if (held === undefined) return { outcome: "saved", reason: null };
+    if (held === undefined)
+      return itemUntouched({ outcome: "saved", reason: null });
     // A tool switch writes the item alone: the row keeps them while the server is off.
     const kept = mutationOutcome(
       await sendMcpWrite(
@@ -984,7 +985,7 @@ export async function setConfigurationMcpServerEnabled(
         withRenderedFence({ toolToggles: held.toolToggles }, fence),
       ),
     );
-    if (kept.outcome !== "saved") return kept;
+    if (kept.outcome !== "saved") return itemUntouched(kept);
     // A PATCH that moves a credential the row still held encrypted marks the
     // item, moving its revision, and answers with the row alone. The re-read
     // row's revision is adopted when its value matches the held one, so a server
@@ -1001,7 +1002,7 @@ export async function setConfigurationMcpServerEnabled(
     } catch {
       // The DELETE below answers for the switch.
     }
-    return mutationOutcome(
+    const removed = mutationOutcome(
       await sendMcpWrite(cloud, "DELETE", `${path}/items/mcp_server`, {
         key: held.key,
         os: null,
@@ -1009,44 +1010,75 @@ export async function setConfigurationMcpServerEnabled(
         upload: null,
       }),
     );
+    return removed.outcome === "saved"
+      ? { ...removed, itemWritten: { method: "DELETE", revision } }
+      : itemUntouched(removed);
   }
-  if (held !== undefined) return { outcome: "saved", reason: null };
+  if (held !== undefined)
+    return itemUntouched({ outcome: "saved", reason: null });
   const servers = await readMcpServers(cloud, request.environmentId);
   const server = servers.find((row) => row.id === request.serverId);
   if (server === undefined) {
-    return { outcome: "refused", reason: "mcp_server_not_found" };
+    return itemUntouched({
+      outcome: "refused",
+      reason: "mcp_server_not_found",
+    });
   }
   if (server.managedGithub !== undefined) {
     throw new GithubToolsRefusal();
   }
   if (items.some((row) => isConnectorKey(row.key, server.name))) {
-    return { outcome: "refused", reason: "name_taken" };
+    return itemUntouched({ outcome: "refused", reason: "name_taken" });
   }
   const answer = await sendMcpWrite(cloud, "PUT", `${path}/items/mcp_server`, {
     key: connectorKey(server.name),
     os: null,
-    value: mcpServerItemValue(server.id, server.toolToggles, []),
+    value: {
+      mcpServerId: server.id,
+      ...mcpServerItemValue(server.toolToggles, []),
+    },
     revision: null,
     upload: null,
   });
   if (answer.status === 409) {
-    return { outcome: "refused", reason: "name_taken" };
+    return itemUntouched({ outcome: "refused", reason: "name_taken" });
   }
-  return mutationOutcome(answer);
+  const outcome = mutationOutcome(answer);
+  if (outcome.outcome !== "saved") return itemUntouched(outcome);
+  const written = authnItemWriteResponseSchema.safeParse(answer.body);
+  return {
+    ...outcome,
+    itemWritten: {
+      method: "PUT",
+      movedTo: written.success ? movedToOf(written.data, null) : null,
+    },
+  };
 }
+
+export type PolicyPutAnswer = EnvironmentConfigurationWriteResponse & {
+  /** The environment's revision the stored policy stands at; null for none stored. */
+  readonly policyRevision: number | null;
+};
+
+const policyStoredSchema = z.object({
+  policyVersion: z.string().regex(/^\d+$/u),
+});
 
 export async function putConfigurationPolicy(
   cloud: EnvironmentCloud,
   request: EnvironmentConfigurationPolicyPutRequest,
-): Promise<EnvironmentConfigurationWriteResponse> {
-  return mutationOutcome(
-    await sendSettings(
-      cloud,
-      "PUT",
-      `${environmentPath(request.environmentId)}/policy`,
-      { body: request.body, policyVersion: request.policyVersion },
-    ),
+): Promise<PolicyPutAnswer> {
+  const answer = await sendSettings(
+    cloud,
+    "PUT",
+    `${environmentPath(request.environmentId)}/policy`,
+    { body: request.body, policyVersion: request.policyVersion },
   );
+  const stored = policyStoredSchema.safeParse(answer.body);
+  return {
+    ...mutationOutcome(answer),
+    policyRevision: stored.success ? Number(stored.data.policyVersion) : null,
+  };
 }
 
 function a2aScreeningPolicyPath(environmentId: string): string {

@@ -5,6 +5,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { messageIdForBlock } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { chatTimelineRowKeyForBlock } from "@/components/chat/chat-messages-scroll-helpers";
+import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
 import {
   matchingReaderAnchorNodes,
   readerAnchorNodeMatches,
@@ -13,12 +14,17 @@ import {
 } from "@/components/chat/chat-timeline-follow-latch";
 import { contentFingerprint } from "@/lib/text-hash";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
-import type {
-  ChatTabScrollMode,
-  SavedChatReaderAnchorReading,
-  SavedChatTabScrollState,
+import {
+  savedChatTabAnchorRowKey,
+  type ChatTabScrollMode,
+  type SavedChatReaderAnchorReading,
+  type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
+import { skeletonOrdinalByRowId } from "@/stores/chats/transcript-window";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 
 /** How far the reading may stand from where the reader's anchor saw it. */
 const SAVED_READING_HELD_PX = 1;
@@ -33,22 +39,34 @@ interface ReaderAnchorPlacement {
   readonly reading: ChatTimelineReaderAnchorCapture["reading"];
 }
 
+/**
+ * The message of `rowId`'s turn that holds the block, also inside a card. A
+ * steer can have split the turn into other rows since.
+ */
+function turnMessageWithBlock(
+  messages: ReadonlyArray<ChatMessageModel>,
+  rowId: string,
+  blockId: string,
+): string | null {
+  const turnKey = assistantRowTurnKey(rowId);
+  return messageIdForBlock(
+    messages.filter(
+      ({ id }) =>
+        id === rowId ||
+        (turnKey !== null && assistantRowTurnKey(id) === turnKey),
+    ),
+    blockId,
+  );
+}
+
 function remapReadingRow(
   messages: ReadonlyArray<ChatMessageModel>,
   rowId: string,
   blockId: string | null,
   splitLongTurns: boolean,
 ): string {
-  const turnKey = assistantRowTurnKey(rowId);
   const steerOwner =
-    blockId !== null && turnKey !== null
-      ? messageIdForBlock(
-          messages.filter(
-            (message) => assistantRowTurnKey(message.id) === turnKey,
-          ),
-          blockId,
-        )
-      : null;
+    blockId === null ? null : turnMessageWithBlock(messages, rowId, blockId);
   return chatTimelineRowKeyForBlock(
     messages,
     steerOwner ?? rowId,
@@ -374,6 +392,202 @@ export function savedReaderAnchorFields(input: {
     ...owner,
     ...(readerAnchorFallbacks.length > 0 ? { readerAnchorFallbacks } : {}),
     ...(readerAnchorReading === null ? {} : { readerAnchorReading }),
+  };
+}
+
+/** What `others` has of the nearest at or above `items[at]`, else below it. */
+function nearestIn<Item extends { readonly id: string }>(
+  others: ReadonlyArray<Item>,
+  items: ReadonlyArray<Item>,
+  at: number,
+): Item | undefined {
+  const isShared = ({ id }: Item) => others.some((other) => other.id === id);
+  const nearest =
+    items.findLast((item, index) => index <= at && isShared(item)) ??
+    items.find(isShared);
+  return others.find(({ id }) => id === nearest?.id);
+}
+
+/** A view's rows: every one its index lists, and those it holds. */
+export interface ChatViewRows {
+  readonly index: ReadonlyArray<RowSkeletonEntry | undefined>;
+  readonly held: ReadonlyArray<{ readonly id: string }>;
+}
+
+/**
+ * Whether every view draws the row, by its index entry: a message the person
+ * wrote that is no reaction and no answer to a request.
+ */
+function isDrawnInEveryView(entry: RowSkeletonEntry): boolean {
+  return (
+    entry.role === "user" &&
+    entry.sentByAgent !== true &&
+    !isPersonReactionEntry(entry) &&
+    requestIdOfAnswerMessage(entry.rowId) === null
+  );
+}
+
+/**
+ * Whether the rows held cannot say where the other view draws the reader of the
+ * row at ordinal `row`: a row not held lies between it and the nearest one that
+ * view draws of those held, at ordinal `picked`. One below the reader counts
+ * only where every row above is held too.
+ */
+function isAcrossUnheldRows(
+  rows: ChatViewRows,
+  row: number | undefined,
+  picked: number | undefined,
+): boolean {
+  if (row === undefined || picked === undefined) return false;
+  const held = new Set(rows.held.map(({ id }) => id));
+  const between = rows.index.slice(
+    picked > row ? 0 : picked + 1,
+    Math.max(picked, row),
+  );
+  return (
+    between.findIndex(
+      (entry) => entry === undefined || !held.has(entry.rowId),
+    ) !== -1
+  );
+}
+
+/**
+ * The rows that can serve a place in the row at `at` of `index`, for a view to
+ * take the first one it draws: those above, nearest first, then those below,
+ * ending with the first one every view draws.
+ */
+function rowsStandingInAt(
+  index: ChatViewRows["index"],
+  at: number,
+): readonly string[] {
+  const nearest = [
+    ...index.slice(0, at).reverse(),
+    ...index.slice(at + 1),
+  ].flatMap((entry) => (entry === undefined ? [] : [entry]));
+  const sure = nearest.findIndex(isDrawnInEveryView);
+  return nearest
+    .slice(0, sure === -1 ? nearest.length : sure + 1)
+    .map(({ rowId }) => rowId);
+}
+
+/**
+ * `place` left in the reader's own row, `owner`, with the rows around it that
+ * an index lists standing in: `null` where none lists the row.
+ */
+function placeInOwnRow(
+  place: SavedChatTabScrollState,
+  owner: string,
+  standIns: readonly string[] | null,
+): SavedChatTabScrollState {
+  if (standIns === null) return { ...place, standIns: place.standIns ?? [] };
+  return {
+    ...place,
+    anchorRowKey: owner,
+    readerAnchorFallbacks: undefined,
+    standIns,
+  };
+}
+
+/**
+ * A place in the view that draws `shown` of its `rows`, for the view that draws
+ * `others`: at the block being read or the nearest there. `null` if it names no
+ * place.
+ *
+ * The rows held tell what the other view draws of them only. Where the nearest
+ * one lies across a row not held, the place stays in the reader's row and names
+ * the rows around it, and the view that opens takes the first its own index
+ * draws.
+ */
+export function placeInOtherView(
+  place: SavedChatTabScrollState,
+  shown: ReadonlyArray<ChatMessageModel>,
+  others: ReadonlyArray<ChatMessageModel>,
+  rows: ChatViewRows,
+): SavedChatTabScrollState | null {
+  const { anchorMessageId, readerAnchorReading: reading } = place;
+  if (anchorMessageId === null)
+    return place.mode === "following-end" ? place : null;
+  const owner = place.anchorRowKey ?? anchorMessageId;
+  const at = shown.findIndex(({ id }) => id === owner);
+  const message = nearestIn(others, shown, at);
+  const ordinalOf = skeletonOrdinalByRowId(rows.index);
+  const row = ordinalOf.get(owner);
+  const standIns = row === undefined ? null : rowsStandingInAt(rows.index, row);
+  // A message that is not loaded has one name in both views.
+  if (
+    at === -1 ||
+    message === undefined ||
+    isAcrossUnheldRows(rows, row, ordinalOf.get(message.id))
+  )
+    return placeInOwnRow(place, owner, standIns);
+  const isBelow = shown.slice(at + 1).some(({ id }) => id === message.id);
+  // The key of a turn's later part ends in the block it starts with.
+  const read = reading?.blockId ?? anchorMessageId.slice(owner.length + 1);
+  const readAt = shown[at].segments.findIndex((segment) =>
+    segmentContainsBlockId(segment, read),
+  );
+  const block =
+    nearestIn(message.segments, shown[at].segments, readAt) ??
+    message.segments.at(isBelow ? 0 : -1);
+  // The list that opens says which part of the turn draws the block
+  // (`placeInDrawnPart`): what the Focused view holds of a turn can be cut
+  // into other parts.
+  const key =
+    message.role === "assistant" && block !== undefined
+      ? `${message.id}#${block.id}`
+      : message.id;
+  const offset = Math.max(place.offset, 0);
+  const above = shown.slice(Math.max(at - 50, 0), at).reverse();
+  return {
+    ...place,
+    anchorMessageId: key,
+    anchorRowKey: message.id,
+    offset,
+    readerAnchorFallbacks: undefined,
+    // Focused can still join this row into one above it.
+    standIns: standIns ?? above.map(({ id }) => id),
+    // No row is 0 wide, so the paragraph is looked for at any width.
+    readerAnchorReading: reading && {
+      ...reading,
+      key,
+      offsetInRow: reading.offsetInRow + place.offset - offset,
+      rowWidth: 0,
+    },
+  };
+}
+
+/**
+ * `saved` at the part of its turn that draws the block its anchor ends in:
+ * `saved` itself where the anchor names that part, `null` where the anchor ends
+ * in no block or none of `messages`, a view's drawn rows, holds it. A part the
+ * view saved itself is looked for in its own row only.
+ */
+export function placeInDrawnPart(
+  saved: SavedChatTabScrollState,
+  messages: ReadonlyArray<ChatMessageModel>,
+): SavedChatTabScrollState | null {
+  const { anchorMessageId, readerAnchorReading } = saved;
+  const owner = savedChatTabAnchorRowKey(
+    saved,
+    messages.map(({ id }) => id),
+  );
+  if (owner === null || !anchorMessageId?.startsWith(`${owner}#`)) return null;
+  const blockId = anchorMessageId.slice(owner.length + 1);
+  const drawnBy = turnMessageWithBlock(
+    saved.standIns === undefined
+      ? messages.filter(({ id }) => id === owner)
+      : messages,
+    owner,
+    blockId,
+  );
+  if (drawnBy === null) return null;
+  const key = chatTimelineRowKeyForBlock(messages, drawnBy, blockId, true);
+  if (key === anchorMessageId) return saved;
+  return {
+    ...saved,
+    anchorMessageId: key,
+    anchorRowKey: drawnBy,
+    readerAnchorReading: readerAnchorReading && { ...readerAnchorReading, key },
   };
 }
 

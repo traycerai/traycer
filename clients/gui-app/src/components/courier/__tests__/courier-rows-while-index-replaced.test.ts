@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
   assistantRowId,
   assistantSliceRowId,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { courierRowsAdjacent } from "@/components/courier/courier-transcript-projection";
 import {
   model,
@@ -33,9 +35,38 @@ describe("which rows are next to each other while the chat's index is replaced",
 
   it("keeps two apart by a row between them that only the old one names, until it is loaded", () => {
     const window = replaced([]);
-    expect(courierRowsAdjacent([first, last], window)(first, last)).toBe(false);
     expect(
-      courierRowsAdjacent([first, between, last], window)(first, last),
+      courierRowsAdjacent(
+        [first, last],
+        window,
+        NO_EXCHANGE_PEERS,
+      )(first, last),
+    ).toBe(false);
+    expect(
+      courierRowsAdjacent(
+        [first, between, last],
+        window,
+        NO_EXCHANGE_PEERS,
+      )(first, last),
+    ).toBe(true);
+  });
+
+  it("keeps no two apart by a row that had left the Focused view in the old one", () => {
+    const window: TranscriptWindow = {
+      ...replaced([]),
+      focused: { ruleVersion: BOTS_VIEW_RULE_VERSION },
+      carriedSkeleton: [
+        skeletonEntry(first.id),
+        { ...skeletonEntry(between.id), focusedClass: "none" },
+        skeletonEntry(last.id),
+      ],
+    };
+    expect(
+      courierRowsAdjacent(
+        [first, last],
+        window,
+        NO_EXCHANGE_PEERS,
+      )(first, last),
     ).toBe(true);
   });
 
@@ -45,7 +76,11 @@ describe("which rows are next to each other while the chat's index is replaced",
       skeletonEntry("put-between"),
     ]);
     expect(
-      courierRowsAdjacent([first, between, last], window)(first, between),
+      courierRowsAdjacent(
+        [first, between, last],
+        window,
+        NO_EXCHANGE_PEERS,
+      )(first, between),
     ).toBe(false);
   });
 
@@ -68,12 +103,20 @@ describe("which rows are next to each other while the chat's index is replaced",
         carriedSkeleton: replacing ? named : [],
       });
       expect(
-        courierRowsAdjacent([first, between, piece], window)(between, piece),
+        courierRowsAdjacent(
+          [first, between, piece],
+          window,
+          NO_EXCHANGE_PEERS,
+        )(between, piece),
       ).toBe(true);
       // Not next to a row with one between them that is not loaded.
-      expect(courierRowsAdjacent([first, piece], window)(first, piece)).toBe(
-        false,
-      );
+      expect(
+        courierRowsAdjacent(
+          [first, piece],
+          window,
+          NO_EXCHANGE_PEERS,
+        )(first, piece),
+      ).toBe(false);
     },
   );
 
@@ -96,20 +139,26 @@ describe("which rows are next to each other while the chat's index is replaced",
     );
 
     expect(
-      courierRowsAdjacent([first, live], grown([atFirst]))(first, live),
+      courierRowsAdjacent(
+        [first, live],
+        grown([atFirst]),
+        NO_EXCHANGE_PEERS,
+      )(first, live),
     ).toBe(true);
     // A place inside the old one with no name, or with a row that is not loaded.
     expect(
-      courierRowsAdjacent([first, live], grown([atFirst, undefined]))(
-        first,
-        live,
-      ),
+      courierRowsAdjacent(
+        [first, live],
+        grown([atFirst, undefined]),
+        NO_EXCHANGE_PEERS,
+      )(first, live),
     ).toBe(false);
     expect(
-      courierRowsAdjacent([first, live], grown([atFirst, atBetween]))(
-        first,
-        live,
-      ),
+      courierRowsAdjacent(
+        [first, live],
+        grown([atFirst, atBetween]),
+        NO_EXCHANGE_PEERS,
+      )(first, live),
     ).toBe(false);
   });
 });

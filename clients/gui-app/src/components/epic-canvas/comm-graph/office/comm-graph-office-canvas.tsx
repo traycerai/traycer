@@ -2994,7 +2994,11 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           localFailures[index],
           { epicId, chatId: agent.id },
           agent.hostId,
-          indicators,
+          {
+            indicators,
+            // A flag is a prompt or a failure, the same under either setting.
+            highlightUnread: "all",
+          },
         );
         if (attentionTone(indicatorState) === null) return [];
         return [`${officeFlagKind(indicatorState)}:${agent.id}`];

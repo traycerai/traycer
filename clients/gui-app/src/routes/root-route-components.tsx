@@ -1,6 +1,6 @@
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { HostTrayCommandListener } from "@/components/layout/bridges/host-tray-command-listener";
 import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unresponsive-prompt";
@@ -12,6 +12,7 @@ import { HostReadyGate } from "@/components/layout/host-ready-gate";
 import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
 import { AppShell } from "@/components/layout/app-shell";
+import { CallOutcomeNotice } from "@/components/layout/voice/call-outcome-notice";
 import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
 import { useStatusBarTapScrollToTop } from "@/components/layout/shell/use-status-bar-tap-scroll-to-top";
 import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
@@ -36,6 +37,7 @@ import { NotificationsMobileSheet } from "@/components/notifications/notificatio
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
 import { LocalStoreRepairDialogHost } from "@/components/local-store/local-store-repair-dialog-host";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
+import { TracyTabCloser } from "@/components/layout/bridges/tracy-tab-closer";
 import { StartupKeysBridge } from "@/components/layout/bridges/startup-keys-bridge";
 import { TrayOpenEpicBridge } from "@/components/layout/bridges/tray-open-epic-bridge";
 import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
@@ -57,6 +59,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingDue } from "@/stores/onboarding/onboarding-store";
 import { VisibleScreenPublisher } from "@/components/layout/bridges/visible-screen-publisher";
 import { standaloneScreenOf } from "@/lib/visible-screen";
+import { releaseTaskPageWarmUp } from "@/lib/warm-route-chunks";
 
 export function RootComponent() {
   const authStatus = useAuthStore((state) => state.status);
@@ -168,6 +171,8 @@ export function RootComponent() {
           neighbour; an unadmitted shell has no create to refuse. */}
       {admission.admitted ? <LocalStoreRepairDialogHost /> : null}
       <ChatSessionWakeRetryController />
+      {/* Outside the gate: a call can end while the gate covers the page. */}
+      {admission.admitted ? <CallOutcomeNotice /> : null}
       {/* Everything host-dependent stays BEHIND the gate, preserving the exact
           mount timing it had when the gate wrapped the whole RouterProvider -
           these bridges + the page only mount once the host is reachable (or the
@@ -203,6 +208,7 @@ export function RootComponent() {
             />
             {isStandalone ? null : (
               <>
+                <TracyTabCloser />
                 <SystemTabModalHost />
                 <ChatSearchDialogHost />
                 <SweepReviewDialogHost />
@@ -260,6 +266,9 @@ export function RootSurface(props: {
    */
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
+  // Here and not in the root, which is also drawn while `HostReadyGate` still
+  // holds the tabs back.
+  useEffect(releaseTaskPageWarmUp, []);
   // One quit bridge for every shell, mounted above the split: sign-in and the
   // tour render without `AppShell`, and keeping a single bridge mounted across
   // shell transitions preserves its lifecycle readiness and snapshot state

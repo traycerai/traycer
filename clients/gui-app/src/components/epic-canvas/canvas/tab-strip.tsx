@@ -54,6 +54,8 @@ import {
   ChatProgressIcon,
   type ChatProgressRollup,
 } from "@/components/chat/chat-progress-icon";
+import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
 import { BotTabStateDot } from "@/components/task-bots/bot-tab-state-dot";
@@ -1277,6 +1279,11 @@ function TabItemBody(
               leaderBadge={leaderBadge}
               pinClose={isActive}
               taskPane={taskPane}
+              bot={
+                stateMark === "bot"
+                  ? { epicId, chatId: tab.id, hostId: tab.hostId }
+                  : null
+              }
               onClose={handleClose}
               tabInstanceId={tab.instanceId}
               tabIndex={index}
@@ -1314,6 +1321,12 @@ interface CanvasLeaderBadge {
   readonly hint: string;
 }
 
+interface TabBot {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string | null;
+}
+
 interface TabItemLabelSlotProps {
   readonly displayTitle: string;
   readonly isArchived: boolean;
@@ -1330,6 +1343,8 @@ interface TabItemLabelSlotProps {
    * the button never cuts the title, and take a longer title before cutting.
    */
   readonly taskPane: boolean;
+  /** The bot whose name the title is; `null` for a tab that is no bot's. */
+  readonly bot: TabBot | null;
   readonly onClose: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly tabInstanceId: string;
   readonly tabIndex: number;
@@ -1366,12 +1381,14 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
     leaderBadge,
     pinClose,
     taskPane,
+    bot,
     onClose,
     tabInstanceId,
     tabIndex,
     stateDot,
   } = props;
   const stateSlot = stateDot !== null;
+  const titleWeight = isActive ? "font-medium" : "font-normal";
 
   if (isEditing) {
     return (
@@ -1410,12 +1427,14 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
                 "inline-flex max-w-full min-w-0 items-center gap-1 pr-1 align-bottom group-focus-within:opacity-0 group-hover:opacity-0",
                 (leaderBadge !== null || pinClose) && "opacity-0",
                 isPreview && "italic",
-                isActive ? "font-medium" : "font-normal",
+                titleWeight,
               )}
             >
               <TabDisplayTitle
                 displayTitle={displayTitle}
                 isArchived={isArchived}
+                bot={bot}
+                keepsBoldWidth
               />
             </span>
           </TooltipTrigger>
@@ -1426,7 +1445,7 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             "pointer-events-none absolute inset-y-0 left-0 flex min-w-0 items-center gap-1 pr-1",
             shortenedTitleClass(pinClose, leaderBadge, stateSlot),
             isPreview && "italic",
-            isActive ? "font-medium" : "font-normal",
+            titleWeight,
           )}
         >
           <span
@@ -1436,6 +1455,8 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
             <TabDisplayTitle
               displayTitle={displayTitle}
               isArchived={isArchived}
+              bot={bot}
+              keepsBoldWidth={false}
             />
           </span>
           {leaderBadge !== null ? (
@@ -1482,6 +1503,9 @@ function TabItemLabelSlot(props: TabItemLabelSlotProps) {
 function TabDisplayTitle(props: {
   readonly displayTitle: string;
   readonly isArchived: boolean;
+  readonly bot: TabBot | null;
+  /** A bot's title is as wide as in bold, so its weight never moves the strip. */
+  readonly keepsBoldWidth: boolean;
 }): ReactNode {
   return (
     <>
@@ -1495,8 +1519,43 @@ function TabDisplayTitle(props: {
           </span>
         </>
       ) : null}
-      <span className="min-w-0 flex-1 truncate">{props.displayTitle}</span>
+      {props.bot === null ? (
+        <span className="min-w-0 flex-1 truncate">{props.displayTitle}</span>
+      ) : (
+        <BotTabTitle
+          displayTitle={props.displayTitle}
+          bot={props.bot}
+          keepsBoldWidth={props.keepsBoldWidth}
+        />
+      )}
     </>
+  );
+}
+
+/**
+ * A bot's name in its tab, bold while the bot has a message for the person
+ * that they have not read. It reads that itself, so a message draws the name
+ * again and no tab.
+ */
+function BotTabTitle(props: {
+  readonly displayTitle: string;
+  readonly bot: TabBot;
+  readonly keepsBoldWidth: boolean;
+}): ReactNode {
+  const { epicId, chatId, hostId } = props.bot;
+  const unread = useUnreadReply({ epicId, chatId }, hostId);
+  return (
+    <span
+      data-title={props.displayTitle}
+      className={cn(
+        "min-w-0 flex-1 truncate",
+        unread && UNREAD_NAME_CLASS,
+        props.keepsBoldWidth &&
+          "before:invisible before:block before:h-0 before:overflow-hidden before:font-bold before:content-[attr(data-title)]",
+      )}
+    >
+      {props.displayTitle}
+    </span>
   );
 }
 
@@ -1716,7 +1775,7 @@ function renderFixedTabIcon(
       return <ChatDraftMark draftId={tab.id} />;
     case "chat-opening":
       // The mark its chat's own tab will wear.
-      return <BotMascot chatId={tab.id} appearance={null} />;
+      return <BotMascot chatId={tab.id} appearance={null} taskId={null} />;
     case "blank":
       return <FilePlus className="size-3.5 shrink-0 text-muted-foreground" />;
     case "managed-command-output":

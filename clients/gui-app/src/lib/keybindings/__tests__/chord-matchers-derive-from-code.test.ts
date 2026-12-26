@@ -178,7 +178,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 3,
   "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
-  "gui-app/src/components/epic-canvas/document-preview/document-search-bar.tsx": 2,
   // ArrowRight moves from a task menu's row to its pin: a named key.
   "gui-app/src/components/epic-canvas/panels/task-action-control.tsx": 1,
   "gui-app/src/components/epic-canvas/pip/agent-browser-pip.tsx": 6,
@@ -275,6 +274,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
+  // Escape closes a dialog with the presses nothing in it used: a named key,
+  // not a registered chord.
+  "gui-app/src/components/ui/escape-last-layer.tsx": 2,
   "gui-app/src/components/ui/select.tsx": 1,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,

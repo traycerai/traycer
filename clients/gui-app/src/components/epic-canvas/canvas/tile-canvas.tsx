@@ -9,9 +9,15 @@ import {
   useLayoutEffect,
   useMemo,
 } from "react";
+import { closeCopiesBesideTheirChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { AssistantCanvas } from "@/components/epic-canvas/assistant/assistant-canvas";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { type SizesByGroupId } from "@/stores/epics/canvas/types";
+import type {
+  EpicCanvasState,
+  SizesByGroupId,
+} from "@/stores/epics/canvas/types";
 import {
   SplitContainer,
   type SplitPaneComponentProps,
@@ -162,6 +168,14 @@ export function RestoredCanvasGeometry(props: TileCanvasProps) {
   );
 }
 
+function countChatsNamingTheirOwner(
+  canvas: EpicCanvasState | undefined,
+): number {
+  return Object.values(canvas?.tilesByInstanceId ?? {}).filter(
+    (tile) => tile?.type === "chat" && tile.ownerUserId !== undefined,
+  ).length;
+}
+
 function TileCanvasLive(
   props: TileCanvasProps & {
     hasActiveHandoff: boolean;
@@ -181,7 +195,15 @@ function TileCanvasLive(
   );
   const resizeSplitInTab = useEpicCanvasStore((s) => s.resizeSplitInTab);
   const isMobile = useIsMobileViewport();
+  const assistantTask = useIsAssistantTask(epicId);
   const restoredOnly = props.restoreGeometryOnly === true;
+  // Counted, not only on mount: a chat can learn its owner once it is on screen.
+  const ownedChatCount = useEpicCanvasStore((s) =>
+    countChatsNamingTheirOwner(s.canvasByTabId[tabId]),
+  );
+  useLayoutEffect(() => {
+    if (ownedChatCount > 0 && !restoredOnly) closeCopiesBesideTheirChat(tabId);
+  }, [ownedChatCount, restoredOnly, tabId]);
   useLayoutEffect(() => {
     if (root === null || restoredOnly) return;
     markOpenGate(epicId, tabId, "canvasLiveMs");
@@ -225,6 +247,13 @@ function TileCanvasLive(
       return <CanvasSkeleton />;
     }
     return <EmptyEpicRoot tabId={tabId} />;
+  }
+  // The assistant's task has one chat and no panes, at any width. Only its
+  // records say which chat that is, so a restored geometry places none.
+  if (assistantTask) {
+    return restoredOnly ? null : (
+      <AssistantCanvas epicId={epicId} tabId={tabId} />
+    );
   }
   // Below the mobile breakpoint an open epic shows exactly ONE tile
   // full-screen instead of the recursively-splitting canvas. The split tree is

@@ -4,6 +4,7 @@ import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   finishSandboxDelivery,
   markSandboxDelivery,
+  markSandboxDeliveryListed,
   markSandboxDeliveryReadiness,
   type SandboxDeliveryOutcome,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
@@ -12,6 +13,7 @@ import {
   markedDispatchRetryable,
   pendingDispatchInFlight,
   recordMarkedWakeFailure,
+  recordObservedMarkedReceipt,
   recordObservedMarkedUncertainty,
   retryMarkedPendingDispatch,
   runMarkedPendingDispatch,
@@ -104,6 +106,7 @@ import {
   deliverOpeningSend,
   followOpeningSends,
 } from "@/lib/sandboxes/opening-send-delivery";
+import { followTypedCopies } from "@/lib/sandboxes/opening-typed-copy";
 import { followStartPageOpenings } from "@/lib/sandboxes/start-page-opening";
 import { afterOpeningComposed } from "@/lib/sandboxes/opening-tile-place";
 import {
@@ -118,6 +121,10 @@ import {
   queueOwnerBlobClient,
   useEarlyImageUpload,
 } from "@/components/sandboxes/use-early-image-upload";
+import {
+  useAsksAgentsEarly,
+  useReadinessAfterEarlyCheck,
+} from "@/components/sandboxes/use-early-agent-check";
 import {
   StoppedSandboxSendReceipts,
   StoppedSandboxSendReceiptStrip,
@@ -161,12 +168,15 @@ import {
   useHostClientForHostId,
   useHostDirectoryEntryForHostId,
 } from "@/hooks/host/use-host-client-for-host-id";
+import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
+  sandboxListReadSentAt,
+  selectNewestSandboxRowAnswer,
   useSandboxList,
   useSandboxRow,
-  sandboxListReadSentAt,
-  sandboxListReadSequence,
+  useSandboxSingleRow,
+  type SandboxSingleRowAnswer,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   decodePendingSandboxObservation,
@@ -229,6 +239,7 @@ import {
   type SendableContent,
 } from "@/lib/composer/message-files";
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
+import { useDeferredDefaultProfileId } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import {
   removedProfilesForProvider,
   type RemovedProviderProfile,
@@ -637,6 +648,7 @@ export function PendingSandboxSendsDriver(): ReactNode {
   );
   useEffect(followOpeningSends, []);
   useEffect(followStartPageOpenings, []);
+  useEffect(followTypedCopies, []);
   const openingTaskIds = useOpeningSendStore(
     useShallow((state) => [
       ...new Set(Object.values(state.byChatId).map(({ epicId }) => epicId)),
@@ -1481,9 +1493,14 @@ function PendingSendDelivery(
   );
   useEarlyImageUpload(send, stage, client);
   const delivering = stage.phase === "handoff" && stage.failure === null;
+  const { agentsAnswered, providersAnswered } = requested;
   useEffect(() => {
-    if (delivering) markSandboxDeliveryReadiness(send.id, environment);
-  }, [delivering, send.id, environment]);
+    if (delivering)
+      markSandboxDeliveryReadiness(send.id, environment, {
+        agents: agentsAnswered,
+        providers: providersAnswered,
+      });
+  }, [delivering, send.id, environment, agentsAnswered, providersAnswered]);
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
     return earlier !== undefined && !sameHandoffTarget(earlier, stage);
@@ -1553,6 +1570,7 @@ function PendingSendDelivery(
         }),
       requested: {
         readiness: requested.readiness,
+        profileId: requested.profileId,
         profiles: requested.profiles,
         removedProfiles: requested.removedProfiles,
       },
@@ -1565,6 +1583,7 @@ function PendingSendDelivery(
     model.model,
     refetchModel,
     runner,
+    requested.profileId,
     requested.profiles,
     requested.readiness,
     requested.removedProfiles,
@@ -1726,7 +1745,7 @@ function executePendingReadiness(input: {
   readonly supplyFiles: SupplyHeldFiles;
   readonly requested: Pick<
     PendingAgentReadiness,
-    "readiness" | "profiles" | "removedProfiles"
+    "readiness" | "profileId" | "profiles" | "removedProfiles"
   >;
   readonly model: Pick<SandboxDefaultModel, "model" | "refetch">;
 }): void {
@@ -1755,6 +1774,7 @@ function executePendingReadiness(input: {
     prepareFixFile: input.prepareFixFile,
     supplyFiles: input.supplyFiles,
     model: model.model,
+    profileId: requested.profileId,
     profiles: requested.profiles,
     removedProfiles: requested.removedProfiles,
     opencodeLine: requested.readiness.opencodeLine,
@@ -1770,6 +1790,7 @@ function preparePendingReadySend(input: {
   readonly prepareFixFile: PrepareSetupFixFile;
   readonly supplyFiles: SupplyHeldFiles;
   readonly model: string | null;
+  readonly profileId: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
   readonly removedProfiles: readonly RemovedProviderProfile[];
   readonly opencodeLine: OpencodeLine | null;
@@ -1780,7 +1801,7 @@ function preparePendingReadySend(input: {
     model: input.model ?? send.settings.model,
     profileId:
       send.request.kind === "chat"
-        ? send.settings.profileId
+        ? input.profileId
         : resolveSeededProfileId(
             send.settings.profileId,
             input.profiles,
@@ -1816,8 +1837,11 @@ function preparePendingReadySend(input: {
 
 interface PendingAgentReadiness {
   readonly readiness: RequestedAgentReadiness | null;
+  readonly profileId: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
   readonly removedProfiles: readonly RemovedProviderProfile[];
+  readonly agentsAnswered: boolean;
+  readonly providersAnswered: boolean;
   readonly refetch: () => void;
 }
 
@@ -1833,25 +1857,29 @@ function usePendingDeliveryReadiness(
   readonly model: SandboxDefaultModel;
   readonly environment: PendingSendFacts;
 } {
-  const client = useHostClientForHostId(stage?.createdHostId ?? null);
+  const hostId = stage?.createdHostId ?? null;
+  const client = useHostClientForHostId(hostId);
   const opencodeLine = useChatOpencodeLine();
   const active =
     stage?.phase === "handoff" &&
     send.request.kind !== "terminal" &&
     chatLineReady;
-  const requested = useRequestedAgentOnHost(
-    active ? client : null,
+  const early = useAsksAgentsEarly(send, stage);
+  const requested = useRequestedAgentOnHost({
+    client: active || early ? client : null,
+    hostId,
     active,
+    early,
     send,
     opencodeLine,
-  );
+  });
   const needsModel = send.settings.model.length === 0;
   const model = useSandboxDefaultModel({
     client: active && needsModel ? client : null,
-    hostId: stage?.createdHostId ?? null,
+    hostId,
     requestId: send.id,
     harnessId: send.settings.harnessId,
-    profileId: send.request.kind === "chat" ? send.settings.profileId : null,
+    profileId: send.request.kind === "chat" ? requested.profileId : null,
     automatic: false,
   });
   const environment = useMemo<PendingSendFacts>(
@@ -1879,31 +1907,66 @@ function usePendingDeliveryReadiness(
 
 /**
  * The agent's setup readiness on the sandbox. Requests with an inherited
- * profile also resolve it here. Requests start once the sandbox is active.
+ * profile also resolve it here. Requests start once the sandbox is active; only
+ * the agents are asked for early. The provider list is not: accounts still
+ * arrive while the settings apply, and an account is chosen from that list.
  */
-function useRequestedAgentOnHost(
-  client: HostClient<HostRpcRegistry> | null,
-  active: boolean,
-  send: PendingSandboxSend,
-  opencodeLine: OpencodeLine | null,
-): PendingAgentReadiness {
+function useRequestedAgentOnHost(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly hostId: string | null;
+  readonly active: boolean;
+  readonly early: boolean;
+  readonly send: PendingSandboxSend;
+  readonly opencodeLine: OpencodeLine | null;
+}): PendingAgentReadiness {
+  const { client, hostId, active, early, send, opencodeLine } = input;
   const { harnessId } = send.settings;
-  const activity = { enabled: active, subscribed: active };
-  const harnesses = useGuiHarnessesQueryForClient(client, activity);
-  const providers = useProvidersListForClient(client, activity);
+  const asksAgents = active || early;
+  const harnesses = useGuiHarnessesQueryForClient(client, {
+    enabled: asksAgents,
+    subscribed: asksAgents,
+  });
+  const providers = useProvidersListForClient(client, {
+    enabled: active,
+    subscribed: active,
+  });
+  // A setting that applies meanwhile can turn an agent on or off.
+  useProvidersChangedHost(early ? hostId : null);
   const providerRows = providers.data?.providers;
   const isNewChat = send.request.kind === "chat";
   const launchReadiness = isNewChat
     ? stagedChatAgentReadiness
     : requestedAgentReadiness;
-  const readiness = active
-    ? launchReadiness(
-        harnessId,
-        harnesses.data?.harnesses,
-        providerRows,
-        opencodeLine,
-      )
-    : null;
+  const refetchHarnesses = harnesses.refetch;
+  const baseReadiness = useReadinessAfterEarlyCheck({
+    readiness: active
+      ? launchReadiness(
+          harnessId,
+          harnesses.data?.harnesses,
+          providerRows,
+          opencodeLine,
+        )
+      : null,
+    early,
+    asking: harnesses.isFetching,
+    answeredAt: harnesses.dataUpdatedAt,
+    askAgain: refetchHarnesses,
+  });
+  const defaultAccount = useDeferredDefaultProfileId({
+    requestId: send.id,
+    active: active && isNewChat && baseReadiness?.kind === "ready",
+    hostId,
+    harnessId,
+    profileId: send.settings.profileId,
+    accountFollowsDefault: send.accountFollowsDefault === true,
+    providers: providers.data,
+    providerUpdatedAt: providers.dataUpdatedAt,
+    harnesses: harnesses.data?.harnesses,
+    catalogUpdatedAt: harnesses.dataUpdatedAt,
+  });
+  const readiness: RequestedAgentReadiness | null = defaultAccount.waiting
+    ? { kind: "waiting" }
+    : baseReadiness;
   const providerId = isNewChat ? null : guiHarnessIdToProviderId(harnessId);
   const profiles = useMemo(
     () =>
@@ -1917,13 +1980,20 @@ function useRequestedAgentOnHost(
     () => removedProfilesForProvider(providers.data, providerId),
     [providers.data, providerId],
   );
-  const refetchHarnesses = harnesses.refetch;
   const refetchProviders = providers.refetch;
   const refetch = useCallback((): void => {
     void refetchHarnesses();
     void refetchProviders();
   }, [refetchHarnesses, refetchProviders]);
-  return { readiness, profiles, removedProfiles, refetch };
+  return {
+    readiness,
+    profileId: defaultAccount.profileId,
+    profiles,
+    removedProfiles,
+    agentsAnswered: harnesses.data !== undefined,
+    providersAnswered: providers.data !== undefined,
+    refetch,
+  };
 }
 
 /**
@@ -1943,6 +2013,8 @@ interface PendingSandboxRowFacts {
   readonly failure: StagedSandboxFailure | null;
   readonly terminal: boolean;
   readonly refetch: () => Promise<unknown>;
+  /** A read sent now, in place of one already out. */
+  readonly readNow: () => Promise<unknown>;
 }
 
 const TERMINAL_SANDBOX_STATES = new Set<HostSandboxState>([
@@ -1962,28 +2034,55 @@ function pendingSandboxFailure(
   return verdict?.kind === "failure" ? verdict.failure : null;
 }
 
-function authoritativeSandboxRows(input: {
-  readonly sandboxId: string | null;
-  readonly owner: string | null;
-  readonly currentUserId: string | null;
-  readonly failed: boolean;
-  readonly rows: readonly SandboxSummary[] | null;
-}): readonly SandboxSummary[] | null {
-  if (
-    input.owner !== input.currentUserId ||
-    input.sandboxId === null ||
-    input.sandboxId === ""
-  )
-    return null;
-  if (input.failed) return null;
-  return input.rows;
-}
-
 function pendingRowHost(row: SandboxSummary | null): PendingSendFacts["host"] {
   if (row === null || TERMINAL_SANDBOX_STATES.has(row.state)) return "ended";
   if (row.state === "awake") return "awake";
   if (row.state === "suspended" || row.state === "stopped") return "resting";
   return "waking";
+}
+
+interface AuthoritativeRowSelection {
+  readonly row: SandboxSummary | null;
+  readonly sentAt: number | null;
+  readonly sequence: number | null;
+  readonly failed: boolean;
+  readonly identityMatches: boolean;
+  readonly missingSandboxId: string | undefined;
+}
+
+function sandboxRowFailed(
+  selected: SandboxSingleRowAnswer | null,
+  rowError: boolean,
+  listError: boolean,
+): boolean {
+  return selected?.kind === "row" ? rowError : rowError || listError;
+}
+
+function resolveAuthoritativeSandboxRow(input: {
+  readonly sandboxId: string | null;
+  readonly hostId: string | null;
+  readonly owner: string | null;
+  readonly currentUserId: string | null;
+  readonly selected: SandboxSingleRowAnswer | null;
+  readonly rowError: boolean;
+  readonly listError: boolean;
+}): AuthoritativeRowSelection {
+  const { sandboxId, hostId, owner, currentUserId, selected } = input;
+  const failed = sandboxRowFailed(selected, input.rowError, input.listError);
+  const authoritative =
+    selected !== null &&
+    owner === currentUserId &&
+    Boolean(sandboxId) &&
+    !failed;
+  const row = authoritative ? selected.row : null;
+  return {
+    row,
+    sentAt: selected?.sentAt ?? null,
+    sequence: selected?.sequence ?? null,
+    failed,
+    identityMatches: authoritative && (row === null || row.hostId === hostId),
+    missingSandboxId: row === null ? (sandboxId ?? undefined) : undefined,
+  };
 }
 
 /** Only a successful fresh read made for this account can settle its sandbox. */
@@ -1995,36 +2094,46 @@ function usePendingSandboxRowFacts(
 ): PendingSandboxRowFacts {
   const [mountedAt] = useState(() => Date.now());
   const currentUserId = useAuthStore((state) => state.profile?.userId ?? null);
-  const sandboxList = useSandboxList();
-  const refetchQuery = sandboxList.refetch;
+  const sandboxRow = useSandboxSingleRow(sandboxId);
+  const sandboxList = useSandboxList(false);
+  const refetchQuery = sandboxRow.refetch;
   const refetch = useCallback(
     () => refetchQuery({ cancelRefetch: false }),
+    [refetchQuery],
+  );
+  const readNow = useCallback(
+    () => refetchQuery({ cancelRefetch: true }),
     [refetchQuery],
   );
   useEffect(() => {
     if (sendId !== null)
       usePendingSandboxSendStore.getState().ensureObservationBoundary(sendId);
-  }, [sendId, sandboxList.data]);
+  }, [sendId, sandboxRow.data, sandboxList.data]);
   const send = usePendingSandboxSendStore((state) =>
     sendId === null ? null : (state.sends[sendId] ?? null),
   );
-  const rows = authoritativeSandboxRows({
+  const resolved = resolveAuthoritativeSandboxRow({
     sandboxId,
+    hostId,
     owner: userId,
     currentUserId,
-    failed: sandboxList.isError,
-    rows: sandboxList.data?.sandboxes ?? null,
+    selected: selectNewestSandboxRowAnswer(
+      sandboxId,
+      sandboxRow.data,
+      sandboxList.data,
+      sandboxListReadSentAt,
+    ),
+    rowError: sandboxRow.isError,
+    listError: sandboxList.isError,
   });
-  const row =
-    rows === null ? null : (rows.find((item) => item.id === sandboxId) ?? null);
+  const { row, sentAt, sequence, failed, identityMatches, missingSandboxId } =
+    resolved;
   const observation: PendingSandboxObservation = {
     kind: "list",
-    sentAt: sandboxListReadSentAt(sandboxList.data),
+    sentAt,
     mountedAt,
-    missingSandboxId: row === null ? (sandboxId ?? undefined) : undefined,
+    missingSandboxId,
   };
-  const identityMatches =
-    rows !== null && (row === null || row.hostId === hostId);
   useEffect(() => {
     if (
       sendId !== null &&
@@ -2034,20 +2143,19 @@ function usePendingSandboxRowFacts(
     )
       markPendingSandboxRowSeen(sendId, sandboxId, {
         kind: "list",
-        sentAt: sandboxListReadSentAt(sandboxList.data),
+        sentAt,
         mountedAt,
       });
-  }, [sendId, sandboxId, row, identityMatches, sandboxList.data, mountedAt]);
-  const held = setup.useSandboxSetupHeld(row, sandboxList, null);
+  }, [sendId, sandboxId, row, identityMatches, sentAt, mountedAt]);
+  const held = setup.useSandboxSetupHeld(row, { isError: failed }, null);
   const guarded = setup.useSetupAfter((setups) => setups.has(hostId ?? ""));
   const stale = held || !guarded;
   const known = identityMatches && !(row && stale && setup.needsSetup(row));
   return {
     ...pendingSandboxRowProjection(send, row, observation, known),
-    readSequence: sandboxList.data
-      ? sandboxListReadSequence(sandboxList.data)
-      : null,
+    readSequence: sequence,
     refetch,
+    readNow,
   };
 }
 
@@ -2072,7 +2180,7 @@ function pendingSandboxRowProjection(
   row: SandboxSummary | null,
   observation: PendingSandboxObservation,
   identityMatches: boolean,
-): Omit<PendingSandboxRowFacts, "refetch" | "readSequence"> {
+): Omit<PendingSandboxRowFacts, "refetch" | "readNow" | "readSequence"> {
   const host = identityMatches ? pendingRowHost(row) : "unknown";
   const observedHost =
     send === null
@@ -3111,6 +3219,8 @@ function PendingDispatchDriver(props: {
         client={client}
         environment={policy.environment}
         settingsStopNow={policy.settingsStopNow}
+        refetchRows={policy.refetch}
+        readRowsNow={policy.readNow}
       />
     ) : null;
   return send.request.kind === "message" ? (
@@ -3367,8 +3477,18 @@ function MarkedPendingDispatchDriver(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly environment: PendingSendFacts;
   readonly settingsStopNow: () => string | null;
+  readonly refetchRows: () => Promise<unknown>;
+  readonly readRowsNow: () => Promise<unknown>;
 }): ReactNode {
-  const { send, dispatch, client, environment, settingsStopNow } = props;
+  const {
+    send,
+    dispatch,
+    client,
+    environment,
+    settingsStopNow,
+    refetchRows,
+    readRowsNow,
+  } = props;
   const createChat = useEpicCreateChatForPendingSandbox(client, send.userId);
   const createChatAsync = createChat.mutateAsync;
   const loggedStop = useRef<string | null>(null);
@@ -3384,12 +3504,6 @@ function MarkedPendingDispatchDriver(props: {
   }, [client]);
   const binding = useHostBinding();
   const queryClient = useQueryClient();
-  const sandboxList = useSandboxList();
-  const refetchSandboxList = sandboxList.refetch;
-  const refetchRows = useCallback(
-    () => refetchSandboxList({ cancelRefetch: false }),
-    [refetchSandboxList],
-  );
   // The wake this driver started for the person's Retry, as legacy's
   // lifecycle tracks its own: while it runs, a resting claim is not uncertain.
   const [waking, setWaking] = useState(false);
@@ -3432,18 +3546,14 @@ function MarkedPendingDispatchDriver(props: {
   // The list can show the queue and its cancellation before the call returns.
   if (waking && (environment.host === "awake" || dispatch.blocker === "wake"))
     setWaking(false);
-  // Polls while the kernel asks, as the legacy lifecycle does.
-  const polling = observed.effects.includes("poll");
-  useEffect(() => {
-    if (!polling) return;
-    return startVisibleInterval({
-      tick: () => {
-        void refetchRows();
-      },
-      intervalMs: READINESS_POLL_MS,
-      fireOnShow: true,
-    });
-  }, [polling, refetchRows]);
+  useClaimedSendPolling({
+    polling: observed.effects.includes("poll"),
+    send,
+    dispatch,
+    environment,
+    refetch: refetchRows,
+    readNow: readRowsNow,
+  });
   const recordDue = markedRecordDue(dispatch, observed, retryDue);
   // Read at the write; a render alone must not ask main again.
   const latestEnvironment = useRef(environment);
@@ -3573,6 +3683,101 @@ function MarkedPendingDispatchDriver(props: {
     send,
     settingsStopNow,
   ]);
+  return (
+    <MarkedReceiptFromChat
+      send={send}
+      dispatch={dispatch}
+      environment={environment}
+    />
+  );
+}
+
+/**
+ * An uncertain claim whose chat holds its message was taken by the host, so
+ * its receipt is recorded and the row stops asking for a Retry. The chat
+ * merely existing says nothing about the message.
+ */
+function MarkedReceiptFromChat(props: {
+  readonly send: PendingSandboxSend;
+  readonly dispatch: PendingSandboxSendDispatch;
+  readonly environment: PendingSendFacts;
+}): ReactNode {
+  const { send, dispatch, environment } = props;
+  const messageId = dispatch.input.initialMessage?.messageId;
+  // A sleeping sandbox is not dialled for this.
+  const asks =
+    dispatch.status === "uncertain" &&
+    messageId !== undefined &&
+    environment.host === "awake";
+  const handle = useChatSessionHandleForContainer(
+    send.epicId,
+    dispatch.input.chatId,
+    dispatch.input.hostId,
+    asks,
+  );
+  return !asks || handle === null ? null : (
+    <MarkedReceiptFromChatRows
+      send={send}
+      dispatch={dispatch}
+      messageId={messageId}
+      handle={handle}
+    />
+  );
+}
+
+function MarkedReceiptFromChatRows(props: {
+  readonly send: PendingSandboxSend;
+  readonly dispatch: PendingSandboxSendDispatch;
+  readonly messageId: string;
+  readonly handle: ChatSessionStoreHandle;
+}): ReactNode {
+  const { send, dispatch, messageId, handle } = props;
+  const taken = useStore(
+    handle.store,
+    (state) =>
+      state.snapshotLoaded &&
+      state.messages.some(
+        (row) => row.role === "user" && row.messageId === messageId,
+      ),
+  );
+  // Each ask reloads the record, which must not restart the delays.
+  const claim = JSON.stringify([dispatch.input, dispatch.delivery]);
+  const latestClaim = useRef(dispatch);
+  useLayoutEffect(() => {
+    latestClaim.current = dispatch;
+  }, [dispatch]);
+  const { id, epicId } = send;
+  useEffect(() => {
+    if (!taken) return;
+    const asked = latestClaim.current;
+    let disposed = false;
+    const ownership = holdPendingSandboxSendOwnership(id);
+    void ownership.ready
+      .then(async (granted) => {
+        if (disposed || !granted) return;
+        const reservation = capturePendingSandboxSendReservation(id);
+        if (reservation === null) return;
+        const recorded = await recordObservedMarkedReceipt(
+          id,
+          asked,
+          reservation,
+          () => !disposed,
+        );
+        if (recorded !== "recorded") return;
+        useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(id));
+        dropDeliveredNewBotPin(epicId, asked.delivery.hostId);
+      })
+      .catch(() => {
+        appLogger.errorWithFields(
+          "[pending-send] marked receipt was not recorded",
+          { pendingId: id },
+        );
+      });
+    return () => {
+      disposed = true;
+      ownership.release();
+    };
+  }, [claim, epicId, id, taken]);
   return null;
 }
 
@@ -3939,6 +4144,62 @@ interface PendingDispatchPolicy {
   readonly settingsReadyNow: () => boolean;
   /** What `settingsReadyNow` refuses on, for a log line; `null` when ready. */
   readonly settingsStopNow: () => string | null;
+  readonly refetch: () => Promise<unknown>;
+  readonly readNow: () => Promise<unknown>;
+}
+
+/**
+ * Reads the sandbox list for a claimed send while the kernel asks: at once and
+ * quickly while its message could go out, else at the ordinary pace.
+ */
+function useClaimedSendPolling(input: {
+  readonly polling: boolean;
+  readonly send: PendingSandboxSend;
+  readonly dispatch: PendingSandboxSendDispatch;
+  readonly environment: PendingSendFacts;
+  readonly refetch: () => Promise<unknown>;
+  readonly readNow: () => Promise<unknown>;
+}): void {
+  const { polling, send, dispatch, environment, refetch, readNow } = input;
+  // Not while its create runs, nor while the sandbox rests or wakes.
+  const delivering =
+    dispatch.status === "sending" &&
+    !environment.inFlight &&
+    (environment.host === "unknown" || environment.host === "awake");
+  const claimedAt = send.observationRequestedAt ?? null;
+  const readForClaim = useRef<number | null>(null);
+  useEffect(() => {
+    if (!polling) return;
+    const tick = (): void => {
+      void refetch();
+    };
+    const poll = (intervalMs: number): (() => void) =>
+      startVisibleInterval({ tick, intervalMs, fireOnShow: true });
+    const quickFor =
+      delivering && claimedAt !== null
+        ? claimedAt + DELIVERY_POLL_WINDOW_MS - Date.now()
+        : 0;
+    if (quickFor <= 0) return poll(READINESS_POLL_MS);
+    if (isDocumentVisible()) {
+      // A read already out was sent before the claim and cannot count. It is
+      // replaced once a claim, so a slow list still gets to answer.
+      if (readForClaim.current === claimedAt) tick();
+      else void readNow();
+      readForClaim.current = claimedAt;
+    }
+    let stop = poll(DELIVERY_POLL_MS);
+    const slowDown = window.setTimeout(
+      () => {
+        stop();
+        stop = poll(READINESS_POLL_MS);
+      },
+      Math.min(quickFor, DELIVERY_POLL_WINDOW_MS),
+    );
+    return () => {
+      window.clearTimeout(slowDown);
+      stop();
+    };
+  }, [polling, delivering, claimedAt, refetch, readNow]);
 }
 
 /** The same kernel controls replay, wake, terminal recovery, and blocked views. */
@@ -4023,40 +4284,24 @@ function usePendingDispatchLifecycle(
     event,
     pendingSandboxSendFacts(send.id, environment),
   );
-  const polling = plan.effects.includes("poll");
-  // Not while its create runs, nor while the sandbox rests or wakes.
-  const delivering =
-    dispatch.status === "sending" &&
-    !environment.inFlight &&
-    (environment.host === "unknown" || environment.host === "awake");
-  const claimedAt = send.observationRequestedAt ?? null;
-  const refetch = row.refetch;
+  const { refetch, readNow } = row;
+  const markedChat =
+    Object.hasOwn(send, "landingSource") && send.request.kind === "chat";
+  useClaimedSendPolling({
+    polling: !markedChat && plan.effects.includes("poll"),
+    send,
+    dispatch,
+    environment,
+    refetch,
+    readNow,
+  });
+  const listSentAt =
+    environment.host !== "unknown" && environment.observation.kind === "list"
+      ? environment.observation.sentAt
+      : null;
   useEffect(() => {
-    if (!polling) return;
-    const tick = (): void => {
-      void refetch();
-    };
-    const poll = (intervalMs: number): (() => void) =>
-      startVisibleInterval({ tick, intervalMs, fireOnShow: true });
-    const quickFor =
-      delivering && claimedAt !== null
-        ? claimedAt + DELIVERY_POLL_WINDOW_MS - Date.now()
-        : 0;
-    if (quickFor <= 0) return poll(READINESS_POLL_MS);
-    if (isDocumentVisible()) tick();
-    let stop = poll(DELIVERY_POLL_MS);
-    const slowDown = window.setTimeout(
-      () => {
-        stop();
-        stop = poll(READINESS_POLL_MS);
-      },
-      Math.min(quickFor, DELIVERY_POLL_WINDOW_MS),
-    );
-    return () => {
-      window.clearTimeout(slowDown);
-      stop();
-    };
-  }, [polling, delivering, claimedAt, refetch]);
+    if (listSentAt !== null) markSandboxDeliveryListed(send.id, listSentAt);
+  }, [listSentAt, send.id]);
   useEffect(() => {
     if (!owned) return;
     if (wakeRequested.current !== send.observationRequestedAt)
@@ -4144,6 +4389,8 @@ function usePendingDispatchLifecycle(
     environment,
     settingsReadyNow,
     settingsStopNow,
+    refetch,
+    readNow,
   };
 }
 

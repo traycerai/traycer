@@ -127,6 +127,8 @@ interface TaskMoveDialogState {
   /** Keyed by `chatMoveSwapKey(epicId, moveId, chatId)`. */
   readonly chatMoveSwaps: ReadonlyMap<string, ChatMoveSwapRecord>;
   readonly frozenTasks: ReadonlyMap<string, FrozenTaskMove>;
+  /** Tasks whose move this window asks for, whatever role it knows. */
+  readonly askedTasks: ReadonlySet<string>;
   readonly completedMoves: ReadonlyMap<string, CompletedTaskMove>;
   readonly openOverview: (target: TaskMoveDialogTarget) => void;
   readonly closeOverview: () => void;
@@ -162,6 +164,7 @@ interface TaskMoveDialogState {
     taskId: string,
     frozen: FrozenTaskMove | null,
   ) => void;
+  readonly setTaskAsked: (taskId: string, asked: boolean) => void;
   readonly setCompletedMove: (
     taskId: string,
     completed: CompletedTaskMove | null,
@@ -194,6 +197,7 @@ function emptyDialogFields(): Pick<
   | "moveEnds"
   | "chatMoveSwaps"
   | "frozenTasks"
+  | "askedTasks"
   | "completedMoves"
 > {
   return {
@@ -209,6 +213,7 @@ function emptyDialogFields(): Pick<
     moveEnds: new Map(),
     chatMoveSwaps: new Map(),
     frozenTasks: new Map(),
+    askedTasks: new Set(),
     completedMoves: new Map(),
   };
 }
@@ -483,6 +488,14 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       if (frozen === null) next.delete(taskId);
       else next.set(taskId, frozen);
       return { frozenTasks: next };
+    }),
+  setTaskAsked: (taskId, asked) =>
+    set((state) => {
+      if (state.askedTasks.has(taskId) === asked) return state;
+      const next = new Set(state.askedTasks);
+      if (asked) next.add(taskId);
+      else next.delete(taskId);
+      return { askedTasks: next };
     }),
   setCompletedMove: (taskId, completed) =>
     set((state) => {

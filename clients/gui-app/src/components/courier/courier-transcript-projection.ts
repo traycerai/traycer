@@ -7,7 +7,7 @@ import {
   isSendToPerson,
   personMessageOf,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
-import { dashboardPreviewRequestId } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   assistantRowId,
   assistantRowTurnKey,
@@ -15,6 +15,8 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
+  focusedIndexLeavesOut,
+  isRowLeftOut,
   skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -283,6 +285,8 @@ function courierDayStarts(
  * name yet takes its place from its block. A live row neither names is drawn
  * after every row they do, so it follows one of those rows when every row
  * after that one is loaded; nothing is known to be next to anything after it.
+ * A row the Focused index leaves out draws nothing, loaded or not, so it keeps
+ * no two rows apart.
  * While the index is replaced, a place past the old one that has no name yet is
  * such a live row too: the new count already has it.
  * Asked only for rows that could join, so the loaded rows are listed once, at
@@ -291,6 +295,7 @@ function courierDayStarts(
 export function courierRowsAdjacent(
   messages: readonly ChatMessage[],
   transcriptWindow: TranscriptWindow | null,
+  exchangePeers: CourierExchangePeers,
 ): (earlier: ChatMessage, later: ChatMessage) => boolean {
   if (transcriptWindow === null) return () => true;
   const { rowCount, carriedSkeleton } = transcriptWindow;
@@ -306,6 +311,7 @@ export function courierRowsAdjacent(
     if (to === from + 1) return true;
     loaded ??= new Set(messages.map((message) => message.id));
     for (let ordinal = from + 1; ordinal < to; ordinal += 1) {
+      if (isLeftOutAt(transcriptWindow, ordinal, exchangePeers)) continue;
       const rowId = rowIdAt(ordinal);
       if (rowId === undefined ? !addedSince(ordinal) : !loaded.has(rowId))
         return false;
@@ -432,8 +438,43 @@ function joinedExchangeRows(
     // of nothing but sends) stood between runs; the line keeps it there.
     next: withOpeningExchange(next, exchange, taken, kept === null),
   };
+  lineSources.set(lineAt(rows.next, 0), {
+    line: lineAt(previous, -1),
+    row: previous,
+  });
   exchangeJoins.set(next, { previous, rows });
   return rows;
+}
+
+/** What draws a line: a message another chat sent, or a turn's segment. */
+type DrawnLine = ChatMessage | MessageSegment;
+
+/**
+ * By a line that took in an earlier one: that line, and the row it ended.
+ * Held by the line and not its row, so a row that later gives its last line
+ * away keeps the sources of the line it still opens with. One link for each
+ * join, as a long run joins row by row.
+ */
+const lineSources = new WeakMap<
+  DrawnLine,
+  { readonly line: DrawnLine; readonly row: ChatMessage }
+>();
+
+/** The earlier rows that `row` draws names of, on the line it opens with. */
+export function rowsNamedOn(row: ChatMessage): ReadonlyArray<ChatMessage> {
+  const rows: ChatMessage[] = [];
+  let source = lineSources.get(lineAt(row, 0));
+  while (source !== undefined) {
+    rows.push(source.row);
+    source = lineSources.get(source.line);
+  }
+  return rows;
+}
+
+/** The first or the last line of `row`; a message is its own line. */
+function lineAt(row: ChatMessage, index: 0 | -1): DrawnLine {
+  const segment = row.role === "user" ? undefined : row.segments.at(index);
+  return segment ?? row;
 }
 
 /** The rows a join drew, held while the row before it is the same. */
@@ -712,6 +753,49 @@ export function courierHidesUnloadedRow(
     requestIdOfAnswerMessage(entry.rowId) === null &&
     !isBotGreetingMessageId(entry.rowId)
   );
+}
+
+/**
+ * Whether the Focused index leaves out the row at `ordinal`, loaded or not.
+ * While the index is replaced, the old one says it for a place the new one has
+ * not come to yet.
+ */
+export function isLeftOutAt(
+  window: TranscriptWindow,
+  ordinal: number,
+  exchangePeers: CourierExchangePeers,
+): boolean {
+  const entry = window.skeleton[ordinal] ?? window.carriedSkeleton[ordinal];
+  return (
+    window.focused !== null &&
+    entry !== undefined &&
+    focusedIndexLeavesOut(entry, exchangePeers)
+  );
+}
+
+/**
+ * `rows` without the ones that left the Focused view while this window held
+ * them, loaded or live. A window keeps the body a row had when it left, also
+ * while its index is replaced: the old index then says it for a row the new
+ * one has not come to yet.
+ */
+export function withoutRowsLeftOut(
+  rows: ReadonlyArray<ChatMessage>,
+  window: TranscriptWindow | null,
+): ReadonlyArray<ChatMessage> {
+  if (window === null || window.focused === null) return rows;
+  const ordinals = skeletonOrdinalByRowId(window.skeleton);
+  const carriedOrdinals = skeletonOrdinalByRowId(window.carriedSkeleton);
+  const leftOut = (row: ChatMessage): boolean => {
+    const ordinal = ordinals.get(row.id);
+    if (ordinal !== undefined) return isRowLeftOut(window, ordinal);
+    const carried = carriedOrdinals.get(row.id);
+    return (
+      carried !== undefined &&
+      window.carriedSkeleton[carried]?.focusedClass === "none"
+    );
+  };
+  return rows.some(leftOut) ? rows.filter((row) => !leftOut(row)) : rows;
 }
 
 /** What a row's projection reads beyond the row itself. */
@@ -1135,7 +1219,7 @@ function projectToolCard(
     (segment.deferredTriggerProposal !== undefined ||
       segment.triggerProposal !== undefined ||
       segment.connectorProposal !== undefined ||
-      dashboardPreviewRequestId(segment) !== null)
+      dashboardPreviewCall(segment) !== null)
   ) {
     return [timed(segment, segment.startedAt)];
   }

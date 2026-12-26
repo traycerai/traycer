@@ -41,6 +41,8 @@ import {
 } from "@/stores/chats/chat-tile-load-waits";
 import { browserSessionTileId } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
+import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
+import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import {
   memo,
   use,
@@ -349,16 +351,24 @@ export const TabGroupView = memo(function TabGroupView(
     [epicId, navigateNested, prepareSetActiveTileTabFocusTarget, tabId],
   );
 
+  const closeTiles = useCallback(
+    (
+      closing: readonly string[],
+      prepareClose: () => NestedFocusTarget | null,
+    ) => {
+      if (mayCloseTiles(tabId, closing))
+        navigateNested(epicId, tabId, prepareClose, "user");
+    },
+    [epicId, navigateNested, tabId],
+  );
+
   const handleCloseTab = useCallback(
     (groupId: string, tileTabId: string) => {
-      navigateNested(
-        epicId,
-        tabId,
-        () => prepareCloseCanvasTabFocusTarget(tabId, groupId, tileTabId),
-        "user",
+      closeTiles([tileTabId], () =>
+        prepareCloseCanvasTabFocusTarget(tabId, groupId, tileTabId),
       );
     },
-    [epicId, navigateNested, prepareCloseCanvasTabFocusTarget, tabId],
+    [closeTiles, prepareCloseCanvasTabFocusTarget, tabId],
   );
 
   const handlePromotePreview = useCallback(
@@ -384,14 +394,11 @@ export const TabGroupView = memo(function TabGroupView(
 
   const handleCloseGroup = useCallback(
     (groupId: string) => {
-      navigateNested(
-        epicId,
-        tabId,
-        () => prepareCloseCanvasPaneFocusTarget(tabId, groupId),
-        "user",
+      closeTiles(pane.tabInstanceIds, () =>
+        prepareCloseCanvasPaneFocusTarget(tabId, groupId),
       );
     },
-    [epicId, navigateNested, prepareCloseCanvasPaneFocusTarget, tabId],
+    [closeTiles, pane.tabInstanceIds, prepareCloseCanvasPaneFocusTarget, tabId],
   );
 
   const handleOpenBlankTab = useCallback(
@@ -531,36 +538,29 @@ export const TabGroupView = memo(function TabGroupView(
     () => ({
       onClose: handleCloseTab,
       onCloseOthers: (gid, tid) =>
-        navigateNested(
-          epicId,
-          tabId,
+        closeTiles(
+          pane.tabInstanceIds.filter((id) => id !== tid),
           () => prepareCloseOtherCanvasTabsFocusTarget(tabId, gid, tid),
-          "user",
         ),
       onCloseRight: (gid, tid) =>
-        navigateNested(
-          epicId,
-          tabId,
+        closeTiles(
+          pane.tabInstanceIds.slice(pane.tabInstanceIds.indexOf(tid) + 1),
           () => prepareCloseRightCanvasTabsFocusTarget(tabId, gid, tid),
-          "user",
         ),
       onCloseAll: (gid) =>
-        navigateNested(
-          epicId,
-          tabId,
-          () => prepareCloseAllCanvasTabsFocusTarget(tabId, gid),
-          "user",
+        closeTiles(pane.tabInstanceIds, () =>
+          prepareCloseAllCanvasTabsFocusTarget(tabId, gid),
         ),
       onSplit: handleSplitFromMenu,
       onRevealInSidebar: handleRevealInSidebar,
       onRename: renameTab,
     }),
     [
-      epicId,
+      closeTiles,
       handleCloseTab,
       handleRevealInSidebar,
       handleSplitFromMenu,
-      navigateNested,
+      pane.tabInstanceIds,
       prepareCloseAllCanvasTabsFocusTarget,
       prepareCloseOtherCanvasTabsFocusTarget,
       prepareCloseRightCanvasTabsFocusTarget,
@@ -728,6 +728,7 @@ function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
             tabId={tabId}
             selected={selected}
             globallyActive={globallyActive}
+            hosted
           />
         </TabBodySelectedContext.Provider>
       </div>
@@ -742,6 +743,11 @@ export interface ActiveTabBodyProps {
   readonly tabId: string;
   readonly selected: boolean;
   readonly globallyActive: boolean;
+  /**
+   * Whether a chat paints in the stable surface host, which lies under the
+   * app's dialogs. A tile in one draws its chat in place.
+   */
+  readonly hosted: boolean;
 }
 
 // Mirrors `ChatSessionAccessError`'s code on the host
@@ -3120,6 +3126,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
         <DeletedArtifactBody
           removal={removal}
           onClose={() => {
+            if (!mayCloseTiles(tabId, [activeTab.instanceId])) return;
             navigateNested(
               epicId,
               tabId,
@@ -3203,7 +3210,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     );
   }
 
-  if (surfaceOwnerFor({ node: activeTab, isRemoteDeleted }) === "hosted") {
+  if (paintsHosted(props, isRemoteDeleted)) {
     return (
       <>
         {poolStreamProbe}
@@ -3232,6 +3239,16 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
         />
       </div>
     </>
+  );
+}
+
+function paintsHosted(
+  props: ActiveTabBodyProps,
+  isRemoteDeleted: boolean,
+): boolean {
+  return (
+    props.hosted &&
+    surfaceOwnerFor({ node: props.activeTab, isRemoteDeleted }) === "hosted"
   );
 }
 

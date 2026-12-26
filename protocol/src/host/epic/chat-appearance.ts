@@ -19,9 +19,24 @@ export const chatAppearanceMarkSchema = lazySchema(() =>
 export type ChatAppearanceMark = z.infer<typeof chatAppearanceMarkSchema>;
 
 /**
+ * One icon of a sprite sheet in the chat's environment
+ * (`host/environment/sprite-sheets.ts`): the sheet's file name and the cell,
+ * counted from 0 in reading order. A name, as every other part is: a client
+ * that cannot read the sheet, or finds no such cell in it, draws the mascot.
+ */
+export const chatAppearanceSpriteSchema = lazySchema(() =>
+  z.object({
+    sheet: z.string().min(1).max(255),
+    cell: z.number().int().min(0).max(63),
+  }),
+);
+export type ChatAppearanceSprite = z.infer<typeof chatAppearanceSpriteSchema>;
+
+/**
  * A mark, eyewear or accessory is `null` for the default the GUI derives from
  * the chat's id. `createdColor` is the colour the chat was given at creation,
- * which clearing `color` brings back.
+ * which clearing `color` brings back. `sprite`, when set, is drawn in place
+ * of the mascot, on the chat's colour.
  */
 export const chatAppearanceSchema = lazySchema(() =>
   z.object({
@@ -30,6 +45,7 @@ export const chatAppearanceSchema = lazySchema(() =>
     eyewear: z.string().min(1).max(64).nullable().optional(),
     accessory: z.string().min(1).max(64).nullable().optional(),
     createdColor: z.string().min(1).max(32).nullable().optional(),
+    sprite: chatAppearanceSpriteSchema.nullable().optional(),
   }),
 );
 export type ChatAppearance = z.infer<typeof chatAppearanceSchema>;

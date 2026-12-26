@@ -1,5 +1,16 @@
+import type { DraftTarget } from "@traycer/protocol/persistence/draft/schemas";
 import type { DraftDeleteSelection } from "./checked-draft-delete";
-import { draftPlace, type DraftPlace } from "./draft-place";
+import {
+  deleteCloudDraft,
+  draftPlace,
+  listCloudDrafts,
+  type DraftPlace,
+} from "./draft-place";
+import { draftPlaceKind, rememberDraftPlace } from "./draft-place-kind";
+import { sameDraftNumbering, type DraftNumbering } from "./draft-numbering";
+import { cloudDraftChanges } from "./cloud-draft-changes";
+import { onCloudDraftListingMoments } from "./cloud-draft-listing-moments";
+import { forkLandingDraftInPlace } from "./landing-draft-fork";
 import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
@@ -93,7 +104,11 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 
 import { interviewDraftBindingKey } from "./draft-ids";
-import { chatDraftKey, type ChatDraftAddress } from "./chat-draft-address";
+import {
+  chatDraftAddressFromKey,
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "./chat-draft-address";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
@@ -117,6 +132,7 @@ import {
   landingDraftsUseDesktopProjection,
   landingDraftOpenHere,
   landingRowIsForeign,
+  renumberLandingDraft,
   reopenLandingDraftView,
   replacingLandingDraft,
   resolvePendingLandingDraftViews,
@@ -143,6 +159,7 @@ import {
   pendingSubmittedDraftDeleteHostId,
   submittedDraftReceiptsForHost,
   readComposerDraftSnapshot,
+  renumberComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import type { TabRef } from "@/stores/tabs/types";
@@ -150,22 +167,27 @@ import {
   applyInterviewHostDelete,
   applyInterviewHostDocumentForOwner,
   collectInterviewDirtyWrites,
+  copyInterviewDraft,
   dropInterviewAbsentFromList,
   findInterviewByDraftId,
+  heldInterviewDrafts,
   interviewDraftIsDirty,
   interviewDraftRememberSynced,
+  renumberInterviewDraft,
   useInterviewDraftStore,
 } from "@/stores/composer/interview-draft-store";
 import {
   applyNewChatHostDelete,
   applyNewChatHostDocumentForOwner,
   collectNewChatDirtyWrites,
+  copyNewChatDraft,
   dropNewChatAbsentFromList,
   useNewConversationModalStore,
   findNewChatByDraftId,
   newChatDocumentWorkspace,
   newChatDraftIsDirty,
   newChatDraftRememberSynced,
+  renumberNewChatDraft,
 } from "@/stores/epics/new-conversation-modal-store";
 import {
   composerDraftWrite,
@@ -184,7 +206,9 @@ import {
   setDraftLocalDeleteListener,
   setDraftLocalEditListener,
   setDraftLocalFlushListener,
+  setDraftTargetsGoneListener,
   setLandingPlacementHostReader,
+  type DraftTargetsGone,
 } from "./draft-local-edits";
 import {
   DraftMirrorSession,
@@ -192,6 +216,7 @@ import {
   type DraftDirtyWrite,
   type DraftMirrorSink,
   type DraftSync,
+  type HeldMirroredDraft,
   type QueuedDraftUpsert,
 } from "./draft-mirror-session";
 import type { DraftMirrorTiming } from "./draft-mirror-timing";
@@ -215,6 +240,9 @@ import { recoveryDraftIds } from "@/lib/tab-recovery/history";
 type SessionEntry = {
   readonly accountId: string | null;
   session: DraftMirrorSession;
+  place: DraftPlace;
+  /** Ends the listings a cloud place gets for want of a stream. */
+  stopListing: () => void;
   attemptedVersion: string | null;
   refCount: number;
 };
@@ -226,10 +254,6 @@ function drainWhenDelivered(draftId: string, write: Promise<void>): void {
   drainingWrites.set(write, draftId);
   void write.then(() => drainingWrites.delete(write));
 }
-const sessionClients = new Map<
-  string,
-  VersionedHostRequester<HostRpcRegistry>
->();
 const knownLandingDraftIds = new Set<string>();
 const applyingDraftIds = new Map<string, number>();
 
@@ -560,6 +584,11 @@ useTabsStore.subscribe((state, previous) => {
  */
 const retiredStashIdsThisSession = new Set<string>();
 
+/** The computer whose mirror the start page keeps, whatever tasks are open. */
+export function readLandingAdoptionHostId(): string | null {
+  return landingAdoptionHostId;
+}
+
 export function bindLandingAdoptionHost(hostId: string | null): void {
   landingAdoptionHostId = hostId;
   if (hostId !== null) resolvePendingLandingDraftViews(hostId);
@@ -824,6 +853,14 @@ const sink: DraftMirrorSink = {
   heldDraftIds() {
     return collectHeldDraftIds();
   },
+  heldDraftsForHost,
+  renumber(draftId, renumbering) {
+    renumberLandingDraft(draftId, renumbering);
+    renumberComposerDraft(draftId, renumbering);
+    renumberInterviewDraft(draftId, renumbering);
+    renumberNewChatDraft(draftId, renumbering);
+  },
+  copySpentDraft,
   isDirty(draftId) {
     return (
       landingDraftIsDirty(draftId) ||
@@ -961,37 +998,17 @@ const sink: DraftMirrorSink = {
       );
   },
   rememberSynced(draftId, hostRevision, collectedGeneration, ownerHostId) {
-    // Only the stores that KEY a frontier on the owner are told who owns the
-    // row. Interview keeps no owner and no frontier; new-chat keeps a
-    // frontier but identifies its line by draft id alone, exactly as its own
-    // fence does.
-    landingDraftRememberSynced(
+    rememberDraftSynced({
       draftId,
       hostRevision,
       collectedGeneration,
       ownerHostId,
-    );
-    if (
-      !composerSyncPredatesDelete({
-        draftId,
-        hostRevision,
-        collectedGeneration,
-        ownerHostId,
-      })
-    ) {
-      composerDraftRememberSynced(
-        draftId,
-        hostRevision,
-        collectedGeneration,
-        ownerHostId,
-      );
-    }
-    interviewDraftRememberSynced(draftId, hostRevision, collectedGeneration);
-    newChatDraftRememberSynced(draftId, hostRevision, collectedGeneration);
+    });
   },
   async prepareWrite(hostId, write, signal) {
     const place = mirroredDraftPlace(hostId);
     if (place === null) return write;
+    if (place.kind === "unconfirmed-host") await place.admit();
     const ownerUserId =
       sessions.get(hostId)?.accountId ?? currentDraftBlobOwnerId();
     await putDraftBlobsForWrite(place.hostId, place.client, write, {
@@ -1014,6 +1031,193 @@ const sink: DraftMirrorSink = {
   },
 };
 
+/** {@link sink} for a session whose drafts are kept, and numbered, in the cloud. */
+const cloudSink: DraftMirrorSink = {
+  ...sink,
+  openListing(input) {
+    const listing = sink.openListing(input);
+    return {
+      ...listing,
+      rememberSynced: (syncs) => {
+        listing.rememberSynced(
+          syncs.map((sync) => ({ ...sync, numberedBy: "cloud" })),
+        );
+      },
+    };
+  },
+  rememberOwnComposer(sync) {
+    sink.rememberOwnComposer?.({ ...sync, numberedBy: "cloud" });
+  },
+  rememberSynced(draftId, hostRevision, collectedGeneration, ownerHostId) {
+    rememberDraftSynced({
+      draftId,
+      hostRevision,
+      collectedGeneration,
+      ownerHostId,
+      numberedBy: "cloud",
+    });
+  },
+};
+
+function heldDraftsForHost(hostId: string): readonly HeldMirroredDraft[] {
+  const held: HeldMirroredDraft[] = [];
+  for (const draft of useLandingDraftStore.getState().drafts) {
+    const replica = draft.origin === "replica";
+    const heldFor = replica
+      ? draft.ownerHostId
+      : draft.adoption.state === "adopted" && draft.adoption.hostId;
+    if (heldFor !== hostId) continue;
+    held.push({ ...draft, draftId: draft.id, replica });
+  }
+  for (const { draft, computer } of heldTaskDrafts()) {
+    if (computer === hostId) held.push(draft);
+  }
+  return held;
+}
+
+interface HeldTaskDraft {
+  readonly draft: HeldMirroredDraft;
+  readonly target: DraftTarget;
+  readonly computer: string | null;
+}
+
+/** The drafts held here for a chat, a question or a new chat of a task. */
+function heldTaskDrafts(): readonly HeldTaskDraft[] {
+  const held: HeldTaskDraft[] = [];
+  for (const [key, draft] of Object.entries(
+    useComposerDraftStore.getState().drafts,
+  )) {
+    const address = chatDraftAddressFromKey(key);
+    if (draft === undefined || draft.draftId === null || address === null)
+      continue;
+    held.push({
+      draft: {
+        ...draft,
+        draftId: draft.draftId,
+        replica: draft.origin === "replica",
+      },
+      target: { ...address, blockId: null },
+      computer: draft.ownerHostId ?? composerHostByDraftKey.get(key) ?? null,
+    });
+  }
+  for (const { address, blockId, draft } of heldInterviewDrafts()) {
+    held.push({
+      draft: { ...draft, replica: false },
+      target: { ...address, blockId },
+      computer:
+        interviewHostByKey.get(interviewDraftBindingKey(address, blockId)) ??
+        null,
+    });
+  }
+  for (const [epicId, patch] of Object.entries(
+    useNewConversationModalStore.getState().draftPatchesByEpicId,
+  )) {
+    if (patch === undefined || patch.draftId === null) continue;
+    held.push({
+      draft: { ...patch, draftId: patch.draftId, replica: false },
+      target: { epicId, chatId: null, blockId: null },
+      computer: patch.ownerHostId ?? newChatHostByEpicId.get(epicId) ?? null,
+    });
+  }
+  return held;
+}
+
+/**
+ * A person's computer deletes the drafts for a closed question, a deleted chat
+ * or a deleted task itself. Those kept in the cloud are deleted here: the ones
+ * held on this device, and the ones only listed because it holds another.
+ */
+function deleteCloudDraftsFor({
+  hostId,
+  includes,
+  listedOnly,
+}: DraftTargetsGone): void {
+  const computers = new Map<string, string | null>();
+  for (const { draft, target, computer } of heldTaskDrafts()) {
+    if (!includes(target, computer)) continue;
+    const keptFor = computer ?? hostId;
+    const inCloud =
+      keptFor === null
+        ? draft.numberedBy === "cloud"
+        : draftPlaceKind(keptFor) === "cloud";
+    if (inCloud) computers.set(draft.draftId, keptFor);
+  }
+  for (const [computer, { session }] of sessions) {
+    if (listedOnly !== true) {
+      session.noteTargetsGone((target) => includes(target, computer));
+    }
+    const listed = session.listedDraftsFor((target) =>
+      includes(target, computer),
+    );
+    for (const draftId of listed) computers.set(draftId, computer);
+  }
+  for (const [draftId, computer] of computers) {
+    applyComposerHostDelete(draftId);
+    applyInterviewHostDelete(draftId);
+    applyNewChatHostDelete(draftId);
+    const session = computer === null ? undefined : sessions.get(computer);
+    if (session !== undefined) {
+      void session.session.deleteOnHostOutcome(draftId, null);
+      continue;
+    }
+    deleteCloudDraft(draftId, draftMirrorWriteSignal())?.catch(
+      (error: unknown) => {
+        appLogger.warn("[draft-mirror] cloud draft delete failed", {
+          error: describeLogError(error),
+        });
+      },
+    );
+  }
+}
+
+/**
+ * The copy a computer makes of a draft it does not own, for a draft whose id
+ * can take no save any more. Its first save names the draft it replaces.
+ */
+function copySpentDraft(draftId: string): string | null {
+  if (
+    useLandingDraftStore.getState().drafts.some((draft) => draft.id === draftId)
+  )
+    return forkLandingDraftInPlace(draftId);
+  const address = findComposerDraftAddressByDraftId(draftId);
+  if (address !== null) {
+    useComposerDraftStore.getState().detachDraftIdentity(address);
+    return readComposerDraftSnapshot(address).draftId;
+  }
+  return copyInterviewDraft(draftId) ?? copyNewChatDraft(draftId);
+}
+
+function rememberDraftSynced(sync: DraftSync): void {
+  rememberSyncedOutsideComposer(sync);
+  if (composerSyncPredatesDelete(sync)) return;
+  composerDraftRememberSynced(
+    sync.draftId,
+    sync.hostRevision,
+    sync.collectedGeneration,
+    sync,
+  );
+}
+
+// Only the stores that KEY a frontier on the owner are told who owns the
+// row. Interview keeps no owner; new-chat identifies its line by draft id
+// alone, exactly as its own fence does.
+function rememberSyncedOutsideComposer(sync: DraftSync): void {
+  const { draftId, hostRevision, collectedGeneration, numberedBy } = sync;
+  landingDraftRememberSynced(draftId, hostRevision, collectedGeneration, sync);
+  interviewDraftRememberSynced(
+    draftId,
+    hostRevision,
+    collectedGeneration,
+    numberedBy,
+  );
+  newChatDraftRememberSynced(
+    draftId,
+    hostRevision,
+    collectedGeneration,
+    numberedBy,
+  );
+}
+
 /**
  * A listing's acknowledgements, each as `rememberSynced` would record it, with
  * the chat composer's in one store write, each on the row its document was
@@ -1023,24 +1227,7 @@ function rememberListedSyncs(
   syncs: ReadonlyArray<DraftSync>,
   installedAt: ReadonlyMap<string, string>,
 ): void {
-  for (const sync of syncs) {
-    landingDraftRememberSynced(
-      sync.draftId,
-      sync.hostRevision,
-      sync.collectedGeneration,
-      sync.ownerHostId,
-    );
-    interviewDraftRememberSynced(
-      sync.draftId,
-      sync.hostRevision,
-      sync.collectedGeneration,
-    );
-    newChatDraftRememberSynced(
-      sync.draftId,
-      sync.hostRevision,
-      sync.collectedGeneration,
-    );
-  }
+  for (const sync of syncs) rememberSyncedOutsideComposer(sync);
   composerDraftsRememberSynced(
     syncs.filter((sync) => !composerSyncPredatesDelete(sync)),
     installedAt,
@@ -1903,7 +2090,20 @@ function takeDeletedPlace(predecessorId: string, draftId: string): void {
   });
 }
 
-function landingComposerWrite(draft: LandingDraftTab) {
+/**
+ * The revision a save for `hostId` was made on. One that the other place
+ * numbered says nothing in this one, where the save is then a first one.
+ */
+function savedFromRevision(
+  hostId: string,
+  draft: DraftNumbering & { readonly hostRevision: number },
+): number {
+  const numberedBy =
+    mirroredDraftPlace(hostId)?.kind === "cloud" ? "cloud" : undefined;
+  return sameDraftNumbering(draft, { numberedBy }) ? draft.hostRevision : 0;
+}
+
+function landingComposerWrite(hostId: string, draft: LandingDraftTab) {
   const pending = draft.pendingView;
   // A genuine body edit can sync before placement decides the local view.
   let closed = draft.closed;
@@ -1913,7 +2113,7 @@ function landingComposerWrite(draft: LandingDraftTab) {
     draftId: draft.id,
     kind: "landing",
     target: landingTarget(),
-    revision: draft.hostRevision,
+    revision: savedFromRevision(hostId, draft),
     lastTouchedAt: draft.lastTouchedAt,
     content: draft.content,
     selection: draft.selection,
@@ -1924,19 +2124,29 @@ function landingComposerWrite(draft: LandingDraftTab) {
   });
 }
 
+/**
+ * What is still to be saved for computer `hostId`. A draft of a chat or a
+ * dialog that is not open here counts for the computer it was saved for: a
+ * change of place marks it unsaved, and until it is saved no other device's
+ * text or delete is taken for it.
+ */
 function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
   const out: DraftDirtyWrite[] = [];
   for (const { draft } of collectLandingDirtyWrites(hostId)) {
     out.push({
       generation: draft.generation,
-      write: landingComposerWrite(draft),
+      supersedesRevision: draft.supersedesRevision,
+      write: landingComposerWrite(hostId, draft),
     });
   }
   for (const { address, draft } of collectComposerDirtyWrites()) {
-    if (composerHostByDraftKey.get(chatDraftKey(address)) !== hostId) continue;
+    const boundTo = composerHostByDraftKey.get(chatDraftKey(address));
+    if ((boundTo ?? draft.ownerHostId) !== hostId) continue;
     if (draft.draftId === null) continue;
     out.push({
       generation: draft.generation,
+      supersedesRevision: draft.supersedesRevision,
+      notOpenHere: boundTo === undefined,
       write: composerDraftWrite({
         draftId: draft.draftId,
         kind: "chat-composer",
@@ -1945,7 +2155,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
           chatId: address.chatId,
           blockId: null,
         }),
-        revision: draft.hostRevision,
+        revision: savedFromRevision(hostId, draft),
         lastTouchedAt: draft.lastTouchedAt,
         content: draft.content,
         selection: draft.selection,
@@ -1965,6 +2175,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     }
     out.push({
       generation: draft.generation,
+      supersedesRevision: draft.supersedesRevision,
       write: interviewDraftWrite({
         draftId: draft.draftId,
         target: requiredChatTarget({
@@ -1972,14 +2183,15 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
           chatId: address.chatId,
           blockId,
         }),
-        revision: draft.hostRevision,
+        revision: savedFromRevision(hostId, draft),
         lastTouchedAt: draft.lastTouchedAt,
         draft,
       }),
     });
   }
   for (const { epicId, patch } of collectNewChatDirtyWrites()) {
-    if (newChatHostByEpicId.get(epicId) !== hostId) continue;
+    const boundTo = newChatHostByEpicId.get(epicId);
+    if ((boundTo ?? patch.ownerHostId) !== hostId) continue;
     if (patch.draftId === null) continue;
     // The host a write is sent to owns the row. Nothing else records it on
     // this plane - the upsert path only calls `rememberSynced`, never an
@@ -1991,18 +2203,20 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       .setNewChatOwnerHostId(epicId, hostId);
     out.push({
       generation: patch.generation,
+      supersedesRevision: patch.supersedesRevision,
+      notOpenHere: boundTo === undefined,
       write: composerDraftWrite({
         draftId: patch.draftId,
         kind: "new-chat",
         target: newChatTarget(epicId),
-        revision: patch.hostRevision,
+        revision: savedFromRevision(hostId, patch),
         lastTouchedAt: patch.lastTouchedAt,
         content: patch.content ?? EMPTY_LANDING_DRAFT_CONTENT,
         selection: patch.selection,
         runSettings: patch.settings,
         workspace: newChatDocumentWorkspace(patch),
         closed: false,
-        supersedes: null,
+        supersedes: patch.supersedes ?? null,
       }),
     });
   }
@@ -2132,7 +2346,13 @@ function routeLandingDelete(draftId: string, press: WritePress | null): void {
   const session = sessions.get(hostId)?.session;
   if (session === undefined) return;
   const current = captureDraftMirrorApplyLifetime();
-  void session.deleteOnHostOutcome(draftId, press).then((outcome) => {
+  // Before the store drops it: only a question's cleared answers come here.
+  const interview = findInterviewByDraftId(draftId);
+  const removing =
+    interview === null
+      ? session.deleteOnHostOutcome(draftId, press)
+      : session.discardOnHostOutcome(draftId, interview.draft);
+  void removing.then((outcome) => {
     if (!current()) return;
     settleLandingDeleteOutcome(draftId, hostId, outcome);
   });
@@ -2228,6 +2448,7 @@ setDraftLocalEditListener(routeLocalEdit);
 setDraftLocalDeleteListener(routeLocalDelete);
 setDraftLocalFlushListener(routeLocalFlush);
 setLandingPlacementHostReader(() => landingAdoptionHostId);
+setDraftTargetsGoneListener(deleteCloudDraftsFor);
 
 export async function drainDeliveredDraftWrites(
   draftIds: readonly string[],
@@ -2325,8 +2546,10 @@ useLandingSendStamps.subscribe(({ view }, previous) => {
 
 export interface AcquireDraftMirrorArgs {
   readonly hostId: string;
+  /** The computer's, or the pool's while the drafts for it are kept there. */
   readonly client: VersionedHostRequester<HostRpcRegistry>;
-  readonly streamClient: IHostStreamClient<HostStreamRpcRegistry>;
+  /** `null` where no stream says that a draft changed. */
+  readonly streamClient: IHostStreamClient<HostStreamRpcRegistry> | null;
   readonly timing: Partial<DraftMirrorTiming> | undefined;
 }
 
@@ -2335,6 +2558,7 @@ export function upsertMirroredDraft(
   owner: { readonly hostId: string; readonly place: DraftPlace },
   draft: DraftWrite,
   signal: AbortSignal,
+  supersedesRevision: number | null,
 ) {
   const accountId = currentDraftBlobOwnerId();
   let dispatchSignal = signal;
@@ -2363,7 +2587,11 @@ export function upsertMirroredDraft(
         desktopLandingDraftAdmission(draft.draftId) === "allowed",
     );
   }
-  const sent = owner.place.save(draft, { signal, dispatchSignal });
+  const sent = owner.place.save(
+    draft,
+    { signal, dispatchSignal },
+    supersedesRevision,
+  );
   if (dispatchSignal !== signal)
     drainWhenDelivered(
       draft.draftId,
@@ -2390,37 +2618,56 @@ function requestedSessionOwner(
 function buildDraftMirrorSession(
   args: AcquireDraftMirrorArgs,
   sessionOwner: string | null,
+  place: DraftPlace,
 ): DraftMirrorSession {
-  const place = draftPlace(args.hostId, args.client);
+  const { hostId } = args;
+  const inCloud = place.kind === "cloud";
+  const listed = async <
+    Listing extends { readonly scopeId?: string | null | undefined },
+  >(
+    request: Promise<Listing>,
+  ): Promise<Listing> => {
+    const signal = draftMirrorWriteSignal();
+    const listing = await request;
+    if (
+      sessions.get(hostId)?.session === session &&
+      draftMirrorWriteIsCurrent(signal) &&
+      currentDraftBlobOwnerId() === sessionOwner
+    ) {
+      setCloudScopeId(hostId, listing.scopeId ?? null);
+      if (place.kind !== "unconfirmed-host")
+        rememberDraftPlace(hostId, place.kind);
+    }
+    return listing;
+  };
   const session = new DraftMirrorSession({
-    hostId: args.hostId,
+    hostId,
     sessionOwner,
+    numberedBy: inCloud ? "cloud" : undefined,
     rpc: {
-      list: async (draftIds) => {
-        const signal = draftMirrorWriteSignal();
-        const listed = await place.list(draftIds);
-        if (
-          sessions.get(args.hostId)?.session === session &&
-          draftMirrorWriteIsCurrent(signal) &&
-          currentDraftBlobOwnerId() === sessionOwner
-        ) {
-          setCloudScopeId(args.hostId, listed.scopeId ?? null);
-        }
-        return listed;
+      list: (draftIds) => listed(place.list(draftIds)),
+      listCloud: (held) => {
+        const request = listCloudDrafts(hostId, held);
+        return request !== null && inCloud ? listed(request) : request;
       },
-      upsert: (draft, signal) =>
-        upsertMirroredDraft({ hostId: args.hostId, place }, draft, signal),
+      upsert: (draft, signal, supersedesRevision) =>
+        upsertMirroredDraft(
+          { hostId, place },
+          draft,
+          signal,
+          supersedesRevision,
+        ),
       deleteChecked: place.deleteChecked,
       delete: place.delete,
       retract: place.retract,
     },
-    streamClient: args.streamClient,
-    sink,
+    streamClient: args.streamClient ?? {},
+    sink: inCloud ? cloudSink : sink,
     timing: args.timing,
     now: undefined,
     onListed: notifySessionListeners,
     onStopped: () => {
-      if (sessions.get(args.hostId)?.session === session) {
+      if (sessions.get(hostId)?.session === session) {
         notifyStoppedSessionListeners();
       }
     },
@@ -2431,27 +2678,40 @@ function buildDraftMirrorSession(
 export function acquireDraftMirrorSession(
   args: AcquireDraftMirrorArgs,
 ): DraftMirrorSession {
+  const place = draftPlace(args.hostId, args.client);
+  if (place === null)
+    throw new Error("The drafts for this computer can't be asked now");
   const sessionOwner = requestedSessionOwner(args.client);
   const windowOwner = currentDraftBlobOwnerId();
   if (sessionOwner !== windowOwner) {
-    const closed = buildDraftMirrorSession(args, sessionOwner);
+    const closed = buildDraftMirrorSession(args, sessionOwner, place);
     closed.close();
     return closed;
   }
   const existing = sessions.get(args.hostId);
   if (existing !== undefined && existing.accountId === windowOwner) {
     existing.refCount += 1;
+    if ((existing.place.kind === "cloud") !== (place.kind === "cloud")) {
+      drainSessionWrites(existing.session);
+      existing.session.close();
+      return openDraftMirrorSession(args, existing, sessionOwner, place);
+    }
+    // A composer was opened. What it shows of the cloud's has to be the newest.
+    if (place.kind === "cloud") {
+      cloudDraftChanges.reopen();
+      void existing.session.refresh();
+    }
     return existing.session;
   }
   if (existing !== undefined) closeDraftMirrorSession(args.hostId, existing);
-  const version = readHostDirectoryEntry(args.hostId)?.version ?? null;
-  return openDraftMirrorSession(args, undefined, version, sessionOwner);
+  return openDraftMirrorSession(args, undefined, sessionOwner, place);
 }
 
 /** Release the account's entry, even if another account has since used this host. */
 export function holdDraftMirrorSession(
   args: AcquireDraftMirrorArgs,
 ): () => void {
+  if (draftPlace(args.hostId, args.client) === null) return () => undefined;
   const session = acquireDraftMirrorSession(args);
   const entry = sessions.get(args.hostId);
   if (entry?.session !== session) return () => undefined;
@@ -2480,36 +2740,46 @@ export function retryDraftMirrorSession(args: AcquireDraftMirrorArgs): void {
   )
     return;
 
+  const place = draftPlace(args.hostId, args.client);
+  if (place === null) return;
   entry.attemptedVersion = version;
   entry.session.close();
-  openDraftMirrorSession(args, entry, version, sessionOwner);
+  openDraftMirrorSession(args, entry, sessionOwner, place);
 }
 
 function openDraftMirrorSession(
   args: AcquireDraftMirrorArgs,
   existing: SessionEntry | undefined,
-  version: string | null,
   sessionOwner: string | null,
+  place: DraftPlace,
 ): DraftMirrorSession {
   // New session = new host connection. Re-probe blob methods so a
   // host that upgraded while this renderer stayed up is not stuck
   // blob-less until restart.
-  forgetBlobUnsupportedHost(args.hostId);
+  forgetBlobUnsupportedHost(place.hostId);
   // Same signal, same reason, for the cloud payload read this host pipes.
-  forgetCloudDraftPayloadUnsupportedHost(args.hostId);
-  const session = buildDraftMirrorSession(args, sessionOwner);
-  sessionClients.set(args.hostId, args.client);
+  forgetCloudDraftPayloadUnsupportedHost(place.hostId);
+  const session = buildDraftMirrorSession(args, sessionOwner, place);
+  const stopListing =
+    place.kind === "cloud"
+      ? onCloudDraftListingMoments(() => void session.refresh())
+      : () => undefined;
   if (existing === undefined) {
     sessions.set(args.hostId, {
       accountId: sessionOwner,
       session,
-      attemptedVersion: version,
+      place,
+      stopListing,
+      attemptedVersion: readHostDirectoryEntry(args.hostId)?.version ?? null,
       refCount: 1,
     });
     notifySessionListeners();
   } else {
     // Keep existing leases on the host entry when its stopped session changes.
+    existing.stopListing();
     existing.session = session;
+    existing.place = place;
+    existing.stopListing = stopListing;
     notifyStoppedSessionListeners();
   }
   // Every cloud address remembered for this host names the requester of the
@@ -2517,7 +2787,7 @@ function openDraftMirrorSession(
   // ingest hook will not re-record them - an already-applied head stays in its
   // `ingested` set - so without this the registry keeps a closed requester
   // until a new head arrives or the tree remounts.
-  rebindCloudDraftImageClientForHost(args.hostId, args.client);
+  rebindCloudDraftImageClientForHost(place.hostId, place.client);
   session.start();
   return session;
 }
@@ -2537,12 +2807,12 @@ export function draftMirrorClientForHost(
   hostId: string | null,
 ): VersionedHostRequester<HostRpcRegistry> | null {
   if (hostId === null) return null;
-  return sessionClients.get(hostId) ?? null;
+  return mirroredDraftPlace(hostId)?.client ?? null;
 }
 
 /** The place of the drafts for a computer this window mirrors, or `null`. */
 function mirroredDraftPlace(hostId: string): DraftPlace | null {
-  return draftPlace(hostId, draftMirrorClientForHost(hostId));
+  return sessions.get(hostId)?.place ?? null;
 }
 
 export function releaseDraftMirrorSession(hostId: string): void {
@@ -2553,14 +2823,29 @@ export function releaseDraftMirrorSession(hostId: string): void {
   closeDraftMirrorSession(hostId, existing);
 }
 
-function closeDraftMirrorSession(hostId: string, entry: SessionEntry): void {
-  for (const [id, promise] of entry.session.pendingWrites()) {
+/**
+ * The requester of a computer mirrored here that pipes reads of the account's
+ * cloud drafts. The pool reads them itself, not through a computer.
+ */
+function computerMirrorClient(
+  hostId: string,
+): VersionedHostRequester<HostRpcRegistry> | undefined {
+  const place = mirroredDraftPlace(hostId);
+  return place === null || place.kind === "cloud" ? undefined : place.client;
+}
+
+function drainSessionWrites(session: DraftMirrorSession): void {
+  for (const [id, promise] of session.pendingWrites()) {
     const write = promise.catch(() => undefined);
     drainWhenDelivered(id, write);
   }
+}
+
+function closeDraftMirrorSession(hostId: string, entry: SessionEntry): void {
+  drainSessionWrites(entry.session);
+  entry.stopListing();
   entry.session.close();
   sessions.delete(hostId);
-  sessionClients.delete(hostId);
   cloudScopeIdByHost.delete(hostId);
   notifyCloudScopeListeners();
   notifySessionListeners();
@@ -2629,12 +2914,26 @@ export async function adoptUnadoptedLandingDraftsForHost(
   if (landingAdoptionHostId !== hostId || owner === null) return;
   const current = captureDraftMirrorApplyLifetime();
   const place = mirroredDraftPlace(hostId);
+  if (place?.kind === "unconfirmed-host") {
+    const admitted = await place.admit().then(
+      () => true,
+      () => false,
+    );
+    // The first listing this computer answers adopts and sends them.
+    if (!admitted) return;
+  }
+  if (
+    !current() ||
+    landingAdoptionHostId !== hostId ||
+    mirroredDraftPlace(hostId) !== place
+  )
+    return;
   // `upsertDirty` awaits this before it collects a single write, so awaiting
   // each draft's blobs in turn put N serialized round trips in front of the
   // first upsert of every bootstrap flush. The uploads are independent.
   const uploads: Promise<ReadonlyArray<string>>[] = [];
   for (const draft of collectUnadoptedLandingDrafts()) {
-    if (!current()) break;
+    if (!current() || landingAdoptionHostId !== hostId) break;
     if (wanted !== null && !wanted.has(draft.id)) continue;
     adoptLandingDraft(draft.id, hostId);
     if (place === null || !current()) continue;
@@ -2646,11 +2945,11 @@ export async function adoptUnadoptedLandingDraftsForHost(
 
 export function resetDraftMirrorCoordinatorForTests(): void {
   for (const entry of sessions.values()) {
+    entry.stopListing();
     entry.session.close();
   }
   sessions.clear();
   drainingWrites.clear();
-  sessionClients.clear();
   knownLandingDraftIds.clear();
   applyingDraftIds.clear();
   deletedComposerLines.clear();
@@ -2690,6 +2989,7 @@ export function resetDraftMirrorCoordinatorForTests(): void {
   setDraftLocalDeleteListener(routeLocalDelete);
   setDraftLocalFlushListener(routeLocalFlush);
   setLandingPlacementHostReader(() => landingAdoptionHostId);
+  setDraftTargetsGoneListener(deleteCloudDraftsFor);
 }
 
 export function draftMirrorSessionCountForTests(): number {
@@ -2944,7 +3244,7 @@ async function recoverCloudStashImages(input: {
   if (hashes.length === 0) return null;
   // The ingesting host's requester, for the reason the sibling states: the
   // cloud read is a byte pipe through whatever host this device runs.
-  const client = input.poolClient ?? sessionClients.get(input.hostId);
+  const client = input.poolClient ?? computerMirrorClient(input.hostId);
   if (client === undefined) return null;
   // One account check ahead of every record below: the registry refuses a
   // source from another account per record, with a line each, and a row of
@@ -3044,7 +3344,7 @@ function nextStashImageFallbackHost(
   const key = cloudDraftIdentityKey(summary);
   for (const rowHostId of cloudDraftRowHosts.get(key) ?? []) {
     if (asked.has(rowHostId)) continue;
-    const client = sessionClients.get(rowHostId);
+    const client = computerMirrorClient(rowHostId);
     if (client !== undefined) return { hostId: rowHostId, client };
   }
   return null;
@@ -3082,7 +3382,7 @@ function recoverIngestedCloudDraftImages(input: {
   const hashes = blobHashesOfDocument(document);
   if (hashes.length === 0) return;
   // The pool reads the directory directly and has no mirror session.
-  const client = input.poolClient ?? sessionClients.get(input.hostId);
+  const client = input.poolClient ?? computerMirrorClient(input.hostId);
   if (client === undefined) return;
   // Already recorded when this host was on the row's host set at the settle
   // just above (it ingested an earlier head of the row); one record per host
@@ -3486,7 +3786,7 @@ function registerCloudDraftHeadHost(
   ) {
     return;
   }
-  const client = sessionClients.get(hostId);
+  const client = computerMirrorClient(hostId);
   if (client === undefined) return;
   // The registry refuses a source for an account this window no longer
   // serves (a cached directory rendered across a switch), and its refusal
@@ -3723,7 +4023,7 @@ export function sweepAbsentCloudDraftMirrors(
   listed: ReadonlyMap<string, ReadonlySet<string>>,
   fenceSeq: number,
 ): readonly string[] {
-  const dropped = dropForeignLandingMirrorsAbsent(hostId, listed, (draft) => {
+  const isAbsent = (draft: LandingDraftTab): boolean => {
     if (cloudDraftFenceSeq(draft.id, draft.ownerHostId) > fenceSeq) {
       return false;
     }
@@ -3735,11 +4035,72 @@ export function sweepAbsentCloudDraftMirrors(
       draft.adoption.state === "adopted" &&
       !sessions.has(draft.adoption.hostId)
     );
+  };
+  const drop = (admit: (draft: LandingDraftTab) => boolean) => {
+    const dropped = dropForeignLandingMirrorsAbsent(
+      hostId,
+      listed,
+      (draft) => isAbsent(draft) && admit(draft),
+    );
+    // A dropped mirror's head is no longer settled here: the same head listed
+    // again later (a row that reappears) is read and applied again.
+    if (dropped.length > 0) forgetCloudDraftHeadsOfMirrors(new Set(dropped));
+    return dropped;
+  };
+  const unproven = new Map<string, Set<string>>();
+  const dropped = drop((draft) => {
+    const computer = landingDraftComputer(draft);
+    if (computer === null || draftPlaceKind(computer) === "host") return true;
+    const ids = unproven.get(computer) ?? new Set<string>();
+    unproven.set(computer, ids.add(draft.id));
+    return false;
   });
-  // A dropped mirror's head is no longer settled here: the same head listed
-  // again later (a row that reappears) is read and applied again.
-  if (dropped.length > 0) forgetCloudDraftHeadsOfMirrors(new Set(dropped));
+  const lifetime = captureDraftMirrorApplyLifetime();
+  for (const [computer, draftIds] of unproven) {
+    void deletedCloudDrafts(computer, draftIds).then((deleted) => {
+      if (lifetime()) drop((draft) => deleted.has(draft.id));
+    });
+  }
   return dropped;
+}
+
+function landingDraftComputer(draft: LandingDraftTab): string | null {
+  if (draft.origin === "replica") return draft.ownerHostId;
+  return draft.adoption.state === "adopted" ? draft.adoption.hostId : null;
+}
+
+/** Ids that are being asked about, so that each directory read asks once. */
+const askedCloudDraftIds = new Set<string>();
+
+/**
+ * Which of `draftIds`, missing from the cloud directory, were deleted. A team's
+ * computer calls nothing else a delete: the directory also leaves out a draft
+ * saved since, or one it could not read. Without a pool no computer's drafts
+ * are kept in the cloud alone, and then the directory's word is enough.
+ */
+async function deletedCloudDrafts(
+  computer: string,
+  draftIds: ReadonlySet<string>,
+): Promise<ReadonlySet<string>> {
+  const asked = [...draftIds].filter((id) => !askedCloudDraftIds.has(id));
+  if (asked.length === 0) return new Set();
+  const request = listCloudDrafts(
+    computer,
+    asked.map((draftId) => ({ draftId, revision: 0 })),
+  );
+  if (request === null) return new Set(asked);
+  for (const id of asked) askedCloudDraftIds.add(id);
+  try {
+    const { tombstones } = await request;
+    return new Set(tombstones.map(({ draftId }) => draftId));
+  } catch (error: unknown) {
+    appLogger.warn("[draft-mirror] missing cloud drafts could not be asked", {
+      error: describeLogError(error),
+    });
+    return new Set();
+  } finally {
+    for (const id of asked) askedCloudDraftIds.delete(id);
+  }
 }
 
 /**
@@ -3777,9 +4138,10 @@ export function flushAbsentOwnCloudDrafts(
     ) {
       continue;
     }
-    const session = sessions.get(draft.adoption.hostId)?.session;
-    if (session === undefined) continue;
-    void session.flush([draft.id]);
+    const holder = sessions.get(draft.adoption.hostId);
+    if (holder === undefined) continue;
+    if (holder.place.kind === "cloud") void holder.session.refresh();
+    else void holder.session.flush([draft.id]);
     flushed.push(draft.id);
   }
   return flushed;

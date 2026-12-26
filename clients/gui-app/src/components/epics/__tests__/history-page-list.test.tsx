@@ -142,6 +142,7 @@ vi.mock("@/hooks/home/use-history-query", async (importOriginal) => ({
       currentUserId: "user-test",
       localContextMatchKey: "[]",
       refetch: () => Promise.resolve(),
+      refetchOnScreen: () => Promise.resolve(),
       fetchNextPage: testState.fetchNextPage,
       fetchAllItems: () => Promise.resolve(items),
       hasNextPage: testState.hasNextPage,
@@ -346,76 +347,17 @@ describe("History's page list", () => {
     vi.useRealTimers();
   });
 
-  describe("the Pinned fold", () => {
-    function pinnedRows(): number {
-      return screen
+  it("shows every pinned task, with no button beside the heading", async () => {
+    testState.items = pinnedThenPlain(9);
+    renderHistory();
+
+    const heading = await screen.findByTestId("history-group-pinned");
+    expect(
+      screen
         .getAllByTestId("epics-list-row")
-        .filter((row) => row.getAttribute("data-pinned") === "true").length;
-    }
-
-    function tickedTasks(): ReadonlyArray<string | null> {
-      return screen
-        .queryAllByRole("checkbox", { name: /^Select /, checked: true })
-        .map((box) => box.getAttribute("aria-label"));
-    }
-
-    it("shows three, unfolds to all and folds again", async () => {
-      testState.items = pinnedThenPlain(9);
-      renderHistory();
-
-      const unfold = await screen.findByRole("button", { name: "Show all 9" });
-      expect(pinnedRows()).toBe(3);
-      fireEvent.click(unfold);
-      expect(pinnedRows()).toBe(9);
-      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
-      expect(pinnedRows()).toBe(3);
-    });
-
-    it.each<readonly [string, Partial<HistorySearchState>]>([
-      ["a filter", { ownershipScopes: ["mine"] }],
-      ["a search", { query: "Task" }],
-    ])("shows every pinned task under %s", async (_label, overrides) => {
-      testState.items = pinnedThenPlain(4);
-      search(overrides);
-      renderHistory();
-
-      await screen.findByTestId("epics-list-rows");
-      expect(pinnedRows()).toBe(4);
-      expect(screen.queryByRole("button", { name: /^Show all/ })).toBeNull();
-    });
-
-    it("cannot hide a selected task: it opens for a selection and folds after it", async () => {
-      testState.items = pinnedThenPlain(5);
-      renderHistory();
-      await screen.findByRole("button", { name: "Show all 5" });
-
-      fireEvent.click(screen.getByRole("link", { name: "Open task Task 5" }), {
-        ctrlKey: true,
-      });
-
-      expect(pinnedRows()).toBe(5);
-      expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
-      expect(screen.getByText("1 selected")).toBeDefined();
-      expect(tickedTasks()).toEqual(["Select Task 5"]);
-
-      fireEvent.click(screen.getByRole("button", { name: "Select all" }));
-      await screen.findByText("6 selected");
-      expect(tickedTasks()).toHaveLength(6);
-
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      expect(pinnedRows()).toBe(3);
-      expect(screen.getByRole("button", { name: "Show all 5" })).toBeDefined();
-    });
-
-    it("gives no number while a later page may hold pinned tasks", async () => {
-      testState.items = [0, 1, 2, 3].map((index) => task(index, true));
-      testState.hasNextPage = true;
-      renderHistory();
-
-      expect(
-        await screen.findByRole("button", { name: "Show all" }),
-      ).toBeDefined();
-    });
+        .filter((row) => row.getAttribute("data-pinned") === "true"),
+    ).toHaveLength(9);
+    expect(within(heading).queryByRole("button")).toBeNull();
   });
 
   it("moves a task from Today to Yesterday when midnight passes, without asking again", async () => {
@@ -478,6 +420,7 @@ describe("History's page list", () => {
             pendingInterview: false,
             unreadDone: false,
             unreadCount: 1,
+            unreadWorthReading: false,
           },
         };
       });
@@ -497,6 +440,7 @@ describe("History's page list", () => {
           pendingInterview: false,
           unreadDone: false,
           unreadCount: 1,
+          unreadWorthReading: false,
         },
       };
       useEpicCanvasStore
@@ -630,19 +574,13 @@ describe("History's page list", () => {
       expect(document.activeElement).toBe(linkOf(1));
     });
 
-    it("stays on a row that is pinned below the fold from elsewhere", async () => {
+    it("stays on a row that is pinned below others from elsewhere", async () => {
       testState.items = [task(4, false)];
       const user = userEvent.setup();
       renderHistory();
-      // Tab's focus shows in a browser. jsdom guesses `:focus-visible` from
-      // events earlier test files sent too, so it answers here as one would.
       const link = await screen.findByRole("link", {
         name: "Open task Task 4",
       });
-      const matches = link.matches.bind(link);
-      vi.spyOn(link, "matches").mockImplementation(
-        (selector) => selector === ":focus-visible" || matches(selector),
-      );
       await tabIntoList(user);
       expect(document.activeElement).toBe(link);
 
@@ -651,7 +589,7 @@ describe("History's page list", () => {
       });
 
       expect(outline()).toEqual([
-        ["Pinned", "Task 0", "Task 1", "Task 2", "Task 4"],
+        ["Pinned", "Task 0", "Task 1", "Task 2", "Task 3", "Task 4"],
       ]);
       expect(document.activeElement).toBe(link);
     });
@@ -888,20 +826,7 @@ describe("History's page list", () => {
       expect(input).toHaveProperty("value", "Half typed");
     });
 
-    it("keeps its half-typed title when three other pinned tasks pass it", async () => {
-      testState.items = [worked(0, true), ...pinned];
-      renderHistory();
-      const input = await startRenaming("Task 1");
-
-      publish(() => {
-        testState.items = [...pinned, worked(400, true)];
-      });
-
-      expect(document.activeElement).toBe(input);
-      expect(input).toHaveProperty("value", "Half typed");
-    });
-
-    it("keeps its open menu when it is pinned below the fold", async () => {
+    it("keeps its open menu when it is pinned below others", async () => {
       testState.items = [...pinned, worked(400, false)];
       renderHistory();
       const menu = await openMenuOf("Task 1");
@@ -911,29 +836,6 @@ describe("History's page list", () => {
       });
 
       expect(screen.getByRole("menu")).toBe(menu);
-    });
-
-    it("stays in sight when it is pinned below the fold, until the group is folded", async () => {
-      testState.items = [...pinned, task(5, true), worked(400, false)];
-      renderHistory();
-      const row = await rowNamed("Task 1");
-      expect(
-        screen.queryByRole("link", { name: "Open task Task 5" }),
-      ).toBeNull();
-
-      fireEvent.click(
-        within(row).getByRole("button", { name: "Pin Task 1 to top" }),
-      );
-      publish(() => {
-        testState.items = [...pinned, task(5, true), worked(400, true)];
-      });
-
-      expect(outline()).toEqual([
-        ["Pinned", "Task 2", "Task 3", "Task 4", "Task 1"],
-      ]);
-      fireEvent.click(screen.getByRole("button", { name: "Show all 5" }));
-      fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
-      expect(outline()).toEqual([["Pinned", "Task 2", "Task 3", "Task 4"]]);
     });
   });
 });

@@ -78,7 +78,6 @@ describe("the chat a window restores in front", () => {
     );
     expect(press("h")).toBe(true);
     support.signIn();
-    await screen.findByTestId("app");
     expect(press("i")).toBe(true);
 
     firstRead.resolve();

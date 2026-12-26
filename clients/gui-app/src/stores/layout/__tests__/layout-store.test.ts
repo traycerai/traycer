@@ -209,6 +209,7 @@ describe("useLayoutStore", () => {
         rail: [...DEFAULT_ARRANGEMENT.rail].reverse(),
         hiddenProviders: [DEFAULT_ARRANGEMENT.usageProviders[0]],
         readingWidth: "wide",
+        highlightUnread: "worth-reading",
       });
       const arrangementBefore = getLayoutSnapshot().arrangement;
       store.setRegionValues("mic", { shown: "hidden" });
@@ -504,6 +505,19 @@ describe("useLayoutStore", () => {
       await rehydrateFrom("not a layout record");
 
       expect(getLayoutSnapshot()).toEqual(DEFAULT_LAYOUT_SNAPSHOT);
+    });
+
+    it("reads the Highlight unread messages choice back on the next launch", async () => {
+      useLayoutStore.getState().setArrangement({
+        ...DEFAULT_ARRANGEMENT,
+        highlightUnread: "worth-reading",
+      });
+
+      const relaunched = await relaunchStore();
+
+      expect(relaunched.state().arrangement.highlightUnread).toBe(
+        "worth-reading",
+      );
     });
 
     it("keeps a current-version record's own taskTabLayout regardless of the legacy settings record", async () => {

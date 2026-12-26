@@ -1,5 +1,8 @@
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
-import type { EpicArtifactSync } from "@traycer/protocol/host/epic/status-subscribe";
+import type {
+  EpicArtifactSync,
+  EpicConversionLoss,
+} from "@traycer/protocol/host/epic/status-subscribe";
 import type {
   EpicCloudFreshness,
   EpicDurabilityPauseReasonV15,
@@ -52,6 +55,8 @@ export type EpicCloudSyncDurability = {
    * dismissed on the host. `undefined` is a host that does not report them.
    */
   readonly refusedChanges: readonly RefusedChange[] | undefined;
+  /** Items whose conversion used an earlier version or could not recover (`epic.status.subscribe@1.5`). */
+  readonly conversionLoss?: EpicConversionLoss | undefined;
 };
 
 /**
@@ -73,4 +78,5 @@ export const NO_CLOUD_SYNC_DURABILITY: EpicCloudSyncDurability = {
   liveUpdatesDelayed: undefined,
   outboundSyncBlocked: undefined,
   refusedChanges: undefined,
+  conversionLoss: undefined,
 };

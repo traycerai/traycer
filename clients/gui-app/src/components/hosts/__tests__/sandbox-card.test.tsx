@@ -600,6 +600,47 @@ describe("per state", () => {
     );
   });
 
+  it.each([
+    [
+      "resume:firecracker-node-slot-unavailable",
+      true,
+      "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.",
+    ],
+    [
+      "resume:firecracker-node-unanswered",
+      false,
+      "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.",
+    ],
+  ] as const)(
+    "shows the suspended row's new wake notice for %s (saving: %s)",
+    (failureCode, filesStillSaving, expected) => {
+      renderCard(
+        sandboxOf("suspended", false, {
+          failureCode,
+          ...(filesStillSaving
+            ? {
+                operation: {
+                  at: 1_791_000_020_000,
+                  fromState: "resuming",
+                  state: "suspended",
+                  cause: "wake",
+                  outcomeCause: "failure",
+                  outcomeDetail: failureCode,
+                  filesStillSaving: true,
+                  actor: null,
+                  gesture: null,
+                },
+              }
+            : {}),
+        }),
+      );
+
+      expect(screen.getByTestId("sandbox-card-state-line").textContent).toBe(
+        expected,
+      );
+    },
+  );
+
   it("keeps the suspended card's usual status without a last-attempt line", () => {
     renderCard(
       sandboxOf("suspended", false, {
@@ -785,6 +826,10 @@ describe("per state", () => {
       "This sandbox's disk is full. Agents can't start here until you free up space.",
     ],
     [
+      "outside-service",
+      "The host runs outside its service. Save your work, then stop the sandbox and start it again.",
+    ],
+    [
       "<b>broker</b> unreachable",
       "Settings did not apply. Agents can't start here until they do.",
     ],
@@ -801,6 +846,52 @@ describe("per state", () => {
       const failure = screen.getByTestId("sandbox-card-guest-config-failure");
       expect(failure.textContent).toBe(expected);
       expect(failure.querySelector("b")).toBeNull();
+    },
+  );
+
+  // The stop and start are the way out, so the copy names them only on a
+  // card that offers Stop: a frozen row offers Destroy alone, and a personal
+  // Automations row offers no lifecycle verb at all.
+  const outsideService = {
+    guestConfigured: false,
+    guestConfigFailureReason: "outside-service",
+  } as const;
+  it.each([
+    {
+      card: "a frozen sandbox",
+      sandbox: sandboxOf("awake", true, outsideService),
+      offersStop: false,
+      expected: "The host runs outside its service.",
+    },
+    {
+      card: "a personal Automations row",
+      sandbox: sandboxOf("awake", false, {
+        kind: "automation",
+        ...outsideService,
+      }),
+      offersStop: false,
+      expected: "The host runs outside its service.",
+    },
+    {
+      card: "a team's Automations row",
+      sandbox: {
+        ...sandboxOf("awake", false, { kind: "automation", ...outsideService }),
+        teamOwned: true,
+      },
+      offersStop: true,
+      expected:
+        "The host runs outside its service. Save your work, then stop the sandbox and start it again.",
+    },
+  ])(
+    "tells $card to stop and start the sandbox only when it offers Stop",
+    ({ sandbox, offersStop, expected }) => {
+      renderCard(sandbox);
+      expect(screen.queryByTestId("sandbox-card-stop") !== null).toBe(
+        offersStop,
+      );
+      expect(
+        screen.getByTestId("sandbox-card-guest-config-failure").textContent,
+      ).toBe(expected);
     },
   );
 
@@ -2350,6 +2441,18 @@ describe("secrets section", () => {
   });
 
   describe("the repair action", () => {
+    /** Clicks Repair, then answers it with a setup that still fails. */
+    function repairStillFails(guestConfigFailureReason: string | null): void {
+      fireEvent.click(screen.getByTestId("sandbox-card-repair"));
+      const options = mocks.repairMutate.mock.lastCall?.[1];
+      if (options === undefined) {
+        throw new Error("expected repair success options");
+      }
+      act(() => {
+        options.onSuccess({ guestConfigured: false, guestConfigFailureReason });
+      });
+    }
+
     it("is hidden when the host does not serve the verb", () => {
       mocks.supportsMethod = false;
 
@@ -2434,6 +2537,10 @@ describe("secrets section", () => {
         "unknown-step",
         "Settings did not apply. Agents can't start here until they do.",
       ],
+      [
+        "outside-service",
+        "The host runs outside its service. Save your work, then stop the sandbox and start it again.",
+      ],
     ] as const)(
       "toasts safe repair copy for %s",
       (guestConfigFailureReason, reason) => {
@@ -2444,24 +2551,30 @@ describe("secrets section", () => {
             guestConfigured: false,
           }),
         );
-        fireEvent.click(screen.getByTestId("sandbox-card-repair"));
-
-        const options = mocks.repairMutate.mock.lastCall?.[1];
-        if (options === undefined) {
-          throw new Error("expected repair success options");
-        }
-        act(() => {
-          options.onSuccess({
-            guestConfigured: false,
-            guestConfigFailureReason,
-          });
-        });
+        repairStillFails(guestConfigFailureReason);
 
         expect(mocks.toastWarning).toHaveBeenCalledWith(
           `Sandbox setup is still failing. ${reason}`,
         );
       },
     );
+
+    it("toasts no stop and start for a personal Automations row, which offers Repair but no Stop", () => {
+      mocks.supportsMethod = true;
+      renderCard(
+        sandboxOf("awake", false, {
+          kind: "automation",
+          phase: "ready",
+          guestConfigured: false,
+        }),
+      );
+      expect(screen.queryByTestId("sandbox-card-stop")).toBeNull();
+      repairStillFails("outside-service");
+
+      expect(mocks.toastWarning).toHaveBeenCalledWith(
+        "Sandbox setup is still failing. The host runs outside its service.",
+      );
+    });
 
     it("keeps the lifecycle primary when guest setup failed but the phase is unknown", () => {
       mocks.supportsMethod = true;

@@ -28,9 +28,13 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 // per its own describe block so this suite's DOM/registry setup stays self
 // contained.
 class FakeHighlight {
-  readonly ranges: readonly Range[];
-  constructor(...ranges: readonly Range[]) {
+  readonly ranges: Range[];
+  constructor(...ranges: Range[]) {
     this.ranges = ranges;
+  }
+
+  add(range: Range): void {
+    this.ranges.push(range);
   }
 }
 

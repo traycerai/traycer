@@ -49,6 +49,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import { inVisualOrder } from "@/stores/tabs/tab-visual-order-store";
@@ -193,6 +194,7 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+  useSettingsStore.setState({ tracyEnabled: true });
   useAuthStore
     .getState()
     .setSignedIn(

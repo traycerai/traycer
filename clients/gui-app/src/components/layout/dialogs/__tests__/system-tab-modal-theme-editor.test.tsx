@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import userEvent from "@testing-library/user-event";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -243,6 +244,16 @@ function renderSystemTabModalHost(): void {
   );
 }
 
+// ThemeEditorHost loads the panel's module when a draft opens, and renders
+// nothing until then. Loading it cold can outlast findBy's default wait, so
+// await that load itself and look for the dialog afterwards.
+async function findThemeEditor(): Promise<HTMLElement> {
+  await act(async () => {
+    await import("@/components/settings/themes/theme-editor-panel");
+  });
+  return screen.findByRole("dialog", { name: "Theme editor" });
+}
+
 describe("SystemTabModalHost theme editor integration", () => {
   beforeEach(() => {
     __resetTabNavigationControllerForTesting();
@@ -311,7 +322,7 @@ describe("SystemTabModalHost theme editor integration", () => {
       within(settings).getByRole("button", { name: "Create theme" }),
     );
 
-    const editor = await screen.findByRole("dialog", { name: "Theme editor" });
+    const editor = await findThemeEditor();
     await waitFor(() => {
       expect(document.body.style.pointerEvents).not.toBe("none");
     });
@@ -336,9 +347,7 @@ describe("SystemTabModalHost theme editor integration", () => {
         { name: "Create theme" },
       ),
     );
-    const historyDraftEditor = await screen.findByRole("dialog", {
-      name: "Theme editor",
-    });
+    const historyDraftEditor = await findThemeEditor();
     modalProbe.current?.openHistory();
     await screen.findByRole("dialog", { name: "History" });
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();

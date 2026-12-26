@@ -1,7 +1,9 @@
-import { useEffectEvent, useLayoutEffect } from "react";
+import { use, useEffectEvent, useLayoutEffect } from "react";
 import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
+import { isFindBox } from "@/components/epic-canvas/tile-find/is-find-box";
 import { openDialogSurfaces } from "@/components/ui/dialog-surfaces";
 import { focusCanvasPageBox, listenForKeys } from "@/lib/canvas-page";
+import { CanvasCommentedSpotContext } from "./canvas-commented-spot-context";
 import { isCanvasTextInput } from "./canvas-model";
 
 /**
@@ -41,6 +43,8 @@ export function useCanvasFullscreenSurface(
 ): void {
   const active = fullscreenBoard !== null;
   const expanded = useArtifactExpanded();
+  // A phone's comment box is outside the canvas, and owns Escape all the same.
+  const commentInDock = use(CanvasCommentedSpotContext) !== null;
   // While the outer `ArtifactExpansion` modal is raised, its own window capture
   // listener owns Escape (and delegates to `useArtifactEscape`, which closes
   // board full view before lowering the modal). While collapsed, board full
@@ -51,7 +55,9 @@ export function useCanvasFullscreenSurface(
       if (
         event.defaultPrevented ||
         (event.code !== "Escape" && event.key !== "Escape") ||
-        expanded
+        expanded ||
+        isFindBox(event.target) ||
+        commentInDock
       )
         return;
       const target = event.target;
@@ -61,8 +67,11 @@ export function useCanvasFullscreenSurface(
         element.querySelector(
           'dialog[open], [data-slot="anchored-draft-popover"]',
         ) !== null ||
-        document.querySelector(FULLSCREEN_NESTED_ESCAPE_OWNER) !== null ||
-        openDialogSurfaces().length > 0
+        // A dialog that holds the canvas is around it, not over it.
+        [
+          ...document.querySelectorAll(FULLSCREEN_NESTED_ESCAPE_OWNER),
+          ...openDialogSurfaces(),
+        ].some((layer) => !layer.contains(element))
       )
         return;
       event.preventDefault();
@@ -73,10 +82,16 @@ export function useCanvasFullscreenSurface(
   // them: re-running it would move focus back to the exit button on every
   // step, out from under a reader stepping with the header buttons.
   const onKey = useEffectEvent((element: HTMLElement, event: KeyboardEvent) => {
-    if (event.defaultPrevented) return;
+    // The bar lets by an Escape that cancels a text composition: its `key` is
+    // "Process", and only its `code` says Escape.
+    if (event.defaultPrevented || isFindBox(event.target)) return;
     if (event.code === "Escape") {
       // The draft owns Escape and its dirty-text confirmation.
-      if (element.querySelector("[data-slot=anchored-draft-popover]")) return;
+      if (
+        commentInDock ||
+        element.querySelector("[data-slot=anchored-draft-popover]")
+      )
+        return;
       event.preventDefault();
       onClose();
       return;

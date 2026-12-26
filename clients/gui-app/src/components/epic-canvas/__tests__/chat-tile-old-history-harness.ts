@@ -66,9 +66,17 @@ export function publishChat(
   fields: Partial<CompatibleChatRecordSummary>,
   revision: number,
 ): void {
+  publishChats([fields], revision);
+}
+
+/** Lists `chats` as the task's records, which retracts every other one. */
+export function publishChats(
+  chats: ReadonlyArray<Partial<CompatibleChatRecordSummary>>,
+  revision: number,
+): void {
   const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
   if (handle === null) throw new Error("expected live epic handle");
-  const record: CompatibleChatRecordSummary = {
+  const records = chats.map((fields): CompatibleChatRecordSummary => ({
     chatId: CHAT_ARTIFACT.id,
     ownerUserId: "owner-1",
     originHostId: laneHostId(),
@@ -90,9 +98,9 @@ export function publishChat(
     ownerEpoch: 0,
     chatKind: "bot",
     ...fields,
-  };
+  }));
   act(() => {
-    handle.store.getState().applyChatRecords([record], null);
+    handle.store.getState().applyChatRecords(records, null);
   });
 }
 
@@ -100,7 +108,19 @@ export function publishBot(
   oldHistory: ChatOldHistory | undefined,
   revision: number,
 ): void {
-  publishChat(oldHistory === undefined ? {} : { oldHistory }, revision);
+  publishChatOfKind("bot", oldHistory, revision);
+}
+
+/** {@link publishBot} for a chat of `chatKind`. */
+export function publishChatOfKind(
+  chatKind: "bot" | "agent",
+  oldHistory: ChatOldHistory | undefined,
+  revision: number,
+): void {
+  publishChat(
+    { chatKind, ...(oldHistory === undefined ? {} : { oldHistory }) },
+    revision,
+  );
 }
 
 export const PLAIN = { newMessage: false, render: renderChatTile } as const;
@@ -109,7 +129,7 @@ export const NEW_MESSAGE_ID = "message-new";
 const NEW_MESSAGE_AT = 9_000;
 export const CUT_AT = 5_000;
 
-function checkpointOf(messageId: string, checkpointId: string) {
+export function checkpointOf(messageId: string, checkpointId: string) {
   return {
     eventId: `event:${checkpointId}`,
     type: "checkpoint.captured" as const,

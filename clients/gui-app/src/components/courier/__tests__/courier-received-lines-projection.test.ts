@@ -8,7 +8,10 @@ import {
   type StableTranscriptListRowsState,
 } from "@/components/chat/chat-stable-rows";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
-import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
+import {
+  courierExchangeOf,
+  NO_EXCHANGE_PEERS,
+} from "@/components/courier/courier-bot-exchanges";
 import { courierThreadSummary } from "@/components/courier/courier-thread-summary";
 import {
   requestAnswerPlacements,
@@ -116,7 +119,7 @@ function join(
       judgingApprovalIds: new Set(),
       exchangePeers,
     }),
-    courierRowsAdjacent(messages, window),
+    courierRowsAdjacent(messages, window, NO_EXCHANGE_PEERS),
   );
 }
 
@@ -172,7 +175,7 @@ describe("received courier exchange line projection", () => {
     });
     const joinedTooEarly = joinCourierLinesAcrossRows(
       projected,
-      courierRowsAdjacent(projected, null),
+      courierRowsAdjacent(projected, null, NO_EXCHANGE_PEERS),
     );
     expect(
       withoutHiddenRequestAnswers(joinedTooEarly, placements).filter(
@@ -182,7 +185,7 @@ describe("received courier exchange line projection", () => {
     const visible = withoutHiddenRequestAnswers(projected, placements);
     const drawn = joinCourierLinesAcrossRows(
       visible,
-      courierRowsAdjacent(visible, null),
+      courierRowsAdjacent(visible, null, NO_EXCHANGE_PEERS),
     );
     const lines = drawn.filter((row) => receivedPeers(row) !== null);
 
@@ -227,7 +230,9 @@ describe("received courier exchange line projection", () => {
       })),
     };
 
-    expect(courierRowsAdjacent(messages, window)(first, second)).toBe(true);
+    expect(
+      courierRowsAdjacent(messages, window, NO_EXCHANGE_PEERS)(first, second),
+    ).toBe(true);
     expect(loadedRowsScan).not.toHaveBeenCalled();
     loadedRowsScan.mockRestore();
   });

@@ -5,7 +5,6 @@ import {
   AnchoredDraftPopover,
   type AnchoredDraftTidInsertion,
 } from "@/components/comments/anchored-draft-popover";
-import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import {
@@ -14,6 +13,7 @@ import {
   useAnchoredDraftStore,
   takeDraftTurn,
   yieldOpenDraft,
+  type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
 import {
   followInsertedIds,
@@ -29,12 +29,12 @@ import {
   CanvasCommentPointPins,
   CanvasCommentsControl,
 } from "./canvas-comments";
+import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
-import { getActiveTileOwner } from "@/stores/active-tile-owner";
+import { takesEscape } from "@/stores/active-tile-owner";
 import type { CanvasSelection } from "./canvas-selection-store";
 import {
-  use,
   useCallback,
   useContext,
   useEffect,
@@ -88,16 +88,31 @@ import {
 const focusedSelectionOwners = new Map<symbol, string | null>();
 
 /**
- * Whether an Escape is for the views in that tile. The views in every pane of a
- * split task hear the key.
+ * What a comment goes on, or a press lets go of it: the boards and the canvas
+ * around them, or an html page. The controls beside and over it are not.
  */
-function takesEscape(tileInstanceId: string | null): boolean {
-  const active = getActiveTileOwner();
-  return (
-    tileInstanceId === null ||
-    active === null ||
-    active.tileInstanceId === tileInstanceId
-  );
+const PAGE = "iframe, .react-flow, [data-canvas-drawing-layer]";
+
+/**
+ * The element a comment is on, on the page as this view now shows it. `null`
+ * for a drawn item, which draws its own outline, and where another element can
+ * stand in its place since: only an element's own id outlasts a change made by
+ * someone else, and of a page it does not show, as another artifact's, the view
+ * cannot tell whether there was one.
+ */
+function commentedElement(
+  { artifactId, selection }: AnchoredCommentDraft,
+  view: {
+    readonly artifactId: string;
+    readonly registry: CanvasFrameRegistry;
+  },
+): CanvasSelection | null {
+  if (selection === null || selection.element.tid !== null) return selection;
+  const shown =
+    artifactId === view.artifactId
+      ? view.registry.get(selection.boardPath).sha256
+      : null;
+  return shown === null ? null : followInsertedIds(selection, shown);
 }
 
 /**
@@ -146,6 +161,7 @@ export function CanvasSelectionProvider(
     [props.draftOwner, props.commentCardId],
   );
   const parent = useContext(CanvasFrameEventsContext);
+  const root = useRef<HTMLDivElement | null>(null);
   /** The tile this view is in. A split task shows several at once. */
   const tileInstanceId = useContext(TileFindContext)?.tileInstanceId ?? null;
   const [registry] = useState(() => new CanvasFrameRegistry());
@@ -155,8 +171,7 @@ export function CanvasSelectionProvider(
   const hostClient = useEpicSessionHostClient();
   const queryClient = useQueryClient();
   const paneFocused = usePaneFocused();
-  const docked = use(TileDockContext) !== null;
-  const commentsEnabled = useFrameCommentsEnabled() && props.viewOnly !== true;
+  const commentsEnabled = useFrameCommentsEnabled();
   const [commentMessage, setCommentMessage] = useState<string | null>(null);
   const openComment = useCallback(
     async (selection: CanvasSelection): Promise<void> => {
@@ -331,8 +346,7 @@ export function CanvasSelectionProvider(
         useCanvasSelectionStore
           .getState()
           .completePick(selectionOwner, generation, selection);
-        const openBefore =
-          useAnchoredDraftStore.getState().byEpicId[epicId]?.draftId;
+        const openBefore = useAnchoredDraftStore.getState().byEpicId[epicId];
         if (
           selection !== null &&
           registry.view?.tool === "comment" &&
@@ -343,23 +357,28 @@ export function CanvasSelectionProvider(
             // open already, as for the same element, does not take it back.
             // The page can answer late, once the keyboard is wanted elsewhere.
             const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
-            if (!ownsAnchoredDraft(draft, owner)) return;
-            if (isLastAct()) focusOpenDraft(epicId);
-            // The reader kept the comment they had open. A phone's box is not
-            // beside what it is about, so there the outline goes back to it.
+            if (draft === undefined) return;
+            if (ownsAnchoredDraft(draft, owner) && isLastAct())
+              focusOpenDraft(epicId);
+            // The reader kept the comment they had open, so the outline goes
+            // back to what that one is on.
             if (
-              docked &&
-              isLastPick() &&
-              draft.draftId === openBefore &&
-              draft.selection !== null &&
-              (draft.selection.boardPath !== selection.boardPath ||
-                !sameCanvasElement(draft.selection.element, selection.element))
+              !isLastPick() ||
+              draft.draftId !== openBefore?.draftId ||
+              draft.selection !== openBefore.selection
             )
-              useCanvasSelectionStore.getState().select(draft.selection);
+              return;
+            const commented = commentedElement(draft, { artifactId, registry });
+            const selected = useCanvasSelectionStore.getState();
+            // Another view's comment must not leave its outline to this view,
+            // or closing that comment's box could not take it away.
+            if (commented === null || !ownsAnchoredDraft(draft, owner))
+              selected.clear();
+            if (commented !== null) selected.select(commented);
           });
       });
     },
-    [artifactId, registry, selectionOwner, openComment, epicId, owner, docked],
+    [artifactId, registry, selectionOwner, openComment, epicId, owner],
   );
   const retire = useCallback(
     (path: string): void => {
@@ -524,59 +543,62 @@ export function CanvasSelectionProvider(
             fullscreenBoard={fullscreenBoard}
           />
         ) : null,
-      renderCommentDraft: () =>
-        props.viewOnly === true ? null : (
-          <AnchoredDraftPopover
-            epicId={epicId}
-            artifactId={artifactId}
-            {...owner}
-            hostClient={hostClient}
-            onCreated={() => undefined}
-            onClosed={() => {
-              // On a phone the box is not beside the element, so an outline
-              // left after it would mark nothing.
-              if (
-                docked &&
-                registry.view?.commenting === true &&
-                holdsElement()
-              )
-                dropElement();
-            }}
-            onTidInserted={adoptInsertedTid}
-            stamper={stamper}
-            keepInView={({ selection }) => {
-              if (selection === null) return;
-              const locator = frameLocator(selection.element);
-              if (locator !== null)
-                void registry
-                  .get(selection.boardPath)
-                  .bridge?.keepElementInView(locator);
-            }}
-            captureFrameDocument={(path) => {
-              const filed = filedDocuments.current.get(path);
-              if (filed === undefined) return () => false;
-              const { bridge } = filed;
-              const listed = registry.get(path).bridge !== null;
-              const live = bridge.servedDocumentGeneration();
-              const generation = listed ? live : filed.generation;
-              // A listed board that reloaded since it was filed, or a page
-              // about to be taken off the list: only staying on the list tells
-              // them apart.
-              const mustStayListed = listed && live !== filed.generation;
-              return () =>
-                generation !== null &&
-                filedDocuments.current.get(path)?.bridge === bridge &&
-                bridge.servedDocumentGeneration() === generation &&
-                (!mustStayListed || registry.get(path).bridge === bridge);
-            }}
-            sendToChat={{
-              scope,
-              frameFor: (path) => registry.get(path).frame,
-              authorityFor: (path) =>
-                canvasSourceAuthority(registry.get(path).source),
-            }}
-          />
-        ),
+      renderCommentDraft: () => (
+        <AnchoredDraftPopover
+          epicId={epicId}
+          artifactId={artifactId}
+          {...owner}
+          hostClient={hostClient}
+          isOnPage={(target) =>
+            root.current?.contains(target) === true &&
+            target.closest(PAGE) !== null
+          }
+          onCreated={() => undefined}
+          onClosed={(yielded) => {
+            // The outline shows what the box is about, so it goes with it. A
+            // box that yields to another pick leaves that pick its outline.
+            if (
+              !yielded &&
+              registry.view?.commenting === true &&
+              holdsElement()
+            )
+              dropElement();
+          }}
+          onTidInserted={adoptInsertedTid}
+          stamper={stamper}
+          keepInView={({ selection }) => {
+            if (selection === null) return;
+            const locator = frameLocator(selection.element);
+            if (locator !== null)
+              void registry
+                .get(selection.boardPath)
+                .bridge?.keepElementInView(locator);
+          }}
+          captureFrameDocument={(path) => {
+            const filed = filedDocuments.current.get(path);
+            if (filed === undefined) return () => false;
+            const { bridge } = filed;
+            const listed = registry.get(path).bridge !== null;
+            const live = bridge.servedDocumentGeneration();
+            const generation = listed ? live : filed.generation;
+            // A listed board that reloaded since it was filed, or a page
+            // about to be taken off the list: only staying on the list tells
+            // them apart.
+            const mustStayListed = listed && live !== filed.generation;
+            return () =>
+              generation !== null &&
+              filedDocuments.current.get(path)?.bridge === bridge &&
+              bridge.servedDocumentGeneration() === generation &&
+              (!mustStayListed || registry.get(path).bridge === bridge);
+          }}
+          sendToChat={{
+            scope,
+            frameFor: (path) => registry.get(path).frame,
+            authorityFor: (path) =>
+              canvasSourceAuthority(registry.get(path).source),
+          }}
+        />
+      ),
       renderTextUndo: (store) =>
         props.viewOnly === true ? null : (
           <CanvasTextUndo
@@ -768,7 +790,7 @@ export function CanvasSelectionProvider(
       },
       renderOverlay: (path, editing) => (
         <>
-          {editing && props.viewOnly !== true ? (
+          {editing ? (
             <CanvasEditingOverlay
               scope={scope}
               {...owner}
@@ -803,7 +825,6 @@ export function CanvasSelectionProvider(
       scope,
       selectionOwner,
       commentsEnabled,
-      docked,
       epicId,
       owner,
       openComment,
@@ -859,7 +880,6 @@ export function CanvasSelectionProvider(
         void registry.get(previousPath).bridge?.setTextSelectionTarget(null);
     };
   }, [artifactId, registry]);
-  const root = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const escape = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || !paneFocused)
@@ -913,7 +933,13 @@ export function CanvasSelectionProvider(
             : (event) => copySelectedText(event, artifactId)
         }
       >
-        {props.children}
+        <CanvasCommentedSpotProvider
+          epicId={epicId}
+          artifactId={artifactId}
+          owner={owner}
+        >
+          {props.children}
+        </CanvasCommentedSpotProvider>
         <CanvasCommentIndex
           scope={scope}
           registry={registry}

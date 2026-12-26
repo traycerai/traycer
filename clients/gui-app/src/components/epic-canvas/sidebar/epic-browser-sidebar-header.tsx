@@ -1,9 +1,17 @@
 import { useTaskAwaitingFirstSession } from "@/stores/epics/use-new-task-handoff";
 import { HostPickerRefreshControl } from "@/components/settings/host-scope/host-refresh-buttons";
-import { Check, ListFilter, RotateCcw, Search } from "lucide-react";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  ListFilter,
+  RotateCcw,
+  Search,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -14,6 +22,7 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -26,6 +35,7 @@ import type { LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-p
 import { PanelSearchField } from "@/components/epic-canvas/sidebar/epic-sidebar-search-field";
 import { BrowserCreatePicker } from "./browser-create-picker";
 import { useTaskHasBrowsers } from "./use-browser-list-model";
+import { useOpenPanelSearch } from "./use-open-panel-search";
 import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
 import {
   HOST_PICKER_ACTION_ICON,
@@ -75,7 +85,7 @@ export function BrowsersPanelAdd(props: LeftPanelSlotProps) {
 export function BrowsersPanelActions(props: LeftPanelSlotProps) {
   const opening = useTaskAwaitingFirstSession(props.epicId);
   const searchOpen = usePanelHeaderSearchOpen(props.tabId, BROWSERS_PANEL_ID);
-  const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
+  const openSearch = useOpenPanelSearch(props.tabId, BROWSERS_PANEL_ID);
   // Search waits for something to search. The filter stays: it also holds
   // where links from this task open, which matters before the first browser.
   const hasBrowsers = useTaskHasBrowsers(props.epicId);
@@ -90,7 +100,7 @@ export function BrowsersPanelActions(props: LeftPanelSlotProps) {
           retainEnabledAppearance={opening}
           aria-label="Search browsers"
           data-testid="epic-browsers-panel-search"
-          onClick={() => openSearch(props.tabId, BROWSERS_PANEL_ID, "")}
+          onClick={openSearch}
         >
           <Search className="size-4" aria-hidden />
         </Button>
@@ -135,13 +145,30 @@ export function BrowserOfflineFilter(props: {
     ? "Filter browsers, 1 filter active"
     : "Filter browsers";
   const surfaceKey = useTabSurfaceKey("browsers", props.tabId);
+  // Nothing fits beside a phone's menu, so there the hosts take its place.
+  const hostsReplaceMenu = props.mobile && hostMenuOpen;
+  const menuContent = useRef<HTMLDivElement>(null);
+  // Changing the menu's page takes the chosen row away, and the focus with it.
+  // The hosts take it as a list, not as their search, which on touch would
+  // raise the keyboard.
+  useLayoutEffect(() => {
+    const menu = menuContent.current;
+    if (menu === null || document.activeElement !== document.body) return;
+    const hosts = menu.querySelector<HTMLElement>('[role="listbox"]');
+    (hosts ?? menu).focus();
+  }, [hostsReplaceMenu]);
+  const closeFilter = (): void =>
+    setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", false);
   return (
     <DropdownMenu
       modal={false}
       open={showFilter}
-      onOpenChange={(open) =>
-        setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", open && !opening)
-      }
+      onOpenChange={(open) => {
+        // Reset on opening: on closing, the menu would change its page while
+        // it is still fading out.
+        if (open) setHostMenuOpen(false);
+        setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", open && !opening);
+      }}
     >
       <DropdownMenuTrigger asChild>
         <Button
@@ -170,53 +197,96 @@ export function BrowserOfflineFilter(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
+        ref={menuContent}
         side={props.mobile ? "bottom" : (placement?.side ?? "right")}
         align={props.mobile ? "end" : (placement?.align ?? "start")}
-        className="w-max"
+        className={
+          hostsReplaceMenu
+            ? "flex w-[min(90vw,28rem)] flex-col overflow-hidden"
+            : "w-max"
+        }
         data-testid="epic-browsers-panel-filter-menu"
       >
-        <DropdownMenuCheckboxItem
-          checked={preferences.showOffline}
-          onCheckedChange={preferences.setShowOffline}
-        >
-          Show offline hosts
-        </DropdownMenuCheckboxItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuSub open={hostMenuOpen} onOpenChange={setHostMenuOpen}>
-          <DropdownMenuSubTrigger
-            ref={hostMenuTrigger}
-            onClick={(event) => {
-              if (!hostMenuOpen || isCoarsePointer()) return;
-              event.preventDefault();
-              focusHostSearch(hostMenuContent.current);
-            }}
-            onPointerLeave={(event) => {
-              if (hostMenuOpen) event.preventDefault();
-            }}
-          >
-            Open links on
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent
-            ref={hostMenuContent}
-            onFocus={(event) => {
-              if (event.target === event.currentTarget)
-                focusHostSearch(event.currentTarget);
-            }}
-            className="flex w-[min(90vw,28rem)] flex-col overflow-hidden"
-          >
-            <BrowserHostFilterChoices
-              surfaceKey={surfaceKey}
-              epicId={props.epicId}
-              onDismiss={() => {
+        {hostsReplaceMenu ? (
+          <>
+            <DropdownMenuItem
+              onSelect={(event) => {
+                event.preventDefault();
                 setHostMenuOpen(false);
-                hostMenuTrigger.current?.focus();
               }}
-              onAccepted={() =>
-                setMenuOpen(props.tabId, BROWSERS_PANEL_ID, "filter", false)
-              }
-            />
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
+            >
+              <ChevronLeft className="size-4" />
+              Back
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <div ref={hostMenuContent} className="contents">
+              <BrowserHostFilterChoices
+                surfaceKey={surfaceKey}
+                epicId={props.epicId}
+                onDismiss={closeFilter}
+                onAccepted={closeFilter}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <DropdownMenuCheckboxItem
+              checked={preferences.showOffline}
+              onCheckedChange={preferences.setShowOffline}
+            >
+              Show offline hosts
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuSeparator />
+            {props.mobile ? (
+              <DropdownMenuItem
+                onSelect={(event) => {
+                  event.preventDefault();
+                  setHostMenuOpen(true);
+                }}
+              >
+                Open links on
+                <ChevronRight className="ml-auto size-4" />
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuSub
+                open={hostMenuOpen}
+                onOpenChange={setHostMenuOpen}
+              >
+                <DropdownMenuSubTrigger
+                  ref={hostMenuTrigger}
+                  onClick={(event) => {
+                    if (!hostMenuOpen || isCoarsePointer()) return;
+                    event.preventDefault();
+                    focusHostSearch(hostMenuContent.current);
+                  }}
+                  onPointerLeave={(event) => {
+                    if (hostMenuOpen) event.preventDefault();
+                  }}
+                >
+                  Open links on
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent
+                  ref={hostMenuContent}
+                  onFocus={(event) => {
+                    if (event.target === event.currentTarget)
+                      focusHostSearch(event.currentTarget);
+                  }}
+                  className="flex w-[min(90vw,28rem)] flex-col overflow-hidden"
+                >
+                  <BrowserHostFilterChoices
+                    surfaceKey={surfaceKey}
+                    epicId={props.epicId}
+                    onDismiss={() => {
+                      setHostMenuOpen(false);
+                      hostMenuTrigger.current?.focus();
+                    }}
+                    onAccepted={closeFilter}
+                  />
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

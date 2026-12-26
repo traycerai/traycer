@@ -28,8 +28,22 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
  */
 export function useCourierExchangePeers(): CourierExchangePeers {
   const scope = useCourierChatScope();
-  const ownChat = scope?.chatId ?? null;
-  const ownBot = scope?.botChatId ?? null;
+  return useExchangePeersOf(scope?.chatId ?? null, scope?.botChatId ?? null);
+}
+
+/** The same for a chat drawn elsewhere, or not in its conversation now. */
+export function useChatExchangePeers(chatId: string): CourierExchangePeers {
+  const ownBot = useMaybeEpicStore((state) => {
+    const chat = chatRow(state.chats.byId, chatId);
+    return chat === null ? null : (chat.threadOf ?? chatId);
+  }, null);
+  return useExchangePeersOf(chatId, ownBot);
+}
+
+function useExchangePeersOf(
+  ownChat: string | null,
+  ownBot: string | null,
+): CourierExchangePeers {
   const selector = useMemo(
     () => exchangePeersSelector(ownChat, ownBot),
     [ownBot, ownChat],
@@ -46,7 +60,7 @@ export type PeersState = TaskChatCensusState &
  * entries are equal, so a task update that moves no bot or thread hands the
  * projection the same map.
  */
-function exchangePeersSelector(
+export function exchangePeersSelector(
   ownChat: string | null,
   ownBot: string | null,
 ): (state: PeersState) => CourierExchangePeers {

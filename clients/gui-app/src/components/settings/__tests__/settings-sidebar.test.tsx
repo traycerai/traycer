@@ -90,6 +90,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 // client. "No host has answered" is the honest empty answer; the picker's own
 // rows are covered by environment-picker.test.tsx.
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
+  useRegisteredHostEnvironmentAnswers: () => new Map(),
   useRegisteredHostEnvironmentStatuses: () => ({
     statuses: new Map(),
     failedHostIds: new Set(),
@@ -1066,13 +1067,11 @@ describe("<SettingsSidebar /> Environment pick", () => {
     "Host",
     "Worktrees",
     "Providers",
-    "Connectors",
     "Skills",
     "Permissions",
     "Agents",
     "Model routing",
     "Variables & shells",
-    "Secrets",
   ];
 
   it("lists Personal's Environment rows exactly, with no retired page and no Members", async () => {
@@ -1085,7 +1084,7 @@ describe("<SettingsSidebar /> Environment pick", () => {
     expect(present("credits")).toBe(true);
   });
 
-  it("keeps Connectors and Skills visible under a Local pick, and hides Sandboxes, Storage and Members", async () => {
+  it("keeps Skills visible under a Local pick, and hides Connectors, Secrets, Sandboxes, Storage and Members", async () => {
     useSettingsEnvironmentPickStore.setState({
       pick: { kind: "local", hostId: "host-old", hostName: "Old laptop" },
     });

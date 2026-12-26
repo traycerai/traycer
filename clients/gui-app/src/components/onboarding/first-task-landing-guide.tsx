@@ -8,6 +8,7 @@ import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-hos
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { DEFAULT_HISTORY_SEARCH } from "@/lib/history-search";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import {
   selectWorkspaceFoldersBucket,
@@ -123,6 +124,7 @@ export function FirstTaskLandingGuide(props: {
 
 const TASKS_SELECTORS = {
   "tasks-menu": '[data-testid="mobile-nav-trigger"]',
+  "tasks-swipe": '[data-testid="app-header"]',
   // The first task's row rather than the list around it: the step's action
   // presses its target, and that has to open a TASK.
   "tasks-pick": '[data-testid="mobile-nav-task-row"]',
@@ -151,6 +153,8 @@ function MobileTasksGuide(props: { readonly fallback: ReactNode }) {
     filterOptions: false,
   });
   const drawerOpen = useMobileNavStore((state) => state.open);
+  // The header draws no menu button beside a status column.
+  const openStep = useStatusColumn() ? "tasks-swipe" : "tasks-menu";
   // The hamburger lives in the app header and the drawer portals to the body,
   // so neither target is under the landing surface the rest of this guide is
   // scoped to.
@@ -171,7 +175,7 @@ function MobileTasksGuide(props: { readonly fallback: ReactNode }) {
     history.data?.hostRequiresCloudToList !== true &&
     (history.data?.items.length ?? 0) === 0;
   if (history.error !== null || settledEmpty) return props.fallback;
-  const step = drawerOpen ? "tasks-pick" : "tasks-menu";
+  const step = drawerOpen ? "tasks-pick" : openStep;
   return (
     <FirstTaskCoachmark
       step={step}

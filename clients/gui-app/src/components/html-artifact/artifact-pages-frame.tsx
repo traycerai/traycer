@@ -1,12 +1,16 @@
 import { ChatStickyOffsetContext } from "@/components/chat/chat-sticky-offset-context";
 import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { TileFindBarPlace } from "@/components/epic-canvas/tile-find/tile-find-bar-place";
+import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
 import {
+  use,
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -178,6 +182,52 @@ function useHtmlScrollRestore(options: {
 }
 
 /**
+ * A preview shows the top of its page, so one that was raised over the chat and
+ * read further down goes back there once it is cut short again.
+ */
+function useCutPageAtTop(options: {
+  readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
+  readonly scrollRef: RefObject<PageScroll | null>;
+  readonly onCutPress: (() => void) | undefined;
+}): void {
+  const { bridgeRef, scrollRef, onCutPress } = options;
+  const expanded = useArtifactExpanded();
+  const cut = onCutPress !== undefined && !expanded;
+  useEffect(() => {
+    if (!cut) return;
+    scrollRef.current = null;
+    bridgeRef.current?.restoreHtmlScroll(
+      { top: 0, left: 0, anchor: null },
+      { onlyIfAtTop: false },
+    );
+  }, [bridgeRef, scrollRef, cut]);
+}
+
+/** Hands the page on show to the tile's find bar. */
+function useSearchedPage(options: {
+  readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
+  readonly provenPage: ProvenPage | null;
+  readonly ready: boolean;
+}): void {
+  const { bridgeRef, provenPage, ready } = options;
+  const finder = use(TilePageFindContext)?.adapter;
+  // `useHtmlScrollRestore` puts the reader back on a page that reloads in this
+  // frame, and only there.
+  const frameId = useId();
+  useEffect(() => {
+    const bridge = bridgeRef.current;
+    if (
+      finder === undefined ||
+      !ready ||
+      provenPage === null ||
+      bridge === null
+    )
+      return;
+    return finder.showPage(bridge, `${frameId}${provenPage.path}`, null);
+  }, [bridgeRef, finder, frameId, provenPage, ready]);
+}
+
+/**
  * Back and Home only mean something where there is another page to be on,
  * and on such an artifact they are there from the first page rather than
  * appearing after the first link.
@@ -220,10 +270,35 @@ function PageControls(
   },
 ) {
   const phone = useIsMobileViewport();
-  return phone && props.zoom !== null ? (
-    <HtmlArtifactPhoneControls {...props} zoom={props.zoom} />
+  if (!phone) return <ArtifactPageControls {...props} />;
+  return props.zoom === null ? (
+    <PhonePreviewControls>{props.toolbarControls}</PhonePreviewControls>
   ) : (
-    <ArtifactPageControls {...props} />
+    <HtmlArtifactPhoneControls {...props} zoom={props.zoom} />
+  );
+}
+
+/**
+ * What a preview in a phone's chat has over its corner, kept in reach as the
+ * chat scrolls and leaving with the preview's end. It takes no row from the
+ * page.
+ */
+function PhonePreviewControls(props: { readonly children: ReactNode }) {
+  const stickyOffset = useContext(ChatStickyOffsetContext);
+  return (
+    <div
+      data-legend-list-anchor-skip=""
+      className="pointer-events-none absolute inset-0 z-30"
+    >
+      <div
+        data-mobile-shell-touch-scope=""
+        style={{ top: stickyOffset }}
+        // The chat's own round button hangs over the card's edge beside it.
+        className="pointer-events-auto sticky ml-auto w-fit py-2 pr-5"
+      >
+        {props.children}
+      </div>
+    </div>
   );
 }
 
@@ -484,6 +559,42 @@ function commentPageOnShow(
     : { commentPage: null, uncommentable: true };
 }
 
+const CUT_PAGE_FADE =
+  "[&>iframe]:[-webkit-mask-image:linear-gradient(to_bottom,black_65%,transparent)] [&>iframe]:[mask-image:linear-gradient(to_bottom,black_65%,transparent)]";
+
+/**
+ * A page that its height cuts short: it fades out at its lower edge and
+ * answers nothing itself, so a swipe on it moves the chat around it, and a
+ * press anywhere goes to `onPress`. A raised surface shows the page whole, and
+ * a stand-in has its own button.
+ */
+function CutPage(props: {
+  /** `undefined` for a page shown whole. */
+  readonly onPress: (() => void) | undefined;
+  readonly standIn: boolean;
+  readonly children: ReactNode;
+}) {
+  const expanded = useArtifactExpanded();
+  const cut = props.onPress !== undefined && !expanded && !props.standIn;
+  return (
+    <>
+      <div inert={cut} className={cn("contents", cut && CUT_PAGE_FADE)}>
+        {props.children}
+      </div>
+      {cut ? (
+        <button
+          type="button"
+          // Beside the card's own Open, which says the same by name.
+          aria-hidden
+          tabIndex={-1}
+          onClick={props.onPress}
+          className="absolute inset-0 z-10 w-full cursor-pointer select-none"
+        />
+      ) : null}
+    </>
+  );
+}
+
 /** Opens a page of the artifact as a link would, so Back returns from it. */
 export interface ArtifactPagesNavigator {
   readonly openPage: (path: string) => void;
@@ -496,6 +607,8 @@ interface ArtifactPagesFrameProps {
   readonly className: string;
   /** The page's height in px, or `null` to fill what the row leaves. */
   readonly height: number | null;
+  /** Given where `height` cuts a longer page; see `CutPage`. */
+  readonly onCutPress?: () => void;
   /**
    * Whether a press on the page picks an element to comment on instead of
    * acting on the page. The page stays loaded either way - this is a mode the
@@ -723,6 +836,10 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     ready,
     scrollRef,
   });
+  useCutPageAtTop({ bridgeRef, scrollRef, onCutPress: props.onCutPress });
+  // After the restore: a hit to bring into view has the last word on where
+  // the page stands.
+  useSearchedPage({ bridgeRef, provenPage, ready });
   const pageNavigation: SandboxPageNavigation = {
     path: currentPath,
     visit: current.visit,
@@ -786,44 +903,47 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
         menuItems={props.menuItems}
       />
       <div className={cn("relative w-full", fills && "min-h-0 flex-1")}>
-        <SandboxFrame
-          pageInsetTop={pageInsetTop}
-          source={source}
-          kind="page"
-          title={title}
-          appName={null}
-          networkPolicy="https-only"
-          appCsp={null}
-          permissions={NO_PERMISSIONS}
-          appRequests={null}
-          className={expanded ? "h-full w-full" : className}
-          height={fills ? null : height}
-          onSize={onSize}
-          onStatus={(status) => {
-            setReady(status === "ready");
-            onStatus(status);
-          }}
-          onRequestTeardown={noop}
-          displayMode={expanded ? "fullscreen" : "inline"}
-          onBridge={(bridge) => {
-            bridgeRef.current = bridge;
-            if (bridge === null) setReady(false);
-            onBridge?.(bridge);
-          }}
-          onHtmlZoom={(next) => {
-            scaleRef.current = next;
-            setScale(next);
-          }}
-          onHtmlTitle={onHtmlTitle}
-          onHtmlScroll={scrollRestore.onHtmlScroll}
-          onTextSelection={(selection) => onTextSelection?.(selection)}
-          onArtifactLink={openArtifactLink}
-          pageNavigation={pageNavigation}
-          sourceEquivalent={sourceEquivalent}
-          remountKey={props.remountKey}
-          ref={attachFrame}
-        />
+        <CutPage onPress={props.onCutPress} standIn={standIn !== null}>
+          <SandboxFrame
+            pageInsetTop={pageInsetTop}
+            source={source}
+            kind="page"
+            title={title}
+            appName={null}
+            networkPolicy="https-only"
+            appCsp={null}
+            permissions={NO_PERMISSIONS}
+            appRequests={null}
+            className={expanded ? "h-full w-full" : className}
+            height={fills ? null : height}
+            onSize={onSize}
+            onStatus={(status) => {
+              setReady(status === "ready");
+              onStatus(status);
+            }}
+            onRequestTeardown={noop}
+            displayMode={expanded ? "fullscreen" : "inline"}
+            onBridge={(bridge) => {
+              bridgeRef.current = bridge;
+              if (bridge === null) setReady(false);
+              onBridge?.(bridge);
+            }}
+            onHtmlZoom={(next) => {
+              scaleRef.current = next;
+              setScale(next);
+            }}
+            onHtmlTitle={onHtmlTitle}
+            onHtmlScroll={scrollRestore.onHtmlScroll}
+            onTextSelection={(selection) => onTextSelection?.(selection)}
+            onArtifactLink={openArtifactLink}
+            pageNavigation={pageNavigation}
+            sourceEquivalent={sourceEquivalent}
+            remountKey={props.remountKey}
+            ref={attachFrame}
+          />
+        </CutPage>
         {overlay}
+        <TileFindBarPlace top={pageInsetTop} />
         {standIn ??
           (commenting && uncommentable ? (
             <PageStandIn

@@ -3,6 +3,7 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -19,7 +20,6 @@ import {
   type AuthnSecretsReplaceValueResponse,
   type ListedSecret,
   type ListedSecretAccess,
-  type SecretsList,
 } from "@traycer-clients/shared/environment/configuration-secrets";
 import type {
   SandboxSecretAccessConflict,
@@ -48,6 +48,7 @@ import {
 import {
   isEnvironmentListedSecret,
   isManagedGithubSecret,
+  type NamedSecret,
 } from "@/components/settings/secrets/listed-secrets";
 import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
 import type { AddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
@@ -61,6 +62,7 @@ import { SECRET_KEY_REMOVED_LINE } from "@/lib/sandboxes/secret-change-refusal-c
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import type { SentSecretCreate } from "@/lib/environment/secret-creates-in-doubt";
+import { knownRevision, noteStored } from "@/lib/environment/revision-reads";
 import { askSecretsList } from "@/lib/environment/secrets-list-asks";
 import {
   environmentCloudHostError,
@@ -533,11 +535,43 @@ export function useEnvironmentSecretsAccess(
 
 /**
  * What an answer leaves to catch up on: a write, which the computers and the
- * list follow; a lost answer the list was already asked about, which the
- * computers and the access read follow; a conflict, which only the access
- * read follows; or nothing, when the answer proves nothing was written.
+ * list follow (`stored` when the answer proves this request made it); a lost
+ * answer the list was already asked about, which the computers and the access
+ * read follow; a conflict, which only the access read follows; or nothing, when
+ * the answer proves nothing was written.
  */
-type SecretWriteEffect = "wrote" | "listed" | "conflict" | "nothing";
+type SecretWriteEffect = "stored" | "wrote" | "listed" | "conflict" | "nothing";
+
+/** Starts the fresh reads and computer hand-over a secret write's answer calls for. */
+function finishSecretCloudWrite(args: {
+  readonly queryClient: QueryClient;
+  readonly handOver: (environmentId: string) => void;
+  readonly envId: string;
+  readonly effect: SecretWriteEffect;
+  readonly knownWhenSent: bigint | null;
+}): void {
+  const { queryClient, handOver, envId, effect, knownWhenSent } = args;
+  // The fresh reads start with the answer, so limits and Retry wait
+  // for the access read rather than send what the write replaced.
+  if (effect !== "nothing") {
+    void queryClient
+      .invalidateQueries({
+        queryKey: settingsDetailsQueryKeys.secretAccessListsOf(envId),
+      })
+      .catch(ignoreError);
+  }
+  if (effect === "stored") {
+    noteStored(queryClient, envId, knownWhenSent);
+  }
+  if (effect === "stored" || effect === "wrote") {
+    void invalidateEnvironmentReads(queryClient, SECRET_READS).catch(
+      ignoreError,
+    );
+  }
+  if (effect !== "nothing" && effect !== "conflict") {
+    handOver(envId);
+  }
+}
 
 /**
  * A Secrets press: its own sign-in and an `invalid` refusal as an outcome. The
@@ -560,16 +594,16 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
   ) => Promise<TOutcome | SecretRefused>;
   readonly effect: (outcome: TOutcome | SecretRefused) => SecretWriteEffect;
   /**
-   * The outcome of a write whose answer was lost, from the list read after it
-   * and the one its press was made on; null when they don't say. Null for a
-   * write the list can't settle.
+   * The outcome of a write whose answer was lost, from the secrets read after
+   * it and those its press was made on; null when they don't say. Null for a
+   * write no list can settle.
    */
   readonly settle:
     | ((
         environmentId: string,
         variables: TInput,
-        before: SecretsList | null,
-        now: SecretsList,
+        before: readonly NamedSecret[] | null,
+        now: readonly NamedSecret[],
       ) => TOutcome | null)
     | null;
 }): UseMutationResult<TOutcome | SecretRefused, HostRpcError, TInput> {
@@ -597,7 +631,8 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
           }
           const envId = requireEnvironmentId(input.environmentId);
           if (!mayWriteNow(envId)) throw new Error(input.failedText);
-          const before = listNow.lastRead(envId);
+          const before = listNow.lastNamed(envId);
+          const knownWhenSent = knownRevision(queryClient, envId);
           let effect: SecretWriteEffect = "wrote";
           try {
             const outcome = await refusedWhenInvalid(() =>
@@ -610,10 +645,10 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
             if (!unconfirmed) effect = "nothing";
             if (input.settle !== null && unconfirmed) {
               const answer = await listNow.readNow(envId, () =>
-                askSecretsList(cloud, envId),
+                askSecretsList(cloud, envId, null),
               );
               if (answer !== null) effect = "listed";
-              const now = answer ?? listNow.lastRead(envId);
+              const now = answer?.secrets ?? listNow.lastNamed(envId);
               if (now !== null) {
                 const settled = input.settle(envId, variables, before, now);
                 if (settled !== null) return settled;
@@ -624,23 +659,13 @@ function useSecretsCloudWrite<TInput, TOutcome>(input: {
               error,
             );
           } finally {
-            // The fresh reads start with the answer, so limits and Retry wait
-            // for the access read rather than send what the write replaced.
-            if (effect !== "nothing") {
-              void queryClient
-                .invalidateQueries({
-                  queryKey: settingsDetailsQueryKeys.secretAccessListsOf(envId),
-                })
-                .catch(ignoreError);
-            }
-            if (effect === "wrote") {
-              void invalidateEnvironmentReads(queryClient, SECRET_READS).catch(
-                ignoreError,
-              );
-            }
-            if (effect === "wrote" || effect === "listed") {
-              handOver(envId);
-            }
+            finishSecretCloudWrite({
+              queryClient,
+              handOver,
+              envId,
+              effect,
+              knownWhenSent,
+            });
           }
         },
       ),
@@ -661,7 +686,7 @@ export function useEnvironmentSecretValueCreateMutation(
     environmentId,
     mutationKey: settingsDetailsMutationKeys.secretValueCreate(),
     failedText: "Couldn't save this secret.",
-    effect: (outcome) => (outcome.kind === "created" ? "wrote" : "nothing"),
+    effect: (outcome) => (outcome.kind === "created" ? "stored" : "nothing"),
     settle: (envId, input, before, now) => {
       const saved = listNow.savedBy(envId, sentCreateOf(input), before, now);
       return saved === null
@@ -694,7 +719,7 @@ export function useEnvironmentSecretValueCreateMutation(
       // A conflict has no kind. Confirm ownership after the conflict before
       // offering Replace, keeping the version the write actually encountered.
       const list = await listNow.readNow(envId, () =>
-        askSecretsList(cloud, envId),
+        askSecretsList(cloud, envId, null),
       );
       const target = list?.secrets.find(
         (row) => row.secretId === taken.secretId,
@@ -774,7 +799,7 @@ export function useEnvironmentSecretReplaceMutation(
     failedText: "Couldn't replace the value.",
     effect: (outcome) =>
       "outcome" in outcome && outcome.outcome === "accepted"
-        ? "wrote"
+        ? "stored"
         : "nothing",
     settle: null,
     write: async (cloud, envId, target: SecretReplaceTarget) => {

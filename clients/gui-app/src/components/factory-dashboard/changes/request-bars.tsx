@@ -1,4 +1,12 @@
-import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   FactoryDashboardRequest,
   FactoryDashboardTab,
@@ -22,6 +30,7 @@ import {
 import { useFactoryDashboardQuery } from "@/hooks/factory-dashboard/use-factory-dashboard-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
+import { useEpicNodeHostId } from "@/lib/epic-selectors";
 import {
   asksForMissingMetric,
   requestPhase,
@@ -33,10 +42,13 @@ import {
   removeDraftedRequest,
   type DraftedRequest,
 } from "@/lib/factory-dashboard/drafted-requests";
+import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import {
-  useEpicAgentActivity,
+  useAgentActivityCoverage,
+  useAttestedEpicAgentActivity,
   useEpicAgentRunStarts,
 } from "@/stores/agent-activity-store";
+import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
 
 /** How often a request on its way is read again, and its bar redrawn. */
 const WAITING_READ_MS = 5_000;
@@ -168,7 +180,7 @@ const END_LABELS: Readonly<Record<RequestPhase, string>> = {
   queued: "Cancel request",
   waiting: "Cancel request",
   working: "Cancel request",
-  answered: "Dismiss",
+  noPreview: "Dismiss",
   failed: "Dismiss",
 };
 
@@ -190,8 +202,8 @@ function barTitle(
       return <>Your request waits in the queue of {agent(false)}</>;
     case "working":
       return <>{agent(true)} is working on your change</>;
-    case "answered":
-      return <>{agent(true)} answered in chat</>;
+    case "noPreview":
+      return <>No preview from {agent(false)} yet</>;
     case "failed":
       return <>{agent(true)} could not make this change</>;
   }
@@ -228,6 +240,42 @@ function FailedActions(props: {
   );
 }
 
+/**
+ * Whether the request's agent is working (`true`), known idle (`false`), or
+ * out of sight (`null`). An open live chat answers before the activity plane.
+ */
+function useAgentWorking(
+  epicId: string,
+  agentId: string | null,
+): boolean | null {
+  const nodeHostId = useEpicNodeHostId(agentId ?? "");
+  const ownerHostId = agentId === null ? null : nodeHostId;
+  const session = useExistingChatSessionHandle(
+    epicId,
+    agentId ?? "",
+    ownerHostId,
+  );
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      session === null ? () => undefined : session.store.subscribe(onChange),
+    [session],
+  );
+  const sessionWorking = useSyncExternalStore(subscribe, () => {
+    if (session === null) return null;
+    const state = session.store.getState();
+    if (state.connectionStatus !== "open" || !state.snapshotLoaded) return null;
+    if (chatActivityIndicator(state) !== null) return true;
+    return session.servingHostId === POOL_HOST_ID ? null : false;
+  });
+  const activity = useAttestedEpicAgentActivity(epicId);
+  const coverage = useAgentActivityCoverage(ownerHostId);
+  // A request to a bot that was new when it was made may name none for good.
+  if (agentId === null) return true;
+  if (sessionWorking !== null) return sessionWorking;
+  if (activity.working.has(agentId)) return true;
+  return coverage === "covered" ? false : null;
+}
+
 /** Where the request stands, read again while its agent has it or soon will. */
 function useRequestPhase(props: RequestBarProps): RequestPhase | null {
   const { drafted, request, surface } = props;
@@ -246,16 +294,18 @@ function useRequestPhase(props: RequestBarProps): RequestPhase | null {
     false,
   );
   const inQueue = useQueuedRequest(epicId, request.requestId);
-  const activity = useEpicAgentActivity(epicId);
+  const working = useAgentWorking(epicId, agentId);
   const starts = useEpicAgentRunStarts(epicId);
-  // A request to a bot that was new when it was made may name none for good.
-  const working = agentId === null || activity.working.has(agentId);
   const [seen, setSeen] = useState<{
-    readonly working: boolean;
+    readonly working: boolean | null;
     readonly idleSince: number | null;
   }>({ working, idleSince: null });
-  if (seen.working !== working)
-    setSeen({ working, idleSince: working ? null : now });
+  if (seen.working !== working) {
+    let idleSince = seen.idleSince;
+    if (working === true) idleSince = null;
+    else if (seen.working === true) idleSince = now;
+    setSeen({ working, idleSince });
+  }
   const { refetch } = useFactoryDashboardQuery({
     client,
     epicId,
