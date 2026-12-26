@@ -50,6 +50,7 @@ import {
   type EpicRecordMutationContext,
 } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useHostBinding } from "@/lib/host";
+import { isSandboxEnded } from "@/lib/sandboxes/sandbox-host-away";
 import {
   recordOwnerHostLabel,
   toastRequestedArchive,
@@ -1619,7 +1620,12 @@ function useEpicDeleteChatMutation(
           ctx,
           ownerHostId,
         );
-        if (data.outcome === "requested" && ownerHostId !== null) {
+        // A destroyed sandbox left no files to speak of.
+        if (
+          data.outcome === "requested" &&
+          ownerHostId !== null &&
+          !isSandboxEnded(ownerHostId)
+        ) {
           toastRequestedRemoval({
             ownerHostId,
             hostLabel: recordOwnerHostLabel(binding, ownerHostId),

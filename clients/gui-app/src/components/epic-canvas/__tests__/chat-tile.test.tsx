@@ -543,6 +543,20 @@ vi.mock(
   }),
 );
 
+vi.mock("@/components/home/host-workspace-selector/chat-host-picker", () => ({
+  ChatHostPicker: (props: {
+    readonly hostId: string;
+    readonly onMoveToHost: ((hostId: string) => void) | null;
+  }) => (
+    <button
+      type="button"
+      data-testid="chat-host-picker"
+      data-host={props.hostId}
+      onClick={() => props.onMoveToHost?.("host-next")}
+    />
+  ),
+}));
+
 interface HostRequestParams {
   readonly chatId?: string;
   readonly settings?: ChatRunSettings;
@@ -1830,6 +1844,7 @@ import {
   openMovedChatTab,
   personalBinding,
 } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { useSandboxPageRequestStore } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   closeChangeHost,
   useChangeHostDialogStore,
@@ -12027,6 +12042,66 @@ describe("<ChatTile />", () => {
       return button;
     }
 
+    it("moves the chat by a pick in its message box, or by Change host under it", async () => {
+      openMovedChatTab({
+        tabId: CHAT_TILE_TAB_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        hostId: HOST_ID,
+      });
+      const tile = await liveTile([hostUserMessage()], true);
+      await tile.fallAsleep();
+      onTestFinished(() => {
+        closeChangeHost(CHAT_TILE_TAB_ID);
+        useEpicCanvasStore.getState().discardTabState(CHAT_TILE_TAB_ID);
+      });
+
+      await waitFor(() =>
+        expect(workspaceSelectorTestState.moveToHost).not.toBeNull(),
+      );
+      act(() => workspaceSelectorTestState.moveToHost?.("host-next"));
+      expect(
+        useChangeHostDialogStore.getState().byTabId[CHAT_TILE_TAB_ID],
+      ).toMatchObject({
+        chat: { chatId: CHAT_ARTIFACT.id, sourceHostId: HOST_ID },
+        pickedHostId: "host-next",
+      });
+      act(() => closeChangeHost(CHAT_TILE_TAB_ID));
+
+      fireEvent.click(screen.getByRole("button", { name: "Change host" }));
+      expect(
+        useChangeHostDialogStore.getState().byTabId[CHAT_TILE_TAB_ID],
+      ).toMatchObject({
+        chat: { chatId: CHAT_ARTIFACT.id, sourceHostId: HOST_ID },
+        pickedHostId: null,
+      });
+    });
+
+    it("offers neither to someone who can't move the chat", async () => {
+      const tile = await liveTile([hostUserMessage()], false);
+      const epic = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (epic === null) throw new Error("expected the task session");
+      act(() => {
+        epic.store.setState(({ chats }) => ({
+          chats: {
+            ...chats,
+            byId: {
+              ...chats.byId,
+              [CHAT_ARTIFACT.id]: {
+                ...chats.byId[CHAT_ARTIFACT.id],
+                ownedByViewer: false,
+              },
+            },
+          },
+        }));
+      });
+      workspaceSelectorTestState.moveToHost = null;
+      await tile.fallAsleep();
+
+      expect(workspaceSelectorTestState.moveToHost).toBeNull();
+      expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
+    });
+
     it.each([
       {
         offered: "a next step",
@@ -12706,7 +12781,7 @@ describe("<ChatTile />", () => {
     expect(screen.queryByText(/isn't available/)).toBeNull();
   });
 
-  it("keeps a resting footer to the state alone while the person's own environment is not known", async () => {
+  it("offers Change host and Details, and no wake, over a resting sandbox while the person's own environment is not known", async () => {
     taskSandboxTestState.sandboxes = [
       sandboxSummaryFixture({
         hostId: HOST_ID,
@@ -12727,6 +12802,12 @@ describe("<ChatTile />", () => {
       expect(document.body.textContent).toContain("resting-box is suspended");
     });
     expect(document.body.textContent).not.toContain("when you type");
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(useSandboxPageRequestStore.getState().request?.sandboxId).toBe(
+      taskSandboxTestState.sandboxes[0].id,
+    );
   });
 
   it("keeps an ordinary host's reconnect status when the sandbox carrier is absent", async () => {
@@ -25648,6 +25729,61 @@ describe("<ChatTile />", () => {
         expect(sendIsOff()).toBe(false);
       });
 
+      it("picks another host in the box over the cloud's copy, from the chat's own sandbox", async () => {
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        await chat.cloudCopy();
+        onTestFinished(() =>
+          useChangeHostDialogStore.setState(
+            useChangeHostDialogStore.getInitialState(),
+            true,
+          ),
+        );
+
+        fireEvent.click(screen.getByTestId("chat-host-picker"));
+
+        expect(
+          Object.values(useChangeHostDialogStore.getState().byTabId),
+        ).toMatchObject([
+          {
+            chat: { chatId: CHAT_ARTIFACT.id, sourceHostId: HOST_ID },
+            pickedHostId: "host-next",
+          },
+        ]);
+      });
+
+      it("offers the pick over the cloud's copy again once the wait for the sandbox is late", async () => {
+        await mountWakingChat("connecting");
+        expect(screen.queryByTestId("chat-host-picker")).toBeNull();
+
+        await advanceLegendListTime(121_000);
+
+        expect(screen.getByText(LATE)).toBeTruthy();
+        expect(
+          screen.getByTestId("chat-host-picker").getAttribute("data-host"),
+        ).toBe(HOST_ID);
+      });
+
+      it("offers Change host, where a box would be, only once the chat's team is known to be the viewer's", async () => {
+        const chat = await mountTeamSandboxChat({
+          ...teamRow("suspended"),
+          environmentId: "payer-not-known",
+          createdBy: { userId: "somebody-else", displayName: null },
+        });
+        readTeams(null);
+        await chat.cloudCopy();
+
+        expect(screen.getByText(/Checking whose credits it uses/)).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: "Change host" }),
+        ).toBeNull();
+
+        readTeams(["env_team"]);
+
+        expect(
+          screen.getByRole("button", { name: "Change host" }),
+        ).toBeTruthy();
+      });
+
       it("stops waiting 10 seconds after a late session that brings no copy", async () => {
         const chat = await mountWakingChat("connecting");
         await advanceLegendListTime(121_000);
@@ -26368,18 +26504,17 @@ describe("<ChatTile />", () => {
           },
         );
 
-        it("does not call a person's own sandbox offline when it runs and cannot be connected to", async () => {
+        it("keeps the message box, with Send off and a host to pick, over a sandbox that runs and cannot be connected to", async () => {
           const chat = await mountOwnSandboxChat(boxRow({ state: "awake" }));
 
           await chat.cloudCopy();
 
           expect(screen.getByText(LATE)).toBeTruthy();
+          expect(box()).toBeTruthy();
+          expect(sendIsOff()).toBe(true);
           expect(
-            screen.getByText(
-              "This conversation stays readable while its sandbox reconnects.",
-            ),
-          ).toBeTruthy();
-          expect(screen.queryByTestId("composer-editor")).toBeNull();
+            screen.getByTestId("chat-host-picker").getAttribute("data-host"),
+          ).toBe(HOST_ID);
           expect(document.body.textContent).not.toContain("offline");
         });
 
@@ -26994,6 +27129,23 @@ describe("<ChatTile />", () => {
         expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
       },
     );
+
+    it("moves the chat to no other host until the list says awake, though the sandbox's session is back", async () => {
+      const messages = [hostUserMessage()];
+      const { queryClient } = await suspendUnder({
+        messages,
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+      });
+      await listAnswers(queryClient, boxRow({ state: "suspended" }));
+      expect(workspaceSelectorTestState.moveToHost).not.toBeNull();
+
+      await listAnswers(queryClient, boxRow({ state: "resuming" }));
+      expect(workspaceSelectorTestState.moveToHost).toBeNull();
+
+      await listAnswers(queryClient, boxRow({ state: "awake" }));
+      expect(workspaceSelectorTestState.moveToHost).not.toBeNull();
+    });
 
     it.each(["is still down", "is back before the list says awake"] as const)(
       "gives the sandbox's reason, not the agent install's, for a next step while the sandbox resumes and the connection %s",
