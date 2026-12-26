@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { aggregateCommGraphEdges } from "@/lib/comm-graph/comm-graph-model";
@@ -14,16 +14,21 @@ import "@/index.css";
 
 /**
  * THE MESSAGES OF ONE PAIR, in real Chrome: the real `CommGraphThreadPanel`
- * over 250 rows of differing height, in a box of a fixed height.
+ * over 250 rows of differing height, as tall as the viewport. The buttons change
+ * its rows as the feed does.
  */
 
 const ROW_COUNT = 250;
+/** One more than the panel draws at a step. */
+const NEWER_ROWS = 101;
+/** Takes the oldest drawn rows too, from well above the middle of the list. */
+const DROPPED_ROWS = 170;
 const PHRASE = "The notes say what changes for each package.";
 
-const EVENTS: ReadonlyArray<CommGraphEvent> = Array.from(
-  { length: ROW_COUNT },
-  (_unused, index) => {
-    const id = index + 1;
+/** Rows numbered `from` to `to`, oldest first. */
+function numberedEvents(from: number, to: number): CommGraphEvent[] {
+  return Array.from({ length: to - from + 1 }, (_unused, index) => {
+    const id = from + index;
     return {
       hostId: "host-a",
       id,
@@ -41,10 +46,9 @@ const EVENTS: ReadonlyArray<CommGraphEvent> = Array.from(
       originRefId: null,
       peerEpicId: null,
     };
-  },
-);
+  });
+}
 
-const [EDGE] = aggregateCommGraphEdges(EVENTS, new Set(["a", "b"]));
 const AGENT_NAMES: ReadonlyMap<string, string> = new Map([
   ["a", "Orchestrator"],
   ["b", "Reviewer"],
@@ -58,15 +62,41 @@ const messengerFactory = createFixtureMessengerFactory({
 });
 
 export function CommGraphPanelFixture(): ReactNode {
+  const [events, setEvents] = useState(() => numberedEvents(1, ROW_COUNT));
+  const [edge] = useMemo(
+    () => aggregateCommGraphEdges(events, new Set(["a", "b"])),
+    [events],
+  );
   return (
     <FixtureProviders
       queryClient={queryClient}
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <div className="flex h-150 w-full justify-end">
+      <div className="flex h-dvh w-full justify-end">
+        <div className="flex flex-col items-start gap-2 p-2">
+          <button
+            type="button"
+            onClick={() => {
+              setEvents((held) => [
+                ...held,
+                ...numberedEvents(ROW_COUNT + 1, ROW_COUNT + NEWER_ROWS),
+              ]);
+            }}
+          >
+            Add newer rows
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEvents((held) => held.slice(DROPPED_ROWS));
+            }}
+          >
+            Drop the oldest rows
+          </button>
+        </div>
         <CommGraphThreadPanel
-          edge={EDGE}
+          edge={edge}
           epicId="comm-graph-panel-epic"
           agentNames={AGENT_NAMES}
           initialHistoryCaughtUp

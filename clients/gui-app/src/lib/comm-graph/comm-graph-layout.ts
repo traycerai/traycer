@@ -20,9 +20,8 @@
  * internally for ranking), so a child messaging its own parent is fine.
  *
  * Positions are recomputed when the node or pair set changes and are never
- * persisted: an agent created, archived, or reparented would strand a
- * stored coordinate. Only the viewport is remembered (see
- * `CommGraphTileViewState`).
+ * persisted: an agent created, deleted, or reparented would strand a stored
+ * coordinate. Only the viewport is remembered (see `CommGraphTileViewState`).
  *
  * Coordinates are React Flow FLOW-space units, not CSS layout - the canvas
  * surface itself stays fluid.
@@ -30,6 +29,7 @@
 import dagre from "@dagrejs/dagre";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphEventEnds,
   commGraphPairId,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
@@ -74,7 +74,8 @@ export function commGraphTopology(
 ): CommGraphTopology {
   const known = new Set(nodes.map((node) => node.id));
   const pairs = new Map<string, CommGraphLayoutEdge>();
-  for (const { senderAgentId, receiverAgentId } of events) {
+  for (const event of events) {
+    const { receiverAgentId, senderAgentId } = commGraphEventEnds(event, known);
     if (senderAgentId === null || receiverAgentId === null) continue;
     if (!known.has(senderAgentId) || !known.has(receiverAgentId)) continue;
     const id = commGraphPairId(senderAgentId, receiverAgentId);

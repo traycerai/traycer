@@ -24,7 +24,10 @@ import {
   compareCommGraphSortKeys,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
-import { commGraphPairId } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphEventEnds,
+  commGraphPairId,
+} from "@/lib/comm-graph/comm-graph-model";
 
 /**
  * A cursor is the full sort key of the row it sits on, so it stays comparable
@@ -228,7 +231,10 @@ export type CommGraphPulse =
   | {
       readonly kind: "agent";
       readonly agentId: string;
-      /** Who sent the message — may differ from `agentId` on half-edges. */
+      /**
+       * The node of whoever sent the message — may differ from `agentId` on
+       * half-edges, and is a stand-in for a sender in another task.
+       */
       readonly senderAgentId: string;
     };
 
@@ -243,8 +249,10 @@ export function commGraphPulseForEvent(
   visibleAgentIds: ReadonlySet<string>,
 ): CommGraphPulse | null {
   if (event === null) return null;
-  const { fromAgentId: sender, toAgentId: receiver } =
-    commGraphEventDirection(event);
+  const { fromAgentId: sender, toAgentId: receiver } = commGraphEventDirection(
+    event.kind,
+    commGraphEventEnds(event, visibleAgentIds),
+  );
   if (
     sender !== null &&
     receiver !== null &&

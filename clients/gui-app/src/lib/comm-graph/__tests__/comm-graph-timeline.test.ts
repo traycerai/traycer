@@ -4,7 +4,11 @@ import {
   mergeCommGraphEvents,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphPairId,
+  commGraphPeerTaskStubs,
+  type CommGraphAgentNode,
+} from "@/lib/comm-graph/comm-graph-model";
 import {
   commGraphAgentIdsAsOfCursor,
   commGraphCreationCursorByAgentId,
@@ -226,7 +230,7 @@ describe("commGraphPulseForEvent", () => {
       commGraphPulseForEvent(a2a({ id: 1, timestamp: 10 }), VISIBLE),
     ).toEqual({
       kind: "edge",
-      edgeId: "a<->b",
+      edgeId: commGraphPairId("a", "b"),
       pulseKind: "request",
       fromAgentId: "a",
       toAgentId: "b",
@@ -243,7 +247,7 @@ describe("commGraphPulseForEvent", () => {
       ),
     ).toEqual({
       kind: "edge",
-      edgeId: "a<->b",
+      edgeId: commGraphPairId("a", "b"),
       pulseKind: "reply",
       fromAgentId: "a",
       toAgentId: "b",
@@ -263,7 +267,7 @@ describe("commGraphPulseForEvent", () => {
       ),
     ).toEqual({
       kind: "edge",
-      edgeId: "a<->b",
+      edgeId: commGraphPairId("a", "b"),
       pulseKind: "notice",
       // A notice is broker feedback to the agent that opened the request, so
       // it travels back from the agent that owed the reply.
@@ -302,6 +306,30 @@ describe("commGraphPulseForEvent", () => {
         VISIBLE,
       ),
     ).toBeNull();
+  });
+
+  it("names the stand-in for its sender on a cross-task row", () => {
+    const row = a2a({
+      id: 1,
+      timestamp: 10,
+      senderAgentId: "outside",
+      receiverAgentId: "a",
+      peerEpicId: "epic-peer",
+    });
+    const [{ nodeId }] = commGraphPeerTaskStubs([row], VISIBLE);
+
+    expect(commGraphPulseForEvent(row, VISIBLE)).toEqual({
+      kind: "agent",
+      agentId: "a",
+      senderAgentId: nodeId,
+    });
+    expect(commGraphPulseForEvent(row, new Set(["a", nodeId]))).toEqual({
+      kind: "edge",
+      edgeId: commGraphPairId("a", nodeId),
+      pulseKind: "request",
+      fromAgentId: nodeId,
+      toAgentId: "a",
+    });
   });
 
   it("pulses nothing when there is no cursor row", () => {

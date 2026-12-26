@@ -21,6 +21,10 @@ vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
 
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicAgentActivityTiers: () => new Map(),
+  useEpicNodeHostId: () => null,
+  useEpicNodeOwnerKind: () => null,
+  useRegisteredEpicNodeArchived: () => false,
+  useRegisteredEpicAgentActivityTiers: () => new Map(),
 }));
 
 import {
@@ -29,6 +33,7 @@ import {
   fireEvent,
   render,
   waitFor,
+  screen,
 } from "@testing-library/react";
 import dagre from "@dagrejs/dagre";
 import type { ReactElement } from "react";
@@ -39,6 +44,9 @@ import type {
   Viewport,
 } from "@xyflow/react";
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
+import { commGraphEdgeInteraction } from "@/components/epic-canvas/comm-graph/comm-graph-edge-interaction";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import type { CommGraphAgentFlowNode } from "@/components/epic-canvas/comm-graph/comm-graph-agent-node";
 import type { CommGraphFlowEdge } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
 import {
@@ -48,6 +56,7 @@ import {
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphPairId,
+  commGraphPeerTaskStubs,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
@@ -454,6 +463,11 @@ const CROSS_TASK_MESSAGE: CommGraphEvent = {
   peerEpicId: "epic-peer",
 };
 
+const FOREIGN_NODE_ID = commGraphPeerTaskStubs(
+  [CROSS_TASK_MESSAGE],
+  new Set(["a"]),
+)[0].nodeId;
+
 /** The graph with the cursor after `events`, in a feed holding `allEvents`. */
 function stepGraph(
   events: ReadonlyArray<CommGraphEvent>,
@@ -511,7 +525,7 @@ describe("CommGraphCanvas playback steps", () => {
 
     result.rerender(stepCanvas(stepGraph(all, all), null));
 
-    expect(drawnNodes().has(FOREIGN_AGENT_ID)).toBe(true);
+    expect(drawnNodes().has(FOREIGN_NODE_ID)).toBe(true);
     expect(positionsOf(drawn)).toEqual(before);
 
     // The premise: a layout of the early rows alone places these elsewhere.
@@ -570,9 +584,96 @@ describe("CommGraphCanvas playback steps", () => {
     const early = [message(1, "a", "b")];
     const all = [...early, CROSS_TASK_MESSAGE];
     const result = render(stepCanvas(stepGraph(early, all), null));
-    expect(drawnNodes().has(FOREIGN_AGENT_ID)).toBe(false);
+    expect(drawnNodes().has(FOREIGN_NODE_ID)).toBe(false);
 
     result.rerender(stepCanvas(stepGraph(all, all), null));
-    expect(drawnNodes().has(FOREIGN_AGENT_ID)).toBe(true);
+    expect(drawnNodes().has(FOREIGN_NODE_ID)).toBe(true);
+  });
+
+  it("keeps the layout and every node when a stand-in's first row is evicted", () => {
+    const later = { ...CROSS_TASK_MESSAGE, id: 10, timestamp: 100 };
+    const held = [message(1, "a", "b"), CROSS_TASK_MESSAGE, later];
+    const layout = vi.spyOn(dagre, "layout");
+    const result = render(stepCanvas(stepGraph(held, held), null));
+    const nodesBefore = drawnNodes();
+    expect(nodesBefore.has(FOREIGN_NODE_ID)).toBe(true);
+    layout.mockClear();
+
+    const left = [held[0], later];
+    result.rerender(stepCanvas(stepGraph(left, left), null));
+
+    expect(layout).not.toHaveBeenCalled();
+    expect(drawnNodes().size).toBe(nodesBefore.size);
+    for (const [id, node] of drawnNodes()) {
+      expect(node).toBe(nodesBefore.get(id));
+    }
+  });
+
+  it("replaces only the object of the node a step changes", () => {
+    const events = [message(1, "a", "b")];
+    const graph = stepGraph(events, events);
+    const result = render(stepCanvas(graph, null));
+    const nodesBefore = drawnNodes();
+
+    result.rerender(
+      stepCanvas(
+        {
+          ...graph,
+          agents: STEP_AGENTS.map((agent) =>
+            agent.id === "c" ? { ...agent, name: "Renamed" } : agent,
+          ),
+        },
+        null,
+      ),
+    );
+
+    expect(drawnNodes().get("c")?.data.name).toBe("Renamed");
+    for (const [id, node] of drawnNodes()) {
+      if (id === "c") expect(node).not.toBe(nodesBefore.get(id));
+      else expect(node).toBe(nodesBefore.get(id));
+    }
+  });
+
+  it("closes an agent's panel behind its creation, and reopens it past it", () => {
+    const graph = stepGraph([], []);
+    const drawCanvas = (agentIds: ReadonlySet<string>) => (
+      <WithTestQueryClient>
+        <TooltipProvider>
+          {stepCanvas({ ...graph, agentIds }, null)}
+        </TooltipProvider>
+      </WithTestQueryClient>
+    );
+    const result = render(drawCanvas(graph.agentIds));
+    const data = drawnNodes().get("d")?.data;
+    if (data?.variant !== "agent") throw new Error("Expected the agent");
+    act(() => data.onSelect("d"));
+    expect(screen.getByTestId("comm-graph-agent-panel")).toBeDefined();
+
+    result.rerender(drawCanvas(new Set(["a", "b", "c"])));
+    expect(screen.queryByTestId("comm-graph-agent-panel")).toBeNull();
+
+    result.rerender(drawCanvas(graph.agentIds));
+    expect(screen.getByTestId("comm-graph-agent-panel")).toBeDefined();
+  });
+});
+
+describe("commGraphEdgeInteraction", () => {
+  it("opens by key the id the edge had when its handler was built", () => {
+    const onOpen = vi.fn<(edgeId: string) => void>();
+    const edge = { id: "built", agentAId: "a", agentBId: "b" };
+    const { domAttributes } = commGraphEdgeInteraction(
+      onOpen,
+      new Map(),
+    ).edgeInteraction(edge);
+    const result = render(
+      <svg>
+        <g data-testid="edge" {...domAttributes} />
+      </svg>,
+    );
+    edge.id = "changed";
+
+    fireEvent.keyDown(result.getByTestId("edge"), { key: "Enter" });
+
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith("built");
   });
 });

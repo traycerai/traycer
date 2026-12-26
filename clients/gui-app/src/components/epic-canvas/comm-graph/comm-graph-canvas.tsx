@@ -335,7 +335,7 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     const stubs = commGraphPeerTaskStubs(events, epicAgentIds);
     if (stubs.length === 0) return agentIds;
     const ids = new Set(agentIds);
-    for (const stub of stubs) ids.add(stub.agentId);
+    for (const stub of stubs) ids.add(stub.nodeId);
     return ids;
   }, [agentIds, epicAgentIds, events]);
   // Shared by the edge labels and both detail panels, so an agent is named the
@@ -345,7 +345,7 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
       new Map([
         ...agents.map((agent): [string, string] => [agent.id, agent.name]),
         ...peerTaskStubs.map((stub): [string, string] => [
-          stub.agentId,
+          stub.nodeId,
           commGraphPeerTaskFallbackLabel(stub.peerEpicId),
         ]),
       ]),
@@ -372,9 +372,11 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
           [
             ...agents,
             ...peerTaskStubs.map((stub): CommGraphLayoutNode => ({
-              id: stub.agentId,
+              id: stub.nodeId,
               parentId: null,
-              createdAt: stub.firstSeenAt,
+              // After every agent. Its first message is no date to order it by:
+              // which one that is changes as rows come and go.
+              createdAt: Number.POSITIVE_INFINITY,
             })),
           ],
           allEvents,
@@ -473,24 +475,24 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
           },
         })),
       ...peerTaskStubs
-        .filter((stub) => drawableIds.has(stub.agentId))
+        .filter((stub) => drawableIds.has(stub.nodeId))
         .map((stub): CommGraphAgentFlowNode => ({
-          id: stub.agentId,
+          id: stub.nodeId,
           type: COMM_GRAPH_AGENT_NODE_TYPE,
-          position: positions.get(stub.agentId) ?? { x: 0, y: 0 },
+          position: positions.get(stub.nodeId) ?? { x: 0, y: 0 },
           width: COMM_GRAPH_NODE_WIDTH,
           height: COMM_GRAPH_NODE_HEIGHT,
           draggable: false,
           data: {
             variant: "peer-task",
-            agentId: stub.agentId,
+            nodeId: stub.nodeId,
             peerEpicId: stub.peerEpicId,
             name: commGraphPeerTaskFallbackLabel(stub.peerEpicId),
-            searchMatched: searchHighlight.agentIds.has(stub.agentId),
-            searchHighlightNonce: searchHighlight.agentIds.has(stub.agentId)
+            searchMatched: searchHighlight.agentIds.has(stub.nodeId),
+            searchHighlightNonce: searchHighlight.agentIds.has(stub.nodeId)
               ? searchHighlight.requestId
               : 0,
-            pulsing: stub.agentId === pulsingAgentId,
+            pulsing: stub.nodeId === pulsingAgentId,
           },
         })),
     ],
@@ -656,8 +658,12 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     selectedDetail?.kind === "pair"
       ? (aggregated.find((edge) => edge.id === selectedDetail.edgeId) ?? null)
       : null;
+  // As of the cursor, like the canvas: a panel opened live and then scrubbed to
+  // before its agent existed has nothing to show for it.
   const selectedAgentId =
-    selectedDetail?.kind === "agent" ? selectedDetail.agentId : null;
+    selectedDetail?.kind === "agent" && agentIds.has(selectedDetail.agentId)
+      ? selectedDetail.agentId
+      : null;
   const selectedEdgeHistoryCaughtUp =
     selectedEdge !== null && initialHistoryCaughtUp;
 

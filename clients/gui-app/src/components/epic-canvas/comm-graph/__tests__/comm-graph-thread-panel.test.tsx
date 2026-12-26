@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render as renderUi,
@@ -6,17 +7,34 @@ import {
   screen,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { aggregateCommGraphEdges } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphCursorForEvent,
+  commGraphEventsAsOfCursor,
+  type CommGraphTimeCursor,
+} from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  useCommGraphCursor,
+  useCommGraphTimelineStore,
+} from "@/stores/epics/comm-graph-timeline-store";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
 import {
   DEFAULT_COMM_GRAPH_PANEL_WIDTH_PX,
   useCommGraphPanelStore,
 } from "@/stores/epics/comm-graph-panel-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 /**
@@ -787,11 +805,18 @@ function numberedEvents(from: number, to: number): CommGraphEvent[] {
   );
 }
 
-function longPanel(
-  events: ReadonlyArray<CommGraphEvent>,
-  initialHistoryCaughtUp: boolean,
-): ReactNode {
-  const [edge] = aggregateCommGraphEdges(events, new Set(["a", "b"]));
+interface LongPanelProps {
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly initialHistoryCaughtUp: boolean;
+}
+
+function LongPanel(props: LongPanelProps) {
+  const { events, initialHistoryCaughtUp } = props;
+  // As on the canvas, the pair's rows are a new list only when the feed's are.
+  const [edge] = useMemo(
+    () => aggregateCommGraphEdges(events, new Set(["a", "b"])),
+    [events],
+  );
   return (
     <TooltipProvider>
       <CommGraphThreadPanel
@@ -813,6 +838,43 @@ function longPanel(
   );
 }
 
+function longPanel(
+  events: ReadonlyArray<CommGraphEvent>,
+  initialHistoryCaughtUp: boolean,
+): ReactNode {
+  return (
+    <LongPanel
+      events={events}
+      initialHistoryCaughtUp={initialHistoryCaughtUp}
+    />
+  );
+}
+
+/** The panel on the rows up to the epic's play position, as the tile cuts them. */
+function ReplayedPanel(props: {
+  readonly events: ReadonlyArray<CommGraphEvent>;
+}) {
+  const cursor = useCommGraphCursor("epic-1");
+  return (
+    <LongPanel
+      events={commGraphEventsAsOfCursor(props.events, cursor)}
+      initialHistoryCaughtUp
+    />
+  );
+}
+
+/** The play position on the row numbered `id`. */
+function cursorOn(id: number): CommGraphTimeCursor {
+  return commGraphCursorForEvent(event({ id, timestamp: id }));
+}
+
+/** The person's own move of the play position. */
+function jumpTo(cursor: CommGraphTimeCursor | null): void {
+  act(() => {
+    useCommGraphTimelineStore.getState().jumpToCursor("epic-1", cursor);
+  });
+}
+
 /** Asserts the drawn rows are exactly `from` to `to`, in that order. */
 function expectDrawn(from: number, to: number): void {
   expect(messageRows().map((row) => row.dataset.testid)).toEqual(
@@ -824,37 +886,109 @@ function expectDrawn(from: number, to: number): void {
 
 const LIST_HEIGHT = 400;
 const ROW_HEIGHT = 20;
+const LIST_TEST_ID = "comm-graph-thread-panel-events";
 
 function eventList(): HTMLElement {
-  return screen.getByTestId("comm-graph-thread-panel-events");
+  return screen.getByTestId(LIST_TEST_ID);
 }
 
 /**
- * Scrolls the list to `scrollTop`. jsdom has no layout, so the oldest drawn row
- * is placed by how many rows stand above it at the moment it is measured.
+ * jsdom has no layout. This gives the list a view `LIST_HEIGHT` tall over rows
+ * `ROW_HEIGHT` tall, stacked in their order and moved by `scrollTop`, which
+ * stays in range as a browser's does.
  */
+function layOutList(): void {
+  const scrollTops = new WeakMap<Element, number>();
+  const isList = (element: Element): boolean =>
+    element.getAttribute("data-testid") === LIST_TEST_ID;
+  const heightOfRows = (list: Element): number =>
+    list.children.length * ROW_HEIGHT;
+  const scrollTopOf = (element: Element): number => {
+    const held = scrollTops.get(element) ?? 0;
+    if (!isList(element)) return held;
+    const furthest = Math.max(0, heightOfRows(element) - LIST_HEIGHT);
+    return Math.min(furthest, Math.max(0, held));
+  };
+  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(
+    function (this: Element) {
+      return scrollTopOf(this);
+    },
+  );
+  vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation(function (
+    this: Element,
+    value: number,
+  ) {
+    scrollTops.set(this, value);
+    scrollTops.set(this, scrollTopOf(this));
+  });
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(
+    function (this: Element) {
+      return isList(this) ? LIST_HEIGHT : 0;
+    },
+  );
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(
+    function (this: Element) {
+      return isList(this) ? heightOfRows(this) : 0;
+    },
+  );
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: Element) {
+      const list = this.parentElement;
+      if (list === null || !isList(list)) {
+        return DOMRect.fromRect({ height: isList(this) ? LIST_HEIGHT : 0 });
+      }
+      return DOMRect.fromRect({
+        y:
+          Array.from(list.children).indexOf(this) * ROW_HEIGHT -
+          scrollTopOf(list),
+        height: ROW_HEIGHT,
+      });
+    },
+  );
+}
+
 function scrollList(scrollTop: number): void {
   const list = eventList();
-  const oldestRow = list.firstElementChild;
-  if (oldestRow === null) throw new Error("No row is drawn");
-  vi.spyOn(oldestRow, "getBoundingClientRect").mockImplementation(() =>
-    DOMRect.fromRect({
-      y: Array.from(list.children).indexOf(oldestRow) * ROW_HEIGHT,
-    }),
-  );
-  Object.defineProperty(list, "clientHeight", {
-    configurable: true,
-    value: LIST_HEIGHT,
-  });
   list.scrollTop = scrollTop;
   fireEvent.scroll(list);
 }
 
+function rowNumbered(id: number): HTMLElement {
+  return screen.getByTestId(`comm-graph-detail-row-host-a-${id}`);
+}
+
+/** Puts the drawn row numbered `id` at the top of the view. */
+function readAt(id: number): void {
+  const list = eventList();
+  scrollList(Array.from(list.children).indexOf(rowNumbered(id)) * ROW_HEIGHT);
+}
+
+/** Where the row numbered `id` starts, from the top of the view. */
+function placeOf(id: number): number {
+  return (
+    rowNumbered(id).getBoundingClientRect().top -
+    eventList().getBoundingClientRect().top
+  );
+}
+
+/** The `scrollTop` of a list scrolled to its newest row. */
+function bottomScrollTop(): number {
+  return eventList().scrollHeight - LIST_HEIGHT;
+}
+
 describe("CommGraphThreadPanel long threads", () => {
+  beforeEach(layOutList);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
   it("opens with the newest 100 rows, oldest first", () => {
     render(longPanel(numberedEvents(1, 250), true));
 
     expectDrawn(151, 250);
+    expect(eventList().scrollTop).toBe(bottomScrollTop());
   });
 
   it("draws older rows near the top and keeps the reader's place", () => {
@@ -890,18 +1024,174 @@ describe("CommGraphThreadPanel long threads", () => {
     expectDrawn(151, 251);
   });
 
-  it("opens again only when more than 100 rows arrive at once", () => {
-    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(720);
+  it("leaves the reader in place when 101 newer rows arrive in one snapshot", () => {
     const { rerender } = render(longPanel(numberedEvents(1, 250), true));
-    eventList().scrollTop = 240;
+    scrollList(LIST_HEIGHT);
+    readAt(80);
+    const scrollTop = eventList().scrollTop;
 
-    rerender(longPanel(numberedEvents(1, 350), true));
+    rerender(longPanel(numberedEvents(1, 351), false));
+    rerender(longPanel(numberedEvents(1, 351), true));
+
+    expectDrawn(51, 350);
+    expect(placeOf(80)).toBe(0);
+    expect(eventList().scrollTop).toBe(scrollTop);
+  });
+
+  it("opens at the newest rows when a jump goes on by 101 rows", () => {
+    useCommGraphTimelineStore.getState().jumpToCursor("epic-1", cursorOn(250));
+    render(<ReplayedPanel events={numberedEvents(1, 351)} />);
+    expectDrawn(151, 250);
+    readAt(180);
+
+    jumpTo(null);
+
+    expectDrawn(252, 351);
+    expect(eventList().scrollTop).toBe(bottomScrollTop());
+  });
+
+  it("keeps the reader's row when the rows above it are pruned", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
+    readAt(180);
+
+    rerender(longPanel(numberedEvents(161, 250), true));
+
+    expectDrawn(161, 250);
+    expect(placeOf(180)).toBe(0);
+  });
+
+  it("puts the next row left where the reader's pruned row stood", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
+    readAt(180);
+
+    rerender(longPanel(numberedEvents(191, 250), true));
+
+    expectDrawn(191, 250);
+    expect(placeOf(191)).toBe(0);
+  });
+
+  it("keeps every drawn row left of more than a step", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
+    scrollList(LIST_HEIGHT);
+    readAt(120);
+
+    rerender(longPanel(numberedEvents(101, 250), true));
+
+    expectDrawn(101, 250);
+    expect(placeOf(120)).toBe(0);
+  });
+
+  it("draws around where the drawn rows were when all of them leave the middle", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
+    rerender(longPanel(numberedEvents(1, 500), true));
     expectDrawn(151, 350);
-    expect(eventList().scrollTop).toBe(240);
 
-    rerender(longPanel(numberedEvents(1, 451), true));
-    expectDrawn(352, 451);
-    expect(eventList().scrollTop).toBe(720);
+    rerender(
+      longPanel([...numberedEvents(1, 150), ...numberedEvents(351, 500)], true),
+    );
+
+    expectDrawn(51, 150);
+  });
+
+  it("goes on from the oldest row held once every drawn row is pruned", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
+    readAt(180);
+    rerender(longPanel(numberedEvents(1, 500), true));
+    expectDrawn(151, 350);
+
+    rerender(longPanel(numberedEvents(361, 500), true));
+
+    expectDrawn(361, 460);
+    expect(eventList().scrollTop).toBeLessThan(bottomScrollTop());
+  });
+
+  it("draws more than a step of newer rows only as the reader nears the bottom", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
+    rerender(longPanel(numberedEvents(1, 400), true));
+    expectDrawn(151, 350);
+
+    rerender(longPanel(numberedEvents(1, 401), true));
+    expectDrawn(151, 350);
+    scrollList(bottomScrollTop() - LIST_HEIGHT - 1);
+    expectDrawn(151, 350);
+
+    scrollList(bottomScrollTop() - LIST_HEIGHT);
+    expectDrawn(151, 401);
+  });
+
+  it("keeps the reader in place over a jump of one row", () => {
+    useCommGraphTimelineStore.getState().jumpToCursor("epic-1", cursorOn(250));
+    render(<ReplayedPanel events={numberedEvents(1, 251)} />);
+    readAt(180);
+
+    jumpTo(null);
+
+    expectDrawn(151, 251);
+    expect(placeOf(180)).toBe(0);
+  });
+
+  it("does not hold a jump that left its rows alone against later arrivals", () => {
+    useCommGraphTimelineStore.getState().jumpToCursor("epic-1", cursorOn(250));
+    const { rerender } = render(
+      <ReplayedPanel events={numberedEvents(1, 250)} />,
+    );
+    readAt(180);
+
+    jumpTo(null);
+    rerender(<ReplayedPanel events={numberedEvents(1, 351)} />);
+
+    expectDrawn(151, 350);
+    expect(placeOf(180)).toBe(0);
+  });
+
+  it("starts again at the newest rows when a replay goes back past them", () => {
+    render(<ReplayedPanel events={numberedEvents(1, 250)} />);
+    readAt(180);
+
+    jumpTo(cursorOn(120));
+    expectDrawn(21, 120);
+    expect(eventList().scrollTop).toBe(bottomScrollTop());
+
+    jumpTo(cursorOn(121));
+    expectDrawn(21, 121);
+  });
+
+  it("fills a step of rows when a replay goes back to just inside them", () => {
+    render(<ReplayedPanel events={numberedEvents(1, 250)} />);
+
+    jumpTo(cursorOn(152));
+
+    expectDrawn(53, 152);
+  });
+
+  it("draws a late row older than all once every row is drawn", () => {
+    const { rerender } = render(longPanel(numberedEvents(1, 150), true));
+    scrollList(0);
+    expectDrawn(1, 150);
+
+    rerender(longPanel(numberedEvents(0, 150), true));
+
+    expectDrawn(0, 150);
+  });
+
+  it("keeps the reader's row when a late row lands above it", () => {
+    const events = numberedEvents(1, 250);
+    const { rerender } = render(longPanel(events, true));
+    readAt(200);
+
+    rerender(
+      longPanel(
+        [
+          ...events.slice(0, 180),
+          event({ id: 1000, timestamp: 180.5 }),
+          ...events.slice(180),
+        ],
+        true,
+      ),
+    );
+
+    expect(rowNumbered(1000)).toBeDefined();
+    expect(placeOf(200)).toBe(0);
   });
 
   it("keeps the drawn rows while a reconnect catches up", () => {
@@ -920,15 +1210,5 @@ describe("CommGraphThreadPanel long threads", () => {
     rerender(longPanel(numberedEvents(1, 250), true));
 
     expectDrawn(151, 250);
-  });
-
-  it("starts again at the newest rows when a replay goes back", () => {
-    const { rerender } = render(longPanel(numberedEvents(1, 250), true));
-
-    rerender(longPanel(numberedEvents(1, 120), true));
-    expectDrawn(21, 120);
-
-    rerender(longPanel(numberedEvents(1, 121), true));
-    expectDrawn(21, 121);
   });
 });

@@ -12,7 +12,10 @@
  * graph as of `t`; nothing here reads "now".
  */
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type {
+  CommGraphEvent,
+  CommGraphEventEnds,
+} from "@/lib/comm-graph/comm-graph-events";
 
 export type CommGraphAgentKind = "chat";
 
@@ -94,6 +97,14 @@ export interface CommGraphAggregatedEdge {
 }
 
 /**
+ * Two ids as one key. The first one's length says where it ends, so no two
+ * pairs share a key whatever characters their ids hold.
+ */
+function tupleKey(first: string, second: string): string {
+  return `${first.length}:${first}:${second}`;
+}
+
+/**
  * The canvas edge id: order-independent, so a row in either direction lands on
  * the same edge. Sorted rather than "first seen wins" so the id is a pure
  * function of the pair and cannot depend on which message happened to arrive
@@ -104,8 +115,91 @@ export function commGraphPairId(
   agentTwoId: string,
 ): string {
   return agentOneId < agentTwoId
-    ? `${agentOneId}<->${agentTwoId}`
-    : `${agentTwoId}<->${agentOneId}`;
+    ? tupleKey(agentOneId, agentTwoId)
+    : tupleKey(agentTwoId, agentOneId);
+}
+
+/**
+ * The far end of a cross-task message, drawn as a stand-in node.
+ *
+ * A cross-task message is recorded in BOTH tasks' logs, each row naming the
+ * other task in `peerEpicId`. Seen from this task, one endpoint is an agent
+ * that lives in the other task and so has no node here; without a stand-in the
+ * exchange would be skipped by `aggregateCommGraphEdges` exactly like an edge
+ * to an unknown id.
+ */
+export interface CommGraphPeerTaskStub {
+  /**
+   * Task and agent together: two tasks can each hold an agent with the same
+   * id, so the agent id alone would draw both as one.
+   */
+  readonly nodeId: string;
+  /** The task that agent lives in. */
+  readonly peerEpicId: string;
+}
+
+/** What tells this task's agents apart; a map keyed by their ids serves too. */
+type CommGraphAgentIds = Pick<ReadonlySet<string>, "has">;
+
+/**
+ * Which end of a cross-task row lives in the other task, and its stand-in.
+ *
+ * A cross-task row has exactly one foreign end BY CONSTRUCTION - it sits in
+ * one task's feed, and `peerEpicId` names where the other end lives - so that
+ * is the shape this reads, rather than "every endpoint the agent list does not
+ * contain". The distinction is the whole correctness of the function: absence
+ * from `agentIds` is not evidence of foreignness. A local agent that has since
+ * been deleted is missing from it, and so is one the record feed has not caught
+ * up on while the event feed already carries its messages. Treating every
+ * missing id as foreign drew a LOCAL agent as living in the other task,
+ * labelled with that task's title and wired to a button that opens it.
+ *
+ * So: exactly one end missing means that end is the foreign one; both ends
+ * missing means this row cannot say which is which, and it gets no stand-in at
+ * all (the exchange is skipped as an edge to nowhere - the honest outcome for a
+ * row we cannot place). Both ends present is a row that draws locally.
+ */
+function foreignEnd(
+  event: CommGraphEvent,
+  agentIds: CommGraphAgentIds,
+): {
+  readonly side: keyof CommGraphEventEnds;
+  readonly stub: CommGraphPeerTaskStub;
+} | null {
+  const { peerEpicId, receiverAgentId, senderAgentId } = event;
+  if (peerEpicId === null) return null;
+  // A row missing an endpoint entirely cannot establish which side is foreign
+  // either. No cross-task row has one: `peerEpicId` is only ever set on an
+  // a2a_message.
+  if (senderAgentId === null || receiverAgentId === null) return null;
+  const senderIsLocal = agentIds.has(senderAgentId);
+  if (senderIsLocal === agentIds.has(receiverAgentId)) return null;
+  const foreignAgentId = senderIsLocal ? receiverAgentId : senderAgentId;
+  return {
+    side: senderIsLocal ? "receiverAgentId" : "senderAgentId",
+    stub: {
+      nodeId: `peer:${tupleKey(peerEpicId, foreignAgentId)}`,
+      peerEpicId,
+    },
+  };
+}
+
+/**
+ * The nodes a row runs between: its own agents, or for a cross-task row its
+ * local agent and the other one's stand-in. `agentIds` holds this task's agents.
+ */
+export function commGraphEventEnds(
+  event: CommGraphEvent,
+  agentIds: CommGraphAgentIds,
+): CommGraphEventEnds {
+  const foreign = foreignEnd(event, agentIds);
+  if (foreign === null) return event;
+  const { receiverAgentId, senderAgentId } = event;
+  return {
+    senderAgentId,
+    receiverAgentId,
+    [foreign.side]: foreign.stub.nodeId,
+  };
 }
 
 /**
@@ -208,22 +302,22 @@ interface MutablePairEntry {
 /**
  * Fold A2A rows into one edge per UNORDERED pair.
  *
- * Rows whose endpoints are not both in `agentIds` are skipped: the canvas draws
+ * Rows whose endpoints are not both in `nodeIds` are skipped: the canvas draws
  * agents from the epic's projection, so an edge to an id with no node has
  * nothing to attach to. That is a rendering limit, not a filter on the record -
  * the event array itself keeps every row.
  */
 export function aggregateCommGraphEdges(
   events: ReadonlyArray<CommGraphEvent>,
-  agentIds: ReadonlySet<string>,
+  nodeIds: ReadonlySet<string>,
 ): ReadonlyArray<CommGraphAggregatedEdge> {
   const latestReply = latestReplyByThread(events);
   const byPair = new Map<string, MutablePairEntry>();
   for (const event of events) {
-    const sender = event.senderAgentId;
-    const receiver = event.receiverAgentId;
+    const { receiverAgentId: receiver, senderAgentId: sender } =
+      commGraphEventEnds(event, nodeIds);
     if (sender === null || receiver === null) continue;
-    if (!agentIds.has(sender) || !agentIds.has(receiver)) continue;
+    if (!nodeIds.has(sender) || !nodeIds.has(receiver)) continue;
     const id = commGraphPairId(sender, receiver);
     const existing = byPair.get(id);
     const entry: MutablePairEntry = existing ?? {
@@ -251,67 +345,23 @@ export function aggregateCommGraphEdges(
 }
 
 /**
- * The far end of a cross-task message, drawn as a stand-in node.
- *
- * A cross-task message is recorded in BOTH tasks' logs, each row naming the
- * other task in `peerEpicId`. Seen from this task, one endpoint is an agent
- * that lives in the other task and so has no node here; without a stand-in the
- * exchange would be skipped by `aggregateCommGraphEdges` exactly like an edge
- * to an unknown id. The stand-in carries that foreign agent's id, so the pair
- * folds onto an ordinary edge.
- */
-export interface CommGraphPeerTaskStub {
-  /** The foreign endpoint's agent id - also the stand-in node's id. */
-  readonly agentId: string;
-  /** The task that agent lives in. */
-  readonly peerEpicId: string;
-  /** Capture time of the first row naming it, for a stable layout order. */
-  readonly firstSeenAt: number;
-}
-
-/**
- * Every foreign endpoint named by a cross-task row in `events`, first
- * appearance first.
- *
- * A cross-task row has exactly one foreign end BY CONSTRUCTION - it sits in
- * one task's feed, and `peerEpicId` names where the other end lives - so that
- * is the shape this reads, rather than "every endpoint the agent list does not
- * contain". The distinction is the whole correctness of the function: absence
- * from `epicAgentIds` is not evidence of foreignness. A local agent that has
- * since been deleted is missing from it, and so is one the record feed has not
- * caught up on while the event feed already carries its messages. Treating
- * every missing id as foreign drew a LOCAL agent as living in the other task,
- * labelled with that task's title and wired to a button that opens it.
- *
- * So: exactly one end missing means that end is the stub; both ends missing
- * means this row cannot say which is which, and it contributes no stub at all
- * (the exchange is skipped as an edge to nowhere, as it was before stubs
- * existed - the honest outcome for a row we cannot place). Both ends present
- * is a row that draws locally and needs no stand-in.
+ * The stand-in of every foreign endpoint in `events`, in the order of their
+ * ids: which message came first changes as rows come and go, and must not
+ * reorder the same stand-ins.
  */
 export function commGraphPeerTaskStubs(
   events: ReadonlyArray<CommGraphEvent>,
   epicAgentIds: ReadonlySet<string>,
 ): ReadonlyArray<CommGraphPeerTaskStub> {
-  const byAgentId = new Map<string, CommGraphPeerTaskStub>();
+  const byNodeId = new Map<string, CommGraphPeerTaskStub>();
   for (const event of events) {
-    if (event.peerEpicId === null) continue;
-    const { senderAgentId, receiverAgentId } = event;
-    // A row missing an endpoint entirely cannot establish which side is
-    // foreign either, so it is skipped for the same reason. No cross-task row
-    // has one: `peerEpicId` is only ever set on an a2a_message.
-    if (senderAgentId === null || receiverAgentId === null) continue;
-    const senderIsLocal = epicAgentIds.has(senderAgentId);
-    if (senderIsLocal === epicAgentIds.has(receiverAgentId)) continue;
-    const foreignAgentId = senderIsLocal ? receiverAgentId : senderAgentId;
-    if (byAgentId.has(foreignAgentId)) continue;
-    byAgentId.set(foreignAgentId, {
-      agentId: foreignAgentId,
-      peerEpicId: event.peerEpicId,
-      firstSeenAt: event.timestamp,
-    });
+    const foreign = foreignEnd(event, epicAgentIds);
+    if (foreign === null) continue;
+    byNodeId.set(foreign.stub.nodeId, foreign.stub);
   }
-  return Array.from(byAgentId.values());
+  return Array.from(byNodeId.values()).sort((left, right) =>
+    left.nodeId < right.nodeId ? -1 : 1,
+  );
 }
 
 /** Label for a peer task whose title this client does not know. */
