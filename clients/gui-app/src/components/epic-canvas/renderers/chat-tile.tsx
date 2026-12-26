@@ -4,7 +4,7 @@ import {
   ChatModelContext,
   useChatModelScope,
 } from "@/components/chat/chat-model-label";
-import { CalmChatWait, ChatRecovery } from "../first-chat-wait";
+import { CalmChatWait, ChatRecovery, WaitHeadline } from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -5201,13 +5201,15 @@ function useChatArrival(
   // could show a stale connection verdict over a healthy, measured chat.
   const loading = (
     <div
-      className="absolute inset-0 grid place-items-center text-ui-sm text-muted-foreground"
+      className="absolute inset-0 grid place-items-center"
       data-testid="chat-tile-preparing"
       role="status"
     >
-      {view.preContent === null
-        ? "Loading a copy of this chat…"
-        : "Loading conversation…"}
+      <WaitHeadline>
+        {view.preContent === null
+          ? "Loading a copy of this chat…"
+          : "Loading conversation…"}
+      </WaitHeadline>
     </div>
   );
   return {

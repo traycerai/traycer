@@ -3,6 +3,8 @@ import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 
 import { useMemo, use, useLayoutEffect, useState, type ReactNode } from "react";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import {
   type StripPosition,
@@ -127,21 +129,53 @@ export function FirstChatPane(props: {
   );
 }
 
+// The parent owns the live region. The dots are decorative and keep the
+// shared clock's phase along with the words when a new pane takes over.
+export function WaitHeadline({
+  children,
+  spinnerId,
+  shimmer = true,
+}: {
+  readonly children: string;
+  readonly spinnerId?: string;
+  readonly shimmer?: boolean;
+}) {
+  return (
+    <div className="flex w-full flex-col items-center gap-3 text-center">
+      <AgentSpinningDots
+        className="shrink-0"
+        testId={spinnerId}
+        variant={undefined}
+        tone="muted"
+      />
+      <p className="max-w-md text-ui-sm text-muted-foreground">
+        {shimmer ? (
+          <WorkingShimmerText className={undefined}>
+            {children}
+          </WorkingShimmerText>
+        ) : (
+          children
+        )}
+      </p>
+    </div>
+  );
+}
+
 export function ChatWaitLine() {
   return (
     <div
       role="status"
-      className="grid h-full w-full place-items-center bg-canvas text-ui-sm text-muted-foreground"
+      className="grid h-full w-full place-items-center bg-canvas"
     >
-      Loading conversation…
+      <WaitHeadline>Loading conversation…</WaitHeadline>
     </div>
   );
 }
 
 export function TaskWait() {
   return (
-    <div role="status" className="text-ui-sm text-muted-foreground">
-      Loading task…
+    <div role="status">
+      <WaitHeadline>Loading task…</WaitHeadline>
     </div>
   );
 }
