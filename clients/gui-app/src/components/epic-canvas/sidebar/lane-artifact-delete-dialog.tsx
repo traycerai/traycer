@@ -130,6 +130,11 @@ export function LaneArtifactDeleteDialog(props: {
   const { current, refresh } = summary;
   const subtreeToken = current?.subtreeToken ?? null;
   const canConfirm = target.confirmed && canDelete && subtreeToken !== null;
+  // A read with no token found no live artifact. The row's pin can trail it.
+  const gone = open && current !== null && subtreeToken === null;
+  useLayoutEffect(() => {
+    if (gone) close();
+  }, [close, gone]);
 
   const confirm = async (): Promise<void> => {
     if (!open || !canConfirm || confirming.current || current === null) return;

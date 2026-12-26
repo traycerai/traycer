@@ -124,6 +124,34 @@ function summaryOf(request: EpicIndexSummarizeSubtreesRequest) {
   return summaryOfRows(rig, request, computer.read, computer.tickets);
 }
 
+/** The same summary from a computer that has already seen `goneId` deleted. */
+function summaryWithout(
+  request: EpicIndexSummarizeSubtreesRequest,
+  goneId: string,
+) {
+  const { include } = request.selection;
+  const live = {
+    ...request,
+    selection: {
+      ...request.selection,
+      include: include.filter((id) => id !== goneId),
+    },
+  };
+  return { ...summaryOf(live), notLive: [goneId] };
+}
+
+/** The summary of the root level selected whole, less the rows left out. */
+function summaryOfRootLevel(request: EpicIndexSummarizeSubtreesRequest) {
+  const { exclude } = request.selection;
+  const include = ["a-1", "a-2", "a-3"].filter(
+    (id) => rig.lane.entry(id) !== undefined && !exclude.includes(id),
+  );
+  return summaryOf({
+    ...request,
+    selection: { positions: [], include, exclude: [] },
+  });
+}
+
 /** The task's own store, for the access the person holds on it. */
 function keepTask(handle: OpenEpicStoreHandle | null): void {
   task = handle;
@@ -207,7 +235,7 @@ async function openRowDialog(): Promise<void> {
   await screen.findByRole("dialog");
 }
 
-async function openBulkDialog(ids: readonly string[]): Promise<void> {
+async function enterSelectionMode(): Promise<void> {
   renderSection();
   await screen.findByTestId("epic-sidebar-more-artifacts");
   act(() => {
@@ -216,11 +244,26 @@ async function openBulkDialog(ids: readonly string[]): Promise<void> {
       .setMenuOpen(TAB_ID, "artifacts", "more", true);
   });
   fireEvent.click(await screen.findByText("Select artifacts"));
+}
+
+async function toggleAndPressDelete(ids: readonly string[]): Promise<void> {
   for (const id of ids) {
     fireEvent.click(await screen.findByTestId(`epic-sidebar-select-${id}`));
   }
   fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-artifacts"));
   await screen.findByRole("dialog");
+}
+
+async function openBulkDialog(ids: readonly string[]): Promise<void> {
+  await enterSelectionMode();
+  await toggleAndPressDelete(ids);
+}
+
+/** The dialog for the root level selected whole, with `id` left out of it. */
+async function openRootLevelDialogWithout(id: string): Promise<void> {
+  await enterSelectionMode();
+  fireEvent.click(await screen.findByText("Select all"));
+  await toggleAndPressDelete([id]);
 }
 
 beforeEach(() => {
@@ -382,6 +425,24 @@ describe("an artifact row's Delete dialog across a loss of the index's standing"
       ]);
     });
     regainStanding(rig);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expectNothingSent();
+  });
+
+  it("closes when the fresh summary finds the row gone before its pin is answered", async () => {
+    await openRowDialog();
+    await confirmEnabled();
+    loseStanding(rig);
+    const next = rig.questions.holdNext("summarizeSubtrees");
+    act(() => {
+      rig.lane.setIndexConfirmed(true);
+      rig.lane.session.hold();
+    });
+    const request = await next.requested;
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+
+    act(() => next.release(summaryWithout(request, "a-1")));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expectNothingSent();
@@ -780,6 +841,135 @@ describe("the selection's Delete dialog across a loss of the index's standing", 
     await waitFor(() => expect(summarizedIds().length).toBeGreaterThan(reads));
     expect(summarizedIds().at(-1)).toEqual(["a-3"]);
     expect(deleteRequests().map((request) => request.artifactId)).toEqual([
+      "a-3",
+    ]);
+  });
+
+  it.each([
+    {
+      left: "the first summary found it gone",
+      drop: async () => {
+        const first = rig.questions.holdNext("summarizeSubtrees");
+        await openBulkDialog(["a-1", "a-3"]);
+        const request = await first.requested;
+        // The computer has seen the deletion, and the lane has not said so.
+        act(() => first.release(summaryWithout(request, "a-1")));
+        await confirmEnabled();
+        expect(shows(/^Delete "Spec three"\?$/)).toBe(true);
+      },
+    },
+    {
+      left: "the lane removed its row",
+      drop: async () => {
+        await openBulkDialog(["a-1", "a-3"]);
+        await confirmEnabled();
+        act(() => rig.lane.remove([markerOf("a-1")]));
+      },
+    },
+  ])(
+    "asks only for what is still selected after a hold when a pick left because $left, though the same artifact is back",
+    async ({ drop }) => {
+      await drop();
+      await waitFor(() => expect(selectedCount()).toBe("1 selected"));
+
+      loseStanding(rig);
+      act(() => {
+        rig.lane.remove([markerOf("a-1")]);
+        rig.lane.upsert([rowEntry("a-1", 1)]);
+      });
+      computer.read = "r2";
+      regainStanding(rig);
+
+      await confirmEnabled();
+      expect(shows(/^Delete "Spec three"\?$/)).toBe(true);
+      await screen.findByText("Spec one");
+      expectOnlySpecThreePicked();
+      expect(summarizedIds().slice(1)).toEqual([["a-3"]]);
+      fireEvent.click(confirmButton());
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(sentTokens()).toEqual(["token-r2-a-3"]);
+    },
+  );
+
+  it.each([
+    {
+      ended: "before the hold",
+      beforeHold: () => rig.lane.remove([markerOf("a-1")]),
+      whileHeld: () => rig.lane.upsert([rowEntry("a-1", 1)]),
+      exclude: [],
+      selected: ["a-1", "a-2", "a-3"],
+    },
+    {
+      ended: "during the hold",
+      beforeHold: () => undefined,
+      whileHeld: () => {
+        rig.lane.remove([markerOf("a-1")]);
+        rig.lane.upsert([rowEntry("a-1", 1)]);
+      },
+      exclude: ["a-1"],
+      selected: ["a-2", "a-3"],
+    },
+  ])(
+    "asks for a whole level as the sidebar has it when a row left out of it ended $ended and came back",
+    async ({ beforeHold, whileHeld, exclude, selected }) => {
+      rig.questions.answer("summarizeSubtrees", summaryOfRootLevel);
+      await openRootLevelDialogWithout("a-1");
+      await confirmEnabled();
+      expect(shows(/^Delete 2 selected artifacts\?$/)).toBe(true);
+      act(beforeHold);
+      await waitFor(() => expect(selectedCount()).toBe("2 selected"));
+      expect(rig.questions.requests("summarizeSubtrees")).toHaveLength(1);
+
+      loseStanding(rig);
+      act(whileHeld);
+      const next = rig.questions.holdNext("summarizeSubtrees");
+      regainStanding(rig);
+      const request = await next.requested;
+      const count = `${selected.length} selected`;
+      await waitFor(() => expect(selectedCount()).toBe(count));
+      expect(isPicked("a-1")).toBe(selected.includes("a-1"));
+      expect(request.selection).toEqual({
+        positions: [{ kind: "root" }],
+        include: [],
+        exclude,
+      });
+      expect(isDisabled(confirmButton())).toBe(true);
+      fireEvent.click(confirmButton());
+
+      computer.read = "r2";
+      act(() => next.release(summaryOfRootLevel(request)));
+      await confirmEnabled();
+      within(dialog()).getByText(`Delete ${count} artifacts?`);
+      expectNothingSent();
+      fireEvent.click(confirmButton());
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(sentTokens()).toEqual(selected.map((id) => `token-r2-${id}`));
+    },
+  );
+
+  it("leaves a root it deleted out of the next read while the sidebar still has it selected", async () => {
+    let writes = 0;
+    rig.questions.answer("deleteSubtree", (request) => {
+      writes += 1;
+      if (writes > 2 || request.artifactId === "a-1") return DELETE_OK;
+      return { outcome: "changed" };
+    });
+    await openBulkDialog(["a-1", "a-3"]);
+
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(summarizedIds()).toHaveLength(2));
+    expect(isPicked("a-1")).toBe(true);
+    await waitFor(() => expect(shows(/^Delete "Spec three"\?$/)).toBe(true));
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(summarizedIds()).toEqual([["a-1", "a-3"], ["a-3"]]);
+    expect(deleteRequests().map((request) => request.artifactId)).toEqual([
+      "a-1",
+      "a-3",
       "a-3",
     ]);
   });

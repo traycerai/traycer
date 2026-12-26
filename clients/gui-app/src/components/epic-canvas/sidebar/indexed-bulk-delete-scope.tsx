@@ -98,6 +98,7 @@ export function IndexedBulkDeleteScope(props: {
           session={index.session}
           tabId={props.tabId}
           snapshot={confirmation.selection}
+          currentSelection={selection.selection}
           returnFocusTo={confirmation.opener}
           readHeldTitle={(target) => readHeldTitle(index, target)}
           selectionIsCurrent={() =>

@@ -1,7 +1,11 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { shallow } from "zustand/shallow";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { EpicIndexSelection } from "@traycer/protocol/host/epic/index-questions";
+import {
+  epicIndexSelectionPositionKey,
+  type EpicIndexSelection,
+} from "@traycer/protocol/host/epic/index-questions";
 import {
   EPIC_INDEX_MAX_PIN_ANSWERS_PER_FRAME,
   type EpicIndexPosition,
@@ -121,6 +125,8 @@ interface IndexedBulkDeleteDialogProps {
   readonly session: ArtifactIndexSession;
   readonly tabId: string;
   readonly snapshot: IndexedDeleteSelection;
+  /** What the sidebar has selected now. */
+  readonly currentSelection: EpicIndexSelection;
   readonly returnFocusTo: HTMLElement;
   readonly readHeldTitle: (target: SingleSelectedArtifact) => string | null;
   readonly selectionIsCurrent: () => boolean;
@@ -202,6 +208,50 @@ function withoutRoots(
     : { ...selection, include };
 }
 
+/**
+ * What the sidebar still has selected of `asked`. A pick or a level can leave
+ * its selection while the dialog is open, and does not rejoin by coming back.
+ * What a level leaves out is the sidebar's to say: a row that ended is left
+ * out no more, and comes back selected with its level.
+ */
+function stillSelected(
+  asked: EpicIndexSelection,
+  current: EpicIndexSelection,
+): EpicIndexSelection {
+  const levels = new Set(current.positions.map(epicIndexSelectionPositionKey));
+  const picks = new Set(current.include);
+  const positions = asked.positions.filter((position) =>
+    levels.has(epicIndexSelectionPositionKey(position)),
+  );
+  const include = asked.include.filter((id) => picks.has(id));
+  const { exclude } = current;
+  return positions.length === asked.positions.length &&
+    include.length === asked.include.length &&
+    shallow(exclude, asked.exclude)
+    ? asked
+    : { positions, include, exclude };
+}
+
+/**
+ * The selection the dialog reads: the one the press asked for, and in each
+ * later opening what the sidebar still has selected of it.
+ */
+function useAskedSelection(
+  props: IndexedBulkDeleteDialogProps,
+  openedUnder: string | null,
+  readAgain: boolean,
+) {
+  const [selection, setSelection] = useState(props.snapshot.selection);
+  const confirmation = useEpicIndexConfirmation(props.session);
+  const laterOpening =
+    readAgain || (confirmation !== null && confirmation !== openedUnder);
+  const left = laterOpening
+    ? stillSelected(selection, props.currentSelection)
+    : selection;
+  if (left !== selection) setSelection(left);
+  return [selection, setSelection] as const;
+}
+
 function selectionOpeningIsEmpty(
   selection: EpicIndexSelection,
   reopened: boolean,
@@ -226,8 +276,12 @@ function useSelectionOpening(props: IndexedBulkDeleteDialogProps) {
     confirmation: epicIndexConfirmationOf(session),
     picked: pickedRootsAtOpen(session, snapshot.selection.include),
   }));
-  const [selection, setSelection] = useState(snapshot.selection);
   const [readAgain, setReadAgain] = useState(false);
+  const [selection, setSelection] = useAskedSelection(
+    props,
+    opening.confirmation,
+    readAgain,
+  );
   const [checked, setChecked] = useState<EpicIndexSelectionSummary | null>(
     null,
   );

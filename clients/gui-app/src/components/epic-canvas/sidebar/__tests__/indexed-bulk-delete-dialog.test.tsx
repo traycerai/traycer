@@ -173,6 +173,7 @@ function Harness(props: {
       readHeldTitle={props.readHeldTitle}
       selectionIsCurrent={() => selection.current}
       onClose={onClose}
+      currentSelection={props.snapshot.selection}
       onDeletedSelection={onDeletedSelection}
       onRootsEnded={onRootsEnded}
     />
