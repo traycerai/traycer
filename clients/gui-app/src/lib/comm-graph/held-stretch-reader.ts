@@ -47,7 +47,8 @@ export interface StretchReaderTurn {
   readonly follow: () => void;
   /**
    * A page that is needed did not come, or could not be used. Told once: the
-   * turn reads nothing more after it.
+   * turn reads nothing more after it, unless too much comes in to be held and
+   * the position is opened anew.
    */
   readonly onReadFailed: (error: unknown) => void;
 }
@@ -212,6 +213,7 @@ export class HeldStretchReader {
     this.coming = null;
     this.cursor = null;
     this.following = false;
+    this.failed = false;
     this.held = holdingFor(position, toward);
     this.readOn();
   }

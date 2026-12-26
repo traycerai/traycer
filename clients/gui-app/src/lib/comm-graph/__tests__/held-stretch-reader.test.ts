@@ -920,6 +920,54 @@ describe("HeldStretchReader overflow and deletion", () => {
     expect(heldIds(reader)).toEqual(ids(9, 10));
   });
 
+  /**
+   * Opened at a place, told of a failed read, then asked for live, whose own
+   * stretch cannot hold what comes over the feed before its first page.
+   */
+  async function overflowedAfterReport(error: Error): Promise<Opened> {
+    const { cloud, reader } = begun(new Cloud(30, 4), atMessage(5), 2, 2);
+    const [older, newer] = cloud.out();
+    await older.fail(error);
+    await newer.send();
+    reader.ask(LIVE, null);
+    expect(cloud.failures).toEqual([error]);
+    expect(cloud.out()).toEqual([]);
+
+    cloud.rows.push(
+      ...Array.from({ length: 3_001 }, (_, index) => message(31 + index)),
+    );
+    cloud.deliver(reader);
+
+    return { cloud, reader };
+  }
+
+  it("opens anew after a reported failure when too many rows wait", async () => {
+    const { cloud, reader } = await overflowedAfterReport(new Error("gone"));
+    expect(cloud.out().map((call) => call.read.cursor)).toEqual([null]);
+
+    await cloud.sendAll();
+
+    expect(cloud.joins).toEqual([
+      cursorOf(message(30)),
+      cursorOf(message(3_031)),
+    ]);
+    expect(heldIds(reader)).toEqual(ids(3_028, 3_031));
+    expect(reader.isReady()).toBe(true);
+  });
+
+  it("reports again when the page it opens anew with fails too", async () => {
+    const first = new Error("gone");
+    const second = new Error("gone again");
+    const { cloud } = await overflowedAfterReport(first);
+    const sent = cloud.calls.length;
+    const [head] = cloud.out();
+
+    await head.fail(second);
+
+    expect(cloud.failures).toEqual([first, second]);
+    expect(cloud.calls).toHaveLength(sent);
+  });
+
   it("reads anew for the position asked, as it was moving, when a jump overflows", async () => {
     const { cloud, reader } = await ready(new Cloud(20, 4), LIVE, 2, 2);
     reader.ask(atMessage(5), "newer");
