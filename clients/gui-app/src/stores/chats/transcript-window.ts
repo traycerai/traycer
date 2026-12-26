@@ -1,8 +1,8 @@
-import type { OpenChatWindowedSnapshot } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   imageResolutionEntriesEqual,
   type ImageWitnessStore,
 } from "@/stores/chats/image-witness-store";
+import type { OpenChatWindowedSnapshot } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatIndexChange,
   OpenChatRangeResponse,
@@ -3478,9 +3478,9 @@ export function windowInIndex(
  * re-broadcast (a queue change, an approval) cheap - it must not throw away a
  * scrollback the reader is looking at.
  *
- * A CHANGED epoch is the opposite case and drops everything: ordinals under
- * the new epoch name different rows, so every held body is unaddressable and
- * every skeleton entry is stale.
+ * A changed epoch discards positional authority unless the host proves
+ * a prefix against this subscription's complete index. That suffix snapshot
+ * also completes the replacement index. No final chunk follows it.
  */
 export function applyWindowedSnapshot(
   previous: TranscriptWindow,
@@ -3517,7 +3517,6 @@ export function applyWindowedSnapshot(
   if (isStaleSnapshotEpoch(previous.epoch, input.epoch, input.indexRevision)) {
     return previous;
   }
-  let window = previous;
   if (suffix !== undefined && suffix.base !== null) {
     // Check the pre-snapshot coordinate. In particular the first revision
     // after an unnumbered restream cannot vouch for an untouched prefix.
@@ -3529,9 +3528,15 @@ export function applyWindowedSnapshot(
         indexRevision: input.indexRevision ?? 0,
       });
     }
-    window = replaceIndexSuffix(previous, suffix, input.epoch);
+    // A live acceptance the old index placed is history. Make that
+    // decision before replacing the only evidence that it had a seat.
+    const carried = carryIndexedSends(previous);
+    const window = replaceIndexSuffix(carried, suffix, input.epoch);
+    const seated = seatWindowSnapshot(window, input, activeTurnId, witnesses);
+    // There is no final skeleton chunk, even when the tail was omitted.
+    return retireUnnamedStaleSpans(finishIndexedBodySeats(seated, true));
   }
-  return seatWindowSnapshot(window, input, activeTurnId, witnesses);
+  return seatWindowSnapshot(previous, input, activeTurnId, witnesses);
 }
 
 type SnapshotInput = Parameters<typeof applyWindowedSnapshot>[1];
@@ -3952,6 +3957,26 @@ function primeIndexTail(
   return boundedBase;
 }
 
+/** A fence follows its row across a move. A deleted row has no fence. */
+function suffixBodyFences(
+  window: TranscriptWindow,
+  suffix: IndexSuffix,
+): ReadonlyMap<number, string> {
+  if (window.passiveFollowBodyFences.size === 0)
+    return window.passiveFollowBodyFences;
+  const fences = new Map<number, string>();
+  const moved = new Set<string>();
+  for (const [ordinal, rowId] of window.passiveFollowBodyFences) {
+    if (ordinal < suffix.fromOrdinal) fences.set(ordinal, rowId);
+    else moved.add(rowId);
+  }
+  for (const [offset, entry] of suffix.entries.entries()) {
+    if (moved.has(entry.rowId))
+      fences.set(suffix.fromOrdinal + offset, entry.rowId);
+  }
+  return fences;
+}
+
 /** Keep the exact prefix, including the front of a span crossing the cut. */
 function replaceIndexSuffix(
   window: TranscriptWindow,
@@ -3980,6 +4005,8 @@ function replaceIndexSuffix(
   return {
     ...demoteHydratedSpans(window, tiers.kept, tiers.dropped),
     epoch,
+    epochStartedAfter: window.clock,
+    passiveFollowBodyFences: suffixBodyFences(window, suffix),
     rowCount: skeleton.length,
     skeleton,
     indexRevision: suffix.indexRevision,
