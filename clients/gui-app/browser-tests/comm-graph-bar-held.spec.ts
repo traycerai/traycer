@@ -349,6 +349,44 @@ test.describe("communication graph transport bar over part of a log", () => {
     await expect(page.getByRole("tooltip")).toHaveText("Follow live");
   });
 
+  test("two presses of Enter on the live button go live and back, and each state has its hover text", async ({
+    page,
+  }) => {
+    await openBar(page, "?width=240&font=20");
+    await pressOn(page, 15);
+    const button = liveButton(page);
+    const tooltip = page.getByRole("tooltip");
+    for (let press = 0; press < 10; press += 1) {
+      if (await button.evaluate((e) => e === document.activeElement)) break;
+      await page.keyboard.press("Tab");
+    }
+    await expect(button).toBeFocused();
+    await expect(tooltip).toHaveText("Follow live");
+    const element = await button.elementHandle();
+    const isStillFocused = () =>
+      page.evaluate((held) => held === document.activeElement, element);
+
+    await page.keyboard.press("Enter");
+    await expect(asked(page)).toHaveText("live");
+    expect(await isStillFocused()).toBe(true);
+    await page.keyboard.press("Enter");
+    await expect(asked(page)).toHaveText("message 15");
+    expect(await isStillFocused()).toBe(true);
+
+    // A press closes the hover text, and focus shows it again.
+    for (const { said, then } of [
+      { said: "Follow live", then: "live" },
+      { said: "Back to replay position", then: "message 15" },
+    ]) {
+      await page.keyboard.press("Shift+Tab");
+      await expect(tooltip).toHaveCount(0);
+      await page.keyboard.press("Tab");
+      await expect(tooltip).toHaveText(said);
+      await page.keyboard.press("Enter");
+      await expect(asked(page)).toHaveText(then);
+    }
+  });
+
   // 14rem of content, the narrowest that has room for the label.
   test("a 240px bar with the default font shows the live button's label, with no hover text", async ({
     page,

@@ -48,7 +48,6 @@ import {
   PlayIcon,
   RadioIcon,
 } from "lucide-react";
-import { OverflowButtonTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { cn, formatSingleLine } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
@@ -889,6 +888,8 @@ function CommGraphFollowLiveButton(props: {
   const { transport } = props;
   const canReturn = transport.following && transport.returnCursor !== null;
   const label = transport.following ? "Live" : FOLLOW_LIVE_LABEL;
+  const [isTooltipOpen, setIsTooltipOpen] = useState(false);
+  const labelRef = useRef<HTMLSpanElement | null>(null);
   const button = (
     <Button
       type="button"
@@ -916,7 +917,7 @@ function CommGraphFollowLiveButton(props: {
         beside it holds its own: a drag that leaves live must not narrow the
         track under the pointer.
       */}
-      <span className="truncate @max-[14rem]:sr-only">
+      <span ref={labelRef} className="truncate @max-[14rem]:sr-only">
         <ReservedText longest={FOLLOW_LIVE_LABEL}>{label}</ReservedText>
       </span>
       {/*
@@ -927,17 +928,21 @@ function CommGraphFollowLiveButton(props: {
       <RadioIcon aria-hidden className="hidden @max-[14rem]:block" />
     </Button>
   );
-  if (!canReturn) {
-    return (
-      <OverflowButtonTooltip label={label}>{button}</OverflowButtonTooltip>
-    );
-  }
   return (
+    // One wrapper for both texts: a second one would replace the button when it
+    // is pressed, and the next key press would find no button in focus.
     <TooltipWrapper
-      label="Back to replay position"
+      label={canReturn ? "Back to replay position" : label}
       side="top"
       sideOffset={4}
       align="center"
+      open={isTooltipOpen}
+      onOpenChange={(next) => {
+        const text = labelRef.current;
+        // The label only where the button does not show it.
+        const isCut = text !== null && text.scrollWidth > text.clientWidth;
+        setIsTooltipOpen(next && (canReturn || isCut));
+      }}
     >
       {button}
     </TooltipWrapper>

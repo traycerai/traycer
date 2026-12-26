@@ -6,6 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import {
@@ -194,6 +195,23 @@ describe("the ends of the held messages", () => {
 
     bar.show(heldFeedOf({}));
     expect(label()).not.toBeNull();
+  });
+});
+
+describe("the live button", () => {
+  it("goes live and back by two presses of Enter, keeping the focus", async () => {
+    const user = userEvent.setup();
+    mountBar(heldFeedOf({ events: numberedMessages(1, 8) }));
+    ask(5);
+    const button = screen.getByTestId("comm-graph-transport-follow-live");
+    button.focus();
+
+    await user.keyboard("{Enter}");
+    expect(asked()).toBeNull();
+    await user.keyboard("{Enter}");
+
+    expect(asked()).toEqual(at(5));
+    expect(document.activeElement).toBe(button);
   });
 });
 
