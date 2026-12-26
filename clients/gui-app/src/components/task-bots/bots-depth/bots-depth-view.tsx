@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { use, useMemo, useState, type ReactNode } from "react";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
@@ -118,7 +118,8 @@ function BotsDepthBody(props: {
   const activity = useEpicAgentActivity(epicId);
   const failures = useTaskChatFailures(epicId, chats);
   const summaries = useOpenTaskBotSummaries(epicId);
-  const { count, pending, notice } = useBotListPresentation({
+  const status = use(BotListStatusContext);
+  const { count, pending } = useBotListPresentation({
     epicId,
     tabId: useEpicViewTabId() ?? "",
     first: summaries.at(0)?.chat.id,
@@ -135,6 +136,10 @@ function BotsDepthBody(props: {
       ),
     [pending, summaries, order],
   );
+  // The panel can show the first bot during Send. This view draws only
+  // recorded rows, so after the first-chat hold it still needs the list status.
+  const awaitingRows = count === null && rows.length === 0;
+  const emptyStatus = pending ? "pending" : status;
   const workers = useMemo(
     () =>
       workersByRow({
@@ -196,7 +201,7 @@ function BotsDepthBody(props: {
             className="absolute top-0 left-0 origin-top-left border border-border bg-background"
             style={{
               width: FRONT_WIDTH,
-              height: count === null && rows.length === 0 ? undefined : height,
+              height: awaitingRows ? undefined : height,
               transform: frontFaceMatrix(box.lift),
             }}
           >
@@ -211,8 +216,10 @@ function BotsDepthBody(props: {
                 </span>
               )}
             </div>
-            {pending ? <PanelLoadingRows /> : null}
-            {notice === "failed" && rows.length === 0 ? (
+            {awaitingRows && emptyStatus === "pending" ? (
+              <PanelLoadingRows />
+            ) : null}
+            {awaitingRows && emptyStatus === "failed" ? (
               <PanelListFailure list="bots" />
             ) : null}
             {rows.map((row) => (

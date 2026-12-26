@@ -42,6 +42,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { registerInitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
 import {
   chatRecordsSlice,
   projectTreeSlice,
@@ -85,6 +86,7 @@ import { createPageQueryClient } from "./page-query-client";
  * `?depth=1` draws the task's bots in 3D (`BotsDepthView`) beside the column,
  * over the same task. `?inventory=loading` holds the bot list after the
  * task snapshot. `empty` and `failed` give it an empty answer or a failure.
+ * Add `handoff=1` for a first Send whose bot has no chat record yet.
  */
 interface BotsPanelProbe {
   readonly ready: true;
@@ -599,6 +601,28 @@ SESSION.store.setState({
   artifacts: ARTIFACTS_SLICE,
   chats: CHATS_SLICE,
 });
+
+if (new URLSearchParams(window.location.search).has("handoff")) {
+  registerInitialChatHandoff({
+    hostId: HOST_ID,
+    userId: VIEWER_ID,
+    epicId: EPIC_ID,
+    chatId: "opening-bot",
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "Start" }] },
+      ],
+    },
+    settings: runSettings("codex"),
+    worktreeIntent: null,
+    placement: null,
+    opensNewTask: true,
+    messageId: "opening-message",
+    clientActionId: "opening-action",
+    createdAt: NOW,
+  });
+}
 
 if (PENDING === "all")
   useHostNotificationsStore.getState().applySnapshot({

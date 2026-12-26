@@ -52,6 +52,28 @@ test("the 3D view waits for the same bot list as the panel before showing a coun
   ).toBeVisible();
 });
 
+for (const inventory of ["loading", "failed"]) {
+  test(`a new task with no recorded bot shows the ${inventory} state in 3D`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("bots-panel-list")}?depth=1&handoff=1&inventory=${inventory}`,
+    );
+    const opening = page.getByTestId("task-panel-bot-row");
+    await expect(opening).toHaveAttribute("data-chat-id", "opening-bot");
+    const view = page.getByTestId("bots-depth-view");
+    await expect(view.getByText("Bots", { exact: true })).toBeVisible();
+    await expect(view.getByTestId("bots-depth-row")).toHaveCount(0);
+    await expect(view.getByText(/^\d+$/)).toHaveCount(0);
+    if (inventory === "loading") {
+      await expect(view.locator('[aria-busy="true"]')).toBeVisible();
+    } else {
+      await expect(view.getByText("Couldn’t load all bots.")).toBeVisible();
+      await expect(view.locator('[aria-busy="true"]')).toHaveCount(0);
+    }
+  });
+}
+
 test("a confirmed empty bot list shows zero in 3D", async ({ page }) => {
   await page.goto(`${fixture("bots-panel-list")}?depth=1&inventory=empty`);
   const view = page.getByTestId("bots-depth-view");
