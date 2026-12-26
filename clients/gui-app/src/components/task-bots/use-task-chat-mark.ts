@@ -25,6 +25,10 @@ import {
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  makeBotAndThreadReader,
+  type BotAndThreadReader,
+} from "@/lib/bots-in-tasks/bot-and-thread-reader";
 import { spritesEqual } from "@/lib/task-bots/sprite-sheet";
 import {
   getChatLiveMove,
@@ -251,8 +255,9 @@ const EMPTY_BOT_APPEARANCES: ReadonlyMap<string, TaskBotAppearanceEntry> =
 
 function resolveTaskBotAppearances(
   state: TaskChatMarkState,
+  readBotsAndThreads: BotAndThreadReader,
 ): ReadonlyMap<string, TaskBotAppearanceEntry> {
-  const chats = Object.values(state.chats.byId);
+  const chats = readBotsAndThreads(state);
   if (chats.length === 0) return EMPTY_BOT_APPEARANCES;
   const census = taskChatCensus(state);
   const result = new Map<string, TaskBotAppearanceEntry>();
@@ -299,6 +304,8 @@ interface SharedStoreMarkObserver {
   botMap: ReadonlyMap<string, TaskBotAppearanceEntry> | null;
   previewBotMap: ReadonlyMap<string, TaskBotAppearanceEntry> | null;
   readonly botMapListeners: Set<() => void>;
+  /** The chats that can be a bot, kept apart from a task's many workers. */
+  readonly readBotsAndThreads: BotAndThreadReader;
   last: ChatMarkInputs | null;
   preview: ChatMarkInputs | null;
   unsubscribe: (() => void) | null;
@@ -323,6 +330,7 @@ function storeObserverFor(store: OpenEpicStore): SharedStoreMarkObserver {
       botMap: null,
       previewBotMap: null,
       botMapListeners: new Set(),
+      readBotsAndThreads: makeBotAndThreadReader(),
       last: null,
       preview: null,
       unsubscribe: null,
@@ -358,7 +366,10 @@ function ensureStoreObserverSubscribed(
       updateWatchedAnswer(watched, resolveTaskChatMark(next, watched.chat));
     }
     if (observer.botMapListeners.size > 0) {
-      const nextBotMap = resolveTaskBotAppearances(next);
+      const nextBotMap = resolveTaskBotAppearances(
+        next,
+        observer.readBotsAndThreads,
+      );
       if (
         observer.botMap === null ||
         !botAppearanceMapsEqual(observer.botMap, nextBotMap)
@@ -445,7 +456,10 @@ function readStoreBotAppearances(
   const state = store.getState();
   syncPreviewSlices(observer, state);
   if (observer.previewBotMap === null) {
-    observer.previewBotMap = resolveTaskBotAppearances(state);
+    observer.previewBotMap = resolveTaskBotAppearances(
+      state,
+      observer.readBotsAndThreads,
+    );
   }
   return observer.previewBotMap;
 }
@@ -461,7 +475,7 @@ function subscribeStoreBotAppearances(
     observer.botMap =
       observer.previewBotMap !== null
         ? observer.previewBotMap
-        : resolveTaskBotAppearances(state);
+        : resolveTaskBotAppearances(state, observer.readBotsAndThreads);
     observer.previewBotMap = null;
   }
   observer.botMapListeners.add(listener);

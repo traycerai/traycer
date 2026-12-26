@@ -968,6 +968,71 @@ describe("useTaskBotAppearances", () => {
     expect(storeWatch.listeners()).toBe(0);
   });
 
+  /** The bot appearances of a task, as the last render read them. */
+  function renderAppearances(chats: ReadonlyArray<ChatProjection>) {
+    const handle = warmTask(EPIC_ID, chats);
+    const latest: { map: ReadonlyMap<string, TaskBotAppearanceEntry> } = {
+      map: new Map(),
+    };
+    const publish = (map: ReadonlyMap<string, TaskBotAppearanceEntry>) => {
+      latest.map = map;
+    };
+    function Reader(): ReactNode {
+      publish(useTaskBotAppearances());
+      return null;
+    }
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <Reader />
+      </EpicSessionContext.Provider>,
+    );
+    return { handle, latest };
+  }
+
+  it("has no entry for a chat with no kind under a parent the task does not have", () => {
+    // It reads as a bot that is not settled: the parent may still arrive.
+    const { latest } = renderAppearances([
+      chat("bot-0", { chatKind: "bot" }),
+      chat("lost", { parentId: "not-here", parentKind: "chat" }),
+    ]);
+
+    expect([...latest.map.keys()]).toEqual(["bot-0"]);
+  });
+
+  it("gets an entry for a chat once it becomes a bot", () => {
+    const { handle, latest } = renderAppearances([
+      chat("bot-0", { chatKind: "bot" }),
+      chat("worker-1", { chatKind: "agent", parentId: "bot-0" }),
+    ]);
+    expect(latest.map.has("worker-1")).toBe(false);
+
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          allIds: state.chats.allIds,
+          byId: {
+            ...state.chats.byId,
+            "worker-1": chat("worker-1", { chatKind: "bot" }),
+          },
+        },
+      }));
+    });
+
+    expect([...latest.map.keys()]).toEqual(["bot-0", "worker-1"]);
+  });
+
+  it("keeps each bot's own computer", () => {
+    const { latest } = renderAppearances([
+      chat("bot-0", { chatKind: "bot", hostId: "host-near" }),
+      chat("bot-1", { chatKind: "bot", hostId: "host-far" }),
+    ]);
+
+    expect([...latest.map].map(([id, entry]) => [id, entry.hostId])).toEqual([
+      ["bot-0", "host-near"],
+      ["bot-1", "host-far"],
+    ]);
+  });
+
   it("returns an empty map with zero store listeners outside EpicSessionContext", () => {
     const handle = warmTask(EPIC_ID, mixedChats());
     const storeWatch = watchStoreListeners(handle);

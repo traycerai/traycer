@@ -148,11 +148,9 @@ import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 import { drawableIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
-import {
-  classifiableChat,
-  classifyTaskChat,
-  type TaskChatCensus,
-} from "@/lib/bots-in-tasks/classify-task-chat";
+import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
+import { makeBotAndThreadReader } from "@/lib/bots-in-tasks/bot-and-thread-reader";
+import { retainRows } from "@/lib/retain-rows";
 import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
@@ -1546,19 +1544,6 @@ export function epicNodeRecency(
   return recency;
 }
 
-// Dense ordered arrays keep their published reference when a changed input
-// yields the same rows.
-function retainRows<T>(
-  previous: readonly T[],
-  next: readonly T[],
-): readonly T[] {
-  if (previous.length !== next.length) return next;
-  for (let i = 0; i < next.length; i++) {
-    if (!Object.is(previous[i], next[i])) return next;
-  }
-  return previous;
-}
-
 function makeChatReader() {
   let previous: OpenEpicState["chats"] | undefined;
   let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
@@ -1591,46 +1576,6 @@ export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
 /** Whether the epic lists any chat, whatever it is. */
 export function useEpicHasChats(): boolean {
   return useMaybeEpicStore(({ chats }) => chats.allIds.length > 0, false);
-}
-
-/**
- * Reads every chat only when the list's ids change, or when a change does not
- * name its rows. Any other change is read by the rows it names: which role a
- * chat has rests on its own record and on the list's ids alone.
- */
-function makeBotAndThreadReader() {
-  let previous: ChatsSlice | undefined;
-  let ids: ReadonlySet<string> = new Set();
-  let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
-  return ({
-    chats,
-    chatMigration,
-  }: OpenEpicState): readonly ChatProjection[] => {
-    if (chats === previous) return records;
-    const changed =
-      previous?.allIds === chats.allIds
-        ? changedRows(previous.byId, chats.byId)
-        : null;
-    previous = chats;
-    // Not the whole state: the census' part about a team's chats walks the
-    // list at every change, and only says whether a bot's role is settled.
-    const census = taskChatCensus({ chats, chatMigration });
-    const isWorker = (id: string): boolean =>
-      classifyTaskChat(classifiableChat(chats.byId[id]), census) === "agent";
-    if (
-      changed === null ||
-      changed.some((id) => ids.has(id) === isWorker(id))
-    ) {
-      ids = new Set(chats.allIds.filter((id) => !isWorker(id)));
-    } else if (!changed.some((id) => ids.has(id))) {
-      return records;
-    }
-    records = retainRows(
-      records,
-      Array.from(ids, (id) => chats.byId[id]),
-    );
-    return records;
-  };
 }
 
 /**

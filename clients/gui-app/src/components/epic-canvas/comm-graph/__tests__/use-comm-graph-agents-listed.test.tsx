@@ -20,7 +20,19 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
     hosts.get(HOST_A)?.spine.createRequesterForHostId(HOST_A) ?? null,
 }));
 
-import { act, cleanup, renderHook } from "@testing-library/react";
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => ({
+    resolvedTheme: "dark" as const,
+    themePreset: "default",
+  }),
+}));
+
+import {
+  act,
+  cleanup,
+  render as renderElement,
+  renderHook,
+} from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -73,6 +85,13 @@ import {
 import { noteChangedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { OfficeFloor } from "@/components/epic-canvas/comm-graph/__tests__/office-floor";
+import {
+  ControllableIntersectionObserver,
+  installCanvasRuntime,
+  resetIntersectionObservers,
+  setIntersecting,
+} from "@/components/epic-canvas/comm-graph/__tests__/office-floor-fixture";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -1467,11 +1486,41 @@ describe("useCommGraphKnownAgents model read of workers", () => {
   );
 });
 
-describe("useCommGraphKnownAgents after a change to one chat of many", () => {
+describe.each([
+  { beside: "no office", office: false },
+  { beside: "the office on screen", office: true },
+])("after a change to one chat of many, with $beside", ({ office }) => {
   const SILENT = Array.from(
     { length: 200 },
     (_unused, index) => `silent-${String(index).padStart(3, "0")}`,
   );
+
+  let restoreCanvas: (() => void) | null = null;
+  afterEach(() => {
+    cleanup();
+    restoreCanvas?.();
+    restoreCanvas = null;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  /** The office floor over the graph's agents, painted once. */
+  function showOffice(held: CommGraphHeldFeed): void {
+    resetIntersectionObservers();
+    vi.stubGlobal("IntersectionObserver", ControllableIntersectionObserver);
+    const canvas = installCanvasRuntime();
+    restoreCanvas = canvas.restore;
+    function Office() {
+      const known = useCommGraphKnownAgents(useCommGraphAgents(), held, {
+        placedEvents: held.events,
+        readsModels: true,
+      });
+      return <OfficeFloor epicId={EPIC_ID} agents={known.nodes} />;
+    }
+    renderElement(<Office />, { wrapper });
+    setIntersecting(true);
+    canvas.step();
+  }
 
   /**
    * Puts `change` on chat `chatId` as a patch from the worker does, the same
@@ -1537,6 +1586,7 @@ describe("useCommGraphKnownAgents after a change to one chat of many", () => {
       "thread",
       "worker-named",
     ]);
+    if (office) showOffice(held);
     return rendered;
   }
 
@@ -1564,11 +1614,83 @@ describe("useCommGraphKnownAgents after a change to one chat of many", () => {
     },
   );
 
-  it("draws a worker that no message names once it is a thread", async () => {
-    const { result } = await renderOverMany();
+  /** A task whose chats are all checked, and one with an unchecked chat. */
+  const CHECKS = [
+    { task: "checked", unchecked: false },
+    { task: "holding an unchecked chat", unchecked: true },
+  ];
 
-    patchChat("silent-007", { chatKind: "thread" });
+  /** The reads of the task's unchecked chats from then on. */
+  function countUncheckedReads(): () => number {
+    let reads = 0;
+    const uncheckedChatIds = new Proxy(
+      [
+        {
+          chatId: "silent-100",
+          ownerUserId: VIEWER,
+          reason: "no-evidence" as const,
+        },
+      ],
+      {
+        get: (entries, key, receiver) => {
+          reads += 1;
+          const value: unknown = Reflect.get(entries, key, receiver);
+          return value;
+        },
+      },
+    );
+    act(() => {
+      session.store.setState(({ chatMigration }) => ({
+        chatMigration: {
+          ...chatMigration,
+          result: {
+            authorityEpoch: "epoch-1",
+            generation: "generation-1",
+            seq: 1,
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            chatCreateReadiness: "ready",
+            uncheckedChatIds,
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+          },
+        },
+      }));
+    });
+    reads = 0;
+    return () => reads;
+  }
 
-    expect(nodeOf(result.current.nodes, "silent-007")).toBeDefined();
-  });
+  // The office asks of each bot whether it is settled, which reads the row of
+  // every unchecked chat.
+  it.each(office ? CHECKS.slice(0, 1) : CHECKS)(
+    "draws a worker no message names once it is a thread, and not once it is a worker again, in a task $task",
+    async ({ unchecked }) => {
+      const { result } = await renderOverMany();
+      const uncheckedReads = unchecked ? countUncheckedReads() : () => 0;
+      const listedIds = () => result.current.listed.chats.map(({ id }) => id);
+      const before = listedIds();
+      const otherSilent = (read: ReadonlySet<string>) =>
+        SILENT.filter((id) => id !== "silent-007" && read.has(id));
+
+      const promoted = patchChat("silent-007", { chatKind: "thread" });
+
+      expect(nodeOf(result.current.nodes, "silent-007")).toBeDefined();
+      const { allIds } = session.store.getState().chats;
+      expect(listedIds()).toEqual(
+        allIds.filter((id) => id === "silent-007" || before.includes(id)),
+      );
+      expect(otherSilent(promoted)).toEqual([]);
+
+      const demoted = patchChat("silent-007", { chatKind: "agent" });
+
+      expect(nodeOf(result.current.nodes, "silent-007")).toBeUndefined();
+      expect(listedIds()).toEqual(before);
+      expect(otherSilent(demoted)).toEqual([]);
+      expect(uncheckedReads()).toBe(0);
+    },
+  );
 });
