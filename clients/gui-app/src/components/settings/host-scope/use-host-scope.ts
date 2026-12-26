@@ -165,15 +165,54 @@ export interface SettingsHostScope extends HostScope {
  * than a wait that cannot end. The wait itself, and every pick, pin and
  * entry rule, are unchanged.
  */
-export function useHostScope(): SettingsHostScope {
-  const options = useHostOptions();
-  const servingHostId = useEffectiveHostId();
-  const targetHostId = useSelectionAuthorityStore((s) => s.targetHostId);
-  const { hostId: environmentHostId } = useSettingsEnvironmentDefaultHost(
-    options,
-    servingHostId,
-    options.localHost.takingDown,
+function normalizeOwnComputerOptions(
+  rawOptions: HostOptions,
+  ownHostId: string | null,
+): HostOptions {
+  if (ownHostId === null) return rawOptions;
+  const needsOwnLocal = rawOptions.hosts.some(
+    (host) =>
+      (host.hostId === ownHostId && !host.isLocalMachine) ||
+      (host.hostId !== ownHostId && host.isLocalMachine),
   );
+  if (!needsOwnLocal) return rawOptions;
+  return {
+    ...rawOptions,
+    hosts: rawOptions.hosts.map((host) => {
+      const shouldBeLocal = host.hostId === ownHostId;
+      return host.isLocalMachine === shouldBeLocal
+        ? host
+        : { ...host, isLocalMachine: shouldBeLocal };
+    }),
+  };
+}
+
+function useSettingsHostOptions(): {
+  readonly options: HostOptions;
+  readonly servingHostId: string | null;
+  readonly environmentHostId: string | null;
+  readonly isOwnComputer: boolean;
+} {
+  const rawOptions = useHostOptions();
+  const servingHostId = useEffectiveHostId();
+  const { hostId: environmentHostId, isOwnComputer } =
+    useSettingsEnvironmentDefaultHost(
+      rawOptions,
+      servingHostId,
+      rawOptions.localHost.takingDown,
+    );
+  const ownHostId = isOwnComputer ? environmentHostId : null;
+  const options = useMemo(
+    () => normalizeOwnComputerOptions(rawOptions, ownHostId),
+    [ownHostId, rawOptions],
+  );
+  return { options, servingHostId, environmentHostId, isOwnComputer };
+}
+
+export function useHostScope(): SettingsHostScope {
+  const { options, servingHostId, environmentHostId } =
+    useSettingsHostOptions();
+  const targetHostId = useSelectionAuthorityStore((s) => s.targetHostId);
   const rawPick = useEnvironmentPick();
   const pendingHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
   const pendingAct = useSettingsHostScopeStore((s) => s.pendingAct);
@@ -742,14 +781,14 @@ export function useAccountHostScope(): HostScope {
  * wrongly.
  */
 export function useHostScopeFor(selection: HostScopeSelection): HostScope {
-  return useOfferedHostScope(selection, useHostOptions());
+  return useOfferedHostScope(selection, useSettingsHostOptions().options);
 }
 
 /** A Still local preview has no saved Settings entry of its own to retry. */
 export function useStillLocalHostScope(
   selection: HostScopeSelection,
 ): SettingsHostScope {
-  const options = useHostOptions();
+  const { options } = useSettingsHostOptions();
   const { fromRow, retryEntryStatus } = useSettingsHostRow(
     findHostOption(options.hosts, selection.scopedHostId),
     options.nowMs,

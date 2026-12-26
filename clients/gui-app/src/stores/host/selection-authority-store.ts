@@ -28,9 +28,21 @@ export interface SelectionAuthorityStoreState {
   readonly leases: readonly HostLeaseSnapshot[];
   readonly departedHostIds: readonly string[];
   /**
+   * The viewer key under which `ownTargetHostId` and `registeredTargetHostId`
+   * were observed, so sign-out or an account switch invalidates them in the
+   * same render.
+   */
+  readonly targetObservationViewerKey: string | null;
+  /**
+   * The `targetHostId` already observed in this session as this machine's own
+   * local computer (`isLocalMachine`), held across list gaps until genuine
+   * removal or sign-out.
+   */
+  readonly ownTargetHostId: string | null;
+  /**
    * The `targetHostId` already observed in this session with an account
-   * registry row. Once registered, only deregistration or transfer removes it
-   * from a settled host list; a restart keeps the registry twin offline.
+   * registry row. Once registered, disappearing from settled lists while its
+   * lease is dead establishes deregistration or transfer.
    */
   readonly registeredTargetHostId: string | null;
   /**
@@ -43,7 +55,13 @@ export interface SelectionAuthorityStoreState {
    */
   readonly returnWatchHostIds: readonly string[];
   readonly applyKernelSnapshot: (snapshot: SelectionKernelSnapshot) => void;
-  readonly noteRegisteredTargetHost: (hostId: string) => void;
+  readonly noteOwnTargetHost: (
+    hostId: string,
+    viewerKey: string,
+    registered: boolean,
+  ) => void;
+  readonly clearTargetHostObservations: () => void;
+  readonly dropOwnTargetHost: () => void;
   /** Back to detached. The bridge calls this on unmount; tests reuse it. */
   readonly reset: () => void;
 }
@@ -57,37 +75,96 @@ const DETACHED = {
   noPeerPresentation: null,
   leases: [] as readonly HostLeaseSnapshot[],
   departedHostIds: [] as readonly string[],
+  targetObservationViewerKey: null as string | null,
+  ownTargetHostId: null as string | null,
   registeredTargetHostId: null as string | null,
   returnWatchHostIds: [] as readonly string[],
 };
+
+function resolveRegisteredTargetHostId(
+  hostId: string,
+  registered: boolean,
+  sameViewer: boolean,
+  previousId: string | null,
+): string | null {
+  if (registered) return hostId;
+  return sameViewer ? previousId : null;
+}
 
 export const useSelectionAuthorityStore =
   create<SelectionAuthorityStoreState>()((set) => ({
     ...DETACHED,
     applyKernelSnapshot: (snapshot) => {
-      set((state) => ({
-        attached: snapshot.attached,
-        fleetMembership: snapshot.fleetMembership,
-        targetHostId: snapshot.targetHostId,
-        effectiveHostId: snapshot.effectiveHostId,
-        servingPeer: snapshot.servingPeer,
-        noPeerPresentation: snapshot.noPeerPresentation,
-        leases: snapshot.leases,
-        departedHostIds: snapshot.departedHostIds ?? [],
-        registeredTargetHostId:
+      set((state) => {
+        const sameTarget =
           snapshot.attached &&
           snapshot.targetHostId !== null &&
-          state.registeredTargetHostId === snapshot.targetHostId
-            ? state.registeredTargetHostId
+          state.targetHostId === snapshot.targetHostId;
+        return {
+          attached: snapshot.attached,
+          fleetMembership: snapshot.fleetMembership,
+          targetHostId: snapshot.targetHostId,
+          effectiveHostId: snapshot.effectiveHostId,
+          servingPeer: snapshot.servingPeer,
+          noPeerPresentation: snapshot.noPeerPresentation,
+          leases: snapshot.leases,
+          departedHostIds: snapshot.departedHostIds ?? [],
+          targetObservationViewerKey: sameTarget
+            ? state.targetObservationViewerKey
             : null,
-        returnWatchHostIds: snapshot.returnWatchHostIds ?? [],
-      }));
+          ownTargetHostId:
+            sameTarget && state.ownTargetHostId === snapshot.targetHostId
+              ? state.ownTargetHostId
+              : null,
+          registeredTargetHostId:
+            sameTarget && state.registeredTargetHostId === snapshot.targetHostId
+              ? state.registeredTargetHostId
+              : null,
+          returnWatchHostIds: snapshot.returnWatchHostIds ?? [],
+        };
+      });
     },
-    noteRegisteredTargetHost: (hostId) => {
+    noteOwnTargetHost: (hostId, viewerKey, registered) => {
+      set((state) => {
+        if (state.targetHostId !== hostId) return state;
+        const sameViewer = state.targetObservationViewerKey === viewerKey;
+        const nextOwn = hostId;
+        const nextRegistered = resolveRegisteredTargetHostId(
+          hostId,
+          registered,
+          sameViewer,
+          state.registeredTargetHostId,
+        );
+        if (
+          sameViewer &&
+          state.ownTargetHostId === nextOwn &&
+          state.registeredTargetHostId === nextRegistered
+        ) {
+          return state;
+        }
+        return {
+          targetObservationViewerKey: viewerKey,
+          ownTargetHostId: nextOwn,
+          registeredTargetHostId: nextRegistered,
+        };
+      });
+    },
+    clearTargetHostObservations: () => {
       set((state) =>
-        state.targetHostId === hostId && state.registeredTargetHostId !== hostId
-          ? { registeredTargetHostId: hostId }
-          : state,
+        state.targetObservationViewerKey === null &&
+        state.ownTargetHostId === null &&
+        state.registeredTargetHostId === null
+          ? state
+          : {
+              targetObservationViewerKey: null,
+              ownTargetHostId: null,
+              registeredTargetHostId: null,
+            },
+      );
+    },
+    dropOwnTargetHost: () => {
+      set((state) =>
+        state.ownTargetHostId === null ? state : { ownTargetHostId: null },
       );
     },
     reset: () => {

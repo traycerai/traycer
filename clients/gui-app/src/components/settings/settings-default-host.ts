@@ -1,7 +1,18 @@
-import { createContext, useContext, useEffect, useMemo } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useAuthStore, type AuthStatus } from "@/stores/auth/auth-store";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 interface SettingsPageHost {
@@ -14,11 +25,16 @@ export interface SettingsEnvironmentDefaultHost {
   readonly isOwnComputer: boolean;
 }
 
+export interface SettingsEnvironmentHostOption {
+  readonly hostId: string;
+  readonly isLocalMachine: boolean;
+  readonly registered: boolean;
+  readonly sandbox: HostScopeOption["sandbox"];
+  readonly entry?: HostScopeOption["entry"];
+}
+
 export interface SettingsEnvironmentHostList {
-  readonly hosts: readonly Pick<
-    HostScopeOption,
-    "hostId" | "isLocalMachine" | "registered" | "sandbox"
-  >[];
+  readonly hosts: readonly SettingsEnvironmentHostOption[];
   readonly isLoading: boolean;
   readonly listsFailed: boolean;
 }
@@ -47,40 +63,144 @@ export function useSettingsDefaultHostId(
   return page === null ? effectiveHostId : page.hostId;
 }
 
-function isOwnEnvironmentTarget(input: {
+function isListedTargetOwn(
+  target: SettingsEnvironmentHostOption,
+  lease: HostLeaseSnapshot | null,
+  knownOwn: boolean,
+): boolean {
+  if (target.sandbox !== null) return false;
+  if (target.isLocalMachine || knownOwn) return true;
+  return target.entry === null && lease !== null;
+}
+
+function isUnlistedTargetOwn(input: {
+  readonly list: SettingsEnvironmentHostList;
+  readonly targetHostId: string;
+  readonly lease: HostLeaseSnapshot | null;
+  readonly departedHostIds: readonly string[];
+  readonly knownOwn: boolean;
+  readonly wasRegistered: boolean;
+}): boolean {
+  if (input.list.isLoading || input.list.listsFailed) return true;
+  if (input.lease === null) return false;
+  if (input.lease.status === "restarting-expected") return true;
+  if (input.wasRegistered) return false;
+  if (input.lease.status !== "dead") return true;
+  return input.knownOwn || input.departedHostIds.includes(input.targetHostId);
+}
+
+export function isOwnEnvironmentTarget(input: {
   readonly list: SettingsEnvironmentHostList;
   readonly targetHostId: string | null;
   readonly leases: readonly HostLeaseSnapshot[];
   readonly departedHostIds: readonly string[];
+  readonly ownTargetHostId: string | null;
   readonly registeredTargetHostId: string | null;
   readonly localHostTakingDown: boolean;
 }): boolean {
   const { list, targetHostId } = input;
-  if (targetHostId === null) return false;
+  if (targetHostId === null || input.localHostTakingDown) return false;
+  const lease =
+    input.leases.find((entry) => entry.hostId === targetHostId) ?? null;
+  if (lease?.dead?.reason === "removed") return false;
+  const knownOwn = input.ownTargetHostId === targetHostId;
   const target =
     list.hosts.find((host) => host.hostId === targetHostId) ?? null;
   if (target !== null) {
-    return target.isLocalMachine && target.sandbox === null;
+    return isListedTargetOwn(target, lease, knownOwn);
   }
-  if (input.localHostTakingDown) return false;
-  if (list.isLoading || list.listsFailed) return true;
-  if (input.registeredTargetHostId === targetHostId) return false;
-  const lease =
-    input.leases.find((entry) => entry.hostId === targetHostId) ?? null;
-  if (lease === null) return false;
-  if (lease.status !== "dead") return true;
-  return (
-    lease.dead.reason !== "removed" &&
-    input.departedHostIds.includes(targetHostId)
-  );
+  return isUnlistedTargetOwn({
+    list,
+    targetHostId,
+    lease,
+    departedHostIds: input.departedHostIds,
+    knownOwn,
+    wasRegistered: input.registeredTargetHostId === targetHostId,
+  });
+}
+
+function readViewerObservationKey(
+  status: AuthStatus,
+  userId: string | null,
+  viewerGeneration: number,
+): string {
+  const gate =
+    status === "signed-out" || status === "signing-in" ? status : "admitted";
+  return `${String(viewerGeneration)}:${gate}:${userId ?? ""}`;
+}
+
+function findObservedOwnTarget(
+  list: SettingsEnvironmentHostList,
+  targetHostId: string | null,
+  isOwn: boolean,
+): {
+  readonly observedOwnHostId: string | null;
+  readonly observedRegistered: boolean;
+} {
+  if (targetHostId === null) {
+    return {
+      observedOwnHostId: null,
+      observedRegistered: false,
+    };
+  }
+  const target =
+    list.hosts.find((host) => host.hostId === targetHostId) ?? null;
+  const isLocalRow =
+    isOwn &&
+    target !== null &&
+    target.sandbox === null &&
+    (target.isLocalMachine || target.entry === null);
+  return {
+    observedOwnHostId: isLocalRow ? targetHostId : null,
+    observedRegistered: target?.registered === true,
+  };
+}
+
+function useSyncOwnTargetObservation(input: {
+  readonly viewerKey: string;
+  readonly viewerChanged: boolean;
+  readonly signedOut: boolean;
+  readonly localHostTakingDown: boolean;
+  readonly observedOwnHostId: string | null;
+  readonly observedRegistered: boolean;
+}): void {
+  const {
+    viewerKey,
+    viewerChanged,
+    signedOut,
+    localHostTakingDown,
+    observedOwnHostId,
+    observedRegistered,
+  } = input;
+  useEffect(() => {
+    if (viewerChanged || signedOut) {
+      useSelectionAuthorityStore.getState().clearTargetHostObservations();
+      return;
+    }
+    if (localHostTakingDown) {
+      useSelectionAuthorityStore.getState().dropOwnTargetHost();
+      return;
+    }
+    if (observedOwnHostId !== null) {
+      useSelectionAuthorityStore
+        .getState()
+        .noteOwnTargetHost(observedOwnHostId, viewerKey, observedRegistered);
+    }
+  }, [
+    localHostTakingDown,
+    observedOwnHostId,
+    observedRegistered,
+    signedOut,
+    viewerChanged,
+    viewerKey,
+  ]);
 }
 
 /**
- * The computer the unpicked Environment default belongs to. On a desktop with
- * its own local host, that own computer stays the Environment default across
- * restarts and failover — including the live-row gap before a new computer's
- * registration reaches the host list — while an actual removal or foreign
- * retained identity falls back cleanly.
+ * The computer the unpicked Environment default belongs to. Once Settings
+ * knows which computer is this machine's own, that identity holds across every
+ * list gap of a restart — whichever of the live entry, directory row or
+ * registry row disappears first — and ends only on genuine removal or sign-out.
  */
 export function useSettingsEnvironmentDefaultHost(
   list: SettingsEnvironmentHostList,
@@ -88,6 +208,17 @@ export function useSettingsEnvironmentDefaultHost(
   localHostTakingDown: boolean,
 ): SettingsEnvironmentDefaultHost {
   const page = useContext(SettingsDefaultHost);
+  const viewerGeneration = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+  );
+  const viewerKey = useAuthStore((state) =>
+    readViewerObservationKey(
+      state.status,
+      state.contextMetadata?.userId ?? state.profile?.userId ?? null,
+      viewerGeneration,
+    ),
+  );
   const targetHostId = useSelectionAuthorityStore(
     (state) => state.targetHostId,
   );
@@ -95,42 +226,65 @@ export function useSettingsEnvironmentDefaultHost(
   const departedHostIds = useSelectionAuthorityStore(
     (state) => state.departedHostIds,
   );
-  const registeredTargetHostId = useSelectionAuthorityStore(
-    (state) => state.registeredTargetHostId,
+  const signedOutAfterSession = useAuthStore(
+    (state) =>
+      state.status === "signed-out" &&
+      (viewerGeneration > 0 || state.namedRetirementAccountId !== null),
   );
-  const registeredOwnHostId =
-    targetHostId !== null &&
-    list.hosts.some(
-      (host) =>
-        host.hostId === targetHostId &&
-        host.isLocalMachine &&
-        host.sandbox === null &&
-        host.registered,
-    )
-      ? targetHostId
-      : null;
-  useEffect(() => {
-    if (registeredOwnHostId !== null) {
-      useSelectionAuthorityStore
-        .getState()
-        .noteRegisteredTargetHost(registeredOwnHostId);
-    }
-  }, [registeredOwnHostId]);
-  if (page !== null && page.followsServing !== true) {
-    return { hostId: page.hostId, isOwnComputer: false };
-  }
-  if (
+  const viewerChanged = useSelectionAuthorityStore(
+    (state) =>
+      state.targetObservationViewerKey !== null &&
+      state.targetObservationViewerKey !== viewerKey,
+  );
+  const signedOutFromObservedViewer = useSelectionAuthorityStore(
+    (state) =>
+      useAuthStore.getState().status === "signed-out" &&
+      state.targetObservationViewerKey !== null &&
+      state.targetObservationViewerKey.includes(":admitted:"),
+  );
+  const ownTargetHostId = useSelectionAuthorityStore((state) =>
+    state.targetObservationViewerKey === viewerKey
+      ? state.ownTargetHostId
+      : null,
+  );
+  const registeredTargetHostId = useSelectionAuthorityStore((state) =>
+    state.targetObservationViewerKey === viewerKey
+      ? state.registeredTargetHostId
+      : null,
+  );
+  const signedOut = signedOutAfterSession || signedOutFromObservedViewer;
+  const ownHostId =
+    !signedOut &&
     targetHostId !== null &&
     isOwnEnvironmentTarget({
       list,
       targetHostId,
       leases,
       departedHostIds,
+      ownTargetHostId,
       registeredTargetHostId,
       localHostTakingDown,
     })
-  ) {
-    return { hostId: targetHostId, isOwnComputer: true };
+      ? targetHostId
+      : null;
+  const { observedOwnHostId, observedRegistered } = findObservedOwnTarget(
+    list,
+    targetHostId,
+    ownHostId !== null,
+  );
+  useSyncOwnTargetObservation({
+    viewerKey,
+    viewerChanged,
+    signedOut,
+    localHostTakingDown,
+    observedOwnHostId,
+    observedRegistered,
+  });
+  if (page !== null && page.followsServing !== true) {
+    return { hostId: page.hostId, isOwnComputer: false };
+  }
+  if (ownHostId !== null) {
+    return { hostId: ownHostId, isOwnComputer: true };
   }
   return {
     hostId: page === null ? fallbackHostId : page.hostId,
