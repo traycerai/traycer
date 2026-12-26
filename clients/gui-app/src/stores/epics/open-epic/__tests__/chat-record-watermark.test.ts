@@ -743,6 +743,43 @@ describe("a higher-epoch upsert does not inherit the prior copy's home or extern
   });
 });
 
+describe("an external link no list has confirmed yet", () => {
+  it("is not shown by an older read by id, and is by one at the held revision", () => {
+    const externalLink: ExternalThreadOrigin = {
+      provider: "slack",
+      conversationId: "conv-1",
+      title: "Slack thread",
+      url: "https://slack.example/thread/1",
+    };
+    const thread = {
+      originHostId: "host-A",
+      ownerEpoch: 0,
+      parentChatId: "bot-1",
+      threadOf: "bot-1",
+      chatKind: "thread",
+      external: externalLink,
+    } as const;
+    const readById = (table: ChatRecordTable, revision: number): void => {
+      table.applyUnlistedRows({
+        read: [row({ ...thread, revision })],
+        kept: [],
+        ended: [],
+      });
+    };
+    const table = freshTable(OWNER);
+    const issuedBefore = table.ingestSeq();
+    table.applyDelta(upsert({ ...thread, revision: 10 }));
+    // A list asked before the frame: the row stays, its link unconfirmed.
+    table.applyRecords([], issuedBefore);
+
+    readById(table, 9);
+    expect(table.current().byId[CHAT].external).toBeUndefined();
+
+    readById(table, 10);
+    expect(table.current().byId[CHAT].external).toEqual(externalLink);
+  });
+});
+
 describe("a recency patch while a chat is held under two hosts", () => {
   it("lands on neither copy, and bumps snapshotIncompleteSeq so the next read is a snapshot", () => {
     const table = freshTable(null);

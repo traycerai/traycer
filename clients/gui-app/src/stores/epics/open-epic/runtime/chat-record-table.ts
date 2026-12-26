@@ -244,6 +244,18 @@ function statesWatermark(
   return record.ownerEpoch !== null;
 }
 
+/** Whether `record` is an older revision of the very copy `held` is. */
+function isOlderThanHeld(
+  record: StatedChatRecord,
+  held: HeldChatRecordRow | null,
+): boolean {
+  return (
+    held !== null &&
+    watermarkRank(record.ownerEpoch) === watermarkRank(held.ownerEpoch) &&
+    record.revision < held.revision
+  );
+}
+
 function holdChatRecord(
   row: HeldChatRecordRow & ChatRecordFirstMessageFields,
 ): HeldChatRecordRow {
@@ -1433,11 +1445,7 @@ export function createChatRecordTable(
     if (confirmedDeletions.has(key)) return null;
     stampIfUnanswered();
     const held = table.retainedRow(key);
-    if (
-      held !== null &&
-      watermarkRank(record.ownerEpoch) === watermarkRank(held.ownerEpoch) &&
-      record.revision < held.revision
-    ) {
+    if (isOlderThanHeld(record, held)) {
       expirePendingCreationForRecord(record);
       return published(table.republish());
     }
@@ -1601,10 +1609,16 @@ export function createChatRecordTable(
             table.removeRow(key);
           }
           for (const record of read) {
-            landPointRead(record);
             const key = chatRefKey(record);
-            // The read is the full answer a snapshot would have been.
-            pendingExternalConfirmation.delete(key);
+            // The full answer a snapshot would have been, unless it is older
+            // than the row held.
+            if (
+              statesWatermark(record) &&
+              !isOlderThanHeld(record, table.retainedRow(key))
+            ) {
+              pendingExternalConfirmation.delete(key);
+            }
+            landPointRead(record);
             table.holdUnlisted(key);
           }
           for (const row of kept) table.holdUnlisted(chatRefKey(row));
