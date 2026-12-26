@@ -191,6 +191,23 @@ export function commGraphForeignEndAmong(
   };
 }
 
+/**
+ * This task's agents that take part in a row: `null` at an end without one, and
+ * at the end in the row's other task. An agent there can have the id of an
+ * agent here, so the row's own ids do not say who of this task takes part.
+ */
+export function commGraphLocalEnds(
+  event: CommGraphEvent,
+  foreignEndOf: CommGraphForeignEndOf,
+): CommGraphEventEnds {
+  const { receiverAgentId, senderAgentId } = event;
+  const foreignEnd = foreignEndOf(event);
+  return {
+    senderAgentId: foreignEnd === "sender" ? null : senderAgentId,
+    receiverAgentId: foreignEnd === "receiver" ? null : receiverAgentId,
+  };
+}
+
 /** The agent at a row's foreign end, or `null` without one. */
 export function commGraphEventForeignAgent(
   event: CommGraphEvent,

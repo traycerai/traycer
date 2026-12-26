@@ -16,6 +16,10 @@ import {
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphLocalEnds,
+  type CommGraphForeignEndOf,
+} from "@/lib/comm-graph/comm-graph-model";
+import {
   commGraphEventKey,
   type CommGraphRowsAround,
   type CommGraphTimeCursor,
@@ -93,12 +97,17 @@ function randomPartOf(event: CommGraphEvent): string {
   return commGraphEventKey(event).slice(-RANDOM_PART_LENGTH);
 }
 
-/** Every agent a message names, at either end. */
+/** Every one of this task's agents a message names, at either end. */
 export function commGraphNamedAgentIds(
   events: ReadonlyArray<CommGraphEvent>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlySet<string> {
   const named = new Set<string>();
-  for (const { receiverAgentId, senderAgentId } of events) {
+  for (const event of events) {
+    const { receiverAgentId, senderAgentId } = commGraphLocalEnds(
+      event,
+      foreignEndOf,
+    );
     if (senderAgentId !== null) named.add(senderAgentId);
     if (receiverAgentId !== null) named.add(receiverAgentId);
   }
@@ -117,6 +126,7 @@ interface CommGraphShownAgentsArgs {
   readonly namedOnlyIds: ReadonlySet<string>;
   /** The messages the picture is drawn from. */
   readonly drawn: ReadonlyArray<CommGraphEvent>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
   /**
    * The position. `null` is live, which is now and not the newest message's
    * time: a record made since that message is shown there and not at it.
@@ -136,7 +146,7 @@ export function commGraphShownAgentIds(
   args: CommGraphShownAgentsArgs,
 ): ReadonlySet<string> {
   const { agents, creationCursorByAgentId, cursor, drawn, namedOnlyIds } = args;
-  const named = commGraphNamedAgentIds(drawn);
+  const named = commGraphNamedAgentIds(drawn, args.foreignEndOf);
   const isThere = (agent: {
     readonly id: string;
     readonly createdAt: number;

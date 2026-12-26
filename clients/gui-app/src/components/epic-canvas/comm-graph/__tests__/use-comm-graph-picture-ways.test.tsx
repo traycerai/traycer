@@ -48,10 +48,6 @@ import {
   useCommGraphTransport,
   type CommGraphTransport,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
-import {
-  useCommGraphTimelineProjection,
-  type CommGraphTimelineProjection,
-} from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import {
@@ -81,6 +77,10 @@ import {
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
+import {
+  useCommGraphPicture,
+  type CommGraphPicture,
+} from "@/lib/comm-graph/__tests__/picture-hook";
 
 const EPIC = "epic-picture-ways";
 const ROWS = 6_000;
@@ -109,6 +109,7 @@ const WORKERS = [
 const AGENTS = {
   nodes: ["bot", ...WORKERS].map(agent),
   namedOnlyIds: new Set(WORKERS),
+  foreignEndOf: commGraphForeignEndAmong(new Set()),
 };
 
 /** Ids whose random part is scattered, and lowest at row 1440. */
@@ -154,7 +155,7 @@ function useHeldWhole(
 
 function projection() {
   return renderHook(() =>
-    useCommGraphTimelineProjection(EPIC, useHeldWhole(EVENTS, null), AGENTS),
+    useCommGraphPicture(EPIC, useHeldWhole(EVENTS, null), AGENTS),
   );
 }
 
@@ -173,7 +174,7 @@ interface Picture {
   readonly shown: ReadonlyArray<string>;
 }
 
-function pictureOf(at: CommGraphTimelineProjection): Picture {
+function pictureOf(at: CommGraphPicture): Picture {
   return {
     drawn: at.drawnEvents.map(commGraphEventKey),
     placed: at.placedEvents.map(commGraphEventKey),
@@ -374,14 +375,14 @@ const FEED_WORKERS = [
   "ancient",
   "future",
 ];
+const FOREIGN_END_OF = commGraphForeignEndAmong(
+  new Set(["bot", ...FEED_WORKERS]),
+);
 const FEED_AGENTS = {
   nodes: ["bot", ...FEED_WORKERS].map(agent),
   namedOnlyIds: new Set(FEED_WORKERS),
+  foreignEndOf: FOREIGN_END_OF,
 };
-
-const FOREIGN_END_OF = commGraphForeignEndAmong(
-  new Set(FEED_AGENTS.nodes.map(({ id }) => id)),
-);
 
 interface Feed {
   readonly manager: CommGraphCloudSubscriptionManager;
@@ -462,7 +463,7 @@ interface Tile {
 function openTile(feed: Feed): Tile {
   const latest: {
     transport: CommGraphTransport | null;
-    projection: CommGraphTimelineProjection | null;
+    projection: CommGraphPicture | null;
     events: ReadonlyArray<CommGraphEvent>;
   } = { transport: null, projection: null, events: [] };
   const publish = (rendered: typeof latest) => Object.assign(latest, rendered);
@@ -473,7 +474,7 @@ function openTile(feed: Feed): Tile {
     );
     const held = useHeldWhole(snapshot.events, snapshot.lastArrival);
     const transport = useCommGraphTransport(EPIC, held);
-    const projection = useCommGraphTimelineProjection(EPIC, held, FEED_AGENTS);
+    const projection = useCommGraphPicture(EPIC, held, FEED_AGENTS);
     const [view] = useState(() => ({
       ...DEFAULT_COMM_GRAPH_VIEW,
       mode: "graph" as const,
@@ -545,7 +546,7 @@ function drawnFlow(): ReactFlowProps<
   >;
 }
 
-function screenOf(projection: CommGraphTimelineProjection): Screen {
+function screenOf(projection: CommGraphPicture): Screen {
   const flow = drawnFlow();
   const { drawnEvents, placedAgents, placedEvents, visibleAgentIds } =
     projection;
@@ -564,7 +565,7 @@ function screenOf(projection: CommGraphTimelineProjection): Screen {
       modelTier: officeModelTier(placed.model),
       appearance: agentAppearance(placed.id, placed.kind, placed.harnessId),
     })),
-    namedAgentIds: commGraphNamedAgentIds(placedEvents),
+    namedAgentIds: commGraphNamedAgentIds(placedEvents, FOREIGN_END_OF),
   });
   return {
     agents: (flow.nodes ?? []).map((node) => String(node.data.name)),

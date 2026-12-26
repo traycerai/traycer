@@ -66,10 +66,12 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
   }),
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-timeline", () => ({
-  useCommGraphTimelineProjection: () => ({
+  useCommGraphPictureRows: () => ({
     asOfEvents: [],
     drawnEvents: [],
     placedEvents: [],
+  }),
+  useCommGraphTimelineProjection: () => ({
     placedAgents: [],
     playing: false,
     pulse: null,

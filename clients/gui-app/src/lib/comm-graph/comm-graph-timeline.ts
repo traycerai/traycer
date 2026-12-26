@@ -27,8 +27,9 @@ import {
 import {
   commGraphAgentNodeId,
   commGraphEventNodes,
-  commGraphForeignEndAmong,
+  commGraphLocalEnds,
   commGraphPairId,
+  type CommGraphForeignEndOf,
 } from "@/lib/comm-graph/comm-graph-model";
 
 /**
@@ -161,26 +162,26 @@ export function commGraphRowsAround(
  */
 export function commGraphCreationCursorByAgentId(
   events: ReadonlyArray<CommGraphEvent>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlyMap<string, CommGraphTimeCursor> {
   const creationCursorByAgentId = new Map<string, CommGraphTimeCursor>();
   for (const event of events) {
     if (event.kind !== "agent_created") continue;
-    if (event.receiverAgentId === null) continue;
-    if (creationCursorByAgentId.has(event.receiverAgentId)) continue;
-    creationCursorByAgentId.set(
-      event.receiverAgentId,
-      commGraphCursorForEvent(event),
-    );
+    const created = commGraphLocalEnds(event, foreignEndOf).receiverAgentId;
+    if (created === null || creationCursorByAgentId.has(created)) continue;
+    creationCursorByAgentId.set(created, commGraphCursorForEvent(event));
   }
   return creationCursorByAgentId;
 }
 
-/** Every row an agent takes part in, at either end. */
+/** Every row one of this task's agents takes part in, at either end. */
 export function commGraphEventTouchesAgent(
   event: CommGraphEvent,
   agentId: string,
+  foreignEndOf: CommGraphForeignEndOf,
 ): boolean {
-  return event.senderAgentId === agentId || event.receiverAgentId === agentId;
+  const ends = commGraphLocalEnds(event, foreignEndOf);
+  return ends.senderAgentId === agentId || ends.receiverAgentId === agentId;
 }
 
 /**
@@ -214,7 +215,10 @@ export type CommGraphPulse =
   | {
       readonly kind: "agent";
       readonly agentId: string;
-      /** Who sent the message — may differ from `agentId` on half-edges. */
+      /**
+       * Who of this task sent the message, which can differ from `agentId` on a
+       * half-edge. `agentId` itself when the sender is in another task.
+       */
       readonly senderAgentId: string;
       /** The sender's node on the graph: a stand-in when in another task. */
       readonly senderNodeId: string;
@@ -229,11 +233,12 @@ function a2aPulseKind(event: CommGraphEvent): CommGraphPulseKind {
 export function commGraphPulseForEvent(
   event: CommGraphEvent | null,
   visibleAgentIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): CommGraphPulse | null {
   if (event === null) return null;
   const { fromAgentId: sender, toAgentId: receiver } = commGraphEventDirection(
     event.kind,
-    event,
+    commGraphLocalEnds(event, foreignEndOf),
   );
   if (
     sender !== null &&
@@ -255,7 +260,7 @@ export function commGraphPulseForEvent(
   if (receiver !== null && visibleAgentIds.has(receiver)) {
     const { fromAgentId: senderNodeId } = commGraphEventDirection(
       event.kind,
-      commGraphEventNodes(event, commGraphForeignEndAmong(visibleAgentIds)),
+      commGraphEventNodes(event, foreignEndOf),
     );
     return {
       kind: "agent",

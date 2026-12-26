@@ -4,14 +4,24 @@ import {
   mergeCommGraphEvents,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
-import { commGraphPairId } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphPairId,
+  commGraphForeignEndAmong,
+} from "@/lib/comm-graph/comm-graph-model";
 import {
   commGraphCursorForEvent,
   commGraphEventsAsOfCursor,
   commGraphNodePulse,
   commGraphPulseForEvent,
+  commGraphCreationCursorByAgentId,
+  commGraphEventTouchesAgent,
   commGraphRowsAround,
 } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  COLLIDING_LOCAL_IDS,
+  PEER_X_EITHER_WAY,
+  peerCollision,
+} from "@/lib/comm-graph/__tests__/peer-collision-fixture";
 
 function a2a(
   overrides: Partial<CommGraphEvent> & {
@@ -135,7 +145,11 @@ describe("commGraphRowsAround", () => {
 describe("commGraphPulseForEvent", () => {
   it("pulses the edge for a request", () => {
     expect(
-      commGraphPulseForEvent(a2a({ id: 1, timestamp: 10 }), VISIBLE),
+      commGraphPulseForEvent(
+        a2a({ id: 1, timestamp: 10 }),
+        VISIBLE,
+        commGraphForeignEndAmong(VISIBLE),
+      ),
     ).toEqual({
       kind: "edge",
       edgeId: commGraphPairId("a", "b"),
@@ -152,6 +166,7 @@ describe("commGraphPulseForEvent", () => {
       commGraphPulseForEvent(
         a2a({ id: 1, timestamp: 10, inReplyTo: "r1" }),
         VISIBLE,
+        commGraphForeignEndAmong(VISIBLE),
       ),
     ).toEqual({
       kind: "edge",
@@ -172,6 +187,7 @@ describe("commGraphPulseForEvent", () => {
           noticeReason: "errored",
         }),
         VISIBLE,
+        commGraphForeignEndAmong(VISIBLE),
       ),
     ).toEqual({
       kind: "edge",
@@ -189,6 +205,7 @@ describe("commGraphPulseForEvent", () => {
       commGraphPulseForEvent(
         a2a({ id: 1, timestamp: 10, receiverAgentId: "outside" }),
         VISIBLE,
+        commGraphForeignEndAmong(VISIBLE),
       ),
     ).toEqual({
       kind: "agent",
@@ -208,6 +225,7 @@ describe("commGraphPulseForEvent", () => {
           receiverAgentId: "a",
         }),
         new Set(["a"]),
+        commGraphForeignEndAmong(new Set(["a"])),
       ),
     ).toEqual({
       kind: "agent",
@@ -222,6 +240,7 @@ describe("commGraphPulseForEvent", () => {
       commGraphPulseForEvent(
         a2a({ id: 1, timestamp: 10, senderAgentId: "x", receiverAgentId: "y" }),
         VISIBLE,
+        commGraphForeignEndAmong(VISIBLE),
       ),
     ).toBeNull();
   });
@@ -238,11 +257,13 @@ describe("commGraphPulseForEvent", () => {
           peerEpicId: "B",
         }),
         new Set(["a", "peer:1:B:x"]),
+        commGraphForeignEndAmong(new Set(["a", "peer:1:B:x"])),
       ),
     ).toEqual({
       kind: "agent",
       agentId: "a",
-      senderAgentId: "x",
+      // `x` is the other task's, so no agent of this one sent it.
+      senderAgentId: "a",
       senderNodeId: "peer:1:B:x",
     });
   });
@@ -252,6 +273,7 @@ describe("commGraphPulseForEvent", () => {
       commGraphPulseForEvent(
         a2a({ id: 1, timestamp: 10, senderAgentId: null }),
         VISIBLE,
+        commGraphForeignEndAmong(VISIBLE),
       ),
     ).toEqual({
       kind: "agent",
@@ -262,7 +284,9 @@ describe("commGraphPulseForEvent", () => {
   });
 
   it("pulses nothing when there is no cursor row", () => {
-    expect(commGraphPulseForEvent(null, VISIBLE)).toBeNull();
+    expect(
+      commGraphPulseForEvent(null, VISIBLE, commGraphForeignEndAmong(VISIBLE)),
+    ).toBeNull();
   });
 });
 
@@ -303,5 +327,37 @@ describe("commGraphNodePulse", () => {
 
   it("keeps no pulse as none", () => {
     expect(commGraphNodePulse(null)).toBeNull();
+  });
+});
+
+describe("a message with another task's agent of a local agent's id", () => {
+  it.each(PEER_X_EITHER_WAY)(
+    "touches and lights the local B alone, $way",
+    ({ foreign }) => {
+      const { message, foreignEndOf } = peerCollision(foreign);
+      const row = message({ id: 1 });
+
+      expect(commGraphEventTouchesAgent(row, "X", foreignEndOf)).toBe(false);
+      expect(commGraphEventTouchesAgent(row, "B", foreignEndOf)).toBe(true);
+      expect(
+        commGraphPulseForEvent(row, COLLIDING_LOCAL_IDS, foreignEndOf),
+      ).toEqual({
+        kind: "agent",
+        agentId: "B",
+        senderAgentId: "B",
+        senderNodeId: foreign === "sender" ? "peer:9:epic-peer:X" : "agent:B",
+      });
+    },
+  );
+
+  it("does not date the local X by the creation of the other task's", () => {
+    const { message, foreignEndOf } = peerCollision("receiver");
+
+    expect([
+      ...commGraphCreationCursorByAgentId(
+        [message({ id: 1, kind: "agent_created" })],
+        foreignEndOf,
+      ).keys(),
+    ]).toEqual([]);
   });
 });

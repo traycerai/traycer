@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import { useCommGraphPicture } from "@/lib/comm-graph/__tests__/picture-hook";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphNamedAgentIds,
@@ -14,10 +14,17 @@ import {
   commGraphRowsAround,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import type {
+  CommGraphAgentNode,
+  CommGraphForeignEndOf,
+} from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  PEER_X_EITHER_WAY,
+  peerCollision,
+} from "@/lib/comm-graph/__tests__/peer-collision-fixture";
 
 /** A message `from` sent `to`, whose id ends in the random part `part`. */
 function row(
@@ -45,6 +52,9 @@ function row(
     ...overrides,
   };
 }
+
+/** No row of these cases is between two tasks. */
+const NO_FOREIGN_END: CommGraphForeignEndOf = () => null;
 
 const HIGH = "ffffffffffff";
 const LOW = "000000000000";
@@ -215,10 +225,13 @@ describe("commGraphPictureBounds", () => {
 
 describe("commGraphNamedAgentIds", () => {
   it("names both ends, and nobody for an end a row lacks", () => {
-    const named = commGraphNamedAgentIds([
-      row(1, HIGH, { senderAgentId: "a", receiverAgentId: null }),
-      row(2, HIGH, { senderAgentId: null, receiverAgentId: "c" }),
-    ]);
+    const named = commGraphNamedAgentIds(
+      [
+        row(1, HIGH, { senderAgentId: "a", receiverAgentId: null }),
+        row(2, HIGH, { senderAgentId: null, receiverAgentId: "c" }),
+      ],
+      NO_FOREIGN_END,
+    );
 
     expect([...named]).toEqual(["a", "c"]);
   });
@@ -261,8 +274,12 @@ describe("commGraphShownAgentIds", () => {
         agents: AGENTS,
         namedOnlyIds: WORKERS,
         drawn,
+        foreignEndOf: NO_FOREIGN_END,
         cursor,
-        creationCursorByAgentId: commGraphCreationCursorByAgentId(created),
+        creationCursorByAgentId: commGraphCreationCursorByAgentId(
+          created,
+          NO_FOREIGN_END,
+        ),
       }),
     ];
   }
@@ -357,6 +374,7 @@ describe("useCommGraphTimelineProjection", () => {
       botNode(id, 5_000),
     ),
     namedOnlyIds: new Set(["silent-worker"]),
+    foreignEndOf: NO_FOREIGN_END,
   };
 
   afterEach(() => {
@@ -366,10 +384,10 @@ describe("useCommGraphTimelineProjection", () => {
 
   function project(
     held: CommGraphHeldFeed,
-    agents: Parameters<typeof useCommGraphTimelineProjection>[2],
+    agents: Parameters<typeof useCommGraphPicture>[2],
   ) {
-    return renderHook(() => useCommGraphTimelineProjection(EPIC, held, agents))
-      .result.current;
+    return renderHook(() => useCommGraphPicture(EPIC, held, agents)).result
+      .current;
   }
 
   it.each([
@@ -406,6 +424,7 @@ describe("useCommGraphTimelineProjection", () => {
       {
         nodes: senders.map((id) => botNode(id, 5_000)),
         namedOnlyIds: new Set(senders),
+        foreignEndOf: NO_FOREIGN_END,
       },
     );
 
@@ -438,10 +457,9 @@ describe("useCommGraphTimelineProjection", () => {
       events: EVENTS,
       position: commGraphCursorForEvent(EVENTS[1]),
     });
-    const view = renderHook(
-      (held) => useCommGraphTimelineProjection(EPIC, held, AGENTS),
-      { initialProps: ready },
-    );
+    const view = renderHook((held) => useCommGraphPicture(EPIC, held, AGENTS), {
+      initialProps: ready,
+    });
     const lit = view.result.current.pulse;
     expect(lit).toMatchObject({ kind: "edge" });
 
@@ -491,6 +509,7 @@ describe("useCommGraphTimelineProjection", () => {
         botNode("no-creating-message", 1),
       ],
       namedOnlyIds: new Set<string>(),
+      foreignEndOf: NO_FOREIGN_END,
     };
 
     it.each([
@@ -520,4 +539,29 @@ describe("useCommGraphTimelineProjection", () => {
       },
     );
   });
+});
+
+describe("a message with another task's agent of a local agent's id", () => {
+  it.each(PEER_X_EITHER_WAY)(
+    "names and shows the local B alone, $way",
+    ({ foreign }) => {
+      const { message, foreignEndOf } = peerCollision(foreign);
+      const drawn = [message({ id: 1 })];
+
+      expect([...commGraphNamedAgentIds(drawn, foreignEndOf)]).toEqual(["B"]);
+      expect([
+        ...commGraphShownAgentIds({
+          agents: [
+            { id: "X", createdAt: 0 },
+            { id: "B", createdAt: 0 },
+          ],
+          namedOnlyIds: new Set(["X", "B"]),
+          drawn,
+          foreignEndOf,
+          cursor: null,
+          creationCursorByAgentId: new Map(),
+        }),
+      ]).toEqual(["B"]);
+    },
+  );
 });

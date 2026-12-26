@@ -3085,9 +3085,10 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       partitionOfficePopulation({
         agents: officeAgents,
         namedAgentIds:
-          benchNamedAgentIds ?? commGraphNamedAgentIds(placedEvents),
+          benchNamedAgentIds ??
+          commGraphNamedAgentIds(placedEvents, foreignEndOf),
       }),
-    [benchNamedAgentIds, officeAgents, placedEvents],
+    [benchNamedAgentIds, foreignEndOf, officeAgents, placedEvents],
   );
 
   const sceneInput = useMemo<OfficeSceneInput>(
