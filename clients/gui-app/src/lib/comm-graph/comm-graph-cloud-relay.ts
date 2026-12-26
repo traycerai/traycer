@@ -39,6 +39,8 @@ export class CommGraphCloudRelay {
   private reconnectingFailoverTimer: number | null = null;
   private generation = 0;
   private attached = false;
+  /** The last look for a host to ask found every one of them refused. */
+  private noneLeft = false;
 
   constructor(
     epicId: string,
@@ -173,6 +175,7 @@ export class CommGraphCloudRelay {
     this.openNextRelay();
   }
 
+  /** Ends the turn and tells nobody: the owner has its own state to reset first. */
   detach(): void {
     if (!this.attached) return;
     this.attached = false;
@@ -182,7 +185,6 @@ export class CommGraphCloudRelay {
     // retained data as non-live; retries resume only on attach. Feed-health UI
     // gates on isAttached(), so detaching does not claim an active retry.
     this.relayStatus = "reconnecting";
-    this.onChange();
   }
 
   redialHosts(hostIds: ReadonlyArray<string>): void {
@@ -212,9 +214,7 @@ export class CommGraphCloudRelay {
 
   /** Every host has been asked, and none is left to ask. */
   isExhausted(): boolean {
-    return (
-      this.attached && this.relayHostId === null && this.relayHostIds.length > 0
-    );
+    return this.attached && this.noneLeft;
   }
 
   /** Every host has said that it does not serve the feed. */
@@ -258,6 +258,7 @@ export class CommGraphCloudRelay {
     const hostId = this.relayHostIds.find(
       (candidate) => !this.rejectedRelayHostIds.has(candidate),
     );
+    this.noneLeft = hostId === undefined && this.relayHostIds.length > 0;
     if (hostId === undefined) {
       this.onChange();
       return;

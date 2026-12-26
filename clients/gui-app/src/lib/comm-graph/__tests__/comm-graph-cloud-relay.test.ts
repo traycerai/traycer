@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { armEvent } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import {
   CommGraphCloudRelay,
@@ -13,6 +13,8 @@ interface RecordedRelay {
   readonly relay: CommGraphCloudRelay;
   readonly turns: CommGraphRelayTurn[];
   readonly closedHostIds: string[];
+  /** What `isExhausted()` answered each time a stream was closed. */
+  readonly exhaustedAtClose: boolean[];
   /** What `isExhausted()` answered each time the change callback was told. */
   readonly exhaustedAtChange: boolean[];
 }
@@ -20,6 +22,7 @@ interface RecordedRelay {
 function recordedRelay(): RecordedRelay {
   const turns: CommGraphRelayTurn[] = [];
   const closedHostIds: string[] = [];
+  const exhaustedAtClose: boolean[] = [];
   const exhaustedAtChange: boolean[] = [];
   const relay: CommGraphCloudRelay = new CommGraphCloudRelay(
     "epic-1",
@@ -28,6 +31,7 @@ function recordedRelay(): RecordedRelay {
       return {
         close: () => {
           closedHostIds.push(turn.hostId);
+          exhaustedAtClose.push(relay.isExhausted());
         },
       };
     },
@@ -35,10 +39,20 @@ function recordedRelay(): RecordedRelay {
       exhaustedAtChange.push(relay.isExhausted());
     },
   );
-  return { relay, turns, closedHostIds, exhaustedAtChange };
+  return {
+    relay,
+    turns,
+    closedHostIds,
+    exhaustedAtClose,
+    exhaustedAtChange,
+  };
 }
 
 describe("CommGraphCloudRelay", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it.each(["unsupported", "unreachable"] as const)(
     "does not hear %s from a turn that is over",
     (status) => {
@@ -104,10 +118,43 @@ describe("CommGraphCloudRelay", () => {
     relay.setRelayHostIds(["relay-a"]);
     expect(relay.isUnsupported()).toBe(false);
   });
+
+  it("is not exhausted while a redialled host's stream is closing", () => {
+    const { relay, turns, closedHostIds, exhaustedAtClose } = recordedRelay();
+    relay.setRelayHostIds(["relay-a", "relay-b"]);
+    relay.attach();
+
+    relay.redialHosts(["relay-a"]);
+
+    expect(closedHostIds).toEqual(["relay-a"]);
+    expect(exhaustedAtClose).toEqual([false]);
+    expect(relay.getRelayHostId()).toBe("relay-a");
+    expect(turns.map((turn) => turn.hostId)).toEqual(["relay-a", "relay-a"]);
+  });
+
+  it("is not exhausted while a stream that stayed reconnecting is closing", () => {
+    vi.useFakeTimers();
+    const { relay, turns, closedHostIds, exhaustedAtClose } = recordedRelay();
+    relay.setRelayHostIds(["relay-a", "relay-b"]);
+    relay.attach();
+    turns[0].report("unreachable");
+    turns[1].report("reconnecting");
+
+    vi.advanceTimersByTime(15_000);
+
+    expect(closedHostIds).toEqual(["relay-a", "relay-b"]);
+    expect(exhaustedAtClose).toEqual([false, false]);
+    expect(relay.getRelayHostId()).toBe("relay-a");
+    expect(turns.map((turn) => turn.hostId)).toEqual([
+      "relay-a",
+      "relay-b",
+      "relay-a",
+    ]);
+  });
 });
 
-describe("CommGraphCloudSubscriptionManager and a relay that gave way", () => {
-  it("takes nothing more from it", () => {
+describe("CommGraphCloudSubscriptionManager and its relay", () => {
+  it("takes nothing more from a relay that gave way", () => {
     const requests: CommGraphCloudSubscriptionRequest[] = [];
     const manager = new CommGraphCloudSubscriptionManager(
       "epic-1",
@@ -145,5 +192,37 @@ describe("CommGraphCloudSubscriptionManager and a relay that gave way", () => {
       ingestVersion: 10,
       eventId: "event-10",
     });
+  });
+
+  it("still says history is caught up while detach closes the stream, and not afterwards", () => {
+    const requests: CommGraphCloudSubscriptionRequest[] = [];
+    const caughtUpAtClose: boolean[] = [];
+    const manager: CommGraphCloudSubscriptionManager =
+      new CommGraphCloudSubscriptionManager(
+        "epic-1",
+        (request) => {
+          requests.push(request);
+          return {
+            close: () => {
+              caughtUpAtClose.push(manager.isInitialHistoryCaughtUp());
+            },
+          };
+        },
+        () => undefined,
+        0,
+      );
+    manager.setRelayHostIds(["relay-a"]);
+    manager.attach();
+    const { handlers } = requests[0];
+    handlers.onAvailability("available");
+    handlers.onSnapshot([armEvent("event-10", 10)], 10, null);
+    handlers.onCaughtUp({ ingestVersion: 10, eventId: "event-10" }, 10);
+    expect(manager.isInitialHistoryCaughtUp()).toBe(true);
+
+    manager.detach();
+
+    expect(caughtUpAtClose).toEqual([true]);
+    expect(manager.isInitialHistoryCaughtUp()).toBe(false);
+    expect(manager.getSnapshot().initialHistoryCaughtUp).toBe(false);
   });
 });

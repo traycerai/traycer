@@ -141,6 +141,7 @@ export class CommGraphCloudSubscriptionManager {
 
   detach(): void {
     if (!this.relay.isAttached()) return;
+    this.relay.detach();
     // A later attach opens a new stream whose first snapshot is backlog learned
     // while this surface was absent. Retain rows/cursor, but start a fresh
     // arrival boundary so that backlog cannot pulse as live activity.
@@ -148,7 +149,7 @@ export class CommGraphCloudSubscriptionManager {
     this.historyBoundaryInitialized = false;
     this.historyCaughtUp = false;
     this.lastArrival = null;
-    this.relay.detach();
+    this.commit();
   }
 
   redialHosts(hostIds: ReadonlyArray<string>): void {
