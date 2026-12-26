@@ -1197,6 +1197,9 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     expect(answer).toEqual({
       complete: false,
       deletedIds: new Set([SUBTREE_CHILD_ID]),
+      error: new Error(
+        "Deleted 0 of 2 agents; stopped at “Child chat”: Deletion was requested on its host and is not confirmed yet.",
+      ),
     });
     expect(fixture.deleteChatCalls).toEqual([
       {
