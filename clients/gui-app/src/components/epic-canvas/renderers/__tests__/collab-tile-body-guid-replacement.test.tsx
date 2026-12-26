@@ -870,8 +870,7 @@ describe("refused old-GUID body updates across a refresh", () => {
 
     await waitFor(() => {
       expect(editorParagraphTexts(currentEditor())).toEqual([
-        "server base",
-        "base refused accepted",
+        "server base refused accepted",
       ]);
     });
     expect(currentEditor()).not.toBe(editor);
@@ -896,10 +895,9 @@ describe("refused old-GUID body updates across a refresh", () => {
     );
     expect(afterAck.match(/refused/g)).toHaveLength(1);
     expect(afterAck.match(/accepted/g)).toHaveLength(1);
-    expect(afterAck).toContain("base refused accepted");
+    expect(afterAck).toContain("server base refused accepted");
     expect(editorParagraphTexts(currentEditor())).toEqual([
-      "server base",
-      "base refused accepted",
+      "server base refused accepted",
     ]);
   });
 });

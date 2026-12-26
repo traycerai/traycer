@@ -129,7 +129,11 @@ function place(
     {
       previous: new Map(),
       translated: new Map(),
-      unanswered: { all: Y.createDeleteSet(), takenBack: Y.createDeleteSet() },
+      unanswered: {
+        all: Y.createDeleteSet(),
+        skippedDeletes: new Set(),
+        takenBack: Y.createDeleteSet(),
+      },
       client: undefined,
       served: undefined,
     },
@@ -775,6 +779,7 @@ it("keeps the server's line and each unanswered digit without cloning the line",
         translated: previous,
         unanswered: {
           all: Y.createDeleteSet(),
+          skippedDeletes: new Set(),
           takenBack: Y.createDeleteSet(),
         },
         client: undefined,

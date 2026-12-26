@@ -5017,7 +5017,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         artifactParagraphTexts(
           result.getXmlFragment(artifactBodyFragmentName(rig.artifactId)),
         ),
-      ).toEqual(["New Peer Alpha", "Alpha X"]);
+      ).toEqual(["New Peer Alpha X"]);
       deliverArtifactDocAck(
         destinationLane,
         targetEpoch,
