@@ -2943,7 +2943,11 @@ export const updateArtifactShareRequestSchema = lazySchema(() =>
     publicLink: z.enum(["on", "off", "rotate"]).nullable(),
     /** Null changes nothing. */
     commentingEnabled: z.boolean().nullable(),
-    /** Each address not yet invited is sent an email. */
+    /**
+     * Each address not yet invited is sent an email, unless it had one about
+     * this artifact in the last 24 hours or the caller has reached the daily
+     * limit. It is invited either way.
+     */
     addInvites: z.array(z.string()),
     /** Applied before `addInvites`. */
     removeInvites: z.array(z.string()),
@@ -2999,7 +3003,13 @@ export type GetArtifactShareResponse = z.infer<
 
 export const updateArtifactShareResponseSchema = lazySchema(() =>
   z.discriminatedUnion("audience", [
-    personalArtifactShareSchema,
+    personalArtifactShareSchema.extend({
+      /**
+       * How many addresses this change invited without an email because the
+       * caller has reached the daily limit. Absent when the cloud does not say.
+       */
+      invitesNotEmailed: z.number().int().nonnegative().optional(),
+    }),
     z.object({
       audience: z.literal("none"),
       reason: z.enum([
