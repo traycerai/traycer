@@ -19,6 +19,10 @@ import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  drawsChatsAhead,
+  taskAsDrawn,
+} from "@/stores/epics/open-epic/chats-ahead";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import {
@@ -28,6 +32,23 @@ import {
 
 /** What a thread is called until a message names it. */
 export const NEW_THREAD_TITLE = displayTitle("", "thread");
+
+/**
+ * The title of `chat` as a tab of its own is saved under: none while it is
+ * drawn ahead of the task's own list, since a tab's name is kept on this
+ * device. The tab shows the title all the same.
+ */
+export function titleToSave(
+  taskId: string,
+  chat: { readonly id: string; readonly title: string },
+): string {
+  const state = getOpenEpicRegistry().peek(taskId)?.store.getState();
+  return state !== undefined &&
+    drawsChatsAhead(state) &&
+    !Object.hasOwn(state.chats.byId, chat.id)
+    ? ""
+    : chat.title;
+}
 
 /** A task's bot or thread, as a tab is opened for it. */
 export interface TaskChatOpen {
@@ -55,15 +76,15 @@ export function openThread(
 ): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
-  const chats = handle.store.getState().chats.byId;
+  const chats = taskAsDrawn(handle.store.getState()).chats.byId;
   const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : undefined;
   const node = taskChatTileRef({
     taskId,
     chatId,
-    name:
-      chat === undefined || chat.title.length === 0
-        ? NEW_THREAD_TITLE
-        : chat.title,
+    name: displayTitle(
+      chat === undefined ? "" : titleToSave(taskId, chat),
+      "thread",
+    ),
     ownerHostId: chat === undefined ? null : chat.hostId,
     ownerUserId: chat === undefined ? null : chat.userId,
     sessionHostId: handle.hostId,

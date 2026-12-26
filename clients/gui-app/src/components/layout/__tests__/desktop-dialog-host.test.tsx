@@ -723,6 +723,9 @@ function createDirtyEpicHandle(
       });
       chatRecordListAnswerSequence.setState(answerSequence);
     },
+    chatsAhead: null,
+    aloneInTask: false,
+    showChatsAhead: () => undefined,
     applyChatRecordDeltas: () => undefined,
     applyChatRecordRefDeltas: () => undefined,
     refusesChatRow: () => false,

@@ -22,6 +22,7 @@ import {
   type ComposerWebLocks,
 } from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import type { ChatAccessWait } from "@/stores/chats/chat-access-wait";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
 const answers = vi.hoisted(() => ({
@@ -519,6 +520,7 @@ export function surfaceProps(
         readonly messageInput?: boolean;
         readonly pendingInterview?: PendingInterviewView | null;
         readonly isCopy?: boolean;
+        readonly awaitsAccess?: ChatAccessWait;
       }
     | undefined,
 ): SurfaceProps {
@@ -529,6 +531,7 @@ export function surfaceProps(
     hostId: "host-1",
     runtime: {
       snapshotLoaded,
+      awaitsAccess: options?.awaitsAccess,
     },
     access: {
       isCopy: options?.isCopy ?? false,

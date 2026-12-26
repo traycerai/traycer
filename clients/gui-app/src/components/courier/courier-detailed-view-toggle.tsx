@@ -382,6 +382,7 @@ function ViewEye(props: {
           size="icon-pill"
           aria-label={detailed ? "Leave detailed view" : "Detailed view"}
           aria-pressed={detailed}
+          data-before-access=""
           data-testid="courier-detailed-view-toggle"
           onPointerDown={(event) => {
             pressedBy.current = event.pointerType;

@@ -104,6 +104,8 @@ import {
 } from "./chat-record-evictions";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
 import { isChatVisibleToUser } from "./projection-helpers";
+import type { OpenChatRows } from "@/providers/open-chat-rows-context";
+import { createChatsAhead, type ChatsAheadSource } from "./chats-ahead";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -609,6 +611,20 @@ export interface OpenEpicState {
   readonly chatRecordListReaders: number;
   /** The chat list exhausted its retries; cleared by its next settled answer. */
   readonly chatRecordListFailed: boolean;
+  /**
+   * The task's chats as the streams of its drawn chats brought them ahead of
+   * that list, in the order they came. The first is drawn (`useChatsAhead`);
+   * whatever acts on a chat reads {@link chats}, which lacks them. `null` once
+   * the list has settled, or the task or its viewer has gone: this session then
+   * takes none any more.
+   */
+  readonly chatsAhead: ReadonlyArray<OpenChatRows> | null;
+  /**
+   * Whether the computer says, with chats it brought that way, that nobody else
+   * and no other computer has a part in the task. It holds beyond the task's
+   * list, for as long as one of their streams still says so.
+   */
+  readonly aloneInTask: boolean;
   /** Opaque revision observed on this session host's latest record-list answer. */
   readonly chatPublicationRedirectRevision: string | null;
   /** Null only before this viewer's first terminal record-list result. */
@@ -1039,6 +1055,8 @@ export interface OpenEpicState {
    * session; every accepted row write advances it.
    */
   peekChatIngestSeq: () => number;
+  /** Adds to {@link OpenEpicState.chatsAhead} until `source` ends them. */
+  showChatsAhead: (ahead: OpenChatRows, source: ChatsAheadSource) => void;
   /** Marks the record list authoritative after success or unsupported. */
   markChatRecordListAuthoritative: () => void;
   setChatRecordListFailed: (failed: boolean) => void;
@@ -2473,9 +2491,15 @@ export function createOpenEpicStore(
     }
   }
 
+  const chatsAhead = createChatsAhead(
+    () => storeApi?.getState() ?? { chatsAhead: null, aloneInTask: false },
+    (next) => storeApi?.setState(next),
+  );
+
   function endSession(reason: string): void {
     if (sessionEndedReason !== null) return;
     sessionEndedReason = reason;
+    chatsAhead.close();
     heldBodyCarryAttempts.clear();
     writeReservations.clear();
     pendingReplacementAdoptions.clear();
@@ -7552,6 +7576,11 @@ export function createOpenEpicStore(
           evictedChatIds: EMPTY_EVICTED_CHAT_IDS,
           chatRecordListReaders: 0,
           chatRecordListFailed: false,
+          chatsAhead: [],
+          aloneInTask: false,
+          showChatsAhead: (ahead, source) => {
+            chatsAhead.show(ahead, source);
+          },
           chatPublicationRedirectRevision: null,
           chatPublicationRedirectRevisionSupported: null,
           chatPublicationTargetCoverage: [],
@@ -8551,6 +8580,19 @@ export function createOpenEpicStore(
             runtime.command({ kind: "observe-lane-pins", payload: evidence });
           },
         });
+  // What draws them has left them already: it asks the same state.
+  const unsubscribeChatsAhead = store.subscribe((state) => {
+    if (
+      state.chatRecordListFailed ||
+      state.accessLost ||
+      state.epicDeleted !== null
+    ) {
+      unsubscribeChatsAhead();
+      chatsAhead.close();
+    } else if (state.chatRecordListAuthoritative) {
+      chatsAhead.settle();
+    }
+  });
   // The arm decides where records come from and which pins are held for them.
   unsubscribeInstalledArm = store.subscribe((state, previous) => {
     if (disposed || state.installedArm === previous.installedArm) return;
@@ -8563,6 +8605,7 @@ export function createOpenEpicStore(
     lastExternalViewer = nextUserId;
     externalViewerEpoch += 1;
     externalFactsTrusted = false;
+    chatsAhead.close();
     const current = store.getState();
     store.setState({
       chats: withoutExternalFacts(current.chats),

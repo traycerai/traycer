@@ -129,6 +129,7 @@ function FencedCodeBlock({
           type="button"
           onClick={handleCopy}
           aria-label={copied ? "Copied" : "Copy code"}
+          data-before-access=""
           className={cn(
             "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
             "text-muted-foreground/70 transition-all",

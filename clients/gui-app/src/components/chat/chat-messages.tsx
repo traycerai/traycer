@@ -463,6 +463,11 @@ interface ChatMessagesProps {
   /** A jump addressed to this tile can still be waiting for its own row. */
   transcriptJumpPending?: boolean;
   /**
+   * The rows are here ahead of the chat's first snapshot, while its host asks
+   * whether the reader may open the chat. Find then looks in these rows alone.
+   */
+  awaitsAccess?: boolean;
+  /**
    * `ChatSessionState.requestFindReadOrdinal` - names (or clears, with `null`)
    * the one row chat find needs hydrated to confirm an index hit. Required
    * hydration, never a viewport move.
@@ -10463,7 +10468,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               </div>
             </LayoutClusterContextMenu>
           </OpenSubagentAsChatContext.Provider>
-          {hostId !== null && transcriptWindow !== null ? (
+          {hostId !== null &&
+          transcriptWindow !== null &&
+          props.awaitsAccess !== true ? (
             <>
               <ChatFindIndexSource
                 hostId={props.readerSession?.servingHostId ?? hostId}

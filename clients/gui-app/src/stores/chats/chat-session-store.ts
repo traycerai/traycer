@@ -275,6 +275,13 @@ import {
   type OwnedChatTranscriptViews,
   type TranscriptWindowStore,
 } from "@/stores/chats/chat-transcript-views";
+import {
+  openingTranscriptOf,
+  openingWithRows,
+  sessionWithoutOpening,
+  type ChatOpeningTranscript,
+  type OpeningTaskChats,
+} from "@/stores/chats/opening-transcript";
 import { transcriptWindowCallbacks } from "@/stores/chats/transcript-window-callbacks";
 import {
   RANGE_RECORD_CACHE_MAX_BYTES,
@@ -2223,6 +2230,15 @@ export interface ChatSessionState {
    * `null` off the windowed line, where each is still derived locally.
    */
   readonly transcriptDerived: ChatTranscriptDerived | null;
+  /**
+   * A chat that is still opening, sent ahead of its first snapshot
+   * (`chat.subscribe@1.75`) while the host asks whether the reader may open it.
+   * Only to be drawn: nothing may act on it. It goes with the connection that
+   * brought it, so a refusal takes it off the screen.
+   */
+  readonly openingTranscript: ChatOpeningTranscript | null;
+  /** The task's chats that came with it, `null` where none did. */
+  readonly openingTaskChats: OpeningTaskChats | null;
   /**
    * How many files this chat has touched, per the windowed snapshot - what the
    * accumulated-changes panel paints its collapsed header from before any
@@ -8858,6 +8874,7 @@ function buildChatSessionStore(
           settledRestoreCompletions:
             restoreSettlement.settledRestoreCompletions,
           snapshotLoaded: true,
+          openingTranscript: null,
           // The load this session was waiting on has arrived, so whatever it
           // took to get here is no longer evidence of anything - the next
           // stalled load has to accumulate its own. Cleared HERE rather than
@@ -12727,10 +12744,12 @@ function buildChatSessionStore(
         transcript,
       );
       visibleTranscriptRange = range;
+      if (disposed) return;
+      readOpeningRows();
       // Off the windowed line the value is recorded (the line can be
       // negotiated by a later reconnect) but nothing here could mean anything
       // yet.
-      if (!windowedLine || disposed) return;
+      if (!windowedLine) return;
       suppressViewportReadAhead = false;
       // Warm the LRU for what the reader is looking at BEFORE planning. An
       // already-hydrated visible span plans no fetch, so this report is the
@@ -13527,6 +13546,106 @@ function buildChatSessionStore(
       return window.focused === null || window.exchangePeers === peers
         ? window
         : { ...window, exchangePeers: peers };
+    };
+
+    /**
+     * Whether a windowed frame is not this session's to take. `!windowedLine`
+     * covers the downgrade reset in `onSnapshot`: a windowed frame straggling
+     * in after a legacy snapshot has replaced the transcript must not rebuild
+     * windowed state - or worse, republish `messages` from the emptied window
+     * over the legacy transcript.
+     */
+    const offWindowedLine = (frame: {
+      readonly epicId: string;
+      readonly chatId: string;
+    }): boolean =>
+      disposed ||
+      !windowedLine ||
+      !matchesChat(options, frame.epicId, frame.chatId);
+
+    /**
+     * The read out for the rows of `openingTranscript`. One at a time: what
+     * else is on screen is asked for once it is answered.
+     */
+    let openingRead: string | null = null;
+
+    /** It takes the rows sent until the first snapshot, which clears it. */
+    const openingAhead = (): ChatOpeningTranscript | null =>
+      disposed ? null : get().openingTranscript;
+
+    const readOpeningRows = (): void => {
+      const opening = openingAhead();
+      if (opening === null || openingRead !== null || streamClient === null)
+        return;
+      const { transcriptWindow } = opening;
+      const range = planTranscriptHydration(
+        transcriptWindow,
+        visibleTranscriptRange,
+        [],
+      );
+      if (range === null) return;
+      openingRead = uuidv4();
+      streamClient.requestTranscriptRange({
+        requestId: openingRead,
+        epoch: transcriptWindow.epoch,
+        fromOrdinal: range.fromOrdinal,
+        toOrdinal: range.toOrdinal - 1,
+        maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+      });
+    };
+
+    const takeOpeningRows = (
+      take: (window: TranscriptWindow) => TranscriptWindow,
+    ): boolean => {
+      const opening = openingAhead();
+      if (opening === null) return false;
+      const window = take(opening.transcriptWindow);
+      if (window !== opening.transcriptWindow) {
+        set({ openingTranscript: openingWithRows(opening, window) });
+        readOpeningRows();
+      }
+      return true;
+    };
+
+    const takeOpeningRange = ({
+      epicId,
+      chatId,
+      range,
+    }: Parameters<ChatStreamCallbacks["onRange"]>[0]): boolean => {
+      if (
+        openingRead === null ||
+        range.requestId !== openingRead ||
+        !matchesChat(options, epicId, chatId)
+      )
+        return false;
+      openingRead = null;
+      return takeOpeningRows((window) =>
+        applyRangeResponse(window, range, null, null),
+      );
+    };
+
+    /**
+     * The first snapshot finds the rows drawn ahead of it as one after a
+     * reconnect finds those of the last connection: what was read of them
+     * stays, and so does the index until it is sent again.
+     */
+    const adoptOpeningRows = (
+      snapshot: ChatWindowedSnapshotFrame["snapshot"],
+    ): void => {
+      const opening = openingAhead();
+      if (
+        opening === null ||
+        isStaleSnapshotEpoch(
+          opening.transcriptWindow.epoch,
+          snapshot.transcriptEpoch,
+          snapshot.indexRevision,
+        )
+      ) {
+        return;
+      }
+      const { messages, events, transcriptRowContext, transcriptWindow } =
+        opening;
+      set({ messages, events, transcriptRowContext, transcriptWindow });
     };
 
     const seatWindowedSnapshot = (
@@ -15836,6 +15955,7 @@ function buildChatSessionStore(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        adoptOpeningRows(frame.snapshot);
         const { focusedIndex } = frame.snapshot;
         const heldEpoch = heldWindowIn(focusedIndex).epoch;
         if (ignoreSnapshot(frame, heldEpoch)) return;
@@ -16079,17 +16199,13 @@ function buildChatSessionStore(
         requestPlannedHydration();
       },
       onSkeletonChunk: (frame) => {
-        // `!windowedLine` covers the downgrade reset in `onSnapshot` above: a
-        // windowed frame straggling in after a legacy snapshot has replaced
-        // the transcript must not rebuild windowed state - or worse, republish
-        // `messages` from the emptied window over the legacy transcript.
         if (
-          disposed ||
-          !windowedLine ||
-          !matchesChat(options, frame.epicId, frame.chatId)
+          matchesChat(options, frame.epicId, frame.chatId) &&
+          takeOpeningRows((window) => applySkeletonChunk(window, frame.chunk))
         ) {
           return;
         }
+        if (offWindowedLine(frame)) return;
         // Can DROP bodies, not just add entries: this is where a tail seated
         // with no ids to check against finally meets the rows it claimed.
         //
@@ -16137,14 +16253,7 @@ function buildChatSessionStore(
         requestPlannedHydration();
       },
       onIndexChanged: (frame) => {
-        // Same downgrade guard as `onSkeletonChunk`.
-        if (
-          disposed ||
-          !windowedLine ||
-          !matchesChat(options, frame.epicId, frame.chatId)
-        ) {
-          return;
-        }
+        if (offWindowedLine(frame)) return;
         const activeTurnId = writingTurnId();
         // The streaming turn's own index echo supersedes nothing: the deltas
         // that produced it have already rewritten the held records, so an
@@ -16259,14 +16368,7 @@ function buildChatSessionStore(
         requestPlannedHydration();
       },
       onRange: (incoming) => {
-        // Same downgrade guard as `onSkeletonChunk`.
-        if (
-          disposed ||
-          !windowedLine ||
-          !matchesChat(options, incoming.epicId, incoming.chatId)
-        ) {
-          return;
-        }
+        if (takeOpeningRange(incoming) || offWindowedLine(incoming)) return;
         const complete = admitRangeAnswer(incoming.range);
         if (complete === null) return;
         rangeAnswerCharging = true;
@@ -16403,20 +16505,58 @@ function buildChatSessionStore(
         indexToAsk() === "focused"
           ? { ruleVersion: BOTS_VIEW_RULE_VERSION }
           : null,
+      openingTranscript: {
+        // The first subscribe asks from inside the store's own initializer (see
+        // `readSkeletonResume`), when there is nothing on screen either.
+        wanted: () =>
+          !disposed &&
+          expectedPoolOwner === null &&
+          !(storeReady && get().snapshotLoaded),
+        onFrame: (frame) => {
+          if (
+            disposed ||
+            get().snapshotLoaded ||
+            !matchesChat(options, frame.epicId, frame.chatId)
+          ) {
+            return;
+          }
+          openingRead = null;
+          set({
+            openingTranscript: openingTranscriptOf(frame, {
+              personWrite: personWriteOf(frame),
+              ...accessPublicationFromSnapshot(frame),
+            }),
+            openingTaskChats: { rows: frame.taskChats, word: "open" },
+            ...nextSnapshotHistory(frame),
+          });
+        },
+        onState: (frame) => {
+          if (disposed || !matchesChat(options, frame.epicId, frame.chatId))
+            return;
+          if (frame.state === "ended") {
+            set((state) => sessionWithoutOpening(state, options.chatId));
+            return;
+          }
+          const opening = openingAhead();
+          set(({ openingTaskChats }) => ({
+            openingTaskChats:
+              openingTaskChats === null
+                ? null
+                : { ...openingTaskChats, word: "frozen" },
+            ...(opening === null
+              ? {}
+              : { openingTranscript: { ...opening, frozen: true } }),
+          }));
+        },
+      },
       onAccumulatedChanges: (frame) => {
-        // Same downgrade guard as `onSkeletonChunk`, and it is not symmetry
-        // for its own sake: `onSnapshot` clears the summaries when it falls
-        // back to the legacy line, where `accumulatedFileChanges` is the
-        // authoritative set - and nothing clears them a second time. A
-        // straggling chunk repopulating them here leaves the panel serving
-        // rows from an abandoned windowed epoch for the life of the session.
-        if (
-          disposed ||
-          !windowedLine ||
-          !matchesChat(options, frame.epicId, frame.chatId)
-        ) {
-          return;
-        }
+        // The downgrade guard is not symmetry for its own sake here:
+        // `onSnapshot` clears the summaries when it falls back to the legacy
+        // line, where `accumulatedFileChanges` is the authoritative set - and
+        // nothing clears them a second time. A straggling chunk repopulating
+        // them here leaves the panel serving rows from an abandoned windowed
+        // epoch for the life of the session.
+        if (offWindowedLine(frame)) return;
         // The summaries are the ONE windowed stream whose chunks do not pass
         // through a function that holds the epoch - `applySkeletonChunk` and
         // `applyRangeResponse` both open with this comparison, and both can
@@ -18025,6 +18165,9 @@ function buildChatSessionStore(
           return {
             connectionStatus: status,
             ...resetHistoryRetry,
+            ...(lostConnection
+              ? sessionWithoutOpening(state, options.chatId)
+              : {}),
             snapshotLoaded: poolBuildFailed ? false : state.snapshotLoaded,
             ...turn,
             retirementHold: status === "closed" ? null : state.retirementHold,
@@ -18268,6 +18411,17 @@ function buildChatSessionStore(
           streamGuard.isCurrent(streamGeneration)
             ? (callbacks.readFocusedIndex?.() ?? null)
             : null,
+        openingTranscript: {
+          wanted: () =>
+            streamGuard.isCurrent(streamGeneration) &&
+            callbacks.openingTranscript?.wanted() === true,
+          onFrame: guarded((frame) =>
+            callbacks.openingTranscript?.onFrame(frame),
+          ),
+          onState: guarded((frame) =>
+            callbacks.openingTranscript?.onState(frame),
+          ),
+        },
         onActionAck: guarded(callbacks.onActionAck),
         onMessageAccepted: guarded((frame) => {
           transcripts?.acceptMessage(frame);
@@ -18427,6 +18581,13 @@ function buildChatSessionStore(
         poolCopyRefusal: null,
         poolStreamHandshake: handshake ?? null,
         snapshotLoaded: keepTranscript && prior.snapshotLoaded,
+        ...sessionWithoutOpening(
+          {
+            snapshotLoaded: keepTranscript && prior.snapshotLoaded,
+            openingTaskChats: prior.openingTaskChats,
+          },
+          options.chatId,
+        ),
         poolSnapshotSubscriptionId: null,
         poolChatIdentityMismatch: false,
         // A LATER pre-snapshot wait begins here, and the tile's anchor
@@ -18617,6 +18778,8 @@ function buildChatSessionStore(
       accumulatedFileChanges: [],
       transcriptWindow: emptyTranscriptWindow(),
       transcriptDerived: null,
+      openingTranscript: null,
+      openingTaskChats: null,
       accumulatedFileChangeCount: 0,
       coldRewrittenMessageIds: EMPTY_COLD_REWRITTEN_IDS,
       jumpTargetOrdinal: null,
@@ -20772,6 +20935,8 @@ function buildChatSessionStore(
           queuePauseReasonProtocolSupported: null,
           managedCommandsOpenOnly: null,
           historyFactProtocolSupported: null,
+          openingTranscript: null,
+          openingTaskChats: null,
         });
       },
     };

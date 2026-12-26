@@ -61,6 +61,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { displayTitle } from "@/lib/display-title";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { managedCommandTitle } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandOnHost } from "@/stores/managed-commands/managed-commands-for-chat";
@@ -3252,7 +3253,7 @@ function liveEpicNodeArchivedFromHandle(
   nodeId: string,
 ): boolean {
   if (handle === null) return false;
-  const state = handle.store.getState();
+  const state = taskAsDrawn(handle.store.getState());
   if (Object.hasOwn(state.chats.byId, nodeId)) {
     return state.chats.byId[nodeId].archivedAt !== null;
   }

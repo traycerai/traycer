@@ -26,7 +26,11 @@ import {
 } from "@/components/notifications/notification-indicator-context";
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import {
+  taskChatTileRef,
+  titleToSave,
+} from "@/lib/bots-in-tasks/open-task-pane";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import {
@@ -186,7 +190,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
         return true;
       }
       if (handle === null) return false;
-      const state = handle.store.getState();
+      const state = taskAsDrawn(handle.store.getState());
       let node;
       if (item.kind === "artifact") {
         const artifact = state.artifacts.byId[id];
@@ -209,7 +213,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
         node = taskChatTileRef({
           taskId: epicId,
           chatId: id,
-          name: chat.title,
+          name: titleToSave(epicId, chat),
           ownerHostId: chat.hostId,
           ownerUserId: chat.userId,
           sessionHostId: handle.hostId,
