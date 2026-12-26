@@ -68,7 +68,7 @@ export function FirstLandingWait() {
         mobile ? "h-full pt-[calc(var(--spacing)*11+1px)]" : "h-full pt-10"
       }
     >
-      <ChatWaitLine chat={null} engaged />
+      <ChatWaitLine />
     </div>
   );
 }

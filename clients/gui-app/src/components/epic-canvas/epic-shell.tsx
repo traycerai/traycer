@@ -370,7 +370,7 @@ function EpicShellFallback(props: {
   const landing = useFirstLanding();
   const active = useEpicSurfaceActive();
   // Once the saved tabs have appeared, closing the last one must not
-  // take the task back to the launch animation.
+  // take the task back to its first loading line.
   const hasTabs = useEpicCanvasStore((state) => {
     const canvas = state.canvasByTabId[props.tabId];
     return !!canvas?.root && Object.keys(canvas.tilesByInstanceId).length > 0;
