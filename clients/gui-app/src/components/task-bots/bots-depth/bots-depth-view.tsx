@@ -32,6 +32,7 @@ import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import {
   depthLane,
   depthRows,
@@ -185,6 +186,7 @@ function BotsDepthBody(props: {
             {rows.map((row) => (
               <FrontRow
                 key={row.id}
+                epicId={epicId}
                 row={row}
                 selected={row.id === selectedId}
                 dimmed={selected !== null && !openIds.has(row.id)}
@@ -333,6 +335,7 @@ function RowLane(props: {
 
 /** One row of the front face: a bot's or a thread's, as the panel draws it. */
 function FrontRow(props: {
+  readonly epicId: string;
   readonly row: DepthRow;
   readonly selected: boolean;
   readonly dimmed: boolean;
@@ -374,7 +377,7 @@ function FrontRow(props: {
         onClick={props.onSelect}
       >
         {row.thread === null ? (
-          <BotRowBody row={row} />
+          <BotRowBody row={row} epicId={props.epicId} />
         ) : (
           <ThreadRowBody row={row} thread={row.thread} />
         )}
@@ -383,9 +386,13 @@ function FrontRow(props: {
   );
 }
 
-function BotRowBody(props: { readonly row: DepthRow }): ReactNode {
+function BotRowBody(props: {
+  readonly row: DepthRow;
+  readonly epicId: string;
+}): ReactNode {
   const { bot } = props.row;
   const now = useSampledNow();
+  const pausedService = usePausedService(props.epicId, bot.chat.id);
   return (
     <>
       <BotMascot
@@ -401,6 +408,7 @@ function BotRowBody(props: { readonly row: DepthRow }): ReactNode {
         <BotStateMarks
           state={bot.state}
           activity={botActivityParts(bot.state, bot.chat, false, now)}
+          pausedService={pausedService}
           className="pointer-events-none"
         />
       </span>
