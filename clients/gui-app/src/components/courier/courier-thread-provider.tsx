@@ -298,7 +298,9 @@ export function DetailedUnreadReport(props: {
         continue;
       }
       const model = byId.get(row.model.id);
-      if (model) projected.push({ ...row, model });
+      // The parts were cut from the whole turn, not from what Focused shows of
+      // it, so each of them reads all of that.
+      if (model) projected.push({ ...row, part: null, model });
     }
     return courierThreadMarks(projected, {
       now: unseen.upTo,

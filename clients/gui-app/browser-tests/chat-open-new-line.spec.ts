@@ -724,6 +724,17 @@ test("an unknown host answer keeps the loaded count and its plus sign", async ({
   await expectChipCountsLoaded(page, { first: 50, last: 499 });
 });
 
+test("Detailed counts the loaded replies of turns it draws in parts", async ({
+  page,
+}) => {
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=detailed&turns=5&exactUnread=1&holdUnread=1&botSends=6&botTurnSends=2&botWork=4&unseenSends=4&tailBytes=200000`,
+  );
+  // Four turns of two sends each.
+  await expect(chip(page)).toHaveText("8 new");
+  await expect(page.locator('[data-row-key*="#"]')).not.toHaveCount(0);
+});
+
 test("switching views before the answer keeps the opening receipt", async ({
   page,
 }) => {
