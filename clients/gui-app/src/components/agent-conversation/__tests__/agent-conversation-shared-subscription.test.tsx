@@ -39,7 +39,8 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => ({
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => ({
-    requestWithSignal: () => Promise.reject(new Error("pair read unavailable")),
+    requestWithSignal: () =>
+      Promise.resolve({ result: "unavailable", reason: "server-unsupported" }),
   }),
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({

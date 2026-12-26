@@ -17,9 +17,9 @@ import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierRowAuthorsContext } from "@/components/courier/courier-thread-context";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import { useCommGraphReadRelay } from "@/components/epic-canvas/comm-graph/use-comm-graph-read-relay";
 import {
   useCommGraphComposition,
-  useCommGraphRelayHostIds,
   type CommGraphHistoryState,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
@@ -101,23 +101,6 @@ export function AgentConversationTile(props: {
   const fallBack = useCallback(() => {
     setFeedOnly(true);
   }, []);
-  const body = feedOnly ? (
-    <FeedConversationBody
-      node={node}
-      sides={sides}
-      active={active}
-      visible={shown}
-    />
-  ) : (
-    <PairConversationGate
-      node={node}
-      sides={sides}
-      sidesKey={sidesKey}
-      active={active}
-      visible={shown}
-      onFallback={fallBack}
-    />
-  );
   // One tree whether or not a side has gone, so the list underneath keeps its
   // place when the notice appears: the messages stay, since the log still
   // holds them, and a quiet line above says a side has gone, with Close.
@@ -130,72 +113,27 @@ export function AgentConversationTile(props: {
           }}
         />
       ) : null}
-      <div className="flex min-h-0 flex-1 flex-col">{body}</div>
+      <div className="flex min-h-0 flex-1 flex-col">
+        {feedOnly ? (
+          <FeedConversationBody
+            node={node}
+            sides={sides}
+            active={active}
+            visible={shown}
+          />
+        ) : (
+          <PairConversationBody
+            // A side that changes (a thread found later) starts the read again.
+            key={sidesKey}
+            node={node}
+            sides={sides}
+            active={active}
+            visible={shown}
+            onFallback={fallBack}
+          />
+        )}
+      </div>
     </div>
-  );
-}
-
-/**
- * Whether the pair read can be asked yet: it needs a cloud verdict and a
- * host to relay through. Until both exist the whole-feed body says where the
- * conversation stands; once they do, the pair body reads it. Leaves the tree
- * when the tab falls back for good, so a fallen-back tab watches the relays
- * once, in the whole-feed body.
- */
-function PairConversationGate(props: {
-  readonly node: AgentConversationTileRef;
-  readonly sides: AgentConversationSides;
-  readonly sidesKey: string;
-  readonly active: boolean;
-  readonly visible: boolean;
-  readonly onFallback: () => void;
-}): ReactNode {
-  const { node, sides, sidesKey, active, visible, onFallback } = props;
-  const { hostIds } = useCommGraphAgents(false);
-  const tabHostId = useEpicSessionHostId();
-  const { relayHostIds, directory } = useCommGraphRelayHostIds(
-    hostIds,
-    tabHostId,
-  );
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const noRelay = directory !== undefined && relayHostIds.length === 0;
-  const pairPossible = cloudAuthorized && !noRelay;
-  // Before the paged read first runs, a missing verdict or relay only waits
-  // (a tab opened during sign-in, or before the task's hosts are known, still
-  // gets the paged read). It has run once it had a relay to page through;
-  // after that, losing either is a fallback like any other: the tab stays on
-  // the whole-feed view for its life rather than remount the paged body later.
-  const [pairStarted, setPairStarted] = useState(false);
-  if (cloudAuthorized && relayHostIds.length > 0 && !pairStarted) {
-    setPairStarted(true);
-  }
-  const lostAfterStart = pairStarted && !pairPossible;
-  useEffect(() => {
-    if (lostAfterStart) onFallback();
-  }, [lostAfterStart, onFallback]);
-  if (!pairPossible) {
-    return (
-      <FeedConversationBody
-        node={node}
-        sides={sides}
-        active={active}
-        visible={visible}
-      />
-    );
-  }
-  return (
-    <PairConversationBody
-      // A side that changes (a thread found later) starts the read again.
-      key={sidesKey}
-      node={node}
-      sides={sides}
-      relayHostId={relayHostIds[0] ?? null}
-      active={active}
-      visible={visible}
-      onFallback={onFallback}
-    />
   );
 }
 
@@ -209,12 +147,19 @@ function PairConversationGate(props: {
 function PairConversationBody(props: {
   readonly node: AgentConversationTileRef;
   readonly sides: AgentConversationSides;
-  readonly relayHostId: string | null;
   readonly active: boolean;
   readonly visible: boolean;
   readonly onFallback: () => void;
 }): ReactNode {
-  const { node, sides, relayHostId, active, visible, onFallback } = props;
+  const { node, sides, active, visible, onFallback } = props;
+  const { hostIds } = useCommGraphAgents(false);
+  const relay = useCommGraphReadRelay(hostIds, useEpicSessionHostId());
+  // The cloud answers only a session it still vouches for, and the host that
+  // relays the read does not know the app's verdict.
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const relayHostId = cloudAuthorized ? relay.relayHostId : null;
   const relayClient = useHostClientForHostId(relayHostId);
   const openTransport = useDurableStreamTransportFactory();
   const openerOverride = getCommGraphCloudSubscriptionOpenerOverride();
@@ -227,6 +172,7 @@ function PairConversationBody(props: {
     epicId: node.epicId,
     sides,
     relayHostId,
+    rejectRelay: relay.reject,
     // A null relay must not fall through to the tab's own host client.
     client: relayHostId === null ? null : relayClient,
     opener,
@@ -290,12 +236,13 @@ function PairConversationBody(props: {
     }),
     [loadingOlder],
   );
-  // Empty is only a fact once the pair's first message and every arm are in.
-  const history: CommGraphHistoryState =
-    pair.status === "ready" &&
-    (conversation.rows.length > 0 || (reachedStart && arm.historySettled))
-      ? "complete"
-      : "loading";
+  const history = pairHistoryState({
+    undeliverable: !cloudAuthorized || relay.missing || relay.failed,
+    // Empty is only a fact once the pair's first message and every arm are in.
+    settled:
+      pair.status === "ready" &&
+      (conversation.rows.length > 0 || (reachedStart && arm.historySettled)),
+  });
   return (
     <AgentConversationView
       node={node}
@@ -304,10 +251,19 @@ function PairConversationBody(props: {
       visible={visible}
       conversation={conversation}
       history={history}
+      onRetry={relay.failed ? relay.retry : null}
       landing={landing}
       older={older}
     />
   );
+}
+
+function pairHistoryState(input: {
+  readonly undeliverable: boolean;
+  readonly settled: boolean;
+}): CommGraphHistoryState {
+  if (input.undeliverable) return "unavailable";
+  return input.settled ? "complete" : "loading";
 }
 
 /**
@@ -366,6 +322,7 @@ function FeedConversationBody(props: {
       visible={visible}
       conversation={conversation}
       history={history}
+      onRetry={null}
       landing={landing}
       older={null}
     />
@@ -466,6 +423,8 @@ export function AgentConversationView(props: {
   readonly visible: boolean;
   readonly conversation: AgentConversation;
   readonly history: CommGraphHistoryState;
+  /** Asks again for messages nothing else will ask for, or `null`. */
+  readonly onRetry: (() => void) | null;
   readonly landing: AgentConversationLanding;
   /** Older pages of a paged conversation, or `null` when all of it is read. */
   readonly older: AgentConversationOlderPages | null;
@@ -488,6 +447,7 @@ export function AgentConversationView(props: {
       </div>
       <HistoryNotice
         history={history}
+        onRetry={props.onRetry}
         empty={conversation.rows.length === 0}
         visible={props.visible}
       />
@@ -560,10 +520,11 @@ const HISTORY_NOTICE: Readonly<Record<CommGraphHistoryState, string>> = {
  */
 function HistoryNotice(props: {
   readonly history: CommGraphHistoryState;
+  readonly onRetry: (() => void) | null;
   readonly empty: boolean;
   readonly visible: boolean;
 }): ReactNode {
-  const { history, empty, visible } = props;
+  const { history, onRetry, empty, visible } = props;
   const silent = history === "complete" && !empty;
   return (
     <div
@@ -572,15 +533,21 @@ function HistoryNotice(props: {
       className="shrink-0"
     >
       {silent ? null : (
-        <p
-          data-testid="agent-conversation-notice"
+        <div
           className={cn(
-            "m-0 text-center text-muted-foreground",
-            empty ? "p-6 text-ui-sm" : "py-1 text-ui-xs",
+            "flex flex-wrap items-center justify-center gap-2 text-center text-muted-foreground",
+            empty ? "p-6 text-ui-sm" : "px-4 py-1 text-ui-xs",
           )}
         >
-          {HISTORY_NOTICE[history]}
-        </p>
+          <p data-testid="agent-conversation-notice" className="m-0">
+            {HISTORY_NOTICE[history]}
+          </p>
+          {onRetry === null ? null : (
+            <Button type="button" variant="outline" size="xs" onClick={onRetry}>
+              Try again
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );

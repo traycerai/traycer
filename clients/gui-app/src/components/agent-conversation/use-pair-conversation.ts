@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  HostRpcError,
+  type ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
@@ -25,9 +29,18 @@ const METHOD = "host.communicationGraph.readPairPage";
 /** One page: what a conversation shows at once, and what scrolling adds. */
 const PAGE_ROWS = 50;
 const PAGE_BYTES = 256 * 1024;
-/** The read's own bound on a side; a larger side reads the whole feed. */
-const MAX_SIDE_CHATS = 32;
-/** Feed states this read does not ride out: the whole-feed reader does. */
+/**
+ * The chat-to-chat combinations one read takes: the cloud serves 64 directed
+ * pairs, and a combination is two of them.
+ */
+const MAX_COMBINATIONS_PER_READ = 32;
+/**
+ * The most reads one conversation is split into, all sent as it opens: ten
+ * chats a side. Past it the cloud would be asked for hundreds of pairs that
+ * mostly never spoke.
+ */
+const MAX_READS = 4;
+/** Feed states its relay does not come back from by itself. */
 const FEED_ENDED: ReadonlySet<CommGraphHostStatus> = new Set([
   "unreachable",
   "failed",
@@ -43,10 +56,11 @@ type PairCursor = HostCommunicationGraphCloudFeedCursor;
 /**
  * Where the pair's history stands:
  *
- * - `loading`: the first page has not come back yet.
+ * - `loading`: the newest messages have not come back yet.
  * - `ready`: the newest messages are in; older ones load on request.
  * - `fallback`: this read cannot serve the conversation, so the tab reads
- *   the task's whole feed as it always has.
+ *   the task's whole feed. The two sides have more chats than `MAX_READS`
+ *   covers, the cloud answered `unavailable`, or the host predates the method.
  */
 export type PairConversationStatus = "loading" | "ready" | "fallback";
 
@@ -61,22 +75,83 @@ export interface PairConversation {
   readonly loadOlder: () => void;
 }
 
+/** One paged read, of the whole conversation or a share of its chats. */
+interface PairRead {
+  readonly sides: { readonly a: string[]; readonly b: string[] };
+  /** Where its next older page ends, `null` once its first message is in. */
+  readonly before: PairCursor | null;
+}
+
 interface PairState {
-  readonly status: PairConversationStatus;
   /** The one store: each message once, by event id, normalized on arrival. */
   readonly events: ReadonlyMap<string, CommGraphEvent>;
-  readonly before: PairCursor | null;
-  readonly reachedStart: boolean;
+  /** `null` until the newest page of every read is in. */
+  readonly reads: ReadonlyArray<PairRead> | null;
   readonly loadingOlder: boolean;
+  readonly fallback: boolean;
 }
 
 const INITIAL: PairState = {
-  status: "loading",
   events: new Map(),
-  before: null,
-  reachedStart: false,
+  reads: null,
   loadingOlder: false,
+  fallback: false,
 };
+
+function chunked<T>(items: ReadonlyArray<T>, size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let start = 0; start < items.length; start += size) {
+    chunks.push(items.slice(start, start + size));
+  }
+  return chunks;
+}
+
+/**
+ * The fewest reads that cover every combination of the two sides, or `null`
+ * when that is more than `MAX_READS`. Two bots with a few threads each already
+ * name more than one read takes.
+ */
+function pairReads(
+  sides: AgentConversationSides,
+): ReadonlyArray<PairRead> | null {
+  const a = [...sides.a];
+  const b = [...sides.b];
+  let fewest: ReadonlyArray<PairRead> | null = null;
+  let most = MAX_READS;
+  const largestShare = Math.min(a.length, MAX_COMBINATIONS_PER_READ);
+  for (let share = 1; share <= largestShare; share += 1) {
+    const aChunks = chunked(a, share);
+    const bChunks = chunked(b, Math.floor(MAX_COMBINATIONS_PER_READ / share));
+    if (aChunks.length * bChunks.length > most) continue;
+    fewest = aChunks.flatMap((aChunk) =>
+      bChunks.map((bChunk) => ({
+        sides: { a: aChunk, b: bChunk },
+        before: null,
+      })),
+    );
+    most = fewest.length - 1;
+  }
+  return fewest;
+}
+
+/**
+ * The read that has come back the least far, which holds the conversation
+ * there: another read's older messages would leave a gap where its own are
+ * missing. `null` once every read has reached its first message.
+ */
+function leastFarBack(
+  reads: ReadonlyArray<PairRead>,
+): { readonly index: number; readonly before: PairCursor } | null {
+  let least: { readonly index: number; readonly before: PairCursor } | null =
+    null;
+  for (const [index, { before }] of reads.entries()) {
+    if (before === null) continue;
+    if (least === null || cursorAfter(before, least.before)) {
+      least = { index, before };
+    }
+  }
+  return least;
+}
 
 /**
  * `events` with `added` in, keeping every stored row object as it was, so a
@@ -94,6 +169,17 @@ function withEvents(
   return next;
 }
 
+/** `events` without those the cloud has deleted: all below its frontier. */
+function withoutDeleted(
+  events: ReadonlyMap<string, CommGraphEvent>,
+  frontier: number,
+): ReadonlyMap<string, CommGraphEvent> {
+  const kept = [...events].filter(
+    ([, event]) => (event.ingestVersion ?? 0) >= frontier,
+  );
+  return kept.length === events.size ? events : new Map(kept);
+}
+
 function cursorAfter(
   candidate: PairCursor,
   current: PairCursor | null,
@@ -106,18 +192,27 @@ function cursorAfter(
   );
 }
 
+/** The oldest of `cursors`; `null`, the feed's own start, is older than any. */
+function oldestCursor(
+  cursors: ReadonlyArray<PairCursor | null>,
+): PairCursor | null {
+  let oldest: PairCursor | null = null;
+  for (const cursor of cursors) {
+    if (cursor === null) return null;
+    if (oldest === null || cursorAfter(oldest, cursor)) oldest = cursor;
+  }
+  return oldest;
+}
+
 /**
  * The messages `sides` sent each other, read a page at a time from cloud
  * history (`host.communicationGraph.readPairPage`) through `relayHostId`, and
- * followed live through the task's cloud feed opened where the first page
+ * followed live through the task's cloud feed opened where the newest page
  * left it, only while `visible`.
  *
- * It serves the conversation's ordinary course only: pages, live rows and
- * `caughtUp`. Everything else sends the tab, for its life, to the whole-feed
- * reader, which already rides it out: a page the cloud cannot serve or that
- * fails, a feed that ends (unreachable, failed, unsupported) or cannot be
- * opened, a feed that publishes a deletion frontier, and a side larger than
- * the read takes.
+ * A read or a feed that fails is the relay's to answer for: `rejectRelay`
+ * hands over to the next host, which goes on from what is held, and with no
+ * host left nothing is asked.
  *
  * The live cursor moves with the feed alone: an older page never touches it,
  * and a feed that redials resumes after the last row or `caughtUp` it applied.
@@ -126,89 +221,106 @@ export function usePairConversation(args: {
   readonly epicId: string;
   readonly sides: AgentConversationSides;
   readonly relayHostId: string | null;
+  readonly rejectRelay: () => void;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly opener: CommGraphCloudSubscriptionOpener;
   readonly visible: boolean;
 }): PairConversation {
-  const { epicId, sides, relayHostId, client, opener, visible } = args;
+  const { epicId, sides, relayHostId, rejectRelay, client, opener, visible } =
+    args;
   const [state, setState] = useState<PairState>(INITIAL);
   const liveCursorRef = useRef<PairCursor | null>(null);
-  const sideArrays = useMemo(
-    () => ({ a: [...sides.a], b: [...sides.b] }),
-    [sides],
-  );
-  const tooLarge =
-    sideArrays.a.length > MAX_SIDE_CHATS ||
-    sideArrays.b.length > MAX_SIDE_CHATS;
-
+  const { reads } = state;
+  const newest = useMemo(() => pairReads(sides), [sides]);
+  const fallback = state.fallback || newest === null;
   const fallBack = useCallback(() => {
-    setState((current) =>
-      current.status === "fallback"
-        ? current
-        : { ...current, status: "fallback" },
-    );
+    setState((current) => ({ ...current, fallback: true }));
   }, []);
 
   /**
-   * One page, `fallback` when the read cannot serve this conversation (the
-   * cloud answered `unavailable`, the peer predates the method and refused
-   * before sending, or the read failed), or `null` once aborted.
+   * One page of each of `asked`, or `fallback` when one of them cannot serve
+   * the conversation; throws when one failed or was aborted.
    */
-  const readPage = useCallback(
+  const readPages = useCallback(
     async (
       readClient: HostClient<HostRpcRegistry>,
-      before: PairCursor | null,
+      asked: ReadonlyArray<PairRead>,
       signal: AbortSignal,
-    ): Promise<PairPageOf | "fallback" | null> => {
+    ): Promise<ReadonlyArray<PairPageOf> | "fallback"> => {
       try {
-        const page = await readClient.requestWithSignal(
-          METHOD,
-          {
-            epicId,
-            sides: sideArrays,
-            before,
-            maxRows: PAGE_ROWS,
-            maxBytes: PAGE_BYTES,
-          },
-          signal,
+        const answers = await Promise.all(
+          asked.map(({ before, sides: askedSides }) =>
+            readClient.requestWithSignal(
+              METHOD,
+              {
+                epicId,
+                sides: askedSides,
+                before,
+                maxRows: PAGE_ROWS,
+                maxBytes: PAGE_BYTES,
+              },
+              signal,
+            ),
+          ),
         );
-        return page.result === "page" ? page : "fallback";
-      } catch {
-        return signal.aborted ? null : "fallback";
+        const pages = answers.filter((answer) => answer.result === "page");
+        return pages.length === answers.length ? pages : "fallback";
+      } catch (error) {
+        if (error instanceof HostRpcError && isUnservedMethodCode(error.code)) {
+          return "fallback";
+        }
+        throw error;
       }
     },
-    [epicId, sideArrays],
+    [epicId],
   );
 
-  // The first page, once a relay can be asked.
+  // The newest page of every read, once a relay can be asked.
   useEffect(() => {
-    // A side too large for the read is already `fallback` (derived below).
-    if (tooLarge || client === null || relayHostId === null) return;
-    if (state.status !== "loading") return;
+    if (client === null || relayHostId === null) return;
+    if (newest === null || reads !== null || fallback) return;
     const controller = new AbortController();
-    void readPage(client, null, controller.signal).then((page) => {
-      if (page === null || controller.signal.aborted) return;
-      if (page === "fallback") {
-        fallBack();
-        return;
-      }
-      liveCursorRef.current = page.resumeCursor;
-      setState((current) =>
-        current.status !== "loading"
-          ? current
-          : {
-              status: "ready",
-              events: withEvents(current.events, page.events),
-              before: page.before,
-              reachedStart: page.before === null,
-              loadingOlder: false,
-            },
-      );
-    });
+    void readPages(client, newest, controller.signal).then(
+      (pages) => {
+        if (controller.signal.aborted) return;
+        if (pages === "fallback") {
+          fallBack();
+          return;
+        }
+        liveCursorRef.current = oldestCursor(
+          pages.map((page) => page.resumeCursor),
+        );
+        setState((current) => ({
+          ...current,
+          events: withEvents(
+            current.events,
+            pages.flatMap((page) => page.events),
+          ),
+          reads: newest.map((read, index) => ({
+            ...read,
+            before: pages[index].before,
+          })),
+        }));
+      },
+      () => {
+        if (controller.signal.aborted) return;
+        controller.abort();
+        rejectRelay();
+      },
+    );
     return () => {
       controller.abort();
     };
-  }, [client, fallBack, readPage, relayHostId, state.status, tooLarge]);
+  }, [
+    client,
+    fallBack,
+    fallback,
+    newest,
+    readPages,
+    reads,
+    rejectRelay,
+    relayHostId,
+  ]);
 
   // Older pages, one at a time, never moving the live cursor.
   const olderRef = useRef<AbortController | null>(null);
@@ -224,44 +336,51 @@ export function usePairConversation(args: {
       // once the relay is back, asks then.
       client === null ||
       relayHostId === null ||
-      state.status !== "ready" ||
-      state.reachedStart ||
-      state.before === null ||
+      reads === null ||
+      fallback ||
       // A ref, not `state.loadingOlder`: two calls in one frame both see the
       // state before either set it, and must still send one request.
       olderRef.current !== null
     ) {
       return;
     }
-    const before = state.before;
+    const next = leastFarBack(reads);
+    if (next === null) return;
     const controller = new AbortController();
     olderRef.current = controller;
     setState((current) => ({ ...current, loadingOlder: true }));
-    void readPage(client, before, controller.signal).then((page) => {
-      if (page === null || controller.signal.aborted) return;
-      olderRef.current = null;
-      if (page === "fallback") {
-        fallBack();
-        return;
-      }
-      setState((current) =>
-        current.status !== "ready"
-          ? current
-          : {
-              ...current,
-              events: withEvents(current.events, page.events),
-              before: page.before,
-              reachedStart: page.before === null,
-              loadingOlder: false,
-            },
-      );
-    });
-  }, [client, fallBack, readPage, relayHostId, state]);
+    void readPages(client, [reads[next.index]], controller.signal).then(
+      (pages) => {
+        if (controller.signal.aborted) return;
+        olderRef.current = null;
+        if (pages === "fallback") {
+          fallBack();
+          return;
+        }
+        const [page] = pages;
+        setState((current) => ({
+          ...current,
+          events: withEvents(current.events, page.events),
+          reads: reads.with(next.index, {
+            ...reads[next.index],
+            before: page.before,
+          }),
+          loadingOlder: false,
+        }));
+      },
+      () => {
+        if (controller.signal.aborted) return;
+        olderRef.current = null;
+        setState((current) => ({ ...current, loadingOlder: false }));
+        rejectRelay();
+      },
+    );
+  }, [client, fallBack, fallback, readPages, reads, rejectRelay, relayHostId]);
 
   // The live tail: only while the tab is shown, resumed where it left off.
-  const ready = state.status === "ready";
+  const following = reads !== null && !fallback;
   useEffect(() => {
-    if (!ready || !visible || relayHostId === null) return;
+    if (!following || !visible || relayHostId === null) return;
     let closed = false;
     const add = (
       events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
@@ -279,11 +398,10 @@ export function usePairConversation(args: {
         isConversationMessage(sides, event),
       );
       if (matching.length === 0) return;
-      setState((current) =>
-        current.status !== "ready"
-          ? current
-          : { ...current, events: withEvents(current.events, matching) },
-      );
+      setState((current) => ({
+        ...current,
+        events: withEvents(current.events, matching),
+      }));
     };
     let handle: CommGraphCloudSubscriptionHandle | null = null;
     try {
@@ -294,11 +412,11 @@ export function usePairConversation(args: {
         handlers: {
           onAvailability: () => {},
           onSnapshot: (events, _headVersion, frontier) => {
-            // A deletion frontier makes rows already drawn obsolete; the
-            // whole-feed reader prunes them, this read does not.
             if (frontier !== null) {
-              fallBack();
-              return;
+              setState((current) => ({
+                ...current,
+                events: withoutDeleted(current.events, frontier),
+              }));
             }
             add(events);
           },
@@ -311,7 +429,7 @@ export function usePairConversation(args: {
             }
           },
           onStatus: (status) => {
-            if (FEED_ENDED.has(status)) fallBack();
+            if (FEED_ENDED.has(status)) rejectRelay();
           },
         },
       });
@@ -319,23 +437,35 @@ export function usePairConversation(args: {
       // A feed that cannot be opened at all: hand over after this effect, so
       // no state is set while it runs.
       void Promise.resolve().then(() => {
-        if (!closed) fallBack();
+        if (!closed) rejectRelay();
       });
     }
     return () => {
       closed = true;
       handle?.close();
     };
-  }, [epicId, fallBack, opener, ready, relayHostId, sides, visible]);
+  }, [epicId, following, opener, rejectRelay, relayHostId, sides, visible]);
 
-  const events = useMemo(
-    () => [...state.events.values()].sort(compareCommGraphEvents),
-    [state.events],
-  );
+  const events = useMemo(() => {
+    const held = reads === null ? null : leastFarBack(reads);
+    const drawn: CommGraphEvent[] = [];
+    for (const [eventId, event] of state.events) {
+      const ingestVersion = event.ingestVersion ?? 0;
+      if (
+        held === null ||
+        !cursorAfter(held.before, { ingestVersion, eventId })
+      ) {
+        drawn.push(event);
+      }
+    }
+    return drawn.sort(compareCommGraphEvents);
+  }, [reads, state.events]);
+  let status: PairConversationStatus = reads === null ? "loading" : "ready";
+  if (fallback) status = "fallback";
   return {
-    status: tooLarge ? "fallback" : state.status,
+    status,
     events,
-    reachedStart: state.reachedStart,
+    reachedStart: reads !== null && leastFarBack(reads) === null,
     loadingOlder: state.loadingOlder,
     loadOlder,
   };

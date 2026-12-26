@@ -213,6 +213,10 @@ const LANDING = {
   settled: () => undefined,
   readerMoved: () => undefined,
 };
+const ALL_READ = {
+  loading: false,
+  onStartVisibleChange: () => undefined,
+};
 const SIDES = {
   a: new Set([LEAD_ID]),
   b: new Set([CHANGELOG_ID, CHANGELOG_THREAD_ID]),
@@ -329,8 +333,9 @@ function fixtureContent(): ReactNode {
       visible
       conversation={CONVERSATION}
       history="complete"
+      onRetry={null}
       landing={LANDING}
-      older={null}
+      older={ALL_READ}
     />
   );
 }
@@ -341,6 +346,7 @@ function PairConversationBrowserFixture(): ReactNode {
     epicId: EPIC_ID,
     sides: SIDES,
     relayHostId: HOST_ID,
+    rejectRelay: () => undefined,
     client: pairBrowserClient,
     opener: () => ({ close: () => undefined }),
     visible: selected,
@@ -376,6 +382,7 @@ function PairConversationBrowserFixture(): ReactNode {
           visible={selected}
           conversation={conversation}
           history={pair.status === "ready" ? "complete" : "loading"}
+          onRetry={null}
           landing={LANDING}
           older={{
             loading: pair.loadingOlder,

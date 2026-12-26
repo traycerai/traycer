@@ -6,10 +6,15 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { pairEvent } from "./pair-read-fixtures";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -36,27 +41,104 @@ import {
 } from "@/stores/epics/open-epic/chat-record-refs";
 
 const graph = vi.hoisted(() => ({
-  events: [] as ReadonlyArray<CommGraphEvent>,
+  /** Which read serves the tab: the pair's pages, or the task's whole feed. */
+  read: "pair" as "pair" | "feed",
+  events: [] as ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  /** The newest messages never come back. */
+  pending: false,
+  /** How often the whole feed was read, and who to tell that it grew. */
+  feedReads: 0,
+  feedListeners: new Set<() => void>(),
+  feeds: [] as CommGraphCloudSubscriptionRequest[],
   scrollRequests: [] as Array<unknown>,
   messages: [] as Array<ReadonlyArray<ChatMessage>>,
   instanceIds: [] as Array<string>,
   visible: [] as Array<boolean>,
-  history: "complete" as "loading" | "complete" | "unavailable",
   closeCalls: [] as Array<string>,
 }));
 
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
   useCommGraphAgents: () => ({ hostIds: ["host-a"] }),
 }));
-vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-snapshot", () => ({
-  useCommGraphComposition: () => ({
-    snapshot: { events: graph.events },
-    history: graph.history,
-  }),
-  // These cases cover whole-feed landing behavior; leave no relay so the tile
-  // selects that path without needing a host client fixture.
-  useCommGraphRelayHostIds: () => ({ relayHostIds: [], directory: [] }),
+vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-read-relay", () => {
+  const relay = {
+    relayHostId: "host-a",
+    missing: false,
+    failed: false,
+    reject: () => undefined,
+    retry: () => undefined,
+  };
+  return { useCommGraphReadRelay: () => relay };
+});
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
+  // The cloud's side of the read: it answers for the chats it was asked about.
+  const client = {
+    requestWithSignal: (
+      _method: string,
+      params: {
+        readonly sides: {
+          readonly a: ReadonlyArray<string>;
+          readonly b: ReadonlyArray<string>;
+        };
+      },
+    ) => {
+      if (graph.read === "feed") {
+        return Promise.resolve({
+          result: "unavailable" as const,
+          reason: "server-unsupported" as const,
+        });
+      }
+      if (graph.pending) return new Promise<never>(() => undefined);
+      const { a, b } = params.sides;
+      const between = (from: string | null, to: string | null): boolean =>
+        from !== null && to !== null && a.includes(from) && b.includes(to);
+      return Promise.resolve({
+        result: "page" as const,
+        events: graph.events.filter(
+          (row) =>
+            between(row.senderAgentId, row.receiverAgentId) ||
+            between(row.receiverAgentId, row.senderAgentId),
+        ),
+        before: null,
+        resumeCursor: null,
+      });
+    },
+  };
+  return { useHostClientForHostId: () => client };
+});
+vi.mock(
+  "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot",
+  async () => {
+    const { useMemo, useSyncExternalStore } = await import("react");
+    const { normalizeCloudEvent: normalize } =
+      await import("@/lib/comm-graph/comm-graph-cloud-subscription");
+    const subscribe = (listener: () => void): (() => void) => {
+      graph.feedListeners.add(listener);
+      return () => graph.feedListeners.delete(listener);
+    };
+    return {
+      useCommGraphComposition: () => {
+        graph.feedReads += 1;
+        const rows = useSyncExternalStore(subscribe, () => graph.events);
+        const snapshot = useMemo(
+          () => ({ events: rows.map(normalize) }),
+          [rows],
+        );
+        return { snapshot, history: graph.pending ? "loading" : "complete" };
+      },
+    };
+  },
+);
+vi.mock("@/lib/host/use-durable-stream-transport", () => ({
+  useDurableStreamTransportFactory: () => vi.fn(),
 }));
+vi.mock("@/hooks/environment/use-environment-arms", () => {
+  const arm = { events: [], historySettled: true };
+  return {
+    useEnvironmentArmGraphEvents: () => arm,
+    useEnvironmentArmChats: () => [],
+  };
+});
 vi.mock(
   "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus",
   () => ({
@@ -154,35 +236,31 @@ function conversationEvent(
   id: number,
   senderAgentId: string,
   receiverAgentId: string,
-): CommGraphEvent {
-  return {
-    hostId: "host-a",
+): HostCommunicationGraphCloudFeedEvent {
+  return pairEvent({
     id,
-    kind: "a2a_message",
-    timestamp: id * 10,
-    senderAgentId,
-    receiverAgentId,
-    responseId: null,
-    inReplyTo: null,
-    expectReply: false,
+    from: senderAgentId,
+    to: receiverAgentId,
     messageText: `${senderAgentId} to ${receiverAgentId} ${id}`,
-    noticeReason: null,
-    originKind: "gui_message",
-    originChatId: receiverAgentId,
     originRefId: `receipt-${id}`,
-    peerEpicId: null,
-  };
+  });
 }
 
-function tileUI(options: TileRenderOptions): ReactNode {
-  return (
-    <AgentConversationTile
-      node={options.node}
-      viewTabId="conversation-view-tab"
-      paneId="conversation-pane"
-      isActive={options.isActive}
-    />
-  );
+/** Resolves once the list was last handed `count` messages. */
+async function drawnMessages(count: number): Promise<void> {
+  await waitFor(() => expect(graph.messages.at(-1)).toHaveLength(count));
+}
+
+/** A message arriving: over the pair's live feed, or into the whole feed. */
+function arrive(row: HostCommunicationGraphCloudFeedEvent): void {
+  act(() => {
+    if (graph.read === "pair") {
+      graph.feeds.at(-1)?.handlers.onEvent(row);
+      return;
+    }
+    graph.events = [...graph.events, row];
+    for (const listener of graph.feedListeners) listener();
+  });
 }
 
 function renderTile(options: TileRenderOptions): RenderResult {
@@ -251,309 +329,324 @@ function baseOptions(node: typeof TILE): TileHarnessOptions {
   };
 }
 
+beforeEach(() => {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "viewer", userName: "Viewer", email: "v@example.com" },
+      { userId: "viewer", username: "Viewer" },
+      [],
+    );
+  __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    graph.feeds.push(request);
+    return { close: () => undefined };
+  });
+});
+
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  __setCommGraphCloudSubscriptionOpenerForTests(null);
+  useAuthStore.getState().setSignedOut();
   graph.events = [];
+  graph.pending = false;
+  graph.feedReads = 0;
+  graph.feeds = [];
   graph.scrollRequests = [];
   graph.messages = [];
   graph.instanceIds = [];
   graph.visible = [];
-  graph.history = "complete";
   graph.closeCalls = [];
   useAgentConversationFocus.setState({ targets: {} });
 });
 
-describe("agent conversation landing and tile context", () => {
-  it("does not request a late target after the reader moves first", () => {
-    useAgentConversationFocus.getState().focus(TILE.id, "receipt-2");
-    graph.events = [conversationEvent(1, "launch", "changelog")];
-    const { handle, view } = mount(baseOptions(TILE));
-    expect(graph.scrollRequests.at(-1)).toBeNull();
+describe.each(["pair", "feed"] as const)(
+  "agent conversation landing and tile context, read from the %s",
+  (read) => {
+    beforeEach(() => {
+      graph.read = read;
+    });
 
-    fireEvent.click(screen.getByRole("button", { name: "Reader moved" }));
-    graph.events = [
-      conversationEvent(1, "launch", "changelog"),
-      conversationEvent(2, "launch", "changelog"),
-    ];
-    view.rerender(
-      tileUI({
+    it("does not request a late target after the reader moves first", async () => {
+      useAgentConversationFocus.getState().focus(TILE.id, "receipt-2");
+      graph.events = [conversationEvent(1, "launch", "changelog")];
+      mount(baseOptions(TILE));
+      await drawnMessages(1);
+      expect(graph.scrollRequests.at(-1)).toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Reader moved" }));
+      arrive(conversationEvent(2, "launch", "changelog"));
+      await drawnMessages(2);
+
+      expect(graph.scrollRequests.at(-1)).toBeNull();
+    });
+
+    it("issues a message scroll request when the target row arrives first", async () => {
+      useAgentConversationFocus.getState().focus(TILE.id, "receipt-2");
+      graph.events = [conversationEvent(1, "launch", "changelog")];
+      mount(baseOptions(TILE));
+      await drawnMessages(1);
+      arrive(conversationEvent(2, "launch", "changelog"));
+      await drawnMessages(2);
+
+      const request = graph.scrollRequests.at(-1);
+      if (!isMessageScrollRequest(request)) {
+        throw new Error("the target row did not request a message scroll");
+      }
+      expect(request.messageId).toContain("agent-conversation:");
+    });
+
+    it("does not issue a second landing after remounting a tile", async () => {
+      useAgentConversationFocus.getState().focus(TILE.id, "receipt-1");
+      graph.events = [conversationEvent(1, "launch", "changelog")];
+      const { handle, view } = mount(baseOptions(TILE));
+      await drawnMessages(1);
+      const request = graph.scrollRequests.at(-1);
+      if (!isMessageScrollRequest(request)) {
+        throw new Error("the first mount did not request the target row");
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Reader moved" }));
+      view.unmount();
+      graph.scrollRequests = [];
+      graph.messages = [];
+
+      renderTile({
         handle,
         node: TILE,
         isActive: true,
         paneVisible: true,
         tabSelected: true,
-      }),
-    );
-
-    expect(graph.scrollRequests.at(-1)).toBeNull();
-  });
-
-  it("issues a message scroll request when the target row arrives first", () => {
-    useAgentConversationFocus.getState().focus(TILE.id, "receipt-2");
-    graph.events = [conversationEvent(1, "launch", "changelog")];
-    const { handle, view } = mount(baseOptions(TILE));
-    graph.events = [
-      conversationEvent(1, "launch", "changelog"),
-      conversationEvent(2, "launch", "changelog"),
-    ];
-    view.rerender(
-      tileUI({
-        handle,
-        node: TILE,
-        isActive: true,
-        paneVisible: true,
-        tabSelected: true,
-      }),
-    );
-
-    const request = graph.scrollRequests.at(-1);
-    if (!isMessageScrollRequest(request)) {
-      throw new Error("the target row did not request a message scroll");
-    }
-    expect(request.messageId).toContain("agent-conversation:");
-  });
-
-  it("does not issue a second landing after remounting a tile", () => {
-    useAgentConversationFocus.getState().focus(TILE.id, "receipt-1");
-    graph.events = [conversationEvent(1, "launch", "changelog")];
-    const { handle, view } = mount(baseOptions(TILE));
-    const request = graph.scrollRequests.at(-1);
-    if (!isMessageScrollRequest(request)) {
-      throw new Error("the first mount did not request the target row");
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Reader moved" }));
-    view.unmount();
-    graph.scrollRequests = [];
-
-    renderTile({
-      handle,
-      node: TILE,
-      isActive: true,
-      paneVisible: true,
-      tabSelected: true,
-    });
-
-    expect(graph.scrollRequests.at(-1)).toBeNull();
-  });
-
-  it("keeps the list state under each tab instance rather than the pane", () => {
-    graph.events = [conversationEvent(1, "launch", "changelog")];
-    const { view } = mount(baseOptions(TILE));
-    const second = makeAgentConversationTileRef({
-      epicId: EPIC_ID,
-      fromChatId: "launch",
-      toChatId: "changelog",
-      name: "Launch ⇄ Changelog copy",
-    });
-    graph.instanceIds = [];
-    view.rerender(
-      <>
-        <AgentConversationTile
-          node={TILE}
-          viewTabId="view-tab"
-          paneId="pane"
-          isActive
-        />
-        <AgentConversationTile
-          node={second}
-          viewTabId="view-tab"
-          paneId="pane"
-          isActive={false}
-        />
-      </>,
-    );
-
-    expect(graph.instanceIds).toContain(TILE.instanceId);
-    expect(graph.instanceIds).toContain(second.instanceId);
-    expect(new Set(graph.instanceIds)).toEqual(
-      new Set([TILE.instanceId, second.instanceId]),
-    );
-    expect(graph.visible.at(-1)).toBe(true);
-  });
-
-  it("includes a bot's thread on another computer, and excludes unlisted and ambiguous ones", () => {
-    const chats = [
-      chatProjection("launch", {
-        title: "Launch",
-        chatKind: "bot",
-        hostId: "host-a",
-        userId: "owner-a",
-      }),
-      chatProjection("changelog", {
-        title: "Changelog",
-        chatKind: "bot",
-        hostId: "host-a",
-        userId: "owner-a",
-      }),
-      chatProjection("listed-thread", {
-        title: "Listed thread",
-        chatKind: "thread",
-        threadOf: "changelog",
-        hostId: "host-a",
-        userId: "owner-a",
-      }),
-      chatProjection("moved-thread", {
-        title: "Moved thread",
-        chatKind: "thread",
-        threadOf: "changelog",
-        hostId: "host-b",
-        userId: "owner-a",
-      }),
-      chatProjection("wrong-owner-thread", {
-        title: "Wrong owner",
-        chatKind: "thread",
-        threadOf: "changelog",
-        hostId: "host-a",
-        userId: "owner-b",
-      }),
-      chatProjection("ambiguous-thread", {
-        title: "Ambiguous",
-        chatKind: "thread",
-        threadOf: "changelog",
-        hostId: "host-a",
-        userId: "owner-a",
-      }),
-      chatProjection("shared-bot", {
-        title: "Shared bot",
-        chatKind: "bot",
-        hostId: "host-a",
-        userId: "owner-a",
-      }),
-    ];
-    const refs: ChatRecordRefs = {
-      ...EMPTY_CHAT_RECORD_REFS,
-      byKey: {
-        localBot: {
-          chatId: "shared-bot",
-          ownerUserId: "owner-a",
-          hostId: "host-a",
-          ownerEpoch: 0,
-          title: "Shared bot",
-          publicId: null,
-          pendingMove: false,
-          listedHarnessId: null,
-          runSettingsSummary: null,
-          deltaSeq: null,
-        },
-        foreign: {
-          chatId: "ambiguous-thread",
-          ownerUserId: "owner-b",
-          hostId: "host-b",
-          ownerEpoch: 0,
-          title: "Other owner copy",
-          publicId: null,
-          pendingMove: false,
-          listedHarnessId: null,
-          runSettingsSummary: null,
-          deltaSeq: null,
-        },
-        foreignBot: {
-          chatId: "shared-bot",
-          ownerUserId: "owner-b",
-          hostId: "host-b",
-          ownerEpoch: 0,
-          title: "Foreign bot",
-          publicId: null,
-          pendingMove: false,
-          listedHarnessId: null,
-          runSettingsSummary: null,
-          deltaSeq: null,
-        },
-      },
-    };
-    graph.events = [
-      conversationEvent(1, "launch", "listed-thread"),
-      conversationEvent(2, "launch", "moved-thread"),
-      conversationEvent(3, "wrong-owner-thread", "launch"),
-      conversationEvent(5, "launch", "changelog"),
-      conversationEvent(6, "launch", "shared-bot"),
-    ];
-    const { handle } = mount({
-      ...baseOptions(TILE),
-      chats,
-      chatRecordRefs: refs,
-    });
-
-    const renderedMessages = graph.messages.at(-1) ?? [];
-    const messageText = renderedMessages.flatMap((row) =>
-      row.segments.flatMap((segment) =>
-        segment.kind === "tool" && segment.agentMessageSend !== null
-          ? [segment.agentMessageSend.message]
-          : [],
-      ),
-    );
-    expect(messageText).toEqual([
-      "launch to listed-thread 1",
-      "launch to moved-thread 2",
-      "launch to changelog 5",
-    ]);
-
-    expect(
-      conversationSideOf(handle.store.getState(), "changelog", "launch"),
-    ).toContain("listed-thread");
-  });
-
-  it("passes inactive state and hidden visibility into the transcript", () => {
-    graph.events = [conversationEvent(1, "launch", "changelog")];
-    mount({ ...baseOptions(TILE), isActive: false, tabSelected: false });
-    const list = screen.getByTestId("conversation-list");
-    expect(list.getAttribute("data-visible")).toBe("false");
-    expect(document.querySelector('[data-active="false"]')).not.toBeNull();
-  });
-
-  it("shows no notice for a side missing from the task's lists without a retraction", () => {
-    graph.events = [conversationEvent(1, "launch", "changelog")];
-    mount({
-      ...baseOptions(TILE),
-      chats: [BASE_CHATS[0]],
-      chatRecordListAuthoritative: true,
-      snapshotLoaded: true,
-    });
-    expect(screen.queryByTestId("agent-conversation-gone")).toBeNull();
-    expect(screen.getByTestId("conversation-list")).toBeTruthy();
-    expect(graph.messages.at(-1)).toHaveLength(1);
-  });
-
-  it("keeps loaded messages visible when the missing chat is retracted", () => {
-    graph.events = [conversationEvent(1, "launch", "changelog")];
-    const { handle } = mount({
-      ...baseOptions(TILE),
-      chats: BASE_CHATS,
-      snapshotLoaded: true,
-    });
-    const listBefore = screen.getByTestId("conversation-list");
-    act(() => {
-      handle.store.setState({
-        chatRetractions: {
-          changelog: { "host-other": { "user-1": "deleted" } },
-        },
       });
-    });
-    expect(
-      screen.getByText(
-        "A bot or thread in this conversation is no longer in the task.",
-      ),
-    ).toBeTruthy();
-    // The same list, not a new one: the reader keeps their place.
-    expect(screen.getByTestId("conversation-list")).toBe(listBefore);
-    expect(graph.messages.at(-1)).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(graph.closeCalls).toEqual(["user"]);
-  });
+      await drawnMessages(1);
 
-  it("keeps a missing side in loading state until the snapshot is loaded", () => {
-    graph.history = "loading";
-    mount({
-      ...baseOptions(TILE),
-      chats: [BASE_CHATS[0]],
-      snapshotLoaded: false,
+      expect(graph.scrollRequests.at(-1)).toBeNull();
     });
-    expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
-    expect(
-      screen.queryByText(
-        "A bot or thread in this conversation is no longer in the task.",
-      ),
-    ).toBeNull();
-  });
-});
+
+    it("keeps the list state under each tab instance rather than the pane", async () => {
+      graph.events = [conversationEvent(1, "launch", "changelog")];
+      const { view } = mount(baseOptions(TILE));
+      await drawnMessages(1);
+      const second = makeAgentConversationTileRef({
+        epicId: EPIC_ID,
+        fromChatId: "launch",
+        toChatId: "changelog",
+        name: "Launch ⇄ Changelog copy",
+      });
+      graph.instanceIds = [];
+      view.rerender(
+        <>
+          <AgentConversationTile
+            node={TILE}
+            viewTabId="view-tab"
+            paneId="pane"
+            isActive
+          />
+          <AgentConversationTile
+            node={second}
+            viewTabId="view-tab"
+            paneId="pane"
+            isActive={false}
+          />
+        </>,
+      );
+
+      await waitFor(() =>
+        expect(new Set(graph.instanceIds)).toEqual(
+          new Set([TILE.instanceId, second.instanceId]),
+        ),
+      );
+      expect(graph.visible.at(-1)).toBe(true);
+    });
+
+    it("includes a bot's thread on another computer, and excludes unlisted and ambiguous ones", async () => {
+      const chats = [
+        chatProjection("launch", {
+          title: "Launch",
+          chatKind: "bot",
+          hostId: "host-a",
+          userId: "owner-a",
+        }),
+        chatProjection("changelog", {
+          title: "Changelog",
+          chatKind: "bot",
+          hostId: "host-a",
+          userId: "owner-a",
+        }),
+        chatProjection("listed-thread", {
+          title: "Listed thread",
+          chatKind: "thread",
+          threadOf: "changelog",
+          hostId: "host-a",
+          userId: "owner-a",
+        }),
+        chatProjection("moved-thread", {
+          title: "Moved thread",
+          chatKind: "thread",
+          threadOf: "changelog",
+          hostId: "host-b",
+          userId: "owner-a",
+        }),
+        chatProjection("wrong-owner-thread", {
+          title: "Wrong owner",
+          chatKind: "thread",
+          threadOf: "changelog",
+          hostId: "host-a",
+          userId: "owner-b",
+        }),
+        chatProjection("ambiguous-thread", {
+          title: "Ambiguous",
+          chatKind: "thread",
+          threadOf: "changelog",
+          hostId: "host-a",
+          userId: "owner-a",
+        }),
+        chatProjection("shared-bot", {
+          title: "Shared bot",
+          chatKind: "bot",
+          hostId: "host-a",
+          userId: "owner-a",
+        }),
+      ];
+      const refs: ChatRecordRefs = {
+        ...EMPTY_CHAT_RECORD_REFS,
+        byKey: {
+          localBot: {
+            chatId: "shared-bot",
+            ownerUserId: "owner-a",
+            hostId: "host-a",
+            ownerEpoch: 0,
+            title: "Shared bot",
+            publicId: null,
+            pendingMove: false,
+            listedHarnessId: null,
+            runSettingsSummary: null,
+            deltaSeq: null,
+          },
+          foreign: {
+            chatId: "ambiguous-thread",
+            ownerUserId: "owner-b",
+            hostId: "host-b",
+            ownerEpoch: 0,
+            title: "Other owner copy",
+            publicId: null,
+            pendingMove: false,
+            listedHarnessId: null,
+            runSettingsSummary: null,
+            deltaSeq: null,
+          },
+          foreignBot: {
+            chatId: "shared-bot",
+            ownerUserId: "owner-b",
+            hostId: "host-b",
+            ownerEpoch: 0,
+            title: "Foreign bot",
+            publicId: null,
+            pendingMove: false,
+            listedHarnessId: null,
+            runSettingsSummary: null,
+            deltaSeq: null,
+          },
+        },
+      };
+      graph.events = [
+        conversationEvent(1, "launch", "listed-thread"),
+        conversationEvent(2, "launch", "moved-thread"),
+        conversationEvent(3, "wrong-owner-thread", "launch"),
+        conversationEvent(5, "launch", "changelog"),
+        conversationEvent(6, "launch", "shared-bot"),
+      ];
+      const { handle } = mount({
+        ...baseOptions(TILE),
+        chats,
+        chatRecordRefs: refs,
+      });
+
+      await drawnMessages(3);
+      const renderedMessages = graph.messages.at(-1) ?? [];
+      const messageText = renderedMessages.flatMap((row) =>
+        row.segments.flatMap((segment) =>
+          segment.kind === "tool" && segment.agentMessageSend !== null
+            ? [segment.agentMessageSend.message]
+            : [],
+        ),
+      );
+      expect(messageText).toEqual([
+        "launch to listed-thread 1",
+        "launch to moved-thread 2",
+        "launch to changelog 5",
+      ]);
+
+      expect(
+        conversationSideOf(handle.store.getState(), "changelog", "launch"),
+      ).toContain("listed-thread");
+    });
+
+    it("passes inactive state and hidden visibility into the transcript", async () => {
+      graph.events = [conversationEvent(1, "launch", "changelog")];
+      mount({ ...baseOptions(TILE), isActive: false, tabSelected: false });
+      await drawnMessages(1);
+      const list = screen.getByTestId("conversation-list");
+      expect(list.getAttribute("data-visible")).toBe("false");
+      expect(document.querySelector('[data-active="false"]')).not.toBeNull();
+    });
+
+    it("shows no notice for a side missing from the task's lists without a retraction", async () => {
+      graph.events = [conversationEvent(1, "launch", "changelog")];
+      mount({
+        ...baseOptions(TILE),
+        chats: [BASE_CHATS[0]],
+        chatRecordListAuthoritative: true,
+        snapshotLoaded: true,
+      });
+      expect(screen.queryByTestId("agent-conversation-gone")).toBeNull();
+      await drawnMessages(1);
+      expect(screen.getByTestId("conversation-list")).toBeTruthy();
+    });
+
+    it("keeps loaded messages visible when the missing chat is retracted", async () => {
+      graph.events = [conversationEvent(1, "launch", "changelog")];
+      const { handle } = mount({
+        ...baseOptions(TILE),
+        chats: BASE_CHATS,
+        snapshotLoaded: true,
+      });
+      await drawnMessages(1);
+      const listBefore = screen.getByTestId("conversation-list");
+      act(() => {
+        handle.store.setState({
+          chatRetractions: {
+            changelog: { "host-other": { "user-1": "deleted" } },
+          },
+        });
+      });
+      expect(
+        screen.getByText(
+          "A bot or thread in this conversation is no longer in the task.",
+        ),
+      ).toBeTruthy();
+      // The same list, not a new one: the reader keeps their place.
+      expect(screen.getByTestId("conversation-list")).toBe(listBefore);
+      expect(graph.messages.at(-1)).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(graph.closeCalls).toEqual(["user"]);
+    });
+
+    it("keeps a missing side in loading state until the snapshot is loaded", async () => {
+      graph.pending = true;
+      mount({
+        ...baseOptions(TILE),
+        chats: [BASE_CHATS[0]],
+        snapshotLoaded: false,
+      });
+      if (read === "feed") {
+        await waitFor(() => expect(graph.feedReads).toBeGreaterThan(0));
+      }
+      expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
+      expect(
+        screen.queryByText(
+          "A bot or thread in this conversation is no longer in the task.",
+        ),
+      ).toBeNull();
+    });
+  },
+);

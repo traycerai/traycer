@@ -172,8 +172,9 @@ function renderView(options: {
   readonly visible: boolean;
   readonly older: AgentConversationOlderPages | null;
   readonly empty: boolean;
+  readonly onRetry: (() => void) | null;
 }) {
-  const { history, active, visible, older, empty } = options;
+  const { history, active, visible, older, empty, onRetry } = options;
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -245,6 +246,7 @@ function renderView(options: {
                     null,
                   )}
                   history={history}
+                  onRetry={onRetry}
                   landing={{
                     request: null,
                     pending: false,
@@ -283,6 +285,7 @@ describe("AgentConversationView read-only transcript", () => {
       visible: true,
       older: null,
       empty: false,
+      onRetry: null,
     });
     await settleLegendList();
     const tile = screen.getByTestId("agent-conversation-tile");
@@ -327,6 +330,7 @@ describe("AgentConversationView read-only transcript", () => {
       visible: true,
       older: null,
       empty: false,
+      onRetry: null,
     });
     expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
     expect(screen.queryByText(/error|failed/i)).toBeNull();
@@ -339,11 +343,29 @@ describe("AgentConversationView read-only transcript", () => {
       visible: true,
       older: null,
       empty: true,
+      onRetry: null,
     });
     expect(
       screen.getByText("Messages can't be loaded right now."),
     ).toBeTruthy();
     expect(document.querySelectorAll("[data-courier-bubble]")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("offers Try again where asking again can help", () => {
+    const onRetry = vi.fn();
+    renderView({
+      history: "unavailable",
+      active: true,
+      visible: true,
+      older: null,
+      empty: false,
+      onRetry,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
   it("shows the older-page loading line while a page is in flight", () => {
@@ -353,6 +375,7 @@ describe("AgentConversationView read-only transcript", () => {
       visible: true,
       older: { loading: true, onStartVisibleChange: vi.fn() },
       empty: false,
+      onRetry: null,
     });
     expect(screen.getByTestId("agent-conversation-older").textContent).toBe(
       "Loading earlier messages…",
@@ -366,6 +389,7 @@ describe("AgentConversationView read-only transcript", () => {
       visible: false,
       older: null,
       empty: false,
+      onRetry: null,
     });
     await settleLegendList();
     expect(document.querySelector('[data-active="false"]')).not.toBeNull();
