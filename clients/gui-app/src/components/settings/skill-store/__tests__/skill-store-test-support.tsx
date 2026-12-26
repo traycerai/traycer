@@ -787,6 +787,9 @@ export class SkillStoreShell {
   entryFile: "unsent" | "sent" | "unread" = "unsent";
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
+  /** The entries `log` answers for History, and for the bell, as the server sends them. */
+  log: readonly object[] = [];
+  unseenLog: readonly object[] = [];
   /** Fails reads of one specific `version` while other versions still answer. */
   failingVersions = new Map<string, SkillsRequestResult>();
   /**
@@ -1005,12 +1008,17 @@ export class SkillStoreShell {
         repositories: this.repositories.map((row) => ({
           ...UNFOLLOWED_REPOSITORY,
           ...row,
+          skills: row.skills.map((skill) => ({
+            name: skill.skillId,
+            ...skill,
+          })),
         })),
       });
     if (route === "repository/follow") return this.onRepositoryFollow(body);
     if (route === "repository/stop") return this.onRepositoryStop(body);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
+    if (route === "settings") return answered({});
     if (route === "new-skills") return this.newSkillsAnswer(body);
     if (route === "switch") {
       this.skillsOn = body.on === true;
@@ -1065,7 +1073,8 @@ export class SkillStoreShell {
       | "version"
       | "files"
       | "traycer-files"
-      | "activity",
+      | "activity"
+      | "log",
     body: Record<string, unknown>,
   ): ShellAnswer {
     switch (route) {
@@ -1105,6 +1114,12 @@ export class SkillStoreShell {
           files: wanted.map((sha) => fileBytesOf(String(sha))),
         });
       }
+      case "log":
+        return answered({
+          readAt: Date.now(),
+          seenUpTo: null,
+          entries: body.view === "unseen" ? this.unseenLog : this.log,
+        });
       case "activity": {
         const since = recordOf(body.since);
         const hours = since.hours;
