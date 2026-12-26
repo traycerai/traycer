@@ -3556,7 +3556,7 @@ const VIEWPORT_READ_CONCURRENCY = 2;
 const VIEWPORT_SETTLE_MS = 100;
 const VIEWPORT_PRESSURE_SETTLE_MS = 750;
 
-interface ViewportRange extends OrdinalRange {
+export interface ViewportRange extends OrdinalRange {
   /** Speculative rows above the gap never count as visible for eviction or retries. */
   readonly readAheadFrom?: number | undefined;
 }
@@ -9271,6 +9271,7 @@ function buildChatSessionStore(
       readonly range: OrdinalRange;
       readonly deadline: number;
       readonly speculative: boolean;
+      readonly fillingSilentTail?: boolean;
     }
     let inFlightHydrationRequest: HydrationRequest | null = null;
     // A required row can temporarily take over the wait for the final row.
@@ -9961,8 +9962,28 @@ function buildChatSessionStore(
       return false;
     };
 
+    // A first layout can briefly report the head during a silent tail
+    // read. Coalesce it like a fast scroll. A real move gets a fresh
+    // plan at the end of the same short viewport settle interval.
+    const silentTailSettle = (): number => {
+      const active = inFlightHydrationRequest;
+      const visible = visibleTranscriptRange;
+      if (!active || !visible || active.epoch !== get().transcriptWindow.epoch)
+        return 0;
+      if (
+        !active.fillingSilentTail &&
+        !fillingSilentTail(get().transcriptWindow)
+      )
+        return 0;
+      return visible.fromOrdinal < active.range.fromOrdinal ||
+        visible.toOrdinal > active.range.toOrdinal
+        ? viewportDemandAt + VIEWPORT_SETTLE_MS
+        : 0;
+    };
+
     const viewportSettleDueAt = (now: number): number => {
-      if (hydrationRequestMarks.size < VIEWPORT_READ_CONCURRENCY) return 0;
+      if (hydrationRequestMarks.size < VIEWPORT_READ_CONCURRENCY)
+        return silentTailSettle();
       let pending = 0;
       let current = 0;
       let viewportCurrent = 0;
@@ -9985,7 +10006,8 @@ function buildChatSessionStore(
         if (mark.viewportRead) viewportCurrent += 1;
       }
       const pendingFull = pending >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 2;
-      if (!pendingFull && current < VIEWPORT_READ_CONCURRENCY) return 0;
+      if (!pendingFull && current < VIEWPORT_READ_CONCURRENCY)
+        return silentTailSettle();
       const settleAt = viewportDemandAt + VIEWPORT_SETTLE_MS;
       return latestViewportSentAt !== null &&
         (pendingFull || viewportCurrent > VIEWPORT_READ_CONCURRENCY)
@@ -10096,13 +10118,17 @@ function buildChatSessionStore(
     // fill the view, and most of those draw nothing once loaded. Until the
     // index is complete no older-history read runs ahead of the view, so
     // read a run upwards here, or each few rows cost their own round trip.
+    // A full index used by Focused has no visibility classes, even when
+    // complete. The tile supplies a byte-bounded start for this case.
     const botRunAbove = (
       transcript: TranscriptWindow,
       gap: OrdinalRange,
       visible: ViewportRange,
     ): OrdinalRange | null => {
       if (
-        transcript.skeletonComplete ||
+        (transcript.skeletonComplete &&
+          (transcript.focused !== null ||
+            visible.readAheadFrom === undefined)) ||
         gap.fromOrdinal !== visible.fromOrdinal ||
         (visible.readAheadFrom === undefined &&
           gap.toOrdinal >= visible.toOrdinal)
@@ -10582,6 +10608,40 @@ function buildChatSessionStore(
       return true;
     };
 
+    const fillingSilentTail = (window: TranscriptWindow): boolean =>
+      window.focused === null &&
+      visibleTranscriptRange?.readAheadFrom !== undefined;
+
+    const readsSilentTail = (
+      transcript: TranscriptWindow,
+      options: { readonly required: boolean; readonly passive: boolean },
+      tail: boolean,
+    ): boolean =>
+      !tail &&
+      !options.required &&
+      !options.passive &&
+      fillingSilentTail(transcript);
+
+    // A hint can grow or shrink without moving the visible gap. Do not
+    // replace a page already answering that gap.
+    const waitForSilentTail = (
+      window: TranscriptWindow,
+      range: OrdinalRange,
+    ): boolean => {
+      const active = inFlightHydrationRequest;
+      return (
+        active !== null &&
+        active.epoch === window.epoch &&
+        range.toOrdinal < window.rowCount &&
+        visibleTranscriptRange !== null &&
+        active.range.fromOrdinal <=
+          Math.max(range.fromOrdinal, visibleTranscriptRange.fromOrdinal) &&
+        active.range.toOrdinal >=
+          Math.min(range.toOrdinal, visibleTranscriptRange.toOrdinal) &&
+        (active.fillingSilentTail === true || fillingSilentTail(window))
+      );
+    };
+
     const keepHydrationWait = (
       range: OrdinalRange,
       transcript: TranscriptWindow,
@@ -10597,6 +10657,12 @@ function buildChatSessionStore(
       )
         return true;
       const now = performance.now();
+      if (
+        !options.passive &&
+        !options.required &&
+        waitForSilentTail(transcript, range)
+      )
+        return true;
       if (!options.passive && resumeMatchingRead(range, transcript.epoch, now))
         return true;
       if (
@@ -11577,6 +11643,7 @@ function buildChatSessionStore(
         range: next,
         deadline: now + HYDRATION_REQUEST_TIMEOUT_MS,
         speculative: ordinary === null && passive === null,
+        fillingSilentTail: readsSilentTail(transcriptWindow, options, isTail),
       };
       if (passive !== null)
         registerPassiveRead(passive, request, transcriptWindow);
@@ -12719,7 +12786,15 @@ function buildChatSessionStore(
           visibleTranscriptRange !== null &&
           range.fromOrdinal === visibleTranscriptRange.fromOrdinal &&
           range.toOrdinal === visibleTranscriptRange.toOrdinal);
-      if (unchanged) return;
+      if (unchanged) {
+        // A tab can change visibility without moving. Change only the hint,
+        // preserving any suppression after a stale or truncated answer.
+        if (visibleTranscriptRange?.readAheadFrom !== range?.readAheadFrom) {
+          visibleTranscriptRange = range;
+          if (range?.readAheadFrom !== undefined) requestPlannedHydration();
+        }
+        return;
+      }
       const transcript = get().transcriptWindow;
       olderReadRows = olderHistoryReadRows(
         visibleTranscriptRange,

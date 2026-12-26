@@ -1464,6 +1464,69 @@ describe("a send waiting for the requested agent on its sandbox", () => {
   });
 
   it.each([
+    ["a named default waiting for its folder", true, "work"],
+    ["a local default", true, null],
+    ["an explicit profile", false, "work"],
+  ] as const)(
+    "sends only the applicable install hint at handoff on 10.24 for %s",
+    async (_label, accountFollowsDefault, profileId) => {
+      vi.useFakeTimers();
+      try {
+        recordNegotiatedHostManifest(SANDBOX_HOST, {
+          "epic.createChat": { major: 1, minor: 2 },
+          "providers.list": { major: 10, minor: 24 },
+        });
+        const fullList = deferred<ProvidersListResponse>();
+        const scoped: RequestOfMethod<HostRpcRegistry, "providers.list">[] = [];
+        await mountWithCodexCatalog(
+          {
+            ...(accountFollowsDefault
+              ? { accountFollowsDefault: true as const }
+              : {}),
+            settings: { ...PICKED_SETTINGS, profileId },
+          },
+          () => ({
+            harnesses: [
+              ...CODEX_READY.harnesses,
+              harnessRow("traycer", { enabled: true, available: true }),
+            ],
+          }),
+          (params) => {
+            if ("onlyProvider" in params && params.onlyProvider === "codex") {
+              scoped.push(params);
+              return codexOnlyAccounts(false, true);
+            }
+            return fullList.promise;
+          },
+        );
+        await advanceReadinessClock(100);
+        if (accountFollowsDefault) {
+          expect(createChatCalls()).toEqual([]);
+          await advanceReadinessClock(2_000);
+          expect(scoped.length).toBeGreaterThan(1);
+          const filtered = { native: null, onlyProvider: "codex" };
+          expect(scoped[0]).toEqual(
+            profileId === null
+              ? filtered
+              : { ...filtered, waitingProfileId: profileId },
+          );
+          for (const poll of scoped.slice(1)) expect(poll).toEqual(filtered);
+        } else {
+          expect(scoped).toEqual([]);
+        }
+        fullList.resolve(codexOnlyAccounts(false, false));
+        await advanceReadinessClock(100);
+        const settings = { ...PICKED_SETTINGS, profileId: "work" };
+        expect(createChatCalls()).toMatchObject([
+          { input: { settings, initialMessage: { settings } } },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([
     ["auth", true, false],
     ["folder", false, true],
   ] as const)(

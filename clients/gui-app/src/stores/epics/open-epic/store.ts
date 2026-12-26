@@ -200,6 +200,7 @@ import {
 import {
   BodyCarryBatch,
   extendBodyCarryBatch,
+  tryHeldDeletion,
   stageBodyCarries,
   type StagedBodyCarryBatch,
 } from "./runtime/worker/stage-body-carries";
@@ -5809,11 +5810,8 @@ export function createOpenEpicStore(
               refusedPlacings.get(artifactId) !== target.docGuid &&
               seed?.publishedSeq === records.heldSince
             ) {
-              const checked = tryCheckedCarry(
-                resident,
-                carries,
-                authority,
-                keepCandidate,
+              const checked = tryHeldDeletion(records, carries, () =>
+                tryCheckedCarry(resident, carries, authority, keepCandidate),
               );
               if (checked) return checked;
             }

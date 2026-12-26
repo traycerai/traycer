@@ -1,3 +1,4 @@
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { createResetHost } from "./chat-tile-reindex-host";
 import { useEffect, useState, type ReactNode } from "react";
@@ -582,6 +583,7 @@ const resetHost = PARAMS.has("resetRows")
       bubbleReply,
       assistantMessage,
       snapshot: (cb) => sendSnapshot(cb, []),
+      show: (value) => showTile?.(value),
       remount: () => remountTile?.(),
     })
   : null;
@@ -849,19 +851,31 @@ function RetainedTileShell(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+let showTile: ((value: boolean) => void) | null = null;
 let remountTile: (() => void) | null = null;
 function RemountableTile() {
+  const [shown, setShown] = useState(true);
   const [mount, setMount] = useState(0);
   useEffect(() => {
+    showTile = setShown;
     remountTile = () => setMount((value) => value + 1);
     return () => {
+      showTile = null;
       remountTile = null;
     };
   }, []);
   return (
-    <div key={mount} style={{ display: "contents" }}>
-      {tile}
-    </div>
+    <TabBodySelectedContext value={shown}>
+      <div
+        key={mount}
+        style={{
+          display: "contents",
+          visibility: shown ? "visible" : "hidden",
+        }}
+      >
+        {tile}
+      </div>
+    </TabBodySelectedContext>
   );
 }
 

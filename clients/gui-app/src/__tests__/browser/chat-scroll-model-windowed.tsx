@@ -562,6 +562,9 @@ const UNSEEN_SENDS = params.has("unseenSends")
 
 /** `?botWork=N`: N paragraphs of the bot's own work before each of its sends. */
 const BOT_WORK = Number(params.get("botWork") ?? 0);
+/** `?nestedSends=1`: each send is made by a subagent of the bot's, inside its
+ * card. */
+const NESTED_SENDS = params.get("nestedSends") === "1";
 /** `?botTurnSends=N`: N such sends in each of the bot's turns, for one. */
 const BOT_TURN_SENDS = Number(params.get("botTurnSends") ?? 1);
 
@@ -580,7 +583,21 @@ function botSendAt(index: number): number {
   )
     return laterSends + index * 10;
   const days = MIXED_SENDS ? Math.floor(index / 16) : 0;
-  return 1_000_000 + index * 10 + days * DAY_MS;
+  // `?sameSendTime=1`: every unread send is stamped with one time.
+  const place = params.has("sameSendTime")
+    ? Math.min(index, BOT_SENDS - (UNSEEN_SENDS ?? 1))
+    : index;
+  return 1_000_000 + place * 10 + days * DAY_MS;
+}
+
+// `?staggerUnreadTurn=1`: the first unread turn opens with a send the person
+// has read.
+function botSubSendAt(index: number, send: number): number {
+  const readBefore =
+    params.has("staggerUnreadTurn") &&
+    send === 0 &&
+    index === BOT_SENDS - (UNSEEN_SENDS ?? 1);
+  return botSendAt(index) - (readBefore ? 6 : 0);
 }
 
 const BOT_SEND_READING =
@@ -599,6 +616,35 @@ const BOT_SEND_READING =
             ),
           ) + 5,
       };
+
+function sendBlocks(
+  sendId: string,
+  timestamp: number,
+  text: string,
+): AssistantRecord["blocks"] {
+  const blocks = toolBlocks(sendId, timestamp, text);
+  if (!NESTED_SENDS) return blocks;
+  const cardId = `${sendId}:subagent`;
+  return [
+    {
+      type: "subagent",
+      agentType: null,
+      blockId: cardId,
+      name: "worker",
+      task: "Send the update.",
+      progressUpdates: [],
+      result: null,
+      status: "completed",
+      timestamp,
+      startedAt: timestamp,
+      spawnToolCallId: null,
+      stopped: false,
+      workflowMeta: null,
+      parentBlockId: null,
+    },
+    ...blocks.map((block) => ({ ...block, parentBlockId: cardId })),
+  ];
+}
 
 function botSendBlocks(
   sendId: string,
@@ -636,7 +682,7 @@ function botSendBlocks(
       ...replyFor(part, timestamp).blocks[0],
       blockId: `${sendId}-work-${String(part)}`,
     })),
-    ...toolBlocks(sendId, timestamp, text),
+    ...sendBlocks(sendId, timestamp, text),
   ];
 }
 
@@ -648,11 +694,11 @@ function botSendRecords(): Message[] {
       ...assistantRecord(messageId, `turn-${messageId}`, timestamp),
       blocks: Array.from({ length: BOT_TURN_SENDS }, (_send, send) =>
         send === 0
-          ? botSendBlocks(messageId, String(index), timestamp)
+          ? botSendBlocks(messageId, String(index), botSubSendAt(index, send))
           : botSendBlocks(
               `${messageId}-${String(send)}`,
               `${String(index)}.${String(send)}`,
-              timestamp,
+              botSubSendAt(index, send),
             ),
       ).flat(),
     };
@@ -2135,21 +2181,35 @@ async function firstUnread(
   request: ChatUnreadRepliesRequest,
 ): Promise<ChatUnreadRepliesResponse> {
   host.log.push("unreadReplies");
-  if (params.has("unknownUnread"))
-    return { count: null, firstRowId: null, firstBlockId: null };
   const offset = params.has("holdUnread")
     ? await new Promise<number>((resolve) => unreadAnswers.push(resolve))
     : 0;
-  const times = Array.from({ length: BOT_SENDS }, (_, i) => botSendAt(i));
+  if (params.has("unknownUnread"))
+    return { count: null, firstRowId: null, firstBlockId: null };
+  const sends = Array.from(
+    { length: BOT_SENDS * BOT_TURN_SENDS },
+    (_unused, ordinal) => {
+      const turn = Math.floor(ordinal / BOT_TURN_SENDS);
+      const send = ordinal % BOT_TURN_SENDS;
+      const messageId = `bot-send-${String(turn)}${send === 0 ? "" : `-${String(send)}`}`;
+      return {
+        turn,
+        at: botSubSendAt(turn, send),
+        blockId: `${messageId}:tool`,
+      };
+    },
+  );
+  const times = sends.map((send) => send.at);
   const start = times.findIndex((at) => at > request.after);
   const end = times.findLastIndex((at) => at <= request.upTo);
   const first = start + offset;
   if (start === -1 || first > end)
     return { count: 0, firstRowId: null, firstBlockId: null };
+  const firstSend = sends[first];
   return {
-    count: (end - first + 1) * BOT_TURN_SENDS,
-    firstRowId: `assistant:turn-bot-send-${String(first)}`,
-    firstBlockId: `bot-send-${String(first)}:tool`,
+    count: end - first + 1,
+    firstRowId: `assistant:turn-bot-send-${String(firstSend.turn)}`,
+    firstBlockId: firstSend.blockId,
   };
 }
 

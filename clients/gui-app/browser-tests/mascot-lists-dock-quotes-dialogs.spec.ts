@@ -215,7 +215,7 @@ async function openFixture(page: Page, mode: string | null): Promise<void> {
 
 async function openGallery(page: Page): Promise<void> {
   await openFixture(page, null);
-  await expect(page.locator("section[data-surface]")).toHaveCount(9);
+  await expect(page.locator("section[data-surface]")).toHaveCount(8);
   await nextFrames(page, 3);
 }
 
