@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { withRouter } from "@/__tests__/connector-router";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
@@ -15,6 +16,7 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { historyTask } from "@/components/epics/__tests__/history-item-fixture";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
@@ -53,6 +55,34 @@ import {
   ConfigurationSourceContext,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
+
+// New bot asks for a task to work in, here always the same one.
+vi.mock("@/hooks/home/use-history-query", () => ({
+  useHistoryQuery: () => ({
+    data: {
+      items: [
+        historyTask("task-release", "Ship the release", {
+          permissionRole: "owner",
+        }),
+      ],
+    },
+    hasNextPage: false,
+    isFetchingNextPage: false,
+    isPending: false,
+    cloudPagePending: false,
+    error: null,
+    fetchNextPage: vi.fn<() => void>(),
+    refetch: () => Promise.resolve(undefined),
+  }),
+}));
+
+vi.mock("@/components/task-bots/use-usage-bot-status", () => ({
+  useHeldTaskStatus: () => "ready",
+}));
+
+vi.mock("../held-task-session", () => ({
+  HeldTaskSession: (props: { readonly children: ReactNode }) => props.children,
+}));
 
 const SITE = "https://acme.atlassian.net";
 const SECOND_SITE = "https://acme-labs.atlassian.net";
@@ -415,6 +445,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       role: "editor",
     });
     const user = setupConnectorUser();
+    const tile = rowButton(connectorNamed(ROW), "Connect");
     pressTile();
     const picker = await screen.findByRole("dialog", { name: PICKER });
     const newBot = await within(picker).findByRole("button", {
@@ -427,7 +458,14 @@ describe("Atlassian with no bot in Jira yet", () => {
     await user.click(newBot);
 
     await screen.findByRole("dialog", { name: "New bot: choose a task" });
-    expect(screen.queryByRole("dialog", { name: PICKER })).toBeNull();
+    // The window over it would hide the picker from a query by role.
+    expect(picker.isConnected).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Ship the release" }));
+    expect(screen.getByDisplayValue("Add yourself to Jira")).toBeTruthy();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(tile);
     expect(
       page.client.requests.filter(({ op }) => op === "jira-app.connect"),
     ).toEqual([]);
