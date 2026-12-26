@@ -79,7 +79,9 @@ function openerUrl(chrome: Chrome, theme: "dark" | "light"): string {
 }
 
 function option(page: Page, name: string | RegExp): Locator {
-  return page.getByTestId("pane-opener").getByRole("option", { name });
+  return page
+    .getByTestId("pane-opener")
+    .getByRole("option", { name, exact: true });
 }
 
 function searchField(page: Page): Locator {
@@ -190,7 +192,7 @@ test.describe("wide pane", () => {
     await page.keyboard.press("ArrowLeft");
     await expectSelected(page, "Files");
     await page.keyboard.press("ArrowUp");
-    await expectSelected(page, "Workers");
+    await expectSelected(page, "Bots in 3D");
 
     const before = await selectedValue(page);
     await page.setViewportSize({ width: 280, height: 620 });
@@ -825,7 +827,7 @@ test.describe("wide pane", () => {
 
     await expect(page.locator('[data-opener-layout="grid"]')).toBeVisible();
     await expect(option(page, "Files")).toBeVisible();
-    await expect(option(page, /.*/)).toHaveCount(12);
+    await expect(option(page, /.*/)).toHaveCount(13);
   });
 });
 
