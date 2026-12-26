@@ -52,3 +52,14 @@
    messages, no heading stays, and the panel's buttons stand beside the list, as
    it opens at its end, far from its start. */
 @custom-variant comm-graph-panel-short (@container comm-graph-panel (height < 8.75rem));
+
+/* A panel, low or as wide as a narrow tile, where the names of a message have a
+   line of their own. */
+@custom-variant comm-graph-names-alone {
+  @variant comm-graph-panel-short {
+    @slot;
+  }
+  @variant comm-graph-narrow {
+    @slot;
+  }
+}

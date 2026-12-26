@@ -9,6 +9,9 @@
  *   identity  SUBJECT ("Sender → Receiver", or the acting agent) …  time  [⌄]
  *   content   [KIND] primary text                  · muted qualifiers ·
  *
+ * In a low or a narrow panel the subject has the first line to itself, and the
+ * time ends the line of the badge.
+ *
  * SUBJECT LEADS. The timestamp used to hold the first line on its own, which
  * ranked the least identifying fact in the row above the only one a reader scans
  * for; it now trails the subject as a `<time>`, quiet and small.
@@ -254,8 +257,8 @@ function CommGraphRowHeader(props: {
   } = props;
   const when = new Date(event.timestamp);
   return (
-    <div className="flex w-full min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 items-center gap-2">
+    <div className="flex w-full min-w-0 flex-col gap-1 comm-graph-names-alone:flex-row comm-graph-names-alone:flex-wrap comm-graph-names-alone:items-center comm-graph-names-alone:gap-x-1.5">
+      <div className="flex min-w-0 items-center gap-2 comm-graph-names-alone:contents">
         <CommGraphSubject
           event={event}
           agentNames={agentNames}
@@ -271,13 +274,13 @@ function CommGraphRowHeader(props: {
         />
         <time
           dateTime={when.toISOString()}
-          className="shrink-0 text-micro font-normal tabular-nums text-muted-foreground/60"
+          className="shrink-0 text-micro font-normal tabular-nums text-muted-foreground/60 comm-graph-names-alone:order-last comm-graph-names-alone:ml-auto"
         >
           {when.toLocaleTimeString()}
         </time>
         {trailing}
       </div>
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 comm-graph-names-alone:contents">
         <CommGraphKindChip
           kind={kind}
           testId={`${testIdPrefix}-kind-${rowId}`}
@@ -293,7 +296,7 @@ function CommGraphRowHeader(props: {
 }
 
 const SUBJECT_CLASS =
-  "min-w-0 flex-1 text-ui-sm font-medium text-foreground/90";
+  "min-w-0 flex-1 text-ui-sm font-medium text-foreground/90 comm-graph-names-alone:basis-full";
 
 /**
  * WHICH ENDPOINT CAN SCROLL WHERE - the whole mapping, as data.
@@ -668,7 +671,7 @@ function CommGraphQualifiers(props: {
 
   if (parts.length === 0) return null;
   return (
-    <span className="flex shrink-0 items-center gap-1 text-micro lowercase text-muted-foreground/65">
+    <span className="flex shrink-0 items-center gap-1 text-micro lowercase text-muted-foreground/65 comm-graph-names-alone:min-w-0 comm-graph-names-alone:shrink comm-graph-names-alone:*:shrink">
       {parts.map((part, index) => (
         <Fragment key={part.key}>
           {index === 0 ? null : (

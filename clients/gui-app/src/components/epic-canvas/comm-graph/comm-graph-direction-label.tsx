@@ -44,8 +44,39 @@ export interface CommGraphDirectionLabelProps {
   readonly testIdPrefix: string | undefined;
 }
 
+/** How many letters of a name are never given up to the other. */
+const LEAST_LETTERS = 4;
+
+function leastOf(label: string): string {
+  const letters = Array.from(label);
+  if (letters.length <= LEAST_LETTERS) return label;
+  return `${letters.slice(0, LEAST_LETTERS).join("")}\u2026`;
+}
+
+/**
+ * A name, cut off where it finds no room. It asks for its first letters at
+ * least, in whatever font it is drawn: the line it stands in is laid out by the
+ * invisible ones.
+ */
+function CommGraphEndpointName(props: { readonly label: string }) {
+  const { label } = props;
+  return (
+    <span className="grid min-w-0 overflow-hidden">
+      <span
+        aria-hidden
+        data-least={leastOf(label)}
+        className="invisible col-start-1 row-start-1 h-0 whitespace-nowrap before:content-[attr(data-least)]"
+      />
+      {/* May break anywhere, so that it asks for no width of its own. */}
+      <span className="col-start-1 row-start-1 line-clamp-1 break-all">
+        {label}
+      </span>
+    </span>
+  );
+}
+
 const ENDPOINT_CLASS =
-  "flex min-w-0 items-center rounded-sm font-medium underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring";
+  "flex min-w-0 items-center rounded-sm text-left font-medium underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring";
 
 function CommGraphEndpoint(props: {
   readonly label: string;
@@ -54,7 +85,11 @@ function CommGraphEndpoint(props: {
 }) {
   const { action, label, testId } = props;
   if (action.onOpen === null) {
-    return <span className="min-w-0 truncate font-medium">{label}</span>;
+    return (
+      <span className="flex min-w-0 font-medium">
+        <CommGraphEndpointName label={label} />
+      </span>
+    );
   }
   return (
     <button
@@ -64,7 +99,7 @@ function CommGraphEndpoint(props: {
       data-testid={testId}
       onClick={action.onOpen}
     >
-      <span className="min-w-0 truncate">{label}</span>
+      <CommGraphEndpointName label={label} />
       {action.scrollSuffix === null ? (
         <ArrowUpRight
           aria-hidden
@@ -74,6 +109,13 @@ function CommGraphEndpoint(props: {
     </button>
   );
 }
+
+/**
+ * One end of the label. The two have a line together where the least of both
+ * fits, and share what is left of it; else each has a line of its own.
+ */
+const END_CLASS =
+  "flex min-w-0 max-w-max flex-[1_1_min-content] items-center gap-1";
 
 export function CommGraphDirectionLabel(props: CommGraphDirectionLabelProps) {
   const {
@@ -85,24 +127,30 @@ export function CommGraphDirectionLabel(props: CommGraphDirectionLabelProps) {
     testIdPrefix,
   } = props;
   return (
-    <span className={cn("flex min-w-0 items-center gap-1", className)}>
-      <CommGraphEndpoint
-        label={senderLabel}
-        action={senderAction}
-        testId={
-          testIdPrefix === undefined ? undefined : `${testIdPrefix}-sender`
-        }
-      />
-      <span aria-hidden className="shrink-0 text-muted-foreground">
-        →
+    <span
+      className={cn("flex min-w-0 flex-wrap items-center gap-x-1", className)}
+    >
+      <span className={END_CLASS}>
+        <CommGraphEndpoint
+          label={senderLabel}
+          action={senderAction}
+          testId={
+            testIdPrefix === undefined ? undefined : `${testIdPrefix}-sender`
+          }
+        />
       </span>
-      <CommGraphEndpoint
-        label={receiverLabel}
-        action={receiverAction}
-        testId={
-          testIdPrefix === undefined ? undefined : `${testIdPrefix}-receiver`
-        }
-      />
+      <span className={END_CLASS}>
+        <span aria-hidden className="shrink-0 text-muted-foreground">
+          →
+        </span>
+        <CommGraphEndpoint
+          label={receiverLabel}
+          action={receiverAction}
+          testId={
+            testIdPrefix === undefined ? undefined : `${testIdPrefix}-receiver`
+          }
+        />
+      </span>
     </span>
   );
 }
