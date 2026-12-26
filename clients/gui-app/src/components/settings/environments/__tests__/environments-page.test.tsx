@@ -486,7 +486,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     };
     renderWithProviders(<EnvironmentsPage />);
     expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud · 1 host · 1 can update",
+      "Individual · 1 host · 1 can update",
     );
     expect(screen.getByText("MacBook Pro")).toBeTruthy();
     expect(screen.getAllByLabelText("Update available")).toHaveLength(1);
@@ -666,7 +666,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     const view = renderWithProviders(<SidebarAndPage />);
     const trigger = screen.getByTestId("environment-picker-trigger");
     expect(trigger.textContent).toContain("Personal");
-    expect(trigger.textContent).toContain("Cloud");
+    expect(trigger.textContent).toContain("Individual");
     expect(trigger.textContent).not.toContain("2 hosts");
     expect(trigger.querySelector('[dir="ltr"]')).toBeNull();
 
@@ -1031,7 +1031,9 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     fireEvent.click(trigger);
     const current = await screen.findByRole("option", { name: "Acme Eng" });
     expect(current.getAttribute("data-checked")).toBe("true");
-    fireEvent.click(screen.getByRole("option", { name: "Personal" }));
+    fireEvent.click(
+      screen.getByRole("option", { name: /^Personal\s*Individual$/ }),
+    );
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,
     );
@@ -1372,7 +1374,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       false,
     );
     expect(detail.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud",
+      "Individual",
     );
     expect(screen.queryByTestId("environment-return-this-mac")).toBeNull();
 
@@ -1383,7 +1385,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     page.rerender(<SidebarAndPage />);
     expect(detail.queryByText("Loading hosts…")).toBeNull();
     expect(detail.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud",
+      "Individual",
     );
     const preview = detail.getByTestId("environments-hosts-preview");
     expect(
@@ -1404,7 +1406,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     );
     expect(subtitle.textContent).toContain("is in Personal");
     expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
-      "Cloud · 8 hosts",
+      "Individual · 8 hosts",
     );
     expect(screen.getByTestId("environments-all-hosts").textContent).toBe(
       "Open Personal's 8 hosts",

@@ -90,7 +90,8 @@ const VOCABULARY: ReadonlyArray<VocabularyCell> = [
   {
     replaces: "Individual, Teams",
     matches: [{ copy: "Individual", kind: "exact-label" }],
-    guidance: "Teams remains the Environments page group heading.",
+    guidance:
+      "Teams remains the Environments page group heading. Individual is retired as a name for Personal; it is still the kind line under Personal, as Team is under a team.",
   },
   {
     replaces:

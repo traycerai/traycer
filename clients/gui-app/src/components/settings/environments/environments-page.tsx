@@ -967,8 +967,8 @@ function EnvironmentsListPane(props: {
             shortId={null}
             subtitle={
               props.personalCountKnown
-                ? `Cloud · ${formatHostsCountWord(props.personalHostCount)}`
-                : "Cloud"
+                ? `Individual · ${formatHostsCountWord(props.personalHostCount)}`
+                : "Individual"
             }
             trailingAction={null}
             onSelect={() => props.onPreviewEnvironment(PERSONAL_PICK)}

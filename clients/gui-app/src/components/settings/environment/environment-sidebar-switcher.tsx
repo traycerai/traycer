@@ -303,7 +303,7 @@ function useSwitcherDisplay(input: {
   return {
     tileKind: "personal",
     titleNode: "Personal",
-    subtitle: "Cloud",
+    subtitle: "Individual",
   };
 }
 
@@ -473,7 +473,7 @@ function EnvironmentChoices(props: Omit<SwitchProps, "children">): ReactNode {
       <CommandList>
         <CommandEmpty>No matching environments</CommandEmpty>
         <CommandGroup>
-          {item({ kind: "personal" }, "Personal", null, false)}
+          {item({ kind: "personal" }, "Personal", "Individual", false)}
         </CommandGroup>
         {teams.length === 0 ? null : (
           <CommandGroup heading="Teams">
