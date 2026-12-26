@@ -140,7 +140,7 @@ describe("TaskMoveSubmenu", () => {
     expect(screen.queryByText("Move to…")).toBeNull();
   });
 
-  it("offers an Admin of the owning team its other teams and a person of that team, and only them", async () => {
+  it("offers an admin only other teams and hides Move when none are available", async () => {
     harness.teams = {
       targets: [ACME, NORTH],
       adminOf: new Set(["team-acme"]),
@@ -152,13 +152,8 @@ describe("TaskMoveSubmenu", () => {
     expect(
       await screen.findByRole("menuitem", { name: "Northwind" }),
     ).toBeTruthy();
-    fireEvent.click(screen.getByRole("menuitem", { name: "A person…" }));
-    expect(useTaskMoveDialogStore.getState().requestTarget).toEqual({
-      taskId: "task-1",
-      taskTitle: "Checkout latency",
-      environmentId: "env-acme",
-      teamName: "Acme",
-    });
+    expect(screen.queryByText("A person…")).toBeNull();
+    expect(screen.queryByText("Acme")).toBeNull();
     cleanup();
 
     // A person's own task, and an Admin whose only team is the owning one.
@@ -174,11 +169,7 @@ describe("TaskMoveSubmenu", () => {
       known: true,
     };
     await openMenu({ teamId: "team-acme", permissionRole: "editor" });
-    await user.click(screen.getByText("Move to…"));
-    expect(
-      await screen.findByRole("menuitem", { name: "A person…" }),
-    ).toBeTruthy();
-    expect(screen.queryByText("Teams")).toBeNull();
+    expect(screen.queryByText("Move to…")).toBeNull();
   });
 
   it("stands disabled, not missing, while the seats and the server's answer load", async () => {

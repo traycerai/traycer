@@ -18,6 +18,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import type { HostNotificationsCloudFeedRowV17 } from "@traycer/protocol/host/notifications/contracts";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
@@ -45,6 +46,7 @@ import {
   PHONE_HISTORY_TASK_COUNT,
   phoneHistoryTaskId,
   seedLocalHomeTasks,
+  seedPhoneDrawerBots,
   seedPhoneDrawerHistory,
 } from "./phone-drawer-history-seed";
 import { feedRowInChat } from "./side-tab-strip-seed";
@@ -62,7 +64,10 @@ import { createPageQueryClient } from "./page-query-client";
  * switches to the installed mobile app's drawer surface. `?pings=1`, with
  * `?history=1`, has the cloud feed hold requests and failures for the first
  * tasks, which their rows draw as needs-you and failed pills; the one waiting
- * on two and failed is a local-only task, marked "Not synced".
+ * on two and failed is a local-only task, marked "Not synced". `?bots=1`, with
+ * `?history=1`, gives two of the listed tasks live bots and a thread
+ * (`seedPhoneDrawerBots`), which nest under their rows once "Show bots and
+ * threads" is ticked.
  */
 declare global {
   interface Window {
@@ -161,6 +166,7 @@ if (params.get("home") === "1") {
   useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
 }
 const PINGS = params.get("pings") === "1";
+const BOTS = params.get("bots") === "1";
 // The pings scene's task waiting on two and failed is kept on this computer only.
 if (PINGS) seedLocalHomeTasks([phoneHistoryTaskId(6)]);
 const HISTORY_PARAM = params.get("history");
@@ -175,7 +181,11 @@ if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
 if (params.get("theme") === "dark")
   useSettingsStore.getState().setTheme("dark");
 if (params.get("app") === "1") setMobileApp(true);
-if (PINGS) seedPhoneDrawerPings();
+const feedRows = [
+  ...(PINGS ? phoneDrawerPingRows() : []),
+  ...(BOTS ? seedPhoneDrawerBots() : []),
+];
+if (PINGS || BOTS) publishFeed(feedRows);
 useMobileNavStore.getState().setOpen(true);
 
 window.__phoneDrawerProbe = {
@@ -187,7 +197,7 @@ window.__phoneDrawerProbe = {
  * waiting on three, one failed, one waiting on two and failed, one with an
  * unread reply.
  */
-function seedPhoneDrawerPings(): void {
+function phoneDrawerPingRows() {
   const approval = (agentTitle: string) =>
     ({ prompt: "approval", agentTitle }) as const;
   const waiting = (index: number, chats: ReadonlyArray<string>) =>
@@ -210,7 +220,7 @@ function seedPhoneDrawerPings(): void {
       },
       "failed",
     );
-  const rows = [
+  return [
     ...waiting(0, ["a"]),
     ...waiting(3, ["a", "b", "c"]),
     failed(5),
@@ -225,19 +235,25 @@ function seedPhoneDrawerPings(): void {
       "done",
     ),
   ];
+}
+
+function publishFeed(
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV17>,
+): void {
   useCloudNotificationsStore.getState().applySnapshot({
     rows,
     summary: {
       totalCount: rows.length,
       unreadCount: rows.length,
-      attentionCount: rows.length - 1,
+      attentionCount: rows.filter((row) => row.entry.severity !== "done")
+        .length,
     },
     version: 1,
   });
 }
 
 export function Fixture(): ReactNode {
-  return PINGS ? (
+  return PINGS || BOTS ? (
     <NotificationFeedModeContext.Provider value="cloud">
       <DrawerScene />
     </NotificationFeedModeContext.Provider>

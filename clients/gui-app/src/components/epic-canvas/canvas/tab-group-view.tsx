@@ -155,7 +155,6 @@ import { PaneEmphasis } from "@/components/epic-canvas/canvas/pane-emphasis";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import {
   useEpicArtifact,
-  useEpicChatRecordListAuthoritative,
   useEpicChatRetraction,
   useEpicPermissionRole,
   useEpicSnapshotLoaded,
@@ -210,7 +209,12 @@ import {
   type MergedTabStripState,
   type TabStripProps,
 } from "@/components/epic-canvas/canvas/tab-strip";
+import { useChatGoneFact } from "@/hooks/chats/use-chat-lookups";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  chatFactClosesTab,
+  type ChatGoneFact,
+} from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   revealChatInTaskPanel,
@@ -2475,6 +2479,7 @@ type PublishedChatFallbackOptions = {
     | "projectionHostId"
     | "isCloudKnown"
     | "cloudListAuthorizesChatAbsence"
+    | "cloudListAnswered"
   >;
 };
 
@@ -2718,6 +2723,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
         identity.cloudChats,
         identity.cloudChatsCloudAuthorized,
       ),
+      cloudListAnswered: identity.cloudChats.isSuccess,
     });
   const admission = poolCopyAdmission({
     isChat,
@@ -3438,7 +3444,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   );
   const role = useEpicPermissionRole();
   const snapshotLoaded = useEpicSnapshotLoaded();
-  const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
+  const chatGone = useChatGoneFact(activeTab.id);
   const liveArtifact = useEpicArtifact(activeTab.id);
   // Where the task is read through the index lane, the projection holds no
   // artifact rows, so a body hold is looked up whatever it says.
@@ -3513,7 +3519,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       isSelfDeleted,
       isPendingCreate,
       recordHeld: heldRecordIds.has(activeTab.id),
-      recordListAuthorizesChatAbsence: chatRecordListAuthoritative,
+      chatGone,
       retractedAsDeleted: tabRetraction === "deleted",
     },
   });
@@ -3810,8 +3816,10 @@ interface ComputeIsRemoteDeletedArgs {
   readonly isCloudKnown: boolean;
   /** Whether cloud-list absence is an answered fact, not pending/error. */
   readonly cloudListAuthorizesChatAbsence: boolean;
-  /** Whether the local record list has answered for this epic session. */
-  readonly recordListAuthorizesChatAbsence: boolean;
+  /** Whether the cloud list has answered this session, not merely cannot. */
+  readonly cloudListAnswered: boolean;
+  /** What says the chat is gone from this epic session, `null` for nothing. */
+  readonly chatGone: ChatGoneFact | null;
   /**
    * The record plane said this chat was DELETED (a `remove`
    * delta whose reason is `deleted`), as opposed to merely absent from a
@@ -3824,7 +3832,7 @@ function chatAbsenceIsAuthoritative(args: ComputeIsRemoteDeletedArgs): boolean {
   return (
     args.projectionHostId !== null &&
     args.cloudListAuthorizesChatAbsence &&
-    args.recordListAuthorizesChatAbsence
+    chatFactClosesTab(args.chatGone, args.cloudListAnswered)
   );
 }
 

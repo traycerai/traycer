@@ -1897,3 +1897,180 @@ export const hostChatRecordsSubscribeV115 = defineStreamRpcContract({
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV115,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
+
+// ─── `epic.listChatRecords@1.17` - reading chats by id ──────────────────────
+//
+// The whole read (no `select`) is unchanged: every row, under its stamp. A
+// `select` of ids reads the rows of those chats alone.
+
+/**
+ * The first `epic.listChatRecords` minor that serves `select`. A floor a
+ * caller compares the negotiated minor against, so it stays a literal.
+ */
+export const CHAT_RECORD_SELECT_LIST_MINOR = 17;
+
+/**
+ * Ids one `ids` select may name: {@link GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS},
+ * the number this method family's chat-id batches share with
+ * `epic.getTaskContexts`.
+ */
+export const LIST_CHAT_RECORDS_MAX_IDS = GET_CHAT_RUN_SETTINGS_BATCH_MAX_IDS;
+
+/**
+ * Which part of the task's chats a request reads. `ids`: the chats of these
+ * ids, each named once and matched exactly.
+ *
+ * For each id the answer is what the same server's whole read would show for
+ * it at that moment: the same rows the viewer is granted, the same folding of
+ * a chat that carried on under a second cloud id, and the same winner where
+ * more than one row has the id.
+ */
+export const listChatRecordsSelectSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("ids"),
+      ids: z
+        .array(z.string().min(1))
+        .min(1)
+        .max(LIST_CHAT_RECORDS_MAX_IDS)
+        .refine((ids) => new Set(ids).size === ids.length, {
+          message: "An `ids` select names each chat id once.",
+        }),
+    }),
+  ]),
+);
+export type ListChatRecordsSelect = z.infer<typeof listChatRecordsSelectSchema>;
+
+/**
+ * The `@1.17` request: the `@1.3` request plus `select`. Without it, the
+ * whole read, exactly as at `@1.16`.
+ *
+ * A request with `select` carries `knownRevision: null`, because the list's
+ * stamp gates the whole read only. That also settles an older peer: a peer
+ * below `@1.17` never sees `select` (the request is projected onto its minor,
+ * which strips the key), and the stampless whole read it is left with is
+ * answered `snapshot`, never `unchanged`. A caller sends `select` only at
+ * {@link CHAT_RECORD_SELECT_LIST_MINOR} or above.
+ */
+export const listChatRecordsRequestV117Schema = lazySchema(() =>
+  listChatRecordsRequestV13Schema
+    .extend({ select: listChatRecordsSelectSchema.optional() })
+    .refine(
+      (request) =>
+        request.select === undefined || request.knownRevision === null,
+      {
+        path: ["knownRevision"],
+        message: "A request with `select` carries `knownRevision: null`.",
+      },
+    ),
+);
+export type ListChatRecordsRequestV117 = z.infer<
+  typeof listChatRecordsRequestV117Schema
+>;
+
+const listChatRecordsAnsweredIdsSchema = lazySchema(() =>
+  z.array(z.string().min(1)),
+);
+
+/**
+ * The `@1.17` response: the `@1.16` arms answer the whole read, and `rows`
+ * answers an `ids` select. It has no stamp and says nothing of the list.
+ *
+ * Each requested id is in exactly one of its four parts, so together they name
+ * at most {@link LIST_CHAT_RECORDS_MAX_IDS} ids ({@link rowsAnswerForIds}):
+ *
+ * - `chats`: the chat's row, true for a moment during the request. A stream
+ *   frame that arrived after the request left can be newer. A `publicId` of
+ *   `null` means the server could not state one, not that there is none.
+ * - `absent`: a complete, authorized read shows the viewer no chat of this
+ *   id. It does not say why, so it is never proof of deletion. A chat the
+ *   serving computer deleted itself is `absent` too, also before its first
+ *   intake of the task's list.
+ * - `notChat`: what the viewer is shown under this id is not a chat, such as a
+ *   terminal agent.
+ * - `undecided`: the server cannot say yet, which is never proof of deletion.
+ *   A computer answers it for an id it holds no row of while it has not taken
+ *   in the task's list since it started, and for a stored row it cannot read.
+ *   It tries to take in the list before it answers so, which can hold the
+ *   answer for some seconds, and moves the list's stamp once when it next
+ *   takes in the whole list, even if no row changed. The other ids of the
+ *   answer stand. A caller asks again when the stamp moves, or when the person
+ *   does.
+ *
+ * Whatever keeps the server from answering at all, a refusal of access or a
+ * read that failed, fails the request instead.
+ */
+export const listChatRecordsResponseV117Schema = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      ...listChatRecordsResponseV116Schema.options,
+      z.object({
+        kind: z.literal("rows"),
+        chats: z.array(chatRecordSummaryV116Schema),
+        absent: listChatRecordsAnsweredIdsSchema,
+        notChat: listChatRecordsAnsweredIdsSchema,
+        undecided: listChatRecordsAnsweredIdsSchema,
+      }),
+    ])
+    .superRefine((response, context) => {
+      if (response.kind !== "rows") return;
+      const named = idsNamedByRows(response);
+      if (named.length > LIST_CHAT_RECORDS_MAX_IDS) {
+        context.addIssue({
+          code: "custom",
+          message: "A rows answer names at most as many ids as a request may.",
+        });
+      }
+      if (new Set(named).size !== named.length) {
+        context.addIssue({
+          code: "custom",
+          message: "A rows answer names each chat id once.",
+        });
+      }
+    }),
+);
+export type ListChatRecordsResponseV117 = z.infer<
+  typeof listChatRecordsResponseV117Schema
+>;
+
+/** The answer to an `ids` select. */
+export type ChatRecordRowsAnswer = Extract<
+  ListChatRecordsResponseV117,
+  { kind: "rows" }
+>;
+
+function idsNamedByRows(answer: {
+  readonly chats: ReadonlyArray<{ readonly chatId: string }>;
+  readonly absent: readonly string[];
+  readonly notChat: readonly string[];
+  readonly undecided: readonly string[];
+}): readonly string[] {
+  return [
+    ...answer.chats.map((row) => row.chatId),
+    ...answer.absent,
+    ...answer.notChat,
+    ...answer.undecided,
+  ];
+}
+
+/**
+ * The `rows` answer to an `ids` select, as a caller may use it: `value`
+ * parsed against the `@1.17` response schema, a `rows` answer, and one that
+ * accounts for exactly the ids the request named: each once, spelled exactly
+ * as requested, in any order, and no other id. `null` otherwise, which the
+ * caller treats as a failed read. The schema alone cannot check this, since it
+ * does not see the request.
+ */
+export function rowsAnswerForIds(
+  ids: readonly string[],
+  value: unknown,
+): ChatRecordRowsAnswer | null {
+  const parsed = listChatRecordsResponseV117Schema.safeParse(value);
+  if (!parsed.success || parsed.data.kind !== "rows") return null;
+  const requested = new Set(ids);
+  const named = idsNamedByRows(parsed.data);
+  return named.length === requested.size &&
+    named.every((id) => requested.has(id))
+    ? parsed.data
+    : null;
+}

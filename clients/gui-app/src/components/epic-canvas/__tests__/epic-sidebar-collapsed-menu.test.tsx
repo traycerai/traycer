@@ -8,10 +8,23 @@
  */
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  TaskActionControl,
+  type TaskActionSurface,
+} from "@/components/epic-canvas/panels/task-action-control";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import {
   __getOpenEpicRegistryForTests,
@@ -119,15 +132,49 @@ vi.mock("@/components/epic-canvas/panels/epic-durability-plane", async () => ({
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", () => ({
-  TaskDashboardAction: () => null,
-  TaskDashboardMenuDialog: () => null,
+  TaskDashboardAction: (props: {
+    readonly surface: TaskActionSurface;
+    readonly onSelect: () => void;
+  }) => (
+    <TaskActionControl
+      id="dashboard"
+      surface={props.surface}
+      menuTestId="task-dashboard-menu-item"
+      disabled={false}
+      count={0}
+      onSelect={props.onSelect}
+    />
+  ),
+  TaskDashboardMenuDialog: (props: {
+    readonly open: boolean;
+    readonly onOpenChange: (open: boolean) => void;
+  }) => (
+    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+      <DialogContent data-testid="dashboard-dialog">
+        <DialogTitle>Dashboard</DialogTitle>
+      </DialogContent>
+    </Dialog>
+  ),
   EpicUsageMenuItem: () => null,
   EpicUsageMenuDialog: () => null,
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-sweep-action", () => ({
-  EpicSweepAction: () => null,
-  EpicSweepMenuFlow: () => null,
+  EpicSweepAction: (props: {
+    readonly surface: TaskActionSurface;
+    readonly onSelect: () => void;
+  }) => (
+    <TaskActionControl
+      id="cleanUpWorktrees"
+      surface={props.surface}
+      menuTestId="epic-sweep-menu-item"
+      disabled={false}
+      count={1}
+      onSelect={props.onSelect}
+    />
+  ),
+  EpicSweepMenuFlow: (props: { readonly open: boolean }) =>
+    props.open ? <div data-testid="sweep-flow" /> : null,
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-write-commands-dialog", () => ({
@@ -265,23 +312,126 @@ describe("EpicSidebarColumn collapsed strip task menu", () => {
     handle.dispose();
   });
 
-  it("draws the chosen buttons in the title row alone: none on the collapsed strip, whose menu has no pins", async () => {
+  it("draws the chosen buttons at the bottom of the collapsed strip, opens their dialogs, and keeps pins in the collapsed menu", async () => {
     const handle = buildSessionHandle();
     act(() => {
-      setTaskTitleAction("workerOffice", true);
+      setTaskTitleAction("dashboard", true);
+      setTaskTitleAction("cleanUpWorktrees", true);
     });
     renderColumn(handle);
-    expect(screen.getByRole("button", { name: "Worker office" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dashboard" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Clean up worktrees" }),
+    ).toBeTruthy();
 
     act(() => {
       useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
     });
-    expect(screen.queryByRole("button", { name: "Worker office" })).toBeNull();
-    await userEvent.setup().click(screen.getByTestId("task-panel-more"));
+    const rail = screen.getByTestId("epic-rail-live-stub");
+    const foot = screen.getByTestId("epic-sidebar-collapsed-actions");
+    expect(follows(foot, rail)).toBe(true);
+
+    const dashboard = within(foot).getByRole("button", { name: "Dashboard" });
+    const sweep = within(foot).getByRole("button", {
+      name: "Clean up worktrees",
+    });
+    const user = userEvent.setup();
+
+    await user.click(dashboard);
+    await screen.findByTestId("dashboard-dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(dashboard);
+
+    await user.click(sweep);
+    await screen.findByTestId("sweep-flow");
+
+    await user.click(screen.getByTestId("task-panel-more"));
+    await user.click(
+      screen.getByRole("button", {
+        name: "Show Worker office next to the title",
+      }),
+    );
+    await user.keyboard("{Escape}");
     expect(
-      screen.getByRole("menuitem", { name: "Worker office" }),
+      within(foot).getByRole("button", { name: "Worker office" }),
     ).toBeTruthy();
-    expect(screen.queryAllByTestId(/^task-title-pin-/)).toEqual([]);
+    handle.dispose();
+  });
+
+  it("omits the collapsed actions footer when no actions are pinned", () => {
+    const handle = buildSessionHandle();
+    act(() => {
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+    renderColumn(handle);
+
+    expect(screen.queryByTestId("epic-sidebar-collapsed-actions")).toBeNull();
+    handle.dispose();
+  });
+
+  it("does not reopen a collapsed-strip dialog after the session parks and returns", async () => {
+    const handle = buildSessionHandle();
+    act(() => {
+      setTaskTitleAction("dashboard", true);
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+    const { rerender } = renderColumn(handle);
+    const user = userEvent.setup();
+
+    await user.click(
+      within(screen.getByTestId("epic-sidebar-collapsed-actions")).getByRole(
+        "button",
+        { name: "Dashboard" },
+      ),
+    );
+    await screen.findByTestId("dashboard-dialog");
+
+    rerender(
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={null}>
+          <div className="flex">
+            <EpicSidebarColumn epicId={EPIC_ID} tabId={TAB_ID} side="left" />
+          </div>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("dashboard-dialog")).toBeNull();
+
+    rerender(
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={handle}>
+          <div className="flex">
+            <EpicSidebarColumn epicId={EPIC_ID} tabId={TAB_ID} side="left" />
+          </div>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>,
+    );
+    expect(screen.queryByTestId("dashboard-dialog")).toBeNull();
+    handle.dispose();
+  });
+
+  it("returns focus to a collapsed pinned button even when the click did not pre-focus it", async () => {
+    const handle = buildSessionHandle();
+    act(() => {
+      setTaskTitleAction("dashboard", true);
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+    renderColumn(handle);
+
+    const more = screen.getByTestId("task-panel-more");
+    more.focus();
+    expect(document.activeElement).toBe(more);
+
+    const dashboard = within(
+      screen.getByTestId("epic-sidebar-collapsed-actions"),
+    ).getByRole("button", { name: "Dashboard" });
+    fireEvent.click(dashboard);
+    await screen.findByTestId("dashboard-dialog");
+
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(dashboard);
     handle.dispose();
   });
 
