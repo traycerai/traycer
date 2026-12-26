@@ -812,6 +812,7 @@ test("a press before the first list answers survives the corrected count", async
   page,
 }) => {
   await open(page, COLD_UNREAD + "&holdUnread=1&listThrough=498");
+  await page.getByTestId("chat-messages-scroll").waitFor();
   await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
   await expect(chip(page)).toHaveText(/^\d+\+ new$/);
   await settle(page, 12);

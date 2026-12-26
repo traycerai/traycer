@@ -2115,6 +2115,22 @@ if (exactUnread)
 
 const unreadAnswers: Array<(offset: number) => void> = [];
 
+const unreadProbe = {
+  holdFinalChunk: () => host.holdFinalChunk(),
+  pendingFinalChunk: () => host.hasPendingFinalChunk(),
+  finishIndex: () => host.finishPassiveFollowRestream(),
+  reconnect: () => host.dropAndResume(200),
+  queued: () => unreadAnswers.length,
+  answer: (offset: number) => {
+    const resolve = unreadAnswers.shift();
+    if (!resolve) throw new Error("No unread request");
+    resolve(offset);
+  },
+  held: () => handle.store.getState().heldReadOrdinals,
+  unavailable: () => handle.store.getState().transcriptWindow.unavailableRowIds,
+};
+if (exactUnread) Object.assign(window, { __unreadProbe: unreadProbe });
+
 async function firstUnread(
   request: ChatUnreadRepliesRequest,
 ): Promise<ChatUnreadRepliesResponse> {
@@ -2140,36 +2156,21 @@ async function firstUnread(
 function UnreadFixture({ children }: { readonly children: ReactNode }) {
   const { store } = useOpenEpicHandle();
   useLayoutEffect(() => {
-    Object.assign(window, {
-      __unreadProbe: {
-        holdFinalChunk: () => host.holdFinalChunk(),
-        pendingFinalChunk: () => host.hasPendingFinalChunk(),
-        finishIndex: () => host.finishPassiveFollowRestream(),
-        reconnect: () => host.dropAndResume(200),
-        queued: () => unreadAnswers.length,
-        answer: (offset: number) => {
-          const resolve = unreadAnswers.shift();
-          if (!resolve) throw new Error("No unread request");
-          resolve(offset);
-        },
-        held: () => handle.store.getState().heldReadOrdinals,
-        unavailable: () =>
-          handle.store.getState().transcriptWindow.unavailableRowIds,
-        finishList() {
-          store.setState(({ chats }) => ({
-            chatRecordListAuthoritative: true,
-            chats: {
-              ...chats,
-              byId: {
-                ...chats.byId,
-                [TASK_ID]: {
-                  ...chats.byId[TASK_ID],
-                  updatedAt: botSendAt(BOT_SENDS - 1) + 5,
-                },
+    Object.assign(unreadProbe, {
+      finishList() {
+        store.setState(({ chats }) => ({
+          chatRecordListAuthoritative: true,
+          chats: {
+            ...chats,
+            byId: {
+              ...chats.byId,
+              [TASK_ID]: {
+                ...chats.byId[TASK_ID],
+                updatedAt: botSendAt(BOT_SENDS - 1) + 5,
               },
             },
-          }));
-        },
+          },
+        }));
       },
     });
   }, [store]);
