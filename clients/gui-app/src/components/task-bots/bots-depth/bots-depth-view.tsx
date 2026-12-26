@@ -1,4 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
   FailedIcon,
@@ -15,6 +16,15 @@ import {
   type TaskChatRow,
   type TaskThreadSummary,
 } from "@/components/task-bots/task-panel/task-bots-model";
+import {
+  PanelListFailure,
+  PanelLoadingRows,
+} from "@/components/task-bots/task-panel/task-panel-parts";
+import {
+  BotListStatusContext,
+  useBotListPresentation,
+} from "@/components/task-bots/task-panel/task-rail-context";
+import { useBotListStatus } from "@/components/task-bots/task-panel/use-bot-list-status";
 import { botActivityParts } from "@/components/task-bots/task-panel/task-thread-state";
 import {
   useOpenTaskBotSummaries,
@@ -31,6 +41,7 @@ import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import {
@@ -86,9 +97,14 @@ const TOP_HATCH =
  */
 export function BotsDepthView(props: { readonly epicId: string }): ReactNode {
   const chats = useOpenTaskChatRows();
+  const handle = useMaybeOpenEpicHandle();
+  // The drawing uses this task's chat records only, without the teammate list.
+  const status = useBotListStatus(handle?.hostId ?? null, "complete");
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <BotsDepthBody epicId={props.epicId} chats={chats} />
+      <BotListStatusContext value={status}>
+        <BotsDepthBody epicId={props.epicId} chats={chats} />
+      </BotListStatusContext>
     </TaskChatIndicatorScope>
   );
 }
@@ -102,13 +118,22 @@ function BotsDepthBody(props: {
   const activity = useEpicAgentActivity(epicId);
   const failures = useTaskChatFailures(epicId, chats);
   const summaries = useOpenTaskBotSummaries(epicId);
+  const { count, pending, notice } = useBotListPresentation({
+    epicId,
+    tabId: useEpicViewTabId() ?? "",
+    first: summaries.at(0)?.chat.id,
+    rowCount: summaries.length,
+  });
   const order = useTaskBotOrder(epicId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<WorkerFilter>("all");
 
   const { rows, height } = useMemo(
-    () => depthRows(ownBotsInOrder(summaries, (bot) => bot.chat.id, order)),
-    [summaries, order],
+    () =>
+      depthRows(
+        pending ? [] : ownBotsInOrder(summaries, (bot) => bot.chat.id, order),
+      ),
+    [pending, summaries, order],
   );
   const workers = useMemo(
     () =>
@@ -171,7 +196,7 @@ function BotsDepthBody(props: {
             className="absolute top-0 left-0 origin-top-left border border-border bg-background"
             style={{
               width: FRONT_WIDTH,
-              height,
+              height: count === null && rows.length === 0 ? undefined : height,
               transform: frontFaceMatrix(box.lift),
             }}
           >
@@ -180,10 +205,16 @@ function BotsDepthBody(props: {
               style={{ height: HEADING_HEIGHT }}
             >
               <span>Bots</span>
-              <span className="tracking-normal tabular-nums">
-                {String(summaries.length)}
-              </span>
+              {count === null ? null : (
+                <span className="tracking-normal tabular-nums">
+                  {String(count)}
+                </span>
+              )}
             </div>
+            {pending ? <PanelLoadingRows /> : null}
+            {notice === "failed" && rows.length === 0 ? (
+              <PanelListFailure list="bots" />
+            ) : null}
             {rows.map((row) => (
               <FrontRow
                 key={row.id}
