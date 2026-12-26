@@ -79,6 +79,7 @@ export type TaskMoveReviewMode =
       readonly fromTeamName: string | null;
       readonly askedBy: string | null;
       readonly expiresAt: number | null;
+      readonly retryPersonal: (() => void) | null;
       readonly declining: boolean;
       readonly onDecline: () => void;
     };
@@ -117,34 +118,22 @@ export function TaskMoveOverviewView(props: {
         <DialogTitle>{header.title}</DialogTitle>
         <DialogDescription>{header.description}</DialogDescription>
       </DialogHeader>
-      {mode.kind === "direct" && (
-        <div
-          className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4"
-          data-testid="task-move-overview"
-        >
-          {overview === null ? (
-            <p
-              className="flex items-center gap-2 text-muted-foreground"
-              data-testid="task-move-checking"
-            >
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-                tone="muted"
-              />
-              Checking bots and setup
-            </p>
-          ) : (
-            <OverviewBody
-              overview={overview}
-              rechecking={props.rechecking}
-              focusDetails={props.focusDetails}
-              actions={actions}
-            />
-          )}
-        </div>
-      )}
+      <div
+        className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4"
+        data-testid="task-move-overview"
+      >
+        {overview === null ? (
+          <PendingOverview mode={mode} busy={busy} />
+        ) : (
+          <OverviewBody
+            overview={overview}
+            mode={mode}
+            rechecking={props.rechecking}
+            focusDetails={props.focusDetails}
+            actions={actions}
+          />
+        )}
+      </div>
       <DialogFooter className="items-center">
         {mode.kind === "accept" ? (
           <>
@@ -189,24 +178,24 @@ export function TaskMoveOverviewView(props: {
         >
           Cancel
         </Button>
-        {mode.kind === "direct" ? (
-          <Button
-            type="button"
-            disabled={overview === null || overview.plan === null || busy}
-            aria-busy={props.starting}
-            onClick={actions.onStart}
-            data-testid="task-move-start"
-          >
-            {props.starting ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-              />
-            ) : null}
-            {overview?.moveLabel ?? `Move to ${mode.teamName}`}
-          </Button>
-        ) : null}
+        <Button
+          type="button"
+          disabled={overview === null || overview.plan === null || busy}
+          aria-busy={props.starting}
+          onClick={actions.onStart}
+          data-testid="task-move-start"
+        >
+          {props.starting ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          {mode.kind === "accept"
+            ? "Accept and move"
+            : (overview?.moveLabel ?? `Move to ${mode.teamName}`)}
+        </Button>
       </DialogFooter>
     </>
   );
@@ -225,9 +214,9 @@ function reviewHeaderOf(
     ]
       .filter((part): part is string => part !== null)
       .join(" · ");
-    const ownership = `This task belongs to ${team}. Team tasks can only move to another team.`;
+    const ownership = `You’ll own and pay for this task. All team chats in the task move with it, and ${team} loses access.`;
     return {
-      title: `Move request for “${taskTitle}”`,
+      title: `Take over “${taskTitle}”?`,
       description: meta.length > 0 ? `${meta}. ${ownership}` : ownership,
     };
   }
@@ -236,6 +225,47 @@ function reviewHeaderOf(
     title: `Move “${taskTitle}” to ${mode.teamName}?`,
     description: `${mode.teamName} will own and pay for this task. Local folders stay on ${folderWhere}.`,
   };
+}
+
+function PendingOverview({
+  mode,
+  busy,
+}: {
+  readonly mode: TaskMoveReviewMode;
+  readonly busy: boolean;
+}): ReactNode {
+  if (mode.kind === "accept" && mode.retryPersonal !== null) {
+    return (
+      <div className="flex items-center justify-between gap-3">
+        <p role="alert">Couldn’t load your personal computers.</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={mode.retryPersonal}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <p
+      className="flex items-center gap-2 text-muted-foreground"
+      data-testid="task-move-checking"
+    >
+      <AgentSpinningDots
+        className={undefined}
+        testId={undefined}
+        variant={undefined}
+        tone="muted"
+      />
+      {mode.kind === "accept"
+        ? "Checking your computers and setup"
+        : "Checking bots and setup"}
+    </p>
+  );
 }
 
 function choicesLeftWords(overview: MoveOverview | null): string | null {
@@ -477,13 +507,18 @@ function SetupSummaryRow(props: {
 
 function OverviewBody(props: {
   readonly overview: MoveOverview;
+  readonly mode: TaskMoveReviewMode;
   readonly rechecking: boolean;
   readonly focusDetails: boolean;
   readonly actions: TaskMoveOverviewActions;
 }): ReactNode {
-  const { overview, actions, focusDetails } = props;
+  const { overview, mode, actions, focusDetails } = props;
 
-  const showSetupRow = overview.setup.hasRows;
+  const showSetupRow =
+    overview.setup.hasRows ||
+    (mode.kind === "accept" &&
+      overview.setup.alreadyConfiguredSummary !== null);
+
   return (
     <>
       {overview.blockers.map((blocker, index) => (
@@ -501,21 +536,23 @@ function OverviewBody(props: {
           onPickTarget={actions.onPickTarget}
         />
 
-        <OverviewRow label="Access" action={null}>
-          {overview.access.lossLine !== null ? (
-            <>
-              <p>{overview.access.lossLine}</p>
-              <Sub>
-                {overview.access.readersLine} {overview.access.governanceLine}
-              </Sub>
-            </>
-          ) : (
-            <>
-              <p>{overview.access.readersLine}</p>
-              <Sub>{overview.access.governanceLine}</Sub>
-            </>
-          )}
-        </OverviewRow>
+        {mode.kind === "direct" ? (
+          <OverviewRow label="Access" action={null}>
+            {overview.access.lossLine !== null ? (
+              <>
+                <p>{overview.access.lossLine}</p>
+                <Sub>
+                  {overview.access.readersLine} {overview.access.governanceLine}
+                </Sub>
+              </>
+            ) : (
+              <>
+                <p>{overview.access.readersLine}</p>
+                <Sub>{overview.access.governanceLine}</Sub>
+              </>
+            )}
+          </OverviewRow>
+        ) : null}
 
         {overview.localGit === null ? null : (
           <LocalGitRow

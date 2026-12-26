@@ -143,7 +143,10 @@ export const INITIAL_MOVE_CHOICES: MoveChoices = {
   privateTicked: new Set(),
 };
 
-export type MoveDirection = "personal-to-team" | "team-to-team";
+export type MoveDirection =
+  | "personal-to-team"
+  | "team-to-team"
+  | "team-to-person";
 
 export interface MoveDestinationAccess {
   readonly canEdit: boolean;
@@ -152,15 +155,21 @@ export interface MoveDestinationAccess {
 
 export interface MoveInputs {
   readonly direction: MoveDirection;
+  /** Destination team name, or `"Personal"` for `team-to-person`. */
   readonly teamName: string;
+  /** Destination environment id (team's or recipient's Personal). */
   readonly environmentId: string;
   readonly chats: ReadonlyArray<MoveChat>;
   readonly sources: ReadonlyArray<SourceComputer>;
   readonly targets: ReadonlyArray<TargetComputer>;
+  /** Viewer's userId: a move to Personal excludes chats they already own. */
+  readonly viewerUserId: string;
   /** `null` until the preview settles. */
   readonly preview: TaskMovePreviewResponse | null;
   /** Display names by userId and team labels by environmentId. */
   readonly names: ReadonlyMap<string, string>;
+  /** Online personal computers not yet enrolled in Personal. */
+  readonly notInPersonal: ReadonlyArray<string>;
   /** Moving chats currently in an active turn. */
   readonly activeTurnChatIds: ReadonlySet<string>;
   /** Moving chats with running managed shells. */
@@ -303,6 +312,7 @@ function targetDotKind(
 }
 
 interface DestinationMeta {
+  readonly person: boolean;
   readonly computers: string;
   readonly credits: string;
   readonly moveLabel: string;
@@ -311,7 +321,17 @@ interface DestinationMeta {
 
 function destinationOf(inputs: MoveInputs): DestinationMeta {
   const team = inputs.teamName;
+  if (inputs.direction === "team-to-person") {
+    return {
+      person: true,
+      computers: "your computers",
+      credits: "your credits",
+      moveLabel: "Accept and move",
+      governanceLine: "Only you can move it out.",
+    };
+  }
   return {
+    person: false,
     computers: `${team}'s computers`,
     credits: "team credits",
     moveLabel: `Move to ${team}`,
@@ -488,7 +508,10 @@ function hostStates(inputs: MoveInputs): {
 function splitChats(inputs: MoveInputs, choices: MoveChoices): ChatSplit {
   const { offHosts, copyHosts } = hostStates(inputs);
   const staysWithTarget = (chat: MoveChat): boolean =>
-    chat.ownerUserId === inputs.environmentId;
+    chat.ownerUserId ===
+    (inputs.direction === "team-to-person"
+      ? inputs.viewerUserId
+      : inputs.environmentId);
   const staysOnTeam = inputs.chats.filter(staysWithTarget);
   const candidates = inputs.chats.filter((chat) => !staysWithTarget(chat));
   const trees = treesOf(candidates);
@@ -839,7 +862,9 @@ function buildAccessOverview(
   );
   const lossLine = accessLossLine(subjects, hasLink);
   let readersLine: string;
-  if (lossLine !== null) {
+  if (destination.person) {
+    readersLine = "Only you can read its chats.";
+  } else if (lossLine !== null) {
     readersLine = `Everyone in ${inputs.teamName} can read moved chats.`;
   } else {
     readersLine = `Everyone in ${inputs.teamName} can read its chats.`;
@@ -937,10 +962,11 @@ function buildPrivateOverview(input: {
   readonly choices: MoveChoices;
   readonly tooLarge: ReadonlyMap<string, number>;
   readonly inputs: MoveInputs;
+  readonly destination: DestinationMeta;
 }): PrivateOverview | null {
-  const { split, choices, tooLarge, inputs } = input;
+  const { split, choices, tooLarge, inputs, destination } = input;
   const hasPrivateTrees = split.privateTrees.length > 0;
-  const hasUnderShared = split.privateUnderShared > 0;
+  const hasUnderShared = split.privateUnderShared > 0 && !destination.person;
   if (!hasPrivateTrees && !hasUnderShared) return null;
 
   const tickedCount = split.privateTrees.filter((tree) =>
@@ -1037,6 +1063,22 @@ function blockingChatGroups(inputs: MoveInputs): BlockingChatGroups {
   };
 }
 
+function noTargetBlocker(
+  inputs: MoveInputs,
+  destination: DestinationMeta,
+): string {
+  const local = destination.person ? inputs.notInPersonal : [];
+  if (local.length === 0) {
+    return destination.person
+      ? "You have no computers or sandboxes in Personal yet. Add one first, then move."
+      : `${inputs.teamName} has no computers or sandboxes yet. Add one first, then move.`;
+  }
+  const names = listWords(local);
+  return local.length === 1
+    ? `${names} is on but not in Personal. On that computer, open Settings, go to Getting started and choose Move this computer to Personal. Then move.`
+    : `${names} are on but not in Personal. On one of them, open Settings, go to Getting started and choose Move this computer to Personal. Then move.`;
+}
+
 function chatSyncBlockers(input: {
   readonly inputs: MoveInputs;
   readonly moving: ReadonlyArray<MoveChat>;
@@ -1085,8 +1127,16 @@ function blockersOf(input: {
   readonly target: TargetComputer | null;
   readonly groups: BlockingChatGroups;
   readonly inlineHandledSyncChatIds: ReadonlySet<string>;
+  readonly destination: DestinationMeta;
 }): ReadonlyArray<string> {
-  const { inputs, moving, target, groups, inlineHandledSyncChatIds } = input;
+  const {
+    inputs,
+    moving,
+    target,
+    groups,
+    inlineHandledSyncChatIds,
+    destination,
+  } = input;
   const blockers = (inputs.preview?.refusals ?? []).map((code) =>
     taskMoveRefusalSentence(code, inputs.teamName),
   );
@@ -1126,19 +1176,21 @@ function blockersOf(input: {
     ...chatSyncBlockers({ inputs, moving, groups, inlineHandledSyncChatIds }),
   );
   if (target === null) {
-    blockers.push(
-      `${inputs.teamName} has no computers or sandboxes yet. Add one first, then move.`,
-    );
+    blockers.push(noTargetBlocker(inputs, destination));
   }
   return [...new Set(blockers)];
 }
 
 function computerSubOf(
   target: TargetComputer | null,
+  direction: MoveDirection,
   credits: string,
 ): string | null {
   if (target === null) return null;
   if (isTargetAsleepOrOffline(target)) return "Moving won’t wake it.";
+  if (direction === "team-to-person" && !target.sandbox) {
+    return `Bots start without folders on ${target.label}.`;
+  }
   if (target.sandbox) {
     return `Uses ${credits} while awake.`;
   }
@@ -1246,6 +1298,7 @@ export function buildMoveOverview(
     target,
     groups,
     inlineHandledSyncChatIds,
+    destination,
   });
 
   const movingChatKeys = new Set(
@@ -1267,7 +1320,7 @@ export function buildMoveOverview(
     bindingImpacts: inputs.preview?.bindingImpacts ?? [],
     destination: {
       label: inputs.teamName,
-      kind: "team",
+      kind: destination.person ? "personal" : "team",
       canEdit: inputs.destinationAccess.canEdit,
       transportReadOnly: inputs.destinationAccess.transportReadOnly,
       targetHost:
@@ -1292,7 +1345,9 @@ export function buildMoveOverview(
     target === null
       ? null
       : {
-          to: { kind: "team", environmentId: inputs.environmentId },
+          to: destination.person
+            ? { kind: "personal" }
+            : { kind: "team", environmentId: inputs.environmentId },
           targetHostId: target.hostId,
           privateChatIds: split.moving
             .filter((chat) => choices.privateTicked.has(chat.chatId))
@@ -1319,8 +1374,10 @@ export function buildMoveOverview(
       statusLabel: targetStatusLabel(candidate),
       dotKind: targetDotKind(candidate),
     })),
-    noTargetLabel: `No ${inputs.teamName} computers available`,
-    computerSub: computerSubOf(target, destination.credits),
+    noTargetLabel: destination.person
+      ? "No Personal computers available"
+      : `No ${inputs.teamName} computers available`,
+    computerSub: computerSubOf(target, inputs.direction, destination.credits),
     access: buildAccessOverview(inputs, destination),
     localGit: buildLocalGitSummary(inputs.sources, split.moving),
     bots: {
@@ -1340,6 +1397,7 @@ export function buildMoveOverview(
       choices,
       tooLarge: groups.tooLarge,
       inputs,
+      destination,
     }),
     setup,
     choicesLeft,
