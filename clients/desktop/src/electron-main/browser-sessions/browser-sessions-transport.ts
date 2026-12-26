@@ -702,3 +702,34 @@ function jarTransportLane(target: HostDirectoryEntry):
   }
   return null;
 }
+
+export function openMcpLoginSession(
+  target: HostDirectoryEntry,
+  userId: string,
+  deps: BrowserSessionsTransportDeps,
+): Pick<
+  RemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry>["session"],
+  | "isClosed"
+  | "isHostAttached"
+  | "getMethodSupport"
+  | "subscribe"
+  | "subscribeHostAttached"
+  | "subscribeMethodSupport"
+  | "start"
+  | "onClosed"
+  | "close"
+> | null {
+  if (
+    !isRemoteHostDirectoryEntry(target) ||
+    target.owner?.kind !== "user" ||
+    target.owner.id !== userId
+  )
+    return null;
+  return (
+    acquirePersonalRemoteTransport(target, userId, deps, {
+      kind: "desktop",
+      compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+      appVersion: deps.appVersion,
+    })?.session ?? null
+  );
+}

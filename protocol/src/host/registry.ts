@@ -1298,6 +1298,7 @@ import {
   gitStreamFileAssetV12,
 } from "@traycer/protocol/host/git-asset-stream";
 import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
+import { providersMcpRemoteLoginV10 } from "@traycer/protocol/host/mcp-remote-login";
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import { pageEgressOpenForSessionV10 } from "@traycer/protocol/host/page-egress";
 import {
@@ -18133,6 +18134,12 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
           contract: hostTunnelOpenV10,
         },
       },
+    },
+  },
+  "providers.mcpRemoteLogin": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: providersMcpRemoteLoginV10 } },
     },
   },
   // The byte stream to a computer's loopback, for the phone's "Open on this
