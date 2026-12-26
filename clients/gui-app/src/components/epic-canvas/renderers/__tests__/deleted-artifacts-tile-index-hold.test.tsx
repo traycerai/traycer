@@ -3,6 +3,7 @@
  * withdraws `standing` in the same authority epoch, so the active index
  * session goes and the displayed one stays.
  */
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useState, type ReactNode } from "react";
 import {
   act,
@@ -60,6 +61,12 @@ const host = vi.hoisted(() => ({
   holdFirstPage: null as Promise<void> | null,
   /** While set, a restore waits in the requester's queue until it settles. */
   restoreQueue: null as Promise<void> | null,
+  /** While set, the next read of `method` waits in the requester's queue. */
+  readQueue: null as {
+    readonly method: string;
+    readonly release: Promise<void>;
+    readonly onQueued: () => void;
+  } | null,
   /** What each restore that left the requester named. */
   sentRestores: [] as unknown[],
   previewReads: 0,
@@ -79,6 +86,19 @@ const hostClient = vi.hoisted(() => {
     params: Params,
     dispatchSignal: AbortSignal | null,
   ): Promise<unknown> => {
+    // A read, like a restore, is refused as it leaves if its check fails.
+    if (
+      method !== "epic.deletedArtifacts.revive" &&
+      !hostDispatchIsCurrent(dispatchSignal)
+    )
+      return Promise.reject(
+        new HostRequestAbortedError({
+          method,
+          message: "Withdrawn before dispatch",
+          requestId: "unsent-read",
+          mayHaveDispatched: false,
+        }),
+      );
     if (method === "epic.deletedArtifacts.list") {
       const cursor = params.cursor ?? null;
       host.listCursors.push(cursor);
@@ -129,7 +149,15 @@ const hostClient = vi.hoisted(() => {
       method: string,
       params: Params,
       options: { readonly dispatchSignal?: AbortSignal },
-    ) => send(method, params, options.dispatchSignal ?? null),
+    ) => {
+      const leave = (): Promise<unknown> =>
+        send(method, params, options.dispatchSignal ?? null);
+      const queue = host.readQueue;
+      if (queue?.method !== method) return leave();
+      host.readQueue = null;
+      queue.onQueued();
+      return queue.release.then(leave);
+    },
   };
 });
 
@@ -253,6 +281,21 @@ function nextList(): Promise<string | null> {
   });
 }
 
+/** Holds the next read of `method` in the queue, before it leaves. */
+function queueRead(method: string): {
+  readonly queued: Promise<void>;
+  readonly release: () => void;
+} {
+  const queued = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  host.readQueue = {
+    method,
+    release: release.promise,
+    onQueued: queued.resolve,
+  };
+  return { queued: queued.promise, release: () => release.resolve() };
+}
+
 const restoreButtons = (): HTMLButtonElement[] =>
   screen.queryAllByRole<HTMLButtonElement>("button", {
     name: /Restore artifact/,
@@ -338,6 +381,7 @@ beforeEach(() => {
   host.onRevive = null;
   host.holdFirstPage = null;
   host.restoreQueue = null;
+  host.readQueue = null;
   host.sentRestores = [];
   host.previewReads = 0;
   host.failPreview = false;
@@ -535,6 +579,11 @@ describe("the Deleted tile while a paged task's index is held", () => {
   it.each([
     { name: "nothing changed", page: null, sent: [RESTORE_NEWEST] },
     { name: "the list dropped its deletion", page: [FRESH], sent: [] },
+    {
+      name: "something else was deleted",
+      page: [FRESH, NEWEST],
+      sent: [RESTORE_NEWEST],
+    },
   ])("decides a queued restore when $name", async ({ page, sent }) => {
     await openOnePage();
     const queue = Promise.withResolvers<void>();
@@ -562,6 +611,107 @@ describe("the Deleted tile while a paged task's index is held", () => {
     await settle();
 
     expect(host.sentRestores).toEqual(sent);
+  });
+
+  // In one turn the tile never draws the hold, so nothing is switched off
+  // and on again to ask for the page.
+  it.each([
+    { name: "drawn", sameTurn: false },
+    { name: "over before the tile draws it", sameTurn: true },
+  ])(
+    "reads the first page again when a hold, $name, passes a queued read",
+    async ({ sameTurn }) => {
+      host.pages.set(null, { entries: [NEWEST], nextCursor: null });
+      const read = queueRead("epic.deletedArtifacts.list");
+      render(
+        <rig.Wrapper>
+          <Tile />
+        </rig.Wrapper>,
+      );
+      await act(() => read.queued);
+
+      if (sameTurn) {
+        act(() => {
+          rig.lane.setIndexConfirmed(false);
+          rig.lane.setIndexConfirmed(true);
+        });
+      } else {
+        act(() => rig.lane.setIndexConfirmed(false));
+        act(() => rig.lane.setIndexConfirmed(true));
+      }
+      await act(async () => {
+        read.release();
+        await Promise.resolve();
+      });
+
+      await findPreview("Newest");
+      expect(host.listCursors).toEqual([null]);
+    },
+  );
+
+  it("reads a queued later page again after a hold, and not the pages it has", async () => {
+    // The refused page's one automatic retry is taken at once.
+    const defaults = rig.queryClient.getDefaultOptions();
+    rig.queryClient.setDefaultOptions({
+      ...defaults,
+      queries: { ...defaults.queries, retryDelay: 0 },
+    });
+    host.pages.set(null, { entries: [NEWEST], nextCursor: "after-newest" });
+    host.pages.set("after-newest", { entries: [OLDER], nextCursor: null });
+    render(
+      <rig.Wrapper>
+        <Tile />
+      </rig.Wrapper>,
+    );
+    await findPreview("Newest");
+    const read = queueRead("epic.deletedArtifacts.list");
+    await act(async () => {
+      fireEvent.click(loadMoreButton());
+      await read.queued;
+    });
+    host.listCursors = [];
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    act(() => rig.lane.setIndexConfirmed(true));
+    await act(async () => {
+      read.release();
+      await Promise.resolve();
+    });
+
+    await findPreview("Older");
+    expect(host.listCursors).toEqual(["after-newest"]);
+  });
+
+  it("reads a preview again after a hold passes its queued Retry", async () => {
+    const defaults = rig.queryClient.getDefaultOptions();
+    rig.queryClient.setDefaultOptions({
+      ...defaults,
+      queries: { ...defaults.queries, retryDelay: 0 },
+    });
+    host.failPreview = true;
+    await openOnePage();
+    const pane = within(
+      screen.getByRole("region", { name: "Deleted artifact preview" }),
+    );
+    const retry = await pane.findByRole("button", { name: "Retry" });
+    const before = host.previewReads;
+    host.failPreview = false;
+    const read = queueRead("epic.deletedArtifacts.read");
+    await act(async () => {
+      fireEvent.click(retry);
+      await read.queued;
+    });
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    act(() => rig.lane.setIndexConfirmed(true));
+    await act(async () => {
+      read.release();
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(host.previewReads).toBe(before + 1);
+    expect(pane.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("does not retry a failed preview while held, and reads it once on Retry after", async () => {

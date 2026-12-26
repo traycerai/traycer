@@ -1,6 +1,12 @@
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
-import { hashKey, useQueryClient, type Mutation } from "@tanstack/react-query";
+import {
+  hashKey,
+  useQueryClient,
+  type Mutation,
+  type Query,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import {
   use,
@@ -51,6 +57,7 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import {
   epicIndexConfirmationOf,
+  subscribeToEpicIndexConfirmationLoss,
   useEpicIndexConfirmation,
 } from "@/hooks/epic/use-epic-index-question";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
@@ -73,6 +80,7 @@ import {
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useTileFindStore } from "@/stores/tile-find";
 
 const DELETED_AT_FORMATTER = new Intl.DateTimeFormat(undefined, {
@@ -349,7 +357,8 @@ function DeletedArtifactsTileSource(props: {
   const confirmation = useEpicIndexConfirmation(
     activeSession === displaySession ? displaySession : null,
   );
-  const canReadNow = useCallback((): boolean => {
+  // Whether what this render confirmed still stands.
+  const standsNow = useCallback((): boolean => {
     const state = handle.store.getState();
     const current = deletedListSource(state);
     if (current === "whole-list") return source === current;
@@ -359,10 +368,18 @@ function DeletedArtifactsTileSource(props: {
     return (
       state.artifactRecordMode?.pair === "state2Index1" &&
       state.artifactRecordMode.authorityEpoch === index.authorityEpoch &&
-      epicIndexConfirmationOf(displaySession) === confirmation &&
-      drawnGeneration?.cue === index.deletionsCue
+      epicIndexConfirmationOf(displaySession) === confirmation
     );
-  }, [confirmation, displaySession, drawnGeneration, handle, source]);
+  }, [confirmation, displaySession, handle, source]);
+  // A read also answers for one generation of deletions.
+  const canReadNow = useCallback((): boolean => {
+    if (!standsNow()) return false;
+    if (source === "whole-list") return true;
+    return (
+      drawnGeneration?.cue === displaySession?.store.getState().deletionsCue
+    );
+  }, [displaySession, drawnGeneration, source, standsNow]);
+  useReissueDeletedReads(props.node.epicId, displaySession, confirmation);
   // A missing paged session or generation never selects the whole-list key.
   if (source !== "whole-list" && drawnGeneration === null) {
     return (
@@ -384,14 +401,97 @@ function DeletedArtifactsTileSource(props: {
       node={props.node}
       generation={drawnGeneration}
       canReadNow={canReadNow}
+      standsNow={standsNow}
     />
   );
+}
+
+function isDeletedRead(queryKey: readonly unknown[], epicId: string): boolean {
+  return (
+    hostQueryKeys.matchesTaskMethodOnAnyHost(
+      queryKey,
+      "epic.deletedArtifacts.list",
+      epicId,
+    ) ||
+    hostQueryKeys.matchesTaskMethodOnAnyHost(
+      queryKey,
+      "epic.deletedArtifacts.read",
+      epicId,
+    )
+  );
+}
+
+/** How many answers, of either kind, a read has had. */
+const answersOf = (query: Query): number =>
+  query.state.dataUpdateCount + query.state.errorUpdateCount;
+
+/**
+ * A read in flight as its confirmation ends may still be waiting to leave. It
+ * is then refused when it tries, even once the index is confirmed again, and an
+ * observer that joined it in the meantime is left with no answer. So a read
+ * that was in flight then and ends with none is asked again, if still wanted.
+ * One that had already left keeps its answer and is not asked twice.
+ */
+function useReissueDeletedReads(
+  epicId: string,
+  session: ArtifactIndexSession | null,
+  confirmation: string | null,
+): void {
+  const queryClient = useQueryClient();
+  const owed = useRef(
+    new Map<
+      string,
+      { readonly queryKey: QueryKey; readonly answers: number }
+    >(),
+  );
+  // A passive effect of the tile's root, so it runs after the reads below it
+  // have taken this render's dispatch check.
+  useEffect(() => {
+    if (session === null || confirmation === null) return;
+    const cache = queryClient.getQueryCache();
+    const askAgain = (): void => {
+      if (epicIndexConfirmationOf(session) !== confirmation) return;
+      for (const [hash, { queryKey, answers }] of owed.current) {
+        const query = cache.get(hash);
+        const answered = query === undefined || answersOf(query) !== answers;
+        if (!answered && query.state.fetchStatus !== "idle") continue;
+        owed.current.delete(hash);
+        if (!answered)
+          void queryClient.refetchQueries(
+            { queryKey, exact: true, type: "active" },
+            { cancelRefetch: false },
+          );
+      }
+    };
+    askAgain();
+    const stopWatching = cache.subscribe(askAgain);
+    const stopAwaitingLoss = subscribeToEpicIndexConfirmationLoss(
+      session,
+      confirmation,
+      () => {
+        for (const query of cache.findAll({
+          predicate: (candidate) =>
+            candidate.state.fetchStatus !== "idle" &&
+            isDeletedRead(candidate.queryKey, epicId),
+        }))
+          owed.current.set(query.queryHash, {
+            queryKey: query.queryKey,
+            answers: answersOf(query),
+          });
+      },
+    );
+    return () => {
+      stopWatching();
+      stopAwaitingLoss();
+    };
+  }, [session, confirmation, epicId, queryClient]);
 }
 
 function DeletedArtifactsTileContent(props: {
   readonly node: DeletedArtifactsTileRef;
   readonly generation: IndexDeletionsGeneration | null;
   readonly canReadNow: () => boolean;
+  readonly standsNow: () => boolean;
 }): ReactNode {
   const client = useTabHostClient();
   const hostId = useTabHostId();
@@ -474,6 +574,7 @@ function DeletedArtifactsTileContent(props: {
         canRead={canRead}
         canReadNow={props.canReadNow}
         canRestore={canRestoreRecords}
+        standsNow={props.standsNow}
         onRefresh={refreshDeleted}
         generation={generation}
         previewScope={props.generation?.sessionKey}
@@ -796,6 +897,7 @@ function RecordsDeletedArtifactsTile(props: {
   readonly canRead: boolean;
   readonly canReadNow: () => boolean;
   readonly canRestore: boolean;
+  readonly standsNow: () => boolean;
   readonly onRefresh: () => void;
   readonly generation: string | undefined;
   readonly previewScope: string | undefined;
@@ -854,7 +956,13 @@ function RecordsDeletedArtifactsTile(props: {
     selectPendingRecordsRestore,
   );
   const restorePresses = useRef(new WeakMap<object, () => boolean>());
-  const currentEntries = useRef<RecordsDeletedPage["entries"]>([]);
+  // What the tile lists now, `null` once it is gone.
+  const listing = useRef<{
+    readonly entries: RecordsDeletedPage["entries"];
+    /** Every page of the generation `isCurrent` checks is here. */
+    readonly complete: boolean;
+    readonly isCurrent: () => boolean;
+  } | null>(null);
   const revive = useHostScopedMutationForClient(client, {
     method: "epic.deletedArtifacts.revive",
     mutationKey: restoreMutationKey,
@@ -893,12 +1001,19 @@ function RecordsDeletedArtifactsTile(props: {
   const entries = [props.firstPage, ...recordsPages].flatMap(
     (page) => page.entries,
   );
+  const lastPage = recordsPages.at(-1) ?? props.firstPage;
+  const nextCursor = lastPage.nextCursor;
+  const { canReadNow, firstPageCurrent } = props;
   useLayoutEffect(() => {
-    currentEntries.current = entries;
-    return () => {
-      currentEntries.current = [];
+    listing.current = {
+      entries,
+      complete: firstPageCurrent && nextCursor === null,
+      isCurrent: canReadNow,
     };
-  }, [entries]);
+    return () => {
+      listing.current = null;
+    };
+  }, [entries, firstPageCurrent, nextCursor, canReadNow]);
   const restore = (entry: RecordsDeletedPage["entries"][number]): void => {
     const request = {
       epicId,
@@ -906,25 +1021,33 @@ function RecordsDeletedArtifactsTile(props: {
       deleteId: entry.deleteId,
     };
     const pressedHost = client?.getActiveHostId() ?? null;
+    const { standsNow } = props;
+    // A newer generation of deletions is no reason to refuse: only a current,
+    // complete listing without this deletion is. The computer checks the rest.
+    const stillListed = (): boolean => {
+      const shown = listing.current;
+      if (shown === null) return false;
+      return (
+        shown.entries.some(
+          (current) =>
+            current.artifactId === request.artifactId &&
+            current.deleteId === request.deleteId,
+        ) || !(shown.complete && shown.isCurrent())
+      );
+    };
     const canSend = (): boolean =>
-      props.canReadNow() &&
+      standsNow() &&
       isEditableRole(actingPermissionRole(handle.store.getState())) &&
       pressedHost !== null &&
       pressedHost === queryHostId &&
       client?.getActiveHostId() === pressedHost &&
-      currentEntries.current.some(
-        (current) =>
-          current.artifactId === request.artifactId &&
-          current.deleteId === request.deleteId,
-      );
+      stillListed();
     if (paged) {
       if (!props.canRestore || !canSend()) return;
       restorePresses.current.set(request, canSend);
     } else if (!props.canRestore || !props.canReadNow()) return;
     revive.mutate(request);
   };
-  const lastPage = recordsPages.at(-1) ?? props.firstPage;
-  const nextCursor = lastPage.nextCursor;
   const selected =
     entries.find(
       (entry) => restoreKey(entry.artifactId, entry.deleteId) === selectedKey,
