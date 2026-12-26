@@ -1,7 +1,10 @@
 import { prepareSavedDraft } from "./saved-draft";
 import { toast } from "sonner";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  useEpicCanvasStore,
+  type ClosedTilePayload,
+} from "@/stores/epics/canvas/store";
 import {
   landingDraftOpenHere,
   useLandingDraftStore,
@@ -12,7 +15,12 @@ import {
   draftTabIntent,
   existingEpicTabIntentWithNestedFocus,
 } from "@/lib/tab-navigation/intents";
-import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
+import { whenChatAnswered } from "@/lib/chats/ensure-chats-held";
+import {
+  preservedTileAwaitsChat,
+  preservedTileRecordIsLive,
+  type AwaitedChat,
+} from "@/lib/commands/actions/history-navigation";
 import { rejectClosedPlainTerminalRestore } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { queryClient } from "@/lib/query-client";
 import { relocateMovedChatsInCanvas } from "@/lib/chats/chat-tab-ownership";
@@ -36,7 +44,6 @@ import {
 let reopening = false;
 function tileIsRecoverable(tile: EpicCanvasTileRef, tab: EpicViewTab): boolean {
   if (isTileInstanceUnrestorable(tile.instanceId)) return false;
-  const state = useEpicCanvasStore.getState();
   // Successful deletions prune recovery by task/type/host identity. The
   // legacy global bare-ID set can also name unrelated content on another host.
   if (
@@ -47,18 +54,43 @@ function tileIsRecoverable(tile: EpicCanvasTileRef, tab: EpicViewTab): boolean {
     })
   )
     return false;
+  return preservedTileRecordIsLive(
+    preservedTile(tile, tab),
+    tab.epicId,
+    useEpicCanvasStore.getState().pendingCreateArtifactIds,
+  );
+}
+function preservedTile(
+  tile: EpicCanvasTileRef,
+  tab: EpicViewTab,
+): ClosedTilePayload {
+  const state = useEpicCanvasStore.getState();
   const preserved =
     state.closedTilePayloadsByTabId[tab.tabId]?.[tile.instanceId];
-  return preservedTileRecordIsLive(
-    {
-      node: tile,
-      pendingCreate:
-        preserved?.pendingCreate === true ||
-        state.pendingCreateArtifactIds.has(tile.id),
-    },
-    tab.epicId,
-    state.pendingCreateArtifactIds,
-  );
+  return {
+    node: tile,
+    pendingCreate:
+      preserved?.pendingCreate === true ||
+      state.pendingCreateArtifactIds.has(tile.id),
+  };
+}
+/** The chats of a saved canvas that reads by id are about to answer for. */
+function chatsAwaited(
+  canvas: EpicCanvasState,
+  tab: EpicViewTab,
+): readonly AwaitedChat[] {
+  const { pendingCreateArtifactIds } = useEpicCanvasStore.getState();
+  return Object.values(canvas.tilesByInstanceId).flatMap((tile) => {
+    const awaited =
+      tile === undefined
+        ? null
+        : preservedTileAwaitsChat(
+            preservedTile(tile, tab),
+            tab.epicId,
+            pendingCreateArtifactIds,
+          );
+    return awaited === null ? [] : [awaited];
+  });
 }
 function cleanCanvas(
   canvas: EpicCanvasState,
@@ -141,6 +173,15 @@ async function restoreHeader(
       )
     );
   };
+  // All at once, so that several tasks wait no longer than one.
+  await Promise.all(
+    entry.items
+      .filter((item) => !headerIsOpen(item))
+      .flatMap((item) =>
+        item.kind === "epic" ? chatsAwaited(item.canvas, item.tab) : [],
+      )
+      .map(({ session, chatId }) => whenChatAnswered(session, chatId)),
+  );
   const prepared: ClosedHeaderTab[] = [];
   const failed: ClosedHeaderTab[] = [];
   for (const item of entry.items) {

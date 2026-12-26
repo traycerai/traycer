@@ -18,7 +18,10 @@ import {
   resourceEpicTabIntent,
 } from "@/lib/tab-navigation";
 import { ensureSettingsTab } from "@/lib/commands/actions/open-system-tab";
-import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-navigation";
+import {
+  preservedTileAwaitsChat,
+  preservedTileRecordIsLive,
+} from "@/lib/commands/actions/history-navigation";
 import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
@@ -48,7 +51,9 @@ import {
 } from "@/stores/chats/chat-transcript-jump-store";
 import { selectWorktreeCleanupView } from "@/stores/settings/worktree-cleanup-view-store";
 import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
+import { chatLookupVerdict } from "@/lib/chats/ensure-chats-held";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { openA2aReviewQueue } from "@/lib/a2a-review/open-a2a-review-queue";
 import {
@@ -1109,20 +1114,37 @@ function routeTerminalNotification(
 
 /**
  * The content a terminal row asks its landing to open. A row recorded for a
- * terminal agent names the chat it became by the same id. Until the epic's
- * chat list has answered, a missing row says nothing about that id, so the
- * landing asks for it and waits; once it has, an absent chat is not asked for.
+ * terminal agent names the chat it became by the same id. The landing asks for
+ * that chat and waits, unless the epic's session already knows there is none.
  */
 function convertedChatFocus(
   payload: TerminalNotificationPayload,
 ): string | undefined {
   const session = getOpenEpicRegistry().peek(payload.epicId);
   if (session === null) return payload.terminalId;
-  const { chats, chatRecordListAuthoritative } = session.store.getState();
-  return !chatRecordListAuthoritative ||
-    Object.hasOwn(chats.byId, payload.terminalId)
+  const { chats } = session.store.getState();
+  return Object.hasOwn(chats.byId, payload.terminalId) ||
+    chatMayBeFound(session, payload.terminalId, session.hostId)
     ? payload.terminalId
     : undefined;
+}
+
+/**
+ * Whether a chat the epic's session holds no row of on `hostId` may still be
+ * found there: nothing says yet, or what was asked could not say.
+ */
+function chatMayBeFound(
+  session: OpenEpicStoreHandle,
+  chatId: string,
+  hostId: string,
+): boolean {
+  // A list still to answer may bring the chat on the host asked about, whatever
+  // row of the id is held now.
+  if (!session.store.getState().chatRecordListAuthoritative) return true;
+  const verdict = chatLookupVerdict(session, chatId, hostId);
+  return (
+    verdict === "unknown" || verdict === "undecided" || verdict === "failed"
+  );
 }
 
 interface ChatNotificationRouteContext {
@@ -1221,10 +1243,10 @@ function routeChatNotification(
  * - the chat, when the open task's chat list holds the id on that host: the
  *   chat route, with no probe for a same-id terminal tile, which is stale;
  * - else its terminal tile open on that host, focused;
- * - else the source task, opened explicitly. A conversion the chat list has
- *   not answered yet is asked for as an optional focus bound to that host, as
- *   a terminal row's is ({@link convertedChatFocus}), and lands on the task if
- *   no such chat appears there.
+ * - else the source task, opened explicitly. A chat that may still be found
+ *   there ({@link chatMayBeFound}) is asked for as an optional focus bound to
+ *   that host, as a terminal row's is ({@link convertedChatFocus}), and lands
+ *   on the task if none is.
  *
  * Never a chat tile for an id no chat holds: a closed terminal, or one on
  * another device, is not a chat. The task fallback is hostless, so it reports
@@ -1262,7 +1284,8 @@ function routeTerminalAgentNotification(
     return true;
   }
   const focusArtifactId =
-    chatList === null || !chatList.chatRecordListAuthoritative
+    session === null ||
+    chatMayBeFound(session, agentId, context.targetHostId ?? session.hostId)
       ? agentId
       : undefined;
   if (focusArtifactId !== undefined) {
@@ -1563,6 +1586,18 @@ function routeOpenChatNotification(
       .at(0);
     if (closedMatch === undefined) return "none";
     const node = closedMatch.payload.node;
+    // Whether the chat is gone is about to be known, so its closed tab is
+    // neither brought back nor dropped. The chat then opens as any the task's
+    // list leaves out.
+    if (
+      preservedTileAwaitsChat(
+        closedMatch.payload,
+        payload.epicId,
+        state.pendingCreateArtifactIds,
+      ) !== null
+    ) {
+      return "none";
+    }
     if (
       !preservedTileRecordIsLive(
         closedMatch.payload,

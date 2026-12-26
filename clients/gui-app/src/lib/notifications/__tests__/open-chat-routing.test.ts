@@ -50,9 +50,35 @@ import {
   type TileLayoutNode,
   type TilePane,
 } from "@/stores/epics/canvas/tile-tree";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  getOpenEpicRegistry,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  attachChatLookupSender,
+  chatLookupVerdict,
+  ensureChatsHeld,
+} from "@/lib/chats/ensure-chats-held";
+import {
+  LOOKUP_EPIC_ID,
+  LOOKUP_HOST_ID,
+  LOOKUP_VIEWER,
+  lookupComputer,
+  lookupFailure,
+  negotiateChatList,
+  openLookupSession,
+  rowsAnswer,
+  signInLookupViewer,
+  type LookupComputer,
+} from "@/lib/chats/__tests__/chat-lookup-fixture";
 import {
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
@@ -1547,6 +1573,58 @@ describe("a team's review decision for a terminal agent", () => {
     });
   });
 
+  it("asks for nothing once the answered list holds the id on another host only", () => {
+    const tabId = openTask([], "no-session");
+    const session = newEmptyEpicSession("epic-1", "host-A").handle;
+    session.store
+      .getState()
+      .applyChatRecords(
+        [{ ...CONVERTED_CHAT_RECORD, originHostId: "host-1" }],
+        null,
+      );
+    session.store.getState().markChatRecordListAuthoritative();
+    const navigate = vi.fn();
+
+    expect(route(navigate, 3_450)).toBe(false);
+
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+    });
+    expect(focusArtifactIdOf(navigate)).toBeUndefined();
+    expect(readOptionalFocusRequest(SEEN(3_450))).toBeNull();
+  });
+
+  it("asks for nothing once the bound host removed the chat, whatever the session's host says", () => {
+    const tabId = openTask([], "no-session");
+    const session = newEmptyEpicSession("epic-1", "host-A").handle;
+    // The session's computer reads by id, so only the removal says the chat is
+    // gone.
+    recordNegotiatedHostManifest(session.hostId, {
+      "epic.listChatRecords": { major: 1, minor: 17 },
+    });
+    session.store.getState().markChatRecordListAuthoritative();
+    session.store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        ownerUserId: "user-test",
+        originHostId: "host-B",
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
+    const navigate = vi.fn();
+
+    expect(route(navigate, 3_460)).toBe(false);
+
+    expect(lastNavigation(navigate)).toMatchObject({
+      params: { epicId: "epic-1", tabId },
+    });
+    expect(focusArtifactIdOf(navigate)).toBeUndefined();
+    resetNegotiatedManifests();
+  });
+
   it("focuses the terminal tile on the bound host when a same-id tile on another host comes first in the canvas", () => {
     const wrongHost = terminalTile("host-A");
     const boundHost = terminalTile("host-B");
@@ -1784,5 +1862,102 @@ describe("a team's review decision for a terminal agent", () => {
       expect(opensPendingMove(intent("host-B"))).toBe(false);
       expect(opensPendingMove(intent("host-A"))).toBe(true);
     });
+  });
+});
+
+describe("a terminal notification for a chat the answered list leaves out", () => {
+  let session: OpenedStoreForTest;
+  let computer: LookupComputer;
+  let detach: () => void;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    signInLookupViewer(LOOKUP_VIEWER);
+    negotiateChatList(17);
+    session = openLookupSession();
+    session.store.getState().markChatRecordListAuthoritative();
+    getOpenEpicRegistry().acquire(LOOKUP_EPIC_ID, () => session);
+    handleHostIds.set(session, LOOKUP_HOST_ID);
+    computer = lookupComputer(LOOKUP_VIEWER);
+    detach = attachChatLookupSender(session, {
+      client: computer.client,
+      viewerUserId: LOOKUP_VIEWER,
+    });
+  });
+
+  afterEach(() => {
+    detach();
+    getOpenEpicRegistry().release(LOOKUP_EPIC_ID, "discard", null);
+    resetNegotiatedManifests();
+    useAuthStore.getState().setSignedOut();
+    queryClient.clear();
+    vi.useRealTimers();
+  });
+
+  /** The chat its terminal row asks the landing to open. */
+  function askedFocus(): unknown {
+    const navigate = vi.fn();
+    routeNotificationForHost(
+      navigate,
+      {
+        kind: "terminal",
+        epicId: LOOKUP_EPIC_ID,
+        terminalId: "chat-1",
+        tabId: "view-tab-1",
+        paneId: "pane-1",
+        tileInstanceId: "inst-named-absent",
+      },
+      1_000,
+      { originHostId: LOOKUP_HOST_ID, effectiveHostId: LOOKUP_HOST_ID },
+    );
+    return focusArtifactIdOf(navigate);
+  }
+
+  async function read(): Promise<void> {
+    ensureChatsHeld(session, ["chat-1"], LOOKUP_HOST_ID);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it("asks for a chat no read has answered for", () => {
+    expect(askedFocus()).toBe("chat-1");
+  });
+
+  it("asks for a chat the computer could not decide", async () => {
+    computer.answer = () => rowsAnswer({ undecided: ["chat-1"] });
+    await read();
+
+    expect(askedFocus()).toBe("chat-1");
+  });
+
+  it("asks for a chat whose read failed", async () => {
+    computer.answer = () => {
+      throw lookupFailure("FORBIDDEN");
+    };
+    await read();
+    expect(chatLookupVerdict(session, "chat-1", LOOKUP_HOST_ID)).toBe("failed");
+
+    expect(askedFocus()).toBe("chat-1");
+  });
+
+  it("does not ask for a chat read as absent", async () => {
+    await read();
+
+    expect(askedFocus()).toBeUndefined();
+  });
+
+  it("does not ask for a chat removed on the computer", () => {
+    session.store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: LOOKUP_EPIC_ID,
+        chatId: "chat-1",
+        ownerUserId: LOOKUP_VIEWER,
+        originHostId: LOOKUP_HOST_ID,
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
+
+    expect(askedFocus()).toBeUndefined();
   });
 });

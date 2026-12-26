@@ -20,6 +20,7 @@ import type {
   RecordListRevision,
   RecordListStamp,
 } from "@traycer/protocol/host/epic/record-list-revision";
+import { noteChatListAnswered } from "@/lib/chats/ensure-chats-held";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useProjectedRecordCounter,
@@ -784,6 +785,9 @@ export function useEpicSyncChatRecords(
         answer.snapshotFacts,
       );
       store.getState().markChatRecordListAuthoritative();
+      if (handle !== null) {
+        noteChatListAnswered(handle, answer.listStamp, answer.chats !== null);
+      }
     }
     // A gap while this request was out joined it instead of asking again. So
     // did a reconnect or a version change before a first answer existed (a
@@ -797,6 +801,7 @@ export function useEpicSyncChatRecords(
     }
   }, [
     answer,
+    handle,
     readSnapshotFacts,
     recordListAuthoritative,
     readRefsViewerGeneration,
