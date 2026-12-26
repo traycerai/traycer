@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetCommGraphCloudRegistryForTests,
   acquireCommGraphCloudSubscription,
+  commGraphCloudFeedWatch,
   getCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type { CommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import { pairEvent } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
 
 describe("comm-graph cloud subscription registry", () => {
   beforeEach(() => {
@@ -87,5 +89,189 @@ describe("comm-graph cloud subscription registry", () => {
 
     expect(evicted.isDisposed()).toBe(true);
     expect(getCommGraphCloudSubscriptionManager("epic-1")).not.toBe(evicted);
+  });
+
+  /** Makes the task's manager and feeds it one row. Returns its release. */
+  function fillSharedFeed(epicId: string): () => void {
+    const opener: CommGraphCloudSubscriptionOpener = (request) => {
+      request.handlers.onSnapshot(
+        [
+          pairEvent({
+            id: 1,
+            from: "agent-a",
+            to: "agent-b",
+            messageText: "Shared row",
+            originRefId: "receipt-shared",
+          }),
+        ],
+        1,
+        null,
+      );
+      return { close: () => undefined };
+    };
+    getCommGraphCloudSubscriptionManager(epicId);
+    const claim = {};
+    acquireCommGraphCloudSubscription(epicId, claim, opener, ["relay-a"]);
+    return () => {
+      releaseCommGraphCloudSubscription(epicId, claim);
+    };
+  }
+
+  it("follows a manager made between the watch and its subscription", () => {
+    const watch = commGraphCloudFeedWatch("epic-1");
+    getCommGraphCloudSubscriptionManager("epic-1");
+    const listener = vi.fn();
+
+    watch.subscribe(listener);
+    fillSharedFeed("epic-1");
+
+    expect(listener).toHaveBeenCalled();
+    expect(watch.getSnapshot().events).toHaveLength(1);
+  });
+
+  it("follows a manager made while it was unsubscribed", () => {
+    const watch = commGraphCloudFeedWatch("epic-1");
+    watch.subscribe(vi.fn())();
+    getCommGraphCloudSubscriptionManager("epic-1");
+    const listener = vi.fn();
+
+    watch.subscribe(listener);
+    fillSharedFeed("epic-1");
+
+    expect(listener).toHaveBeenCalled();
+    expect(watch.getSnapshot().events).toHaveLength(1);
+  });
+
+  it("tells of a manager made after it, and no longer once unsubscribed", () => {
+    const watch = commGraphCloudFeedWatch("epic-1");
+    const listener = vi.fn();
+    const unsubscribe = watch.subscribe(listener);
+
+    fillSharedFeed("epic-1");
+    expect(watch.getSnapshot().events).toHaveLength(1);
+    unsubscribe();
+    listener.mockClear();
+    __resetCommGraphCloudRegistryForTests();
+    fillSharedFeed("epic-1");
+
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  /** Releases enough other tasks' feeds for an older released one to go. */
+  async function evictOlderFeeds(): Promise<void> {
+    for (const index of [1, 2, 3, 4]) {
+      fillSharedFeed(`other-${index}`)();
+    }
+    await Promise.resolve();
+  }
+
+  it("calls the listener of a watch that subscribed before there was a manager", () => {
+    const watch = commGraphCloudFeedWatch("epic-1");
+    const listener = vi.fn();
+    watch.subscribe(listener);
+
+    fillSharedFeed("epic-1");
+
+    expect(listener).toHaveBeenCalled();
+    expect(watch.getSnapshot().events).toHaveLength(1);
+  });
+
+  it("tells every watch of a task of a manager made after them", () => {
+    const first = commGraphCloudFeedWatch("epic-1");
+    const second = commGraphCloudFeedWatch("epic-1");
+    const firstListener = vi.fn();
+    const secondListener = vi.fn();
+    first.subscribe(firstListener);
+    second.subscribe(secondListener);
+
+    fillSharedFeed("epic-1");
+
+    expect(firstListener).toHaveBeenCalled();
+    expect(secondListener).toHaveBeenCalled();
+    expect(first.getSnapshot().events).toHaveLength(1);
+    expect(second.getSnapshot().events).toHaveLength(1);
+  });
+
+  it("still tells a watch of a new manager once another has unsubscribed", () => {
+    const stays = commGraphCloudFeedWatch("epic-1");
+    const listener = vi.fn();
+    stays.subscribe(listener);
+    const unsubscribe = commGraphCloudFeedWatch("epic-1").subscribe(vi.fn());
+
+    unsubscribe();
+    fillSharedFeed("epic-1");
+
+    expect(listener).toHaveBeenCalled();
+    expect(stays.getSnapshot().events).toHaveLength(1);
+  });
+
+  it("reads the rows of a manager that was there before the watch", () => {
+    fillSharedFeed("epic-1");
+
+    const watch = commGraphCloudFeedWatch("epic-1");
+
+    expect(watch.getSnapshot().events).toHaveLength(1);
+  });
+
+  it("still reads the rows of an evicted manager", async () => {
+    const release = fillSharedFeed("epic-1");
+    const manager = getCommGraphCloudSubscriptionManager("epic-1");
+    const watch = commGraphCloudFeedWatch("epic-1");
+
+    release();
+    await evictOlderFeeds();
+
+    expect(manager.isDisposed()).toBe(true);
+    expect(watch.getSnapshot().events).toHaveLength(1);
+  });
+
+  it("keeps the rows of an evicted manager when it is subscribed again", async () => {
+    const release = fillSharedFeed("epic-1");
+    const manager = getCommGraphCloudSubscriptionManager("epic-1");
+    const watch = commGraphCloudFeedWatch("epic-1");
+    watch.subscribe(vi.fn())();
+
+    release();
+    await evictOlderFeeds();
+    watch.subscribe(vi.fn());
+
+    expect(manager.isDisposed()).toBe(true);
+    expect(watch.getSnapshot().events).toHaveLength(1);
+  });
+
+  it("keeps no manager alive", async () => {
+    const opener: CommGraphCloudSubscriptionOpener = () => ({
+      close: vi.fn(),
+    });
+    const watched = getCommGraphCloudSubscriptionManager("epic-0");
+    commGraphCloudFeedWatch("epic-0").subscribe(vi.fn());
+
+    for (const index of [0, 1, 2, 3, 4]) {
+      const epicId = `epic-${index}`;
+      const claim = {};
+      getCommGraphCloudSubscriptionManager(epicId);
+      acquireCommGraphCloudSubscription(epicId, claim, opener, ["relay-a"]);
+      releaseCommGraphCloudSubscription(epicId, claim);
+    }
+    await Promise.resolve();
+
+    expect(watched.isDisposed()).toBe(true);
+  });
+
+  it("makes no manager for a task it watches", () => {
+    const opened = vi.fn();
+    commGraphCloudFeedWatch("epic-1").subscribe(vi.fn());
+
+    acquireCommGraphCloudSubscription(
+      "epic-1",
+      {},
+      (request) => {
+        opened(request.hostId);
+        return { close: () => undefined };
+      },
+      ["relay-a"],
+    );
+
+    expect(opened).not.toHaveBeenCalled();
   });
 });

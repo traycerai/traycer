@@ -101,11 +101,16 @@ function openCommGraphCloudSubscription(
 export function classifyCloudStreamClose(
   methodSupport: StreamMethodSupport,
   reason: StreamCloseReason,
-): "unsupported" | "unreachable" {
+): "unsupported" | "unreachable" | "denied" {
   if (methodSupport === "unsupported") return "unsupported";
+  if (reason.kind !== "fatalError") return "unreachable";
+  const { code, doorReason } = reason.details;
   // Remote mux transports cannot cache per-method support, but they preserve
   // the logical stream's terminal compatibility result in the close reason.
-  return reason.kind === "fatalError" && reason.details.code === "INCOMPATIBLE"
-    ? "unsupported"
+  if (code === "INCOMPATIBLE") return "unsupported";
+  // With a door reason it is the host that refuses the app, not the cloud that
+  // refuses the person.
+  return code === "FORBIDDEN" && doorReason === undefined
+    ? "denied"
     : "unreachable";
 }

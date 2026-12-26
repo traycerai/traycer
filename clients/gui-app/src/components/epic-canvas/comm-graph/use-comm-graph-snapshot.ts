@@ -20,12 +20,14 @@ import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/hos
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   EMPTY_COMM_GRAPH_SNAPSHOT,
+  type CommGraphEvent,
   type CommGraphHostStatus,
   type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
 import {
   acquireCommGraphCloudSubscription,
+  commGraphCloudFeedWatch,
   getCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
   observeCommGraphCloudSubscription,
@@ -72,18 +74,19 @@ export function useCommGraphSnapshot(
 export type CommGraphHistoryState = "loading" | "complete" | "unavailable";
 
 /** Relay statuses under which the feed delivers nothing until it recovers. */
-const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set([
-  "reconnecting",
-  "unreachable",
-  "failed",
-  "unsupported",
-]);
+export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
+  ["reconnecting", "unreachable", "failed", "unsupported"],
+);
 
 /**
  * The hosts that can relay the task's cloud graph feed, in the order the feed
  * tries them: the task session's host first, then every other dialable host,
- * the pool ahead of all when the session is the pool's. Every relay serves
- * the same cloud history, so a reader of one page of it asks the first.
+ * the pool ahead of all when the session is the pool's.
+ *
+ * They do not all serve the same history. A person's computer and the pool
+ * relay the person's own feed, a team's computer its environment's, and each
+ * feed numbers its rows for itself. A cursor is good only with the host that
+ * gave it.
  */
 export function useCommGraphRelayHostIds(
   hostIds: ReadonlyArray<string>,
@@ -92,13 +95,17 @@ export function useCommGraphRelayHostIds(
   readonly relayHostIds: ReadonlyArray<string>;
   /** The directory's rows, `undefined` while it is still loading. */
   readonly directory: readonly HostDirectoryEntry[] | undefined;
-  readonly hasReadySessionFor: (hostId: string) => boolean;
+  /**
+   * What each relay is dialed by. A relay that failed is worth asking again
+   * once its key has changed.
+   */
+  readonly relayReadinessKeys: ReadonlyMap<string, string>;
 } {
   const hostDirectory = useHostDirectoryList();
   // Any signed-in host may relay the cloud feed. Origin hosts can all be
   // offline (or absent for legacy agents), but the cloud view remains
   // available through another host in the user's directory. Relay choice
-  // never becomes row identity or changes the source of history.
+  // never becomes row identity.
   // Relay dialability depends on the pull-only session cache, so the
   // directory query alone cannot see a session dying or appearing under an
   // `offline` entry. This subscription re-renders on a readiness
@@ -113,9 +120,8 @@ export function useCommGraphRelayHostIds(
   );
   // The TAB's host relays the feed, then everyone else in ID order as failover.
   //
-  // Every dialable host relays the same rows, so the choice decides only which
-  // link the epic's whole cloud feed rides - and the epic tab is already riding
-  // one. Sorting by ID alone handed the feed to whichever host ID sorted first,
+  // The choice decides which link the epic's whole cloud feed rides - and the
+  // epic tab is already riding one. Sorting by ID alone handed the feed to whichever host ID sorted first,
   // which on an account with several hosts is an unrelated machine. Preferring
   // the LOCAL host was rejected for the same reason in reverse: on mobile there
   // is no local host at all, and the feed has to work through the remote host
@@ -142,52 +148,7 @@ export function useCommGraphRelayHostIds(
       ? [POOL_HOST_ID, ...computerHostIds]
       : computerHostIds;
   }, [hasReadySessionFor, hostDirectory.data, hostIds, tabHostId]);
-  return { relayHostIds, directory: hostDirectory.data, hasReadySessionFor };
-}
-
-/**
- * The task's graph as `useCommGraphSnapshot` reads it, and where its history
- * stands (`CommGraphHistoryState`). The graph's own readiness is the viewer
- * feed's alone, so an arm that never answers cannot hold it.
- */
-export function useCommGraphComposition(
-  epicId: string,
-  hostIds: ReadonlyArray<string>,
-  tabHostId: string | null,
-): {
-  readonly snapshot: CommGraphSnapshot;
-  readonly history: CommGraphHistoryState;
-} {
-  // Stable for this component's lifetime, and reads every host dependency live
-  // on each dial - but only while this component is mounted to keep refreshing
-  // them, which is why the claim below hands it back on unmount.
-  const openTransport = useDurableStreamTransportFactory();
-
-  const cloudOpenerOverride = getCommGraphCloudSubscriptionOpenerOverride();
-  const cloudOpener = useMemo(
-    () =>
-      cloudOpenerOverride ??
-      createCommGraphCloudSubscriptionOpener(openTransport),
-    [cloudOpenerOverride, openTransport],
-  );
-
-  // This surface's claim identity, stable for its lifetime. An object rather
-  // than the opener itself: a test override hands every surface the SAME opener
-  // function, and two surfaces must still count as two claims. Held in state
-  // rather than a ref because the effect below closes over it, and a ref may
-  // not be read during render.
-  const [cloudClaim] = useState<object>(() => ({}));
-
-  // Resolving the manager is claim-free and idempotent, so it is safe here:
-  // `useSyncExternalStore` needs it during render, and a StrictMode double
-  // render must not double-claim.
-  const cloudManager = useMemo(
-    () => getCommGraphCloudSubscriptionManager(epicId),
-    [epicId],
-  );
-
-  const { relayHostIds, directory, hasReadySessionFor } =
-    useCommGraphRelayHostIds(hostIds, tabHostId);
+  const directory = hostDirectory.data;
   // The ID set does not change when a host publishes its endpoint late or
   // upgrades in place. Keep that transport identity separately so a retained
   // cloud manager can retry a prior dial/compatibility failure for the same
@@ -233,6 +194,57 @@ export function useCommGraphComposition(
       }),
     );
   }, [directory, hasReadySessionFor, relayHostIds]);
+  return { relayHostIds, relayReadinessKeys, directory };
+}
+
+/**
+ * The task's graph as `useCommGraphSnapshot` reads it, and where its history
+ * stands (`CommGraphHistoryState`). The graph's own readiness is the viewer
+ * feed's alone, so an arm that never answers cannot hold it.
+ */
+export function useCommGraphComposition(
+  epicId: string,
+  hostIds: ReadonlyArray<string>,
+  tabHostId: string | null,
+): {
+  readonly snapshot: CommGraphSnapshot;
+  readonly history: CommGraphHistoryState;
+  /**
+   * Every row of the viewer feed up to this ingest version is in the snapshot
+   * or has been deleted.
+   */
+  readonly settledVersion: number;
+} {
+  // Stable for this component's lifetime, and reads every host dependency live
+  // on each dial - but only while this component is mounted to keep refreshing
+  // them, which is why the claim below hands it back on unmount.
+  const openTransport = useDurableStreamTransportFactory();
+
+  const cloudOpenerOverride = getCommGraphCloudSubscriptionOpenerOverride();
+  const cloudOpener = useMemo(
+    () =>
+      cloudOpenerOverride ??
+      createCommGraphCloudSubscriptionOpener(openTransport),
+    [cloudOpenerOverride, openTransport],
+  );
+
+  // This surface's claim identity, stable for its lifetime. An object rather
+  // than the opener itself: a test override hands every surface the SAME opener
+  // function, and two surfaces must still count as two claims. Held in state
+  // rather than a ref because the effect below closes over it, and a ref may
+  // not be read during render.
+  const [cloudClaim] = useState<object>(() => ({}));
+
+  // Resolving the manager is claim-free and idempotent, so it is safe here:
+  // `useSyncExternalStore` needs it during render, and a StrictMode double
+  // render must not double-claim.
+  const cloudManager = useMemo(
+    () => getCommGraphCloudSubscriptionManager(epicId),
+    [epicId],
+  );
+
+  const { relayHostIds, relayReadinessKeys, directory } =
+    useCommGraphRelayHostIds(hostIds, tabHostId);
 
   // Read through a ref so acquiring does not re-run (and re-claim) every time
   // the host set changes - the claim only needs the set that is current at the
@@ -303,6 +315,11 @@ export function useCommGraphComposition(
     () => cloudManager.getPublishedRelayStatus(),
     (): CommGraphHostStatus => "connecting",
   );
+  const settledVersion = useSyncExternalStore(
+    (listener) => cloudManager.subscribe(listener),
+    () => cloudManager.getSettledVersion(),
+    () => 0,
+  );
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
     // them only after the cloud relay has accounted for its initial history;
@@ -329,7 +346,25 @@ export function useCommGraphComposition(
     snapshot.initialHistoryCaughtUp && arm.historySettled,
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
-  return useMemo(() => ({ snapshot, history }), [history, snapshot]);
+  return useMemo(
+    () => ({ snapshot, history, settledVersion }),
+    [history, settledVersion, snapshot],
+  );
+}
+
+/**
+ * The rows the task's shared feed already holds, for a reader that cannot read
+ * for itself: it opens nothing (`commGraphCloudFeedWatch`).
+ */
+export function useHeldCommGraphEvents(
+  epicId: string,
+): ReadonlyArray<CommGraphEvent> {
+  const watch = useMemo(() => commGraphCloudFeedWatch(epicId), [epicId]);
+  return useSyncExternalStore(
+    watch.subscribe,
+    watch.getSnapshot,
+    () => EMPTY_COMM_GRAPH_SNAPSHOT,
+  ).events;
 }
 
 /**

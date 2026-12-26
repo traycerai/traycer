@@ -31,4 +31,33 @@ describe("classifyCloudStreamClose", () => {
       }),
     ).toBe("unreachable");
   });
+
+  it("keeps a close that is no fatal error unreachable", () => {
+    expect(classifyCloudStreamClose("unknown", { kind: "caller" })).toBe(
+      "unreachable",
+    );
+  });
+
+  it.each([
+    { from: "the cloud", doorReason: undefined, status: "denied" },
+    {
+      from: "the host's door",
+      doorReason: "not_admitted",
+      status: "unreachable",
+    },
+  ])("reads a FORBIDDEN from $from as $status", ({ doorReason, status }) => {
+    expect(
+      classifyCloudStreamClose("unknown", {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "FORBIDDEN",
+          reason: "not allowed",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+          doorReason,
+        },
+      }),
+    ).toBe(status);
+  });
 });

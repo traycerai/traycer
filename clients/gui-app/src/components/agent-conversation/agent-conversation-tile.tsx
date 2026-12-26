@@ -1,11 +1,16 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useReducer,
   useState,
+  type Dispatch,
   type ReactNode,
 } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { Bot } from "lucide-react";
 import {
   ChatMessages,
@@ -13,22 +18,30 @@ import {
 } from "@/components/chat/chat-messages";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { peekSavedChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierRowAuthorsContext } from "@/components/courier/courier-thread-context";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import {
+  UNDELIVERABLE_STATUSES,
   useCommGraphComposition,
   useCommGraphRelayHostIds,
+  useHeldCommGraphEvents,
   type CommGraphHistoryState,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import {
+  CommGraphCloudRelay,
+  type CommGraphRelayTurn,
+} from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import {
   compareCommGraphEvents,
   type CommGraphEvent,
+  type CommGraphHostStatus,
 } from "@/lib/comm-graph/comm-graph-events";
 import { getCommGraphCloudSubscriptionOpenerOverride } from "@/lib/comm-graph/comm-graph-opener-override";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
@@ -36,7 +49,17 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { usePairConversation } from "@/components/agent-conversation/use-pair-conversation";
+import {
+  conversationSource,
+  openedConversation,
+  type ConversationAction,
+  type PairState,
+} from "@/components/agent-conversation/conversation-source";
+import {
+  usePairConversation,
+  type PairConversation,
+  type PairReaders,
+} from "@/components/agent-conversation/use-pair-conversation";
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -60,6 +83,7 @@ import {
 import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
 
 const NO_IDS: ReadonlySet<string> = new Set();
+const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
 
 /**
  * The messages two chats of a task sent each other, read-only, as the bot
@@ -95,29 +119,27 @@ export function AgentConversationTile(props: {
   const tabSelected = useTabBodySelected();
   const shown = paneVisible && tabSelected;
   const active = isActive && shown;
-  // Once the pair read cannot serve this conversation, the tab reads the
-  // task's whole feed for the rest of its life.
-  const [feedOnly, setFeedOnly] = useState(false);
-  const fallBack = useCallback(() => {
-    setFeedOnly(true);
-  }, []);
-  const body = feedOnly ? (
-    <FeedConversationBody
-      node={node}
-      sides={sides}
-      active={active}
-      visible={shown}
-    />
-  ) : (
-    <PairConversationGate
-      node={node}
-      sides={sides}
-      sidesKey={sidesKey}
-      active={active}
-      visible={shown}
-      onFallback={fallBack}
-    />
+  // Kept here, over the pair body, which starts again when a side changes.
+  const [source, dispatch] = useReducer(conversationSource, null, () =>
+    openedConversation(sides, sidesKey),
   );
+  // Each way of reading the conversation draws a list of its own, which looks
+  // up the reader's saved place as it is made, before the list that goes would
+  // save it on its way out. So the list there is saves it first.
+  const { instanceId } = node;
+  const changeSource = useCallback(
+    (action: ConversationAction) => {
+      flushChatTabViewportHandoff([instanceId]);
+      dispatch(action);
+    },
+    [instanceId],
+  );
+  // A side that changes (a thread found later) starts the read again.
+  const outdated = source.kind === "pair" && source.key !== sidesKey;
+  useLayoutEffect(() => {
+    if (outdated) changeSource({ type: "sides", key: sidesKey, sides });
+  }, [changeSource, outdated, sides, sidesKey]);
+  const view = { node, sides, active, visible: shown };
   // One tree whether or not a side has gone, so the list underneath keeps its
   // place when the notice appears: the messages stay, since the log still
   // holds them, and a quiet line above says a side has gone, with Close.
@@ -130,92 +152,81 @@ export function AgentConversationTile(props: {
           }}
         />
       ) : null}
-      <div className="flex min-h-0 flex-1 flex-col">{body}</div>
+      <div className="flex min-h-0 flex-1 flex-col">
+        {source.kind === "pair" ? (
+          <PairConversationBody
+            key={source.key}
+            {...view}
+            sides={source.sides}
+            sidesKey={source.key}
+            read={source.read}
+            waiting={source.waiting}
+            dispatch={dispatch}
+            changeSource={changeSource}
+          />
+        ) : null}
+        {source.kind === "feed" ? (
+          <FeedConversationBody {...view} held={source.held} />
+        ) : null}
+        {source.kind === "denied" ? (
+          // The cloud's messages go. The team environments' are read another
+          // way, and stay.
+          <HeldConversationBody {...view} held={NO_EVENTS} />
+        ) : null}
+      </div>
     </div>
   );
 }
 
-/**
- * Whether the pair read can be asked yet: it needs a cloud verdict and a
- * host to relay through. Until both exist the whole-feed body says where the
- * conversation stands; once they do, the pair body reads it. Leaves the tree
- * when the tab falls back for good, so a fallen-back tab watches the relays
- * once, in the whole-feed body.
- */
-function PairConversationGate(props: {
+/** What every way of reading the conversation is given to draw it. */
+interface ConversationBodyProps {
   readonly node: AgentConversationTileRef;
   readonly sides: AgentConversationSides;
-  readonly sidesKey: string;
   readonly active: boolean;
   readonly visible: boolean;
-  readonly onFallback: () => void;
-}): ReactNode {
-  const { node, sides, sidesKey, active, visible, onFallback } = props;
-  const { hostIds } = useCommGraphAgents(false);
-  const tabHostId = useEpicSessionHostId();
-  const { relayHostIds, directory } = useCommGraphRelayHostIds(
-    hostIds,
-    tabHostId,
-  );
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const noRelay = directory !== undefined && relayHostIds.length === 0;
-  const pairPossible = cloudAuthorized && !noRelay;
-  // Before the paged read first runs, a missing verdict or relay only waits
-  // (a tab opened during sign-in, or before the task's hosts are known, still
-  // gets the paged read). It has run once it had a relay to page through;
-  // after that, losing either is a fallback like any other: the tab stays on
-  // the whole-feed view for its life rather than remount the paged body later.
-  const [pairStarted, setPairStarted] = useState(false);
-  if (cloudAuthorized && relayHostIds.length > 0 && !pairStarted) {
-    setPairStarted(true);
-  }
-  const lostAfterStart = pairStarted && !pairPossible;
-  useEffect(() => {
-    if (lostAfterStart) onFallback();
-  }, [lostAfterStart, onFallback]);
-  if (!pairPossible) {
-    return (
-      <FeedConversationBody
-        node={node}
-        sides={sides}
-        active={active}
-        visible={visible}
-      />
-    );
-  }
-  return (
-    <PairConversationBody
-      // A side that changes (a thread found later) starts the read again.
-      key={sidesKey}
-      node={node}
-      sides={sides}
-      relayHostId={relayHostIds[0] ?? null}
-      active={active}
-      visible={visible}
-      onFallback={onFallback}
-    />
-  );
 }
 
 /**
- * The conversation from its own pages (`usePairConversation`): the newest
- * messages at once, older ones as the reader scrolls to the top or the tab
- * lands on an older message, new ones live while the tab is shown. The task's
- * team environments' messages still come whole from their own arms
- * (`useEnvironmentArmGraphEvents`), merged in by event id.
+ * The conversation from its own pages (`usePairConversation`), which it leaves
+ * for the whole feed as soon as they cannot go on: the cloud or a host does not
+ * serve them, no host is left to ask, or, once they have begun, the session or
+ * every host is gone. Before that it waits, over whatever the task's shared
+ * feed already holds.
  */
-function PairConversationBody(props: {
-  readonly node: AgentConversationTileRef;
-  readonly sides: AgentConversationSides;
-  readonly relayHostId: string | null;
-  readonly active: boolean;
-  readonly visible: boolean;
-  readonly onFallback: () => void;
-}): ReactNode {
-  const { node, sides, relayHostId, active, visible, onFallback } = props;
-  const relayClient = useHostClientForHostId(relayHostId);
+function PairConversationBody(
+  props: ConversationBodyProps & {
+    readonly sidesKey: string;
+    readonly read: PairState;
+    readonly waiting: boolean;
+    /** For what is read. */
+    readonly dispatch: Dispatch<ConversationAction>;
+    /** For what draws another list, with the reader's place kept. */
+    readonly changeSource: Dispatch<ConversationAction>;
+  },
+): ReactNode {
+  const { sidesKey, read, waiting, dispatch, changeSource, ...view } = props;
+  const { node, sides, visible } = view;
+  const opened = read.from !== null;
+  const readers = useMemo(
+    (): PairReaders => ({
+      onStep: (step) => {
+        dispatch({ type: "read", key: sidesKey, step });
+      },
+      onUnserved: () => {
+        changeSource({ type: "leave", key: sidesKey });
+      },
+      onDenied: () => {
+        changeSource({ type: "denied" });
+      },
+    }),
+    [changeSource, dispatch, sidesKey],
+  );
+  const relay = useConversationRelay({
+    epicId: node.epicId,
+    // A page still out comes in even when the tab is hidden meanwhile.
+    wanted: visible || !opened || read.olderAsked,
+    onExhausted: readers.onUnserved,
+  });
   const openTransport = useDurableStreamTransportFactory();
   const openerOverride = getCommGraphCloudSubscriptionOpenerOverride();
   const opener = useMemo(
@@ -226,23 +237,52 @@ function PairConversationBody(props: {
   const pair = usePairConversation({
     epicId: node.epicId,
     sides,
-    relayHostId,
-    // A null relay must not fall through to the tab's own host client.
-    client: relayHostId === null ? null : relayClient,
+    read,
+    turn: relay.turn,
+    client: relay.client,
     opener,
     visible,
+    readers,
   });
-  useEffect(() => {
-    if (pair.status === "fallback") onFallback();
-  }, [onFallback, pair.status]);
-  const arm = useEnvironmentArmGraphEvents(node.epicId);
-  const armMessages = useMemo(
-    () => pairArmMessages(arm.events, sides),
-    [arm.events, sides],
+  const { unavailable } = relay;
+  useLayoutEffect(() => {
+    if (opened && unavailable) {
+      changeSource({ type: "leave", key: sidesKey });
+    } else if (waiting !== unavailable) {
+      changeSource({ type: "waiting", key: sidesKey, waiting: unavailable });
+    }
+  }, [changeSource, opened, sidesKey, unavailable, waiting]);
+  if (waiting) return <WaitingConversationBody {...view} />;
+  return (
+    <PairConversationView
+      {...view}
+      pair={pair}
+      opened={opened}
+      undeliverable={relay.undeliverable}
+    />
   );
+}
+
+/**
+ * The pair's messages: the newest at once, older ones as the reader scrolls to
+ * the top or the tab lands on an older message, new ones live while the tab is
+ * shown. The task's team environments' messages still come whole from their own
+ * arms (`useEnvironmentArmGraphEvents`), merged in by event id.
+ */
+function PairConversationView(
+  props: ConversationBodyProps & {
+    readonly pair: PairConversation;
+    /** The newest messages are in. */
+    readonly opened: boolean;
+    /** The relay cannot deliver, whatever is in already. */
+    readonly undeliverable: boolean;
+  },
+): ReactNode {
+  const { node, sides, active, visible, pair, opened, undeliverable } = props;
+  const arm = useArmMessages(node.epicId, sides);
   const events = useMemo(
-    () => mergedPairEvents(pair.events, armMessages),
-    [armMessages, pair.events],
+    () => mergedEvents(pair.events, arm.messages),
+    [arm.messages, pair.events],
   );
   const [previous, setPrevious] = useState<AgentConversation | null>(null);
   const conversation = useMemo(
@@ -274,15 +314,24 @@ function PairConversationBody(props: {
   );
   // Whether the list's first row is in view, as the list last said.
   const [startVisible, setStartVisible] = useState(false);
-  // Read back while something older is wanted: a message the tab was opened
-  // at, the place the reader left it, or the top the reader is looking at.
+  // Read back while something older is wanted: the top the reader is looking
+  // at, or a message that is not in yet. That is the one the tab was opened at,
+  // the place the reader left it, or, for a reader looking at none at all, any:
+  // a page can be empty and still lead to older messages. The live feed can be
+  // about to bring it, so that comes first.
+  //
   // Asked again whenever the read can be (its relay back, a page landed), so
   // a reader resting at the top is not left waiting for a scroll.
-  const { loadOlder, loadingOlder, reachedStart } = pair;
-  const wantsOlder = landing.pending || restorePending || startVisible;
+  const { loadOlder, loadingOlder } = pair;
+  const missesMessage =
+    landing.pending ||
+    restorePending ||
+    (visible && conversation.rows.length === 0);
+  const wantsOlder =
+    startVisible || (missesMessage && (undeliverable || !pair.replaying));
   useEffect(() => {
-    if (wantsOlder && !loadingOlder && !reachedStart) loadOlder();
-  }, [loadOlder, loadingOlder, reachedStart, wantsOlder]);
+    if (wantsOlder) loadOlder?.();
+  }, [loadOlder, wantsOlder]);
   const older = useMemo(
     (): AgentConversationOlderPages => ({
       loading: loadingOlder,
@@ -290,12 +339,13 @@ function PairConversationBody(props: {
     }),
     [loadingOlder],
   );
-  // Empty is only a fact once the pair's first message and every arm are in.
-  const history: CommGraphHistoryState =
-    pair.status === "ready" &&
-    (conversation.rows.length > 0 || (reachedStart && arm.historySettled))
-      ? "complete"
-      : "loading";
+  const history = pairHistoryState({
+    undeliverable,
+    // Empty is only a fact once all of the pair's messages and every arm are in.
+    settled:
+      opened &&
+      (conversation.rows.length > 0 || (pair.complete && arm.historySettled)),
+  });
   return (
     <AgentConversationView
       node={node}
@@ -308,6 +358,96 @@ function PairConversationBody(props: {
       older={older}
     />
   );
+}
+
+/** The host this conversation is read through, and its client. */
+interface ConversationRelay {
+  readonly turn: CommGraphRelayTurn | null;
+  /** The turn's; without one it is the tab's own host's, and asks nothing. */
+  readonly client: HostClient<HostRpcRegistry> | null;
+  /** Nothing can be read until the session or the hosts change. */
+  readonly unavailable: boolean;
+  /** The host whose turn it is cannot deliver for now. */
+  readonly undeliverable: boolean;
+}
+
+interface RelayTurnState {
+  readonly turn: CommGraphRelayTurn | null;
+  readonly status: CommGraphHostStatus;
+}
+
+/**
+ * This conversation's own relay, by the rules the task's shared feed changes
+ * its by (`CommGraphCloudRelay`). It has none while not `wanted`, and
+ * `onExhausted` is told when no host is left to ask.
+ */
+function useConversationRelay(args: {
+  readonly epicId: string;
+  readonly wanted: boolean;
+  readonly onExhausted: () => void;
+}): ConversationRelay {
+  const { epicId, wanted, onExhausted } = args;
+  const { hostIds } = useCommGraphAgents(false);
+  const { relayHostIds, relayReadinessKeys, directory } =
+    useCommGraphRelayHostIds(hostIds, useEpicSessionHostId());
+  // The cloud answers only a session it still vouches for, and the host that
+  // relays the read does not know the app's verdict.
+  const authorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  const [{ turn, status }, setState] = useState<RelayTurnState>({
+    turn: null,
+    status: "connecting",
+  });
+  const [relay] = useState(() => {
+    const made = new CommGraphCloudRelay(
+      epicId,
+      (opened) => {
+        setState({ turn: opened, status: "connecting" });
+        return {
+          close: () => {
+            setState({ turn: null, status: "connecting" });
+          },
+        };
+      },
+      () => {
+        const next = made.getRelayStatus();
+        setState((current) =>
+          current.status === next ? current : { ...current, status: next },
+        );
+        if (made.isExhausted()) onExhausted();
+      },
+    );
+    return made;
+  });
+  useEffect(() => {
+    relay.reconcileRelays({
+      hostIds: relayHostIds,
+      readinessKeys: relayReadinessKeys,
+    });
+  }, [relay, relayHostIds, relayReadinessKeys]);
+  useEffect(() => {
+    if (!authorized || !wanted) return;
+    relay.attach();
+    return () => {
+      relay.detach();
+    };
+  }, [authorized, relay, wanted]);
+  return {
+    turn,
+    client: useHostClientForHostId(turn?.hostId ?? null),
+    unavailable:
+      !authorized || (directory !== undefined && relayHostIds.length === 0),
+    undeliverable: turn !== null && UNDELIVERABLE_STATUSES.has(status),
+  };
+}
+
+function pairHistoryState(input: {
+  readonly undeliverable: boolean;
+  readonly settled: boolean;
+}): CommGraphHistoryState {
+  if (input.undeliverable) return "unavailable";
+  return input.settled ? "complete" : "loading";
 }
 
 /**
@@ -334,27 +474,71 @@ function savedReadingAnchor(node: AgentConversationTileRef): string | null {
 /**
  * The conversation from the task's whole communication log, through the
  * subscription the task already shares: what the tab reads when the pair
- * read cannot serve it, exactly as it always has.
+ * read cannot serve it. A message the pair read already brought stays until the
+ * log has come past it, and then stands or goes with the log.
  */
-function FeedConversationBody(props: {
-  readonly node: AgentConversationTileRef;
-  readonly sides: AgentConversationSides;
-  readonly active: boolean;
-  readonly visible: boolean;
-}): ReactNode {
-  const { node, sides, active, visible } = props;
+function FeedConversationBody(
+  props: ConversationBodyProps & {
+    readonly held: ReadonlyArray<CommGraphEvent>;
+  },
+): ReactNode {
+  const { held, ...view } = props;
+  const { node } = view;
   const { hostIds } = useCommGraphAgents(false);
   const tabHostId = useEpicSessionHostId();
-  const { snapshot, history } = useCommGraphComposition(
+  const { snapshot, history, settledVersion } = useCommGraphComposition(
     node.epicId,
     hostIds,
     tabHostId,
   );
+  const events = useMemo(() => {
+    const ahead = held.filter(
+      (event) => (event.ingestVersion ?? 0) > settledVersion,
+    );
+    return mergedEvents(snapshot.events, ahead);
+  }, [held, settledVersion, snapshot.events]);
+  return <ReadConversation {...view} events={events} history={history} />;
+}
+
+/**
+ * The conversation while its first page cannot be asked for: the messages the
+ * task's shared feed already holds, brought for the graph. They are only shown.
+ * The pair read brings its own once it can.
+ */
+function WaitingConversationBody(props: ConversationBodyProps): ReactNode {
+  const held = useHeldCommGraphEvents(props.node.epicId);
+  return <HeldConversationBody {...props} held={held} />;
+}
+
+/** The conversation from `held` and the arms, when nothing more can be read. */
+function HeldConversationBody(
+  props: ConversationBodyProps & {
+    readonly held: ReadonlyArray<CommGraphEvent>;
+  },
+): ReactNode {
+  const { held, ...view } = props;
+  const { node, sides } = view;
+  const arm = useArmMessages(node.epicId, sides);
+  const events = useMemo(
+    () => mergedEvents(held, arm.messages),
+    [arm.messages, held],
+  );
+  return <ReadConversation {...view} events={events} history="unavailable" />;
+}
+
+/** The conversation among `events`, with no older ones to ask for. */
+function ReadConversation(
+  props: ConversationBodyProps & {
+    readonly events: ReadonlyArray<CommGraphEvent>;
+    readonly history: CommGraphHistoryState;
+  },
+): ReactNode {
+  const { node, sides, active, visible, events, history } = props;
   // The last conversation, handed back when the log grew only elsewhere.
   const [previous, setPrevious] = useState<AgentConversation | null>(null);
   const conversation = useMemo(
-    () => agentConversation(snapshot.events, sides, previous),
-    [previous, sides, snapshot.events],
+    () => agentConversation(events, sides, previous),
+    [events, previous, sides],
   );
   if (conversation !== previous) setPrevious(conversation);
   const landing = useLandingRequest(node.id, conversation.rowByMessageId);
@@ -370,6 +554,22 @@ function FeedConversationBody(props: {
       older={null}
     />
   );
+}
+
+/** The pair's messages from the task's team environments. */
+function useArmMessages(
+  epicId: string,
+  sides: AgentConversationSides,
+): {
+  readonly messages: ReadonlyArray<CommGraphEvent>;
+  readonly historySettled: boolean;
+} {
+  const { events, historySettled } = useEnvironmentArmGraphEvents(epicId);
+  const messages = useMemo(
+    () => pairArmMessages(events, sides),
+    [events, sides],
+  );
+  return { messages, historySettled };
 }
 
 /**
@@ -399,18 +599,18 @@ function pairArmMessages(
 }
 
 /**
- * The pair's own rows with its arms' messages, each event once, in display
- * order. With no arm message it is the pair's rows as they are.
+ * `events` and those only `other` has, each event once, in display order. With
+ * none to add it is `events` as it is.
  */
-function mergedPairEvents(
-  pair: ReadonlyArray<CommGraphEvent>,
-  arm: ReadonlyArray<CommGraphEvent>,
+function mergedEvents(
+  events: ReadonlyArray<CommGraphEvent>,
+  other: ReadonlyArray<CommGraphEvent>,
 ): ReadonlyArray<CommGraphEvent> {
-  if (arm.length === 0) return pair;
-  const seen = new Set(pair.map((event) => event.eventId));
-  const added = arm.filter((event) => !seen.has(event.eventId));
-  if (added.length === 0) return pair;
-  return [...pair, ...added].sort(compareCommGraphEvents);
+  if (other.length === 0) return events;
+  const seen = new Set(events.map((event) => event.eventId));
+  const added = other.filter((event) => !seen.has(event.eventId));
+  if (added.length === 0) return events;
+  return [...events, ...added].sort(compareCommGraphEvents);
 }
 
 /**

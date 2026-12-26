@@ -21,6 +21,12 @@ export type CommGraphCloudAvailability =
   | "available"
   | "unsupported";
 
+/**
+ * What a cloud stream reports: its host's status, or `denied`, the cloud's
+ * answer that this person may not read the task, whichever host asks.
+ */
+export type CommGraphCloudStreamStatus = CommGraphHostStatus | "denied";
+
 export interface CommGraphCloudSubscriptionHandlers {
   readonly onAvailability: (availability: "available") => void;
   readonly onSnapshot: (
@@ -33,7 +39,7 @@ export interface CommGraphCloudSubscriptionHandlers {
     cursor: HostCommunicationGraphCloudFeedCursor | null,
     headVersion: number,
   ) => void;
-  readonly onStatus: (status: CommGraphHostStatus) => void;
+  readonly onStatus: (status: CommGraphCloudStreamStatus) => void;
 }
 
 export interface CommGraphCloudSubscriptionRequest {
@@ -71,6 +77,8 @@ export class CommGraphCloudSubscriptionManager {
   private historyBoundary: number | null = null;
   private historyBoundaryInitialized = false;
   private historyCaughtUp = false;
+  private settledVersion = 0;
+  private publishedSettledVersion = 0;
   private availability: CommGraphCloudAvailability = "pending";
   private events: CommGraphEvent[] = [];
   private lastArrival: CommGraphEvent | null = null;
@@ -182,6 +190,14 @@ export class CommGraphCloudSubscriptionManager {
     return this.publishedRelayStatus;
   }
 
+  /**
+   * Every row up to this ingest version is in the snapshot or has been
+   * deleted, as last published. It never goes back.
+   */
+  getSettledVersion(): number {
+    return this.publishedSettledVersion;
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => {
@@ -229,7 +245,8 @@ export class CommGraphCloudSubscriptionManager {
           this.applyCaughtUp(cursor, headVersion);
         },
         onStatus: (status) => {
-          this.applyStatus(turn, status);
+          // The graph draws a denied feed as it draws any that ended.
+          this.applyStatus(turn, status === "denied" ? "unreachable" : status);
         },
       },
     });
@@ -254,6 +271,7 @@ export class CommGraphCloudSubscriptionManager {
   ): void {
     const prunedRowKeys = new Set<string>();
     if (frontier !== null) {
+      this.settledVersion = Math.max(this.settledVersion, frontier - 1);
       this.events = this.events.filter((event) => {
         if ((event.ingestVersion ?? 0) >= frontier) return true;
         prunedRowKeys.add(commGraphEventKey(event));
@@ -311,6 +329,12 @@ export class CommGraphCloudSubscriptionManager {
       ingestVersion: event.ingestVersion,
       eventId: event.eventId,
     };
+    // Rows come in order, so whatever is older than this one has come. More
+    // rows of its own version may still follow.
+    this.settledVersion = Math.max(
+      this.settledVersion,
+      event.ingestVersion - 1,
+    );
     return true;
   }
 
@@ -321,6 +345,7 @@ export class CommGraphCloudSubscriptionManager {
     if (cursor !== null && isCursorAfter(cursor, this.cursor)) {
       this.cursor = cursor;
     }
+    this.settledVersion = Math.max(this.settledVersion, headVersion);
     const boundary = this.historyBoundary;
     if (this.historyBoundaryInitialized && headVersion >= (boundary ?? 0)) {
       this.historyCaughtUp = true;
@@ -449,6 +474,7 @@ export class CommGraphCloudSubscriptionManager {
     this.clearDataCommitTimer();
     this.lastCommitAt = Date.now();
     this.publishedRelayStatus = this.relay.getRelayStatus();
+    this.publishedSettledVersion = this.settledVersion;
     this.snapshot = {
       events: this.events,
       hosts: this.statusHostIds().map((hostId) => ({

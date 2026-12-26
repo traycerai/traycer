@@ -449,22 +449,25 @@ describe("CommGraphCloudSubscriptionManager", () => {
     expect(manager.getAvailability()).toBe("unsupported");
   });
 
-  it("fails over a replacement relay without losing established cloud authority", () => {
-    const recorded = recordedOpener();
-    const manager = synchronousManager(
-      "epic-1",
-      recorded.opener,
-      () => undefined,
-    );
-    manager.setRelayHostIds(["relay-a", "relay-b"]);
-    manager.attach();
-    recorded.requests[0].handlers.onAvailability("available");
-    recorded.requests[0].handlers.onStatus("unreachable");
+  it.each(["unreachable", "denied"] as const)(
+    "fails over a %s relay without losing established cloud authority",
+    (status) => {
+      const recorded = recordedOpener();
+      const manager = synchronousManager(
+        "epic-1",
+        recorded.opener,
+        () => undefined,
+      );
+      manager.setRelayHostIds(["relay-a", "relay-b"]);
+      manager.attach();
+      recorded.requests[0].handlers.onAvailability("available");
+      recorded.requests[0].handlers.onStatus(status);
 
-    expect(manager.getAvailability()).toBe("available");
-    expect(recorded.requests).toHaveLength(2);
-    expect(recorded.requests[1].hostId).toBe("relay-b");
-  });
+      expect(manager.getAvailability()).toBe("available");
+      expect(recorded.requests).toHaveLength(2);
+      expect(recorded.requests[1].hostId).toBe("relay-b");
+    },
+  );
 
   it("fails over when a relay remains reconnecting past the bounded deadline", () => {
     vi.useFakeTimers();
@@ -537,6 +540,96 @@ describe("CommGraphCloudSubscriptionManager", () => {
       expect.objectContaining({ hostId: "origin-a", status: "reconnecting" }),
       expect.objectContaining({ hostId: "origin-b", status: "reconnecting" }),
     ]);
+  });
+
+  it("publishes a denied last relay as unreachable", () => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+    );
+    manager.setOriginHostIds(["origin-a"]);
+    manager.setRelayHostIds(["relay-a"]);
+    manager.attach();
+    recorded.requests[0].handlers.onStatus("denied");
+
+    expect(manager.getSnapshot().hosts).toEqual([
+      expect.objectContaining({ hostId: "origin-a", status: "unreachable" }),
+    ]);
+    expect(recorded.requests).toHaveLength(1);
+  });
+
+  it("settles up to a deletion boundary or a caught-up head, and never goes back", () => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+    );
+    manager.setRelayHostIds(["relay-a"]);
+    manager.attach();
+    const { handlers } = recorded.requests[0];
+    expect(manager.getSettledVersion()).toBe(0);
+
+    handlers.onSnapshot([], 9, 7);
+    expect(manager.getSettledVersion()).toBe(6);
+    handlers.onCaughtUp(null, 12);
+    expect(manager.getSettledVersion()).toBe(12);
+
+    handlers.onSnapshot([], 12, 3);
+    expect(manager.getSettledVersion()).toBe(12);
+    handlers.onCaughtUp(null, 5);
+    expect(manager.getSettledVersion()).toBe(12);
+    manager.detach();
+    expect(manager.getSettledVersion()).toBe(12);
+    manager.attach();
+    expect(manager.getSettledVersion()).toBe(12);
+  });
+
+  it("reports a settled version once it is published with its rows", () => {
+    vi.useFakeTimers();
+    const recorded = recordedOpener();
+    const manager = new CommGraphCloudSubscriptionManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+      1_000,
+    );
+    try {
+      manager.setRelayHostIds(["relay-a"]);
+      manager.attach();
+
+      recorded.requests[0].handlers.onSnapshot([], 9, 7);
+      expect(manager.getSettledVersion()).toBe(0);
+      vi.advanceTimersByTime(1_000);
+
+      expect(manager.getSettledVersion()).toBe(6);
+    } finally {
+      manager.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("settles to just below its newest row's version, and never lower", () => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+    );
+    manager.setRelayHostIds(["relay-a"]);
+    manager.attach();
+    const { handlers } = recorded.requests[0];
+
+    handlers.onSnapshot([cloudEvent({ ingestVersion: 9 })], 9, null);
+    expect(manager.getSettledVersion()).toBe(8);
+    handlers.onEvent(cloudEvent({ eventId: "event-2", ingestVersion: 14 }));
+    expect(manager.getSettledVersion()).toBe(13);
+
+    handlers.onCaughtUp(null, 14);
+    handlers.onEvent(cloudEvent({ eventId: "event-3", ingestVersion: 14 }));
+    expect(manager.getSettledVersion()).toBe(14);
   });
 
   it("keeps duplicate cloud origin sequences independently addressable in playback", () => {
