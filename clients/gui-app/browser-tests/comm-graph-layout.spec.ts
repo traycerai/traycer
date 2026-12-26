@@ -7,23 +7,37 @@ import {
   type GraphTile,
   type TileControl,
 } from "./support/comm-graph-tile.ts";
-import { fixture } from "./support/fixtures.ts";
+import {
+  handleFaults,
+  leave,
+  legendFaults,
+  MENU_CONTROLS,
+  menuFaults,
+  notReachedByTab,
+} from "./support/comm-graph-reach.ts";
+import { boxOf, fixture } from "./support/fixtures.ts";
 
 /**
  * The graph's tile at each size a split canvas or a phone gives it, in each
  * text size and two interface fonts, with each of its panels: every control is
- * whole, in reach and clear of the others.
+ * whole, in reach and clear of the others. The notice is up and the bar is at a
+ * replay position, but in one column, which has neither.
  */
 
-const WIDTHS = [240, 280, 320, 540, 560];
 const HEIGHTS = [195, 500];
-const SIZES = WIDTHS.flatMap((width) =>
-  HEIGHTS.map((height) => ({ width, height })),
-);
+/** The widest has room for a panel beside the canvas at every text size. */
+const WIDEST = 800;
+const sizesOf = (widths: ReadonlyArray<number>) =>
+  widths.flatMap((width) => HEIGHTS.map((height) => ({ width, height })));
+const SIZES = sizesOf([240, 280, 320, 540, 560, WIDEST]);
+/** The column without a notice or a bar. */
+const BARE_SIZES = sizesOf([240]);
 const TEXT_SIZES = [15, 16, 20];
 
 type Mode = "office" | "graph";
-type PanelKind = "closed" | "agent" | "message";
+type PanelKind = "closed" | "agent" | "message" | "expanded";
+/** Whether a cell has the notice and the bar, at a replay position. */
+type Around = "replay" | "bare";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -150,7 +164,7 @@ function liesOver(control: TileControl, other: TileControl): boolean {
 
 /** What is wrong with each control, and between each two. */
 function controlFaults(read: GraphTile): string[] {
-  const faults = read.notice === null ? ["no notice"] : [];
+  const faults: string[] = [];
   for (const [index, control] of read.controls.entries()) {
     faults.push(...ownFaults(control, read));
     for (const other of read.controls.slice(index + 1)) {
@@ -378,21 +392,82 @@ async function groupFaults(page: Page, mode: Mode): Promise<string[]> {
   }, groups);
 }
 
+/**
+ * What is wrong with the expanded request: its first, middle and last line can
+ * each be scrolled wholly into view, and are what stands at their own place.
+ */
+async function requestFaults(page: Page): Promise<string[]> {
+  return page.getByTestId("tile").evaluate((tile) => {
+    const list = tile.querySelector(
+      '[data-comm-graph-detail-panel] [data-testid$="-events"]',
+    );
+    const body = list?.querySelector('[data-testid*="-body-"]');
+    if (!list || !body) return ["no expanded request"];
+    const faults: string[] = [];
+    const row = body.closest("[data-kind][data-collapsible]");
+    if (!row?.textContent.includes("expects reply")) {
+      faults.push("no expects reply");
+    }
+    /** The lines as they are drawn, each with the paragraph it is of. */
+    const lines = (): ReadonlyArray<{ box: DOMRect; of: Element }> =>
+      [...body.querySelectorAll("p")].flatMap((paragraph) => {
+        const words = document.createRange();
+        words.selectNodeContents(paragraph);
+        return [...words.getClientRects()].map((box) => ({
+          box,
+          of: paragraph,
+        }));
+      });
+    const count = lines().length;
+    if (count === 0) return [...faults, "request has no lines"];
+    const scrolled = list.scrollTop;
+    for (const [which, index] of [
+      ["first", 0],
+      ["middle", Math.floor(count / 2)],
+      ["last", count - 1],
+    ] as const) {
+      const unscrolled = lines()[index].box;
+      const view = list.getBoundingClientRect();
+      list.scrollTop +=
+        unscrolled.top + unscrolled.height / 2 - (view.top + view.height / 2);
+      const { box, of } = lines()[index];
+      const around = list.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        box.left + box.width / 2,
+        box.top + box.height / 2,
+      );
+      if (
+        box.left < around.left - 0.5 ||
+        box.right > around.right + 0.5 ||
+        box.top < around.top - 0.5 ||
+        box.bottom > around.bottom + 0.5 ||
+        !of.contains(hit)
+      ) {
+        faults.push(`${which} line of the request cannot be read`);
+      }
+    }
+    list.scrollTop = scrolled;
+    return faults;
+  });
+}
+
 /** What the tile must show whatever its size. */
 function missing(
   { controls }: GraphTile,
   kind: PanelKind,
+  around: Around,
 ): ReadonlyArray<string> {
   const wanted = {
     closed: [
       "comm-graph-mode-office",
       "comm-graph-mode-graph",
-      "Try again",
-      "Play timeline",
-      "comm-graph-transport-follow-live",
+      ...(around === "replay"
+        ? ["Try again", "Play timeline", "comm-graph-transport-follow-live"]
+        : []),
     ],
     agent: ["Close details", "Open agent"],
     message: ["Close details"],
+    expanded: ["Close details"],
   }[kind];
   // Some are named by their label and some by their test id.
   const shown = new Set(
@@ -409,48 +484,196 @@ function missing(
  */
 const CONTROLS = 'button, [role="slider"], [role="separator"]';
 
+interface Cell {
+  readonly mode: Mode;
+  readonly text: number;
+  readonly around: Around;
+  readonly kind: PanelKind;
+  readonly size: { readonly width: number; readonly height: number };
+}
+
+/** The faults of the notice, which only a replay cell has. */
+function noticeFaults(read: GraphTile, around: Around): string[] {
+  if (around === "replay") return read.notice === null ? ["no notice"] : [];
+  return read.notice === null ? [] : ["a notice"];
+}
+
+/** What a person gets to, of the tile as it stands. */
+async function reachFaults(page: Page, cell: Cell): Promise<string[]> {
+  const { kind, mode, size, text } = cell;
+  // A panel covers the canvas of a tile narrower than 35rem, or 560px.
+  const isCovered = kind !== "closed" && size.width < Math.max(560, 35 * text);
+  const faults = await notReachedByTab(page, CONTROLS);
+  if (!isCovered) {
+    faults.push(...(await menuFaults(page, MENU_CONTROLS[mode])));
+    if (mode === "office") faults.push(...(await legendFaults(page)));
+  }
+  if (kind !== "closed" && size.width === WIDEST) {
+    // Half the tile, and 17.5rem or 280px.
+    const limits = { least: Math.max(280, 17.5 * text), most: WIDEST / 2 };
+    faults.push(
+      ...(await handleFaults(page, limits, () => resize(page, size))),
+    );
+  }
+  return faults;
+}
+
 /**
- * The bar's time is shown whole or not at all. A live graph has none to show:
- * the room held for one is measured, which is as wide as any. With no room it
- * wraps below its line, which cuts it off whole. A bar that is shown has that
- * room.
+ * The time of the replay position is shown whole wherever the bar is shown. A
+ * panel over the bar of a low tile hides both.
  */
 async function timeFaults(page: Page): Promise<string[]> {
   return page.getByTestId("tile").evaluate((tile) => {
     const bar = tile.querySelector('[data-testid="comm-graph-transport"]');
-    if (!bar?.checkVisibility({ visibilityProperty: true })) return [];
-    const room = tile.querySelector(
-      '[data-testid="comm-graph-transport-cursor-time-reserve"]',
+    if (bar === null) return ["no bar"];
+    if (!bar.checkVisibility({ visibilityProperty: true })) return [];
+    const time = bar.querySelector(
+      '[data-testid="comm-graph-transport-cursor-time"]',
     );
-    const line = room?.parentElement?.parentElement;
-    if (!room || !line) return ["no room for a time"];
-    if (!line.checkVisibility({ visibilityProperty: true })) return [];
-    const box = room.getBoundingClientRect();
-    const around = line.getBoundingClientRect();
-    const isSeen =
-      around.width > 0 && box.top < around.bottom && box.bottom > around.top;
-    const isWhole =
-      box.left >= around.left - 0.5 &&
-      box.right <= around.right + 0.5 &&
-      box.top >= around.top - 0.5 &&
-      box.bottom <= around.bottom + 0.5;
-    return isSeen && !isWhole ? ["time: there in part"] : [];
+    const line = time?.parentElement?.parentElement;
+    if (!time || !line) return ["no time"];
+    const words = document.createRange();
+    words.selectNodeContents(time);
+    const box = words.getBoundingClientRect();
+    const isWithin = (outer: DOMRect): boolean =>
+      box.width > 0 &&
+      box.left >= outer.left - 0.5 &&
+      box.right <= outer.right + 0.5 &&
+      box.top >= outer.top - 0.5 &&
+      box.bottom <= outer.bottom + 0.5;
+    return time.checkVisibility({ visibilityProperty: true }) &&
+      isWithin(line.getBoundingClientRect()) &&
+      isWithin(bar.getBoundingClientRect())
+      ? []
+      : ["time: not shown whole"];
   });
 }
 
-async function cellFaults(
-  page: Page,
-  mode: Mode,
-  kind: PanelKind,
-): Promise<string[]> {
+async function cellFaults(page: Page, cell: Cell): Promise<string[]> {
+  const { around, kind, mode } = cell;
   const read = await readGraphTile(page, CONTROLS);
   return [
-    ...missing(read, kind).map((name) => `${name}: not there`),
+    ...missing(read, kind, around).map((name) => `${name}: not there`),
+    ...noticeFaults(read, around),
     ...controlFaults(read),
     ...(kind === "closed" ? [] : await rowFaults(page, kind)),
+    ...(kind === "expanded" ? await requestFaults(page) : []),
     ...(await groupFaults(page, mode)),
-    ...(await timeFaults(page)),
+    ...(around === "replay" ? await timeFaults(page) : []),
+    // Last, as it moves the focus and opens things.
+    ...(await reachFaults(page, cell)),
   ];
+}
+
+interface Setup {
+  readonly mode: Mode;
+  readonly text: number;
+  readonly family: "default" | "mono";
+}
+
+/** Loads the page with its messages, in the surroundings of `around`. */
+async function load(
+  page: Page,
+  { family, mode, text }: Setup,
+  names: "pair" | "long-pair",
+  around: Around,
+): Promise<void> {
+  // A control that cannot be acted on fails its cell at once, not the test.
+  page.setDefaultTimeout(4_000);
+  await page.goto(
+    `${fixture("comm-graph-notice")}?mode=${mode}&width=560&height=500&font=${String(text)}&view=mission-control&messages&names=${names}${around === "replay" ? "&bar" : ""}${family === "mono" ? "&family=mono" : ""}`,
+  );
+  await expect(page.getByTestId("comm-graph-notice")).toBeVisible();
+  await expect(page.locator("html")).toHaveCSS(
+    "font-size",
+    `${String(text)}px`,
+  );
+  if (family === "mono") {
+    await expect(page.locator("body")).toHaveCSS("font-family", /Wide Mono/);
+  }
+  if (around === "bare") {
+    await page.getByRole("button", { name: "Hold the messages" }).click();
+    await expect(page.getByTestId("comm-graph-notice")).toHaveCount(0);
+  } else {
+    // A press on the track, part of the way along it.
+    const track = await boxOf(
+      page.getByRole("slider", { name: "Event timeline" }),
+    );
+    await page.mouse.click(
+      track.x + track.width * 0.6,
+      track.y + track.height / 2,
+    );
+    await page.mouse.move(0, 700);
+    await expect(
+      page.getByRole("slider", { name: "Event timeline" }),
+    ).toHaveAttribute("aria-valuetext", /^Event \d+, \d\d:\d\d:\d\d$/);
+    await expect(
+      page.getByTestId("comm-graph-transport-cursor-time"),
+    ).toBeVisible();
+  }
+  await leave(page);
+}
+
+/** The faults of every cell of one `kind`, by its name. */
+async function walk(
+  page: Page,
+  { family, mode, text }: Setup,
+  kind: PanelKind,
+  around: Around,
+): Promise<Record<string, string[]>> {
+  const faults: Record<string, string[]> = {};
+  for (const size of around === "replay" ? SIZES : BARE_SIZES) {
+    let found: string[];
+    // One reading of the layout that stands still. A reading that fails is a
+    // fault of its cell.
+    try {
+      await resize(page, size);
+      found = await cellFaults(page, { mode, text, around, kind, size });
+    } catch (error) {
+      const said = String(error).split("\n");
+      const which = said.find((line) => line.includes("Locator:")) ?? "";
+      found = [`could not be read: ${said[0]} ${which.trim()}`];
+    }
+    if (found.length === 0) continue;
+    const open = kind === "closed" ? "panel closed" : `${kind} panel`;
+    const bare = around === "bare" ? ", bare" : "";
+    faults[
+      `${mode} ${String(size.width)}x${String(size.height)} ${String(text)}px ${family}, ${open}${bare}`
+    ] = found;
+  }
+  return faults;
+}
+
+/** Every panel of one setup in the surroundings of `around`. */
+async function walkPanels(
+  page: Page,
+  setup: Setup,
+  around: Around,
+): Promise<Record<string, string[]>> {
+  const { mode } = setup;
+  const full = { width: 560, height: 500 };
+  const agent = page.getByTestId(
+    `comm-graph-${mode === "office" ? "office-agent" : "node"}-a`,
+  );
+  await load(page, setup, "pair", around);
+  const closed = await walk(page, setup, "closed", around);
+  await resize(page, full);
+  await openFrom(page, agent);
+  const ofAgent = await walk(page, setup, "agent", around);
+  if (mode === "office") return { ...closed, ...ofAgent };
+
+  const edge = page.locator(".react-flow__edge");
+  await resize(page, full);
+  await closePanel(page);
+  await openFrom(page, edge);
+  const ofMessages = await walk(page, setup, "message", around);
+  await load(page, setup, "long-pair", around);
+  await openFrom(page, edge);
+  await page.getByTestId("comm-graph-detail-toggle-host-a-7").focus();
+  await page.keyboard.press("Enter");
+  await leave(page);
+  const ofRequest = await walk(page, setup, "expanded", around);
+  return { ...closed, ...ofAgent, ...ofMessages, ...ofRequest };
 }
 
 for (const mode of ["office", "graph"] as const) {
@@ -459,56 +682,11 @@ for (const mode of ["office", "graph"] as const) {
       test(`the ${mode} with ${String(text)}px text in the ${family} font keeps every control whole at every size`, async ({
         page,
       }) => {
-        await page.goto(
-          `${fixture("comm-graph-notice")}?mode=${mode}&width=560&height=500&font=${String(text)}&view=mission-control&bar&messages&names=pair${family === "mono" ? "&family=mono" : ""}`,
-        );
-        await expect(page.getByTestId("comm-graph-notice")).toBeVisible();
-        await expect(page.locator("html")).toHaveCSS(
-          "font-size",
-          `${String(text)}px`,
-        );
-        if (family === "mono") {
-          await expect(page.locator("body")).toHaveCSS(
-            "font-family",
-            /Wide Mono/,
-          );
-        }
-
-        const faults: Record<string, string[]> = {};
-        const walk = async (kind: PanelKind): Promise<void> => {
-          for (const size of SIZES) {
-            let found: string[];
-            // One reading of the layout that stands still. A reading that
-            // fails is a fault of its cell.
-            try {
-              await resize(page, size);
-              found = await cellFaults(page, mode, kind);
-            } catch (error) {
-              found = [`could not be read: ${String(error).split("\n")[0]}`];
-            }
-            if (found.length === 0) continue;
-            const open = kind === "closed" ? "panel closed" : `${kind} panel`;
-            faults[
-              `${mode} ${String(size.width)}x${String(size.height)} ${String(text)}px ${family}, ${open}`
-            ] = found;
-          }
+        const setup = { mode, text, family };
+        const faults = {
+          ...(await walkPanels(page, setup, "replay")),
+          ...(await walkPanels(page, setup, "bare")),
         };
-
-        await walk("closed");
-        await resize(page, { width: 560, height: 500 });
-        await openFrom(
-          page,
-          page.getByTestId(
-            `comm-graph-${mode === "office" ? "office-agent" : "node"}-a`,
-          ),
-        );
-        await walk("agent");
-        if (mode === "graph") {
-          await resize(page, { width: 560, height: 500 });
-          await closePanel(page);
-          await openFrom(page, page.locator(".react-flow__edge"));
-          await walk("message");
-        }
 
         expect(faults).toEqual({});
       });

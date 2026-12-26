@@ -82,8 +82,16 @@ export async function readGraphTile(
         const reached = edges(element);
         const width = reached.right - reached.left;
         const height = reached.bottom - reached.top;
-        const hit = (x: number, y: number): boolean =>
-          element.contains(document.elementFromPoint(x, y));
+        // A disabled button takes no pointer: what is under it takes it then,
+        // and that is around it where nothing lies over it.
+        const isDisabled = element.matches(":disabled");
+        const hit = (x: number, y: number): boolean => {
+          const at = document.elementFromPoint(x, y);
+          return (
+            element.contains(at) ||
+            (isDisabled && at !== null && at.contains(element))
+          );
+        };
         const icon = element.querySelector("svg")?.getBoundingClientRect();
         const control = {
           name:

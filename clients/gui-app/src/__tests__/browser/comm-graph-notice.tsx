@@ -56,8 +56,9 @@ import "@/index.css";
  *
  * `?names=pair` names a with 60 letters and b `Sam`, has the messages of
  * `?messages` go both ways, with a sender to scroll to in every other one, and
- * adds one whose receiver the task has no name
- * for. `?family=mono` sets a wide monospaced interface font of the machine's.
+ * adds one whose receiver the task has no name for. `?names=long-pair` is that
+ * with b's name long too, and the seventh message a long request that expects a
+ * reply. `?family=mono` sets a wide monospaced interface font of the machine's.
  *
  * It also shows the camera the canvas last asked to keep, and which directions
  * the desktop shell would leave to the content at the last wheel.
@@ -98,13 +99,19 @@ handleHostIds.set(session, HOST_ID);
 
 const query = new URLSearchParams(window.location.search);
 
-const isPair = query.get("names") === "pair";
+// Two long names, and among the messages a request that expects a reply.
+const isLongPair = query.get("names") === "long-pair";
+const isPair = query.get("names") === "pair" || isLongPair;
+
+const B_OF_THE_PAIR = isLongPair
+  ? "Infrastructure reviewer for the overnight settlement reconciliation"
+  : "Sam";
 
 function agentName(id: string): string {
   if (isPair) {
     return id === "a"
       ? "Release coordinator for the quarterly ledger migration rolls"
-      : "Sam";
+      : B_OF_THE_PAIR;
   }
   // `?long-names` gives them names too long for a narrow row.
   if (query.has("long-names")) {
@@ -158,7 +165,14 @@ function messagesOfThePair(): CommGraphEvent[] {
       ? { ...message, senderAgentId: "b", receiverAgentId: "a" }
       : message,
   );
-  return [...bothWays, { ...numberedMessage(9), receiverAgentId: null }];
+  const messages = isLongPair
+    ? bothWays.map((message) =>
+        message.id === 7
+          ? { ...message, expectReply: true, messageText: LINES.join("\n\n") }
+          : message,
+      )
+    : bothWays;
+  return [...messages, { ...numberedMessage(9), receiverAgentId: null }];
 }
 
 const MESSAGES = query.has("messages") ? messagesOfThePair() : [];
