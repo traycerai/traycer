@@ -13,7 +13,11 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
-import { numberedMessages } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
+import {
+  numberedMessage,
+  numberedMessages,
+} from "@/lib/comm-graph/__tests__/numbered-message-fixture";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphHeldState } from "@/lib/comm-graph/held-feed";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
@@ -48,9 +52,14 @@ import "@/index.css";
  * tile takes Bot a off the canvas, the task keeping it; two more take the
  * position to before Bot a was there and back; and a text box is there. More
  * buttons ask for the messages around a time, and set the feed loading, failed
- * or held. `?retry-loads` has Try again set it loading. `?empty` puts the
- * notice on the graph of a task without agents, and one more button sets the feed
- * unavailable. Two more set the interface font size.
+ * or held. `?retry-loads` has Try again set it loading. Two buttons set the
+ * interface font size. `?empty` puts the notice on the graph of a task without
+ * agents, and one more button sets the feed unavailable.
+ *
+ * `?names=pair` names a with 60 letters and b `Sam`, has the messages of
+ * `?messages` go both ways, with a sender to scroll to in every other one, and
+ * adds one whose receiver the task has no name
+ * for. `?family=mono` sets a wide monospaced interface font of the machine's.
  *
  * It also shows the camera the canvas last asked to keep, and which directions
  * the desktop shell would leave to the content at the last wheel.
@@ -91,13 +100,25 @@ handleHostIds.set(session, HOST_ID);
 
 const query = new URLSearchParams(window.location.search);
 
+const isPair = query.get("names") === "pair";
+
+function agentName(id: string): string {
+  if (isPair) {
+    return id === "a"
+      ? "Release coordinator for the quarterly ledger migration rolls"
+      : "Sam";
+  }
+  // `?long-names` gives them names too long for a narrow row.
+  if (query.has("long-names")) {
+    return `Release ${id === "a" ? "coordinator" : "reviewer"}`;
+  }
+  return `Bot ${id}`;
+}
+
 const AGENTS: ReadonlyArray<CommGraphAgentNode> = ["a", "b"].map((id) => ({
   id,
   kind: "chat",
-  // `?long-names` gives them names too long for a narrow row.
-  name: query.has("long-names")
-    ? `Release ${id === "a" ? "coordinator" : "reviewer"}`
-    : `Bot ${id}`,
+  name: agentName(id),
   hostId: HOST_ID,
   parentId: null,
   harnessId: null,
@@ -127,13 +148,33 @@ const LINES = Array.from(
   { length: 12 },
   (_unused, index) => `Line ${String(index + 1)} of the newest message.`,
 );
-const MESSAGES = query.has("messages")
-  ? numberedMessages(1, 8).map((message) =>
-      message.id === 8
-        ? { ...message, messageText: LINES.join("\n\n") }
-        : message,
-    )
-  : [];
+function messagesOfThePair(): CommGraphEvent[] {
+  const numbered = numberedMessages(1, 8).map((message) =>
+    message.id === 8
+      ? { ...message, messageText: LINES.join("\n\n") }
+      : message,
+  );
+  if (!isPair) return numbered;
+  const bothWays = numbered.map((message) =>
+    message.id % 2 === 0
+      ? { ...message, senderAgentId: "b", receiverAgentId: "a" }
+      : message,
+  );
+  return [...bothWays, { ...numberedMessage(9), receiverAgentId: null }];
+}
+
+const MESSAGES = query.has("messages") ? messagesOfThePair() : [];
+
+// The app ships no monospaced face, so one of the machine's stands for a wide
+// interface font. The page fails to mount where it has none.
+if (query.get("family") === "mono") {
+  const face = new FontFace(
+    "Wide Mono",
+    'local("Menlo"), local("Menlo-Regular"), local("DejaVu Sans Mono"), local("Liberation Mono"), local("Courier New")',
+  );
+  document.fonts.add(await face.load());
+  useSettingsStore.getState().setUiFontFamily("Wide Mono");
+}
 
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
@@ -183,7 +224,8 @@ function NoticeOnCanvas(): ReactNode {
     canOpenAgentForEvent: () => true,
     canJump: () => false,
     onJump: noop,
-    canJumpToSender: () => false,
+    // Every other message of the pair has its sender's link scroll to it.
+    canJumpToSender: (event: CommGraphEvent) => isPair && event.id % 2 === 1,
     onJumpToSender: noop,
     canJumpToCreated: () => false,
     onJumpToCreated: noop,
