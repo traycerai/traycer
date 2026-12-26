@@ -6,15 +6,21 @@ import type {
   TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
 
+interface SeenUnreadReply {
+  /** The reply, and every other one the closed fold it was seen at holds. */
+  readonly blockIds: ReadonlyArray<string | null>;
+  /** `null` once the host named the reply: no unread reply is before it. */
+  readonly loaded: BotSend | null;
+}
+
 /**
- * The first unread reply the reader has had in view: a loaded one, or the one
- * the host named. By the showing, since Focused and Detailed each mount their
- * own list over it, and draw one reply in rows of different keys.
+ * The first unread reply the reader has had in view. By the showing, since
+ * Focused and Detailed each mount their own list over it, and draw one reply in
+ * rows of different keys.
  */
 const seenUnreadReplies = new WeakMap<
   CourierUnreadLine["showing"],
-  | { readonly named: false; readonly reply: BotSend }
-  | { readonly named: true; readonly blockId: string | null }
+  SeenUnreadReply
 >();
 
 /**
@@ -27,14 +33,13 @@ export function isUnreadLineSeen(
 ): boolean {
   const seen = seenUnreadReplies.get(line.showing);
   if (seen === undefined) return false;
-  const seenBlockId = seen.named ? seen.blockId : seen.reply.blockId;
-  if (line.target !== null) return line.target.firstBlockId === seenBlockId;
-  // No unread reply is before the one the host named.
-  if (seen.named) return true;
+  if (line.target !== null)
+    return seen.blockIds.includes(line.target.firstBlockId);
+  if (seen.loaded === null) return true;
   if (line.loadedReply === null) return false;
   return (
-    line.loadedReply.blockId === seenBlockId ||
-    isLaterReply(line.loadedReply, seen.reply, rows)
+    seen.blockIds.includes(line.loadedReply.blockId) ||
+    isLaterReply(line.loadedReply, seen.loaded, rows)
   );
 }
 
@@ -56,17 +61,30 @@ function isLaterReply(
   );
 }
 
-export function markUnreadLineSeen(line: CourierUnreadLine): void {
-  if (line.target !== null)
-    seenUnreadReplies.set(line.showing, {
-      named: true,
-      blockId: line.target.firstBlockId,
-    });
-  else if (line.loadedReply !== null)
-    seenUnreadReplies.set(line.showing, {
-      named: false,
-      reply: line.loadedReply,
-    });
+export function markUnreadLineSeen(
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+): void {
+  const { target, loadedReply } = line;
+  if (target === null && loadedReply === null) return;
+  const row = rows.find(({ key }) => key === line.rowKey);
+  const folded = closedFoldSends(row) ?? [];
+  seenUnreadReplies.set(line.showing, {
+    blockIds: [
+      target === null ? loadedReplyBlockId(line) : target.firstBlockId,
+      ...folded.map((send) => send.blockId),
+    ],
+    loaded: target === null ? loadedReply : null,
+  });
+}
+
+/** The replies under a closed fold's divider; `null` for any other row. */
+function closedFoldSends(
+  row: TranscriptListRow | undefined,
+): ReadonlyArray<BotSend> | null {
+  if (row?.kind !== "hydrated") return null;
+  const head = row.outsideFold?.head ?? null;
+  return head === null || head.open ? null : head.sends;
 }
 
 export function loadedReplyBlockId(line: CourierUnreadLine): string | null {
@@ -86,11 +104,9 @@ export function loadedUnreadReplyRowKey(
   if (blockId === null || from === -1) return null;
   const first = rows[from];
   if (first.kind !== "hydrated") return null;
-  const fold = first.outsideFold?.head ?? null;
-  if (fold !== null && !fold.open)
-    return fold.sends.some((send) => send.blockId === blockId)
-      ? first.key
-      : null;
+  const folded = closedFoldSends(first);
+  if (folded !== null)
+    return folded.some((send) => send.blockId === blockId) ? first.key : null;
   for (let at = from; at < rows.length; at++) {
     const row = rows[at];
     if (row.kind !== "hydrated" || row.model.id !== first.model.id) return null;

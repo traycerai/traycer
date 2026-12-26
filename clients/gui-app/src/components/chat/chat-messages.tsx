@@ -6498,7 +6498,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const blockId = loadedReplyBlockId(line);
     unreadReplyPassedRef.current = blockId;
     if (unreadReplyOwedRef.current !== blockId) return;
-    markUnreadLineSeen(line);
+    markUnreadLineSeen(line, chatRowsRef.current);
     unreadReplyOwedRef.current = null;
   }, [isUnreadReplyWatched]);
   const syncUnreadChip = useCallback((): void => {
@@ -6511,7 +6511,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isUnreadLineSeen(line, rows)
     ) {
       unreadChipArmedRef.current = false;
-      if (line.target !== null) markUnreadLineSeen(line);
+      if (line.target !== null) markUnreadLineSeen(line, rows);
     }
     if (line === null || !unreadChipArmedRef.current) {
       setUnreadChipSide(null);
@@ -6528,7 +6528,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (row?.kind === "hydrated") {
         unreadChipArmedRef.current = false;
         if (lineStandsAtReply(line, rows, unreadReplyPassedRef.current))
-          markUnreadLineSeen(line);
+          markUnreadLineSeen(line, rows);
         else unreadReplyOwedRef.current = loadedReplyBlockId(line);
       }
     }

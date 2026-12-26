@@ -3,6 +3,17 @@ import {
   isUnreadLineSeen,
   markUnreadLineSeen,
 } from "@/components/chat/seen-unread-reply";
+import {
+  DAY_ONE,
+  asListed,
+  drawRun,
+  issueRow,
+  marksSince,
+  ownerRow,
+  reply,
+  turn,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import type { CourierUnreadLine } from "@/components/courier/courier-thread-provider";
 import type {
   BotSend,
@@ -49,16 +60,16 @@ describe("isUnreadLineSeen", () => {
   ])("tells an earlier reply from a later one sent $name", ({ at }) => {
     const showing = { after: 0, openedAt: 30 };
     const later = { ...second, at };
-    markUnreadLineSeen(lineAt(showing, "b", later));
+    markUnreadLineSeen(lineAt(showing, "b", later), detailed);
     expect(isUnreadLineSeen(lineAt(showing, "a", first), detailed)).toBe(false);
 
-    markUnreadLineSeen(lineAt(showing, "a", first));
+    markUnreadLineSeen(lineAt(showing, "a", first), detailed);
     expect(isUnreadLineSeen(lineAt(showing, "b", later), detailed)).toBe(true);
   });
 
   it("does not take a reply seen under a closed fold for one at the fold's place", () => {
     const showing = { after: 0, openedAt: 30 };
-    markUnreadLineSeen(lineAt(showing, "issue", second));
+    markUnreadLineSeen(lineAt(showing, "issue", second), detailed);
 
     expect(isUnreadLineSeen(lineAt(showing, "a", first), detailed)).toBe(false);
     expect(isUnreadLineSeen(lineAt(showing, "b", second), detailed)).toBe(true);
@@ -69,10 +80,52 @@ describe("isUnreadLineSeen", () => {
     { name: "both are of one row", hidden: { ...first, rowKey: "b" } },
   ])("does not take a reply for a later one when $name", ({ hidden }) => {
     const showing = { after: 0, openedAt: 30 };
-    markUnreadLineSeen(lineAt(showing, "issue", hidden));
+    markUnreadLineSeen(lineAt(showing, "issue", hidden), detailed);
 
     expect(
       isUnreadLineSeen(lineAt(showing, "b", second), rowsOf("issue", "b")),
     ).toBe(false);
+  });
+
+  it("takes every reply a closed fold covers as seen with its line", () => {
+    const { rows } = drawRun(
+      [
+        issueRow("first", DAY_ONE, "CHECKOUT-1"),
+        issueRow("second", DAY_ONE + 1, "CHECKOUT-1"),
+        turn("t1", DAY_ONE + 10, [
+          reply("to-second", DAY_ONE + 20, "second"),
+          reply("to-first", DAY_ONE + 30, "first"),
+        ]),
+        ownerRow("later", DAY_ONE + 100),
+      ],
+      {
+        events: [
+          event("turn.started", "t1", null, DAY_ONE + 10),
+          event("turn.completed", "t1", null, DAY_ONE + 40),
+        ],
+        activeTurn: null,
+      },
+      [],
+      asListed,
+    );
+    const { unreadFrom, unreadReply } = marksSince(rows, DAY_ONE);
+    if (unreadFrom === null || unreadReply === null)
+      throw new Error("Expected a line at the closed fold");
+    const line = lineAt({ after: 0, openedAt: 30 }, unreadFrom, unreadReply);
+    markUnreadLineSeen(line, rows);
+
+    const named = (firstBlockId: string): CourierUnreadLine => ({
+      ...line,
+      target: {
+        count: 2,
+        firstRowId: "assistant:t1",
+        firstBlockId,
+        ordinal: 2,
+      },
+    });
+    // The fold lists its replies by issue, the host by when they were sent.
+    expect(unreadReply.blockId).toBe("to-first");
+    expect(isUnreadLineSeen(named("to-second"), rows)).toBe(true);
+    expect(isUnreadLineSeen(named("another"), rows)).toBe(false);
   });
 });
