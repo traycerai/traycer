@@ -16,6 +16,7 @@ import {
   type TaskBotAppearanceEntry,
 } from "@/components/task-bots/use-task-chat-mark";
 import * as taskChatMarkModule from "@/components/task-bots/task-chat-mark";
+import { makeBotAndThreadReader } from "@/lib/bots-in-tasks/bot-and-thread-reader";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import {
@@ -44,6 +45,18 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+// Each reader made is counted, and each of its reads.
+vi.mock("@/lib/bots-in-tasks/bot-and-thread-reader", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/bots-in-tasks/bot-and-thread-reader")
+    >();
+  return {
+    ...actual,
+    makeBotAndThreadReader: vi.fn(() => vi.fn(actual.makeBotAndThreadReader())),
+  };
+});
 
 const EPIC_ID = "epic-tab-icon";
 const OWNER_ID = "user-1";
@@ -1031,6 +1044,63 @@ describe("useTaskBotAppearances", () => {
       ["bot-0", "host-near"],
       ["bot-1", "host-far"],
     ]);
+  });
+
+  it("holds one table for its readers, and makes another once all have gone and one comes back", () => {
+    const handle = warmTask(EPIC_ID, [chat("bot-0", { chatKind: "bot" })]);
+    vi.mocked(makeBotAndThreadReader).mockClear();
+    const made = () => vi.mocked(makeBotAndThreadReader).mock.results;
+    const latest: { map: ReadonlyMap<string, TaskBotAppearanceEntry> } = {
+      map: new Map(),
+    };
+    const publish = (map: ReadonlyMap<string, TaskBotAppearanceEntry>) => {
+      latest.map = map;
+    };
+    function Reader(): ReactNode {
+      publish(useTaskBotAppearances());
+      return null;
+    }
+    // A mark keeps the task's store watched while no reader is mounted.
+    const tree = (readers: ReadonlyArray<string>) => (
+      <EpicSessionContext.Provider value={handle}>
+        <TaskChatMark
+          chat={live("bot-0")}
+          className="size-3.5"
+          fallback={<span />}
+        />
+        {readers.map((reader) => (
+          <Reader key={reader} />
+        ))}
+      </EpicSessionContext.Provider>
+    );
+    const view = render(tree(["first"]));
+    expect(made()).toHaveLength(1);
+
+    view.rerender(tree(["first", "second"]));
+    view.rerender(tree(["second"]));
+    expect(made()).toHaveLength(1);
+
+    view.rerender(tree([]));
+    const [first] = made();
+    if (first.type !== "return") throw new Error("expected a reader");
+    const firstReader = vi.mocked(first.value);
+    firstReader.mockClear();
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          allIds: [...state.chats.allIds, "bot-1"],
+          byId: {
+            ...state.chats.byId,
+            "bot-1": chat("bot-1", { chatKind: "bot" }),
+          },
+        },
+      }));
+    });
+    expect(firstReader).not.toHaveBeenCalled();
+
+    view.rerender(tree(["third"]));
+    expect(made()).toHaveLength(2);
+    expect([...latest.map.keys()]).toEqual(["bot-0", "bot-1"]);
   });
 
   it("returns an empty map with zero store listeners outside EpicSessionContext", () => {

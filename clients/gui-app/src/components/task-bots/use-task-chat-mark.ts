@@ -304,8 +304,11 @@ interface SharedStoreMarkObserver {
   botMap: ReadonlyMap<string, TaskBotAppearanceEntry> | null;
   previewBotMap: ReadonlyMap<string, TaskBotAppearanceEntry> | null;
   readonly botMapListeners: Set<() => void>;
-  /** The chats that can be a bot, kept apart from a task's many workers. */
-  readonly readBotsAndThreads: BotAndThreadReader;
+  /**
+   * The chats that can be a bot, kept apart from a task's many workers. It
+   * holds every chat's place in the list, so it goes with its last reader.
+   */
+  readBotsAndThreads: BotAndThreadReader | null;
   last: ChatMarkInputs | null;
   preview: ChatMarkInputs | null;
   unsubscribe: (() => void) | null;
@@ -330,7 +333,7 @@ function storeObserverFor(store: OpenEpicStore): SharedStoreMarkObserver {
       botMap: null,
       previewBotMap: null,
       botMapListeners: new Set(),
-      readBotsAndThreads: makeBotAndThreadReader(),
+      readBotsAndThreads: null,
       last: null,
       preview: null,
       unsubscribe: null,
@@ -338,6 +341,20 @@ function storeObserverFor(store: OpenEpicStore): SharedStoreMarkObserver {
     STORE_MARK_OBSERVERS.set(store, observer);
   }
   return observer;
+}
+
+function resolveObservedAppearances(
+  observer: SharedStoreMarkObserver,
+  state: OpenEpicState,
+): ReadonlyMap<string, TaskBotAppearanceEntry> {
+  observer.readBotsAndThreads ??= makeBotAndThreadReader();
+  return resolveTaskBotAppearances(state, observer.readBotsAndThreads);
+}
+
+function dropAppearances(observer: SharedStoreMarkObserver): void {
+  observer.botMap = null;
+  observer.previewBotMap = null;
+  observer.readBotsAndThreads = null;
 }
 
 function syncPreviewSlices(
@@ -366,10 +383,7 @@ function ensureStoreObserverSubscribed(
       updateWatchedAnswer(watched, resolveTaskChatMark(next, watched.chat));
     }
     if (observer.botMapListeners.size > 0) {
-      const nextBotMap = resolveTaskBotAppearances(
-        next,
-        observer.readBotsAndThreads,
-      );
+      const nextBotMap = resolveObservedAppearances(observer, next);
       if (
         observer.botMap === null ||
         !botAppearanceMapsEqual(observer.botMap, nextBotMap)
@@ -393,8 +407,7 @@ function releaseStoreObserverIfIdle(observer: SharedStoreMarkObserver): void {
   }
   const stop = observer.unsubscribe;
   observer.unsubscribe = null;
-  observer.botMap = null;
-  observer.previewBotMap = null;
+  dropAppearances(observer);
   observer.last = null;
   observer.previewByKey.clear();
   observer.preview = null;
@@ -456,10 +469,7 @@ function readStoreBotAppearances(
   const state = store.getState();
   syncPreviewSlices(observer, state);
   if (observer.previewBotMap === null) {
-    observer.previewBotMap = resolveTaskBotAppearances(
-      state,
-      observer.readBotsAndThreads,
-    );
+    observer.previewBotMap = resolveObservedAppearances(observer, state);
   }
   return observer.previewBotMap;
 }
@@ -473,18 +483,14 @@ function subscribeStoreBotAppearances(
     const state = store.getState();
     syncPreviewSlices(observer, state);
     observer.botMap =
-      observer.previewBotMap !== null
-        ? observer.previewBotMap
-        : resolveTaskBotAppearances(state, observer.readBotsAndThreads);
+      observer.previewBotMap ?? resolveObservedAppearances(observer, state);
     observer.previewBotMap = null;
   }
   observer.botMapListeners.add(listener);
   ensureStoreObserverSubscribed(store, observer);
   return () => {
     observer.botMapListeners.delete(listener);
-    if (observer.botMapListeners.size === 0) {
-      observer.botMap = null;
-    }
+    if (observer.botMapListeners.size === 0) dropAppearances(observer);
     releaseStoreObserverIfIdle(observer);
   };
 }
