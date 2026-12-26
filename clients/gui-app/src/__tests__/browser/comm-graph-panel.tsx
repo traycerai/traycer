@@ -73,7 +73,7 @@ export function CommGraphPanelFixture(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <div className="flex h-dvh w-full justify-end">
+      <div className="flex h-safe-dvh w-full justify-end">
         <div className="flex flex-col items-start gap-2 p-2">
           <button
             type="button"
