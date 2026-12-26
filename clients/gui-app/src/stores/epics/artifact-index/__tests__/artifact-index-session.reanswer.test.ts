@@ -129,6 +129,45 @@ describe("ArtifactIndexSession.reanswerPin", () => {
     expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
   });
 
+  /** A confirmed pin, the task's selection held, and a replacement subscription. */
+  function replacedDuringSelectionHold(mode: "sync" | "queued"): Rig {
+    const rig = openRig();
+    rig.session.acquirePin(PINNED, "row");
+    rig.settle();
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
+
+    rig.session.setTaskSelectionHeld(true);
+    rig.lane.mode = mode;
+    rig.lane.session.drop();
+    rig.lane.session.connect();
+    rig.settle();
+    expect(pinGradesFor(rig, PINNED)).toEqual(["row", "row"]);
+    return rig;
+  }
+
+  it("asks only once on a subscription that replaced one during a selection hold and has not answered", () => {
+    const rig = replacedDuringSelectionHold("queued");
+
+    rig.session.setTaskSelectionHeld(false);
+    rig.settle();
+
+    expect(pinGradesFor(rig, PINNED)).toEqual(["row", "row"]);
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(false);
+    rig.lane.flush();
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
+  });
+
+  it("asks again where the replacement subscription answered while the selection was held", () => {
+    const rig = replacedDuringSelectionHold("sync");
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(false);
+
+    rig.session.setTaskSelectionHeld(false);
+    rig.settle();
+
+    expect(pinGradesFor(rig, PINNED)).toEqual(["row", "row", "row"]);
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
+  });
+
   it("sends nothing for an id that is not on the wire", () => {
     const rig = openRig();
 

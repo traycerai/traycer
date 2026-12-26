@@ -166,3 +166,92 @@ it("completes a 65-step reveal within the 64-level coverage limit", async () => 
     session.dispose();
   }
 });
+
+/** The hook on a session whose index stood, then lost that on the same subscription. */
+function revealWhileStandingIsHeld() {
+  const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+  lane.upsert([entryOf("first", {}), entryOf("second", {})]);
+  const session = createArtifactIndexSession({
+    epicId: EPIC,
+    streamClientFactory: indexStreamClientFactory(lane),
+    schedule: (task) => {
+      queueMicrotask(task);
+    },
+    now: () => 0,
+  });
+  useLeftPanelStore.getState().setActivePanelId(TAB, "artifacts");
+  const expand = (_position: EpicIndexPosition): void => {};
+  const hook = renderHook(() =>
+    useArtifactIndexReveal(session, SORT_BY_NAME, TAB, expand),
+  );
+  act(() => lane.setIndexConfirmed(false));
+  expect(session.store.getState().indexConfirmed).toBe(false);
+  expect(lane.session.isOpen()).toBe(true);
+  const from = lane.session.sentFrames.length;
+  return {
+    lane,
+    hook,
+    /** Every frame sent since standing was lost. */
+    sentSinceHold: () => lane.session.sentFrames.slice(from),
+    located: () =>
+      lane.session.sentOfKind("locate").map((frame) => frame.artifactId),
+    regain: async (): Promise<void> => {
+      await act(async () => {
+        lane.setIndexConfirmed(true);
+        await Promise.resolve();
+      });
+    },
+    dispose: (): void => {
+      hook.unmount();
+      session.dispose();
+    },
+  };
+}
+
+async function reveal(nodeId: string): Promise<void> {
+  await act(async () => {
+    requestSidebarNodeReveal(TAB, nodeId);
+    await Promise.resolve();
+  });
+}
+
+it.each([
+  { asked: "once", requests: ["second"] },
+  { asked: "after superseding another", requests: ["first", "second"] },
+])(
+  "locates a reveal requested $asked during a hold only when the index stands again",
+  async ({ requests }) => {
+    const held = revealWhileStandingIsHeld();
+    try {
+      for (const nodeId of requests) await reveal(nodeId);
+      expect(held.sentSinceHold()).toEqual([]);
+
+      await held.regain();
+
+      await waitFor(() =>
+        expect(held.hook.result.current.reveal?.request.nodeId).toBe("second"),
+      );
+      expect(held.located()).toEqual(["second"]);
+    } finally {
+      held.dispose();
+    }
+  },
+);
+
+it("locates nothing for a reveal dismissed during a hold", async () => {
+  const held = revealWhileStandingIsHeld();
+  try {
+    await reveal("second");
+    const request =
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB];
+    if (request === undefined) throw new Error("expected the reveal request");
+    act(() => completeArtifactIndexReveal(TAB, request));
+
+    await held.regain();
+
+    expect(held.sentSinceHold()).toEqual([]);
+    expect(held.hook.result.current.reveal).toBeNull();
+  } finally {
+    held.dispose();
+  }
+});

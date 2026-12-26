@@ -218,13 +218,15 @@ export interface ArtifactIndexSession {
   ): Promise<ArtifactPinOutcome>;
   /**
    * Where an artifact is under a sort. A newer `locate` with the same
-   * `purpose` cancels the older one.
+   * `purpose` cancels the older one. A held session waits to send it.
    */
   locate(
     purpose: string,
     artifactId: string,
     sort: EpicIndexSort,
   ): Promise<IndexLocateOutcome>;
+  /** Drops a locate the reader no longer wants, even if it has not been sent. */
+  cancelLocate(purpose: string): void;
   /** Send the coverage gathered since the last flush now. */
   flush(): void;
   /**
@@ -393,8 +395,6 @@ export function createArtifactIndexSession(
   const wirePins = new Map<string, EpicIndexPinGrade>();
   /** Ids on the wire to be pinned again at their grade on the next flush. */
   const reanswers = new Set<string>();
-  /** Pins already asked for in the current confirmation, awaiting an answer. */
-  const pinRequests = new Map<string, number>();
   const recentAnswers = new Map<string, ArtifactPinAnswer>();
   /** Each answer taken while the index was confirmed: the confirmation it came under. */
   const answeredUnder = new WeakMap<ArtifactPinAnswer, number>();
@@ -959,7 +959,6 @@ export function createArtifactIndexSession(
     for (const artifactId of unpin) {
       wirePins.delete(artifactId);
       reanswers.delete(artifactId);
-      pinRequests.delete(artifactId);
       const pin = indexPinOf(store.getState(), artifactId);
       const last = pin?.answer ?? pin?.previous ?? null;
       if (last !== null) rememberAnswer(artifactId, last);
@@ -1029,14 +1028,7 @@ export function createArtifactIndexSession(
     }
     const pin = [...changed, ...takeReanswers()];
     if (pin.length === 0) return;
-    const { indexConfirmed, indexConfirmations } = store.getState();
-    if (indexConfirmed) {
-      for (const { artifactId } of pin) {
-        pinRequests.set(artifactId, indexConfirmations);
-      }
-    }
     if (adapter.pin(pin).kind === "accepted") return;
-    for (const { artifactId } of pin) pinRequests.delete(artifactId);
     for (const entry of changed) {
       wirePins.delete(entry.artifactId);
       update((state) => clearIndexPinAnswer(state, entry.artifactId));
@@ -1213,7 +1205,6 @@ export function createArtifactIndexSession(
     laneConfirmed = false;
     confirmedInSubscription = false;
     adapter.setPlanHeld(false);
-    pinRequests.clear();
     // The next subscription answers every level it declares afresh, so a
     // re-read the ended one asked for is owed by nobody.
     for (const level of holds.values()) level.dirty = false;
@@ -1316,7 +1307,6 @@ export function createArtifactIndexSession(
         onStanding(event);
         return;
       case "declared":
-        noteDeclaredPins();
         scheduleFlush();
         return;
       case "subscription-ended":
@@ -1340,25 +1330,12 @@ export function createArtifactIndexSession(
       case "pin-uncovered":
         wirePins.delete(event.artifactId);
         reanswers.delete(event.artifactId);
-        pinRequests.delete(event.artifactId);
         update((state) => clearIndexPinAnswer(state, event.artifactId));
         scheduleFlush();
         return;
       case "located":
         settleLocate(event.requestId, { kind: "answer", answer: event.answer });
         return;
-    }
-  }
-
-  /** This subscription already asked for every pin it declared. */
-  function noteDeclaredPins(): void {
-    const { indexConfirmed, indexConfirmations } = store.getState();
-    if (!indexConfirmed) return;
-    for (const artifactId of wirePins.keys()) {
-      reanswers.delete(artifactId);
-      if (!pinAnswerConfirmed(artifactId)) {
-        pinRequests.set(artifactId, indexConfirmations);
-      }
     }
   }
 
@@ -1373,13 +1350,13 @@ export function createArtifactIndexSession(
     event: Extract<EpicIndexLaneEvent, { readonly kind: "pin-answer" }>,
   ): void {
     const { artifactId, grade, answer } = event;
-    pinRequests.delete(artifactId);
     if (answer.state !== "live" && waitsForPinStanding()) {
       // Keep the row and content named by the previous answer. Ask again
       // once this task can use a negative answer to withdraw them.
       reanswers.add(artifactId);
       return;
     }
+    if (store.getState().indexConfirmed) reanswers.delete(artifactId);
     // Stamp the answer before notifying subscribers.
     update((state) => {
       const next = applyIndexPinAnswer(state, artifactId, grade, answer);
@@ -1400,6 +1377,13 @@ export function createArtifactIndexSession(
     pending.resolve(outcome);
   }
 
+  function cancelLocate(purpose: string): void {
+    const pending = locates.get(purpose);
+    if (pending === undefined) return;
+    adapter.cancelLocate(pending.requestId);
+    settleLocate(pending.requestId, { kind: "cancelled" });
+  }
+
   // ─── Session ────────────────────────────────────────────────────────────
 
   /** Fresh answers owed for unchanged pins, included in the next plan. */
@@ -1407,7 +1391,9 @@ export function createArtifactIndexSession(
     if (waitsForPinStanding()) return [];
     const pin = [...reanswers].flatMap((artifactId) => {
       const grade = wirePins.get(artifactId);
-      return grade === undefined ? [] : [{ artifactId, grade }];
+      return grade === undefined || adapter.isPinAnswerPending(artifactId)
+        ? []
+        : [{ artifactId, grade }];
     });
     reanswers.clear();
     return pin;
@@ -1452,29 +1438,16 @@ export function createArtifactIndexSession(
     acquirePin,
     pinAnswerConfirmed,
     reanswerPin(artifactId) {
-      if (!wirePins.has(artifactId)) return;
-      const { indexConfirmed, indexConfirmations } = store.getState();
-      if (
-        indexConfirmed &&
-        pinRequests.get(artifactId) === indexConfirmations &&
-        !pinAnswerConfirmed(artifactId)
-      ) {
+      if (!wirePins.has(artifactId) || adapter.isPinAnswerPending(artifactId))
         return;
-      }
       reanswers.add(artifactId);
       scheduleFlush();
     },
     awaitPinAnswer,
 
     locate(purpose, artifactId, sort) {
-      const previous = locates.get(purpose);
-      if (previous !== undefined) {
-        adapter.cancelLocate(previous.requestId);
-        purposeByRequest.delete(previous.requestId);
-        locates.delete(purpose);
-        previous.resolve({ kind: "cancelled" });
-      }
-      if (disposed || adapter.isPlanHeld()) {
+      cancelLocate(purpose);
+      if (disposed) {
         return Promise.resolve<IndexLocateOutcome>({ kind: "cancelled" });
       }
       nextRequestId += 1;
@@ -1486,6 +1459,7 @@ export function createArtifactIndexSession(
       });
     },
 
+    cancelLocate,
     flush,
     memory: measureMemory,
     subscribeMemory(listener) {
@@ -1503,11 +1477,7 @@ export function createArtifactIndexSession(
       // Nothing a disposed session holds is confirmed any more: a reader
       // that still holds it asks nothing of the computer.
       update(unconfirmIndex);
-      for (const pending of locates.values()) {
-        pending.resolve({ kind: "cancelled" });
-      }
-      locates.clear();
-      purposeByRequest.clear();
+      for (const purpose of locates.keys()) cancelLocate(purpose);
       for (const cancel of [...pinWaits]) cancel();
     },
   };

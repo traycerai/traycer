@@ -1588,25 +1588,29 @@ describe("artifact index session: the outbound plan during a hold", () => {
 
       expect(lane.sentFrames).toEqual(before);
       expect(r.session.pinAnswerConfirmed("a00003")).toBe(false);
-      await expect(locate).resolves.toEqual({ kind: "cancelled" });
       setHeld(false);
       r.settle();
 
+      await expect(locate).resolves.toMatchObject({
+        kind: "answer",
+        answer: { result: "found" },
+      });
       const recovered = lane.sentFrames.slice(before.length);
       expect(recovered.map(({ kind }) => kind)).toEqual([
+        "locate",
         "unwatch",
         "watch",
         "unpin",
         "pin",
       ]);
-      expect(recovered[0]).toMatchObject({ levelIds: [releasedWatch.levelId] });
+      expect(recovered[1]).toMatchObject({ levelIds: [releasedWatch.levelId] });
       expect(
         lane
           .sentOfKind("watch")
           .at(-1)
           ?.levels.map(({ key }) => key),
       ).toEqual([wantedLevel]);
-      expect(recovered[2]).toMatchObject({ artifactIds: ["a00002"] });
+      expect(recovered[3]).toMatchObject({ artifactIds: ["a00002"] });
       expect(lane.sentOfKind("pin").at(-1)?.pins).toEqual([
         { artifactId: "a00000", grade: "content" },
         { artifactId: "a00003", grade: "row" },
