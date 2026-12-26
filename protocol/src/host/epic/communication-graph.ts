@@ -506,7 +506,8 @@ export const hostCommunicationGraphCloudFeedEventSchema = lazySchema(() =>
     kind: epicCommunicationGraphEventKindSchema,
     /**
      * The feed's stored time, epoch millis: the time the origin host gave, or
-     * the time the row reached the feed when that is earlier.
+     * the time the row reached the feed when that is earlier. Never negative:
+     * the cloud refuses an upload with a time before 1970, so no row has one.
      */
     capturedAt: z.number().int(),
     senderAgentId: z.string().nullable(),
@@ -806,7 +807,8 @@ const hostCommunicationGraphArrivalCursorSchemaV10 = lazySchema(() =>
 
 /**
  * A position in a feed page's order: a stored time and an event id. An arrival
- * cursor has no `capturedAt`, so neither is ever read as the other.
+ * cursor has no `capturedAt`, so neither is ever read as the other. A stored
+ * time is never negative, so every row's position fits here.
  */
 const hostCommunicationGraphFeedPagePositionSchemaV10 = lazySchema(() =>
   z.object({
