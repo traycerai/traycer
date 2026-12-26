@@ -25,6 +25,29 @@ const hostDirectory = vi.hoisted(() => ({
   onChange: () => ({ dispose: () => undefined }),
 }));
 
+/** The host each agent's hover card was last given, by agent. */
+const hovered = vi.hoisted(() => new Map<string, string | null>());
+
+vi.mock("@/components/epic-canvas/sidebar/agent-hover-tooltip", () => ({
+  AgentHoverTooltip: (props: {
+    readonly trigger: ReactNode;
+    readonly nodeId: string;
+    readonly hostId: string | null;
+  }) => {
+    hovered.set(props.nodeId, props.hostId);
+    return props.trigger;
+  },
+}));
+
+const tileNavigation = vi.hoisted(() => ({
+  openTile:
+    vi.fn<(intent: { readonly node: { readonly id: string } }) => null>(),
+}));
+
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => tileNavigation,
+}));
+
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => vi.fn(),
   useRouter: () => null,
@@ -73,11 +96,14 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
   }),
 }));
 
+import type { ReactNode } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -92,9 +118,11 @@ import {
   heldFeedOf,
   stretchCardOf,
 } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { createAppQueryClient } from "@/lib/query-client";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
@@ -103,6 +131,7 @@ const LISTED_ID = "chat-listed";
 const SECOND_LISTED_ID = "chat-second-listed";
 const WORKER_ID = "chat-archived-worker";
 const UNKNOWN_ID = "stranger-chat";
+const LOCAL_WORKER_ID = "chat-local-worker";
 
 const harness = createEpicSessionTestHarness(EPIC_ID);
 
@@ -129,30 +158,30 @@ function toListed(id: number, senderAgentId: string): CommGraphEvent {
   return commGraphMessageOf({ id, senderAgentId, receiverAgentId: LISTED_ID });
 }
 
+const LISTED_ROWS = [
+  listedRow(LISTED_ID, "Orchestrator", null),
+  listedRow(SECOND_LISTED_ID, "Reviewer", null),
+  { ...listedRow(LOCAL_WORKER_ID, "Local worker", null), chatKind: "agent" },
+] satisfies ReadonlyArray<CompatibleChatRecordSummary>;
+
+function listedRow(
+  chatId: string,
+  title: string,
+  parentChatId: string | null,
+): CompatibleChatRecordSummary {
+  return listedChatRecord({
+    chatId,
+    title,
+    parentChatId,
+    ownerUserId: "user-1",
+    originHostId: "host-a",
+    docResident: true,
+  });
+}
+
 beforeEach(() => {
   harness.install(
-    {
-      title: "Epic",
-      artifactRecords: [],
-      chats: [
-        listedChatRecord({
-          chatId: LISTED_ID,
-          title: "Orchestrator",
-          parentChatId: null,
-          ownerUserId: "user-1",
-          originHostId: "host-a",
-          docResident: true,
-        }),
-        listedChatRecord({
-          chatId: SECOND_LISTED_ID,
-          title: "Reviewer",
-          parentChatId: null,
-          ownerUserId: "user-1",
-          originHostId: "host-a",
-          docResident: true,
-        }),
-      ],
-    },
+    { title: "Epic", artifactRecords: [], chats: LISTED_ROWS },
     "owner",
   );
 });
@@ -161,19 +190,21 @@ afterEach(() => {
   harness.teardown();
   cleanup();
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
+  hovered.clear();
+  tileNavigation.openTile.mockReset();
 });
 
 /**
- * The graph over a feed holding `ENTRIES`, with `parts` in place of its own,
- * once its listed agent is drawn.
+ * The graph over a feed holding `ENTRIES`, with `parts` in place of its own.
+ * `show` hands the same tile the feed with other parts in place.
  */
-async function renderTileOver(
-  parts: Partial<CommGraphHeldFeed>,
-): Promise<void> {
-  heldFeed.current = heldFeedOf({ ...ENTRIES, ...parts });
+function mountTile(parts: Partial<CommGraphHeldFeed>): {
+  readonly show: (next: Partial<CommGraphHeldFeed>) => void;
+} {
   const ref = makeCommGraphTileRef(EPIC_ID);
-  render(
-    <QueryClientProvider client={createAppQueryClient()}>
+  const queryClient = createAppQueryClient();
+  const tree = () => (
+    <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestEpicSessionWrapper epicId={EPIC_ID}>
           <CommGraphTile
@@ -182,9 +213,67 @@ async function renderTileOver(
           />
         </TestEpicSessionWrapper>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  heldFeed.current = heldFeedOf({ ...ENTRIES, ...parts });
+  const view = render(tree());
+  return {
+    show: (next) => {
+      heldFeed.current = heldFeedOf({ ...ENTRIES, ...next });
+      view.rerender(tree());
+    },
+  };
+}
+
+/** `mountTile`, once its listed agent is drawn. */
+async function renderTileOver(
+  parts: Partial<CommGraphHeldFeed>,
+): Promise<void> {
+  mountTile(parts);
   await screen.findByTestId(`comm-graph-node-${LISTED_ID}`);
+}
+
+function openSession() {
+  const session = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (session === null) throw new Error("no session is open");
+  return session.store;
+}
+
+/** The session's chat list from here on. */
+async function listRows(
+  rows: ReadonlyArray<CompatibleChatRecordSummary>,
+): Promise<void> {
+  await act(async () => {
+    openSession().getState().applyChatRecords(rows, null);
+    await Promise.resolve();
+  });
+}
+
+/** A message between two tasks, its `foreign` end in the other one. */
+function acrossTasks(
+  parts: Partial<CommGraphEvent> & {
+    readonly id: number;
+    readonly senderAgentId: string;
+    readonly receiverAgentId: string;
+  },
+  foreign: "sender" | "receiver",
+): Partial<CommGraphHeldFeed> {
+  return {
+    events: [
+      commGraphMessageOf({ peerEpicId: "epic-peer-123456789", ...parts }),
+    ],
+    endOf: (_event, end) => ({
+      isInOtherTask: end === foreign,
+      chat: null,
+    }),
+  };
+}
+
+const ROW = "comm-graph-detail-host-a-1";
+
+async function openPanelOf(agentId: string): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByTestId(`comm-graph-node-${agentId}`));
+  return screen.findByTestId("comm-graph-agent-panel");
 }
 
 describe("the graph's agents known only by what the messages bring", () => {
@@ -257,5 +346,189 @@ describe("the graph's agents known only by what the messages bring", () => {
     expect(
       screen.queryByTestId("comm-graph-detail-host-a-1-sender"),
     ).toBeNull();
+  });
+
+  it("leaves the other task's row out of the panel of the local agent with the same id", async () => {
+    const peer = acrossTasks(
+      { id: 1, senderAgentId: SECOND_LISTED_ID, receiverAgentId: LISTED_ID },
+      "sender",
+    );
+    await renderTileOver({
+      ...peer,
+      events: [...(peer.events ?? []), toListed(2, SECOND_LISTED_ID)],
+    });
+
+    const panel = await openPanelOf(SECOND_LISTED_ID);
+
+    expect(
+      await within(panel).findByTestId("comm-graph-detail-row-host-a-2"),
+    ).toBeDefined();
+    expect(
+      within(panel).queryByTestId("comm-graph-detail-row-host-a-1"),
+    ).toBeNull();
+  });
+
+  it("links only the local end of a message from another task's chat with that agent's id", async () => {
+    await renderTileOver(
+      acrossTasks(
+        {
+          id: 1,
+          senderAgentId: SECOND_LISTED_ID,
+          receiverAgentId: SECOND_LISTED_ID,
+        },
+        "sender",
+      ),
+    );
+    await openPanelOf(SECOND_LISTED_ID);
+
+    const row = await screen.findByTestId("comm-graph-detail-row-host-a-1");
+    expect(row.textContent).toContain("Task epic-pee");
+    expect(row.textContent).toContain("Reviewer");
+    expect(screen.queryByTestId(`${ROW}-sender`)).toBeNull();
+    fireEvent.click(screen.getByTestId(`${ROW}-receiver`));
+
+    expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
+    expect(tileNavigation.openTile.mock.calls[0][0].node.id).toBe(
+      SECOND_LISTED_ID,
+    );
+  });
+
+  it("does not link a sender to the origin of a message to another task's chat with its id", async () => {
+    // A notice has no landing of its own for a sender.
+    await renderTileOver(
+      acrossTasks(
+        {
+          id: 1,
+          kind: "a2a_notice",
+          senderAgentId: SECOND_LISTED_ID,
+          receiverAgentId: SECOND_LISTED_ID,
+          originKind: "gui_message",
+          originChatId: SECOND_LISTED_ID,
+          originRefId: "agent-msg-1",
+        },
+        "receiver",
+      ),
+    );
+    await openPanelOf(SECOND_LISTED_ID);
+
+    const row = await screen.findByTestId("comm-graph-detail-row-host-a-1");
+
+    expect(
+      within(row).getByRole("button", { name: "Open Reviewer" }),
+    ).toBeDefined();
+    expect(within(row).queryByRole("button", { name: /scroll to/ })).toBeNull();
+  });
+
+  it("draws no node for a local worker whose id only another task's message carries", async () => {
+    await renderTileOver(
+      acrossTasks(
+        {
+          id: 1,
+          senderAgentId: LOCAL_WORKER_ID,
+          receiverAgentId: LISTED_ID,
+        },
+        "sender",
+      ),
+    );
+
+    expect(
+      screen.queryByTestId(`comm-graph-node-${LOCAL_WORKER_ID}`),
+    ).toBeNull();
+  });
+
+  it("keeps one worker and its open panel as its record comes and goes", async () => {
+    await renderTileOver({ events: [toListed(1, WORKER_ID)] });
+    await openPanelOf(WORKER_ID);
+
+    const expectTheOneWorker = async (): Promise<void> => {
+      await waitFor(() => {
+        const nodes = screen.getAllByTestId(`comm-graph-node-${WORKER_ID}`);
+        expect(nodes).toHaveLength(1);
+        expect(nodes[0].textContent).toContain("Retired fixer");
+        expect(within(nodes[0]).getByTestId("worker-mark")).toBeDefined();
+      });
+      expect(hovered.get(WORKER_ID)).toBe("host-a");
+      expect(
+        screen.getByTestId("comm-graph-agent-panel").textContent,
+      ).toContain("Retired fixer");
+    };
+
+    await expectTheOneWorker();
+    await listRows([
+      ...LISTED_ROWS,
+      {
+        ...listedRow(WORKER_ID, "Retired fixer", LISTED_ID),
+        chatKind: "agent",
+      },
+    ]);
+    await waitFor(() => {
+      expect(openSession().getState().chats.byId).toHaveProperty([WORKER_ID]);
+    });
+    await expectTheOneWorker();
+    await listRows(LISTED_ROWS);
+    await waitFor(() => {
+      expect(openSession().getState().chats.byId).not.toHaveProperty([
+        WORKER_ID,
+      ]);
+    });
+    await expectTheOneWorker();
+  });
+});
+
+describe("the graph with nobody to draw", () => {
+  beforeEach(() => {
+    harness.teardown();
+    harness.install({ title: "Epic", artifactRecords: [], chats: [] }, "owner");
+  });
+
+  /** A message neither end of which is an agent of this task. */
+  const strangers = (id: number): CommGraphEvent =>
+    commGraphMessageOf({
+      id,
+      senderAgentId: UNKNOWN_ID,
+      receiverAgentId: "another-stranger",
+    });
+
+  it("keeps the transport and leaves the text out while older messages exist", async () => {
+    mountTile({ events: [strangers(1)], older: "more" });
+
+    expect(await screen.findByTestId("comm-graph-transport")).toBeDefined();
+    expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
+  });
+
+  it("says there are no agents, with no transport, when there is no message either", async () => {
+    mountTile({ events: [] });
+
+    expect(await screen.findByTestId("comm-graph-empty")).toBeDefined();
+    expect(screen.queryByTestId("comm-graph-transport")).toBeNull();
+  });
+
+  it("keeps the same transport, still playing, when a drawn picture gives way to such a page", async () => {
+    const drawn = Array.from({ length: 10 }, (_unused, index) =>
+      commGraphMessageOf({
+        id: index + 1,
+        timestamp: (index + 1) * 60_000,
+        senderAgentId: WORKER_ID,
+        receiverAgentId: UNKNOWN_ID,
+      }),
+    );
+    const tile = mountTile({ events: drawn, older: "more" });
+    await screen.findByTestId(`comm-graph-node-${WORKER_ID}`);
+    const bar = screen.getByTestId("comm-graph-transport");
+    fireEvent.click(screen.getByTestId("comm-graph-transport-play"));
+    expect(
+      screen.getByRole("button", { name: "Pause playback" }),
+    ).toBeDefined();
+
+    tile.show({
+      events: drawn.map((event) => strangers(event.id)),
+      older: "more",
+    });
+
+    expect(screen.queryByTestId(`comm-graph-node-${WORKER_ID}`)).toBeNull();
+    expect(screen.getByTestId("comm-graph-transport")).toBe(bar);
+    expect(
+      screen.getByRole("button", { name: "Pause playback" }),
+    ).toBeDefined();
   });
 });

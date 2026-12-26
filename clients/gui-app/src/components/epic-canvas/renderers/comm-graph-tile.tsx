@@ -263,9 +263,12 @@ const EMPTY_COMM_GRAPH_FIND_RENDERER: CommGraphFindRenderer = {
   clear: () => undefined,
 };
 
+/** What stands in for the drawing while there is no agent to draw. */
 function EmptyCommGraph(props: {
   readonly tileInstanceId: string;
   readonly notice: ReactNode;
+  /** Whether the task has messages, held or not. */
+  readonly hasMessages: boolean;
 }) {
   const findAdapter = useMemo(
     () =>
@@ -279,10 +282,12 @@ function EmptyCommGraph(props: {
 
   return (
     <div className="relative flex h-full w-full items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
-      <p data-testid="comm-graph-empty">
-        No agents in this task yet. The communication graph fills in as agents
-        are created and start talking to each other.
-      </p>
+      {props.hasMessages ? null : (
+        <p data-testid="comm-graph-empty">
+          No agents in this task yet. The communication graph fills in as agents
+          are created and start talking to each other.
+        </p>
+      )}
       {props.notice}
     </div>
   );
@@ -380,7 +385,8 @@ export function CommGraphTile(props: CommGraphTileProps) {
 
   const canvasKey = `${node.view.mode}:${resolvedViewId}`;
   const agents = projection.placedAgents;
-  const drawReady = agents.length > 0 && node.view.mode === "office";
+  const isEmpty = agents.length === 0;
+  const drawReady = !isEmpty && node.view.mode === "office";
 
   // Only the cloud relay can declare its initial history caught up.
   const feedSettled = held.opened;
@@ -559,9 +565,8 @@ export function CommGraphTile(props: CommGraphTileProps) {
   );
 
   const notice = <CommGraphNotice epicId={node.epicId} held={held} />;
-  if (agents.length === 0) {
-    return <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />;
-  }
+  const hasMessages =
+    held.events.length > 0 || held.older === "more" || held.newer === "more";
 
   // ONE props object for both renderings: they are two drawings of the same
   // projection, so anything that reached only one of them would be a way for
@@ -617,7 +622,14 @@ export function CommGraphTile(props: CommGraphTileProps) {
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
       <div className="min-h-0 min-w-0 flex-1">
-        {node.view.mode === "office" ? (
+        {isEmpty ? (
+          <EmptyCommGraph
+            tileInstanceId={node.instanceId}
+            notice={notice}
+            hasMessages={hasMessages}
+          />
+        ) : null}
+        {!isEmpty && node.view.mode === "office" ? (
           <CommGraphOfficeCanvas
             key={canvasKey}
             {...canvasProps}
@@ -632,11 +644,16 @@ export function CommGraphTile(props: CommGraphTileProps) {
               />
             }
           />
-        ) : (
+        ) : null}
+        {!isEmpty && node.view.mode === "graph" ? (
           <CommGraphCanvas {...canvasProps} />
-        )}
+        ) : null}
       </div>
-      <CommGraphTransportBar epicId={node.epicId} held={held} />
+      {/* Its play timer goes on over a stretch with nobody to draw, and Home
+          and End lead out of one. */}
+      {isEmpty && !hasMessages ? null : (
+        <CommGraphTransportBar epicId={node.epicId} held={held} />
+      )}
     </div>
   );
 }
