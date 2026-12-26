@@ -32,7 +32,8 @@ export interface UtteranceBoundary {
   /**
    * An acknowledgement has ended. One that began with nothing open closes
    * nothing: the voice says one of its own now and then, and it must not cut
-   * into what the person has just begun to say.
+   * into what the person has just begun to say. Nor does one said while
+   * another waits: that one closes the utterance, with all of its wait.
    */
   acknowledged(began: CallMoment): void;
   /** Closes an utterance whose wait is over, if there is one. */
@@ -58,33 +59,39 @@ export function createUtteranceBoundary(
     timer = null;
   };
 
-  /** Closes the utterance that waits, with what was heard by `until`. */
-  const closeWaiting = (until: number): void => {
+  const settle = (): void => {
     if (waiting === null) return;
+    const { position: heardBefore, until } = waiting;
+    if (deps.now() < until) return;
     const last = arrivals.findLast((arrival) => arrival.at <= until);
-    const position = Math.max(waiting.position, last?.position ?? 0);
+    const position = Math.max(heardBefore, last?.position ?? 0);
     clearWait();
     arrivals = arrivals.filter((arrival) => arrival.position > position);
     deps.close(position);
   };
 
-  const settle = (): void => {
-    if (waiting !== null && deps.now() >= waiting.until) {
-      closeWaiting(waiting.until);
-    }
+  /** Closes the utterance when its wait is over; a timer may run early by a hair. */
+  const arm = (): void => {
+    if (waiting === null) return;
+    timer = deps.setTimer(
+      () => {
+        settle();
+        arm();
+      },
+      Math.max(0, waiting.until - deps.now()),
+    );
   };
 
   return {
     heard(position) {
-      settle();
       arrivals.push({ position, at: deps.now() });
+      settle();
     },
     acknowledged({ position, at }) {
-      if (waiting !== null) closeWaiting(Math.min(waiting.until, at));
-      if (!deps.hasOpenWordsTo(position)) return;
-      const until = at + LATE_WORD_WAIT_MS;
-      waiting = { position, until };
-      timer = deps.setTimer(settle, Math.max(0, until - deps.now()));
+      settle();
+      if (waiting !== null || !deps.hasOpenWordsTo(position)) return;
+      waiting = { position, until: at + LATE_WORD_WAIT_MS };
+      arm();
     },
     settle,
     isWaiting: () => waiting !== null,

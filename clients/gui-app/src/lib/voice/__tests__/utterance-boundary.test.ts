@@ -68,6 +68,28 @@ describe("createUtteranceBoundary", () => {
     expect(closes).toEqual([12]);
   });
 
+  it("takes a word heard exactly at the deadline, the timer not yet run", () => {
+    acknowledgedAtTen();
+    now += LATE_WORD_WAIT_MS;
+
+    boundary.heard(12);
+
+    expect(closes).toEqual([12]);
+  });
+
+  it("leaves a word heard just after the deadline to the next utterance", () => {
+    acknowledgedAtTen();
+    now += LATE_WORD_WAIT_MS + 1;
+    boundary.heard(12);
+    expect(closes).toEqual([10]);
+
+    boundary.acknowledged({ position: 12, at: now });
+    now += LATE_WORD_WAIT_MS;
+    boundary.settle();
+
+    expect(closes).toEqual([10, 12]);
+  });
+
   it("closes on the first event after the deadline, without the timer", () => {
     acknowledgedAtTen();
     now += LATE_WORD_WAIT_MS - 1;
@@ -81,11 +103,14 @@ describe("createUtteranceBoundary", () => {
     expect(boundary.isWaiting()).toBe(false);
   });
 
-  it("closes the first utterance at once on a second line, a stray with nothing heard between", () => {
+  it("keeps one wait through a second line, which neither closes early nor starts another", () => {
     acknowledgedAtTen();
     now += 100;
 
     boundary.acknowledged({ position: 10, at: now });
+    expect(closes).toEqual([]);
+    now += LATE_WORD_WAIT_MS - 100;
+    runTimers();
 
     expect(closes).toEqual([10]);
     expect(boundary.isWaiting()).toBe(false);

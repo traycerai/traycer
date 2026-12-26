@@ -6,6 +6,7 @@ import {
   chat,
   dial,
   dialLive,
+  dialLiveExpiringIn,
   endCall,
   events,
   hearVoiceWithLevelDetection,
@@ -24,7 +25,8 @@ import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { VoiceSessionMintFetchResult } from "@traycer-clients/shared/host-client/voice-sessions";
 
-import { INTERRUPTED_QUIET_MS } from "@/lib/voice/scheduler";
+import { REMINT_BEFORE_EXPIRY_MS } from "@/lib/voice/call";
+import { OWED_LINE_QUIET_MS } from "@/lib/voice/scheduler";
 import { LATE_WORD_WAIT_MS } from "@/lib/voice/utterance-boundary";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
@@ -118,6 +120,28 @@ const STAYS_LIVE: ReadonlyArray<Boundary> = [
       { voice: "Okay." },
     ],
     sent: ["First request.", "Cancel that."],
+  },
+  {
+    name: "a second line inside the wait, before the last words",
+    steps: [
+      { person: "Ship the release" },
+      { voice: "Okay." },
+      { wait: 100 },
+      { voice: " Got it." },
+      { wait: 200 },
+      { person: " only if CI passes" },
+    ],
+    sent: ["Ship the release only if CI passes"],
+  },
+  {
+    name: "two lines in one delta, before the last words",
+    steps: [
+      { person: "Ship the release" },
+      { voice: "Okay. Got it." },
+      { wait: 300 },
+      { person: " only if CI passes" },
+    ],
+    sent: ["Ship the release only if CI passes"],
   },
   {
     name: "the person's words over a reply the voice is cut off in",
@@ -692,6 +716,28 @@ describe("acknowledgements across engines and calls", () => {
     expect(sent()).toEqual(["Cancel that."]);
   });
 
+  it.each([
+    { words: "still open", closed: false, asked: ["Okay."] },
+    { words: "already closed", closed: true, asked: [] },
+  ])(
+    "asks the replacement for a line once for words $words, nobody having cut in",
+    async ({ closed, asked }) => {
+      await dialLive(CALL);
+      await run([{ person: "Check the logs." }]);
+      if (closed) await run([{ voice: "Okay." }]);
+      const old = events();
+
+      act(() => old.onClosed("connection"));
+      await settle();
+      expect(events()).not.toBe(old);
+      await advance(ASKED_LINE_UNSAID_MS + OWED_LINE_QUIET_MS);
+      expect(appendedTexts()).toEqual(asked);
+      await run([{ voice: "Okay." }]);
+
+      expect(sent()).toEqual(["Check the logs."]);
+    },
+  );
+
   it("closes on the replacement's lines, with the open words kept", async () => {
     await dialLive(CALL);
     await run([{ person: "Cancel that." }, { voice: "Sure" }]);
@@ -853,16 +899,19 @@ describe("a reading the person cuts short", () => {
   const FIRST = "Sorry, let me stop you";
   const SECOND = "I only need to know about the price";
 
-  async function readingStarts(): Promise<void> {
-    await dialLive(CALL);
+  async function queueBeingRead(): Promise<void> {
     botSays(chat(CALL.chatId), "queue", QUEUE);
     await settle();
     voiceSays(READ_SO_FAR);
   }
 
+  async function readingStarts(): Promise<void> {
+    await dialLive(CALL);
+    await queueBeingRead();
+  }
+
   /** The voice acknowledges the first half of what cuts in, and not the rest. */
-  async function cutShort(): Promise<void> {
-    await readingStarts();
+  async function cutInOnIt(): Promise<void> {
     await advance(410);
     speak("Sorry,");
     await advance(490);
@@ -881,10 +930,15 @@ describe("a reading the person cuts short", () => {
     speak(" about the price");
   }
 
+  async function cutShort(): Promise<void> {
+    await readingStarts();
+    await cutInOnIt();
+  }
+
   it("asks once for a line, 3 seconds after the last word, and sends all that is open when it is said", async () => {
     await cutShort();
 
-    await advance(INTERRUPTED_QUIET_MS - 1);
+    await advance(OWED_LINE_QUIET_MS - 1);
     expect(sent()).toEqual([FIRST]);
     expect(appendedTexts()).toEqual([QUEUE]);
     await advance(1);
@@ -915,7 +969,7 @@ describe("a reading the person cuts short", () => {
     const next = "The billing export is ready.";
     botSays(chat(CALL.chatId), "billing", next);
 
-    await advance(INTERRUPTED_QUIET_MS);
+    await advance(OWED_LINE_QUIET_MS);
     expect(appendedTexts()).toEqual([QUEUE, "Okay."]);
     voiceSays("Okay.");
     await untilQuiet();
@@ -924,7 +978,7 @@ describe("a reading the person cuts short", () => {
     expect(sent()).toEqual([FIRST, SECOND]);
   });
 
-  it("asks for nothing when the reading goes on to its end", async () => {
+  it("asks for a line although the reading goes on to its end", async () => {
     await readingStarts();
 
     speak("mm-hm");
@@ -932,6 +986,40 @@ describe("a reading the person cuts short", () => {
     voiceSays(" overnight and nine are closed.");
     await advance(30_000);
 
-    expect(appendedTexts()).toEqual([QUEUE]);
+    expect(appendedTexts()).toEqual([QUEUE, "Okay."]);
+  });
+
+  it("asks the old connection for the owed line before a renewal that fell due", async () => {
+    // Due between the last word and the line: nobody speaks and nothing is out.
+    await dialLiveExpiringIn(CALL, REMINT_BEFORE_EXPIRY_MS + 7_000);
+    await queueBeingRead();
+    await cutInOnIt();
+    const old = events();
+
+    await advance(OWED_LINE_QUIET_MS);
+    expect(events()).toBe(old);
+    expect(appendedTexts()).toEqual([QUEUE, "Okay."]);
+    voiceSays("Okay.");
+    await advance(ASKED_LINE_UNSAID_MS);
+
+    expect(events()).not.toBe(old);
+    expect(appendedTexts()).toEqual([]);
+    expect(sent()).toEqual([FIRST, SECOND]);
+  });
+
+  it("asks the new voice once for the line owed when the connection is lost", async () => {
+    await cutShort();
+    const old = events();
+
+    act(() => old.onClosed("connection"));
+    await settle();
+    expect(events()).not.toBe(old);
+    await advance(ASKED_LINE_UNSAID_MS + OWED_LINE_QUIET_MS);
+    expect(appendedTexts()).toEqual(["Okay."]);
+    voiceSays("Okay.");
+    await advance(ASKED_LINE_UNSAID_MS);
+
+    expect(appendedTexts()).toEqual(["Okay."]);
+    expect(sent()).toEqual([FIRST, SECOND]);
   });
 });
