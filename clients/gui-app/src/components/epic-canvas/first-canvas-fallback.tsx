@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils";
 import { createContext, use } from "react";
 import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
@@ -298,10 +299,10 @@ function SavedPhone(props: {
   const visible = usePaneVisible();
   return (
     <div
-      className={
-        "flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas" +
-        (props.slot === "secondary" ? " border-l border-canvas-border/70" : "")
-      }
+      className={cn(
+        "flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas",
+        props.slot === "secondary" && "border-l border-canvas-border/70",
+      )}
       onFocusCapture={props.engage}
       onPointerDownCapture={props.engage}
     >

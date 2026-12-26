@@ -924,7 +924,7 @@ function FirstTask() {
       <EpicSessionHostClientContext value={client}>
         <EpicViewTabContext value={tabId}>
           <RootDndProvider>
-            <div className="flex h-dvh w-full">
+            <div className="flex h-safe-dvh w-full">
               <EpicShell epicId={EPIC_ID} tabId={tabId} />
               <StableTileSurfaceHost
                 renderRecordBody={({ identity }) =>
