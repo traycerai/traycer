@@ -13,7 +13,8 @@ export type ValueMark =
   | { readonly kind: "repository" }
   | { readonly kind: "team" }
   | { readonly kind: "traycer" }
-  | { readonly kind: "provider"; readonly providerId: ProviderId };
+  /** One, or all that read the same skills. */
+  | { readonly kind: "providers"; readonly providerIds: readonly ProviderId[] };
 
 /** One value of a column, as its cell, its filter and its heading name it. */
 export interface ColumnValue {

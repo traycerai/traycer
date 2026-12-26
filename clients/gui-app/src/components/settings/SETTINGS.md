@@ -1428,7 +1428,8 @@ approval, History, Sources and, after a divider, Installed. The first four are
 the environment's, read from its skill store through the shell's
 `skillsRequest`, so none of them needs a computer. Installed is a computer's
 (`installed-tab.tsx`): what its providers read from folders on it, asked of its
-host, listed and not changed.
+host, listed and not changed. It opens with each skill once, under a heading for
+all the providers that read it.
 
 Shared is one table of every skill, Traycer's included, one row each
 (`skill-table.tsx`, its rules in `skill-table-model.ts`). A press on a row opens
@@ -1443,22 +1444,23 @@ filter once it was changed stays in its row until the filter is changed
 (`use-held-rows.ts`).
 
 Over each of the tables stand a search, Filter, whose ticks show as chips, and
-Group by. Needs approval, History and Installed keep these in `useTableRows` and
-draw them with `table-rows.tsx`; Shared has its own model, since a task holds
-bots there. The page holds what the person set on Shared (`skill-list-view.ts`),
-so a visit to another tab keeps it, and what Add skill is open on. From elsewhere
-on the page, `showList` opens the list with given ticks and `moveToTab` shows
-another tab with the keyboard on its button. A bot's **Browse** in its settings
-and **Skills** in its row's menu (`hooks/skill-store/use-open-bot-skills.ts`)
-open the bot's own table in place of the list: the same table with only what
-reaches the bot, "Inherited from" for "Who gets it", and the way back to the
-whole list above it, which is then as the person left it (`useSkillTables`). The
-page is that of the environment the bot runs in. Where that is Personal though
-its task is a team's, a line above the table says that the bot runs on the
-person's own computer or sandbox (`RunsOnLine`). Add skill pressed there starts
-on the bot and comes back to its table. The page follows the environment picked
-in the sidebar and reads its lists again every three minutes while it is on
-screen, when the window gets the focus, and when a skill is opened.
+Group by, and over Shared also Sort by, which its column heads do too. Needs
+approval, History and Installed keep these in `useTableRows` and draw them with
+`table-rows.tsx`; Shared has its own model, since a task holds bots there. The
+page holds what the person set on Shared (`skill-list-view.ts`), so a visit to
+another tab keeps it, and what Add skill is open on. From elsewhere on the page,
+`showList` opens the list with given ticks and `moveToTab` shows another tab
+with the keyboard on its button. A bot's **Browse** in its settings and
+**Skills** in its row's menu (`hooks/skill-store/use-open-bot-skills.ts`) open
+the bot's own table in place of the list: the same table with only what reaches
+the bot, "Inherited from" for "Who gets it", and the way back to the whole list
+above it, which is then as the person left it (`useSkillTables`). The page is
+that of the environment the bot runs in. Where that is Personal though its task
+is a team's, a line above the table says that the bot runs on the person's own
+computer or sandbox (`RunsOnLine`). Add skill pressed there starts on the bot
+and comes back to its table. The page follows the environment picked in the
+sidebar and reads its lists again every three minutes while it is on screen,
+when the window gets the focus, and when a skill is opened.
 
 A team's viewer reads all of it and changes nothing by hand. What every other
 member may use is off for them (`skill-store/viewer-lock.ts`), by their seat in
@@ -1484,13 +1486,13 @@ History (`skill-store/history-tab.tsx`) is one table: a row for each thing that
 happened in the last 30 days, a change to a skill, a change an admin accepted or
 declined, or a pull request raised, merged or closed, newest first
 (`whatHappened`, `history-entries.ts`). It opens under a heading for each day. A
-skill that is still deleted is there however long ago that was, with Restore on
-the row of its last deletion. Saves one bot or person made of one skill in a row
-on one day are one row. What is new to the person has a dot. A row opens what
+skill that is still deleted is there however long ago that was. Saves one bot or
+person made of one skill in a row on one day are one row. A row opens what
 changed, or its pull request on GitHub; one with nothing to compare opens
-nothing. A decision names the admin, and muted behind its words whose change it
-was. Every row of a pull request names who proposed it, since nobody knows who
-merged or closed it.
+nothing. A deletion opens what it took away, with Restore, which is off for
+whoever is not an admin and says so. A decision names the admin, and muted
+behind its words whose change it was. Every row of a pull request names who
+proposed it, since nobody knows who merged or closed it.
 
 Sources (`skill-store/sources-tab.tsx`) says where skills come from and what a
 new one starts as. What a skill already here does is set on the skill, never

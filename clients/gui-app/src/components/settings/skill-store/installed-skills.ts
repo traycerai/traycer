@@ -11,6 +11,7 @@ import {
   ORDERED_PROVIDERS,
   providerDisplayName,
 } from "@/lib/provider-ordering";
+import { formatNaturalList } from "@/lib/skill-store/skill-store-words";
 import type { RowColumn } from "./use-table-rows";
 
 /** A skill in a folder on a computer, with every provider that reads it there. */
@@ -105,18 +106,42 @@ export function shortPath(path: string): string {
   return path.replace(HOME, "~");
 }
 
-export const BY_PROVIDER = "provider";
-
 const PROVIDER: RowColumn<InstalledSkill> = {
-  id: BY_PROVIDER,
+  id: "provider",
   label: "Provider",
   valuesOf: ({ foundBy }) =>
     foundBy.map((providerId) => ({
       key: providerId,
       label: providerDisplayName(providerId),
-      mark: { kind: "provider", providerId },
+      mark: { kind: "providers", providerIds: [providerId] },
     })),
   inOrder: (a, b) => placeInApp(a) - placeInApp(b),
+};
+
+export const BY_PROVIDERS = "providers";
+
+/**
+ * All that read a skill as one value, so that it stands under one heading.
+ * What fewer of them read comes first.
+ */
+const PROVIDERS: RowColumn<InstalledSkill> = {
+  id: BY_PROVIDERS,
+  label: "Provider",
+  valuesOf: ({ foundBy }) => [
+    {
+      key: foundBy.join(" "),
+      label: formatNaturalList(foundBy.map(providerDisplayName)),
+      mark: { kind: "providers", providerIds: foundBy },
+    },
+  ],
+  inOrder: (a, b) => {
+    const [left, right] = [a.split(" "), b.split(" ")];
+    const apart = left.findIndex((providerId, at) => providerId !== right[at]);
+    return (
+      left.length - right.length ||
+      placeInApp(left[apart]) - placeInApp(right[apart])
+    );
+  },
 };
 
 function placeInApp(provider: string): number {
@@ -136,7 +161,8 @@ const FOLDER: RowColumn<InstalledSkill> = {
   inOrder: (a, b) => a.localeCompare(b),
 };
 
-export const INSTALLED_VALUES = [PROVIDER, FOLDER];
+export const INSTALLED_FILTERS = [PROVIDER, FOLDER];
+export const INSTALLED_GROUPINGS = [PROVIDERS, FOLDER];
 
 export function namesOf(providers: readonly ProviderId[]): string {
   return providers.map(providerDisplayName).join(", ");

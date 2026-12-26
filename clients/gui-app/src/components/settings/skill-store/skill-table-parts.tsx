@@ -7,6 +7,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { ChevronRight } from "lucide-react";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Checkbox } from "@/components/ui/checkbox";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
@@ -242,7 +243,10 @@ export function TableGroupHeading(props: {
           )}
         />
         {props.mark}
-        <span className="min-w-0 truncate font-medium">{props.label}</span>
+        <TruncatedTextWithTooltip
+          text={props.label}
+          className="min-w-0 truncate font-medium"
+        />
         {props.aside}
       </button>
     </TableSpan>

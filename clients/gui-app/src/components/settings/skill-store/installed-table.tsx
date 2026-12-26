@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
@@ -11,8 +11,9 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { providerDisplayName } from "@/lib/provider-ordering";
 import {
-  BY_PROVIDER,
-  INSTALLED_VALUES,
+  BY_PROVIDERS,
+  INSTALLED_FILTERS,
+  INSTALLED_GROUPINGS,
   installedWords,
   namesOf,
   shortPath,
@@ -33,10 +34,11 @@ const COLUMNS: TableColumns = {
   count: 3,
 };
 
-/** A folder that many providers share would have marks and no room for a name. */
-const MOST_MARKS = 4;
-
-const HEADS = ["Skill", "Found by", "Folder"];
+/** Without "Found by", which the headings say. */
+const COLUMNS_UNDER_PROVIDERS: TableColumns = {
+  grid: "@xl/skills:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]",
+  count: 2,
+};
 
 export function InstalledTable(props: {
   readonly skills: readonly InstalledSkill[];
@@ -44,10 +46,15 @@ export function InstalledTable(props: {
   const table = useTableRows({
     rows: props.skills,
     wordsOf: installedWords,
-    filterBy: INSTALLED_VALUES,
-    groupings: INSTALLED_VALUES,
-    opensGroupedBy: BY_PROVIDER,
+    filterBy: INSTALLED_FILTERS,
+    groupings: INSTALLED_GROUPINGS,
+    opensGroupedBy: BY_PROVIDERS,
   });
+  const underProviders = table.groupBy === BY_PROVIDERS;
+  const columns = underProviders ? COLUMNS_UNDER_PROVIDERS : COLUMNS;
+  const heads = underProviders
+    ? ["Skill", "Folder"]
+    : ["Skill", "Found by", "Folder"];
   return (
     <>
       <TableRowsTools
@@ -59,8 +66,8 @@ export function InstalledTable(props: {
       />
       <TableBox label="Installed skills" rowCount={table.rowCount}>
         <div className="@max-xl/skills:sr-only">
-          <TableHeads columns={COLUMNS}>
-            {HEADS.map((head) => (
+          <TableHeads columns={columns}>
+            {heads.map((head) => (
               <span key={head} role="columnheader">
                 {head}
               </span>
@@ -71,9 +78,19 @@ export function InstalledTable(props: {
         <div className="@max-xl/skills:-mt-px">
           <TableRowsBody
             table={table}
-            columns={COLUMNS}
+            columns={columns}
             noneMatch="No skills match."
-            renderRow={drawInstalled}
+            renderRow={(skill, rowIndex) => (
+              <InstalledRow
+                key={skill.path}
+                skill={skill}
+                rowIndex={rowIndex}
+                columns={columns}
+                foundBy={
+                  underProviders ? null : <FoundBy providers={skill.foundBy} />
+                }
+              />
+            )}
           />
         </div>
       </TableBox>
@@ -81,19 +98,17 @@ export function InstalledTable(props: {
   );
 }
 
-function drawInstalled(skill: InstalledSkill, rowIndex: number): ReactElement {
-  return <InstalledRow key={skill.path} skill={skill} rowIndex={rowIndex} />;
-}
-
 function InstalledRow(props: {
   readonly skill: InstalledSkill;
   readonly rowIndex: number;
+  readonly columns: TableColumns;
+  /** Its cell; null under a heading that says it. */
+  readonly foundBy: ReactNode;
 }): ReactNode {
-  const { name, path, foundBy } = props.skill;
-  const names = namesOf(foundBy);
+  const { name, path } = props.skill;
   return (
     <TableRow
-      columns={COLUMNS}
+      columns={props.columns}
       rowIndex={props.rowIndex}
       onOpen={null}
       ticked={false}
@@ -105,27 +120,7 @@ function InstalledRow(props: {
           className="block min-w-0 truncate"
         />
       </span>
-      <TooltipWrapper
-        label={names}
-        side="top"
-        sideOffset={undefined}
-        align="start"
-      >
-        <span
-          role="cell"
-          className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
-        >
-          <span className="flex shrink-0 items-center gap-0.5">
-            {foundBy.slice(0, MOST_MARKS).map((providerId) => (
-              <SkillValueMark
-                key={providerId}
-                mark={{ kind: "provider", providerId }}
-              />
-            ))}
-          </span>
-          <span className="min-w-0 truncate">{names}</span>
-        </span>
-      </TooltipWrapper>
+      {props.foundBy}
       <TooltipWrapper
         label={path}
         side="top"
@@ -140,6 +135,29 @@ function InstalledRow(props: {
         </span>
       </TooltipWrapper>
     </TableRow>
+  );
+}
+
+function FoundBy(props: {
+  readonly providers: readonly ProviderId[];
+}): ReactNode {
+  const { providers } = props;
+  const names = namesOf(providers);
+  return (
+    <TooltipWrapper
+      label={names}
+      side="top"
+      sideOffset={undefined}
+      align="start"
+    >
+      <span
+        role="cell"
+        className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
+      >
+        <SkillValueMark mark={{ kind: "providers", providerIds: providers }} />
+        <span className="min-w-0 truncate">{names}</span>
+      </span>
+    </TooltipWrapper>
   );
 }
 
@@ -167,7 +185,9 @@ export function ProvidersWithoutSkills(props: {
                 key={providerId}
                 className="flex min-w-0 items-center gap-1.5"
               >
-                <SkillValueMark mark={{ kind: "provider", providerId }} />
+                <SkillValueMark
+                  mark={{ kind: "providers", providerIds: [providerId] }}
+                />
                 <span className="truncate">
                   {providerDisplayName(providerId)}
                 </span>
