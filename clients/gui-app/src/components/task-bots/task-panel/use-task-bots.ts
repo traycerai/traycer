@@ -46,6 +46,7 @@ import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
   type EpicCanvasState,
+  type EpicCanvasTileRef,
   type MobileSecondaryTile,
 } from "@/stores/epics/canvas/types";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
@@ -812,6 +813,11 @@ export function useChatInActivePane(
 
 /** The chat whose tab from the task's bots pane is on screen, if any. */
 export function useFrontBotChatId(tabId: string): string | null {
+  const front = useFrontBotTile(tabId);
+  return front?.type === "chat" ? front.id : null;
+}
+
+export function useFrontBotTile(tabId: string): EpicCanvasTileRef | null {
   const screen = usePanelCanvasScreen();
   return useEpicCanvasStore((state) => {
     const canvas = state.canvasByTabId[tabId];
@@ -823,6 +829,6 @@ export function useFrontBotChatId(tabId: string): string | null {
       state.mobileSecondaryTileByTabId[tabId],
       screen,
     ).find((tile) => tile.paneId === pane.id);
-    return front?.ref.type === "chat" ? front.ref.id : null;
+    return front?.ref ?? null;
   });
 }

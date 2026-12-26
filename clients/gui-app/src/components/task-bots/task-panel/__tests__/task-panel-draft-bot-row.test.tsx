@@ -69,7 +69,9 @@ function openDraftTab(draft: ChatDraft): ChatDraftTileRef {
     name: "New bot",
   };
   act(() => {
-    useEpicCanvasStore.getState().openTileInTab(botsListState.tabId, tile);
+    useEpicCanvasStore
+      .getState()
+      .openBotsPaneTileInTab(botsListState.tabId, tile);
   });
   return tile;
 }
@@ -203,6 +205,7 @@ describe("a New bot tab's row in the Bots list", () => {
 
     send(draft);
     expect(draftRow().textContent).toContain("Working");
+    expect(draftRow().classList.contains("bg-foreground/6")).toBe(true);
     const before = rowOrder();
 
     recordArrives(draft.chatId);
@@ -214,6 +217,32 @@ describe("a New bot tab's row in the Bots list", () => {
       .filter((candidate) => candidate.dataset.chatId === draft.chatId);
     expect(row).toHaveLength(1);
     expect(row[0].textContent).toContain("Working");
+    expect(row[0].classList.contains("bg-foreground/6")).toBe(true);
+
+    openDraftTab(await createDraft({}));
+    expect(row[0].classList.contains("bg-foreground/6")).toBe(false);
+    expect(draftRow().classList.contains("bg-foreground/6")).toBe(true);
+  });
+
+  it("follows the chat chosen at Send before the draft write, then forgets it on refusal", async () => {
+    mountPanel([]);
+    const draft = await createDraft({});
+    openDraftTab(draft);
+    const chatId = "prestarted-chat";
+    openSentFirstMessage({ draftId: draft.id, chatId });
+    recordArrives(chatId);
+    expect(screen.queryByTestId("task-panel-draft-bot-row")).toBeNull();
+    const lit = () =>
+      screen
+        .getAllByTestId("task-panel-bot-row")
+        .filter((row) => row.classList.contains("bg-foreground/6"))
+        .map((row) => row.dataset.chatId);
+    expect(lit()).toEqual([chatId]);
+    act(() => {
+      closeSentDraft(draft.id);
+    });
+    expect(lit()).toEqual([]);
+    expect(draftRow().dataset.chatId).toBe(draft.chatId);
   });
 
   it("reads Draft again when the send fails", async () => {
