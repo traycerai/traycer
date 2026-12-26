@@ -1,4 +1,8 @@
-import { rememberDrawnScreen, forgetDrawnScreens } from "../drawn-screen";
+import {
+  displayedIds,
+  rememberDrawnScreen,
+  forgetDrawnScreens,
+} from "../drawn-screen";
 import { model } from "./transcript-list-rows-fixtures";
 import { transcriptListRows } from "../transcript-list-rows";
 import { describe, expect, it } from "vitest";
@@ -1227,6 +1231,65 @@ describe("the carried skeleton", () => {
 
     expect(zeroed.carriedSkeleton).toEqual([]);
   });
+
+  it.each([null, 1])(
+    "an empty same-epoch snapshot retires the drawn rows before another rebuild (revision %s)",
+    (indexRevision) => {
+      const original = windowWithSkeleton(4);
+      if (!original.screenScope) throw new Error("Missing session scope");
+      const identity = {
+        tileInstanceId: "empty-rebuild",
+        epicId: "task",
+        chatId: "chat",
+      };
+      rememberDrawnScreen({
+        owner: original.screenScope,
+        identity,
+        rows: transcriptListRows({
+          window: null,
+          rendered: [model("row-0")],
+          oldHistory: null,
+          splitLongTurns: true,
+        }),
+        first: 0,
+        last: 0,
+        epoch: original.epoch,
+        atEnd: false,
+      });
+      const held = appendLiveRecords(
+        reindexed(original, { epoch: 2, rowCount: 5 }),
+        { messages: [userMessage("new-send", 6)], events: [] },
+      );
+      expect(displayedIds(held)?.has("row-0")).toBe(true);
+      expect(held.carriedSkeleton).toHaveLength(4);
+      const empty = applyWindowedSnapshot(
+        {
+          ...held,
+          interruptedSendOrdinals: new Map([
+            ["old-send", { ordinal: 4, createdAt: null }],
+          ]),
+        },
+        {
+          epoch: 2,
+          rowCount: 0,
+          indexRevision,
+          tail: { fromOrdinal: 0, messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      const reopened = rebuildSnapshot(empty, { epoch: 2, rowCount: 5 });
+      expect(empty.rowCount).toBe(0);
+      expect(displayedIds(reopened)).toBeNull();
+      expect(empty.interruptedSendOrdinals).toBeNull();
+      expect(empty.liveMessages.map((m) => m.messageId)).toEqual(["new-send"]);
+      expect(empty.screenScope).not.toBe(held.screenScope);
+      expect(empty.carriedSkeleton).toEqual([]);
+      expect(reopened.screenScope).toBe(empty.screenScope);
+      expect(reopened.carriedSkeleton).toEqual([]);
+      forgetDrawnScreens([identity.tileInstanceId]);
+    },
+  );
 
   it("the snapshot that clears invalidated leaves the carry in place", () => {
     const voided = reindexed(windowWithSkeleton(4), { epoch: 2, rowCount: 5 });

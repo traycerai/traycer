@@ -4942,12 +4942,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       then: () => void,
       onCancel: (() => void) | null,
     ): "in-slice" | "revealing" | "blocked" => {
+      // A newer destination supersedes a queued reveal even when it is
+      // already in this slice and will never trigger another slice commit.
+      cancelPendingRowSliceCommit();
       const resolved = resolvedRowSliceRef.current;
       if (end === "tail" ? resolved.touchesTail : resolved.touchesHead) {
         return "in-slice";
       }
       if (heldScreenRef.current) {
-        cancelPendingRowSliceCommit();
         afterRowSliceCommitRef.current = { end, run: then, onCancel };
         return "revealing";
       }

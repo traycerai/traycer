@@ -17324,6 +17324,58 @@ describe("ChatMessages scroll policy", () => {
         await waitFor(() => expect(currentSliceKeys()).toContain(target));
       },
     );
+    it("a newer end request cancels Home queued on the held tail", async () => {
+      platformMock.isMac = false;
+      setLegendListScrollContainerScrollHeightOverride(4000);
+      const messages = makeSlicedTranscript(1000);
+      const instanceId = "held-tail-home-then-end";
+      const identity = { ...makeDefaultTestIdentity(instanceId), hostId: null };
+      const { rerenderWith } = renderChatMessages({
+        instanceId,
+        messages,
+        heightCap: 16000,
+      });
+      await waitForNavigationSettle();
+      const owner = {};
+      const rows = transcriptListRows({
+        window: null,
+        rendered: messages,
+        splitLongTurns: true,
+        oldHistory: null,
+      });
+      rememberDrawnScreen({
+        owner,
+        identity,
+        rows,
+        first: 990,
+        last: 999,
+        epoch: 1,
+        atEnd: true,
+        tail: messages.at(-1),
+      });
+      rerenderWith({
+        transcriptWindow: {
+          ...completeWindow(messages),
+          screenScope: owner,
+          invalidated: true,
+          skeletonComplete: false,
+        },
+      });
+      expect(currentSliceKeys()).toEqual(rows.slice(987).map((row) => row.key));
+      act(() => dispatchKeyInScope("Home"));
+      expect(currentSliceKeys()).not.toContain("message-0");
+      rerenderWith({
+        scrollRequest: { kind: "end", requestId: 90, animated: false },
+      });
+      await waitForNavigationSettle();
+      expect(currentSliceKeys()).toEqual(rows.slice(987).map((row) => row.key));
+      rerenderWith({ transcriptWindow: null });
+      expect(currentSliceKeys()).not.toContain("message-0");
+      await waitForNavigationSettle();
+      expect(currentSliceKeys()).toContain("message-999");
+      expect(currentSliceKeys()).not.toContain("message-0");
+    });
+
     it("refuses an out-of-budget End reveal while a row in this list is pinned, and allows it once released", () => {
       const messages = makeSlicedTranscript(40);
       const instanceId = "row-slice-pin-local";

@@ -5212,11 +5212,20 @@ function orderBeforeRestream(
   window: TranscriptWindow,
   input: { indexRevision: number | null; rowCount: number },
 ) {
+  // An accepted empty snapshot retires the display even if the epoch
+  // stayed the same and the previous reset already emptied all spans.
+  if (input.rowCount === 0)
+    return {
+      screenScope: {},
+      screenStream: {},
+      carriedSkeleton: [],
+      interruptedSendOrdinals: null,
+    };
   const rebuilding = input.indexRevision === null;
   return {
     screenStream: rebuilding ? {} : window.screenStream,
     carriedSkeleton:
-      rebuilding && window.skeletonComplete && input.rowCount > 0
+      rebuilding && window.skeletonComplete
         ? window.skeleton
         : window.carriedSkeleton,
   };
