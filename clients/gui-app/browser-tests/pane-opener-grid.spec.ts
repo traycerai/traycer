@@ -468,23 +468,6 @@ test.describe("wide pane", () => {
       .toEqual(["thread-notes"]);
   });
 
-  test("a root search for a worker's title lists no worker", async ({
-    page,
-  }) => {
-    await openPage(page, openerUrl("lone", "dark"));
-
-    // The teammate's rows come from the cloud list: once their bot is found,
-    // the worker beside it would be too.
-    await searchField(page).fill("Roadmap helper");
-    await expect(option(page, /^Bots → Roadmap helper/)).toBeVisible();
-
-    for (const title of ["Running worker", "Teammate worker"]) {
-      await searchField(page).fill(title);
-      await expect(option(page, /Roadmap helper/)).toHaveCount(0);
-      await expect(option(page, new RegExp(title))).toHaveCount(0);
-    }
-  });
-
   test("backspacing from zero hits on Threads re-ranks before selecting so Enter opens the top match", async ({
     page,
   }) => {

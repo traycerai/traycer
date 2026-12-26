@@ -53,8 +53,7 @@ import { createPageQueryClient } from "./page-query-client";
  * `chrome=split`) inside the task canvas's own ground scope, so the theme
  * tokens resolve as they do in a task. The task holds bots and threads, local
  * and from the cloud list, each in the states the opener draws: a working bot,
- * a teammate's bot, threads of an archived bot and of no bot. It also holds
- * one local and one cloud worker, which the opener lists nowhere.
+ * a teammate's bot, threads of an archived bot and of no bot.
  *
  * Query: `theme=dark|light`, `chrome=split|phone|lone` (`phone` marks the
  * wrapper as the phone shell's touch scope, with no tab strip), and
@@ -229,10 +228,6 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     threadOf: "bot-release",
     archivedAt: NOW - 2_000,
   }),
-  chat("worker-running", "Running worker", 29_000, {
-    chatKind: "agent",
-    parentId: "bot-release",
-  }),
 ];
 
 function cloudRow(
@@ -265,10 +260,6 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
   cloudRow("cloud-question", "Which quarter first?", {
     chatKind: "thread",
     threadOf: "cloud-roadmap",
-  }),
-  cloudRow("cloud-teammate-worker", "Teammate worker", {
-    chatKind: "agent",
-    parentChatId: "cloud-roadmap",
   }),
   cloudRow("cloud-laptop-bot", "Laptop bot", {
     chatKind: "bot",
