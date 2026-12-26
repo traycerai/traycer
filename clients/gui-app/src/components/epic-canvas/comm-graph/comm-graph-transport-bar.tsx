@@ -313,9 +313,10 @@ function CommGraphEndMark(props: {
         variant="ghost"
         aria-label={props.label}
         data-testid={props.testId}
-        // With both marks the controls under a track of its own take 17.6rem,
-        // measured in Chrome. In less they would need another row, and the bar
-        // would change its height as a mark comes and goes.
+        // 18rem is what both marks need: with them the controls under a track of
+        // its own take 17.6rem, measured in Chrome. In less they would need
+        // another row, and the bar would change its height as a mark comes and
+        // goes.
         className="shrink-0 @max-[18rem]:hidden"
         onClick={props.onPress}
       >

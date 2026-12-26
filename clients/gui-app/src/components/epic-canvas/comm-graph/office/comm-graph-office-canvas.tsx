@@ -3106,10 +3106,11 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       pulseKey,
       // Envelope flights are sized to fit inside one playback step, so a faster
       // transport shortens the flight instead of queueing them up behind it.
-      // THE TICK, not `BASE_STEP_MS / speed`. Past the renderer's floor those
-      // two part company: playback keeps a ~90ms tick and advances several
-      // rows on it, and a scene told the shorter number would time its motion
-      // to a step the cursor is no longer taking.
+      // THE TICK, not `BASE_STEP_MS / speed`. Past the renderer's floor of
+      // 90ms those two part company: at 8x, 16x and 32x playback advances
+      // several rows on a tick of 175, 131.25 and 109.375ms, and a scene told
+      // the shorter number would time its motion to a step the cursor is no
+      // longer taking.
       stepMs: commGraphPlaybackPace(speed).tickMs,
       cursorMs,
       cursorEventId,
