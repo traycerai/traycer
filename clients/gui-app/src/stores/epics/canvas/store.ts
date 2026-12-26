@@ -1,3 +1,4 @@
+import { mayLeaveStartupTile } from "@/lib/composer/startup-keys";
 import type {
   ChatPlacementAuthority,
   ChatPlacementReceipt,
@@ -865,7 +866,7 @@ export interface EpicCanvasStore {
     paneId: string,
     previewTabId: string,
   ) => void;
-  applyNestedRouteFocus: (tabId: string, target: NestedFocusTarget) => void;
+  applyNestedRouteFocus: (tabId: string, target: NestedFocusTarget) => boolean;
   setActiveTileTab: (tabId: string, paneId: string, tileTabId: string) => void;
   prepareSetActiveTileTabFocusTarget: (
     tabId: string,
@@ -2174,6 +2175,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           readonly authority: ChatPlacementAuthority | undefined;
         },
       ): Omit<PlacedFocusTarget, "target"> => {
+        if (!mayLeaveStartupTile(tabId, () => true))
+          return { placement: TILE_NOT_PLACED };
         const { node, authority } = input;
         const before = canvasForExistingTab(get(), tabId);
         // When the target pane's parent group runs perpendicular to
@@ -2906,14 +2909,17 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         resolveTabIdForEpic: (epicId) => resolveTabIdForEpic(get(), epicId),
 
-        openTileInTab: (tabId, node) =>
-          placeInTabCanvas(
+        openTileInTab: (tabId, node) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return TILE_NOT_PLACED;
+          return placeInTabCanvas(
             tabId,
             (canvas) => placeTile(canvas, node, false, null),
             undefined,
-          ).placement,
+          ).placement;
+        },
 
         openSidePaneTileInTab: (tabId, node) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return;
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               openTileInSidePane(canvas, node),
@@ -2922,11 +2928,13 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareOpenSidePaneTileFocusTarget: (tabId, node) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return null;
           get().openSidePaneTileInTab(tabId, node);
           return currentNestedFocusTargetForTab(get(), tabId);
         },
 
         openBotsPaneTileInTab: (tabId, node) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return;
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               openTileInBotsPane(canvas, node),
@@ -2935,6 +2943,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareOpenBotsPaneTileFocusTarget: (tabId, node) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return null;
           get().openBotsPaneTileInTab(tabId, node);
           return currentNestedFocusTargetForTab(get(), tabId);
         },
@@ -2969,7 +2978,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareOpenTileInTabFocusTarget: (tabId, node) => {
-          get().openTileInTab(tabId, node);
+          if (get().openTileInTab(tabId, node).kind === "not-placed")
+            return null;
           const after = currentNestedFocusTargetForTab(get(), tabId);
           return after;
         },
@@ -2986,6 +2996,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           source,
           { preview, authority },
         ) => {
+          if (!mayLeaveStartupTile(tabId, () => true))
+            return { target: null, placement: TILE_NOT_PLACED };
           const before = canvasForExistingTab(get(), tabId);
           const placed = placeInTabCanvas(
             tabId,
@@ -3003,12 +3015,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           };
         },
 
-        openTilePreviewInTab: (tabId, node) =>
-          placeInTabCanvas(
+        openTilePreviewInTab: (tabId, node) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return TILE_NOT_PLACED;
+          return placeInTabCanvas(
             tabId,
             (canvas) => placeTile(canvas, node, true, null),
             undefined,
-          ).placement,
+          ).placement;
+        },
 
         prepareOpenTilePreviewInTabFocusTargetFromSource: (
           tabId,
@@ -3021,6 +3035,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           }).target,
 
         restoreClosedTilePreview: (tabId, preferredPaneId, node) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return;
           set((state) => {
             const forTab = state.closedTilePayloadsByTabId[tabId];
             const restoredPayload = forTab?.[node.instanceId];
@@ -3160,12 +3175,18 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           return { target: null, ...placed };
         },
 
-        openTileInPane: (tabId, paneId, ref, options) =>
-          placeInTabCanvas(
+        openTileInPane: (tabId, paneId, ref, options) => {
+          if (
+            options.mode !== "background" &&
+            !mayLeaveStartupTile(tabId, () => true)
+          )
+            return TILE_NOT_PLACED;
+          return placeInTabCanvas(
             tabId,
             (canvas) => placeTileInPane(canvas, paneId, ref, options),
             undefined,
-          ).placement,
+          ).placement;
+        },
 
         prepareOpenTileInPaneFocusTargetFromSource: (
           tabId,
@@ -3179,6 +3200,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           }).target,
 
         placeTileInPaneFromSource: (tabId, paneId, ref, options) => {
+          if (
+            options.mode !== "background" &&
+            !mayLeaveStartupTile(tabId, () => true)
+          )
+            return { target: null, placement: TILE_NOT_PLACED };
           const before = canvasForExistingTab(get(), tabId);
           const targetPane =
             before === null ? null : findPaneById(before.root, paneId);
@@ -3207,6 +3233,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         openBlankTabInPane: (tabId, paneId) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return;
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               openBlankTabInPaneCanvas(canvas, paneId),
@@ -3215,6 +3242,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareOpenBlankTabInPaneFocusTarget: (tabId, paneId) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return null;
           const before = canvasForExistingTab(get(), tabId);
           const targetPane =
             before === null ? null : findPaneById(before.root, paneId);
@@ -3391,6 +3419,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         applyNestedRouteFocus: (tabId, target) => {
+          if (!mayLeaveStartupTile(tabId, (id) => id !== target.tileInstanceId))
+            return false;
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               target.tileInstanceId === undefined
@@ -3402,9 +3432,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                   ),
             ),
           );
+          return true;
         },
 
         setActiveTileTab: (tabId, paneId, tileTabId) => {
+          if (!mayLeaveStartupTile(tabId, (id) => id !== tileTabId)) return;
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               setActiveTileTabCanvas(canvas, paneId, tileTabId),
@@ -3413,6 +3445,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareSetActiveTileTabFocusTarget: (tabId, paneId, tileTabId) => {
+          if (!mayLeaveStartupTile(tabId, (id) => id !== tileTabId))
+            return null;
           get().setActiveTileTab(tabId, paneId, tileTabId);
           const target = exactNestedFocusTargetForTab(get(), tabId, {
             paneId,
@@ -3422,6 +3456,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         setActiveTilePane: (tabId, paneId) => {
+          if (!mayActivateTilePane(tabId, paneId)) return;
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               setActivePane(canvas, paneId),
@@ -3437,6 +3472,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         insertNodeOnTabStrip: (tabId, targetPaneId, targetIndex, node) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return;
           // Mirrors `dropOnTabStrip`'s own node-kind resolution -
           // dropping a node already open in a DIFFERENT pane routes through
           // `moveTabAcrossPanes` there, remounting that pane's painted tile
@@ -3471,6 +3507,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         moveTabOnTabStrip: (tabId, args) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return;
           const before = canvasForExistingTab(get(), tabId);
           const node = before?.tilesByInstanceId[args.tabId];
           // A cross-pane move remounts the dragged tab's painted
@@ -3562,6 +3599,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           }).target,
 
         splitPaneWithTab: (tabId, args) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return;
           const before = canvasForExistingTab(get(), tabId);
           const node = before?.tilesByInstanceId[args.tabId];
           // The dragged tab always lands in a brand-new pane
@@ -3628,6 +3666,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         splitPaneEmptyInTab: (tabId, targetPaneId, direction) => {
+          if (!mayLeaveStartupTile(tabId, () => true)) return null;
           let newPaneId: string | null = null;
           // An empty placeholder pane can still WRAP the target
           // (same `insertPaneAtEdge` mechanism as `splitPaneWithNode`), even
@@ -3921,6 +3960,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareCloseCanvasTabFocusTarget: (tabId, paneId, tileTabId) => {
+          if (!mayLeaveStartupTile(tabId, (id) => id === tileTabId))
+            return null;
           const before = currentNestedFocusTargetForTab(get(), tabId);
           get().closeCanvasTab(tabId, paneId, tileTabId);
           const after = currentNestedFocusTargetForTab(get(), tabId);
@@ -3929,6 +3970,18 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareCloseOtherCanvasTabsFocusTarget: (tabId, paneId, tileTabId) => {
+          if (
+            !mayLeaveStartupTile(
+              tabId,
+              (id) =>
+                id !== tileTabId &&
+                findPaneById(
+                  get().canvasByTabId[tabId]?.root ?? null,
+                  paneId,
+                )?.tabInstanceIds.includes(id) === true,
+            )
+          )
+            return null;
           const before = currentNestedFocusTargetForTab(get(), tabId);
           get().closeOtherCanvasTabs(tabId, paneId, tileTabId);
           const after = currentNestedFocusTargetForTab(get(), tabId);
@@ -3977,6 +4030,15 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareCloseRightCanvasTabsFocusTarget: (tabId, paneId, tileTabId) => {
+          if (
+            !mayLeaveStartupTile(tabId, (id) => {
+              const tabs =
+                findPaneById(get().canvasByTabId[tabId]?.root ?? null, paneId)
+                  ?.tabInstanceIds ?? [];
+              return tabs.indexOf(id) > tabs.indexOf(tileTabId);
+            })
+          )
+            return null;
           const before = currentNestedFocusTargetForTab(get(), tabId);
           get().closeRightCanvasTabs(tabId, paneId, tileTabId);
           const after = currentNestedFocusTargetForTab(get(), tabId);
@@ -4012,6 +4074,17 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareCloseAllCanvasTabsFocusTarget: (tabId, paneId) => {
+          if (
+            !mayLeaveStartupTile(
+              tabId,
+              (id) =>
+                findPaneById(
+                  get().canvasByTabId[tabId]?.root ?? null,
+                  paneId,
+                )?.tabInstanceIds.includes(id) === true,
+            )
+          )
+            return null;
           const before = currentNestedFocusTargetForTab(get(), tabId);
           get().closeAllCanvasTabs(tabId, paneId);
           const after = currentNestedFocusTargetForTab(get(), tabId);
@@ -4051,6 +4124,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareCloseCanvasTabsFocusTarget: (tabId, instanceIds) => {
+          if (!mayLeaveStartupTile(tabId, (id) => instanceIds.includes(id)))
+            return null;
           const before = currentNestedFocusTargetForTab(get(), tabId);
           get().closeCanvasTabs(tabId, instanceIds);
           const after = currentNestedFocusTargetForTab(get(), tabId);
@@ -4083,6 +4158,17 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         prepareCloseCanvasPaneFocusTarget: (tabId, paneId) => {
+          if (
+            !mayLeaveStartupTile(
+              tabId,
+              (id) =>
+                findPaneById(
+                  get().canvasByTabId[tabId]?.root ?? null,
+                  paneId,
+                )?.tabInstanceIds.includes(id) === true,
+            )
+          )
+            return null;
           const before = currentNestedFocusTargetForTab(get(), tabId);
           get().closeCanvasPane(tabId, paneId);
           const after = currentNestedFocusTargetForTab(get(), tabId);
@@ -5495,3 +5581,12 @@ export {
   usePaneTabRefs,
   useTabActivation,
 } from "@/stores/epics/canvas/canvas-selectors";
+
+export function mayActivateTilePane(tabId: string, paneId: string): boolean {
+  return mayLeaveStartupTile(tabId, (id) => {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    return !findPaneById(canvas?.root ?? null, paneId)?.tabInstanceIds.includes(
+      id,
+    );
+  });
+}

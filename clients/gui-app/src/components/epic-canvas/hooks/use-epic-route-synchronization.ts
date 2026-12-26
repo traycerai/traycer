@@ -816,7 +816,15 @@ export function useEpicRouteSynchronization(
     }
 
     if (!isNestedRouteTargetApplied(resolved, currentNestedTarget)) {
-      applyNestedRouteFocus(tabId, resolved);
+      if (!applyNestedRouteFocus(tabId, resolved)) {
+        // Back changed the URL before the draft could be saved. Retire the
+        // refused destination so a later claim cannot replay that navigation.
+        replaceNestedFocusRoute(
+          navigate,
+          { epicId, tabId },
+          getCurrentNestedFocusTarget(canvas),
+        );
+      }
       return;
     }
   }, [

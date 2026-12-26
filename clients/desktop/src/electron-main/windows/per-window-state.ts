@@ -1,3 +1,5 @@
+import type { WindowPanels } from "./window-geometry";
+import type { LaunchPanel } from "../../ipc-contracts/launch-panel";
 import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { isDeepStrictEqual } from "node:util";
 import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
@@ -305,6 +307,11 @@ export class PerWindowState {
   private delivered: DeliveredLandingDrafts | null = null;
   private owedDelivery: { revision: number; changeCount: number } | null = null;
 
+  private panels: WindowPanels | undefined;
+  attachWindowPanels(panels: WindowPanels): void {
+    this.panels = panels;
+  }
+
   constructor(store: DesktopStateStore | null) {
     this.store = store;
     this.landingDraftLineage = store?.getLandingDraftLineage() ?? {};
@@ -397,6 +404,9 @@ export class PerWindowState {
         current.accountId !== previous.accountId ||
         (current.writeAdmissionId ?? current.admissionId) !==
           (previous.writeAdmissionId ?? previous.admissionId);
+      // The initial transition from no account to its first binding must
+      // leave the previous run's geometry available to the preload.
+      if (changed && previous.accountId !== null) this.panels?.clear();
       previous = current;
       if (changed) {
         this.resetLandingAccounts();
@@ -455,6 +465,19 @@ export class PerWindowState {
         origin: "landing-restore",
       });
     }
+  }
+
+  launchPanel(windowId: string): LaunchPanel | null {
+    return this.panels?.get(windowId) ?? null;
+  }
+
+  reportLaunchPanel(
+    windowId: string,
+    admissionId: number,
+    panel: LaunchPanel | null,
+  ): void {
+    if (this.landingMoveLifetime(windowId, admissionId)())
+      this.panels?.set(windowId, panel);
   }
 
   isLandingBound(windowId: string): boolean {
@@ -746,6 +769,7 @@ export class PerWindowState {
    */
   clearLandingDrafts(clearRevision: number): Promise<void> {
     if (clearRevision <= this.landingClearRevision) return Promise.resolve();
+    this.panels?.clear();
     this.landingClearRevision = clearRevision;
     this.transferredDrafts.clear();
     const cleared: Record<string, PerWindowSnapshot> = {};
@@ -2854,6 +2878,7 @@ export class PerWindowState {
    * or a move is still waiting for admission. Send handles its own retirements.
    */
   closeWindow(windowId: string, survivors: readonly string[]): void {
+    this.panels?.set(windowId, null);
     const heir = survivors.find(
       (id) => id !== windowId && this.isLandingBound(id),
     );

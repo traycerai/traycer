@@ -1,4 +1,16 @@
+import { parseLaunchPanel } from "../ipc-contracts/launch-panel";
 import { ipcRenderer } from "electron";
+
+export function readWindowLaunch(channel: string) {
+  const reply: unknown = ipcRenderer.sendSync(channel, true);
+  if (reply && typeof reply === "object" && "route" in reply) {
+    return {
+      route: nullableStringOf(reply.route),
+      panel: "panel" in reply ? parseLaunchPanel(reply.panel) : null,
+    };
+  }
+  return { route: nullableStringOf(reply), panel: null };
+}
 
 export function readSyncString(channel: string, fallback: string): string {
   const value = ipcRenderer.sendSync(channel);

@@ -114,6 +114,20 @@ export function releaseHiddenScreens(owner: object | undefined): void {
   }
 }
 
+// A loaded reply can receive a jump before the final chunk. Don't put
+// the old view back over it. Keep the tile's ownership and remount history.
+export function releaseScreenForJump(
+  owner: object,
+  identity: ChatTabPersistenceIdentity,
+  window: TranscriptWindow | null,
+  rowKey: string,
+): void {
+  if (!window || window.skeletonComplete || window.invalidated) return;
+  const screen = screenFor(owner, identity);
+  if (screen && !screen.rows.some((row) => row.key === rowKey))
+    screens.get(owner)?.delete(identity.tileInstanceId);
+}
+
 export function forgetDrawnScreens(keys: readonly string[]): void {
   for (const key of keys) {
     const owner = owners.get(key)?.scope.deref();
