@@ -73,14 +73,18 @@ export function SavedPane(props: {
   readonly engaged: boolean;
 }) {
   const scope = use(ScopeContext);
-  const pending =
-    useFirstSelection(props.tile, props.paneId, props.slot) !== null;
+  const selection = useFirstSelection(props.tile, props.paneId, props.slot);
+  const pending = selection !== null;
   usePanelWait(
     scope?.epicId ?? "",
     scope?.tabId ?? "",
     pending && props.engaged,
   );
-  return pending ? <ChatWaitLine /> : <CanvasSkeleton />;
+  return pending ? (
+    <ChatWaitLine chat={selection} engaged={props.engaged} />
+  ) : (
+    <CanvasSkeleton />
+  );
 }
 
 const MergedContext = createContext<EpicCanvasState | null>(null);

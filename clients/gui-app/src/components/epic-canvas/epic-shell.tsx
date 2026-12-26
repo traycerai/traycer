@@ -1,4 +1,4 @@
-import { FirstChatScope } from "./first-chat-wait";
+import { FirstChatScope, TaskWait } from "./first-chat-wait";
 import { FirstCanvasFallback } from "./first-canvas-fallback";
 /**
  * Canvas-only since the sidebar hoist: the left sidebar is ONE app-level
@@ -65,7 +65,6 @@ import {
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { ClientUpdateAction } from "@/components/host/client-update-required-action";
-import { HostBootSurface } from "@/components/host/host-boot-surface";
 import {
   createEditorFocusScope,
   type EditorFocusScope,
@@ -385,7 +384,7 @@ function EpicShellFallback(props: {
           >
             {active && props.awaitingServer && !hadTabs && !hasTabs ? (
               <div className="flex h-full items-center justify-center">
-                <HostBootSurface testId="task-launch-mark" />
+                <TaskWait />
               </div>
             ) : (
               <FirstCanvasFallback />

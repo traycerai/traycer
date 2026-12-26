@@ -1,3 +1,14 @@
+import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
+import {
+  useTaskLaunch,
+  LaunchContext,
+  type LaunchPosition,
+  usePositionedMark,
+} from "@/components/host/launch-position";
+import {
+  BootVisual,
+  HostBootSurface,
+} from "@/components/host/host-boot-surface";
 import type { ComponentPropsWithRef } from "react";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 
@@ -122,18 +133,61 @@ export function FirstChatPane(props: {
       className="absolute inset-0 z-10 bg-canvas"
       data-testid="first-chat-cover"
     >
-      <ChatWaitLine />
+      <ChatWaitLine chat={original} engaged={props.engaged} />
     </div>
   );
 }
 
-export function ChatWaitLine() {
+export function ChatWaitLine(props: {
+  readonly chat: string | null;
+  readonly engaged: boolean;
+}) {
+  const scope = use(ScopeContext);
+  const active = useEpicSurfaceActive();
+  const visible = usePaneVisible();
+  const point = useTaskLaunch(
+    scope?.selections ?? null,
+    props.chat,
+    active && visible && props.engaged,
+  );
+  if (point)
+    return <CarriedMark point={point} status="Loading conversation…" />;
   return (
     <div
       role="status"
       className="grid h-full w-full place-items-center bg-canvas text-ui-sm text-muted-foreground"
     >
       Loading conversation…
+    </div>
+  );
+}
+
+export function TaskWait() {
+  const scope = use(ScopeContext);
+  const launch = use(LaunchContext);
+  const point = useTaskLaunch(scope?.selections ?? null, null, true);
+  if (point) return <CarriedMark point={point} status="Loading task…" />;
+  if (launch !== null)
+    return (
+      <div role="status" className="text-ui-sm text-muted-foreground">
+        Loading task…
+      </div>
+    );
+  return <HostBootSurface testId="task-launch-mark" />;
+}
+
+function CarriedMark(props: {
+  readonly point: LaunchPosition;
+  readonly status: string;
+}) {
+  const ref = usePositionedMark(props.point);
+  return (
+    <div
+      role="status"
+      className="pointer-events-none relative h-full w-full overflow-hidden bg-canvas"
+    >
+      <BootVisual ref={ref} />
+      <span className="sr-only">{props.status}</span>
     </div>
   );
 }

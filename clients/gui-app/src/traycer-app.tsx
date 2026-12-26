@@ -1,3 +1,4 @@
+import { LaunchContext, WindowLaunch } from "@/components/host/launch-position";
 import { WindowReloadProvider } from "@/components/layout/bridges/window-reload-provider";
 import { CallController } from "@/components/layout/voice/call-controller";
 import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
@@ -115,6 +116,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useState,
   type ReactNode,
 } from "react";
 
@@ -191,6 +193,15 @@ export interface TraycerAppProps {
  * entry - this component is a plain React element.
  */
 export function TraycerApp(props: TraycerAppProps): ReactNode {
+  const [launch] = useState(() => new WindowLaunch());
+  return (
+    <LaunchContext value={launch}>
+      <AppWindow {...props} />
+    </LaunchContext>
+  );
+}
+
+function AppWindow(props: TraycerAppProps): ReactNode {
   useEffect(installOpenSelection, []);
   useEffect(installCaretRest, []);
   const desktopWindowId = readDesktopWindowId(props.runnerHost);
