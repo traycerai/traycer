@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { followInsertedIds } from "@/lib/comments/board-file-order";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasElementPlace } from "@/lib/sandbox/canvas-bridge";
 import { frameLocator } from "./canvas-element-locator";
 import type {
   CanvasFrameRegistry,
@@ -9,20 +9,19 @@ import type {
 import { measureOnLayout, sameCanvasBox } from "./canvas-selection-refresh";
 import type { CanvasSelection } from "./canvas-selection-store";
 
+/** `page-changed` where it cannot be told from another since the page did. */
+type PlaceInPage = CanvasElementPlace | "page-changed";
+
 /** What the pages of one view say of the element its open comment is on. */
 export interface CommentedInPage {
-  /**
-   * Its box in its page as that is now. `null` once the page does not have it,
-   * does not draw it, or cannot tell it from another; `undefined` before the
-   * page has said.
-   */
-  readonly boxOf: (selection: CanvasSelection) => CanvasBox | null | undefined;
+  /** Where its page has it as that is now, `undefined` before it has said. */
+  readonly placeOf: (selection: CanvasSelection) => PlaceInPage | undefined;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
 /** For a view that takes no comments on its pages. */
 export const NO_COMMENTED_PAGES: CommentedInPage = {
-  boxOf: () => undefined,
+  placeOf: () => undefined,
   subscribe: () => () => undefined,
 };
 
@@ -39,71 +38,80 @@ export function commentedOnPage(
   return sha256 === null ? null : followInsertedIds(selection, sha256);
 }
 
+function samePlace(a: PlaceInPage, b: PlaceInPage): boolean {
+  return typeof a === "string" || typeof b === "string"
+    ? a === b
+    : sameCanvasBox(a, b);
+}
+
 /**
  * Asks this view's own copy of the page where the element its comment is on
  * is. The outline cannot tell: every view of the artifact shares it, and each
  * can have scrolled its copy elsewhere.
  */
-export function useCommentedInPage(
-  registry: CanvasFrameRegistry,
-  selection: CanvasSelection | null,
-): CommentedInPage {
+export function useCommentedInPage({
+  registry,
+  selection,
+  isSaving,
+  onPageChanged,
+}: {
+  readonly registry: CanvasFrameRegistry;
+  readonly selection: CanvasSelection | null;
+  readonly isSaving: boolean;
+  /** Told when the page takes the element from its comment, or gives it back. */
+  readonly onPageChanged: (isChanged: boolean) => void;
+}): CommentedInPage {
+  const changed = useEffectEvent(onPageChanged);
   const said = useRef<{
     readonly selection: CanvasSelection;
-    readonly box: CanvasBox | null;
+    readonly place: PlaceInPage;
   } | null>(null);
   const [listeners] = useState(() => new Set<() => void>());
   useEffect(() => {
     if (selection === null) return;
     const { boardPath } = selection;
-    const say = (box: CanvasBox | null): void => {
-      const before = said.current;
-      if (
-        before?.selection === selection &&
-        (before.box === null || box === null
-          ? before.box === box
-          : sameCanvasBox(before.box, box))
-      )
-        return;
-      said.current = { selection, box };
+    const say = (place: PlaceInPage): void => {
+      const before =
+        said.current?.selection === selection ? said.current.place : undefined;
+      if (before !== undefined && samePlace(before, place)) return;
+      said.current = { selection, place };
+      if (before === "page-changed") changed(false);
       for (const listener of listeners) listener();
     };
     let asked: CanvasSelectionFrame | null = null;
     let stopAsking = (): void => undefined;
     const askPage = (): void => {
       const page = registry.get(boardPath);
-      if (
-        asked?.bridge === page.bridge &&
-        asked.sha256 === page.sha256 &&
-        asked.crashed === page.crashed
-      )
-        return;
+      if (asked?.bridge === page.bridge && asked.sha256 === page.sha256) return;
       asked = page;
       stopAsking();
       stopAsking = () => undefined;
       const { bridge } = page;
-      if (page.crashed) {
-        say(null);
-        return;
-      }
       // A page loading again, or a board far from view, has said nothing new.
       if (bridge === null || page.sha256 === null) return;
       const commented = commentedOnPage(selection, page);
       const locator =
         commented === null ? null : frameLocator(commented.element);
       if (locator === null) {
-        say(null);
+        // Saving writes the element's id into the page, which is told only once
+        // that has succeeded.
+        if (isSaving) return;
+        say("page-changed");
+        changed(true);
         return;
       }
       stopAsking = measureOnLayout(bridge, async (isWanted) => {
         // A page still loading does not have all of its elements yet.
         if (bridge.status !== "ready") return;
-        const box = await bridge.drawnElementBox(locator);
-        if (!isWanted()) return;
-        // In a view out of sight nothing is drawn, which says nothing of it.
-        if (box === null && registry.get(boardPath).frame?.clientWidth === 0)
+        const place = await bridge.elementPlace(locator);
+        if (!isWanted() || place === null) return;
+        // A view out of sight draws nothing, which says nothing of what is on it.
+        if (
+          place === "not-drawn" &&
+          registry.get(boardPath).frame?.clientWidth === 0
+        )
           return;
-        say(box);
+        say(place);
       });
     };
     const stopListening = registry.subscribe(askPage);
@@ -112,11 +120,11 @@ export function useCommentedInPage(
       stopListening();
       stopAsking();
     };
-  }, [registry, selection, listeners]);
+  }, [registry, selection, isSaving, listeners]);
   return useMemo(
     () => ({
-      boxOf: (commented) =>
-        said.current?.selection === commented ? said.current.box : undefined,
+      placeOf: (commented) =>
+        said.current?.selection === commented ? said.current.place : undefined,
       subscribe: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);

@@ -52,6 +52,25 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     width: box.width,
     height: box.height,
   });
+  const hasOwnBox = (element: Element): boolean =>
+    getComputedStyle(element).display !== "contents";
+  // An element with no box of its own is where what it contains is.
+  const rectOf = (element: Element): DOMRect => {
+    if (hasOwnBox(element)) return element.getBoundingClientRect();
+    const contents = document.createRange();
+    contents.selectNodeContents(element);
+    return contents.getBoundingClientRect();
+  };
+  const isDrawn = (element: Element): boolean => {
+    const { width, height } = rectOf(element);
+    if (width === 0 && height === 0) return false;
+    // What a closed fold holds keeps a rectangle, with nothing drawn there.
+    let boxed: Element | null = element;
+    while (boxed !== null && !hasOwnBox(boxed)) boxed = boxed.parentElement;
+    return (
+      boxed === null || !("checkVisibility" in boxed) || boxed.checkVisibility()
+    );
+  };
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
   const pathOf = (element: Element, maxDepth: number): string => {
@@ -130,7 +149,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       textPreview: normalize(element.textContent).slice(0, 200),
       ariaRole: roleOf(element),
       accessibleName: name ? normalize(name).slice(0, 300) : null,
-      box: boxOf(element.getBoundingClientRect()),
+      box: boxOf(rectOf(element)),
       computedStyles: config.styleProperties.map((property) => ({
         property,
         value: styles.getPropertyValue(property).trim().slice(0, 300),
@@ -970,11 +989,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/element-box": (params) => {
       const element = locate(params);
       return {
-        box: element === null ? null : boxOf(element.getBoundingClientRect()),
-        // What a closed fold holds keeps a rectangle, with nothing drawn there.
-        drawn:
-          element !== null &&
-          (!("checkVisibility" in element) || element.checkVisibility()),
+        box: element === null ? null : boxOf(rectOf(element)),
+        drawn: element !== null && isDrawn(element),
       };
     },
     "traycer/canvas/reveal-element": revealElement,
@@ -1126,7 +1142,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       notify("traycer/canvas/hover", { element: null });
       return;
     }
-    const box = boxOf(element.getBoundingClientRect());
+    const box = boxOf(rectOf(element));
     if (hovered?.element === element && sameBox(hovered.box, box)) return;
     hovered = { element, box };
     notify("traycer/canvas/hover", { element: capture(element) });

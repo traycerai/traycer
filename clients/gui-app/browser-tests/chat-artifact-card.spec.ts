@@ -8,7 +8,7 @@ import {
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 
 import {
-  COVERED,
+  NOT_SHOWN,
   expectPointing,
   IN_VIEW,
   lineSays,
@@ -1377,7 +1377,7 @@ test("a comment's box on a card says out of view, with no arrow, while the card 
 
   await pickVersion(page, CARD_A, /^Version 1/);
 
-  await expect.poll(() => lineSays(draftBox(page))).toEqual(COVERED);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
   await expect(draftText(page)).toHaveText("typed words");
 
   await pickVersion(page, CARD_A, /Latest/);

@@ -296,21 +296,57 @@ export function CanvasSelectionProvider(
     },
     [artifactId, registry],
   );
-  const commentedInPage = useCommentedInPage(
-    registry,
-    useAnchoredDraftStore((state) => {
-      const draft = state.byEpicId[epicId];
+  /** The comment open here, of those that are being written. */
+  const openDraft = useCallback(
+    (
+      drafts: Readonly<Record<string, AnchoredCommentDraft | undefined>>,
+    ): AnchoredCommentDraft | null => {
+      const draft = drafts[epicId];
       return ownsAnchoredDraft(draft, owner) && draft.artifactId === artifactId
-        ? draft.selection
+        ? draft
         : null;
-    }),
+    },
+    [epicId, owner, artifactId],
   );
-  const htmlSurface = useHtmlCommentedSurface(
+  const commentedInPage = useCommentedInPage({
     registry,
-    root,
-    commentedInPage,
-    keepInView,
+    selection: useAnchoredDraftStore(
+      ({ byEpicId }) => openDraft(byEpicId)?.selection ?? null,
+    ),
+    isSaving: useAnchoredDraftStore(
+      ({ byEpicId }) => openDraft(byEpicId)?.submitting === true,
+    ),
+    // As after a save the page refused: the next element picked takes the
+    // words. One that may be saved already must not be saved again there.
+    onPageChanged: (isChanged) => {
+      const { byEpicId, updateDraft } = useAnchoredDraftStore.getState();
+      const draft = openDraft(byEpicId);
+      if (draft !== null && draft.submission === undefined)
+        updateDraft(epicId, draft.draftId, {
+          selectAgain: isChanged ? true : undefined,
+        });
+    },
+  });
+  /** Out of the way of the comment's box, which stands at its element. */
+  const centreCommented = useCallback(
+    (draft: AnchoredCommentDraft): void => {
+      const commented = commentedElement(draft, { artifactId, registry });
+      if (commented === null) return;
+      const locator = frameLocator(commented.element);
+      if (locator !== null)
+        void registry.get(commented.boardPath).bridge?.revealElement(locator);
+    },
+    [artifactId, registry],
   );
+  const htmlSurface = useHtmlCommentedSurface({
+    registry,
+    view: root,
+    inPage: commentedInPage,
+    draftId: useAnchoredDraftStore(
+      ({ byEpicId }) => openDraft(byEpicId)?.draftId ?? null,
+    ),
+    bringIntoView: centreCommented,
+  });
   const [errorAttachment, setErrorAttachment] = useState<{
     path: string;
     error: CanvasPageError;

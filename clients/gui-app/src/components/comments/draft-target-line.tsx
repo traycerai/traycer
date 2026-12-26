@@ -1,4 +1,4 @@
-import { ArrowUp, Locate } from "lucide-react";
+import { ArrowUp, Locate, SearchX } from "lucide-react";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import type { CommentedSurface } from "./commented-surface";
 import { useShortKeyboardViewport } from "@/hooks/ui/use-keyboard-focus-layout";
@@ -42,17 +42,24 @@ export function DraftTarget(props: {
     >
       <Locate
         aria-hidden
-        className="size-4 shrink-0 group-data-[subject=out-of-view]/comment-box:hidden"
+        className="size-4 shrink-0 group-data-[subject=not-found]/comment-box:hidden group-data-[subject=out-of-view]/comment-box:hidden"
+      />
+      <SearchX
+        aria-hidden
+        className="hidden size-4 shrink-0 group-data-[subject=not-found]/comment-box:block"
       />
       <ArrowUp
         aria-hidden
         className="hidden size-4 shrink-0 rotate-(--toward-subject) group-data-[subject=out-of-view]/comment-box:block"
       />
-      <span className="hidden shrink-0 group-data-[subject=covered]/comment-box:inline group-data-[subject=out-of-view]/comment-box:inline">
+      <span className="hidden shrink-0 group-data-[subject=not-shown]/comment-box:inline group-data-[subject=out-of-view]/comment-box:inline">
         Out of view ·
       </span>
       <span className="hidden shrink-0 group-data-[subject=another-page]/comment-box:inline">
         On another page ·
+      </span>
+      <span className="hidden shrink-0 group-data-[subject=page-changed]/comment-box:inline">
+        Page changed ·
       </span>
       <span className="hidden shrink-0 group-data-[subject=not-found]/comment-box:inline">
         Not found ·

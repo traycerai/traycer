@@ -224,6 +224,10 @@ interface PlayProbe {
   readonly draftAnchor: () => unknown;
   readonly removeNote: (noteId: string) => void;
   readonly refuseNextCreate: () => void;
+  /** Takes board A's file away, its place in the layout kept. */
+  readonly removeBoardAFile: () => void;
+  /** With `?teammate`, someone else takes board A off the layout. */
+  readonly removeBoardAEntry: () => void;
   /** Puts an item on the canvas, as an agent's write of one does. */
   readonly addNote: (noteId: string, note: CanvasNote) => void;
   /** A comment, on a drawn item or board A's element, with no answer yet. */
@@ -878,6 +882,37 @@ probeWindow.__playProbe = {
     useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor ?? null,
   addNote: (noteId, note) => canvasStore.addNote(noteId, note),
   removeNote: (noteId) => canvasStore.removeNotes([noteId]),
+  removeBoardAFile: () =>
+    epicHandle.store.setState({
+      artifacts: {
+        byId: {
+          [ARTIFACT_ID]: {
+            ...artifact,
+            head: {
+              files: Object.fromEntries(
+                Object.entries(files).filter(([path]) => path !== BOARD_A_PATH),
+              ),
+              capturedAt: 1,
+            },
+          },
+        },
+        allIds: [ARTIFACT_ID],
+      },
+    }),
+  removeBoardAEntry: () =>
+    teammate?.last.snapshot(
+      {
+        ...canvasLayout,
+        boards: Object.fromEntries(
+          Object.entries(canvasLayout.boards).filter(
+            ([path]) => path !== BOARD_A_PATH,
+          ),
+        ),
+        order: canvasLayout.order.filter((path) => path !== BOARD_A_PATH),
+      },
+      2,
+      0,
+    ),
   refuseNextCreate: () => {
     refusesNextCreate = true;
   },

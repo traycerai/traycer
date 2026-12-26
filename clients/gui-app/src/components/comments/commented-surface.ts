@@ -15,11 +15,16 @@ export interface CommentedPlace {
 
 /**
  * Why a comment's subject has no place in the view. `another-page`: the view
- * shows another page of its artifact. `covered`: something else takes the
- * view's place, as another board in full view. `not-found`: it was deleted, or
- * cannot be told from another any more.
+ * shows another page of its artifact. `not-shown`: it is there and not drawn,
+ * as behind another board in full view or in a closed fold. `page-changed`: it
+ * has no id, and cannot be told from another since its page changed.
+ * `not-found`: it is gone.
  */
-export type CommentedAway = "another-page" | "covered" | "not-found";
+export type CommentedAway =
+  | "another-page"
+  | "not-shown"
+  | "page-changed"
+  | "not-found";
 
 export type CommentedWhere = CommentedPlace | CommentedAway;
 
@@ -56,7 +61,7 @@ function elementSurface(
     pane: () => pane.current,
     locate: (draft) => {
       const around = pane.current?.getBoundingClientRect();
-      if (around === undefined) return "covered";
+      if (around === undefined) return "not-shown";
       if (element?.isConnected === true) last = element.getBoundingClientRect();
       const { x, y, width, height } = last ?? draft.rect;
       const at = { x: x - around.x, y: y - around.y, width, height };

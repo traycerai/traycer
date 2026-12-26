@@ -23,6 +23,8 @@ export interface PlayProbe {
   readonly draftAnchor: () => unknown;
   readonly removeNote: (noteId: string) => void;
   readonly refuseNextCreate: () => void;
+  readonly removeBoardAFile: () => void;
+  readonly removeBoardAEntry: () => void;
   readonly addNote: (
     noteId: string,
     note: Readonly<Record<string, string | number>>,

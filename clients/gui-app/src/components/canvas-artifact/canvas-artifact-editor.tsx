@@ -1515,6 +1515,7 @@ function CanvasEditorSurface({
   );
   const commentedSurface = useCanvasCommentedSurface({
     snapshot,
+    drawnItems: drawn,
     nodes,
     page,
     stageRef,

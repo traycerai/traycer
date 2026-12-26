@@ -149,7 +149,7 @@ function entryPage(above: string): string {
 
 const PAGE_HTML = entryPage("");
 const DETAIL_HTML = pageDocument(
-  `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p><div id="tall"></div><p id="far" data-tid="far">Far down the detail page.</p>`,
+  `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p><div id="tall"></div><p id="far" data-tid="far">Far down the detail page.</p><div style="height:900px"></div>`,
 );
 
 interface ServedFile {

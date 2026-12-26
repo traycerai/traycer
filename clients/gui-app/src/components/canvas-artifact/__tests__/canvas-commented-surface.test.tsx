@@ -2,13 +2,14 @@
 // draws now, and where the box goes by it. What needs real layout is in
 // `browser-tests/canvas-comment-box.spec.ts`.
 import { cleanup, renderHook } from "@testing-library/react";
+import { useMemo } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { useBoxBesideSpot } from "@/components/comments/use-box-beside-spot";
 import { pendingDraft } from "@/lib/comments/__tests__/pending-comment-test-support";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import { useCanvasCommentedSurface } from "../canvas-commented-surface";
-import { noteFrame } from "../canvas-model";
+import { canvasDrawnItems, noteFrame } from "../canvas-model";
 import type { CanvasFlowNode } from "../canvas-node-context";
 import { NO_COMMENTED_PAGES, type CommentedInPage } from "../commented-in-page";
 import { textSelection } from "./canvas-edit-test-support";
@@ -27,14 +28,20 @@ interface Drawn {
   readonly nodes: readonly CanvasFlowNode[];
 }
 
-function surfaceOver(drawn: Drawn, inPage: CommentedInPage) {
+/** What the canvas draws of its layout, as its editor works that out. */
+function useDrawnItems(snapshot: CanvasLayoutSnapshot) {
+  return useMemo(() => canvasDrawnItems(snapshot, null), [snapshot]);
+}
+
+function surfaceOver(drawn: Drawn, inPage: CommentedInPage, page: string) {
   const stageRef = { current: null };
   return renderHook(
     ({ snapshot, nodes }: Drawn) =>
       useCanvasCommentedSurface({
         snapshot,
+        drawnItems: useDrawnItems(snapshot),
         nodes,
-        page: "",
+        page,
         stageRef,
         seen: SEEN,
         fullscreenBoard: null,
@@ -87,7 +94,8 @@ describe("a comment on an element that has changed shape", () => {
       // The page now has the element at `now`.
       const { result } = surfaceOver(
         { snapshot: layout({}, BOARD), nodes: [] },
-        { boxOf: () => now, subscribe: () => () => undefined },
+        { placeOf: () => now, subscribe: () => () => undefined },
+        "",
       );
 
       expect(result.current.locate(draft)).toMatchObject({
@@ -142,6 +150,7 @@ describe("a comment on a drawn item that has moved since the press", () => {
     const { result, rerender } = surfaceOver(
       { snapshot: itemSavedAt(PRESSED_AT), nodes: [] },
       NO_COMMENTED_PAGES,
+      "",
     );
     expect(result.current.locate(draft)).toMatchObject({
       pressed: draft.rect,
@@ -153,6 +162,28 @@ describe("a comment on a drawn item that has moved since the press", () => {
     expect(result.current.locate(draft)).toMatchObject(onItemAtItsNewPlace);
   });
 
+  // The canvas draws it there.
+  it("is on the first page for an item that names a page the canvas no longer has", () => {
+    const snapshot: CanvasLayoutSnapshot = {
+      ...layout({ n: { ...NOTE.n, ...PRESSED_AT, page: "removed" } }, {}),
+      pages: [
+        { id: "first", name: "First", pos: "a0" },
+        { id: "second", name: "Second", pos: "a1" },
+      ],
+    };
+    const draft = pressOnItem();
+    const { result } = surfaceOver(
+      { snapshot, nodes: [] },
+      NO_COMMENTED_PAGES,
+      "first",
+    );
+
+    expect(result.current.locate(draft)).toMatchObject({
+      pressed: draft.rect,
+      whole: wholeAt(PRESSED_AT),
+    });
+  });
+
   // A new surface would have the box choose its side again.
   it("is on the item where a drag has it, and says so without being made anew", () => {
     const draft = pressOnItem();
@@ -160,6 +191,7 @@ describe("a comment on a drawn item that has moved since the press", () => {
     const { result, rerender } = surfaceOver(
       { snapshot, nodes: [itemDrawnAt(PRESSED_AT)] },
       NO_COMMENTED_PAGES,
+      "",
     );
     const surface = result.current;
     expect(surface.locate(draft)).toMatchObject({
@@ -209,6 +241,7 @@ describe("the box of a comment whose page of the canvas is not shown", () => {
       (draft: AnchoredCommentDraft) => {
         const surface = useCanvasCommentedSurface({
           snapshot,
+          drawnItems: useDrawnItems(snapshot),
           nodes: [],
           page: "shown",
           stageRef,

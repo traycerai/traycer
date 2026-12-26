@@ -14,6 +14,7 @@ import {
   parseCanvasScroll,
   parseCanvasTextSelection,
   type CanvasBox,
+  type CanvasElementPlace,
   type CanvasElement,
   type CanvasElementLocator,
   type CanvasImageState,
@@ -704,11 +705,14 @@ export class SandboxBridgeHost {
     );
   }
 
-  /** Where the page draws an element, `null` also for one it does not draw. */
-  drawnElementBox(locator: CanvasElementLocator): Promise<CanvasBox | null> {
-    return this.canvasRequest("element-box", locator).then((result) =>
-      result?.drawn === true ? parseCanvasBox(result.box) : null,
-    );
+  /** `null` where the page gives no answer, which says nothing of the element. */
+  async elementPlace(
+    locator: CanvasElementLocator,
+  ): Promise<CanvasElementPlace | null> {
+    const result = await this.canvasRequest("element-box", locator);
+    if (result === null) return null;
+    if (result.box === null) return "not-there";
+    return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
   }
 
   revealElement(locator: CanvasElementLocator): Promise<boolean> {

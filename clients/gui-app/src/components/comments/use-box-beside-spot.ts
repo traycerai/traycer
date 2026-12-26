@@ -92,7 +92,7 @@ export function useBoxBesideSpot({
 }): void {
   const insets = useSafeAreaCollisionPadding();
   const locate = useEffectEvent((): CommentedWhere =>
-    draft === null ? "covered" : surface.locate(draft),
+    draft === null ? "not-shown" : surface.locate(draft),
   );
   const kept = useRef<{
     readonly press: Press;

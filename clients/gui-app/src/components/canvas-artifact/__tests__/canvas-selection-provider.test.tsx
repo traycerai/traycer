@@ -1641,8 +1641,8 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       });
     });
 
-    it("keeps it, without asking, on a pick at its place in its own pane after such a change", async () => {
-      const { first, draftId } = await writingOnElement(element("div.a"));
+    it("keeps its words, without asking, on a pick at its place in its own pane after such a change", async () => {
+      const { first } = await writingOnElement(element("div.a"));
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       serveChangedPage(first);
 
@@ -1650,7 +1650,6 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
       expect(confirm).not.toHaveBeenCalled();
       expect(openDraft()).toMatchObject({
-        draftId,
         tileId: "tile-first",
         content: WORDS,
         selection: { servedSha256: "sha-2" },
@@ -1690,24 +1689,71 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
     );
 
     // Only an element's own id says it is the same one after such a change.
-    it.each([
-      { commented: "with its own id", tid: "t-a", selected: "div.a" },
-      { commented: "without an id", tid: null, selected: null },
-    ])(
-      "selects $selected after Cancel once the page changed, for a comment on an element $commented",
-      async ({ tid, selected }) => {
-        const { first } = await writingOnElement({
-          ...element("div.a"),
-          tid,
-        });
-        vi.spyOn(window, "confirm").mockReturnValue(false);
-        serveChangedPage(first);
+    it("selects the commented element after Cancel once the page changed, for one with its own id", async () => {
+      const { first } = await writingOnElement({
+        ...element("div.a"),
+        tid: "t-a",
+      });
+      vi.spyOn(window, "confirm").mockReturnValue(false);
+      serveChangedPage(first);
 
-        await pickIn(first, { ...element("div.b"), marker: 2 });
+      await pickIn(first, { ...element("div.b"), marker: 2 });
 
-        expect(selectedSelector()).toBe(selected);
-      },
-    );
+      expect(selectedSelector()).toBe("div.a");
+    });
+
+    // As after a save the page refused: the next pick takes the words.
+    it("takes the words to another element picked once the page changed, without asking, for one without an id", async () => {
+      const { first } = await writingOnElement(element("div.a"));
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      serveChangedPage(first);
+
+      await pickIn(first, { ...element("div.b"), marker: 2 });
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(openDraft()).toMatchObject({
+        content: WORDS,
+        selection: { element: { selector: "div.b" } },
+      });
+      expect(selectedSelector()).toBe("div.b");
+    });
+
+    it("asks about another pick again once the page has its element again", async () => {
+      const { first } = await writingOnElement(element("div.a"));
+      vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
+      vi.spyOn(first.host, "elementPlace").mockResolvedValue(
+        element("div.a").box,
+      );
+      serveChangedPage(first);
+      expect(openDraft().selectAgain).toBe(true);
+
+      // The page as it was.
+      act(() => first.events().onServedSource?.(BOARD, SHA));
+      await settle();
+
+      expect(openDraft().selectAgain).toBeUndefined();
+    });
+
+    // Picked again, one that may be saved already would be saved twice.
+    it("does not ask for a new pick of a comment that may be saved already, as its page changes", async () => {
+      const { first, draftId } = await writingOnElement(element("div.a"));
+      act(() =>
+        useAnchoredDraftStore.getState().updateDraft(EPIC_ID, draftId, {
+          submission: {
+            epicId: EPIC_ID,
+            artifactId: openDraft().artifactId,
+            artifactType: "canvas",
+            content: openDraft().content ?? { type: "doc" },
+            quotedText: "",
+            anchor: { kind: "artifact" },
+          },
+        }),
+      );
+
+      serveChangedPage(first);
+
+      expect(openDraft().selectAgain).toBeUndefined();
+    });
 
     // Another artifact's view cannot tell whether someone changed the page the
     // comment is on, so only an id says which element it was. The commented

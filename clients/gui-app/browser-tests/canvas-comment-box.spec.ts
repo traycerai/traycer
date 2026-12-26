@@ -12,11 +12,13 @@ import {
 } from "./support/canvas-play.ts";
 import {
   ANOTHER_PAGE,
-  COVERED,
+  NOT_SHOWN,
   expectPointing,
   IN_VIEW,
   lineSays,
+  type LineSays,
   NOT_FOUND,
+  PAGE_CHANGED,
   recordNotices,
 } from "./support/comment-line.ts";
 import {
@@ -239,6 +241,28 @@ async function offElement(
   );
 }
 
+/**
+ * How far the box is from standing under the text of an element of board A,
+ * which may have no box of its own.
+ */
+async function offText(page: Page, selector: string): Promise<number> {
+  const box = await boxOf(commentBox(page));
+  const frame = await boxOf(page.locator(BOARD_A_FRAME));
+  const text = await board(page, "A")
+    .locator(selector)
+    .evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const { x, y, width, height } = range.getBoundingClientRect();
+      return { x, y, width, height, viewportWidth: innerWidth };
+    });
+  const scale = frame.width / text.viewportWidth;
+  return Math.max(
+    Math.abs(box.x - frame.x - text.x * scale),
+    Math.abs(box.y - frame.y - (text.y + text.height) * scale - GAP),
+  );
+}
+
 /** Scrolls board A's page in `within` to `top`, giving it room to if it has none. */
 async function scrollBoardA(
   within: Page | Locator,
@@ -256,10 +280,13 @@ async function scrollBoardA(
     }, top);
 }
 
-/** Takes the name out of board A's page, and answers how to put it back. */
-async function takeNameOut(page: Page): Promise<() => Promise<void>> {
+/** Takes an element out of board A's page, and answers how to put it back. */
+async function takeOut(
+  page: Page,
+  selector: string,
+): Promise<() => Promise<void>> {
   const removed = await board(page, "A")
-    .locator(NAME)
+    .locator(selector)
     .evaluateHandle((element) => {
       const { parentElement, nextSibling } = element;
       element.remove();
@@ -480,6 +507,48 @@ test.describe("the box beside what a comment is on", () => {
       await expect(zoom).not.toHaveText(before);
     });
 
+  // `display: contents` leaves an element no box, and its text stays on show.
+  // Not the name, whose text the fixture's pin covers.
+  for (const when of ["from the first press", "once it becomes so"] as const)
+    test(`stays under an element that has no box of its own, ${when}`, async ({
+      page,
+    }) => {
+      const token = '[data-tid="token"]';
+      await openCanvas(page, "");
+      const loseBox = (): Promise<void> =>
+        board(page, "A")
+          .locator(token)
+          .evaluate((element: HTMLElement) => {
+            element.style.display = "contents";
+          });
+      if (when === "from the first press") await loseBox();
+      await commentsToggle(page).click();
+      // The text's place: the element itself has none to ask for.
+      const text = await board(page, "A")
+        .locator(token)
+        .evaluate((element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const { x, y, width, height } = range.getBoundingClientRect();
+          return { x: x + width / 2, y: y + height / 2, pageWidth: innerWidth };
+        });
+      const frame = await boxOf(page.locator(BOARD_A_FRAME));
+      const scale = frame.width / text.pageWidth;
+      await page.mouse.click(
+        frame.x + text.x * scale,
+        frame.y + text.y * scale,
+      );
+      await writeWords(page);
+      await expect.poll(() => offText(page, token)).toBeLessThanOrEqual(1);
+      if (when === "once it becomes so") await loseBox();
+
+      // Past several of the looks the box takes at its page.
+      await page.waitForTimeout(1_000);
+
+      expect(await offText(page, token)).toBeLessThanOrEqual(1);
+      expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
+    });
+
   test("stays below an element that nears the bottom, and never jumps over it", async ({
     page,
   }) => {
@@ -675,7 +744,7 @@ test.describe("the box's label", () => {
     const shown = page.getByRole("button", { name: "Choose board" });
     await page.getByRole("button", { name: "Play B fullscreen" }).click();
     await expect(shown).toHaveText("B");
-    await expect.poll(() => lineSays(commentBox(page))).toEqual(COVERED);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
 
     await label(page).click();
 
@@ -758,8 +827,9 @@ test.describe("the box's label", () => {
   }) => {
     await openCanvas(page, "");
     // From the select tool, so that the pages menu is there.
-    const name = await pointOnBoard(page, "A", NAME);
-    await page.mouse.click(name.x, name.y);
+    // An element with no id, which a page written anew loses track of.
+    const at = await pointOnBoard(page, "A", "#unmarked");
+    await page.mouse.click(at.x, at.y);
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await writeWords(page);
     /** Where the line's text starts in it, and the size the line is. */
@@ -772,7 +842,7 @@ test.describe("the box's label", () => {
     };
     const inView = await shape();
 
-    const putBack = await takeNameOut(page);
+    const putBack = await takeOut(page, "#unmarked");
     await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_FOUND);
     expect(await shape()).toEqual(inView);
     await putBack();
@@ -795,7 +865,15 @@ test.describe("the box's label", () => {
     await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
 
     await page.getByRole("button", { name: "Play B fullscreen" }).click();
-    await expect.poll(() => lineSays(commentBox(page))).toEqual(COVERED);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+    expect(await shape()).toEqual(inView);
+    await label(page).click();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+    );
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(PAGE_CHANGED);
     expect(await shape()).toEqual(inView);
   });
 
@@ -848,9 +926,13 @@ test.describe("the box's label", () => {
 });
 
 test.describe("a comment on what can no longer be found", () => {
-  /** The box says so, and keeps its place, its words and the keyboard. */
-  async function expectNotFound(page: Page, at: Box): Promise<void> {
-    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_FOUND);
+  /** The box says `says`, and keeps its place, its words and the keyboard. */
+  async function expectKept(
+    page: Page,
+    at: Box,
+    says: LineSays,
+  ): Promise<void> {
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(says);
     const now = await boxOf(commentBox(page));
     expect([now.x, now.y]).toEqual([at.x, at.y]);
     await expect(field(page)).toHaveText(WORDS);
@@ -886,10 +968,10 @@ test.describe("a comment on what can no longer be found", () => {
     );
 
     await expect(sticky).toHaveCount(0);
-    await expectNotFound(page, before);
+    await expectKept(page, before, NOT_FOUND);
     await page.mouse.move(1200, 500);
     await pan(page, page, 60, 40);
-    await expectNotFound(page, before);
+    await expectKept(page, before, NOT_FOUND);
 
     await draw();
 
@@ -903,37 +985,97 @@ test.describe("a comment on what can no longer be found", () => {
       .toBeLessThanOrEqual(1);
   });
 
+  // Nothing is drawn of a board without its file, though the layout keeps it.
+  test("says so of a board whose file is gone, its box where it was, also after a pan", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const before = await boxOf(commentBox(page));
+
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.removeBoardAFile(),
+    );
+
+    await expect(page.locator(BOARD_A_FRAME)).toHaveCount(0);
+    await expectKept(page, before, NOT_FOUND);
+    // By board B, the one that is left.
+    const other = page.locator('iframe[title="B"]');
+    const from = await boxOf(other);
+    await page.mouse.move(1200, 500);
+    await wheelsDelivered(page, [{ deltaX: -60, deltaY: -40 }], 1);
+    await expect
+      .poll(async () => (await boxOf(other)).x - from.x)
+      .toBeCloseTo(60, 0);
+    await expectKept(page, before, NOT_FOUND);
+  });
+
   test("says so of an element taken out of its board, until it is put back", async ({
     page,
   }) => {
     await commentOnName(page, "");
     const before = await boxOf(commentBox(page));
 
-    const putBack = await takeNameOut(page);
+    const putBack = await takeOut(page, NAME);
 
-    await expectNotFound(page, before);
+    await expectKept(page, before, NOT_FOUND);
+    // What is gone has a mark of its own.
+    await expect(label(page).locator(".lucide-search-x")).toBeVisible();
 
     await putBack();
 
     await expectFound(page, NAME);
   });
 
-  test("says so of an element with no id once its board is written anew", async ({
+  // As after a save the page refused: what is picked next takes the words.
+  for (const next of [
+    { pick: "that element", selector: "#unmarked" },
+    { pick: "another element", selector: '[data-tid="token"]' },
+  ])
+    test(`says its page changed of an element with no id, and takes the words to ${next.pick}, picked then, with no question`, async ({
+      page,
+    }) => {
+      const asked: string[] = [];
+      page.on("dialog", (dialog) => {
+        asked.push(dialog.message());
+        void dialog.dismiss();
+      });
+      await openCanvas(page, "");
+      await commentsToggle(page).click();
+      const at = await pointOnBoard(page, "A", "#unmarked");
+      await page.mouse.click(at.x, at.y);
+      await writeWords(page);
+      const before = await boxOf(commentBox(page));
+      await page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+      );
+      await expect(board(page, "A").locator(NAME)).toHaveText("A2");
+      await expectKept(page, before, PAGE_CHANGED);
+
+      const again = await pointOnBoard(page, "A", next.selector);
+      await page.mouse.click(again.x, again.y);
+
+      await expectFound(page, next.selector);
+      await expect(field(page)).toHaveText(WORDS);
+      expect(asked).toEqual([]);
+    });
+
+  // The name is the last the line had: the layout has none for it any more.
+  test("keeps the name of a board that is gone with its entry", async ({
     page,
   }) => {
-    await openCanvas(page, "");
-    await commentsToggle(page).click();
-    const at = await pointOnBoard(page, "A", "#unmarked");
-    await page.mouse.click(at.x, at.y);
-    await writeWords(page);
-    const before = await boxOf(commentBox(page));
+    await commentOnName(page, "?teammate");
+    await expect(label(page)).toContainText("· A");
 
-    await page.evaluate(() =>
-      (window as ProbeWindow).__playProbe?.rewriteBoardA(),
-    );
+    await page.evaluate(() => {
+      const probe = (window as ProbeWindow).__playProbe;
+      probe?.removeBoardAFile();
+      probe?.removeBoardAEntry();
+    });
 
-    await expect(board(page, "A").locator(NAME)).toHaveText("A2");
-    await expectNotFound(page, before);
+    await expect(page.locator(BOARD_A_FRAME)).toHaveCount(0);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_FOUND);
+    await expect(label(page)).toContainText("· A");
+    await expect(label(page)).not.toContainText("boards/a.html");
   });
 
   test("finds an element with an id in a board written anew, and never says it cannot", async ({
@@ -951,6 +1093,36 @@ test.describe("a comment on what can no longer be found", () => {
     const frames = await stop();
     expect(frames.length).toBeGreaterThan(2);
     expect(frames.filter((says) => says !== "")).toEqual([]);
+  });
+
+  // A query to a page waits 5 s, and no answer says nothing of the element.
+  test("leaves line and box as they are while the page answers nothing", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const rest = await boxOf(commentBox(page));
+    const notices = await recordNotices(page);
+    const places = await recordFrames(page, BOARD_A_FRAME);
+
+    // The board's own script keeps it busy, past that wait.
+    await board(page, "A")
+      .locator("body")
+      .evaluate(() => {
+        setTimeout(() => {
+          const until = Date.now() + 8_000;
+          while (Date.now() < until);
+        }, 0);
+      });
+    await page.waitForTimeout(7_000);
+
+    const said = await notices();
+    const frames = await places();
+    // The app went on painting while the board was busy.
+    expect(said.length).toBeGreaterThan(100);
+    expect(said.filter((says) => says !== "")).toEqual([]);
+    expect(
+      frames.filter(({ box }) => box.x !== rest.x || box.y !== rest.y),
+    ).toEqual([]);
   });
 
   // Out of sight a page draws nothing, which says nothing of what is on it.
