@@ -274,6 +274,8 @@ const testState = vi.hoisted(() => ({
   bodySubmit: null as (() => void) | null,
   /** Whether the surface shows the composer as submitting, on its latest render. */
   bodySubmitting: false,
+  /** Whether SupplyingComposerBody shows Send as waiting on an attachment. */
+  bodyAttachmentPending: false,
   /** Whether the composer would let Send go, and the hint it shows when not. */
   bodyCanSubmit: false,
   bodyDisabledHint: null as string | null,
@@ -309,6 +311,7 @@ vi.mock("@/components/home/composer/composer-body", async () => {
     ComposerBody: (props: ComposerBodyProps) => {
       testState.bodySubmit = props.onSubmit;
       testState.bodySubmitting = props.isSubmitting;
+      testState.bodyAttachmentPending = props.attachmentPending;
       testState.bodyCanSubmit = props.canSubmit;
       testState.bodyDisabledHint = props.workspaceDisabledHint;
       testState.installEditor = () => {
@@ -1110,6 +1113,7 @@ afterEach(() => {
   testState.dismissSuggestion.mockClear();
   testState.bodySubmit = null;
   testState.bodyCanSubmit = false;
+  testState.bodyAttachmentPending = false;
   testState.bodyDisabledHint = null;
   testState.staged = false;
   testState.intercepts = 0;
@@ -2391,10 +2395,10 @@ describe("new-conversation modal's team send on the client that serves the task"
       } satisfies PlacementTargetShape;
       testState.placement.current = target;
       testState.editorContent = content;
-      const fixture = await createAttachmentAuthBinding(
-        Promise.resolve({ kind: "forbidden" }),
-        [remoteEntry(targetHostId, sandboxFacts("team-9"))],
-      );
+      const heldPost = deferred<TaskEnvironmentAttachmentResult>();
+      const fixture = await createAttachmentAuthBinding(heldPost.promise, [
+        remoteEntry(targetHostId, sandboxFacts("team-9")),
+      ]);
       useAuthStore.getState().setSignedIn(
         {
           userId: "modal-user",
@@ -2419,7 +2423,18 @@ describe("new-conversation modal's team send on the client that serves the task"
 
       await waitFor(() => {
         expect(fixture.authnCalls).toContainEqual(ATTACH_CALL);
+        expect(testState.bodyCanSubmit).toBe(false);
+        expect(testState.bodyAttachmentPending).toBe(true);
+      });
+
+      await act(async () => {
+        heldPost.resolve({ kind: "forbidden" });
+        await heldPost.promise;
+      });
+      await waitFor(() => {
         expect(testState.bodySubmitting).toBe(false);
+        expect(testState.bodyCanSubmit).toBe(true);
+        expect(testState.bodyAttachmentPending).toBe(false);
       });
       expect(rig.frames).toEqual(["epic.attachEnvironment"]);
       expect(fileCalls).toEqual([]);

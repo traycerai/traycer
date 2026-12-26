@@ -1413,16 +1413,16 @@ function newBotEditorClass(inTile: boolean): string {
   return inTile ? CHAT_EDITOR_CLASS : COMPOSER_EDITOR_CLASSNAME;
 }
 
-/** The composer, whose Send waits while a pressed Send's files upload. */
+/** Show Send as pending while attaching a computer or uploading files. */
 function SupplyingComposerBody({
-  supplyingFiles,
+  preparingSend,
   ...props
-}: ComposerBodyProps & { readonly supplyingFiles: boolean }): ReactNode {
+}: ComposerBodyProps & { readonly preparingSend: boolean }): ReactNode {
   return (
     <ComposerBody
       {...props}
-      canSubmit={supplyingFiles ? false : props.canSubmit}
-      attachmentPending={props.attachmentPending || supplyingFiles}
+      canSubmit={preparingSend ? false : props.canSubmit}
+      attachmentPending={props.attachmentPending || preparingSend}
     />
   );
 }
@@ -1477,9 +1477,9 @@ function ComputerNewConversationModalBody(
   // A ref, not state: it has to stop a second Enter at once from starting a
   // second create for the same draft.
   const draftImagePrepFlight = useRef(false);
-  // A press whose files are on their way to the computer. Only the Send button
-  // shows it: `canSubmit` stays as it is, as the press itself asks it again.
-  const [supplyingFiles, setSupplyingFiles] = useState(false);
+  // Only the button shows preparation. The press rechecks `canSubmit` before
+  // creating the chat, so that check must stay independent.
+  const [preparingSend, setPreparingSend] = useState(false);
   // Closing the dialog ends the upload of a Send that has not gone out.
   const supplyEndRef = useRef<AbortController | null>(null);
   useEffect(() => () => supplyEndRef.current?.abort(), []);
@@ -2906,10 +2906,12 @@ function ComputerNewConversationModalBody(
       ) => {
         if (placedHostOrTold() !== resolvedHostId) return false;
         draftImagePrepFlight.current = true;
+        setPreparingSend(true);
         const current = () =>
           !writePressEnded(press) && accountWriteLifetimeCurrent(lifetime);
         const attached = await attach(current).finally(() => {
           draftImagePrepFlight.current = false;
+          setPreparingSend(false);
         });
         if (!attached || !current()) return false;
         if (
@@ -2967,7 +2969,7 @@ function ComputerNewConversationModalBody(
         return;
       }
       draftImagePrepFlight.current = true;
-      setSupplyingFiles(messageFiles(captured).length > 0);
+      setPreparingSend(messageFiles(captured).length > 0);
       const supplyEnd = new AbortController();
       supplyEndRef.current = supplyEnd;
       const incarnation = editor.getEditorIncarnation();
@@ -3154,7 +3156,7 @@ function ComputerNewConversationModalBody(
           // is still inside the preparation, and the helper's own release would
           // land after a nested flight had claimed the latch.
           draftImagePrepFlight.current = false;
-          setSupplyingFiles(false);
+          setPreparingSend(false);
           if (!submitReentryRequested.current) {
             // Only when nothing is QUEUED. The tick below is delivered on a
             // macrotask, so between it and the layout effect a second chain can
@@ -3217,7 +3219,7 @@ function ComputerNewConversationModalBody(
       // received.
       submitTarget,
       setSubmitReentryTick,
-      setSupplyingFiles,
+      setPreparingSend,
       submitStagedSandbox,
       attachTarget,
       placedHostOrTold,
@@ -3240,7 +3242,7 @@ function ComputerNewConversationModalBody(
   // macrotask window queued. Unlike the composer's copy there is no
   // intermediate visible frame to suppress here: this surface's flight flag is
   // a ref (`draftImagePrepFlight`), so clearing it commits nothing,
-  // `supplyingFiles` changes only the Send button, and `isSubmitting` tracks
+  // `preparingSend` changes only the Send button, and `isSubmitting` tracks
   // the create mutation rather than the preparation.
   useLayoutEffect(() => {
     if (submitReentryTick === handledSubmitReentryTick.current) return;
@@ -3292,7 +3294,7 @@ function ComputerNewConversationModalBody(
     >
       {prestart.connection}
       <SupplyingComposerBody
-        supplyingFiles={supplyingFiles}
+        preparingSend={preparingSend}
         pickerStore={pickerStore}
         editorRef={editorRef}
         toolbarStore={toolbarStore}
