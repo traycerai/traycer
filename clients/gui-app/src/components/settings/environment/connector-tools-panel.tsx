@@ -2,6 +2,8 @@ import { useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
+import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -13,6 +15,8 @@ import {
   type EnvironmentMcpServer,
 } from "@/hooks/environment/team/use-mcp-servers";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
+import { useHostClient } from "@/lib/host";
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import type { McpListData } from "@/hooks/providers/native-response-map";
 import { useProvidersMcpList } from "@/hooks/providers/use-providers-mcp-list-query";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
@@ -102,13 +106,48 @@ export function ConnectorToolsPanel(
     </ToolsPanelFrame>
   );
   if (server.item === null) return unlisted;
-  const using = providersUsing(server, providers);
+  // The environment listing is shared. Ask Antigravity for it only when
+  // no provider with tool switches can supply it.
+  const enabled = providersUsing(server, providers);
+  const using = enabled.filter((id) => id !== "antigravity");
   return (
     <TeamViewingHostBinding unavailable={unlisted}>
-      <McpToolReads providers={using} lists={[]}>
-        {(lists) => <ListedTools {...props} using={using} lists={lists} />}
-      </McpToolReads>
+      {using.length === 0 && enabled.includes("antigravity") ? (
+        <AntigravityTools {...props} />
+      ) : (
+        <McpToolReads providers={using} lists={[]}>
+          {(lists) => <ListedTools {...props} using={using} lists={lists} />}
+        </McpToolReads>
+      )}
     </TeamViewingHostBinding>
+  );
+}
+
+function AntigravityTools(props: ConnectorToolsPanelProps): ReactNode {
+  const version = useHostNegotiatedMethodVersion(
+    useHostClient(),
+    "providers.list",
+  );
+  const supported =
+    version !== null &&
+    version !== false &&
+    negotiatedVersionMeetsRequirement(
+      version,
+      ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+    );
+  const list = useProvidersMcpList({
+    providerId: "antigravity",
+    scope: "global",
+    workspaceRoot: null,
+    account: "environment",
+    enabled: supported,
+  });
+  return (
+    <ListedTools
+      {...props}
+      using={["antigravity"]}
+      lists={supported ? [list] : []}
+    />
   );
 }
 
@@ -123,7 +162,7 @@ function McpToolReads(props: {
     providerId: providerId ?? "claude-code",
     scope: "global",
     workspaceRoot: null,
-    enabled: providerId !== undefined && providerId !== "antigravity",
+    enabled: providerId !== undefined,
   });
   if (providerId === undefined) return props.children(props.lists);
   return (
@@ -176,13 +215,12 @@ function ListedTools(
     setAdoptNext(false);
   }
   const unread = lists.filter((list) => list.isError);
-  // `isLoading`, not `isPending`: a read disabled on purpose (Antigravity's)
-  // with nothing cached stays pending for good.
   const reading = lists.some(
     (list) => list.isLoading || (list.isError && list.isFetching),
   );
   const enabled = enabledInDraft(groups, draft.value);
-  const editable = props.canEdit && groups.length > 0;
+  const showSwitches = !using.includes("antigravity");
+  const editable = showSwitches && props.canEdit && groups.length > 0;
   const save = (): void => {
     const { item } = baseline;
     if (source.kind !== "pool" || item === null || !dirty) return;
@@ -240,12 +278,14 @@ function ListedTools(
               className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 px-2.5 py-1.5"
             >
               <McpToolName name={group.name} />
-              <Switch
-                aria-label={`${props.name} ${group.name}`}
-                checked={draft.value[group.name]}
-                disabled={!props.canEdit || putItem.isPending}
-                onCheckedChange={(next) => draft.setTool(group.name, next)}
-              />
+              {showSwitches ? (
+                <Switch
+                  aria-label={`${props.name} ${group.name}`}
+                  checked={draft.value[group.name]}
+                  disabled={!props.canEdit || putItem.isPending}
+                  onCheckedChange={(next) => draft.setTool(group.name, next)}
+                />
+              ) : null}
             </div>
           ))}
         </div>

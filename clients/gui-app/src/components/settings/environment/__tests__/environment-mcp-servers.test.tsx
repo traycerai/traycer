@@ -640,15 +640,89 @@ describe("The MCP servers page", () => {
     expect(await screen.findByText("No tools listed yet")).toBeTruthy();
   });
 
-  it("stops the tools spinner once the enabled reads answer, though Antigravity's read is off, and saves a tool under its own provider", async () => {
+  it.each(["lists tools", "requires an account", "predates accounts"])(
+    "reads Antigravity-only tools without offering edits on a host that %s",
+    async (support) => {
+      negotiateMethods({
+        ...ALL_METHODS,
+        "providers.list": {
+          major: 10,
+          minor: support === "predates accounts" ? 7 : 16,
+        },
+      });
+      const responses = handlers({
+        servers: () => [
+          declaredServer({
+            serverId: "srv-1",
+            name: "github",
+            item: {
+              key: "github",
+              revision: 4,
+              toolToggles: {},
+              offFor: offFor(["codex"]),
+            },
+          }),
+        ],
+        providers: ["codex", "antigravity"],
+        hostServers: [hostMcpServer("github", ["search"])],
+      });
+      const list = responses["providers.list"];
+      if (!list) throw new Error("Missing provider listing fixture");
+      const requests: unknown[] = [];
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
+        ...responses,
+        "providers.list": (request) => {
+          if (request.native) requests.push(request.native);
+          if (request.native && support === "requires an account")
+            return {
+              providers: [],
+              native: {
+                ok: false,
+                code: "unsupported_action",
+                detail:
+                  "Select an Antigravity account to view or edit its settings.",
+              },
+            };
+          return list(request);
+        },
+      });
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+      await press("github", "Tools");
+      expect(
+        await screen.findByText(
+          support === "lists tools" ? "search" : "No tools listed yet",
+        ),
+      ).toBeTruthy();
+      expect(requests).toEqual(
+        support === "predates accounts"
+          ? []
+          : [
+              {
+                kind: "mcp",
+                providerId: "antigravity",
+                scope: "global",
+                workspaceRoot: null,
+                account: null,
+              },
+            ],
+      );
+      expect(screen.queryByText("Couldn't read the tools")).toBeNull();
+      const panel = within(screen.getByRole("group", { name: "Tools" }));
+      expect(panel.queryByRole("switch")).toBeNull();
+      expect(panel.queryByRole("button", { name: "Save changes" })).toBeNull();
+      expect(panel.queryByRole("button", { name: "Disable all" })).toBeNull();
+    },
+  );
+
+  it("uses the shared listing without an extra Antigravity read and saves a tool under its own provider", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
       handlers({
         servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
         hostServers: [],
-        // Antigravity sits between two enabled reads, so a result list that
-        // dropped its disabled read would hand OpenCode's tools to it.
+        // Filtering the read but keeping Antigravity in the provider list
+        // would give it OpenCode's tools.
         hostServersByProvider: {
           "claude-code": [hostMcpServer("github", ["search"])],
           opencode: [hostMcpServer("github", ["fetch"])],
