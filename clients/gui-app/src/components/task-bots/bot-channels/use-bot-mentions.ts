@@ -19,6 +19,7 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import type { ChatServices } from "@/hooks/bot-connectors/use-bot-chat-services";
 import { useBotServiceRereads } from "@/hooks/bot-connectors/use-bot-service-rereads";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
@@ -392,6 +393,17 @@ export function currentMentionRows(
     : [];
 }
 
+function linearStatusUnread(
+  client: QueryClient,
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+): boolean {
+  const status = client.getQueryState<ChatServices>(
+    botConnectorQueryKeys.chatServices(viewer, bot),
+  );
+  return status?.status === "error" || serviceUnread(status?.data, "linear");
+}
+
 function mentionNameWrites(
   names: MentionNames,
   unsaved: boolean,
@@ -579,6 +591,12 @@ export function useBotMentions(
         const saved = await Promise.all(
           sendable.map(async ({ change, write }) => {
             if (!mayEdit(change.identity)) return false;
+            if (
+              write.provider === "linear" &&
+              change.state !== "removed" &&
+              linearStatusUnread(client, viewer, bot)
+            )
+              return false;
             try {
               await sendBotConnectorRead(viewer, {
                 op: "mentions.update",

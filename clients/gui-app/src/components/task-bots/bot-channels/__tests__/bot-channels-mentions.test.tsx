@@ -201,6 +201,86 @@ async function openService(provider: string): Promise<HTMLElement> {
 }
 
 describe("one unread service in Channels", () => {
+  it("keeps a late name read from reopening Jira after Retry", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = alphaServer([]);
+    server.state.nameReadGate = gate.promise;
+    const user = userEvent.setup();
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(
+      within(await openService("Jira")).getByRole("button", {
+        name: "Edit mention name",
+      }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "mention-name.get")).toHaveLength(1),
+    );
+    server.state.mentions = [];
+    server.state.mentionsFailed = ["jira"];
+    await act(() =>
+      queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("mentions"),
+      }),
+    );
+    await screen.findByText("Couldn't load Jira.");
+    server.state.mentions = [ALPHA_CHOICE];
+    server.state.mentionsFailed = [];
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("switch", { name: "Jira" });
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
+    expect(pendingFields()).toBe("");
+  });
+
+  it.each(["accepted", "refused"])(
+    "ignores a late %s check after retrying Jira",
+    async (result) => {
+      const gate = Promise.withResolvers<void>();
+      const server = alphaServer([]);
+      server.state.chatMentions = [chatMention("teams")];
+      server.state.nameCheckGate = gate.promise;
+      if (result === "refused")
+        server.state.mentionNameCheckFailureByInstall["account-a"] = {
+          kind: "mention_taken",
+        };
+      const user = userEvent.setup();
+      const { queryClient } = mount(server, EDITABLE);
+      await sectionLoaded();
+      await typeAlphaName(user, await openService("Jira"), "Another reviewer");
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(opsOf(server, "mention-name.check")).toHaveLength(1),
+      );
+      server.state.mentions = [];
+      server.state.mentionsFailed = ["jira"];
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByText("Couldn't load Jira.");
+      server.state.mentions = [ALPHA_CHOICE];
+      server.state.mentionsFailed = [];
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByRole("switch", { name: "Jira" });
+      await user.click(screen.getByRole("switch", { name: "Teams" }));
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(opsOf(server, "mentions.update")).toHaveLength(1),
+      );
+      expect(opsOf(server, "mention-name.update")).toEqual([]);
+      await screen.findByText("Mention name:false,Channels:true");
+      expect(pendingFields()).toBe("");
+    },
+  );
+
   it.each(["switch", "open name", "accepted name"])(
     "retires a Jira %s once and saves Teams",
     async (edit) => {

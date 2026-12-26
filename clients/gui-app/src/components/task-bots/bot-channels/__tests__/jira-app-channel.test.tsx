@@ -847,6 +847,33 @@ describe("someone who can't edit the bot", () => {
 });
 
 describe("a bot on today's Jira connection", () => {
+  it("retries the shared Jira mention while installing the own app", async () => {
+    const server = serverFor(worldAt("none"));
+    sharedConnection(server, true);
+    const { queryClient } = mount(server, EDITABLE);
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Give it its own name" }),
+    );
+    await screen.findByText(INSTALL);
+    await screen.findByRole("switch", { name: "Jira" });
+    server.state.mentions = [];
+    server.state.mentionsFailed = ["jira"];
+    await act(() => queryClient.invalidateQueries());
+    await waitFor(() =>
+      expect(screen.queryByRole("switch", { name: "Jira" })).toBeNull(),
+    );
+    expect(screen.getByText(INSTALL)).toBeTruthy();
+    expect(screen.getByText("Couldn't load Jira.")).toBeTruthy();
+    const own = opsOf(server, "jira-app.get").length;
+    sharedConnection(server, true);
+    server.state.mentionsFailed = [];
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("switch", { name: "Jira" });
+    expect(opsOf(server, "jira-app.get")).toHaveLength(own);
+    expect(screen.getByText(INSTALL)).toBeTruthy();
+  });
+
   it("keeps that row until its own name is connected", async () => {
     const world = worldAt("none");
     const server = serverFor(world);

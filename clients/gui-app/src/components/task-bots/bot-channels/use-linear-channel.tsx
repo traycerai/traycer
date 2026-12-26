@@ -39,7 +39,12 @@ export function useLinearChannel(
     if (unread) void services.refetch();
     mentions.retryService("linear");
   };
-  if (mentions.unread("linear") || (unread && linear && !linear.answers))
+  if (
+    mentions.unread("linear") ||
+    (unread &&
+      linear &&
+      (!linear.answers || linear.choice?.state === "removed"))
+  )
     return {
       provider: "linear",
       row: (
