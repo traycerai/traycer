@@ -5,6 +5,7 @@ const VIEWPORT_HEIGHT_PX = 700;
 const VIEWPORT_WIDTH_PX = 800;
 export const ITEM_HEIGHT_PX = 90;
 const SPACER_HEIGHT_PX = 40;
+const DAY_HEADING_HEIGHT_PX = 42;
 const LARGE_CONTENT_ROW_COUNT = 400;
 const BROWSER_FRAME_MS = 16;
 
@@ -164,6 +165,9 @@ function isEmptyBlock(element: HTMLElement): boolean {
 }
 
 function heightFor(element: HTMLElement): number {
+  // The day label is one line (16px) plus its top and bottom padding.
+  if (element.hasAttribute("data-courier-day-heading"))
+    return DAY_HEADING_HEIGHT_PX;
   // An empty block anchor is display:none in the browser. Giving it a
   // viewport-sized box makes the reading line select a block from another part.
   if (element.classList.contains("empty:hidden") && !element.hasChildNodes()) {
@@ -180,7 +184,9 @@ function heightFor(element: HTMLElement): number {
       const override = messageRowHeightOverrides.get(messageId);
       if (override !== undefined) return override;
     }
-    return ITEM_HEIGHT_PX;
+    return itemShell.querySelector("[data-courier-day-heading]")
+      ? ITEM_HEIGHT_PX + DAY_HEADING_HEIGHT_PX
+      : ITEM_HEIGHT_PX;
   }
   if (isSpacerShell(element)) {
     return SPACER_HEIGHT_PX;
@@ -201,6 +207,15 @@ function topFor(element: HTMLElement): number {
   const rows = container?.parentElement;
   if (!container || !rows || listItemShellFor(container) === null) return 0;
   let top = Number.parseFloat(container.style.top) || 0;
+  // The message and its reading anchor start below the day label.
+  const row = element.closest("[data-row-key]");
+  if (
+    row &&
+    row !== element &&
+    !element.hasAttribute("data-courier-day-heading") &&
+    row.firstElementChild?.hasAttribute("data-courier-day-heading")
+  )
+    top += DAY_HEADING_HEIGHT_PX;
   let above = rows.previousElementSibling;
   while (above instanceof HTMLElement) {
     if (isSpacerShell(above)) top += SPACER_HEIGHT_PX;
