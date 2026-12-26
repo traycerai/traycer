@@ -54,6 +54,18 @@ export interface StripGroupSays {
 
 const SAYS_NOTHING: StripGroupSays = { needsYou: 0, failed: 0, working: false };
 
+/**
+ * How many of a task's counted failures `rows` show: its failure count is of
+ * its bots and threads alone, so an artifact chat's failed row takes none.
+ */
+export function failuresSaidBy(rows: ReadonlyArray<StripGroupRow>): number {
+  return rows.filter(
+    (row) =>
+      row.agent.marks.failed &&
+      (row.agent.titleKind === "bot" || row.agent.titleKind === "thread"),
+  ).length;
+}
+
 /** What a task's row still says once the rows under it have spoken; `null` group says nothing. */
 export function stripGroupSays(group: StripTaskGroup | null): StripGroupSays {
   return group?.says ?? SAYS_NOTHING;
@@ -257,7 +269,7 @@ export function useStripTaskGroup(
     }
     return {
       needsYou: waiting.size,
-      failed: shown.filter((r) => r.agent.marks.failed).length,
+      failed: failuresSaidBy(shown),
       working:
         expanded &&
         !unlistedWork &&

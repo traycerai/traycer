@@ -570,4 +570,32 @@ describe("useStripTaskGroup", () => {
     expect(result.current?.rows.map(({ agent }) => agent.id)).toEqual(["bot"]);
     expect(result.current?.says.needsYou).toBe(1);
   });
+
+  it("says a bot row's failure, not an artifact chat row's, which the task does not count", () => {
+    warmEpic("epic-artifact-chat-failed", [
+      chatProjection("bot", { title: "Builder", updatedAt: 20 }),
+      chatProjection("artifact-chat", {
+        parentId: "artifact-1",
+        parentKind: "artifact",
+        updatedAt: 10,
+      }),
+      chatProjection("worker", { parentId: "artifact-chat" }),
+    ]);
+
+    const { result } = renderGroup("epic-artifact-chat-failed", [], {
+      bot: { ...NO_FLAGS, unreadFailure: true },
+      worker: { ...NO_FLAGS, unreadFailure: true },
+    });
+
+    expect(
+      result.current?.rows.map(({ agent }) => ({
+        id: agent.id,
+        failed: agent.marks.failed,
+      })),
+    ).toEqual([
+      { id: "bot", failed: true },
+      { id: "artifact-chat", failed: true },
+    ]);
+    expect(result.current?.says.failed).toBe(1);
+  });
 });

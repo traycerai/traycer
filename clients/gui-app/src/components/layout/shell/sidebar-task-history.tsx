@@ -30,6 +30,7 @@ import { StripAgentGroup } from "@/components/layout/tabs/side-strip/strip-agent
 import { LiveAgentsListedContext } from "@/components/layout/tabs/side-strip/strip-agents-mode";
 import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
 import {
+  failuresSaidBy,
   readingLeft,
   stripGroupSays,
   stripTaskRowId,
@@ -904,7 +905,7 @@ function useOpenTaskAgents(
       disclosure: null,
       says: {
         needsYou: group.says.needsYou,
-        failed: waiting.filter((row) => row.agent.marks.failed).length,
+        failed: failuresSaidBy(waiting),
         working: false,
       },
     };
