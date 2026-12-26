@@ -1350,6 +1350,25 @@ test.describe("the focus on a notice as it changes", () => {
     await change(page, "Ask for messages around a time");
   }
 
+  for (const { next, comes } of [
+    { next: "Start loading", comes: "a line that fits" },
+    { next: "Hold the messages", comes: "no notice" },
+  ]) {
+    test(`goes to what a graph without agents says, as ${comes} takes the button's place`, async ({
+      page,
+    }) => {
+      const unavailable = "Messages can't be loaded right now.";
+      await openPage(page, "width=150&height=240&empty");
+      await change(page, "Make unavailable");
+      await tabTo(page, words(page, unavailable));
+
+      await change(page, next);
+
+      await expect(words(page, unavailable)).toHaveCount(0);
+      await expect(page.getByTestId("comm-graph-empty")).toBeFocused();
+    });
+  }
+
   test("stays on the same button as what it says changes", async ({ page }) => {
     await openCut(page, "");
     await change(page, "Start loading");

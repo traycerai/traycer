@@ -2,6 +2,8 @@ const NOTICE_BUTTON = "[data-comm-graph-notice] button";
 /** The control of either canvas that is always there. */
 const PRESSED_VIEW_MODE = '[data-comm-graph-view-modes] [aria-pressed="true"]';
 const CLOSE_BUTTON = "[data-comm-graph-panel-close]";
+/** What a graph without agents says, in the place of a canvas with controls. */
+const EMPTY = "[data-comm-graph-empty]";
 
 export function isHidden(element: Element): boolean {
   const { display, visibility } = getComputedStyle(element);
@@ -16,7 +18,7 @@ export function graphTileOf(element: Element): Element | null {
 /**
  * Focuses the first control of a graph's tile that is there and in view: one of
  * `preferred`, or else the pressed view mode, or, where a detail panel covers
- * that, the panel's Close.
+ * that, the panel's Close. A graph without agents has none of them.
  */
 export function focusInGraph(
   tile: Element | null,
@@ -27,6 +29,7 @@ export function focusInGraph(
     ...preferred,
     tile.querySelector(PRESSED_VIEW_MODE),
     tile.querySelector(CLOSE_BUTTON),
+    tile.querySelector(EMPTY),
   ].find(
     (control) => control !== null && control.isConnected && !isHidden(control),
   );

@@ -261,7 +261,7 @@ const EMPTY_COMM_GRAPH_FIND_RENDERER: CommGraphFindRenderer = {
   clear: () => undefined,
 };
 
-function EmptyCommGraph(props: {
+export function EmptyCommGraph(props: {
   readonly tileInstanceId: string;
   readonly notice: ReactNode;
 }) {
@@ -278,7 +278,12 @@ function EmptyCommGraph(props: {
   return (
     <CommGraphNoticeFrame notice={props.notice}>
       <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
-        <p data-testid="comm-graph-empty">
+        <p
+          data-testid="comm-graph-empty"
+          data-comm-graph-empty=""
+          tabIndex={-1}
+          className="outline-hidden"
+        >
           No agents in this task yet. The communication graph fills in as agents
           are created and start talking to each other.
         </p>
