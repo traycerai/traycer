@@ -102,11 +102,15 @@ function PoolEnvironmentArmScope(): null {
     terminals,
     viewerId,
   ]);
-  const chatsPending =
+  const pending =
     authorized &&
     viewerId !== null &&
     ((hasTeams && environmentData === undefined && environments.isFetching) ||
       (scope !== null && chats === "unknown"));
+  const chatsPending =
+    pending && chats === "supported" && environments.failureCount === 0
+      ? "directory"
+      : pending;
   useEffect(() => {
     publishEnvironmentArmScope(scope, chatsPending);
   }, [scope, chatsPending]);

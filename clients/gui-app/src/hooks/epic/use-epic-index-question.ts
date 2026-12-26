@@ -256,6 +256,17 @@ export interface UseEpicIndexQuestionArgs<
 export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   args: UseEpicIndexQuestionArgs<Method>,
 ): SingleHostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>> {
+  return useEpicIndexQuestionWithRecovery(args).result;
+}
+
+export function useEpicIndexQuestionWithRecovery<
+  Method extends EpicIndexQuestionMethod,
+>(
+  args: UseEpicIndexQuestionArgs<Method>,
+): {
+  result: SingleHostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>>;
+  recovering: boolean;
+} {
   const { session, client, method, params, passIsCurrent } = args;
   const interactive = method === "epic.index.canExportSelection";
   const confirmation = useEpicIndexConfirmation(session);
@@ -373,7 +384,18 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
     queryClient,
     refetch,
   ]);
-  return result;
+  // A cached loading answer is briefly idle before the effect above makes
+  // the one recovery ask. It is terminal only once that ask has been spent.
+  const entry = queryClient.getQueryCache().get(entryHash);
+  const recovering =
+    !interactive &&
+    isEnabled &&
+    fetchStatus === "idle" &&
+    isLoadingAnswer(data) &&
+    entry !== undefined &&
+    isLoadingAnswer(entry.state.data) &&
+    epicIndexQuestionMayAsk(entry);
+  return { result, recovering };
 }
 
 /**

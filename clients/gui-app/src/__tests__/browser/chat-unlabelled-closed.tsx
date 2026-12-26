@@ -1,9 +1,16 @@
+import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
+import { FirstLanding } from "@/components/epic-canvas/first-landing";
+import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
+import { routerAdapterFor } from "@/lib/keybindings/router-adapter";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import {
   legacyProfile,
   providerState,
 } from "@/components/providers/__tests__/profile-pin-fixtures";
+import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
@@ -120,8 +127,10 @@ interface UnlabelledClosedDriver {
 
 declare global {
   interface Window {
+    __answerRecords?: (empty: boolean) => void;
     __taskReady?: () => void;
     __mountTask?: () => void;
+    __activateHistoryTask?: (active: boolean) => void;
     __counts?: () => number[];
     __giveHandle?: () => void;
     __rejectSave?: () => () => (string | number | null)[];
@@ -529,7 +538,8 @@ function listChat(chatKind: "bot" | "thread" | null, revision: number): void {
     null,
   );
 }
-listChat(restoring ? "bot" : null, 1);
+const landing = options.has("landing");
+if (!landing) listChat(restoring ? "bot" : null, 1);
 if (restoring) {
   emitAccessState({
     chatRole: { kind: "bot" },
@@ -890,9 +900,73 @@ if (options.has("shell")) {
         activeItemId: "side",
       });
   }
+  if (landing) {
+    if (options.has("rail")) {
+      const rail = document.createElement("div");
+      rail.dataset.tabId = tabId;
+      rail.dataset.testid = "landing-rail";
+      document.body.append(rail);
+      useMobileHeaderStore.getState().setRailSlot(rail);
+    }
+    useEpicCanvasStore.setState({ canvasByTabId: {} });
+    if (options.has("seed") || options.has("closed"))
+      useEpicCanvasStore.getState().ensureEmptyPaneInTab(tabId);
+    if (options.has("closed"))
+      useEpicCanvasStore.getState().retireSeededOpenerPane(tabId);
+    SESSION.store.setState({
+      chatRecordListAuthoritative: false,
+      chatRecordListReaders: 1,
+    });
+    window.__answerRecords = (empty) => {
+      if (options.has("reload")) {
+        SESSION.store.setState({
+          snapshotLoaded: false,
+          reloading: true,
+          permissionRole: "editor",
+        });
+        return;
+      }
+      if (options.has("projected")) {
+        listChat("bot", 1);
+        SESSION.store.setState({
+          chatRecordListFailed: true,
+          lastFocusedArtifactId: CHAT_ID,
+          chatRecordListReaders: 0,
+          chatRecordListAuthoritative: false,
+        });
+        return;
+      }
+      if (options.has("failed")) {
+        SESSION.store.setState({
+          chatRecordListFailed: true,
+          chatRecordListReaders: 0,
+        });
+        return;
+      }
+      if (!empty) listChat("bot", 1);
+      SESSION.store.setState({ chatRecordListAuthoritative: true });
+    };
+  }
   SESSION.store.setState({ snapshotLoaded: false });
   window.__taskReady = () => SESSION.store.setState({ snapshotLoaded: true });
 }
+function LandingRoute() {
+  useEpicRouteSynchronization({
+    epicId: EPIC_ID,
+    tabId,
+    focusedAt: undefined,
+    focusArtifactId: undefined,
+    focusAgentPublicId: undefined,
+    focusThreadId: undefined,
+    focusPaneId: options.has("closed")
+      ? (useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId ??
+        undefined)
+      : undefined,
+    focusTileInstanceId: undefined,
+  });
+  return null;
+}
+
 function FirstTask() {
   const [client] = useState(() =>
     createFixtureSessionHostClient({
@@ -906,8 +980,10 @@ function FirstTask() {
     !options.has("firstOpen") && !options.has("arm"),
   );
   const [ready, giveHandle] = useState(!options.has("arm"));
+  const [active, activate] = useState(!options.has("history"));
   useLayoutEffect(() => {
     window.__mountTask = () => setOpen(true);
+    window.__activateHistoryTask = activate;
     window.__giveHandle = () => {
       getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
       giveHandle(true);
@@ -925,14 +1001,27 @@ function FirstTask() {
         <EpicViewTabContext value={tabId}>
           <RootDndProvider>
             <div className="flex h-safe-dvh w-full">
-              <EpicShell epicId={EPIC_ID} tabId={tabId} />
+              {landing ? (
+                <EpicSurfaceActiveContext value={active}>
+                  <FirstLanding epicId={EPIC_ID} tabId={tabId}>
+                    <EpicShell epicId={EPIC_ID} tabId={tabId} />
+                    {active && ready ? <LandingRoute /> : null}
+                  </FirstLanding>
+                </EpicSurfaceActiveContext>
+              ) : (
+                <EpicShell epicId={EPIC_ID} tabId={tabId} />
+              )}
               <StableTileSurfaceHost
                 renderRecordBody={({ identity }) =>
-                  identity.instanceId !== node.instanceId ? (
+                  !landing && identity.instanceId !== node.instanceId ? (
                     <div>Other pane</div>
                   ) : (
                     <ChatTile
-                      node={node}
+                      node={
+                        landing
+                          ? { ...node, instanceId: identity.instanceId }
+                          : node
+                      }
                       viewTabId={tabId}
                       tileId="pane"
                       isActive
@@ -968,7 +1057,11 @@ const rootRoute = createRootRoute({
                   <EpicSessionContext value={SESSION}>
                     <TabHostProvider hostId={HOST_ID}>
                       {options.has("shell") ? (
-                        <FirstTask />
+                        <CommandPaletteRouterContext
+                          value={routerAdapterFor(router)}
+                        >
+                          <FirstTask />
+                        </CommandPaletteRouterContext>
                       ) : (
                         <RestoredPane>
                           <div className="relative flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
@@ -1000,7 +1093,9 @@ const indexRoute = createRoute({
 });
 const router = createRouter({
   routeTree: rootRoute.addChildren([indexRoute]),
-  history: createMemoryHistory({ initialEntries: ["/"] }),
+  history: landing
+    ? createPersistentMemoryHistory("/", null)
+    : createMemoryHistory({ initialEntries: ["/"] }),
 });
 createRoot(container).render(<RouterProvider router={router} />);
 

@@ -1,3 +1,4 @@
+import { useLandingHeader } from "../first-landing-state";
 import { useMergedActivePane } from "./merged-active-selection";
 import { resolveMergedActiveSelection } from "./merged-active-selection";
 import { FirstChatControls, FirstChatPane } from "../first-chat-wait";
@@ -612,6 +613,7 @@ export const TabGroupView = memo(function TabGroupView(
     return explicit ?? tabs[0];
   }, [pane.activeTabId, pane.tabInstanceIds, tabs]);
 
+  const headerProps = useLandingHeader(activeTab?.instanceId, readOnly);
   return (
     <div className="relative h-full min-h-0 w-full bg-canvas">
       <PaneActivationFocusIntentContext.Provider
@@ -642,7 +644,7 @@ export const TabGroupView = memo(function TabGroupView(
               </div>
             ) : null}
             {showTabStrip ? (
-              <div inert={readOnly}>
+              <div {...headerProps}>
                 <TabStrip
                   epicId={epicId}
                   tabId={tabId}
@@ -1065,6 +1067,7 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
     ],
   );
 
+  const headerProps = useLandingHeader(activeTab?.instanceId, readOnly);
   return (
     <div className="relative h-full min-h-0 w-full bg-canvas">
       <PaneActivationFocusIntentContext.Provider
@@ -1083,7 +1086,7 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
             onPointerDownCapture={paneActivation.onPointerDownCapture}
             onPointerCancelCapture={paneActivation.onPointerCancelCapture}
           >
-            <div inert={readOnly}>
+            <div {...headerProps}>
               <TabStrip
                 epicId={epicId}
                 tabId={tabId}

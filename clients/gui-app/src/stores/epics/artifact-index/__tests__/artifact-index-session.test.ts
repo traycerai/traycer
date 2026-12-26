@@ -1,3 +1,4 @@
+import { awaitingLandingIndex } from "../use-artifact-index-root-total";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EPIC_INDEX_MAX_LEVELS,
@@ -808,6 +809,45 @@ describe("artifact index session: coverage", () => {
         reason: { reason: "budget", budget: "levels" },
       });
     }
+
+    it("keeps the first visit pending until admission and its one immediate rewatch are spent", () => {
+      const r = openRig(rootEntries(1));
+      r.lane.mode = "queued";
+      r.session.holdLevel(
+        levelKey({ kind: "root" }, { field: "updated", direction: "desc" }),
+      );
+      const pending = () =>
+        awaitingLandingIndex(r.session.store.getState(), null);
+      expect(pending()).toBe(true);
+      r.settle();
+      expect(pending()).toBe(true);
+      refuseLatestWatch(r);
+      expect(pending()).toBe(true);
+      r.settle();
+      refuseLatestWatch(r);
+      expect(pending()).toBe(false);
+    });
+
+    it("waits for a new remembered pin with the root known, only until its budget decision", () => {
+      const r = openRig(rootEntries(1));
+      r.session.holdLevel(
+        levelKey({ kind: "root" }, { field: "updated", direction: "desc" }),
+      );
+      for (let i = 0; i < EPIC_INDEX_MAX_PINS; i++)
+        r.session.acquirePin("other-" + i, "row");
+      r.settle();
+      expect(awaitingLandingIndex(r.session.store.getState(), null)).toBe(
+        false,
+      );
+      r.session.acquirePin("remembered", "row");
+      expect(
+        awaitingLandingIndex(r.session.store.getState(), "remembered"),
+      ).toBe(true);
+      r.settle();
+      expect(
+        awaitingLandingIndex(r.session.store.getState(), "remembered"),
+      ).toBe(false);
+    });
 
     it("is covered again once, and then waits", () => {
       const r = openRig(rootEntries(3));
@@ -1680,6 +1720,49 @@ describe("artifact index session: the outbound plan during a hold", () => {
       }),
     ]);
   });
+
+  it.each(["continued", "replaced"] as const)(
+    "settles remembered-row acquisition when a held subscription is %s",
+    (subscription) => {
+      const r = openRig(rootEntries(2));
+      r.session.holdLevel(
+        levelKey({ kind: "root" }, { field: "updated", direction: "desc" }),
+      );
+      r.settle();
+      const lane = r.lane.session;
+      const before = [...lane.sentFrames];
+      const pin = (id: string) => indexPinOf(r.session.store.getState(), id);
+      const pending = () => {
+        const row = artifactPinView(pin("a00000"), "row");
+        return awaitingLandingIndex(
+          r.session.store.getState(),
+          row.state === "pending" ? "a00000" : null,
+        );
+      };
+
+      r.lane.setIndexConfirmed(false);
+      r.session.acquirePin("a00000", "row");
+      const release = r.session.acquirePin("a00001", "row");
+      r.settle();
+      expect(pin("a00000")).toMatchObject({ acquiring: true, grade: null });
+      expect(pin("a00001")?.acquiring).toBe(true);
+      expect(pending()).toBe(true);
+      release();
+      r.settle();
+      expect(lane.sentFrames).toEqual(before);
+
+      if (subscription === "replaced") lane.drop();
+      r.lane.setIndexConfirmed(true);
+      if (subscription === "replaced") lane.connect();
+      r.settle();
+
+      expect(pinIds(r)).toEqual(["a00000"]);
+      expect(pin("a00001")).toBeNull();
+      expect(pin("a00000")?.acquiring).toBeFalsy();
+      expect(artifactPinView(pin("a00000"), "row").state).toBe("live");
+      expect(pending()).toBe(false);
+    },
+  );
 
   it("declares only the current coverage after the held subscription is replaced", () => {
     const r = openRig(rootEntries(5));

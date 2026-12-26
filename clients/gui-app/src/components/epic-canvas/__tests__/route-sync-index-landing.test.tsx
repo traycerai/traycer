@@ -10,6 +10,7 @@
  * router, the cloud chat list and the record selectors are stubbed at their
  * hook boundary.
  */
+import { FirstLandingContext } from "../first-landing-state";
 import {
   act,
   cleanup,
@@ -316,6 +317,53 @@ describe("where a task read through the index lane lands", () => {
     __resetTabNavigationControllerForTesting();
     __resetTabSyncCoordinatorForTesting();
   });
+
+  it("keeps the first picture through the one recovery ask, then releases it", async () => {
+    const finish = vi.fn();
+    const artifact = entryOf("spec-first", { title: "First spec" }).artifact;
+    rig.lane.upsert([entryOf("spec-first", { title: "First spec" })]);
+    const initial = rig.questions.holdNext("firstOpenable");
+    const recovery = rig.questions.holdNext("firstOpenable");
+    render(
+      <FirstLandingContext value={finish}>
+        <WhenSessionOpen intent={intent({})} />
+      </FirstLandingContext>,
+      { wrapper: rig.Wrapper },
+    );
+    await settle(0);
+    await settle(0);
+    expect(firstOpenableCount()).toBe(1);
+    expect(finish).not.toHaveBeenCalled();
+    initial.release({ kind: "unavailable", reason: "loading" });
+    await settle(0);
+    await settle(100);
+    expect(firstOpenableCount()).toBe(2);
+    expect(finish).not.toHaveBeenCalled();
+    recovery.release({ kind: "answer", artifact });
+    await settle(100);
+    expect(openIds()).toEqual(["spec-first"]);
+    expect(finish).toHaveBeenCalled();
+  });
+
+  it.each(["loading", "notOpen"] as const)(
+    "releases the first picture on an exhausted %s answer",
+    async (reason) => {
+      const finish = vi.fn();
+      rig.lane.upsert([entryOf("spec-first", { title: "First spec" })]);
+      rig.questions.answer("firstOpenable", { kind: "unavailable", reason });
+      render(
+        <FirstLandingContext value={finish}>
+          <WhenSessionOpen intent={intent({})} />
+        </FirstLandingContext>,
+        { wrapper: rig.Wrapper },
+      );
+      await settle(0);
+      await settle(100);
+      expect(firstOpenableCount()).toBe(reason === "loading" ? 2 : 1);
+      expect(finish).toHaveBeenCalled();
+      expect(openIds()).toEqual([]);
+    },
+  );
 
   it("opens the first openable artifact of a task with no chats, asking only once the root total is known", async () => {
     rig.lane.upsert([entryOf("spec-first", { title: "First spec" })]);

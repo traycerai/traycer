@@ -2340,13 +2340,17 @@ function ComputerLandingComposer(
       const pressedAt = sandboxTimingNow();
       const run = async (): Promise<boolean> => {
         try {
-          const ownerResolution = actions.resolveOwnerForCreate(owner);
-          const resolvedOwner =
-            ownerResolution instanceof Promise
-              ? await ownerResolution
-              : ownerResolution;
           if (!stillCurrent()) return false;
-          const signedOut = await stagedSignInCheck.beforeSend(staged);
+          // The stage names the payer independently of the computer's owner.
+          let resolvedOwner = actions.resolveOwnerForCreate(owner);
+          const signInCheck = stagedSignInCheck.beforeSend(staged);
+          if (resolvedOwner instanceof Promise) {
+            // A superseded owner can end the press before we await the check.
+            void signInCheck.catch(() => undefined);
+            resolvedOwner = await resolvedOwner;
+            if (!stillCurrent()) return false;
+          }
+          const signedOut = await signInCheck;
           if (!stillCurrent()) return false;
           if (signedOut !== null) {
             raiseSendRefusal();
