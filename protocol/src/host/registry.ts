@@ -853,6 +853,7 @@ import {
   draftsSubscribeChangesV10,
 } from "@traycer/protocol/host/drafts/for-host";
 import {
+  chatUnreadRepliesV10,
   chatLocateRowUpgradeV10ToV11,
   chatLocateRowV10,
   chatLocateRowV11,
@@ -9113,6 +9114,17 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
           contract: chatReadAccumulatedFileChangeV10,
           upgradeFromPreviousVersion: null,
         },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // Older hosts leave the app counting the replies in its loaded rows.
+  "chat.unreadReplies": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: chatUnreadRepliesV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
