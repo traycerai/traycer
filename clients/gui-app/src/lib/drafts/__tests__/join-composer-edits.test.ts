@@ -371,3 +371,53 @@ it.each([0, 3, 220, 1100, 5000, "unbroken"] as const)(
       expect(join(wrap(before), wrap(after), "")).toBe(leftover);
   },
 );
+
+it.each([0, 3, 65, 220, 300, 1100, 1200, 5000, "unbroken"] as const)(
+  "shares a replacement followed or preceded by more typing at size %s",
+  (size) => {
+    const words = (word: string) =>
+      size === "unbroken"
+        ? word.repeat(5000)
+        : Array.from({ length: size }, (_, i) => word + String(i) + " ").join(
+            "",
+          ) + word;
+    const original = words("start");
+    const replacement = words("blue");
+    for (const last of ["", "4", " notes"]) {
+      const base = textDoc(original + last);
+      const shared = replacement + last;
+      for (const longer of [
+        shared + " please",
+        "please " + shared,
+        "please " + shared + " now",
+      ]) {
+        for (const [local, saved] of [
+          [shared, longer],
+          [longer, shared],
+        ]) {
+          const joined = joinComposerEdits(
+            base,
+            textDoc(local),
+            caret(2),
+            textDoc(saved),
+          );
+          expect(plainText(joined.content)).toBe(longer);
+          expect(joined.selection).toEqual(caret(longer.indexOf(local) + 2));
+        }
+      }
+    }
+  },
+);
+
+it("keeps the separator when both delete the middle and continue at opposite ends", () => {
+  const original = textDoc("start old words end ");
+  const first = textDoc("please start end ");
+  const second = textDoc("start end  thanks");
+  for (const [local, saved] of [
+    [first, second],
+    [second, first],
+  ]) {
+    const joined = joinComposerEdits(original, local, null, saved);
+    expect(plainText(joined.content)).toBe("please start end  thanks");
+  }
+});

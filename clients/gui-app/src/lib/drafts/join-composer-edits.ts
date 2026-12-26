@@ -482,9 +482,74 @@ function splitRuns(documents: JsonContent[]) {
   return [base, ...sides].map(({ spans }) => spans);
 }
 
-// The punctuation rule in joinLetters needs no diff for unmarked text.
-// A paste can replace every word while the writer finishes the sentence.
-function appendPunctuation(
+// Align both replacements to the same original range before the bounded
+// diff can assign a shared suffix (such as the last digit) to just one side.
+function sharedReplacement(base: string, local: string, saved: string) {
+  const mine = changedSpan(base, local);
+  const peer = changedSpan(base, saved);
+  if (mine.to === mine.from || peer.to === peer.from) return null;
+  const from = Math.min(mine.from, peer.from);
+  const tail = base.length - Math.max(mine.to, peer.to);
+  const shorter = local.length < saved.length ? local : saved;
+  const longer = shorter === local ? saved : local;
+  const part = shorter.slice(from, shorter.length - tail);
+  const whole = longer.slice(from, longer.length - tail);
+  if (
+    !part ||
+    !part.trim() ||
+    base.slice(from, base.length - tail).includes(part)
+  )
+    return null;
+  const at = whole.indexOf(part);
+  if (at < 0 || (at > 0 && !/\s/u.test(whole.charAt(at - 1)))) return null;
+  const end = at + part.length;
+  if (end < whole.length && !/\s/u.test(whole.charAt(end))) return null;
+  const map = (pos: number) => {
+    if (shorter !== local || pos <= from) return pos;
+    return (
+      pos +
+      (pos > local.length - tail + 1 ? longer.length - shorter.length : at)
+    );
+  };
+  return { text: longer, map };
+}
+
+// The same deletion can align with either neighbouring space. When
+// both writers kept the same middle, take their additions at either end.
+function aroundDeletion(base: string, left: string, right: string) {
+  const prefix = changedSpan(base, right).from;
+  if (!prefix || !left.endsWith(base.slice(-1))) return null;
+  const start = left.indexOf(base.slice(0, prefix));
+  if (start <= 0) return null;
+  const middle = left.slice(start);
+  if (
+    !right.startsWith(middle) ||
+    middle.length <= prefix ||
+    middle.length >= base.length
+  )
+    return null;
+  if (changedSpan(base, middle).inserted) return null;
+  return { text: left.slice(0, start) + right, start };
+}
+
+function plainJoin(base: string, local: string, saved: string) {
+  const common = sharedReplacement(base, local, saved);
+  if (common) return common;
+  const front = aroundDeletion(base, local, saved);
+  if (front) return { text: front.text, map: (pos: number) => pos };
+  const back = aroundDeletion(base, saved, local);
+  if (back) return { text: back.text, map: (pos: number) => pos + back.start };
+  if (saved.startsWith(base) || !local.startsWith(base)) return null;
+  const suffix = local.slice(base.length);
+  if (!/^\p{P}+$/u.test(suffix) || saved.endsWith(suffix)) return null;
+  const map = (pos: number) =>
+    pos > base.length
+      ? pos + saved.length - base.length
+      : Math.min(pos, saved.length + 1);
+  return { text: saved + suffix, map };
+}
+
+function joinPlainParagraph(
   documents: JsonContent[],
   selection: DraftSelection | null,
 ) {
@@ -495,26 +560,16 @@ function appendPunctuation(
     const node = block.content[0];
     return node.type === "text" && !node.marks?.length ? node.text : undefined;
   });
-  if (
-    !base ||
-    !local ||
-    !saved ||
-    saved.startsWith(base) ||
-    !local.startsWith(base)
-  )
-    return null;
-  const suffix = local.slice(base.length);
-  if (!/^\p{P}+$/u.test(suffix) || saved.endsWith(suffix)) return null;
-  const map = (pos: number) =>
-    pos > base.length
-      ? pos + saved.length - base.length
-      : Math.min(pos, saved.length + 1);
+  if (!base || !local || !saved) return null;
+  const joined = plainJoin(base, local, saved);
+  if (!joined) return null;
+  const { text, map } = joined;
   return {
     content: {
       ...documents[2],
       content: documents[2].content?.map((block) => ({
         ...block,
-        content: [{ type: "text", text: saved + suffix }],
+        content: [{ type: "text", text }],
       })),
     },
     selection: selection && {
@@ -546,8 +601,8 @@ export function joinComposerEdits(
     }
     return joinBlocks(base, local, selection, saved);
   }
-  const punctuated = appendPunctuation(documents, selection);
-  if (punctuated) return punctuated;
+  const plain = joinPlainParagraph(documents, selection);
+  if (plain) return plain;
   const atoms = new Map<string, string>();
   const [original, ours, theirs] = splitRuns(documents).map((matches, index) =>
     units(documents[index], atoms, matches),
