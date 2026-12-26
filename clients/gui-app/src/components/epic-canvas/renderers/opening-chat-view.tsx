@@ -59,8 +59,10 @@ export function OpeningChatView(props: {
   readonly isActive: boolean;
   /** Keep its identity while the message is the same: the rows are made from it. */
   readonly message: FirstMessage;
-  /** What is happening to the message, on the box. */
+  /** The sandbox start and delivery, above the first message. */
   readonly status: ReactNode;
+  /** Notices about the next message, on its box. */
+  readonly notices: ReactNode;
   /** The computer it waits for, under the box. */
   readonly computer: ReactNode;
   /** Keep its identity while the box is the same: another one mounts its editor again. */
@@ -126,7 +128,12 @@ export function OpeningChatView(props: {
             liveReadOnly={false}
             composing={false}
           >
-            <OpeningMessage chat={chat} rows={rows} status={props.status} />
+            <OpeningMessage
+              chat={chat}
+              rows={rows}
+              status={props.status}
+              notices={props.notices}
+            />
           </OpeningChatComposerOwner>
         </ComposerCompositionContext>
       </OpeningBotContext>
@@ -134,13 +141,13 @@ export function OpeningChatView(props: {
   );
 }
 
-/** The message at the top of the view, and its state in the dock on the box. */
 function OpeningMessage(props: {
   readonly chat: OpeningChat;
   readonly rows: OpeningRows;
   readonly status: ReactNode;
+  readonly notices: ReactNode;
 }): ReactNode {
-  const { chat, rows, status } = props;
+  const { chat, rows, status, notices } = props;
   const owner = use(RestoredComposerContext);
   const dockRows = owner?.dockRows ?? null;
   return (
@@ -149,13 +156,13 @@ function OpeningMessage(props: {
         chat={chat}
         opening={rows}
         liveDrawn={false}
-        top={<SandboxReadyLineRoom />}
+        top={<SandboxReadyLineRoom>{status}</SandboxReadyLineRoom>}
         dock={owner?.dock ?? null}
         dockRows={null}
       />
-      {dockRows === null
+      {dockRows === null || notices === null
         ? null
-        : createPortal(<ChatDockStatus>{status}</ChatDockStatus>, dockRows)}
+        : createPortal(<ChatDockStatus>{notices}</ChatDockStatus>, dockRows)}
     </>
   );
 }

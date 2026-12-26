@@ -1,7 +1,7 @@
 import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import { sandboxCapacityFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useState, type ReactNode } from "react";
+import { createContext, use, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   sandboxSupportReference,
@@ -143,6 +143,8 @@ function PlainSetupLine(props: { readonly said: string }): ReactNode {
   );
 }
 
+const OpeningChatStatus = createContext(false);
+
 function SandboxSetupLineFrame(props: {
   readonly expanded: boolean;
   readonly onToggle: (() => void) | null;
@@ -150,13 +152,19 @@ function SandboxSetupLineFrame(props: {
   readonly trailing: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
+  const compact = use(OpeningChatStatus) && !props.expanded;
   const ChevronIcon = props.expanded ? ChevronDown : ChevronRight;
   return (
     <div
       className="flex w-full min-w-0 flex-col gap-1"
       data-testid="sandbox-setup-line"
     >
-      <div className="flex min-w-0 items-center gap-3">
+      <div
+        className={cn(
+          "flex min-w-0 items-center gap-3",
+          compact && "h-lh text-ui-xs",
+        )}
+      >
         <span aria-hidden className="h-px min-w-0 flex-1 bg-border/60" />
         {props.onToggle === null ? (
           <div
@@ -171,7 +179,10 @@ function SandboxSetupLineFrame(props: {
             aria-expanded={props.expanded}
             data-testid="sandbox-setup-line-toggle"
             onClick={props.onToggle}
-            className="flex min-w-0 flex-wrap items-center gap-2 rounded-sm text-left text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring wrap-anywhere"
+            className={cn(
+              "flex min-w-0 items-center gap-2 rounded-sm text-left text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring wrap-anywhere",
+              compact ? "whitespace-nowrap [&>span]:truncate" : "flex-wrap",
+            )}
           >
             {props.head}
             <ChevronIcon aria-hidden className="size-3 shrink-0" />
@@ -224,8 +235,6 @@ export interface SandboxSetupLineActions {
 export interface SandboxSetupLineFacts {
   readonly readinessLine?: string | null;
   readonly setupHeld?: "held" | "recovered" | null;
-  /** The cost line of the staged shape, shown when the line is expanded. */
-  readonly costLine: string;
   /** The region and shape, for the shape refusal. */
   readonly regionLabel: string;
   readonly shapeLabel: string;
@@ -358,6 +367,7 @@ export function SandboxSetupLine(props: {
     return <HeldSetupLine {...props} actions={actions} />;
   return (
     <SandboxProgressLine
+      key={String(stage.failure !== null)}
       stage={stage}
       name={props.name}
       startedAt={stage.startedAt}
@@ -777,7 +787,9 @@ function SandboxProgressLine(props: {
     (rateLimit.retryAfterAt === null || rateLimit.retryAfterAt > now);
   const takingLonger = isTakingLonger(failure, elapsedSeconds, queued);
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
-  const expanded = manualExpanded ?? (failure !== null || takingLonger);
+  const opening = use(OpeningChatStatus);
+  const expanded =
+    manualExpanded ?? (failure !== null || (!opening && takingLonger));
   const view: ProgressView = {
     stage,
     failure,
@@ -824,13 +836,7 @@ function SandboxProgressLine(props: {
       <span role="status" className="sr-only">
         {title}
       </span>
-      {expanded ? (
-        <ProgressDetail
-          view={view}
-          facts={props.facts}
-          actions={props.actions}
-        />
-      ) : null}
+      {expanded ? <ProgressDetail view={view} actions={props.actions} /> : null}
     </SandboxSetupLineFrame>
   );
 }
@@ -953,7 +959,6 @@ function HeadPart(props: { readonly text: string }): ReactNode {
 
 function ProgressDetail(props: {
   readonly view: ProgressView;
-  readonly facts: SandboxSetupLineFacts;
   readonly actions: SandboxSetupLineActions;
 }): ReactNode {
   const { stage, failure, resuming, configuration, terminalOnly } = props.view;
@@ -964,9 +969,6 @@ function ProgressDetail(props: {
       className="mx-auto flex w-full min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere"
       data-testid="sandbox-setup-line-detail"
     >
-      {failure?.kind === "settings" ? null : (
-        <p className="m-0">{props.facts.costLine}</p>
-      )}
       {props.view.takingLonger && stage.stepAt !== null ? (
         <TakingLongerDetail
           step={stage.step}
@@ -1434,7 +1436,10 @@ export function SandboxReadyLine(props: {
           aria-expanded={expanded}
           data-testid="sandbox-ready-line-toggle"
           onClick={() => setExpanded(!expanded)}
-          className="flex min-w-0 flex-wrap items-center gap-2 rounded-sm text-left text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring wrap-anywhere"
+          className={cn(
+            "flex min-w-0 items-center gap-2 rounded-sm text-left text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring wrap-anywhere",
+            expanded ? "flex-wrap" : "whitespace-nowrap [&>span]:truncate",
+          )}
         >
           <Check
             aria-hidden
@@ -1460,15 +1465,24 @@ export function SandboxReadyLine(props: {
   );
 }
 
-/** The room `SandboxReadyLine` takes, kept free above a message until it is drawn. */
-export function SandboxReadyLineRoom(): ReactNode {
+/** Keep one line above the message through the gap between delivery and the live chat. */
+export function SandboxReadyLineRoom(props: {
+  readonly children?: ReactNode;
+}): ReactNode {
+  const readingWidth = useReadingWidthStyle();
   return (
     <div
-      aria-hidden
-      className="shrink-0 py-2 text-ui-xs"
+      className={cn(
+        CHAT_TRANSCRIPT_COLUMN_CLASS,
+        "py-2 text-ui-xs",
+        readingWidth.className,
+      )}
+      style={{ maxWidth: readingWidth.maxWidth }}
       data-testid="sandbox-ready-line-room"
     >
-      &nbsp;
+      <div className="min-h-lh">
+        <OpeningChatStatus value>{props.children}</OpeningChatStatus>
+      </div>
     </div>
   );
 }

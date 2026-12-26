@@ -335,13 +335,14 @@ describe("a disabled sign-in while the chat is shown", () => {
     profiles = [disabledSignIn()];
     await act(() => page.sandboxReady());
 
-    expect(
-      await within(chat()).findByRole(
-        "button",
-        { name: "Enable profile" },
-        WAIT,
-      ),
-    ).toBeTruthy();
+    const enable = await within(chat()).findByRole(
+      "button",
+      { name: "Enable profile" },
+      WAIT,
+    );
+    expect(enable.closest('[data-testid="chat-lower-dock"]')).not.toBeNull();
+    const line = within(chat()).getByTestId("sandbox-setup-line");
+    expect(line.closest('[data-testid="chat-lower-dock"]')).toBeNull();
     expect(
       within(chat()).queryByRole("button", { name: "Choose profile" }),
     ).toBeNull();

@@ -108,12 +108,7 @@ import type {
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import {
-  autoSizingAlternateRegion,
-  autoSizingCatalogue,
-  autoSizingCatalogueWithRegions,
-  autoSizingScalarNoRatesCatalogue,
-} from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
+import { autoSizingCatalogue } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 import {
   landingDraftOwnSurfaceKey,
   newBotSurfaceKey,
@@ -1239,132 +1234,17 @@ function expectNoFailureCostSentence(text: string): void {
   expect(text).not.toContain("Nothing was billed");
 }
 
-describe("useStagedSandboxSend's setup line prices and names what it stages", () => {
-  function detail(): string {
-    fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
-    return screen.getByTestId("sandbox-setup-line-detail").textContent;
-  }
-
+describe("useStagedSandboxSend's setup line", () => {
   /** The detail as it stands: open already while taking longer or failed. */
   function shownDetail(): string {
     return screen.getByTestId("sandbox-setup-line-detail").textContent;
   }
 
-  it.each([
-    {
-      size: "fixed",
-      state: "suspended" as const,
-      row: { priceMcPerHour: { awakeMc: 210, suspendedMc: 4, stoppedMc: 2 } },
-      line: "$0.21",
-    },
-    {
-      // A 2/4 start on the 50 GB default disk, last awake at 4/8.
-      size: "grown",
-      state: "suspended" as const,
-      row: {
-        cpus: 2,
-        memoryMb: 4_096,
-        diskMb: 51_200,
-        grows: { cpus: 16, memoryMb: 65_536 },
-        priceMcPerHour: {
-          awakeMc: 263,
-          suspendedMc: 7,
-          stoppedMc: 7,
-          offer: { startAwakeMc: 135, ceilingAwakeMc: 1_444 },
-        },
-      },
-      line: "$0.14–$1.44",
-    },
-  ])(
-    "prices a resting sandbox of a $size size from its list row, exactly",
-    ({ row, line, state }) => {
-      mocks.sandboxes = [
-        sandboxSummaryFixture({
-          id: "sbx-distractor",
-          state: "suspended",
-          priceMcPerHour: { awakeMc: 210, suspendedMc: 4, stoppedMc: 2 },
-        }),
-        sandboxSummaryFixture({ id: "sbx-1", state, ...row }),
-      ];
-      stageExisting();
-      mount(vi.fn());
-
-      const text = detail();
-      expect(text).toContain(`${line} an hour while awake · uses your credits`);
-      expect(text).not.toContain("Billed by the hour");
-      expect(text).not.toContain("from $");
-    },
-  );
-
-  it("shows the 200 GB range on a staged create's setup line", () => {
-    mocks.catalogue = autoSizingCatalogue();
-    stageCreated("booting", null);
-    const current = readStagedSandbox(SURFACE);
-    if (current === null || current.target.kind !== "new") {
-      throw new Error("Expected the staged new sandbox");
-    }
-    useStagedSandboxStore.getState().setTarget(SURFACE, {
-      ...current.target,
-      shape: {
-        ...current.target.shape,
-        cpus: 4,
-        memoryMb: 8_192,
-        diskMb: 204_800,
-        region: "us-east",
-      },
-    });
-    mount(vi.fn());
-
-    expect(detail()).toContain(
-      "$0.28–$1.47 an hour while awake · uses your credits",
-    );
-  });
-
-  it("uses a selected alternate region's rates on the staged setup line", () => {
-    const [provider] = autoSizingCatalogue().providers;
-    const [east] = provider.regions;
-    mocks.catalogue = autoSizingCatalogueWithRegions([
-      east,
-      autoSizingAlternateRegion(),
-    ]);
-    stageCreated("booting", null);
-    const current = readStagedSandbox(SURFACE);
-    if (current === null || current.target.kind !== "new") {
-      throw new Error("Expected the staged new sandbox");
-    }
-    useStagedSandboxStore.getState().setTarget(SURFACE, {
-      ...current.target,
-      shape: {
-        ...current.target.shape,
-        cpus: 4,
-        memoryMb: 8_192,
-        diskMb: 204_800,
-        region: "us-west",
-      },
-    });
-    mount(vi.fn());
-
-    expect(detail()).toContain(
-      "$0.32–$1.64 an hour while awake · uses your credits",
-    );
-  });
-
-  it("shows a scalar exact quote without unit rates or an offer on a staged create", () => {
-    mocks.catalogue = autoSizingScalarNoRatesCatalogue();
+  it("leaves the hourly quote out of the expanded steps", () => {
     stageCreated("booting", null);
     mount(vi.fn());
-
-    expect(detail()).toContain("$0.14 an hour while awake · uses your credits");
-  });
-
-  it("says the hour is billed, unpriced, when the row names no rate", () => {
-    mocks.sandboxes = [
-      sandboxSummaryFixture({ id: "sbx-1", priceMcPerHour: null }),
-    ];
-    stageExisting();
-    mount(vi.fn());
-
-    expect(detail()).toContain("Billed by the hour while awake");
+    fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+    expect(shownDetail()).not.toContain("an hour while awake");
   });
 
   it("says you pay while it is awake once the resume is ticked, in the taking-longer line", () => {
@@ -4505,6 +4385,7 @@ describe("useStagedSandboxSend's preparation", () => {
 
     const prepared = preparation();
     if (prepared === null) throw new Error("a funded personal stage prepares");
+    expect(prepared.costLine).toContain("uses your credits");
     act(() => prepared.run(false));
 
     expect(mocks.runStagedSandbox).toHaveBeenCalledTimes(1);

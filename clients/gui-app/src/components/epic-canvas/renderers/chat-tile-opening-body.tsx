@@ -186,7 +186,18 @@ export function OpeningTranscript(props: {
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex h-full min-h-0 flex-col">
-        {top}
+        {top === null ? null : (
+          // The dock overlays the transcript. Leave the editor and part of
+          // the message in view even with a long failure in a short pane.
+          <div
+            className="shrink-0 overflow-y-auto overscroll-contain"
+            style={{
+              maxHeight: `min(50%, max(2rem, 100% - ${dockHeight}px - 2rem))`,
+            }}
+          >
+            {top}
+          </div>
+        )}
         <div
           data-chat-pane=""
           className="relative flex min-h-0 flex-1 flex-col [anchor-name:--restored-chat-pane] [container-type:size]"
