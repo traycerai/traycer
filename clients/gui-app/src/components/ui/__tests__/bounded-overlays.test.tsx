@@ -550,7 +550,6 @@ describe("overlay cap and scroll classes", () => {
         context={{
           audience: "private",
           reachHost: null,
-          unmovedComputer: null,
         }}
         onUseShape={() => undefined}
       />,

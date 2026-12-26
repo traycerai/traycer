@@ -16,10 +16,7 @@ import { use, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { OnActiveEpicSurface } from "@/components/epic-tabs/epic-surface-route";
 import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import { displayTaskStore } from "@/lib/perf/open-timing";
-import {
-  RestoredCanvasGeometry,
-  TileCanvas,
-} from "@/components/epic-canvas/canvas/tile-canvas";
+import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
 import { WorkspaceFileIconSpriteSheet } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
 import { EpicConnectionToasts } from "@/components/epic-canvas/panels/epic-connection-toasts";
@@ -30,7 +27,7 @@ import {
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
+import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
@@ -54,6 +51,7 @@ import {
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { ClientUpdateAction } from "@/components/host/client-update-required-action";
+import { HostBootSurface } from "@/components/host/host-boot-surface";
 import {
   createEditorFocusScope,
   type EditorFocusScope,
@@ -159,8 +157,10 @@ export function EpicShell(props: EpicShellProps) {
         </>
       ) : (
         <EpicShellFallback
-          epicId={epicId}
-          tabId={tabId}
+          awaitingServer={
+            presentation?.kind === "establishing" &&
+            presentation.targetHostId === null
+          }
           failure={failure}
           successor={successor}
         />
@@ -329,24 +329,17 @@ function EpicShellServices(props: EpicShellProps) {
   );
 }
 
-function EpicShellFallback(
-  props: Pick<EpicShellProps, "epicId" | "tabId"> & {
-    readonly failure: Extract<
-      EpicSessionPresentation,
-      { kind: "failed" }
-    > | null;
-    readonly successor: Extract<
-      EpicSessionPresentation,
-      { kind: "failed" }
-    > | null;
-  },
-) {
-  const { epicId, tabId, failure, successor } = props;
-  const restored = use(SelectedRestoredChatDraftContext);
-  const retainsGeometry =
-    restored?.tile.epicId === epicId && restored.tile.viewTabId === tabId;
-  if (failure !== null && !retainsGeometry)
-    return <EpicRepointFailure presentation={failure} />;
+function EpicShellFallback(props: {
+  readonly awaitingServer: boolean;
+  readonly failure: Extract<EpicSessionPresentation, { kind: "failed" }> | null;
+  readonly successor: Extract<
+    EpicSessionPresentation,
+    { kind: "failed" }
+  > | null;
+}) {
+  const { failure, successor } = props;
+  const active = useEpicSurfaceActive();
+  if (failure !== null) return <EpicRepointFailure presentation={failure} />;
   return (
     <>
       <CanvasColumn
@@ -356,11 +349,12 @@ function EpicShellFallback(
             className="canvas-token-scope relative h-full min-h-0 w-full overflow-hidden bg-canvas text-canvas-foreground"
             data-testid="tile-canvas-loading"
           >
-            <RestoredCanvasGeometry epicId={epicId} tabId={tabId} />
-            {failure === null ? null : (
-              <div className="pointer-events-none absolute inset-0 flex">
-                <EpicRepointFailure presentation={failure} />
+            {active && props.awaitingServer ? (
+              <div className="flex h-full items-center justify-center">
+                <HostBootSurface testId="task-launch-mark" />
               </div>
+            ) : (
+              <CanvasSkeleton />
             )}
           </div>
         }

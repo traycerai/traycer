@@ -6,6 +6,10 @@ import {
   artifactMentionContextType,
   stringValue,
 } from "@traycer/protocol/common/composer-mention-attrs";
+import {
+  DROPPED_PATH_ATTR,
+  droppedPathSchema,
+} from "@traycer/protocol/common/dropped-path";
 import { imageAttachmentHasPayload } from "@traycer/protocol/common/image-attachment-payload";
 import {
   personReactionOfContent,
@@ -32,7 +36,7 @@ import {
  * | root | its kind (`doc`, or none); its children |
  * | doc, within the root | children |
  * | paragraph, heading | inline children; a heading's `level` |
- * | text, or a node with no kind | its text; bold, italic, strike, underline and code marks; a link mark's `href` |
+ * | text, or a node with no kind | its text; bold, italic, strike, underline and code marks; a code mark's `droppedPath`; a link mark's `href` |
  * | hardBreak | nothing |
  * | bulletList, listItem | children |
  * | orderedList | `start`, `type`; children |
@@ -227,12 +231,16 @@ export const FOCUSED_MENTION_ATTRIBUTES: Readonly<
     path: isString,
     relPath: isString,
     absolutePath: isString,
+    hostId: isString,
+    hostName: isString,
   },
   folder: {
     id: isString,
     path: isString,
     relPath: isString,
     absolutePath: isString,
+    hostId: isString,
+    hostName: isString,
   },
   worktree: {
     id: isString,
@@ -416,9 +424,21 @@ const PLAIN_MARKS: ReadonlySet<string> = new Set([
 
 type JsonMark = NonNullable<JsonContent["marks"]>[number];
 
+/** The mark by its kind; a dropped path's code also keeps the file it names. */
+function plainMarkCopy(mark: JsonMark): JsonMark {
+  const value = mark.attrs?.[DROPPED_PATH_ATTR];
+  if (mark.type !== "code" || value === undefined || value === null) {
+    return { type: mark.type };
+  }
+  const dropped = droppedPathSchema.safeParse(value);
+  return dropped.success
+    ? { type: "code", attrs: { [DROPPED_PATH_ATTR]: dropped.data } }
+    : { type: "code" };
+}
+
 function textCopy(node: JsonContent): JsonContent {
   const marks = (node.marks ?? []).flatMap((mark): JsonMark[] => {
-    if (PLAIN_MARKS.has(mark.type)) return [{ type: mark.type }];
+    if (PLAIN_MARKS.has(mark.type)) return [plainMarkCopy(mark)];
     if (mark.type !== "link") return [];
     const href = mark.attrs?.["href"];
     return [

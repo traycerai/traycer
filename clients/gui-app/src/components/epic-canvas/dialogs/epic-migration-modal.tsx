@@ -24,6 +24,7 @@ import { LANDING_ROUTE } from "@/lib/routes";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
+import { WAITING_FOR_REMOVAL } from "../migration-wait-copy";
 import { useInertEpicShell } from "./use-inert-epic-shell";
 
 const TITLE_RUNNING = "Migrating your task";
@@ -204,14 +205,21 @@ interface RunningBodyProps {
   readonly onClose: () => void;
 }
 
-function RunningBody(props: RunningBodyProps): ReactNode {
-  const activePhase = props.migration.phase;
+// Mount only during work, so time spent waiting never ages the estimate.
+function RunningEstimate(): ReactNode {
   const [takesLong, setTakesLong] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setTakesLong(true), RUNNING_LONG_MS);
     return () => window.clearTimeout(timer);
   }, []);
-  const runningLine = takesLong ? BODY_RUNNING_LONG : BODY_RUNNING;
+  return takesLong ? BODY_RUNNING_LONG : BODY_RUNNING;
+}
+
+function RunningBody(props: RunningBodyProps): ReactNode {
+  const activePhase = props.migration.phase;
+  let line: ReactNode = <RunningEstimate />;
+  if (props.migration.waitingForConnection) line = WAITING_FOR_CONNECTION;
+  else if (props.migration.waitingFor === "removal") line = WAITING_FOR_REMOVAL;
   return (
     <>
       <DialogPrimitive.Title
@@ -220,11 +228,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
       >
         {TITLE_RUNNING}
       </DialogPrimitive.Title>
-      <p className="text-sm text-muted-foreground">
-        {props.migration.waitingForConnection
-          ? WAITING_FOR_CONNECTION
-          : runningLine}
-      </p>
+      <p className="text-sm text-muted-foreground">{line}</p>
       <ol className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/40 p-3">
         {STEP_ORDER.map((step) => (
           <StepRow

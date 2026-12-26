@@ -1,7 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { rememberDrawnScreen, screenFor } from "@/stores/chats/drawn-screen";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import {
+  model,
+  skeletonEntry,
+  span,
+  windowOf,
+} from "./transcript-list-rows-fixtures";
+import {
+  CHAT_ID,
+  EPIC_ID,
+  reindexTo,
+  snapshot,
+  userMessage,
   OVER_ONE_FRAME,
   SAVED_ROW,
   createViewportHarnessOn,
@@ -281,6 +294,130 @@ describe("a suffix snapshot that also updates earlier rows", () => {
       expect(harness.resnapshotCount()).toBe(1);
       expect(windowOfStore(harness).invalidated).toBe(true);
       expect(windowOfStore(harness).skeletonComplete).toBe(false);
+    });
+  });
+});
+
+describe("the drawn screen across a suffix snapshot", () => {
+  it("does not keep a deleted row for a reset that arrives before a repaint", () => {
+    withOpened(({ harness, host, after }) => {
+      const identity = {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        tileInstanceId: "drawn-suffix",
+      };
+      const kept = host.rows[CUT - 1].rowId;
+      const deleted = host.rows[CUT].rowId;
+      const window = windowOfStore(harness);
+      const scope = window.screenScope;
+      if (scope === undefined) throw new Error("Expected a screen scope");
+      const rows = transcriptListRows({
+        window,
+        rendered: [model(kept), model(deleted)],
+        splitLongTurns: true,
+        oldHistory: null,
+      }).filter((row) => row.kind === "hydrated");
+      rememberDrawnScreen({
+        owner: scope,
+        identity,
+        rows,
+        first: 0,
+        last: rows.length - 1,
+        epoch: window.epoch,
+        atEnd: false,
+      });
+      expect(screenFor(scope, identity)?.ids).toEqual(new Set([kept, deleted]));
+
+      harness.deliverSnapshot(bridge(after, 1));
+      reindexTo(harness, after, 3);
+
+      expect(screenFor(scope, identity)?.ids).toEqual(new Set([kept]));
+    });
+  });
+
+  // Row "b" is deleted. "c" moves up, and no tail serves its body again.
+  it.each([
+    { layout: "a span of its own", spans: [["a"], ["b"], ["c"]] },
+    { layout: "a span with a survivor", spans: [["a"], ["b", "c"]] },
+  ])("retires a deleted row held in $layout", ({ spans }) => {
+    withOpened(({ harness }) => {
+      const identity = {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        tileInstanceId: "drawn-spans",
+      };
+      const ids = ["a", "b", "c"];
+      const entries = ids.map((id) => ({
+        ...skeletonEntry(id),
+        role: "user" as const,
+      }));
+      const scope = windowOfStore(harness).screenScope;
+      if (scope === undefined) throw new Error("Expected a screen scope");
+      // Exact span boundaries, on the connection the opening frames primed.
+      const window = {
+        ...windowOf({
+          rowCount: ids.length,
+          spans: spans.map((rowIds) => ({
+            ...span(ids.indexOf(rowIds[0]), rowIds),
+            messages: rowIds.map((id) => userMessage(id, 1000)),
+          })),
+          skeleton: entries,
+          skeletonComplete: true,
+          invalidated: false,
+        }),
+        screenScope: scope,
+      };
+      harness.handle.store.setState({ transcriptWindow: window });
+      const rows = transcriptListRows({
+        window,
+        rendered: ids.map(model),
+        splitLongTurns: true,
+        oldHistory: null,
+      });
+      rememberDrawnScreen({
+        owner: scope,
+        identity,
+        rows,
+        first: 0,
+        last: rows.length - 1,
+        epoch: window.epoch,
+        atEnd: true,
+      });
+      expect(screenFor(scope, identity)?.ids).toEqual(new Set(ids));
+
+      const frame = snapshot({
+        rowCount: 2,
+        tailFromOrdinal: 2,
+        tailMessages: [],
+      });
+      harness.deliverSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          transcriptEpoch: 2,
+          indexRevision: 0,
+          indexSuffix: {
+            base: { epoch: 1, indexRevision: window.indexRevision },
+            indexRevision: 0,
+            fromOrdinal: 1,
+            entries: [entries[2]],
+          },
+        },
+      });
+      expect(windowOfStore(harness)).toMatchObject({
+        epoch: 2,
+        invalidated: false,
+      });
+      harness.deliverIndexChanged(
+        indexChanged({
+          epoch: 3,
+          rowCount: 2,
+          indexRevision: 1,
+          changes: [{ type: "reindexed" }],
+        }),
+      );
+
+      expect(screenFor(scope, identity)?.ids).toEqual(new Set(["a", "c"]));
     });
   });
 });

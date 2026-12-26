@@ -1,3 +1,6 @@
+import { rememberDrawnScreen, screenFor } from "../drawn-screen";
+import { transcriptListRows } from "../transcript-list-rows";
+import { model, span, windowOf } from "./transcript-list-rows-fixtures";
 import { describe, expect, it } from "vitest";
 import type {
   ChatLoadRangeRequest,
@@ -328,6 +331,56 @@ function rebuiltWindow(
   );
   return harness.handle.store.getState().transcriptWindow;
 }
+
+it("retires a deleted part before a second reset even without an intervening render", () => {
+  withHarness(HELD_LINE, (harness) => {
+    const before = hostTranscript("none", OVER_ONE_FRAME);
+    const after = hostTranscript("steer-run", OVER_ONE_FRAME);
+    const opened = rebuiltWindow(harness, before);
+    const owner = opened.screenScope;
+    if (!owner) throw new Error("Expected a window with a presentation scope");
+    const ids = before.rows.map((row) => row.rowId);
+    const next = new Set(after.rows.map((row) => row.rowId));
+    const lost = ids.filter((id) => !next.has(id));
+    expect(lost.length).toBeGreaterThan(0);
+    const identity = {
+      tileInstanceId: "two-resets",
+      epicId: "epic-viewport",
+      chatId: "chat-viewport",
+    };
+    const rows = transcriptListRows({
+      window: windowOf({
+        rowCount: ids.length,
+        skeleton: opened.skeleton,
+        spans: [span(0, ids)],
+        skeletonComplete: true,
+        invalidated: false,
+      }),
+      rendered: ids.map(model),
+      oldHistory: null,
+      splitLongTurns: true,
+    });
+    rememberDrawnScreen({
+      owner,
+      identity,
+      rows,
+      first: 10,
+      last: 18,
+      epoch: 1,
+      atEnd: false,
+    });
+    expect(screenFor(owner, identity)?.ids).toContain(lost.at(-1));
+    reindexTo(harness, after, 2);
+    rebuildAt(harness, after, 2, 12);
+    reindexTo(harness, after, 3);
+    const held = screenFor(owner, identity);
+    expect(held?.ids).toContain(ids[10]);
+    expect(held?.ids).not.toContain(lost.at(-1));
+    expect(harness.handle.store.getState().transcriptWindow.screenScope).toBe(
+      owner,
+    );
+  });
+});
 
 describe("provenRangePart", () => {
   it("does not prove a slice from the previous stream beyond a hole", () => {

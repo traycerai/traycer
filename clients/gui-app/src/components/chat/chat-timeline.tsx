@@ -1,3 +1,4 @@
+import { useHoldChatPaint } from "./chat-first-paint";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
@@ -199,6 +200,7 @@ export interface ChatTimelineOldHistory {
 }
 
 export interface ChatTimelineProps {
+  readonly firstMessageHeader?: ReactNode;
   /**
    * An old chat's cut, or `null` for every other chat: each old row is drawn
    * classic whatever the chat's skin, and the fold item opens and closes.
@@ -250,6 +252,7 @@ export interface ChatTimelineProps {
    * restore.
    */
   readonly initialScrollAtEnd?: boolean;
+  readonly openingTail?: boolean;
   /**
    * The initial mount parks at the tail with the reader NOT following: a saved
    * reading position has no row to land on yet, and the restore waiting for it
@@ -342,6 +345,19 @@ export interface ChatTimelineProps {
   }) => void;
 }
 
+function useOpeningDrawDistance(openingTail: boolean | undefined) {
+  // Render only the viewport until the first end position has painted.
+  const [visibleOnly, setVisibleOnly] = useState(openingTail);
+  useLayoutEffect(() => {
+    if (!visibleOnly) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setVisibleOnly(false));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [visibleOnly]);
+  return visibleOnly ? 0 : undefined;
+}
+
 /**
  * LegendList-owned chat transcript. Renders our existing `ChatMessage` rows
  * unchanged. Bottom-follow is a strict 1px edge, owned by
@@ -355,6 +371,7 @@ export interface ChatTimelineProps {
  */
 export const ChatTimeline = memo(function ChatTimeline({
   rows: inputRows,
+  firstMessageHeader,
   rowIndex,
   onVisibleRowRangeChange,
   taskTitle,
@@ -365,6 +382,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   onScroll,
   className,
   initialScrollAtEnd = true,
+  openingTail,
   initialParkAtEnd = false,
   initialScrollIndex = null,
   contentInsetEndAdjustment = 0,
@@ -395,6 +413,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   oldHistory,
   ...rest
 }: ChatTimelineProps) {
+  const drawDistance = useOpeningDrawDistance(openingTail);
   const [mount] = useState(() => ({}));
   const rows = useMemo(() => {
     const previous =
@@ -559,6 +578,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     reportShownOnceMeasured();
   }, [reportShownOnceMeasured]);
   const rowsHeld = useRowsHeldUnseen(shownListener);
+  useHoldChatPaint(drawsList && rowsHeld);
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);
@@ -584,12 +604,13 @@ export const ChatTimeline = memo(function ChatTimeline({
   const listHeader = useMemo(
     () => (
       <>
+        {firstMessageHeader}
         {CHAT_TIMELINE_LIST_HEADER}
         {header}
         {setupHeader}
       </>
     ),
-    [header, setupHeader],
+    [firstMessageHeader, header, setupHeader],
   );
   // The list takes a null footer for no footer, which changes how it holds to
   // the end, so the fragment keeps one present in a bot's chat.
@@ -949,6 +970,7 @@ export const ChatTimeline = memo(function ChatTimeline({
             renderItem={renderItem}
             extraData={extraData}
             estimatedItemSize={90}
+            drawDistance={drawDistance}
             alwaysRender={alwaysRender}
             // Keep LegendList's proximity threshold explicit for onEndReached and
             // presentation consumers. Follow ownership deliberately reads only
@@ -1095,6 +1117,7 @@ const SEEDED_ROW_SHARED_STATE: ChatTimelineRowSharedState = {
  * `OpeningChatTranscript`).
  */
 export function SeededChatTimeline(props: {
+  readonly firstMessageHeader?: ReactNode;
   readonly rows: ReadonlyArray<TranscriptListRow>;
   /** The message box's height, reserved under the last row as the list does. */
   readonly contentInsetEndAdjustment: number;
@@ -1106,6 +1129,7 @@ export function SeededChatTimeline(props: {
   const rowSharedStore = useChatTimelineRowSharedStore(SEEDED_ROW_SHARED_STATE);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
   // At the end, where a fresh chat's list starts, through every size the list,
   // its rows and the inset under them settle at, until the person scrolls up
   // and for as long as they stay there.
@@ -1131,7 +1155,19 @@ export function SeededChatTimeline(props: {
     };
     toEnd();
     scroller.addEventListener("scroll", onScroll, { passive: true });
-    const observer = new ResizeObserver(toEnd);
+    const start = headerRef.current;
+    let height = start?.getBoundingClientRect().height ?? 0;
+    const observer = new ResizeObserver(() => {
+      const previous = height;
+      height = start?.getBoundingClientRect().height ?? 0;
+      if (followsEndRef.current) toEnd();
+      else if (height !== previous && scroller.scrollTop >= previous) {
+        // A detached reader already past the header keeps the same text
+        // in view when setup changes height, as in the live list.
+        scroller.scrollTop += height - previous;
+      }
+    });
+    if (start !== null) observer.observe(start);
     observer.observe(scroller);
     observer.observe(content);
     return () => {
@@ -1154,7 +1190,8 @@ export function SeededChatTimeline(props: {
             {...TRANSCRIPT_LAYOUT_PASSIVE}
           >
             <div ref={contentRef} className={SEEDED_CONTENT_CLASS}>
-              <div>
+              <div ref={headerRef}>
+                {props.firstMessageHeader}
                 {CHAT_TIMELINE_LIST_HEADER}
                 {header}
               </div>

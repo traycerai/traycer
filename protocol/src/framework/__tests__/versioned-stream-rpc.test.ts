@@ -171,10 +171,10 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // watermark and has every `remove` name the whole chat identity; @1.13
     // states when each chat's first message was accepted; @1.14 adds positive
     // evidence of writing without a known time; @1.15 adds the required parent
-    // kind.
+    // kind; @1.16 adds `evicted` and the stamp of the list without agents.
     expect(
       hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
-    ).toBe(15);
+    ).toBe(16);
     // @1.1 adds optional creator attribution to environment-owned chat rows.
     expect(
       hostStreamRpcRegistry["environment.chats.subscribe"][1].latestMinor,

@@ -1,6 +1,7 @@
 import { managedAccountNote } from "../internal/managed-host-auth";
 import type { Environment } from "../runner/environment";
 import {
+  rethrowTeamInstallError,
   withStagedTeamToken,
   withTeamTokenInstall,
   TEAM_INSTALL_RECEIPT_WAIT_MS,
@@ -499,7 +500,17 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
           handle !== null &&
           handle.state.postSwapError === null &&
           handle.state.postSwapWarning === null;
-        if (waitingForTeamInstall) {
+        // Arm cancellation before announcing the wait. A caller can interrupt
+        // as soon as the progress line appears.
+        const receiptWait = waitingForTeamInstall
+          ? waitForTeamTokenInstall(
+              ctx.runtime.environment,
+              preparedTeamToken,
+              TEAM_INSTALL_RECEIPT_WAIT_MS,
+              args.team,
+            )
+          : null;
+        if (receiptWait !== null) {
           ctx.progress({
             stage: "host-team",
             message: "Waiting for this computer to join the team…",
@@ -509,14 +520,7 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             workUnits: null,
           });
         }
-        const teamInstallReceipt = waitingForTeamInstall
-          ? await waitForTeamTokenInstall(
-              ctx.runtime.environment,
-              preparedTeamToken,
-              TEAM_INSTALL_RECEIPT_WAIT_MS,
-              args.team,
-            )
-          : null;
+        const teamInstallReceipt = await receiptWait;
         const lifecycleData =
           handle !== null
             ? {
@@ -643,6 +647,6 @@ export function buildHostInstallCommand(args: HostInstallArgs): CommandFn {
             await warnIfTeamInstallSignInRemains(ctx, attended.session);
         }
       },
-    );
+    ).catch((error: unknown) => rethrowTeamInstallError(error, ctx.output));
   };
 }
