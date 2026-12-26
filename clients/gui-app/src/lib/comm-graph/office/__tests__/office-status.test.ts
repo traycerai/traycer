@@ -400,6 +400,70 @@ describe("officeAgentStatuses", () => {
   });
 });
 
+describe("a request and a reply that reached the cloud the other way round", () => {
+  // The later message of each pair has the lower ingest version.
+  const reached = { first: { ingestVersion: 2 }, second: { ingestVersion: 1 } };
+  const request = { expectReply: true };
+  const reply = {
+    senderAgentId: "beta",
+    receiverAgentId: "alpha",
+    responseId: null,
+    inReplyTo: "thread-1",
+  };
+
+  it.each([
+    {
+      sent: "a reply after its request",
+      first: request,
+      second: reply,
+      status: "idle",
+      owed: [],
+    },
+    {
+      sent: "a request after the reply",
+      first: reply,
+      second: request,
+      status: "awaiting",
+      owed: [["beta", 1]],
+    },
+  ])(
+    "goes by when they were sent: $sent",
+    ({ first, second, status, owed }) => {
+      const events = [
+        event({
+          ...first,
+          ...reached.first,
+          id: 1,
+          timestamp: 10,
+          eventId: "event-1",
+        }),
+        event({
+          ...second,
+          ...reached.second,
+          id: 2,
+          timestamp: 20,
+          eventId: "event-2",
+        }),
+      ];
+      const statuses = officeAgentStatuses({
+        foreignEndOf: NO_FOREIGN_END,
+        agents: [ALPHA, BETA],
+        cursorMs: null,
+        events,
+        visibleAgentIds: BOTH_VISIBLE,
+        activityTiers: NO_TIERS,
+        attentionAgentIds: NO_ATTENTION,
+        failureAgentIds: NO_FAILURE,
+      });
+
+      expect(statuses.get("alpha")).toBe(status);
+      expect([
+        ...officeOpenRequestCounts(events, BOTH_VISIBLE, NO_FOREIGN_END),
+      ]).toEqual(owed);
+    },
+  );
+});
+
 describe("officeOpenRequestCounts", () => {
   it("counts nothing when no request is waiting on an answer", () => {
     const counts = officeOpenRequestCounts(
