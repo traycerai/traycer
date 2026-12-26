@@ -13,8 +13,7 @@
  *   transport is sized for (`FINE_INITIAL_BULK_SEND_CREDITS`).
  *
  * Four minutes covers their 166 s, and is what `epic.readChatFile` gives a
- * body of that size. A 4 MiB page, the most a read may ask for, arrives in
- * time at 20 KB/s. A failed read or a lost connection ends the wait at once.
+ * body of that size. A failed read or a lost connection ends the wait at once.
  *
  * MUST equal the `joinResponseTimeoutMs` declared for both in
  * `host-method-policy-table.ts`; the host client refuses any other value. A

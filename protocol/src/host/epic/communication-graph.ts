@@ -893,6 +893,9 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * with a `peerEpicId` and a null `peerEnd` does not settle which end is where,
  * and both its entries have a null `taskId`.
  *
+ * A card's parent is in the card's own task: look it up by the card's `taskId`
+ * and its `parentChatId`, never by the answer's `taskId`.
+ *
  * A message between two tasks that was stored before computers recorded the
  * other task names none, so it reads as a same-task row.
  *
@@ -907,10 +910,10 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * `resumeCursor` is a position before the first one. No other page returns
  * one, and none moves a live cursor.
  *
- * Everything uploaded between the page and the open arrives on the stream,
- * oldest first and in any number, so a reader must hold a bounded number of
- * rows. Never open the stream with a null `sinceCursor` in its place: that
- * delivers the whole history.
+ * Any number of those rows can be uploaded between the page and the open. They
+ * arrive oldest first, so a reader must hold a bounded number of them. Never
+ * open the stream with a null `sinceCursor` in its place: that delivers the
+ * whole history.
  *
  * ## Refusals
  *
@@ -960,7 +963,8 @@ export type HostCommunicationGraphFeedPageEventV10 = z.infer<
  *
  * `named` is true for a chat a row of the page names. The list also carries
  * the ancestors of those chats up to the first bot or thread, at most eight
- * levels, with `named` false unless a row names them too.
+ * levels and each in its child's task, with `named` false unless a row names
+ * them too.
  */
 export const hostCommunicationGraphFeedPageChatSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("result", [

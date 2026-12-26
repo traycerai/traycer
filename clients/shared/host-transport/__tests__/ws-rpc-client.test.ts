@@ -5014,7 +5014,7 @@ describe("WsRpcClient", () => {
         RELEASED_FLOOR_METHOD_NAMES,
         SERVES_EVERY_INSTALLED_MAJOR,
       );
-      const { factory, sockets } = makeFactory();
+      const { factory, sockets, nextSocket } = makeFactory();
       const ctx = makeRequestContext("t");
       const client = new BoundWsRpcClient(
         new WsRpcClient<typeof hostRpcRegistry>({
@@ -5030,6 +5030,7 @@ describe("WsRpcClient", () => {
         authorityForBearer(ctx.credentials),
       );
 
+      const socketCreated = nextSocket();
       const pending = client.request(method, {
         ...scope,
         epicId: "epic-1",
@@ -5039,9 +5040,10 @@ describe("WsRpcClient", () => {
         maxRows: 100,
         maxBytes: 4096,
       });
-      await flush();
+      await socketCreated;
+      const openSent = sockets[0].socket.nextSend();
       sockets[0].socket.fireOpen();
-      await flush();
+      await openSent;
       sockets[0].socket.fireMessage({
         kind: "openAck",
         manifest: releasedFloorManifest,

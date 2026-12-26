@@ -69,11 +69,12 @@ const card = {
   archivedAt: null,
   createdAt: 100,
 };
+// The hidden receiver of a same-task row: in the answer's task, and named.
 const unknownChat = {
   result: "unknown",
-  taskId: null,
+  taskId: "epic-1",
   chatId: "bot-b",
-  named: false,
+  named: true,
 };
 // A `before` page, so it continues from its first row.
 const page = {
@@ -190,10 +191,25 @@ describe("communication graph feed page requests", () => {
 });
 
 describe("communication graph feed page responses", () => {
-  it("parses a page with an event, a card and an unknown chat without a task", () => {
+  it("parses a page with an event, a card and an unknown chat", () => {
     expect(hostCommunicationGraphFeedPageResponseSchemaV10.parse(page)).toEqual(
       page,
     );
+  });
+
+  it("parses unknown chats without a task, for a row that does not place its ends", () => {
+    // It names a peer task and no peer end, so neither end has a task.
+    const unplaced = {
+      ...page,
+      events: [{ ...event, peerEpicId: "epic-peer", peerEnd: null }],
+      chats: [
+        { result: "unknown", taskId: null, chatId: "bot-a", named: true },
+        { result: "unknown", taskId: null, chatId: "bot-b", named: true },
+      ],
+    };
+    expect(
+      hostCommunicationGraphFeedPageResponseSchemaV10.parse(unplaced),
+    ).toEqual(unplaced);
   });
 
   it("parses a head page of an empty feed with a version 0 resume cursor", () => {
