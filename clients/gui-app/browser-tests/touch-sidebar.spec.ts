@@ -14,7 +14,8 @@ const IPAD_PORTRAIT = { width: 820, height: 1180 };
 const PHONE_LANDSCAPE = { width: 844, height: 402 };
 const PHONE_PORTRAIT = { width: 402, height: 844 };
 const DUO_LANDSCAPE = { width: 952, height: 669 };
-const DUO_CLOSED = { width: 466, height: 669 };
+const DUO_CLOSED = { width: 466, height: 678 };
+const DUO_CLOSED_SIDE = { width: 678, height: 466 };
 
 const drawer = (page: Page) => page.getByTestId("mobile-nav-drawer");
 const strip = (page: Page) => page.getByTestId("side-tab-strip");
@@ -24,7 +25,7 @@ const bell = (page: Page) => page.getByTestId("notifications-bell");
 
 async function open(
   page: Page,
-  shell: "touch" | "duo",
+  shell: "touch" | "duo" | "duo&column=left",
   viewport: { readonly width: number; readonly height: number },
 ): Promise<void> {
   await page.setViewportSize(viewport);
@@ -189,8 +190,74 @@ test("the closed Duo has no menu button, and a swipe from the edge opens the men
   const header = page.getByTestId("app-header");
   await expect(header.getByTestId("mobile-notifications-button")).toBeVisible();
   await expect(page.getByTestId("mobile-nav-trigger")).toHaveCount(0);
+  // Its clock and radios end at 167pt.
+  const rail = page.locator("[data-mobile-status-rail]");
+  const first = await rail.getByRole("button").first().boundingBox();
+  expect(first?.x).toBeGreaterThanOrEqual(382);
+  expect(first?.y).toBeGreaterThanOrEqual(168);
   await swipeHorizontally(page, 8, 200, 400);
   await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
+});
+
+test("the closed Duo on its side keeps its buttons in the column at the left, and a swipe from the glass's edge opens the sidebar", async ({
+  page,
+}, testInfo) => {
+  await open(page, "duo&column=left", DUO_CLOSED_SIDE);
+  const rail = page.locator("[data-mobile-status-rail]");
+  await expect(rail.getByRole("button").first()).toHaveAttribute(
+    "data-testid",
+    "notifications-bell",
+  );
+  let floor = 0;
+  for (const button of await rail.getByRole("button").all()) {
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const box = await button.boundingBox();
+    if (box === null) throw new Error("a rail button has no box");
+    expect(box.x + box.width).toBeLessThanOrEqual(84);
+    expect(box.y).toBeGreaterThanOrEqual(floor);
+    floor = box.y + box.height;
+  }
+  await page.screenshot({ path: testInfo.outputPath("duo-closed-side.png") });
+
+  await page.evaluate(notificationSeedRows);
+  await bell(page).tap();
+  const center = page.getByTestId("notifications-popover");
+  await expect(center).toBeInViewport({ ratio: 1 });
+  const box = await center.boundingBox();
+  expect(box?.x).toBeGreaterThanOrEqual(64);
+  await page.touchscreen.tap(670, 460);
+  await expect(center).toBeHidden();
+
+  await swipeHorizontally(page, 3, 200, 300);
+  await expect(drawer(page)).toHaveAttribute("data-overlay-surface", "open");
+});
+
+test("the closed Duo turned to its other side moves its buttons there, clear of the camera", async ({
+  page,
+}, testInfo) => {
+  await open(page, "duo&column=left", DUO_CLOSED_SIDE);
+  const buttons = page.locator("[data-mobile-status-rail]").getByRole("button");
+  await expect(buttons.first()).toBeInViewport({ ratio: 1 });
+  // The camera's edge at the top of the left column.
+  expect((await buttons.first().boundingBox())?.y).toBeGreaterThanOrEqual(67);
+
+  // The screen keeps its size, so no resize event comes with the new insets.
+  await page.evaluate(() => {
+    const root = document.documentElement.style;
+    root.setProperty("--safe-area-inset-left", "0px");
+    root.setProperty("--safe-area-inset-right", "84px");
+  });
+  await expect(
+    page.locator('[data-mobile-status-rail="closed-right"]'),
+  ).toHaveCount(1);
+  for (const button of await buttons.all()) {
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const box = await button.boundingBox();
+    if (box === null) throw new Error("a rail button has no box");
+    expect(box.x).toBeGreaterThanOrEqual(594);
+    expect(box.y + box.height).toBeLessThanOrEqual(399);
+  }
+  await page.screenshot({ path: testInfo.outputPath("duo-closed-right.png") });
 });
 
 test("the hidden sidebar's bell opens the center under itself", async ({

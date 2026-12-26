@@ -117,12 +117,10 @@ export interface EligibleHistoryTarget {
  * entry list (the plain backend, whose landing is unknowable before it moves).
  *
  * Read-only twin of the step itself, exported for the surface that must know
- * the landing BEFORE navigating: the swipe transition puts the destination
- * screen under the finger for the whole drag, and a destination assumed to be
- * "one entry over" shows the wrong screen whenever the step would actually
- * skip ineligible entries. Answering from the same scan `navigateHistory`
- * performs is what keeps the animated screen and the landed screen the same
- * screen.
+ * the landing BEFORE navigating, such as the desktop's trackpad swipe, which
+ * draws an indicator only when there is somewhere to go. A landing assumed to
+ * be "one entry over" is wrong whenever the step would skip ineligible entries,
+ * so this answers from the same scan `navigateHistory` performs.
  */
 export function resolveEligibleHistoryTarget(
   router: HistoryNavRouter,
@@ -211,19 +209,6 @@ function takeStep(
   reopenClosedTilePreview(step.href);
   router.history.go(step.offset);
   trackHistoryNavigationUsed(direction === -1 ? "back" : "forward");
-}
-
-/**
- * Whether a step waits before it lands: it would reopen a closed chat tab, and
- * a read by id is about to say whether the chat is gone. A surface that shows
- * the landing ahead of the step asks this too.
- */
-export function historyStepWaits(
-  router: HistoryNavRouter,
-  direction: -1 | 1,
-): boolean {
-  const step = resolveStep(router, direction);
-  return step !== null && landingAwaitsChat(step.href) !== null;
 }
 
 /** A chat a read by id is about to answer for. */

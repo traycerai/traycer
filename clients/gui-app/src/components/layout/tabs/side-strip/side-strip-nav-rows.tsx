@@ -3,6 +3,7 @@ import { Bell, Plus } from "lucide-react";
 import { createPortal } from "react-dom";
 import { HeaderNotificationsBell } from "@/components/layout/header/header-actions";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
@@ -29,9 +30,10 @@ export function StripNotifications(): ReactNode {
   const over = useMobileNavStore((state) => state.open);
   const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
   const railSlot = useMobileHeaderStore((state) => state.railNotificationSlot);
+  const column = useStatusColumn();
   if (railSlot !== null) {
     return createPortal(
-      <ColumnEdgeContext value="right">
+      <ColumnEdgeContext value={column === "closed-left" ? "left" : "right"}>
         <HeaderNotificationsBell />
       </ColumnEdgeContext>,
       railSlot,

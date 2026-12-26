@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { useStatusColumn } from "@/lib/layout/status-column";
+import { cn } from "@/lib/utils";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import "./mobile-header-controls.css";
 
@@ -15,19 +16,23 @@ export function MobileHeaderControls(props: {
   );
   const setNewTaskSlot = useMobileHeaderStore((state) => state.setNewTaskSlot);
   const setSlot = useMobileHeaderStore((state) => state.setRailSlot);
-  const rail = column && !keyboard;
+  const rail = keyboard ? null : column;
+  const side =
+    rail === "closed-left" ? "left-0 w-safe-left" : "right-0 w-safe-right";
   return (
     <div
-      data-mobile-status-rail={rail ? "" : undefined}
+      data-mobile-status-rail={rail ?? undefined}
       className={
-        rail
-          ? "fixed right-0 flex w-safe-right flex-col items-center gap-1"
-          : "contents"
+        rail === null
+          ? "contents"
+          : cn("fixed flex flex-col items-center gap-1", side)
       }
     >
-      {rail ? <div ref={setNotificationSlot} className="contents" /> : null}
+      {rail === null ? null : (
+        <div ref={setNotificationSlot} className="contents" />
+      )}
       {props.children}
-      {rail && props.tabId !== null ? (
+      {rail !== null && props.tabId !== null ? (
         <div
           key={props.tabId}
           data-tab-id={props.tabId}
@@ -35,13 +40,16 @@ export function MobileHeaderControls(props: {
           className="flex flex-col items-center gap-1 rounded-xl border bg-canvas p-1 shadow-sm empty:hidden"
         />
       ) : null}
-      {rail ? (
+      {rail === null ? null : (
         <div
           ref={setNewTaskSlot}
           data-mobile-rail-new-task=""
-          className="fixed right-0 bottom-safe-bottom flex w-safe-right justify-center pb-3"
+          className={cn(
+            "fixed bottom-safe-bottom flex justify-center pb-3",
+            side,
+          )}
         />
-      ) : null}
+      )}
     </div>
   );
 }

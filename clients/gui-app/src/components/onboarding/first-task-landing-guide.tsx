@@ -154,7 +154,7 @@ function MobileTasksGuide(props: { readonly fallback: ReactNode }) {
   });
   const drawerOpen = useMobileNavStore((state) => state.open);
   // The header draws no menu button beside a status column.
-  const openStep = useStatusColumn() ? "tasks-swipe" : "tasks-menu";
+  const openStep = useStatusColumn() === null ? "tasks-menu" : "tasks-swipe";
   // The hamburger lives in the app header and the drawer portals to the body,
   // so neither target is under the landing surface the rest of this guide is
   // scoped to.

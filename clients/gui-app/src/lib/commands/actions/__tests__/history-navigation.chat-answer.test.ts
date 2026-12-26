@@ -29,10 +29,7 @@ import {
   attachChatLookupSender,
   ensureChatsHeld,
 } from "@/lib/chats/ensure-chats-held";
-import {
-  goBack,
-  historyStepWaits,
-} from "@/lib/commands/actions/history-navigation";
+import { goBack } from "@/lib/commands/actions/history-navigation";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import {
   createPersistentMemoryHistory,
@@ -205,8 +202,6 @@ describe("Back onto a closed chat whose read is out", () => {
   it("moves nothing until the answer, and drops a chat read as absent", async () => {
     const release = holdAnswers();
     const { tabId, history, go } = closedChat();
-    expect(historyStepWaits({ history }, -1)).toBe(true);
-
     goBack({ history });
     await flush();
     expect(computer.asked()).toEqual([["chat-1"]]);
@@ -379,8 +374,6 @@ describe("Back with nothing to wait for", () => {
     holdAnswers();
     const { tabId, history, go } = closedChat();
     arrange();
-    expect(historyStepWaits({ history }, -1)).toBe(false);
-
     goBack({ history });
 
     expect(go).toHaveBeenCalledWith(-1);

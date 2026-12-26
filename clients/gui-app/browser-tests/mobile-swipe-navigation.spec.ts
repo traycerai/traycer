@@ -4,7 +4,6 @@ import { centreOf, fixture } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
-    __mobileHistoryPath?: () => string;
     __threadPathPhoneProbe?: {
       readonly ready: true;
       readonly frontTileId: () => string | null;
@@ -21,7 +20,7 @@ test.use({
   isMobile: true,
 });
 
-test("panel default and history alternative respect the canvas", async ({
+test("a left-edge swipe opens the menu, and leaves a canvas its own drag", async ({
   page,
 }, testInfo) => {
   await page.goto(fixture("mobile-swipe-navigation"));
@@ -40,19 +39,6 @@ test("panel default and history alternative respect the canvas", async ({
   const bounds = await canvas.boundingBox();
   if (bounds === null) throw new Error("canvas missing");
   await swipeHorizontally(page, 8, 100, bounds.y + bounds.height / 2);
-  await expect(drawer).toHaveAttribute("data-overlay-surface", "closed");
-  await page.getByLabel("Swipe for back and forward").check();
-  await page.screenshot({
-    path: testInfo.outputPath("history-preference.png"),
-  });
-  await swipeHorizontally(page, 8, 100, 300);
-  await expect
-    .poll(() => page.evaluate(() => window.__mobileHistoryPath?.()))
-    .toBe("/first");
-  await swipeHorizontally(page, 382, 290, 300);
-  await expect
-    .poll(() => page.evaluate(() => window.__mobileHistoryPath?.()))
-    .toBe("/second");
   await expect(drawer).toHaveAttribute("data-overlay-surface", "closed");
 });
 
@@ -94,10 +80,10 @@ test("a second tap beside the menu while it slides shut leaves the page answerin
   expect(secondPress).toBeGreaterThan(0);
   expect(secondPress).toBeLessThan(openRightEdge);
   await expect(drawer).toHaveAttribute("data-overlay-surface", "closed");
-  const historySwipes = page.getByLabel("Swipe for back and forward");
-  const point = await centreOf(historySwipes);
+  const control = page.getByLabel("Page control");
+  const point = await centreOf(control);
   await page.touchscreen.tap(point.x, point.y);
-  await expect(historySwipes).toBeChecked();
+  await expect(control).toBeChecked();
 });
 
 test("the right-edge swipe opens the task drawer with the second split pane engaged", async ({

@@ -207,7 +207,6 @@ describe("AppColumnFrame", () => {
       expect(document.documentElement.dataset.appTitleBand).toBe(
         chrome.titleBand,
       );
-      expect(column.hasAttribute("data-swipe-nav-screen")).toBe(true);
       expect(column.lastElementChild).toBe(screen.getByTestId("tail-last"));
     },
   );

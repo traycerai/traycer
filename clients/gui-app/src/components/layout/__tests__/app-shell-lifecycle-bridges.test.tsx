@@ -92,8 +92,8 @@ vi.mock("@/components/layout/header/sign-in-button", () => ({
 // transition reads `useRouter`, which throws in this provider-light shell.
 // Desktop self-gates it to nothing, so the stub changes nothing there and lets
 // the mobile-app build render here at all.
-vi.mock("@/components/layout/shell/use-mobile-history-swipes", () => ({
-  useMobileHistorySwipes: () => null,
+vi.mock("@/components/layout/shell/use-mobile-edge-swipes", () => ({
+  useMobileEdgeSwipes: () => null,
 }));
 
 vi.mock("@/components/open-folder-dialog", () => ({

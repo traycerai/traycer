@@ -17,14 +17,13 @@ import {
 import { routeTree } from "@/routeTree.gen";
 import type { AppRouter } from "@/router";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
-import { useMobileHistorySwipes } from "@/components/layout/shell/use-mobile-history-swipes";
+import { useMobileEdgeSwipes } from "@/components/layout/shell/use-mobile-edge-swipes";
 import {
   blockingLayerClaimed,
   useBlockingLayerClaim,
 } from "@/components/layout/shell/blocking-layer-claim";
 import { setMobileApp } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
 
@@ -69,7 +68,7 @@ function makeRouter(history: RouterHistory): AppRouter {
 }
 
 function SwipesUnderMigration() {
-  useMobileHistorySwipes();
+  useMobileEdgeSwipes();
   return (
     <div data-testid="epic-pane" className="relative">
       <div data-testid="epic-shell" data-epic-shell-root="true" />
@@ -127,9 +126,6 @@ function renderUnderMigration(history: RouterHistory): {
 
 beforeEach(() => {
   setMobileApp(true);
-  // The history cases below assert on back/forward, which only the history
-  // mode routes to; the panel mode has its own case.
-  useSettingsStore.setState({ mobileSwipeHistory: true });
   migrationState.current = IDLE_MIGRATION;
 });
 
@@ -137,7 +133,6 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   setMobileApp(false);
-  useSettingsStore.setState({ mobileSwipeHistory: false });
   useMobileNavStore.setState({ open: false });
   migrationState.current = IDLE_MIGRATION;
 });
@@ -197,30 +192,9 @@ describe("edge swipes under the epic migration modal", () => {
     expect(blockingLayerClaimed()).toBe(true);
   });
 
-  it("fires neither action while a migration is running", () => {
-    migrationState.current = {
-      status: "running",
-      phase: "upload",
-      chunksDone: 1,
-      chunksTotal: 2,
-    };
-    const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-    const backSpy = vi.spyOn(history, "back");
-    const forwardSpy = vi.spyOn(history, "forward");
-    renderUnderMigration(history);
-
-    swipeFromEdge("leading");
-    swipeFromEdge("trailing");
-
-    expect(backSpy).not.toHaveBeenCalled();
-    expect(forwardSpy).not.toHaveBeenCalled();
-  });
-
-  // In the default panel mode a leading swipe opens the drawer, so a negative
-  // back/forward check proves nothing here - the drawer staying shut does, and
-  // the idle swipe proves the same gesture opens it when nothing blocks.
-  it("leaves the drawer closed in panel mode while a migration is running", () => {
-    useSettingsStore.setState({ mobileSwipeHistory: false });
+  // The idle swipe proves the same gesture opens the drawer once nothing blocks,
+  // so a stand-down that never lifted fails here too.
+  it("leaves the drawer closed until a running migration goes idle", () => {
     migrationState.current = {
       status: "running",
       phase: "upload",
@@ -244,38 +218,14 @@ describe("edge swipes under the epic migration modal", () => {
 
   // A migration the user cannot act on at all is the one they are most likely
   // to try to swipe away from.
-  it("fires neither action on the not-allowed surface", () => {
+  it("leaves the drawer closed on the not-allowed surface", () => {
     migrationState.current = { ...IDLE_MIGRATION, status: "not-allowed" };
     const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-    const backSpy = vi.spyOn(history, "back");
     renderUnderMigration(history);
 
     swipeFromEdge("leading");
 
-    expect(backSpy).not.toHaveBeenCalled();
-  });
-
-  // The novelty guard: a stand-down that never lifted would satisfy every case
-  // above just as well as one that keys off the migration.
-  it("navigates again once the migration goes idle", () => {
-    migrationState.current = {
-      status: "running",
-      phase: "upload",
-      chunksDone: 1,
-      chunksTotal: 2,
-    };
-    const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-    const backSpy = vi.spyOn(history, "back");
-    const view = renderUnderMigration(history);
-
-    migrationState.current = IDLE_MIGRATION;
-    act(() => {
-      view.rerender();
-    });
-    expect(blockingLayerClaimed()).toBe(false);
-    swipeFromEdge("leading");
-
-    expect(backSpy).toHaveBeenCalledTimes(1);
+    expect(useMobileNavStore.getState().open).toBe(false);
   });
 
   // Unmounting mid-migration is an ordinary end for this surface - the tab is
@@ -289,7 +239,6 @@ describe("edge swipes under the epic migration modal", () => {
       chunksTotal: 2,
     };
     const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-    const backSpy = vi.spyOn(history, "back");
     renderUnderMigration(history);
     expect(blockingLayerClaimed()).toBe(true);
 
@@ -297,12 +246,12 @@ describe("edge swipes under the epic migration modal", () => {
     expect(blockingLayerClaimed()).toBe(false);
 
     // The recognizer went with the surface, so the behavioural proof that the
-    // claim lifted is a fresh mount - with nothing migrating - navigating
-    // normally. A leaked claim would refuse this for the rest of the session.
+    // claim lifted is a fresh mount - with nothing migrating - opening the
+    // drawer normally. A leaked claim would refuse this for the rest of the session.
     migrationState.current = IDLE_MIGRATION;
     renderUnderMigration(history);
     swipeFromEdge("leading");
 
-    expect(backSpy).toHaveBeenCalledTimes(1);
+    expect(useMobileNavStore.getState().open).toBe(true);
   });
 });
