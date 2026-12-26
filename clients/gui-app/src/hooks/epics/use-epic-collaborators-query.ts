@@ -42,6 +42,7 @@ export interface EpicTeamCollaboratorView {
   readonly teamName: string;
   readonly role: PermissionRole;
   readonly members: ReadonlyArray<EpicCollaboratorView>;
+  readonly teamMembersAvailable?: boolean;
 }
 
 export interface EpicCollaboratorsView {
@@ -226,6 +227,7 @@ export function projectCollaborators(
         teamName: team.teamName,
         role: entry.role,
         members,
+        teamMembersAvailable: team.teamMembersAvailable,
       };
       // The read says which row is the owning environment's; nothing here
       // infers it from a name or a role.

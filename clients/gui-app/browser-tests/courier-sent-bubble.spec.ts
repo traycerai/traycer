@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { boxOf } from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // In a bot's conversation the person's bubble shows its time in the corner
@@ -193,6 +194,30 @@ function bar(page: Page): Locator {
 for (const { name, shot, use } of VIEWPORTS) {
   test.describe(name, () => {
     test.use(use);
+
+    test("a long command stays readable inside the person's bubble beside its time", async ({
+      page,
+    }) => {
+      const command = "pr-completion:take-pr-to-completion";
+      await page.goto(`${fixture("courier-bubble-time")}?command=${command}`);
+      const bubble = personBubble(page);
+      const chip = bubble.locator('[data-composer-chip="slash-command"]');
+      const label = chip.locator(
+        ":scope > span:not([data-composer-chip-twin])",
+      );
+      await expect(label).toHaveText(`/${command}`);
+      await page.evaluate(() => document.fonts.ready);
+      await accept(page);
+
+      const body = await boxOf(bubble.locator("[data-courier-stamp-body]"));
+      const box = await boxOf(chip);
+      expect(box.right).toBeLessThanOrEqual(body.right + 0.5);
+      expect(
+        await label.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBeLessThanOrEqual(1);
+      const time = await boxOf(bubble.locator("time"));
+      expect(box.right <= time.left || box.bottom <= time.top).toBe(true);
+    });
 
     for (const state of STATES) {
       test(`${state.name}: the bubble keeps the same width and height from the first frame with the font drawn to taken, for short and long text`, async ({

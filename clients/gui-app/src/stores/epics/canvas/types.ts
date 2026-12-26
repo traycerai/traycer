@@ -125,6 +125,7 @@ export interface EpicArtifactRef {
   /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */
   readonly fileVersion?: FileArtifactVersion;
   /** The mark a chat's tab last wore. Only its icon reads it. */
+  readonly modelLabel?: { readonly key: string; readonly label: string };
   readonly chatMark?: ChatTileMark | undefined;
   readonly id: string;
   readonly instanceId: string;

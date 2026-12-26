@@ -102,6 +102,7 @@ import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { HostRuntimeContext } from "@/lib/host/runtime";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import {
   installFakeWebLocks,
@@ -231,6 +232,10 @@ export interface MountedTileRig {
   readonly queryClient: QueryClient;
   /** Mounts the draft once more, as a second tab of this window shows it. */
   readonly mountCopy: () => void;
+  /** Publishes a changed host directory to mounted consumers. */
+  readonly replaceRemoteHosts: (
+    hosts: ReadonlyArray<HostDirectoryEntry>,
+  ) => Promise<void>;
   /** Remounts the tile as a page reload would: only what is stored survives. */
   readonly reload: () => void;
   readonly dispose: () => void;
@@ -242,7 +247,7 @@ let mountedRig: MountedTileRig | null = null;
 export async function mountDraftTileRig(
   setup: DraftTileSetup,
 ): Promise<MountedTileRig> {
-  const hosts = [HOST_ENTRY, ...setup.remoteHosts];
+  let hosts = [HOST_ENTRY, ...setup.remoteHosts];
   vi.stubGlobal("fetch", () => Promise.resolve(profileResponse(USER)));
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.test.invalid/sign-in",
@@ -328,6 +333,7 @@ export async function mountDraftTileRig(
   runtime.start();
   for (const host of hosts) {
     recordNegotiatedHostManifest(host.hostId, {
+      "epic.attachEnvironment": { major: 2, minor: 0, supportedMajors: [2] },
       "epic.createChat": { major: 1, minor: 9, supportedMajors: [1] },
       "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
       "drafts.findFiles": { major: 1, minor: 0, supportedMajors: [1] },
@@ -340,6 +346,8 @@ export async function mountDraftTileRig(
     auth,
     hostId: null,
   };
+  const epicSessionHostClient =
+    runtime.hostClient.createRequesterForHostId(HOST);
 
   const created = await createChatDraft(
     {
@@ -381,11 +389,15 @@ export async function mountDraftTileRig(
         <RunnerHostContext.Provider value={runnerHost}>
           <HostRuntimeContext.Provider value={binding}>
             <EpicSessionContext value={handle}>
-              <CanvasDraftTile
-                epicId={EPIC}
-                tabId={tabId}
-                instanceId={ref.instanceId}
-              />
+              <EpicSessionHostClientContext.Provider
+                value={epicSessionHostClient}
+              >
+                <CanvasDraftTile
+                  epicId={EPIC}
+                  tabId={tabId}
+                  instanceId={ref.instanceId}
+                />
+              </EpicSessionHostClientContext.Provider>
             </EpicSessionContext>
           </HostRuntimeContext.Provider>
         </RunnerHostContext.Provider>
@@ -400,6 +412,11 @@ export async function mountDraftTileRig(
     messenger,
     queryClient,
     mountCopy: mountTile,
+    replaceRemoteHosts: async (remoteHosts) => {
+      hosts = [HOST_ENTRY, ...remoteHosts];
+      runnerHost.setHosts(hosts);
+      await directory.refresh();
+    },
     reload: () => {
       cleanup();
       queryClient.clear();

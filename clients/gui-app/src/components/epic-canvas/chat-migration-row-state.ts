@@ -1,4 +1,5 @@
 import type { EpicChatMigrationReason } from "@traycer/protocol/host/epic/status-subscribe";
+import { WAITING_FOR_CHAT_CREATION } from "./migration-wait-copy";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import { TASK_CHATS_UPDATING_SENTENCE } from "@/lib/chats/task-updating-copy";
 import {
@@ -22,7 +23,7 @@ export type ChatMigrationRowState =
     }
   /** A run just ended with nothing left over: said for a few seconds. */
   | { readonly kind: "updated"; readonly progress: ChatMigrationProgress }
-  | { readonly kind: "waiting" }
+  | { readonly kind: "waiting"; readonly newChats: boolean }
   | {
       readonly kind: "could-not-finish";
       readonly reason: EpicChatMigrationReason | null;
@@ -64,7 +65,7 @@ export function chatMigrationRowState(
     case "updating":
       return null;
     case "waiting-for-next-open":
-      return { kind: "waiting" };
+      return { kind: "waiting", newChats: false };
     case "could-not-finish":
       return { kind: "could-not-finish", reason: lastFinished.reason };
     case "done": {
@@ -82,6 +83,23 @@ export function chatMigrationRowState(
           };
     }
   }
+}
+
+/** Readiness can change while the last result stays put. A file can
+ * also hold new chats before there is a first run to report. */
+export function chatMigrationRowForReadiness(
+  state: ChatMigrationRowState | null,
+  result: ChatMigrationResult | null,
+): ChatMigrationRowState | null {
+  if (
+    result?.chatCreateReadiness === "file-converting" &&
+    (state === null ||
+      state.kind === "waiting" ||
+      state.kind === "updating" ||
+      state.kind === "updated")
+  )
+    return { kind: "waiting", newChats: true };
+  return state;
 }
 
 /**
@@ -158,7 +176,11 @@ export function chatMigrationRowCopy(
         report: null,
       };
     case "waiting":
-      return { text: WAITING_COPY, offersRetry: false, report: null };
+      return {
+        text: state.newChats ? WAITING_FOR_CHAT_CREATION : WAITING_COPY,
+        offersRetry: false,
+        report: null,
+      };
     case "could-not-finish":
       return {
         text: COULD_NOT_FINISH_COPY,

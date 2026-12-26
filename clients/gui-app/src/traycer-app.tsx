@@ -86,10 +86,7 @@ import { AppTelemetryBridge } from "@/providers/app-telemetry-bridge";
 import { withStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { createAppRouter, type AppRouter } from "@/router";
 import { useStartPageShown } from "@/hooks/host/use-start-page-shown";
-import {
-  SelectedRestoredChatDraftContext,
-  useShownRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
+import { useStartupDraftProtection } from "@/lib/composer/startup-draft";
 // Side-effect import: installs the WCO → `.wco` class bridge at module
 // load (mirrors `theme-applier.ts`). The class drives the `wco:`
 // Tailwind variant so titlebar insets toggle on fullscreen.
@@ -289,7 +286,10 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                             router={router}
                             crashTelemetry={props.runnerHost.crashTelemetry}
                           >
-                            <TraycerAuthenticatedRuntime router={router} />
+                            <TraycerAuthenticatedRuntime
+                              router={router}
+                              launchSurface={hostRuntimeFallback}
+                            />
                           </RootErrorBoundary>
                         </AppHostReadinessController>
                       </HostCompatibilityProvider>
@@ -322,23 +322,21 @@ function AppHostReadinessController(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const startPageShown = useStartPageShown(props.router);
-  const claimedRestore = useShownRestoredChatDraft(props.router);
+  useStartupDraftProtection(props.router);
   return (
-    <SelectedRestoredChatDraftContext value={claimedRestore}>
-      <HostReadinessControllerProvider
-        onConfigureShell={props.onConfigureShell}
-        onOpenSettings={props.onOpenSettings}
-        startPageShown={startPageShown}
-        restoredChatShown={claimedRestore !== null}
-      >
-        {props.children}
-      </HostReadinessControllerProvider>
-    </SelectedRestoredChatDraftContext>
+    <HostReadinessControllerProvider
+      onConfigureShell={props.onConfigureShell}
+      onOpenSettings={props.onOpenSettings}
+      startPageShown={startPageShown}
+    >
+      {props.children}
+    </HostReadinessControllerProvider>
   );
 }
 
 interface TraycerAuthenticatedRuntimeProps {
   readonly router: AppRouter;
+  readonly launchSurface: ReactNode;
 }
 
 function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
@@ -396,7 +394,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                     <UnifiedConnectorConnectMount />
                     <AppLocalNotificationsPersistLifecycleBridge>
                       <ReadingPositionPersistLifecycleBridge>
-                        <AccountPreferencesGate>
+                        <AccountPreferencesGate fallback={props.launchSurface}>
                           <NotificationsSessionProvider
                             navigate={props.router.navigate}
                           >

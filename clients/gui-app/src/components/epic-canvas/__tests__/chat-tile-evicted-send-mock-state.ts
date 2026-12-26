@@ -139,6 +139,7 @@ const RUNNING_SANDBOX_ENTRIES = {
   team: MOCK_TEAM_SANDBOX_ENTRY,
 };
 export const MOCK_HOST_DIRECTORY = {
+  refresh: () => Promise.resolve(),
   list: () => {
     if (!hostDirectoryTestState.listAnswers) {
       return Promise.reject(new Error("No host list fixture is active"));

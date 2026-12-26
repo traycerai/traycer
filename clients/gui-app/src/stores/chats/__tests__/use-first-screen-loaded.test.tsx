@@ -233,6 +233,26 @@ describe("useFirstScreenLoaded", () => {
     expect(screen.fromOrdinal).toBeGreaterThanOrEqual(40);
   });
 
+  it.each(["focused", "detailed"] as const)(
+    "keeps the first %s screen covered past two seconds until its bodies arrive",
+    (index) => {
+      const chat = chatOf(60, () => false);
+      const { harness, stream } = opened(index, chat, 59);
+      const { result } = drawView(harness.handle.store, {
+        index,
+        opening: AT_THE_NEWEST,
+        replaces: false,
+        firstPresentation: true,
+      });
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(result.current).toBe(false);
+      answerWhileWaiting(stream, chat, () => !result.current);
+      expect(result.current).toBe(true);
+    },
+  );
+
   it("does not expose holes at two seconds while the screen read is in flight", () => {
     const chat = chatOf(60, () => false);
     // An empty tail: the chat counts as loaded once the newest row is in.

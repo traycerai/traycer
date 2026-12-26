@@ -38,6 +38,7 @@ export interface FirstScreenView {
   /** Whether it takes the place of a view on screen, or did so late. */
   readonly replaces: boolean;
   readonly standing: HeldRowsStanding;
+  readonly firstPresentation?: boolean;
 }
 
 interface FirstScreen {
@@ -101,7 +102,7 @@ export function useFirstScreenLoaded(
   store: StoreApi<ChatSessionState>,
   view: FirstScreenView,
 ): boolean {
-  const { standing, opening } = view;
+  const { standing, opening, firstPresentation } = view;
   // In an object, because a bound store is a function, which `setSettled` would
   // call for the next state.
   const [settled, setSettled] = useState<{
@@ -155,13 +156,15 @@ export function useFirstScreenLoaded(
   }, [fromOrdinal, loaded, readAheadFrom, store, toOrdinal]);
   useHeldRows(store, heldOrdinals);
   useEffect(() => {
-    if (loaded || !chatLoaded) return;
+    // A slow first page is still loading. A timeout can retire a view
+    // switch, but cannot stand in for the first visible message bodies.
+    if (loaded || !chatLoaded || firstPresentation) return;
     const timer = window.setTimeout(
       () => setSettled({ store }),
       FIRST_SCREEN_WAIT_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [chatLoaded, loaded, store]);
+  }, [chatLoaded, loaded, store, firstPresentation]);
   return loaded;
 }
 
