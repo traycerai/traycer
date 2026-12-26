@@ -1066,7 +1066,8 @@ describe("Settings - Layout", () => {
       setPhoneLayoutOnly(true);
       const user = userEvent.setup();
       renderPanel();
-      expect(screen.queryByRole("tab", { name: /^Task tabs/ })).toBeNull();
+      await goToSurfaceTab(user, "topBar");
+      expect(surface("topBar").contains(row("tracyTab"))).toBe(true);
       expect(
         screen.queryByRole("radiogroup", { name: "Tab placement" }),
       ).toBeNull();
