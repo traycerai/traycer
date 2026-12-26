@@ -719,6 +719,8 @@ export class BrowserViewManager {
       observeDesktopInput: (entry, trigger) => {
         this.observePersonInput(entry, trigger);
       },
+      observeGuestTouch: (entry, type) =>
+        this.viewport.observeGuestTouch(entry, type),
       observeGuestScroll: (entry, phase) => {
         this.nativeCapture.observeGuestScroll(entry, phase);
       },
