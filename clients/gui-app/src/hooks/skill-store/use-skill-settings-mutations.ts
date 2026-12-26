@@ -244,13 +244,17 @@ export function useSkillRepositoryStop(
         const { done } = await sendEachSkillWrite(
           write,
           stop.modes,
-          async ({ skillId, mode }) => {
-            const result = await writeSkillStore(caller, {
-              kind: "set_mode",
-              skillId,
-              ...skillSettingFields(mode),
-              reason: `Set to ${skillModeLabel(mode)}`,
-            });
+          async ({ skillId, mode }, press) => {
+            const result = await writeSkillStore(
+              caller,
+              {
+                kind: "set_mode",
+                skillId,
+                ...skillSettingFields(mode),
+                reason: `Set to ${skillModeLabel(mode)}`,
+              },
+              press,
+            );
             if (result.kind === "stale") return "stale";
             return result.answer.outcome === "mode_set" ? "done" : "failed";
           },

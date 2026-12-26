@@ -40,6 +40,7 @@ export function useTraycerSkillChange(
         { auth, environmentId, userId },
         name,
         enabled,
+        null,
       );
     },
     onSuccess: () =>

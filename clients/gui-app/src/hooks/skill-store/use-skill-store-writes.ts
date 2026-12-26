@@ -157,7 +157,7 @@ function useSkillStoreWrite<TVariables>(
           const caller = { auth, environmentId, userId };
           const described = prepare(variables);
           const result = await sendOnPress(write, "skills.write", null, () =>
-            writeSkillStore(caller, described.operation),
+            writeSkillStore(caller, described.operation, null),
           );
           if (result.kind === "stale") return result;
           const notice = described.notice(result.answer);
@@ -613,10 +613,11 @@ export function useSkillBulkSettle(
           const { done, ...rest } = await sendEachSkillWrite(
             write,
             items,
-            async ({ skill, settlement }) => {
+            async ({ skill, settlement }, press) => {
               const result = await writeSkillStore(
                 caller,
                 settleOperation(skill, settlement),
+                press,
               );
               if (result.kind === "stale") return "stale";
               return result.answer.outcome === "live" ? "done" : "failed";

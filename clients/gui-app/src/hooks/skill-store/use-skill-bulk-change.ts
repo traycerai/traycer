@@ -118,13 +118,17 @@ async function sendChange(
       const sent = await sendEachSkillWrite(
         write,
         change.skillIds,
-        async (skillId) => {
-          const result = await writeSkillStore(caller, {
-            kind: "set_mode",
-            skillId,
-            ...skillSettingFields(setting),
-            reason: `Set to ${skillModeLabel(setting)}`,
-          });
+        async (skillId, press) => {
+          const result = await writeSkillStore(
+            caller,
+            {
+              kind: "set_mode",
+              skillId,
+              ...skillSettingFields(setting),
+              reason: `Set to ${skillModeLabel(setting)}`,
+            },
+            press,
+          );
           if (result.kind === "stale") return "stale";
           return result.answer.outcome === "mode_set" ? "done" : "failed";
         },
@@ -136,13 +140,12 @@ async function sendChange(
       const { done, ...rest } = await sendEachSkillWrite(
         write,
         change.skills,
-        async ({ skillId, base }) => {
-          const result = await writeSkillStore(caller, {
-            kind: "delete",
-            skillId,
-            base,
-            reason: "Deleted",
-          });
+        async ({ skillId, base }, press) => {
+          const result = await writeSkillStore(
+            caller,
+            { kind: "delete", skillId, base, reason: "Deleted" },
+            press,
+          );
           if (result.kind === "stale") return "stale";
           const { outcome } = result.answer;
           if (outcome === "live") return "done";
@@ -157,8 +160,8 @@ async function sendChange(
       const sent = await sendEachSkillWrite(
         write,
         change.names,
-        async (name) => {
-          await writeTraycerSkillSetting(caller, name, change.on);
+        async (name, press) => {
+          await writeTraycerSkillSetting(caller, name, change.on, press);
           return "done";
         },
       );
