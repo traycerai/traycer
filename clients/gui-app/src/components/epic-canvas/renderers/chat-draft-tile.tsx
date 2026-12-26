@@ -2690,14 +2690,11 @@ function DraftEditor(props: {
             saveFailed={saveFailed}
           />
         }
-        workspaceControls={
-          <>
-            {controls}
-            {rule !== null ? (
-              <OpeningContextUsage harnessId={selection.harnessId} />
-            ) : null}
-          </>
-        }
+        workspaceControls={draftControlsRow({
+          controls,
+          newBot: rule !== null,
+          harnessId: selection.harnessId,
+        })}
         dictationControl={dictationControl}
         dictationPreparing={dictationPreparing}
         paste={paste}
@@ -2719,6 +2716,22 @@ function DraftEditor(props: {
     <DraftBoxScope hostId={activeHostId} newBot={rule !== null}>
       {frame}
     </DraftBoxScope>
+  );
+}
+
+/** What the message box's controls row shows, or `null` when that is nothing. */
+function draftControlsRow(input: {
+  readonly controls: ReactNode;
+  readonly newBot: boolean;
+  readonly harnessId: string | null;
+}): ReactNode {
+  const { controls, newBot, harnessId } = input;
+  if (controls === null && !newBot) return null;
+  return (
+    <>
+      {controls}
+      {newBot ? <OpeningContextUsage harnessId={harnessId} /> : null}
+    </>
   );
 }
 
