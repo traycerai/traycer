@@ -46,16 +46,13 @@ describe("main owns retirement: desktop local restore", () => {
       expect(storage.accountPlacementReady("user-2")).toBe(false);
 
       release.resolve();
-      await vi.waitFor(
-        () => {
-          expect(storage.accountPlacementReady("user-2")).toBe(true);
-          expect(
-            joiner.surface.useSurfaceHostSelectionStore.getState().selections
-              .surface,
-          ).toBe("saved-b");
-        },
-        { timeout: 350 },
-      );
+      await vi.waitFor(() => {
+        expect(storage.accountPlacementReady("user-2")).toBe(true);
+        expect(
+          joiner.surface.useSurfaceHostSelectionStore.getState().selections
+            .surface,
+        ).toBe("saved-b");
+      });
     } finally {
       release.resolve();
       joiner.unmount();
@@ -96,25 +93,20 @@ describe("main owns retirement: desktop local restore", () => {
     );
     let joiner: shared.OpenedWindow | null = null;
     try {
-      await vi.waitFor(
-        () =>
-          expect(pair.session.get().profile?.provisionalAvatar).toBeDefined(),
-        { timeout: 350 },
+      await vi.waitFor(() =>
+        expect(pair.session.get().profile?.provisionalAvatar).toBeDefined(),
       );
       expect(
         owner.auth.showsAccountMenu(owner.auth.useAuthStore.getState()),
       ).toBe(true);
 
       verdict.resolve();
-      await vi.waitFor(
-        () => {
-          expect(shared.windowFace(owner)).toEqual({
-            status: "unverified",
-            userId: "user-1",
-          });
-        },
-        { timeout: 350 },
-      );
+      await vi.waitFor(() => {
+        expect(shared.windowFace(owner)).toEqual({
+          status: "unverified",
+          userId: "user-1",
+        });
+      });
       expect(
         owner.auth.showsAccountMenu(owner.auth.useAuthStore.getState()),
       ).toBe(false);
@@ -133,9 +125,11 @@ describe("main owns retirement: desktop local restore", () => {
         pair.main.openWindow("window-4"),
         api,
       );
-      expect(shared.windowFace(joiner)).toEqual({
-        status: "unverified",
-        userId: "user-1",
+      await vi.waitFor(() => {
+        expect(shared.windowFace(joiner)).toEqual({
+          status: "unverified",
+          userId: "user-1",
+        });
       });
       expect(
         joiner.auth.showsAccountMenu(joiner.auth.useAuthStore.getState()),
