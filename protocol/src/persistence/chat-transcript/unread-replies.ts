@@ -73,11 +73,15 @@ function* replies(
 function lifecycle(events: readonly OpenChatEvent[], key: string) {
   let start: number | null = null;
   let end: number | null = null;
+  // A restart clears the end used for the cutoff, but cannot undo a clock
+  // rollback we have already observed in the lifecycle of this turn.
+  let previous = -Infinity;
+  let skew = false;
   for (const event of events) {
     if (event.turnId !== key) continue;
     switch (event.type) {
       case "turn.started":
-        start = event.timestamp;
+        start ??= event.timestamp;
         end = null;
         break;
       case "turn.completed":
@@ -85,9 +89,13 @@ function lifecycle(events: readonly OpenChatEvent[], key: string) {
       case "turn.interrupted":
         end = Math.max(end ?? event.timestamp, event.timestamp);
         break;
+      default:
+        continue;
     }
+    if (event.timestamp < previous) skew = true;
+    previous = event.timestamp;
   }
-  return { start, end };
+  return { start, end, skew };
 }
 
 type Answer = Exclude<ChatUnreadRepliesResponse, { count: null }> | null;
@@ -157,7 +165,8 @@ export class UnreadReplyWalk {
       })),
     });
     if (models === "unknown") return this.unknown();
-    const { start, end } = lifecycle(turn.events, key);
+    const { start, end, skew } = lifecycle(turn.events, key);
+    if (skew) return this.unknown();
     if (
       end !== null &&
       ((start !== null && end < start) ||

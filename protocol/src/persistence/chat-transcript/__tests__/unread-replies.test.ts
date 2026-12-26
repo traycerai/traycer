@@ -158,6 +158,41 @@ describe("chat.unreadReplies", () => {
       firstBlockId: "first",
     });
   });
+  it.each([
+    { interrupted: 125, restarted: 70, completed: 80, expected: "unknown" },
+    { interrupted: 65, restarted: 70, completed: 130, expected: "continue" },
+    { interrupted: 65, restarted: 70, completed: null, expected: "continue" },
+  ])(
+    "keeps evidence of rollback across a restart but drops the old cutoff ($interrupted, $completed)",
+    ({ interrupted, restarted, completed, expected }) => {
+      const input = turn("t", 50, null, [send("seen", 60)]);
+      const events = [
+        ...input.events,
+        eventOf("turn.interrupted", {
+          eventId: "pause",
+          turnId: "t",
+          timestamp: interrupted,
+        }),
+        eventOf("turn.started", {
+          eventId: "resume",
+          turnId: "t",
+          timestamp: restarted,
+        }),
+      ];
+      if (completed !== null)
+        events.push(
+          eventOf("turn.completed", {
+            eventId: "end",
+            turnId: "t",
+            timestamp: completed,
+          }),
+        );
+      const walk = new UnreadReplyWalk(interval);
+      expect(walk.add({ ...input, events })).toBe(expected);
+      expect(walk.finish()).toEqual(expected === "unknown" ? null : empty);
+    },
+  );
+
   it("refuses visible clock skew instead of returning a partial count", () => {
     const walk = new UnreadReplyWalk(interval);
     walk.add(turn("b", 110, 155, [send("late", 150)]));
