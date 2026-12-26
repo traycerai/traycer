@@ -2649,6 +2649,54 @@ describe("<SideTabStrip />", () => {
         ).toBeNull();
       });
 
+      it("keeps the task's meter for a working agent that no nested row lists", async () => {
+        openEpicTabs(["Alpha"]);
+        warmEpic("e-alpha", [chatProjection("c-run", { title: "Runs" })]);
+        busy("e-alpha", ["c-run", "c-elsewhere"]);
+        await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+
+        const row = historyRowOfTab("e-alpha");
+        expect(agentIds(screen.getByTestId("strip-agent-group"))).toEqual([
+          "strip-agent-c-run",
+        ]);
+        expect(within(row).getByTestId("side-tab-meter")).toBeTruthy();
+      });
+
+      it.each([
+        { workingUnder: "c-1", where: "drawn", meterKept: false },
+        { workingUnder: "c-6", where: "beyond the cut", meterKept: true },
+      ])(
+        "keeps the task's meter only for work in a row that is not drawn: working row $where",
+        async ({ workingUnder, meterKept }) => {
+          // Six failed bots, latest first, so c-6 is the one row past the cut.
+          const bots = [1, 2, 3, 4, 5, 6].map((n) => `c-${n}`);
+          openEpicTabs(["Alpha"]);
+          warmEpic("e-alpha", [
+            ...bots.map((id, index) =>
+              chatProjection(id, { updatedAt: 60 - index }),
+            ),
+            chatProjection("c-worker", { parentId: workingUnder }),
+          ]);
+          busy("e-alpha", ["c-worker"]);
+          indicatorState.value = {
+            epics: {},
+            chats: Object.fromEntries(
+              bots.map((id) => [id, { ...NO_FLAGS, unreadFailure: true }]),
+            ),
+          };
+          await renderStrip("/elsewhere", PHONE_EXPANDED_STRIP);
+
+          const row = historyRowOfTab("e-alpha");
+          expect(agentIds(screen.getByTestId("strip-agent-group"))).toEqual([
+            ...bots.slice(0, 5).map((id) => `strip-agent-${id}`),
+            "strip-agent-show-more",
+          ]);
+          expect(within(row).queryByTestId("side-tab-meter") !== null).toBe(
+            meterKept,
+          );
+        },
+      );
+
       it("marks an unread running agent without changing its status or order, then clears the cue", async () => {
         openEpicTabs(["Alpha"]);
         warmEpic("e-alpha", [

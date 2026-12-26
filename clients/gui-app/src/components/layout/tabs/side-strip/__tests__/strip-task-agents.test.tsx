@@ -369,7 +369,11 @@ describe("useStripTaskAgents", () => {
       wrapper: wrapperOf({}),
     });
 
-    expect(result.current).toEqual({ warm: false, agents: [] });
+    expect(result.current).toEqual({
+      warm: false,
+      agents: [],
+      unlistedWork: true,
+    });
   });
 
   it("is warm with no agents when nothing in the task is live", () => {
@@ -379,7 +383,32 @@ describe("useStripTaskAgents", () => {
       wrapper: wrapperOf({}),
     });
 
-    expect(result.current).toEqual({ warm: true, agents: [] });
+    expect(result.current).toEqual({
+      warm: true,
+      agents: [],
+      unlistedWork: false,
+    });
+  });
+
+  it("reports work no row lists: a working agent the task's session holds no chat for", () => {
+    warmEpic("epic-unlisted", [chatProjection("bot", { title: "Builder" })]);
+    __setAgentActivityStateForTests(
+      {
+        "epic-unlisted": {
+          working: ["bot", "elsewhere"],
+          turn: ["bot", "elsewhere"],
+        },
+      },
+      "local",
+      "connected",
+    );
+
+    const { result } = renderHook(() => useStripTaskAgents("epic-unlisted"), {
+      wrapper: wrapperOf({}),
+    });
+
+    expect(result.current.agents.map(({ id }) => id)).toEqual(["bot"]);
+    expect(result.current.unlistedWork).toBe(true);
   });
 });
 

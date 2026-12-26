@@ -48,7 +48,7 @@ export interface StripGroupSays {
   readonly needsYou: number;
   /** The drawn rows that show a failure. */
   readonly failed: number;
-  /** Every live bot and thread of the task is drawn, so each says what it is doing. */
+  /** Every working agent of the task has a drawn row, which says what it is doing. */
   readonly working: boolean;
 }
 
@@ -143,7 +143,7 @@ export function useStripTaskGroup(
   const sample = useSampleScene();
   // Off, the chats of the task are not read at all.
   const epicId = listed && tab?.kind === "epic" ? tab.epicId : null;
-  const { warm, agents } = useStripTaskAgents(epicId);
+  const { warm, agents, unlistedWork } = useStripTaskAgents(epicId);
   const needsYou = useStripTaskNeedsYou(epicId);
   const folds = fold === "chevron";
   const [expandedChoice, setExpanded] = useStripTaskExpanded(
@@ -257,9 +257,14 @@ export function useStripTaskGroup(
     return {
       needsYou: waiting.size,
       failed: shown.filter((r) => r.agent.marks.failed).length,
-      working: expanded && shown.length === rows.length,
+      working:
+        expanded &&
+        !unlistedWork &&
+        rows
+          .slice(shown.length)
+          .every((r) => r.agent.marks.activity === "idle"),
     };
-  }, [shown, rows, needsYou, epicId, expanded]);
+  }, [shown, rows, needsYou, epicId, expanded, unlistedWork]);
   return useMemo((): StripTaskGroup | null => {
     if (tab === null || epicId === null || sample) return null;
     const showAllRows = (): void => {

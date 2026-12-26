@@ -93,6 +93,11 @@ export interface StripTaskAgents {
   readonly warm: boolean;
   /** The task's live bots and threads in list order; empty for a cold task. */
   readonly agents: ReadonlyArray<StripAgent>;
+  /**
+   * Whether an agent the task's meter counts as working has no row in
+   * `agents`: one this window holds no chat for, or one not yet named.
+   */
+  readonly unlistedWork: boolean;
 }
 
 /** One listed row's state, and the chat it comes from. */
@@ -426,7 +431,20 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
     [epicId, statuses, named, updatedAts],
   );
   const warm = liveAgentIds !== null;
-  return useMemo(() => ({ warm, agents }), [warm, agents]);
+  const unlistedWork = useMemo(() => {
+    const listed = new Set(agents.map(({ id }) => id));
+    const ownerOf = new Map(
+      (liveAgentIdList ?? NO_CHAT_IDS).map((id, index) => [
+        id,
+        owners.at(index) ?? id,
+      ]),
+    );
+    return [...tiers.keys()].some((id) => !listed.has(ownerOf.get(id) ?? id));
+  }, [agents, liveAgentIdList, owners, tiers]);
+  return useMemo(
+    () => ({ warm, agents, unlistedWork }),
+    [warm, agents, unlistedWork],
+  );
 }
 
 const NO_AGENT_STATES: ReadonlyArray<NotificationIndicatorState> = [];
