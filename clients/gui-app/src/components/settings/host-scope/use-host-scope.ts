@@ -7,7 +7,10 @@ import {
   useSelectionAuthorityStore,
 } from "@/stores/host/selection-authority-store";
 import { useHostLease } from "@/hooks/host/use-host-lease";
-import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
+import {
+  useSettingsDefaultHostId,
+  useSettingsEnvironmentDefaultHost,
+} from "@/components/settings/settings-default-host";
 import { useMemo, useSyncExternalStore } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -36,10 +39,10 @@ import {
   configurationOf,
   environmentPickValue,
   leavesWithConfiguration,
-  type ConfigurationPick,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
+  resolveEnvironmentDefaultHostId,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
@@ -164,6 +167,11 @@ export interface SettingsHostScope extends HostScope {
 export function useHostScope(): SettingsHostScope {
   const options = useHostOptions();
   const servingHostId = useEffectiveHostId();
+  const targetHostId = useSelectionAuthorityStore((s) => s.targetHostId);
+  const { hostId: environmentHostId } = useSettingsEnvironmentDefaultHost(
+    options.hosts,
+    servingHostId,
+  );
   const pick = useEnvironmentPick();
   const pendingHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
   const pendingAct = useSettingsHostScopeStore((s) => s.pendingAct);
@@ -173,6 +181,9 @@ export function useHostScope(): SettingsHostScope {
   const explicitPick = useSettingsEnvironmentPickStore((s) => s.pick);
   const defaultPick = useSettingsEnvironmentPickStore((s) => s.defaultPick);
   const defaultHostId = useSettingsEnvironmentPickStore((s) => s.defaultHostId);
+  const defaultHostIsOwn = useSettingsEnvironmentPickStore(
+    (s) => s.defaultHostIsOwn,
+  );
   const environmentPicked = explicitPick !== null;
   const viewerGeneration = useSyncExternalStore(
     subscribeViewerGeneration,
@@ -240,7 +251,7 @@ export function useHostScope(): SettingsHostScope {
       pinned: selection !== null,
       environmentPicked,
       pick,
-      activeHostId: servingHostId,
+      activeHostId: environmentHostId,
     }),
   );
   const { fromRow, retryEntryStatus } = useSettingsHostRow(
@@ -248,10 +259,7 @@ export function useHostScope(): SettingsHostScope {
     options.nowMs,
     entry.retryStatus,
   );
-  const hosts = useMemo(
-    () => settingsRowHosts(fromRow, members, mainOptions.hosts),
-    [fromRow, members, mainOptions.hosts],
-  );
+  const hosts = settingsRowHosts(fromRow, members, mainOptions.hosts);
   // Personal's list names this computer and its own status read failed:
   // choosing it shows it from its account row, as its saved choice does. A
   // pending entry's request is never displaced by such a choice.
@@ -268,7 +276,11 @@ export function useHostScope(): SettingsHostScope {
     explicitPick,
     defaultPick,
     defaultHostId,
-    servingHostId,
+    resolveEnvironmentDefaultHostId(
+      defaultHostIsOwn,
+      servingHostId,
+      targetHostId,
+    ),
   );
   const readHostAtDispatch = (hostId: string): HostScopeOption | null => {
     const store = useSettingsHostScopeStore.getState();
@@ -312,17 +324,22 @@ export function useHostScope(): SettingsHostScope {
   };
   const scope = useHostScopeWithOptions(
     {
-      scopedHostId:
-        fromRow?.hostId ?? (selection ?? hosts.at(0))?.hostId ?? null,
+      scopedHostId: resolveSettingsScopedHostId({
+        fromRow,
+        pick,
+        selection,
+        firstHostId: hosts.at(0)?.hostId ?? null,
+      }),
       setScopedHostId,
-      defaultsToFirstHost: true,
+      defaultsToFirstHost: pick.kind !== "local",
     },
     fromRow === null ? mainOptions : { ...options, hosts, retryLists },
     readHostAtDispatch,
-    readsPageHost(configuration, ready),
+    readsPageHost(pick, ready),
   );
   return {
     ...scope,
+    readOnly: isSettingsScopeReadOnly(scope.readOnly, pick),
     retryEntryStatus,
     activeHost: findHostOption(options.hosts, servingHostId),
     vanishedSelection:
@@ -333,6 +350,24 @@ export function useHostScope(): SettingsHostScope {
     waitingPersonalHost: waitingPersonalHost !== null,
     ...accountFacts(options),
   };
+}
+
+function resolveSettingsScopedHostId(input: {
+  readonly fromRow: HostScopeOption | null;
+  readonly pick: EnvironmentPick;
+  readonly selection: SettingsHostSelection | null;
+  readonly firstHostId: string | null;
+}): string | null {
+  if (input.fromRow !== null) return input.fromRow.hostId;
+  if (input.pick.kind === "local") return input.pick.hostId;
+  return input.selection?.hostId ?? input.firstHostId;
+}
+
+function isSettingsScopeReadOnly(
+  readOnly: boolean,
+  pick: EnvironmentPick,
+): boolean {
+  return readOnly || pick.kind === "local";
 }
 
 function formatSettingsPickerConfiguration(
@@ -350,13 +385,18 @@ function formatSettingsPickerConfiguration(
 // Read the same window-local pick stores at the click edge, ahead of React's
 // next render. An implicit configuration also belongs to its default host.
 function settingsPickerConfiguration(): string {
-  const { pick, defaultPick, defaultHostId } =
+  const { pick, defaultPick, defaultHostId, defaultHostIsOwn } =
     useSettingsEnvironmentPickStore.getState();
+  const authority = useSelectionAuthorityStore.getState();
   return formatSettingsPickerConfiguration(
     pick,
     defaultPick,
     defaultHostId,
-    servingComputerHostIdOf(useSelectionAuthorityStore.getState()),
+    resolveEnvironmentDefaultHostId(
+      defaultHostIsOwn,
+      servingComputerHostIdOf(authority),
+      authority.targetHostId,
+    ),
   );
 }
 
@@ -750,11 +790,8 @@ function useListedAway(host: HostScopeOption | null): boolean {
  * host, and pinned there it read as removed from the account with nothing on
  * the page leading away.
  */
-function readsPageHost(
-  configuration: ConfigurationPick | null,
-  ready: boolean,
-): boolean {
-  return configuration === null || !ready;
+function readsPageHost(pick: EnvironmentPick, ready: boolean): boolean {
+  return pick.kind === "unresolved" || !ready;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
+import { useSettingsEnvironmentDefaultHost } from "@/components/settings/settings-default-host";
 import { useMemo } from "react";
 import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import {
@@ -45,7 +45,10 @@ export function useEnvironmentStatusModel(scope: HostScope): {
     hostIds,
     "environment.status",
   );
-  const pageHostId = useSettingsDefaultHostId(scope.activeHostId);
+  const { hostId: pageHostId } = useSettingsEnvironmentDefaultHost(
+    scope.hosts,
+    scope.activeHostId,
+  );
   const windowHost = scope.hosts.find((host) => host.hostId === pageHostId);
   // A listed sandbox has no own-settings row; an unlisted host is still unknown.
   const windowHostId =
