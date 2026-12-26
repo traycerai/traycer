@@ -2,6 +2,12 @@
  * `openBotListening`: the bot's settings opened on Channels with what it hears
  * beside them.
  */
+import {
+  BOT_ID,
+  EPIC_ID,
+  openWindowWith,
+  setupDialogChannelsHooks,
+} from "./bot-settings-dialog-channels-support";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,12 +34,6 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
-import {
-  BOT_ID,
-  EPIC_ID,
-  openWindowWith,
-  setupDialogChannelsHooks,
-} from "./bot-settings-dialog-channels-support";
 
 vi.mock(
   "@/components/task-bots/task-panel/task-panel-open",

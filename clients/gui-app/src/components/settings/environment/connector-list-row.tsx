@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  ArrowUpRight,
   Check,
   CircleAlert,
   Clock,
@@ -42,9 +43,11 @@ export function ConnectorRow(props: {
   /** An attempt to connect it is open. */
   readonly connecting: boolean;
   readonly connected: boolean;
+  /** Lights the row up all the same, until this is called. */
+  readonly onLit: (() => void) | null;
   readonly children: ReactNode;
 }): ReactNode {
-  const { connecting } = props;
+  const { connecting, onLit } = props;
   const [wasConnecting, setWasConnecting] = useState(connecting);
   const [fresh, setFresh] = useState(false);
   if (wasConnecting !== connecting) {
@@ -56,10 +59,15 @@ export function ConnectorRow(props: {
       data-connector={props.connector}
       data-settings-anchor={connectorAnchor(props.connector)}
       tabIndex={-1}
-      className={cn("min-w-0 outline-none", fresh && "connector-row-connected")}
+      className={cn(
+        "min-w-0 outline-none",
+        (fresh || onLit !== null) && "connector-row-connected",
+      )}
       // Left on, it would play again each time the row's part is opened.
       onAnimationEnd={(event) => {
-        if (event.target === event.currentTarget) setFresh(false);
+        if (event.target !== event.currentTarget) return;
+        setFresh(false);
+        onLit?.();
       }}
     >
       {props.children}
@@ -139,7 +147,8 @@ export function ConnectorRowHead(props: {
 }
 
 export function ConnectorActions(props: {
-  readonly wraps: boolean;
+  /** "below" gives the buttons a line under the account name on phones. */
+  readonly wraps: boolean | "below";
   readonly children: ReactNode;
 }): ReactNode {
   return (
@@ -149,6 +158,8 @@ export function ConnectorActions(props: {
         props.wraps
           ? "flex-wrap"
           : "shrink-0 @max-[560px]:shrink @max-[560px]:flex-wrap",
+        props.wraps === "below" &&
+          "@max-[560px]:w-full @max-[560px]:justify-start @max-[560px]:pl-10",
         // Holding the corner control alone, it takes no line of its own.
         "@max-[560px]:has-[>[data-connector-corner]:only-child]:contents",
         CORNER_GAP,
@@ -242,6 +253,10 @@ export function ConnectorStatus(props: {
 
 export interface ConnectorMenuItem {
   readonly label: string;
+  /** What else it changes, under its label. */
+  readonly detail?: string | null;
+  /** It leaves the app for the service's own page. */
+  readonly external?: boolean;
   /** Whether it opens a panel in this row, which then takes focus. */
   readonly opensPanel: boolean;
   readonly destructive: boolean;
@@ -352,8 +367,16 @@ export function ConnectorMenu(props: {
                       item.onSelect(trigger.current);
                   }}
                 >
-                  {/* A person's name can be longer than a phone is wide. */}
-                  <span className="min-w-0 wrap-anywhere">{item.label}</span>
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    {/* A person's name can be longer than a phone is wide. */}
+                    <span className="min-w-0 wrap-anywhere">{item.label}</span>
+                    {item.detail ? (
+                      <span className="text-ui-xs text-muted-foreground">
+                        {item.detail}
+                      </span>
+                    ) : null}
+                  </span>
+                  {item.external === true ? <ArrowUpRight aria-hidden /> : null}
                 </DropdownMenuItem>
               </>
             )}

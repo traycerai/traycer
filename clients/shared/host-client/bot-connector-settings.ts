@@ -32,6 +32,7 @@ import {
   type ConnectorBotPeopleResponse,
 } from "@traycer/protocol/environment/connector-bot-people";
 import {
+  CONNECTOR_BINDING_LIMIT,
   CONNECTOR_BINDING_STALE,
   CONNECTOR_NOT_CONNECTED,
   CONNECTOR_BOT_SETTINGS_STALE,
@@ -181,6 +182,7 @@ import {
   type ConnectorChatMention,
   type ConnectorMentionChoice,
   type ConnectorMentionNameResponse,
+  type ConnectorMentionsResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
 import {
@@ -439,6 +441,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: connectorMentionUpdateSchema,
   }),
   z.strictObject({
+    op: z.literal("github.remove"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
     op: z.literal("mention-name.get"),
     query: mentionNameTarget,
   }),
@@ -570,6 +576,13 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
 export type BotConnectorSettingsRequest = z.infer<
   typeof botConnectorSettingsRequestSchema
 >;
+
+/** Where a bot answers to its name, with the names known for its places. */
+export type ListedMentionChoice = Omit<ConnectorMentionChoice, "scopes"> & {
+  readonly scopes: readonly (ConnectorMentionChoice["scopes"][number] & {
+    readonly label?: string;
+  })[];
+};
 
 /** The writes that answer with the webhook as it is after them. */
 type ChangedWebhookAnswer = {
@@ -744,9 +757,11 @@ export type BotConnectorSettingsAnswer =
     }
   | {
       readonly op: "mentions.list";
-      readonly mentions: readonly ConnectorMentionChoice[];
+      readonly mentions: readonly ListedMentionChoice[];
       /** Null when this server's bots do not answer by name in chat. */
       readonly chatMentions: readonly ConnectorChatMention[] | null;
+      /** The bot was taken off GitHub. False from a server that doesn't say. */
+      readonly githubRemoved: boolean;
       /** False for a bot's owner who may not change what it is connected to. */
       readonly canEdit: boolean;
     }
@@ -759,6 +774,7 @@ export type BotConnectorSettingsAnswer =
       readonly name: ConnectorMentionNameResponse;
     }
   | { readonly op: "mention-name.check"; readonly available: true }
+  | { readonly op: "github.remove" }
   | {
       readonly op: "mention-name.update";
       readonly name: ConnectorMentionNameResponse;
@@ -875,6 +891,7 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "stale" }
   | { readonly kind: "duplicate" }
   | { readonly kind: "mention_taken" }
+  | { readonly kind: "binding_limit" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "place_refused"; readonly message: string }
   | { readonly kind: "not_connected" }
@@ -904,6 +921,7 @@ interface RouteCall {
   readonly body: unknown;
 }
 
+const githubRemoveAnswer = z.object({ removed: z.literal(true) });
 const staleBodySchema = z.object({
   code: z.enum([CONNECTOR_BOT_SETTINGS_STALE, CONNECTOR_BINDING_STALE]),
 });
@@ -1345,6 +1363,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "github.remove":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "github/remove",
+        query: null,
+        body: botQuery(request.bot),
+      };
     case "mention-name.check":
       return {
         root: "connector-bindings",
@@ -1522,6 +1548,28 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
     case "webhooks.remove":
       return webhookRoute("DELETE", request.bindingId, { query: request.bot });
   }
+}
+
+/** Puts each name the server keeps for a place on that place. */
+function withScopeNames(
+  mentions: readonly ConnectorMentionChoice[],
+  names: ConnectorMentionsResponse["scopeNames"],
+): readonly ListedMentionChoice[] {
+  const byPlace = new Map(
+    names?.map(({ installKey, scopeKey, name }) => [
+      JSON.stringify([installKey, scopeKey]),
+      name,
+    ]),
+  );
+  return mentions.map((choice) => ({
+    ...choice,
+    scopes: choice.scopes.map((scope) => {
+      const label = byPlace.get(
+        JSON.stringify([scope.installKey, scope.scopeKey]),
+      );
+      return label === undefined ? scope : { ...scope, label };
+    }),
+  }));
 }
 
 function savedMention(
@@ -1784,13 +1832,14 @@ function answerOf(
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const { mentions, chatMentions } = parsed.data;
+      const { mentions, scopeNames, chatMentions, removed } = parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
         ? {
             op: request.op,
-            mentions,
+            mentions: withScopeNames(mentions, scopeNames),
             chatMentions: chatMentions ?? null,
+            githubRemoved: removed === true,
             canEdit: parsed.data.canEdit !== false,
           }
         : null;
@@ -1812,6 +1861,10 @@ function answerOf(
         ? { op: request.op, name: parsed.data }
         : null;
     }
+    case "github.remove":
+      return githubRemoveAnswer.safeParse(body).success
+        ? { op: request.op }
+        : null;
     case "mention-name.check":
       return connectorMentionNameCheckResponseSchema.safeParse(body).success
         ? { op: request.op, available: true }
@@ -2021,6 +2074,12 @@ function conflictOf(
     gitlabConflictOf(request, body) ?? telegramConflictOf(request, body);
   if (own !== null) return own;
   if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
+  if (
+    request.op === "mentions.update" &&
+    z.object({ code: z.literal(CONNECTOR_BINDING_LIMIT) }).safeParse(body)
+      .success
+  )
+    return { kind: "binding_limit" };
   if (request.op === "places.update") {
     const refused = connectorPlaceRefusalBodySchema.safeParse(body);
     if (refused.success)

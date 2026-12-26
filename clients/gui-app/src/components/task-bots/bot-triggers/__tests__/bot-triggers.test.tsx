@@ -532,7 +532,9 @@ describe("Triggers reads", () => {
     await user.click(screen.getByTestId("bot-trigger-kind-new-github-push"));
     fireEvent.change(
       screen.getByTestId("bot-trigger-param-new-github-push-branch"),
-      { target: { value: "release" } },
+      {
+        target: { value: "release" },
+      },
     );
     await openPlaces(user, "github");
 
@@ -574,7 +576,7 @@ describe("Triggers reads", () => {
 
     await openEdit(user, "1 repository");
     await waitFor(() => {
-      expect(placeControl("github").textContent).toBe("1 repository");
+      expect(placeControl("github").textContent).toBe("Repository 1");
     });
     expect(
       only(server, "options.list").map((request) => request.query.cursor),

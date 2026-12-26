@@ -1,3 +1,4 @@
+import type { ListedMentionChoice } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   connectorMentionProviderSchema,
@@ -16,12 +17,10 @@ import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/
 
 /** GitLab knows each bot by a username of its own, so none has a name here. */
 export type MentionProvider = Exclude<ConnectorNamedProvider, "gitlab">;
-type MentionChoice = Omit<ConnectorMentionChoice, "provider"> & {
+type MentionChoice = Omit<ListedMentionChoice, "provider"> & {
   readonly provider: MentionProvider;
 };
-export type MentionScope = ConnectorMentionChoice["scopes"][number] & {
-  readonly label?: string;
-};
+export type MentionScope = ListedMentionChoice["scopes"][number];
 export type MentionWorkspace = NonNullable<
   ConnectorMentionChoice["names"]
 >[number] & {
@@ -32,6 +31,7 @@ export interface MentionListing {
   readonly mentions: readonly MentionChoice[];
   /** Discord and Teams. Null when the server cannot answer them. */
   readonly chatMentions: readonly ConnectorChatMention[] | null;
+  readonly githubRemoved: boolean;
   /** False for a bot's owner who may not change what it is connected to. */
   readonly canEdit: boolean;
 }
@@ -50,6 +50,8 @@ export interface MentionService {
   } | null;
   readonly identity: string;
   readonly choice: MentionChoice | null;
+  /** The server says the bot was taken off GitHub. False for the others. */
+  readonly removed: boolean;
   /** Whether the bot answers here as saved, whatever is being edited. */
   readonly answers: boolean;
   readonly workspaces: readonly MentionWorkspace[];
@@ -69,7 +71,8 @@ export function mentionProviderOf(
 }
 
 export function mentionListing(answer: {
-  readonly mentions: readonly ConnectorMentionChoice[];
+  readonly mentions: readonly ListedMentionChoice[];
+  readonly githubRemoved: boolean;
   readonly chatMentions: readonly ConnectorChatMention[] | null;
   readonly canEdit: boolean;
 }): MentionListing {
@@ -80,6 +83,7 @@ export function mentionListing(answer: {
   return {
     mentions,
     chatMentions: answer.chatMentions,
+    githubRemoved: answer.githubRemoved,
     canEdit: answer.canEdit,
   };
 }
@@ -159,6 +163,7 @@ export function mentionServices(
       answers: isOn(choice),
       workspaces,
       where: { allLabel: scope.label, optionsKind },
+      removed: provider === "github" && listing.githubRemoved,
     });
     byProvider.delete(provider);
   }
@@ -182,6 +187,7 @@ function withChats(
       installs: [{ installKey, accountDisplayName: null }],
       identity: JSON.stringify([provider, installKey]),
       choice,
+      removed: false,
       answers: isOn(choice),
       workspaces,
       where: null,

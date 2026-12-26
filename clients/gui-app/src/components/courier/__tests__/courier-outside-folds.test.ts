@@ -125,6 +125,38 @@ describe("foldOutsideExchanges: a shared divider", () => {
     expect(shape(drawn.rows)).toEqual(["first [Priya Shah · #eng · 2]"]);
   });
 
+  it("shares one between messages of one GitHub conversation, not of one repository", () => {
+    const heard = (id: string, at: number, thread: string): Outside => ({
+      ...priya(id, at),
+      provider: "github",
+      place: {
+        ...ENG,
+        id: "repo:1001",
+        name: "acme/web",
+        kind: "project",
+        thread,
+      },
+    });
+    const third = heard("third", DAY_ONE + 20, "#43");
+    const drawn = draw(
+      [
+        outsideRow(heard("first", first.at, "#42")),
+        firstTurn,
+        outsideRow(heard("second", second.at, "#42/discussion_r987")),
+        secondTurn(second.at),
+        outsideRow(third),
+        turn("t3", third.at + 1, [words("a3", third.at + 1, "third")]),
+      ],
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual([
+      "first [Priya Shah · acme/web #42 · 2]",
+      "third [Priya Shah · acme/web #43 · 1]",
+    ]);
+  });
+
   it.each([
     {
       differs: "writer",
@@ -473,6 +505,22 @@ describe("foldOutsideExchanges: what waits for the person", () => {
         connectorProposal: {
           ...connectorProposal,
           place: { state: "added" as const, name: "Launch team" },
+        },
+        answersEvent: { messageId: "ask" },
+      },
+      asked: true,
+    },
+    {
+      holds: "a repository added to a GitHub account",
+      block: {
+        ...call("repository", at),
+        connectorProposal: {
+          ...connectorProposal,
+          repository: {
+            state: "added" as const,
+            owner: "acme",
+            name: "billing",
+          },
         },
         answersEvent: { messageId: "ask" },
       },

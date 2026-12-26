@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import { Check } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { proposalFindUnitId } from "./proposal-card-text";
+import { REQUEST_END_TARGET } from "./request-look";
 import type { Offer } from "./answer-offer";
 import { OfferedButton } from "./offered-button";
 import type { RenderProposalRequest } from "./request-shell";
@@ -221,5 +222,30 @@ function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
         {connectVerb(props)}
       </OfferedButton>
     </ServiceCardActions>
+  );
+}
+
+/** `focused`: the card is a request in the bot's conversation. */
+export function ProposalDismissButton(props: {
+  readonly focused: boolean;
+  readonly disabled: boolean;
+  readonly onDismiss: () => void;
+}) {
+  const { focused, disabled } = props;
+  return (
+    <Button
+      type="button"
+      variant={focused ? "ghost" : "muted"}
+      className={focused ? REQUEST_END_TARGET : undefined}
+      size={focused ? "sm" : "icon-sm"}
+      aria-label={COPY.dismiss}
+      disabled={disabled}
+      onClick={() => {
+        if (disabled) return;
+        props.onDismiss();
+      }}
+    >
+      {focused ? COPY.dismiss : <X aria-hidden="true" />}
+    </Button>
   );
 }

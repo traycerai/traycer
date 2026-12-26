@@ -6,9 +6,8 @@ import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/c
 import {
   ConfigurationSourceContext,
   canManageTeamProviderAccounts,
-  configurationRoleOf,
+  configurationSourceOf,
   mayChangeConfiguration,
-  personalReadOnlyOnTeamComputer,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { seeButNotChangeLine } from "@/components/settings/members/copy";
@@ -140,26 +139,13 @@ export function ConfigurationSourceBoundary(props: {
   const ownershipPending = ownership === "unknown" && registryPending;
   const { list, descriptor } = useConfigurationTarget(target);
   const listFailed = list.isError;
-  const source = useMemo<ConfigurationSource>(() => {
-    if (descriptor === undefined) return { kind: "host" };
-    const configuration = descriptor.ownerKind === "user" ? "personal" : "team";
-    return {
-      kind: "pool",
-      configuration,
-      environmentId: descriptor.environmentId,
-      roomId: descriptor.roomId,
-      providerHandle: descriptor.providerHandle,
-      // A failed re-read makes a team role unknown, whatever an earlier answer said.
-      effectiveRole:
-        listFailed && configuration === "team"
-          ? null
-          : configurationRoleOf(descriptor),
-      transportReadOnly: personalReadOnlyOnTeamComputer(
-        configuration,
-        onTeamComputer,
-      ),
-    };
-  }, [descriptor, listFailed, onTeamComputer]);
+  const source = useMemo<ConfigurationSource>(
+    () =>
+      descriptor === undefined
+        ? { kind: "host" }
+        : configurationSourceOf(descriptor, { listFailed, onTeamComputer }),
+    [descriptor, listFailed, onTeamComputer],
+  );
   useConfigurationRevision(descriptor?.environmentId ?? null, target.kind);
   const gone = useGoneConfiguration({
     target,

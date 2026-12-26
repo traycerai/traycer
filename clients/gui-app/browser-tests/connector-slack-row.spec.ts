@@ -32,7 +32,8 @@ async function open(page: Page, address: string): Promise<void> {
 
 /**
  * Nothing scrolls sideways, an open menu or dialog is inside the window, and a
- * menu keeps 8px from its sides.
+ * menu keeps 8px from its sides. One that is closing fades out, and can be gone
+ * before it is measured.
  */
 async function expectFits(page: Page): Promise<void> {
   const overflowing = await page.evaluate(() =>
@@ -113,7 +114,9 @@ for (const size of SIZES) {
     }) => {
       await open(page, "all");
       const places: number[] = [];
-      for (const id of ["github", "slack", "sentry", "webhook"]) {
+      // GitHub's stands beside "Add account", which no other row has.
+      await expect(bots(page, "github")).toBeVisible();
+      for (const id of ["slack", "sentry", "webhook"]) {
         await expect(bots(page, id)).toBeVisible();
         const box = await bots(page, id).boundingBox();
         if (box === null) throw new Error(`${id} has no button of bots`);
@@ -122,7 +125,7 @@ for (const size of SIZES) {
       expect(new Set(places).size).toBe(1);
       await expectFits(page);
       await picture(page, `rows-${size.name}`);
-      for (const id of ["slack", "sentry", "webhook"])
+      for (const id of ["github", "slack", "sentry", "webhook"])
         await bots(page, id).click();
       await expectFits(page);
       await page.screenshot({

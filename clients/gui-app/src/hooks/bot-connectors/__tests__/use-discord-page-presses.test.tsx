@@ -48,6 +48,7 @@ vi.mock(
 
 const OPEN_TRIP: ReturnView = {
   github: false,
+  askers: [],
   discord: null,
   teamsApproval: null,
   discordInstall: null,
@@ -89,6 +90,7 @@ const SERVICES: ConnectorServicesResult = {
   isError: false,
   isSuccess: true,
   isFetching: false,
+  isAwaited: false,
   isFetchedAfterMount: true,
   accessRefused: false,
   isViewAllowed: () => true,

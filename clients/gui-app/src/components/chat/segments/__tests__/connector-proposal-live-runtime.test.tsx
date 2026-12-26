@@ -37,7 +37,6 @@ import {
   pressConnect,
   pressUntilWaiting,
   deliverReturn,
-  githubPicker,
 } from "@/components/chat/segments/__tests__/connector-proposal-live-wire-test-support";
 import {
   act,
@@ -629,29 +628,28 @@ describe("ConnectorProposalLive while the services read fails", () => {
     expect(card.botRefreshes()).toBe(0);
   });
 
-  it("shows no picker, login or vendor page while the read is unavailable, and restores the picker on a good read", async () => {
-    const { card, wire } = await githubPicker(true);
+  it("keeps only Cancel while the read is unavailable, and shows the wait again on a good read", async () => {
+    harness.servicesRoute = () => githubServices([]);
+    const wire = newReturnsWire(["github"]);
+    const card = await mountCard({
+      wire,
+      catalogueId: "github",
+      directory: proposalDirectory,
+    });
+    await pressUntilWaiting(card, "GitHub");
     harness.servicesRoute = () => jsonResponse(503, { code: "server_error" });
 
     await refreshServices(card);
 
-    await waitFor(() =>
-      expect(screen.queryByText("Choose a GitHub account")).toBeNull(),
-    );
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
-    expect(screen.queryByText(/candidate-/)).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Another account" }),
-    ).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(wireCalls(wire, "choose")).toEqual([]);
     expectNoVendorPage(card);
 
     harness.servicesRoute = () => githubServices([]);
     await refreshServices(card);
 
-    expect(await screen.findByText("Choose a GitHub account")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "candidate-1" })).toBeTruthy();
+    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    expect(wireCalls(wire, "start")).toHaveLength(1);
   });
 
   it.each([
@@ -661,20 +659,24 @@ describe("ConnectorProposalLive while the services read fails", () => {
   ])(
     "hides every private control, including Cancel, after a $status refusal",
     async ({ status, code }) => {
-      const { card, wire } = await githubPicker(true);
+      harness.servicesRoute = () => githubServices([]);
+      const wire = newReturnsWire(["github"]);
+      const card = await mountCard({
+        wire,
+        catalogueId: "github",
+        directory: proposalDirectory,
+      });
+      await pressUntilWaiting(card, "GitHub");
       harness.servicesRoute = () => jsonResponse(status, { code });
 
       await refreshServices(card);
 
       await waitFor(() =>
-        expect(screen.queryByText("Choose a GitHub account")).toBeNull(),
+        expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
       );
       expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
-      expect(screen.queryByText(/candidate-/)).toBeNull();
-      expect(screen.queryByText(/Waiting for/)).toBeNull();
       expect(screen.queryByText(/octo-/)).toBeNull();
       expect(wireCalls(wire, "cancel")).toEqual([]);
-      expect(wireCalls(wire, "choose")).toEqual([]);
       expectNoVendorPage(card);
     },
   );

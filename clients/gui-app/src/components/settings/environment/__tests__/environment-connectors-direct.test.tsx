@@ -32,6 +32,7 @@ import {
 } from "@traycer/protocol/environment/connector-catalogue";
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import {
@@ -69,6 +70,7 @@ import {
   EMPTY_ACTION_SNAPSHOT,
   GITHUB_PATHS,
   MCP_SERVERS_PATH,
+  chooseDisconnect,
   githubAccount,
   githubRow,
   releasedGithubRow,
@@ -2806,13 +2808,19 @@ describe("GitHub beside the generic direct connectors", () => {
       () => ({ status: 200, text: JSON.stringify({ status: "disconnected" }) }),
     );
 
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    // The Disconnect question is one of GitHub's windows, which take the theme.
+    render(
+      <ThemeProvider>
+        <EnvironmentMcpServersPage />
+      </ThemeProvider>,
+      { wrapper: harness.Wrapper },
+    );
     const github = await githubItem();
     const line = within(github)
       .getByRole("button", { name: "More for octo-1" })
       .closest("li");
     if (line === null) throw new Error("octo-1 has no line.");
-    choose(line, "Disconnect");
+    chooseDisconnect(line);
     confirmDisconnect();
 
     const posts = () =>

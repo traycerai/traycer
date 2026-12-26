@@ -5,14 +5,20 @@ import {
   type Query,
   type QueryClient,
   type QueryFilters,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
+import {
+  GITHUB_REQUEST_REREAD_MS,
+  githubRequestGoesOn,
+  type EnvironmentConnectorsResponse,
+} from "@traycer/protocol/environment/connector-installs";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
 import { signInReadMeta, subscribeSignInMoved } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import {
@@ -76,6 +82,53 @@ function isAccessRefusal(error: unknown): boolean {
     (error.kind === "unauthorized" ||
       error.kind === "forbidden" ||
       error.kind === "not_readable")
+  );
+}
+
+/** Whether a GitHub request in the answer still waits for the account's owner. */
+function requestGoesOn(answer: ConnectorServicesAnswer | undefined): boolean {
+  return (
+    answer?.value.connectors.some(
+      (service) =>
+        "github" in service &&
+        service.github.accounts.some(githubRequestGoesOn),
+    ) === true
+  );
+}
+
+/** The read of each list that news from elsewhere started last. */
+const newsReads = new WeakMap<Query, Promise<unknown>>();
+
+/** Whether a read of this query is one that nobody asked for. */
+function isUnasked(
+  query: Query | undefined,
+  answer: ConnectorServicesAnswer | undefined,
+): boolean {
+  return (
+    query?.state.status === "success" &&
+    !query.state.isInvalidated &&
+    (requestGoesOn(answer) ||
+      (newsReads.has(query) && newsReads.get(query) === query.promise))
+  );
+}
+
+function isAwaitedRead(
+  query: Query | undefined,
+  result: Pick<UseQueryResult<ConnectorServicesAnswer>, "isFetching" | "data">,
+): boolean {
+  return result.isFetching && !isUnasked(query, result.data);
+}
+
+/** Whether a read that failed twice leaves the last answer on the page. */
+function keepsAnswer(
+  query: Query | undefined,
+  answer: ConnectorServicesAnswer | undefined,
+  error: unknown,
+): boolean {
+  return (
+    isUnasked(query, answer) &&
+    query?.state.fetchFailureCount === 1 &&
+    !isAccessRefusal(error)
   );
 }
 
@@ -212,6 +265,28 @@ export function connectorServicesScopeKey(
   viewerId: string,
 ) {
   return [...connectorServicesEnvironmentKey(environmentId), viewerId] as const;
+}
+
+/**
+ * Reads the list again because of news from elsewhere, and settles once the
+ * views on screen have their answer. A failure takes nothing off them.
+ */
+export async function rereadConnectorServicesOnNews(
+  client: QueryClient,
+  environmentId: string,
+  viewerId: string,
+): Promise<void> {
+  const queryKey = connectorServicesScopeKey(environmentId, viewerId);
+  void client.invalidateQueries({
+    queryKey,
+    type: "inactive",
+    refetchType: "none",
+  });
+  const onScreen: QueryFilters = { queryKey, type: "active" };
+  const read = client.refetchQueries(onScreen);
+  for (const query of client.getQueryCache().findAll(onScreen))
+    if (query.promise !== undefined) newsReads.set(query, query.promise);
+  await read;
 }
 
 export function connectorServicesViewerFilter(viewerId: string): QueryFilters {
@@ -614,6 +689,11 @@ export interface ConnectorServicesResult {
   readonly isError: boolean;
   readonly isSuccess: boolean;
   readonly isFetching: boolean;
+  /**
+   * False while the read under way is one that nobody asked for, made because of
+   * a GitHub request: what is shown stays good until it answers.
+   */
+  readonly isAwaited: boolean;
   /** False while the answer is one another view had read before this one. */
   readonly isFetchedAfterMount: boolean;
   readonly accessRefused: boolean;
@@ -665,11 +745,19 @@ export function useConnectorServices(
     // The source captures the sign-in represented by viewerId; its function
     // identity is not a cache key, and its origin is checked before and after.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
-    queryOptions({
+    queryOptions<ConnectorServicesAnswer>({
       queryKey,
       meta: signInReadMeta(viewerId, null),
       retry: (failureCount, error) =>
         !isAccessRefusal(error) && failureCount < 1,
+      refetchInterval: ({ state }) =>
+        requestGoesOn(state.data) && !isAccessRefusal(state.error)
+          ? GITHUB_REQUEST_REREAD_MS
+          : false,
+      refetchOnWindowFocus: ({ state }) =>
+        requestGoesOn(state.data) && !isAccessRefusal(state.error)
+          ? "always"
+          : false,
       enabled:
         environmentId !== null &&
         source !== null &&
@@ -722,6 +810,12 @@ export function useConnectorServices(
             viewerId,
             cloud,
           });
+          if (
+            cached !== undefined &&
+            keepsAnswer(issuingQuery, cached, error) &&
+            connectorServicesEraCurrent(era)
+          )
+            return cached;
           throw error;
         }
         if (!connectorServicesEraCurrent(era)) {
@@ -758,6 +852,13 @@ export function useConnectorServices(
     authorized,
   });
   const refetchQuery = result.refetch;
+  // A window beside the browser regains focus without having been hidden.
+  useRereadOnReturn(
+    requestGoesOn(stored),
+    useCallback(async () => {
+      await refetchQuery({ cancelRefetch: false });
+    }, [refetchQuery]),
+  );
   const refetch = useCallback(async () => {
     await refetchQuery();
   }, [refetchQuery]);
@@ -776,6 +877,7 @@ export function useConnectorServices(
     isError: result.isError,
     isSuccess: result.isSuccess,
     isFetching: result.isFetching,
+    isAwaited: isAwaitedRead(query, result),
     isFetchedAfterMount: result.isFetchedAfterMount,
     accessRefused,
     isViewAllowed,

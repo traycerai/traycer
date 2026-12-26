@@ -236,6 +236,9 @@ function bindBroker(): () => void {
         ? Promise.resolve()
         : invalidateBotConnectorSettings(brokerClient),
     handOver: () => undefined,
+    openGithubAccounts: () => undefined,
+    showGithub: () => undefined,
+    githubReturned: () => undefined,
   };
   return bindUnifiedConnectorConnectRuntime(() => ({
     ...runtime,
@@ -1225,7 +1228,7 @@ describe("which Teams row a bot has", () => {
    * says whether the bot answers there as saved.
    */
   const shared = (answers: boolean) => ({
-    descriptors: [UNCONNECTED_GITHUB],
+    descriptors: [{ ...UNCONNECTED_GITHUB, provider: "gitlab" as const }],
     chatMentions: [
       {
         ...chatMention("teams"),

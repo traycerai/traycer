@@ -112,7 +112,8 @@ interface WebhookExchange {
  * folded into one divider naming its writer and place: the message, and what
  * the bot did with it, wherever in the transcript that stands. Finished
  * exchanges one after another, of one writer in one place on one day, share a
- * divider while none of them posted anything.
+ * divider while none of them posted anything. On GitHub each conversation of a
+ * repository is a place of its own.
  *
  * An exchange stays in full while its work goes on, while a card in it waits
  * for the person, while a post of it is not confirmed or did not go out, when
@@ -829,7 +830,8 @@ function connectorAsksPerson(proposal: ConnectorProposalStamp): boolean {
   return (
     !proposal.dismissed &&
     proposal.channel?.state !== "added" &&
-    proposal.place?.state !== "added"
+    proposal.place?.state !== "added" &&
+    proposal.repository?.state !== "added"
   );
 }
 

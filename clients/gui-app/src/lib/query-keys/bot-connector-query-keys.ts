@@ -536,6 +536,32 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
     ] as const,
   updateChannel: channelWrites,
+  /** Everything that is written about one bot on GitHub. */
+  githubWrites: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.githubWrites",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
+  githubReach: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.githubReach",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
+  githubAdd: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.githubAdd",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
+  githubRename: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.githubRename",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
+  githubRemove: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.githubRemove",
+      hashAppQueryKey(botConnectorQueryKeys.mentions(scope, bot)),
+    ] as const,
   /** Every press on the bot's triggers. One adds the ids it changes. */
   changeTriggers: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [

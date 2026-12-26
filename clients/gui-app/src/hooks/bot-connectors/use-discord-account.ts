@@ -13,8 +13,10 @@ import type { EnvironmentCloud } from "@traycer-clients/shared/environment/envir
 import type { DiscordAccount } from "@traycer/protocol/environment/connector-discord-pages";
 import { useReadOnFocus } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
-import { openCloud } from "@/hooks/environment/use-github-person-link";
+import {
+  openCloud,
+  useEnvironmentCloud,
+} from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {

@@ -88,6 +88,48 @@ describe("ConnectorPostMark", () => {
     ]);
   });
 
+  const PULL_POST: Partial<ConnectorPostStamp> = {
+    provider: "github",
+    place: { id: "repo:1001", name: "acme/web", kind: "project" },
+    thread: "#42",
+  };
+
+  it.each<{
+    readonly what: string;
+    readonly post: Partial<ConnectorPostStamp>;
+    readonly words: string;
+  }>([
+    {
+      what: "a GitHub conversation",
+      post: PULL_POST,
+      words: "Sent to acme/web #42",
+    },
+    {
+      what: "an answer under one line of a review",
+      post: { ...PULL_POST, thread: "#42/discussion_r987" },
+      words: "Sent to acme/web #42",
+    },
+    {
+      what: "a GitHub conversation not yet confirmed",
+      post: { ...PULL_POST, status: "checking" },
+      words: "Checking that acme/web #42 got this",
+    },
+    {
+      what: "a Slack thread, without its id",
+      post: { thread: "1700000000.000100" },
+      words: "Sent to #eng",
+    },
+  ])("names $what", ({ post, words }) => {
+    const { container } = render(
+      <ConnectorPostMark
+        blockId="block-1"
+        post={{ ...POSTED, url: null, ...post }}
+      />,
+    );
+
+    // A post being checked has its spinner before the words.
+    expect(container.textContent).toMatch(new RegExp(`${words}$`));
+  });
   it.each([
     { thread: "!42", number: " !42" },
     { thread: "#7", number: " #7" },
@@ -121,16 +163,6 @@ describe("ConnectorPostMark", () => {
       );
     },
   );
-
-  it("shows no number for a post into a thread in Slack", () => {
-    render(
-      <ConnectorPostMark
-        blockId="block-1"
-        post={{ ...POSTED, thread: "1718.42" }}
-      />,
-    );
-    expect(screen.getByRole("button").textContent).toBe("Sent to #eng");
-  });
 
   it("is no button for a sent post with nothing to open", () => {
     const { container } = render(
@@ -189,6 +221,8 @@ describe("ConnectorPostMark", () => {
     readonly line: string;
     /** Set where the place is not `#eng`. */
     readonly place?: ConnectorPostStamp["place"];
+    /** Set for a post that was not for Slack. */
+    readonly post?: Partial<ConnectorPostStamp>;
   }>([
     {
       cause: "not_in_place" as const,
@@ -204,6 +238,16 @@ describe("ConnectorPostMark", () => {
       cause: "refused" as const,
       reason: "Messages here need approval",
       line: "Messages here need approval",
+    },
+    {
+      cause: "refused" as const,
+      reason: "Its conversation is locked",
+      line: "Not sent to acme/docs #7. Its conversation is locked",
+      post: {
+        ...PULL_POST,
+        place: { id: "repo:1002", name: "acme/docs", kind: "project" },
+        thread: "#7",
+      },
     },
     { cause: "no_answer" as const, reason: null, line: "Slack didn’t answer" },
     {
@@ -224,16 +268,25 @@ describe("ConnectorPostMark", () => {
       line: "Not in a private channel. Add Reviewer there in Slack.",
       place: { ...POSTED.place, name: "", kind: "private" },
     },
-  ])("says why a post failed: $line", ({ cause, reason, line, place }) => {
-    renderInBotChat(
-      <ConnectorPostMark
-        blockId="block-1"
-        post={{ ...FAILED, cause, reason, place: place ?? FAILED.place }}
-      />,
-    );
+  ])(
+    "says why a post failed: $line",
+    ({ cause, reason, line, place, post }) => {
+      renderInBotChat(
+        <ConnectorPostMark
+          blockId="block-1"
+          post={{
+            ...FAILED,
+            cause,
+            reason,
+            place: place ?? FAILED.place,
+            ...post,
+          }}
+        />,
+      );
 
-    expect(screen.getByRole("alert").textContent).toBe(line);
-  });
+      expect(screen.getByRole("alert").textContent).toBe(line);
+    },
+  );
 
   it.each([
     { status: "posted" as const, words: "Sent to Slack" },

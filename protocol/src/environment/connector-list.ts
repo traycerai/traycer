@@ -631,6 +631,7 @@ export function connectorFailureLine(
     retry: false,
   });
   const changed = failed("The connector changed while you were connecting");
+  const { accountLogin } = failure;
   const roleRefused = (line: string): ConnectorFailureLine => ({
     ...failed(line),
     message: `Can you let me add the Traycer app in our ${name} ${noun}, or connect it from Traycer yourself?`,
@@ -652,7 +653,11 @@ export function connectorFailureLine(
   if (own !== null) return own;
   switch (failure.code) {
     case "connector_access_denied":
-      return failed(`You cancelled in ${name}`);
+      return failed(
+        catalogueId === "github"
+          ? GITHUB_ACCOUNT_COPY.cancelled
+          : `You cancelled in ${name}`,
+      );
     case "connector_state_expired":
       return failed(`${name} request expired`);
     case "connector_provider_refused":
@@ -701,9 +706,12 @@ export function connectorFailureLine(
           : "Different GitHub user",
       );
     case "github_owner_required":
-      return roleRefused(
-        `Only an owner${failure.accountLogin ? ` of ${failure.accountLogin}` : ""} can connect it`,
-      );
+      return accountLogin
+        ? {
+            ...failed(`Only an owner of ${accountLogin} can connect it`),
+            message: githubConnectMessage(accountLogin),
+          }
+        : roleRefused("Only an owner can connect it");
     case "connector_callback_forbidden":
       return failed("Different Traycer account");
     case "unauthorized":
@@ -750,6 +758,8 @@ export function connectorFailureLine(
       if (failure.reason === "service_down")
         return failed(`${name} isn't responding`);
       break;
+    case "github_unavailable":
+      return failed(`${name} isn't responding`);
   }
   // A code this build doesn't know is no proof that the service refused.
   return failed("Something went wrong in Traycer");
@@ -787,4 +797,18 @@ export function githubOwnerMessage(login: string | null): string {
 /** What a person sends to the owner who has to finish an approved request. */
 export function githubFinishMessage(login: string | null): string {
   return `Can you finish connecting ${login ?? "our GitHub account"} in Traycer?`;
+}
+
+/** What a person sends to the owner who has to connect it for a team. */
+export function githubTeamMessage(
+  login: string,
+  environment: string,
+  ownerLink: string,
+): string {
+  return `Can you connect ${login} on GitHub for ${environment}? ${ownerLink}`;
+}
+
+/** What a person sends when only an owner can connect the account. */
+export function githubConnectMessage(login: string): string {
+  return `Can you connect ${login} on GitHub from Traycer?`;
 }

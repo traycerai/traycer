@@ -1,16 +1,23 @@
-import { useId, useLayoutEffect, useRef } from "react";
+import { useId, useLayoutEffect, useRef, type RefObject } from "react";
 import {
   GITHUB_ACCOUNT_COPY as COPY,
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
+import {
+  githubAccountName,
+  githubAccountView,
+  githubRepositoriesLabel,
+} from "@traycer/protocol/environment/github-account-view";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import { useOpenLink } from "@/lib/links/open-link";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ConnectorCountButton } from "./connector-count-button";
-import { repositoriesOn } from "./connector-list-model";
 import { ConnectorReturnControls } from "./connector-return-controls";
 import { ConnectorMark } from "./connector-mark";
+import { githubConnectLines } from "./connector-selection";
+import { GithubConnectLine } from "./github-account-line";
+import { useKnownConfigurationName } from "./mcp-servers-model";
 
 export function GithubFeedback({
   connection,
@@ -49,29 +56,6 @@ export function GithubFeedback({
   );
 }
 
-function needsOwner(account: GithubConnectorAccount): boolean {
-  return (
-    account.status === "awaiting_approval" &&
-    account.statusReason === "github_install_approved" &&
-    account.viewerCanFinish === false
-  );
-}
-
-function accountDetail(account: GithubConnectorAccount): string | null {
-  if (account.status === "disconnected") return COPY.disconnected;
-  if (account.status === "awaiting_approval") {
-    if (account.statusReason !== "github_install_approved")
-      return COPY.requested;
-    return needsOwner(account)
-      ? COPY.approvedByOwner(account.accountLogin)
-      : COPY.approved;
-  }
-  return (
-    repositoriesOn(account) ??
-    (account.manageUrl === null ? COPY.unknown : COPY.manage)
-  );
-}
-
 /** The repositories of a connected account can be changed at GitHub. */
 function repositoriesUrl(account: GithubConnectorAccount): string | null {
   return account.status === "connected" ? account.manageUrl : null;
@@ -79,42 +63,45 @@ function repositoriesUrl(account: GithubConnectorAccount): string | null {
 
 function AccountSummary({
   account,
+  line,
   loginId,
-  login,
 }: {
   readonly account: GithubConnectorAccount;
+  /** How it stands, in the words of its line in Connectors. */
+  readonly line: string;
   readonly loginId: string;
-  readonly login: string;
 }) {
+  const connected = account.status === "connected";
+  const repositories = githubRepositoriesLabel(account);
   // An account whose repositories can be changed says them on its button.
-  const detail =
-    repositoriesUrl(account) === null ? accountDetail(account) : null;
+  const shown = repositoriesUrl(account) === null ? repositories : null;
+  const detail = connected ? shown : line;
   return (
     <span className="min-w-0 grow break-words text-ui-xs text-muted-foreground">
-      <span id={loginId}>{login}</span>
+      <span id={loginId}>{githubAccountName(account.accountLogin)}</span>
       {detail !== null ? " · " : null}
       {detail}
-      {account.status === "connected" ? (
-        <span className="sr-only">{COPY.connected}</span>
-      ) : null}
+      {connected ? <span className="sr-only">{COPY.connected}</span> : null}
     </span>
   );
 }
 
-function AccountRow({ account }: { readonly account: GithubConnectorAccount }) {
+function AccountRow({
+  account,
+  line,
+}: {
+  readonly account: GithubConnectorAccount;
+  readonly line: string;
+}) {
   const open = useOpenLink();
   const loginId = useId();
   const manageUrl = repositoriesUrl(account);
   return (
     <li className="flex min-w-0 flex-wrap items-center justify-end gap-2">
-      <AccountSummary
-        account={account}
-        loginId={loginId}
-        login={account.accountLogin ?? COPY.account}
-      />
+      <AccountSummary account={account} line={line} loginId={loginId} />
       {manageUrl !== null ? (
         <ConnectorCountButton
-          label={repositoriesOn(account) ?? COPY.manage}
+          label={githubRepositoriesLabel(account) ?? COPY.manage}
           onPress={() => void open(manageUrl, "account", null)}
           disabled={false}
           describedBy={loginId}
@@ -139,13 +126,18 @@ export function GithubAccountsStatus({
 /** GitHub while a bot's settings or a chat sent the person to connect it. */
 export function GithubVisitRow({
   connection,
+  connectButton,
   canEdit,
 }: {
   readonly connection: GithubConnection;
+  readonly connectButton: RefObject<HTMLButtonElement | null>;
   readonly canEdit: boolean;
 }) {
   const github = connection.row?.github;
   const accounts = github?.accounts ?? [];
+  const { listed, added } = githubConnectLines(accounts, connection.connects);
+  const standing = { signIn: github?.signIn, accounts };
+  const environment = useKnownConfigurationName();
   return (
     <div className="flex min-w-0 items-start gap-3 rounded-lg border border-border/60 p-3">
       <ConnectorMark name="GitHub" catalogueId="github" />
@@ -157,20 +149,43 @@ export function GithubVisitRow({
           ) : null}
           {github !== undefined && canEdit ? (
             <Button
+              ref={connectButton}
               type="button"
               size="sm"
               disabled={connection.busy}
-              onClick={() => connection.connect(null)}
+              onClick={connection.connect}
             >
               {connection.busy ? <MutedAgentSpinner /> : null}
               {COPY.connect}
             </Button>
           ) : null}
         </div>
-        {accounts.length > 0 ? (
+        {accounts.length + added.length > 0 ? (
           <ul className="flex min-w-0 flex-col gap-1">
-            {accounts.map((account) => (
-              <AccountRow key={account.linkId} account={account} />
+            {accounts.map((account) => {
+              const connect = listed.get(account.linkId);
+              return connect === undefined ? (
+                <AccountRow
+                  key={account.linkId}
+                  account={account}
+                  line={githubAccountView(account, standing, environment).line}
+                />
+              ) : (
+                <GithubConnectLine
+                  key={account.linkId}
+                  canEdit={canEdit}
+                  connection={connection}
+                  connect={connect}
+                />
+              );
+            })}
+            {added.map((connect) => (
+              <GithubConnectLine
+                key={connect.installationId}
+                canEdit={canEdit}
+                connection={connection}
+                connect={connect}
+              />
             ))}
           </ul>
         ) : null}

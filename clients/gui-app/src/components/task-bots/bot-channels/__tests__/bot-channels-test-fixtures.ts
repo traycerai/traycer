@@ -13,6 +13,7 @@ import type {
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
+  ListedMentionChoice,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type {
   ConnectorBotAudienceResponse,
@@ -307,6 +308,8 @@ interface ServerState extends PlacesState {
   bindingsFailure: BotConnectorSettingsFailure | null;
   bindingUpdateFailure: BotConnectorSettingsFailure | null;
   bindingCreateFailure: BotConnectorSettingsFailure | null;
+  /** Fails each bindings.state with this, storing nothing. */
+  bindingStateFailure: BotConnectorSettingsFailure | null;
   /** The first created rule lands, but its answer is lost. */
   bindingCreateAnswerLost: boolean;
   audienceFailure: BotConnectorSettingsFailure | null;
@@ -362,6 +365,8 @@ interface ServerState extends PlacesState {
   bindingUpdateGate: Promise<void> | null;
   /** Holds each bindings.create until it settles. */
   bindingCreateGate: Promise<void> | null;
+  /** Holds each bindings.state until it settles. */
+  bindingStateGate: Promise<void> | null;
   /** Holds each audience save until it settles. */
   audienceUpdateGate: Promise<void> | null;
   /** When set, the bindings read lists only the rows of this install. */
@@ -379,9 +384,10 @@ interface ServerState extends PlacesState {
   descriptors: ConnectorTriggerDescriptor[];
   descriptorsFailure: BotConnectorSettingsFailure | null;
   descriptorsGate: Promise<void> | null;
-  mentions: ConnectorMentionChoice[];
+  mentions: ListedMentionChoice[];
   /** Discord and Teams; null is a server that cannot answer them. */
   chatMentions: ConnectorChatMention[] | null;
+  githubRemoved: boolean;
   /** False for a bot's owner who may not change what it is connected to. */
   canEditMentions: boolean;
   /** The bot on GitLab; null is a server from before it, which answers not found. */
@@ -394,6 +400,13 @@ interface ServerState extends PlacesState {
   gitlabWriteGate: Promise<void> | null;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
+  /** Holds each mentions.update until it settles. */
+  mentionsUpdateGate: Promise<void> | null;
+  githubRemoveFailure: BotConnectorSettingsFailure | null;
+  /** Fails the check of a name in one account. */
+  mentionNameCheckFailureByInstall: Partial<
+    Record<string, BotConnectorSettingsFailure>
+  >;
   mentionName: ConnectorMentionNameResponse;
   mentionNameFailure: BotConnectorSettingsFailure | null;
   mentionNameUpdateFailure: BotConnectorSettingsFailure | null;
@@ -908,6 +921,7 @@ function answerBindingState(
   state: ServerState,
   write: ConnectorBindingStateWrite,
 ): BotConnectorSettingsResult {
+  if (state.bindingStateFailure !== null) return state.bindingStateFailure;
   const current = state.bindings.find((row) => row.id === write.bindingId);
   if (current === undefined) return { kind: "not_found" };
   if (current.updatedAt !== write.updatedAt) return { kind: "stale" };
@@ -1091,6 +1105,19 @@ function answerWhoCanMessage(
   }
 }
 
+/** Takes the bot off GitHub with its triggers there, unless told to fail. */
+function answerGithubRemove(state: ServerState): BotConnectorSettingsResult {
+  if (state.githubRemoveFailure !== null) return state.githubRemoveFailure;
+  state.mentions = state.mentions.map((choice) =>
+    choice.provider === "github"
+      ? { provider: "github", state: "removed", scopes: [] }
+      : choice,
+  );
+  state.bindings = state.bindings.filter((row) => row.provider !== "github");
+  state.githubRemoved = true;
+  return { kind: "ok", answer: { op: "github.remove" } };
+}
+
 /** The trigger descriptors the server lists, unless told to fail. */
 function answerDescriptors(state: ServerState): BotConnectorSettingsResult {
   return (
@@ -1115,6 +1142,8 @@ function answerCommon(
       return answerRead(state, request);
     case "channels.update":
       return answerChannelUpdate(state, request.write);
+    case "github.remove":
+      return answerGithubRemove(state);
     case "descriptors.list":
       return answerDescriptors(state);
     default:
@@ -1252,11 +1281,19 @@ function storeMention(
     provider,
     state: stateValue,
     scopes: all ? [] : scopes,
+    // A change of where the bot listens keeps its names.
+    ...(stateValue === "removed"
+      ? {}
+      : {
+          names: state.mentions.find((item) => item.provider === provider)
+            ?.names,
+        }),
   };
   state.mentions = [
     ...state.mentions.filter((item) => item.provider !== provider),
     choice,
   ];
+  if (provider === "github") state.githubRemoved = stateValue === "removed";
   return { kind: "ok", answer: { op: "mentions.update", mention: choice } };
 }
 
@@ -1273,6 +1310,7 @@ function answerMentions(
             op: request.op,
             mentions: state.mentions,
             chatMentions: state.chatMentions,
+            githubRemoved: state.githubRemoved,
             canEdit: state.canEditMentions,
           },
         }
@@ -1296,6 +1334,7 @@ function answerMentions(
     }
     case "mention-name.check":
       return (
+        state.mentionNameCheckFailureByInstall[request.write.installKey] ??
         state.mentionNameFailure ?? {
           kind: "ok",
           answer: { op: request.op, available: true },
@@ -1705,6 +1744,7 @@ export function createServer(init: Partial<ServerState>): Server {
     bindingsFailure: null,
     bindingUpdateFailure: null,
     bindingCreateFailure: null,
+    bindingStateFailure: null,
     bindingCreateAnswerLost: false,
     audienceFailure: null,
     audienceUpdateFailure: null,
@@ -1731,6 +1771,7 @@ export function createServer(init: Partial<ServerState>): Server {
     channelUpdateGate: null,
     bindingUpdateGate: null,
     bindingCreateGate: null,
+    bindingStateGate: null,
     audienceUpdateGate: null,
     listedInstall: null,
     onBindingUpdateFailure: null,
@@ -1743,6 +1784,7 @@ export function createServer(init: Partial<ServerState>): Server {
     descriptorsGate: null,
     mentions: [],
     chatMentions: null,
+    githubRemoved: false,
     canEditMentions: true,
     gitlab: null,
     gitlabReadFailure: null,
@@ -1750,6 +1792,9 @@ export function createServer(init: Partial<ServerState>): Server {
     gitlabWriteGate: null,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
+    mentionsUpdateGate: null,
+    githubRemoveFailure: null,
+    mentionNameCheckFailureByInstall: {},
     mentionName: {
       mentionName: "Reviewer",
       version: "00000000-0000-4000-8000-000000000001",
@@ -1899,6 +1944,8 @@ function otherGate(
   switch (request.op) {
     case "bindings.create":
       return state.bindingCreateGate;
+    case "bindings.state":
+      return state.bindingStateGate;
     case "chat-services.list":
       return state.chatServicesGate;
     case "gitlab.add":
@@ -1906,8 +1953,6 @@ function otherGate(
     case "gitlab.mentions":
     case "gitlab.remove":
       return state.gitlabWriteGate;
-    case "places.list":
-      return state.placesGate;
     default:
       return null;
   }
@@ -1934,10 +1979,6 @@ function gateFor(
     case "bindings.remove":
     case "people.remove":
       return state.removeGate;
-    case "mention-name.get":
-      return state.nameReadGate;
-    case "mention-name.check":
-      return state.nameCheckGate;
     default:
       return appGate(state, request);
   }
@@ -1961,11 +2002,18 @@ function appGate(
     case "teams-app.submit":
     case "teams-app.disconnect":
       return state.teamsWriteGate;
-    case "places.update":
-      return state.placeUpdateGate;
     default:
-      return otherGate(state, request);
+      return mentionGateFor(state, request.op) ?? otherGate(state, request);
   }
+}
+
+function mentionGateFor(
+  state: ServerState,
+  op: BotConnectorSettingsRequest["op"],
+): Promise<void> | null {
+  if (op === "mentions.update") return state.mentionsUpdateGate;
+  if (op === "mention-name.get") return state.nameReadGate;
+  return op === "mention-name.check" ? state.nameCheckGate : null;
 }
 
 export function opsOf<T extends BotConnectorSettingsRequest["op"]>(
@@ -1992,6 +2040,7 @@ export interface HarnessOptions {
   readonly saving: boolean;
   readonly botDescription: string | null;
   readonly onRename: () => void;
+  /** The bot's computer is gone. */
   readonly sandboxRemoved?: boolean;
   readonly onConnect?: (provider: ChannelService, success: () => void) => void;
 }

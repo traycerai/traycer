@@ -1087,7 +1087,7 @@ function useSkillGithub({
       ? () => {
           if (github.busy) return;
           connectRead.current = latestRead.current;
-          github.connect(null);
+          github.connect();
         }
       : null;
 

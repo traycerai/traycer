@@ -107,8 +107,8 @@ export class BotDiscordWorld {
       restore: () => Promise.resolve([...saved.values()]),
     };
     const base = new ConnectorPageRunner({
-      localHost: null,
       environments: [],
+      localHost: null,
       onRequest: (request) =>
         new URL(request.url).pathname === DISCORD_ADMIN_LINK_USER_PATH
           ? jsonEnvironmentAnswer(ADMIN_LINK)

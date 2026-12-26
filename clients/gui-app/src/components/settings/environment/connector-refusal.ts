@@ -144,7 +144,7 @@ export function githubRefusalLine(
     case "connector_app_update_required":
       return GITHUB_CONNECT_COPY.update;
     case "connector_access_denied":
-      return GITHUB_CONNECT_COPY.denied;
+      return GITHUB_ACCOUNT_COPY.cancelled;
     case "connector_state_expired":
       return GITHUB_CONNECT_COPY.expired;
     case "github_identity_mismatch":

@@ -9,6 +9,7 @@ import {
   type GithubChoice,
 } from "@/hooks/environment/use-github-connect";
 import { GithubAccountsStatus, GithubVisitRow } from "./github-connector-row";
+import { GithubConnectWindows } from "./github-questions";
 import {
   CANCEL_APPROVAL_FAILED,
   useCancelConnectorApproval,
@@ -45,6 +46,7 @@ import {
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
+  githubConnectTrip,
   hasBotsInJira,
   isManagedElsewhere,
   ownedCatalogueId,
@@ -82,13 +84,14 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
   connectorServiceConnection,
-  githubAccountStart,
   type EnvironmentConnectorSummary,
+  type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   gitlabAccountsStay,
   CONNECTOR_LIST_COPY,
 } from "@traycer/protocol/environment/connector-list";
+import { githubAccountView } from "@traycer/protocol/environment/github-account-view";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { Button } from "@/components/ui/button";
@@ -155,6 +158,7 @@ import type { ConnectorRowPage } from "./connector-settled-row";
 import {
   EnvironmentConnectorList,
   GithubAlone,
+  type GithubListing,
 } from "./environment-connector-list";
 import {
   AddConnectorDialog,
@@ -212,7 +216,8 @@ function waitsForSomeoneElse(row: EnvironmentConnectorSummary): boolean {
   return (
     "github" in row &&
     row.github.accounts.some(
-      (account) => githubAccountStart(account)?.kind === "open",
+      (account) =>
+        githubAccountView(account, row.github, null).action?.kind === "open",
     )
   );
 }
@@ -263,6 +268,15 @@ export function EnvironmentMcpServersPage(props: {
   return <NewBotWindowHost>{page}</NewBotWindowHost>;
 }
 
+/** An owner on GitHub has a request, and nobody here can take it further. */
+function waitsForOwner({ github }: GithubConnectorSummary): boolean {
+  return github.accounts.some(
+    (account) =>
+      account.status === "awaiting_approval" &&
+      githubAccountView(account, github, null).action === null,
+  );
+}
+
 function GithubVisit({
   services,
   visit,
@@ -283,11 +297,34 @@ function GithubVisit({
       else visit.onReturn(true);
     },
   );
+  const button = useRef<HTMLButtonElement>(null);
+  // As in `ConnectorVisitStep`: the press that opened this window is Connect's.
+  const startVisit = useEffectEvent(() => {
+    if (!visit.claimStart()) return;
+    const { row, connect } = connection;
+    if (row === undefined) return;
+    if (githubConnectTrip(row) !== null && waitsForOwner(row)) return;
+    // Whatever has the focus now gets it back after a Cancel.
+    button.current?.focus();
+    connect();
+  });
+  useEffect(() => {
+    if (ready && canEdit) startVisit();
+  }, [ready, canEdit]);
+  // A read somebody waits for draws the row anew, and the old Connect's focus
+  // falls to the window. Nobody loses their place in a field or the list.
+  useEffect(() => {
+    const connect = button.current;
+    if (ready && connect !== null && document.activeElement?.contains(connect))
+      connect.focus();
+  }, [ready]);
   return (
     <McpPage headerControls={null}>
+      {matches ? <GithubConnectWindows connection={connection} /> : null}
       {matches && (ready || connection.busy || connection.message !== null) ? (
         <GithubVisitRow
           connection={connection}
+          connectButton={button}
           canEdit={canEdit ? ready || connection.busy : false}
         />
       ) : (
@@ -462,8 +499,12 @@ function SettingsReturnCancellations({
 
 function connectorServicesGate(props: {
   readonly queryError: HostRpcError | null;
-  /** GitHub alone: its accounts are read apart from the servers. */
-  readonly github: ReactNode;
+  readonly github: {
+    /** GitHub alone: its accounts are read apart from the servers. */
+    readonly row: ReactNode;
+    /** What it asks. A read that is only under way leaves its windows open. */
+    readonly windows: ReactNode;
+  } | null;
   readonly canEdit: boolean;
   readonly isViewAllowed: () => boolean;
   readonly name: string;
@@ -495,7 +536,12 @@ function connectorServicesGate(props: {
             />
           ) : null}
           {/* A failed tools read still leaves the authorized accounts usable. */}
-          {props.viewAllowed && !props.accessRefused ? props.github : null}
+          {props.viewAllowed && !props.accessRefused ? (
+            <>
+              {props.github?.windows}
+              {props.github?.row}
+            </>
+          ) : null}
         </div>
       </McpPage>
     );
@@ -511,7 +557,10 @@ function connectorServicesGate(props: {
           />
         </>
       ) : (
-        <SettingsPageLoading>Loading connectors…</SettingsPageLoading>
+        <>
+          {props.viewAllowed ? props.github?.windows : null}
+          <SettingsPageLoading>Loading connectors…</SettingsPageLoading>
+        </>
       )}
     </McpPage>
   );
@@ -1133,8 +1182,9 @@ function EnvironmentMcpServers({
     services.isSuccess,
     environmentId,
   );
-  const usage = useConnectorUsageQuery(usageEnvId, services.isFetching);
+  const usage = useConnectorUsageQuery(usageEnvId, services.isAwaited);
   const slack = useSlackServiceQuery(usageEnvId);
+  const [justConnected, setJustConnected] = useState<GithubChoice | null>(null);
   const gitlabAccountsIn = useGitlabAccountsIn(usageEnvId);
   const disconnectEffect = (
     catalogueId: string,
@@ -1155,7 +1205,7 @@ function EnvironmentMcpServers({
     services,
     canEdit,
     "settings",
-    () => undefined,
+    setJustConnected,
   );
   const rows = connectorServiceRows(services);
   const { listed, genericServers, githubServers } = githubServerRows(
@@ -1180,7 +1230,12 @@ function EnvironmentMcpServers({
     differences,
     onIssue: setIssue,
   };
-  const githubListing = { connection: github, ...githubServers };
+  const githubListing: GithubListing = {
+    connection: github,
+    ...githubServers,
+    justConnected,
+    onLit: () => setJustConnected(null),
+  };
   const { combinedUnavailable, servicesNotice } = connectorServicesReadState(
     environmentId,
     services,
@@ -1225,12 +1280,17 @@ function EnvironmentMcpServers({
   ) {
     const gate = connectorServicesGate({
       github:
-        visit === undefined ? (
-          <ConnectorList settled saved={null}>
-            <GithubMessage message={github.message} />
-            <GithubAlone page={rowPage} github={githubListing} />
-          </ConnectorList>
-        ) : null,
+        visit === undefined
+          ? {
+              row: (
+                <ConnectorList settled saved={null}>
+                  <GithubMessage message={github.message} />
+                  <GithubAlone page={rowPage} github={githubListing} />
+                </ConnectorList>
+              ),
+              windows: <GithubConnectWindows connection={github} />,
+            }
+          : null,
       queryError: query.error,
       canEdit,
       isViewAllowed: serviceViewAllowed,
@@ -1684,7 +1744,7 @@ function EnvironmentMcpServers({
       return;
     }
     if (target.catalogueId === "github") {
-      github.connect(null);
+      github.connect();
       return;
     }
     const listing = listings.find(({ key }) => key === target.catalogueId);
@@ -1698,11 +1758,7 @@ function EnvironmentMcpServers({
       usage={usage}
       onCloseDisconnect={() => setDisconnect(null)}
       adding={adding}
-      offered={offeredServices(
-        listings,
-        github,
-        githubServers.managed.length + githubServers.legacy.length,
-      )}
+      offered={offeredServices(listings, github, githubServers.legacy.length)}
       onConnect={connectFromForm}
       onAdded={(switchedOn, name, serverId, address) => {
         setIssue(
@@ -1850,6 +1906,7 @@ function EnvironmentMcpServers({
           {connectFeedback}
           <ConfigurationWriteFeedback issue={issue} />
           <GithubMessage message={github.message} />
+          <GithubConnectWindows connection={github} />
           <ConnectorsReadNotice
             services={servicesNotice}
             teams={teamsRead}
@@ -1989,7 +2046,7 @@ function useVisitReady(
   return (
     matches &&
     services.isSuccess &&
-    !services.isFetching &&
+    !services.isAwaited &&
     services.answer !== null &&
     services.answer.sequence !== arrival.sequence &&
     services.isViewAllowed()

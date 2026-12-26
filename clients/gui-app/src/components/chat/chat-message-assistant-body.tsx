@@ -829,6 +829,7 @@ function courierRequestItem(
           catalogueId={connector.catalogueId}
           purpose={connector.purpose}
           dismissed={connector.dismissed}
+          repository={connector.repository}
           place={connector.place}
           environmentResolver={undefined}
           connect={undefined}

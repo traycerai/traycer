@@ -5,7 +5,11 @@ import {
   mountServiceRows,
   sentryServiceRow,
 } from "./environment-connectors-plain-row-support";
-import { BASE } from "./environment-connectors-support";
+import {
+  BASE,
+  githubConnectedResult,
+  githubRow,
+} from "./environment-connectors-support";
 import { type ReactNode } from "react";
 import {
   act,
@@ -37,6 +41,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
@@ -44,6 +49,13 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  ACME,
+  addPress,
+  descriptor as githubDescriptor,
+  OFF,
+  rowSaying,
+} from "@/components/task-bots/bot-channels/github/__tests__/github-channel-test-support";
 import { SENTRY_DESCRIPTOR } from "@/components/task-bots/__tests__/bot-settings-dialog-trigger-support";
 import {
   binding,
@@ -280,7 +292,17 @@ const stored: {
   webhooks: ConnectorWebhook[];
 } = { bindings: [], descriptors: [], webhooks: [] };
 
+/** GitHub beside Sentry, for the tests that connect it too. */
+const githubSide: {
+  /** The environment's accounts; null while the bot is offered no GitHub. */
+  accounts: readonly GithubConnectorAccount[] | null;
+  /** How GitHub's attempt ends; null while it waits. */
+  ending: unknown;
+} = { accounts: null, ending: null };
+
 beforeEach(() => {
+  githubSide.accounts = null;
+  githubSide.ending = null;
   sentryRows.now = notConnected;
   stored.bindings = [];
   stored.webhooks = [];
@@ -411,7 +433,11 @@ function placeInTeam(harness: TeamPageHarness): void {
 async function openBot(
   slack: typeof DISABLED_SLACK | typeof NOT_CONNECTED_SLACK,
 ): Promise<OpenedBot> {
-  const harness = mountServiceRows("editor", () => [sentryRows.now]);
+  const harness = mountServiceRows("editor", () =>
+    githubSide.accounts === null
+      ? [sentryRows.now]
+      : [sentryRows.now, githubRow(githubSide.accounts, true)],
+  );
   if (placement.read) placeInTeam(harness);
   // As the app does, a read outlives the view that asked for it.
   harness.queryClient.setDefaultOptions({
@@ -422,6 +448,10 @@ async function openBot(
   });
   const { runtime, wire } = await mountConnectorReturns(harness, {
     attempt: (call, operation) => {
+      if (call.provider === "github")
+        return githubSide.ending === null || operation === "cancel"
+          ? null
+          : wireEnvelope(call, githubSide.ending, WIRE_PHASE_ID);
       if (operation === "redeem")
         return wireEnvelope(call, result(sentryRows.answer), WIRE_PHASE_ID);
       return operation === "preview"
@@ -437,6 +467,7 @@ async function openBot(
     channels: [slack],
     bindings: stored.bindings,
     descriptors: stored.descriptors,
+    githubRemoved: githubSide.accounts !== null,
     optionsClosed: [],
     options: [],
     webhooks: webhookServer(stored.webhooks),
@@ -1430,5 +1461,96 @@ describe("Connect for Sentry in a bot's window", () => {
     await waitFor(() => expect(release).toHaveBeenCalledOnce());
     expect(windowShown()).toBe(true);
     expect(otherWindow()).toBeNull();
+  });
+});
+
+/** GitHub's page is open from Channels, and then Sentry's, from Triggers. */
+async function connectSentryWhileGithubWaits() {
+  githubSide.accounts = [];
+  stored.descriptors = [...stored.descriptors, githubDescriptor([])];
+  const bot = await openBot(DISABLED_SLACK);
+  await toTab(bot.user, /^Channels/);
+  await bot.user.click(await addPress());
+  await rowSaying("Waiting for GitHub");
+  await toSentry(bot.user);
+  await bot.user.click(await connectButton());
+  await waitForSentryPage();
+  expect(windowShown()).toBe(false);
+  return bot;
+}
+
+/** The browser comes back from GitHub's page. */
+function githubReturns(bot: OpenedBot, ending: unknown): void {
+  githubSide.ending = ending;
+  const attemptId = bot.wire
+    .prepares()
+    .find(({ provider }) => provider === "github")?.attemptId;
+  if (typeof attemptId !== "string") throw new Error("no GitHub attempt");
+  act(() => {
+    bot.runtime.receive({ attemptId, receipt: "B".repeat(43) });
+  });
+}
+
+/** How often an attempt was asked how it ended. */
+function statusReads(bot: OpenedBot): number {
+  return bot.wire
+    .attemptCalls()
+    .filter(({ operation }) => operation === "status").length;
+}
+
+async function sentryEnds(bot: OpenedBot): Promise<void> {
+  browserReturns(bot, "connected");
+  await waitFor(() => expect(windowShown()).toBe(true));
+  await toTab(bot.user, /^Channels/);
+}
+
+describe("a GitHub trip while the window is aside for Sentry", () => {
+  it("still waits for GitHub, with its Cancel, once the window is back", async () => {
+    const bot = await connectSentryWhileGithubWaits();
+
+    await sentryEnds(bot);
+
+    const row = await rowSaying("Waiting for GitHub");
+    expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    // GitHub's page and Sentry's, each opened once.
+    expect(bot.runtime.opened).toHaveLength(2);
+  });
+
+  it("has the bot on GitHub once the window is back, when GitHub connected meanwhile", async () => {
+    const bot = await connectSentryWhileGithubWaits();
+    githubSide.accounts = [ACME];
+    bot.server.state.descriptors = [
+      ...stored.descriptors.filter(({ provider }) => provider !== "github"),
+      githubDescriptor([ACME]),
+    ];
+    bot.server.state.mentions = OFF;
+    githubReturns(bot, githubConnectedResult(ACME));
+    await waitFor(() =>
+      expect(opsOf(bot.server, "mentions.update")).toHaveLength(1),
+    );
+    expect(windowShown()).toBe(false);
+
+    await sentryEnds(bot);
+
+    await screen.findByRole("button", { name: "GitHub settings" });
+    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+    expect(opsOf(bot.server, "mentions.update")).toHaveLength(1);
+  });
+
+  it("says why GitHub refused meanwhile once the window is back", async () => {
+    const bot = await connectSentryWhileGithubWaits();
+    githubReturns(bot, {
+      kind: "refused",
+      code: "connector_access_denied",
+      reason: null,
+    });
+    await waitFor(() => expect(statusReads(bot)).toBe(1));
+    expect(windowShown()).toBe(false);
+
+    await sentryEnds(bot);
+
+    await rowSaying("Cancelled on GitHub");
+    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+    expect(bot.runtime.opened).toHaveLength(2);
   });
 });

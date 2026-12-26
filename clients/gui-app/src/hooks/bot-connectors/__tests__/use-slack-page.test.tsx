@@ -87,6 +87,7 @@ const OPEN_TRIP: ReturnView = {
   workspace: null,
   approvedPlace: null,
   asksForEvents: true,
+  askers: [],
   bots: [],
   teamsApproval: null,
 };

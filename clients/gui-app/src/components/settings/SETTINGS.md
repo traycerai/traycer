@@ -1032,9 +1032,7 @@ Account; the rest is the app itself.
   everywhere stops each of them first, one in use too, ending its running
   work, which the verification dialog says, and signs out even when a stop
   fails: a toast then names the sandboxes that may still be running, the
-  person's own that are only being created or waking among them. Above the
-  list, **GitHub for bots and sandboxes** shows the person's own linked GitHub login with
-  **Unlink**, the same on every environment and only while they are linked.
+  person's own that are only being created or waking among them.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
   Environment switcher. On desktop, the card switches directly between
@@ -1360,7 +1358,10 @@ too, so they live in `protocol/src/environment/connector-list.ts`.
 The switch opens on **Your connectors** when there is one. After that the person
 moves it, or a connector they are busy with does (`connector-list-parts.ts`):
 connecting or saving one opens **Your connectors**, and one that is cancelled or
-dismissed back into a tile opens **Add a connector**. Both parts stay mounted.
+dismissed back into a tile opens **Add a connector**. Coming back from GitHub
+opens the part with its row, also over a part the person opened meanwhile.
+GitHub has a row for as long as it holds an account, in whatever state, or its
+list of accounts is open. Both parts stay mounted.
 Each service's mark, its size and what it sits on come from the one table in
 `connector-mark.tsx`, wherever a mark is drawn.
 A row is a mark, a name, one line on how it stands, and what can be done now; the
@@ -1379,13 +1380,21 @@ says so and can only be cancelled again.
 **Tools** opens the switches in the row (`connector-tools-panel.tsx`), staged
 until **Save changes**. There is no shared Mixed switch. Reading never changes a
 toggle. Each provider keeps its existing cache and discovery polling.
-GitHub's row (`github-list-row.tsx`) has a line for each account, with that
-account's Tools and Disconnect in its own ⋯; GitHub's own ⋯ links the person's
-account or connects another one. A signed-in Teams row adds **Add to a team**,
+GitHub's row (`github-list-row.tsx`) has a line for each account
+(`github-account-line.tsx`), with **Change repositories**, **Agents** and
+**Disconnect** in its own ⋯. **Add account** lists the accounts the person's
+GitHub user reaches (`github-account-list-dialog.tsx`), and one of them connects
+without a browser. A person has one GitHub user per environment: GitHub's own ⋯
+switches or unlinks theirs, after a question that says what goes with it
+(`github-questions.tsx`). What GitHub is busy with is kept beside the page
+(`stores/settings/github-accounts-store.ts`), so it goes on when the page
+closes; the view in front asks its questions. Every line's words and buttons
+come from the protocol's `github-account-view.ts`, which the dashboard shares.
+A signed-in Teams row adds **Add to a team**,
 which opens Microsoft Teams, beside Reconnect until the row is connected. After
 that press the page rereads the services on each return to the app until Teams
-is connected. It does the same while a GitHub account is suspended, but a Connect
-view doesn't.
+is connected. It does the same while a GitHub account waits for something on
+GitHub's own page, but a Connect view doesn't.
 Disconnect asks first and ends the sign-in; for a pasted credential, or a server
 that needs none, it removes the server, or disconnects the whole service where
 its events are connected. Someone who can't change connectors sees tiles that

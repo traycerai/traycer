@@ -5,7 +5,8 @@
  */
 export const environmentMutationKeys = {
   connectorReturn: () => ["environment.connectorReturn"] as const,
-  githubPersonUnlink: () => ["environment.githubPerson.unlink"] as const,
+  githubUnlink: () => ["environment.github.unlink"] as const,
+  githubUnlinkCost: () => ["environment.github.unlinkCost"] as const,
   gitlabUnlink: () => ["environment.gitlab.unlink"] as const,
   telegramPersonLink: () => ["environment.telegramPersonLink"] as const,
   discordAccountUnlink: () => ["environment.discordAccount.unlink"] as const,

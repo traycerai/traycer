@@ -535,6 +535,8 @@ export const CONNECTOR_NOT_CONNECTED = "CONNECTOR_NOT_CONNECTED";
 /** The 409 codes a versioned write answers when the version it read is no longer current. */
 export const CONNECTOR_BOT_SETTINGS_STALE = "CONNECTOR_BOT_SETTINGS_STALE";
 export const CONNECTOR_BINDING_STALE = "CONNECTOR_BINDING_STALE";
+/** A bot has no room for more rules. */
+export const CONNECTOR_BINDING_LIMIT = "CONNECTOR_BINDING_LIMIT";
 
 /**
  * `PUT /api/connector-bindings/answers`: a bot says where one trigger's answers

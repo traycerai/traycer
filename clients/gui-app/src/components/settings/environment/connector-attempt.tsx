@@ -17,7 +17,11 @@ import { Input } from "@/components/ui/input";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
 import { ATTEMPT_LOOKS, type AttemptLook } from "./attempt-look";
-import { attemptCancel, attemptPhase } from "./connector-attempt-status";
+import {
+  attemptCancel,
+  attemptPhase,
+  failedAttemptTone,
+} from "./connector-attempt-status";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import {
   attemptFailure,
@@ -596,7 +600,7 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
         status={
           <ConnectorStatus
             name={title}
-            tone={failure.waitsForSomeone ? "waiting" : "failed"}
+            tone={failedAttemptTone(view, failure.waitsForSomeone)}
             line={failure.line}
           >
             {null}
@@ -607,7 +611,11 @@ export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
             {bots.button}
             <FailureActions look="row" failure={failure} />
             {failure.retry ? (
-              <Button type="button" onClick={returnActions(view).again}>
+              <Button
+                type="button"
+                size="default-touch"
+                onClick={returnActions(view).again}
+              >
                 {COPY.tryAgain}
               </Button>
             ) : null}

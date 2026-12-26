@@ -42,7 +42,12 @@ function servicesOf(
 ) {
   return mentionServices(
     descriptors,
-    mentionListing({ mentions, chatMentions: null, canEdit: true }),
+    mentionListing({
+      mentions,
+      chatMentions: null,
+      githubRemoved: false,
+      canEdit: true,
+    }),
   );
 }
 
@@ -109,6 +114,7 @@ describe("Teams and Discord mentions", () => {
     const services = mentionServices([], {
       mentions: [],
       chatMentions: [chatMention("discord"), chatMention("teams")],
+      githubRemoved: false,
       canEdit: true,
     });
 
@@ -138,6 +144,7 @@ describe("Teams and Discord mentions", () => {
           })),
         },
       ],
+      githubRemoved: false,
       canEdit: true,
     });
 

@@ -13,9 +13,13 @@ import {
   fullRowName,
   namedThread,
   placeGroup,
+  rowKey,
   threadPlace,
+  withoutRepeats,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
+import { focusOnMount } from "./focus-on-mount";
 import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
+import { PlacesStatus } from "@/components/task-bots/bot-channels/listening/places-status";
 import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import { BotEditorOverlay } from "@/components/task-bots/bot-editor-overlay";
 import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
@@ -56,11 +60,6 @@ export interface BotListeningPanelProps extends PlacesProps {
 interface ListeningBot {
   readonly name: string;
   readonly handle: string;
-}
-
-/** The control that led here left with its view, so focus moves on. */
-function focusOnMount(node: HTMLElement | null): void {
-  node?.focus();
 }
 
 function PanelTitle(props: {
@@ -219,23 +218,6 @@ function WhoCanMessage(props: {
   );
 }
 
-function rowKey({ place, thread }: ConnectorPlaceRow): string {
-  return JSON.stringify([place, thread]);
-}
-
-/** A thread that moved between two page loads is on both: the first stays. */
-function withoutRepeats(
-  rows: readonly ConnectorPlaceRow[],
-): readonly ConnectorPlaceRow[] {
-  const seen = new Set<string>();
-  return rows.filter((row) => {
-    const key = rowKey(row);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 function Places(
   props: PlacesProps & {
     readonly label: string;
@@ -275,45 +257,6 @@ function Places(
       ))}
       {props.children}
     </ul>
-  );
-}
-
-function PlacesStatus(props: {
-  readonly failed: boolean;
-  readonly fetching: boolean;
-  readonly onRetry: () => void;
-}): ReactNode {
-  if (!props.failed)
-    return (
-      <AgentSpinningDots
-        className="my-3 self-start"
-        testId={undefined}
-        variant={undefined}
-        tone="muted"
-      />
-    );
-  return (
-    <div className="flex flex-wrap items-center gap-2 py-2.5">
-      <span role="alert" className="text-ui-xs text-destructive">
-        Couldn’t load what it hears.
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        disabled={props.fetching}
-        onClick={props.onRetry}
-      >
-        Retry
-        {props.fetching ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-      </Button>
-    </div>
   );
 }
 

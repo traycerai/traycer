@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, renderHook } from "@testing-library/react";
 import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
-import type { HostNotificationsCloudFeedRowV115 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV116 } from "@traycer/protocol/host/notifications/contracts";
 import { HOST_OPERATION_BOT_REPLY } from "@traycer/protocol/host/notifications/payloads";
 import {
   displayCloudSnapshotArrivals,
@@ -58,8 +58,8 @@ const APPLY_FAILED_PAYLOAD = {
 const PRESENTATION = { epicTitle: "Epic", chatTitle: "Chat" } as const;
 
 function cloudRow(
-  entry: HostNotificationsCloudFeedRowV115["entry"],
-): HostNotificationsCloudFeedRowV115 {
+  entry: HostNotificationsCloudFeedRowV116["entry"],
+): HostNotificationsCloudFeedRowV116 {
   return {
     entryId: entry.id,
     originHostId: "host-cloud",

@@ -2,9 +2,9 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
-// A bot's conversation with people in Slack or Teams, in dark, at 1280 and 390
-// wide: nothing runs past the column, and on a phone an open request card's
-// buttons are at least 44px tall.
+// A bot's conversation with people in Slack or Teams or on GitHub, in dark, at
+// 1280 and 390 wide: nothing runs past the column, and on a phone an open
+// request card's buttons are at least 44px tall.
 //
 // Pictures, saved with each test's output path, named after the query:
 // <view>-<width>.png, <view>-long-<width>.png for long names,
@@ -29,6 +29,8 @@ const PICTURES: ReadonlyArray<Picture> = [
   { view: "rows", long: true, press: null, ready: "Try again" },
   shown("fold", "Omar Farouk ·"),
   { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
+  shown("github", "no write access to acme/web"),
+  { view: "github", long: true, press: null, ready: "dan-kim" },
   shown("m-mention", "Sent to"),
   { view: "m-mention", long: true, press: null, ready: "Sent to" },
   shown("m-mention-fold", "Sam Rivera ·"),
@@ -80,6 +82,12 @@ const OPEN_CARDS: ReadonlyArray<string> = [
   "raise",
 ];
 
+/**
+ * The `github` view with its fold open: the divider, three head lines and three
+ * "Sent to" lines.
+ */
+const GITHUB_NUMBERS = 7;
+
 const FORMS = [
   { width: 1280, height: 1000, touch: false },
   { width: 390, height: 1400, touch: true },
@@ -97,6 +105,62 @@ async function runsPast(page: Page): Promise<ReadonlyArray<string>> {
       })
       .map((element) => element.textContent.slice(0, 80)),
   );
+}
+
+/**
+ * Each " #42" the page draws, by the words around it, and whether it is in
+ * sight: within the window and within every ancestor that cuts it off.
+ */
+async function conversationNumbers(
+  page: Page,
+): Promise<ReadonlyArray<{ readonly on: string; readonly inSight: boolean }>> {
+  await nextFrames(page, 2);
+  return page.evaluate(() => {
+    const found: Array<{ on: string; inSight: boolean }> = [];
+    const root = document.querySelector("#root");
+    if (root === null) return found;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (
+      let node = walker.nextNode();
+      node !== null;
+      node = walker.nextNode()
+    ) {
+      const text = node.textContent ?? "";
+      const at = text.indexOf(" #42");
+      if (at === -1) continue;
+      const range = document.createRange();
+      range.setStart(node, at + 1);
+      range.setEnd(node, at + " #42".length);
+      const box = range.getBoundingClientRect();
+      let inSight =
+        box.width > 0 &&
+        box.left >= -0.5 &&
+        box.right <= window.innerWidth + 0.5;
+      for (
+        let element = node.parentElement;
+        element !== null;
+        element = element.parentElement
+      ) {
+        if (getComputedStyle(element).overflowX === "visible") continue;
+        const clip = element.getBoundingClientRect();
+        if (box.left < clip.left - 0.5 || box.right > clip.right + 0.5) {
+          inSight = false;
+        }
+      }
+      found.push({ on: text, inSight });
+    }
+    return found;
+  });
+}
+
+/** What find lights for `query` in each head line that names conversation #42. */
+async function foundInHeadLines(page: Page, query: string): Promise<unknown> {
+  return page.evaluate(`(async () => {
+    const { drawnTextMatches } = await import("/src/lib/find-engine/drawn-text-lines.ts");
+    return Array.from(document.querySelectorAll("#root [data-chat-find-unit]"))
+      .filter((line) => line.textContent.includes(" #42"))
+      .flatMap((line) => drawnTextMatches(line, ${JSON.stringify(query)}, false).map(String));
+  })()`);
 }
 
 async function picture(
@@ -146,28 +210,23 @@ for (const form of FORMS) {
         await picture(page, testInfo, name);
         expect(await runsPast(page)).toEqual([]);
 
-        if (view.startsWith("m-mention")) {
-          // Each number stands whole, however long the project: in the line
-          // over a comment and in the one under its answer, or in the one both
-          // fold into, before how many it counts.
-          const fold = view === "m-mention-fold";
-          for (const number of ["!42", "#7", ...(fold ? ["· 2"] : [])]) {
-            const shownNumbers = page.getByText(number, { exact: true });
-            await expect(shownNumbers).toHaveCount(fold ? 1 : 2);
-            for (const one of await shownNumbers.all())
-              expect(
-                await one.evaluate((element) => {
-                  const box = element.getBoundingClientRect();
-                  return element.contains(
-                    document.elementFromPoint(
-                      box.right - 2,
-                      box.top + box.height / 2,
-                    ),
-                  );
-                }),
-              ).toBe(true);
-          }
+        if (view === "github") {
+          await page.getByTestId("outside-fold").getByRole("button").click();
+          await expect(
+            page.getByText("Why does checkout crash?"),
+          ).toBeVisible();
+          const numbers = await conversationNumbers(page);
+          expect(numbers).toHaveLength(GITHUB_NUMBERS);
+          expect(numbers.filter(({ inSight }) => !inSight)).toEqual([]);
+          // A match that runs from the repository's name into the number.
+          const query = `${long ? "kit" : "web"} #42`;
+          expect(await foundInHeadLines(page, query)).toEqual([
+            query,
+            query,
+            query,
+          ]);
         }
+        if (view.startsWith("m-mention")) await expectGitlabNumbers(page, view);
 
         if (view === "fold") {
           const dividers = page.getByTestId("outside-fold").getByRole("button");
@@ -260,4 +319,24 @@ for (const form of FORMS) {
       }
     });
   });
+}
+
+async function expectGitlabNumbers(page: Page, view: string): Promise<void> {
+  // Each number stands whole, however long the project: in the line
+  // over a comment and in the one under its answer, or in the one both
+  // fold into, before how many it counts.
+  const fold = view === "m-mention-fold";
+  for (const number of ["!42", "#7", ...(fold ? ["· 2"] : [])]) {
+    const shownNumbers = page.getByText(number, { exact: true });
+    await expect(shownNumbers).toHaveCount(fold ? 1 : 2);
+    for (const one of await shownNumbers.all())
+      expect(
+        await one.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return element.contains(
+            document.elementFromPoint(box.right - 2, box.top + box.height / 2),
+          );
+        }),
+      ).toBe(true);
+  }
 }

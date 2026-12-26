@@ -692,6 +692,7 @@ describe("a request to add the bot to Slack", () => {
       workspace: null,
       approvedPlace: null,
       asksForEvents: true,
+      askers: [],
       discordInstall: null,
       discord: null,
       teamsApproval: null,

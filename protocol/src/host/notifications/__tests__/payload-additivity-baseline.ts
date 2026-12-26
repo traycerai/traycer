@@ -1588,4 +1588,50 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
     },
     required: ["kind", "environmentId", "catalogueId", "title", "message"],
   },
+  connector_request_ended: {
+    type: "object",
+    properties: {
+      kind: {
+        type: "string",
+        const: "connector_request_ended",
+      },
+      environmentId: {
+        type: "string",
+        minLength: 1,
+      },
+      teamName: {
+        anyOf: [
+          {
+            type: "string",
+            minLength: 1,
+            maxLength: 200,
+          },
+          {
+            type: "null",
+          },
+        ],
+      },
+      service: {
+        type: "string",
+        enum: ["github"],
+      },
+      accountName: {
+        type: "string",
+        minLength: 1,
+        maxLength: 200,
+      },
+      outcome: {
+        type: "string",
+        enum: ["connected", "approved", "declined"],
+      },
+    },
+    required: [
+      "kind",
+      "environmentId",
+      "teamName",
+      "service",
+      "accountName",
+      "outcome",
+    ],
+  },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

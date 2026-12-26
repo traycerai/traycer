@@ -349,7 +349,7 @@ function AddingBotFooter(props: {
               type="button"
               variant={destructive ? "ghost" : "outline"}
               disabled={action.disabled}
-              onClick={action.onSelect}
+              onClick={(event) => action.onSelect(event.currentTarget)}
             >
               {label}
             </Button>

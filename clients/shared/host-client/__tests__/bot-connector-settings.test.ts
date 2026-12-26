@@ -879,6 +879,25 @@ describe("botConnectorSettingsViaHttp routes", () => {
     }
   });
 
+  it("takes a bot off GitHub by its key alone", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, { removed: true }),
+    );
+    const wrong = transportAnswering(json(200, { removed: false }));
+
+    expect(await call(transport, { op: "github.remove", bot: BOT })).toEqual({
+      kind: "ok",
+      answer: { op: "github.remove" },
+    });
+    expect(sent[0]?.request.method).toBe("POST");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/github/remove");
+    expect(sent[0]?.url.search).toBe("");
+    expect(sent[0]?.request.body).toEqual(BOT_QUERY);
+    expect(
+      await call(wrong.transport, { op: "github.remove", bot: BOT }),
+    ).toEqual({ kind: "unavailable" });
+  });
+
   it("builds the same route from a base URL with a trailing slash", async () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
@@ -906,6 +925,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       { op: "bindings.remove", query: { ...BOT, bindingId: "binding-1" } },
       { op: "channels.list", bot: BOT },
       { op: "audience.get", bot: BOT },
+      { op: "github.remove", bot: BOT },
     ];
     for (const request of requests) {
       const { transport, sent } = transportAnswering({ status: 500, text: "" });
@@ -1604,6 +1624,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         mentions,
         chatMentions: null,
         canEdit: true,
+        githubRemoved: false,
       },
     });
     expect(sent[0]?.request.method).toBe("GET");
@@ -1612,6 +1633,26 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       BOT_QUERY,
     );
     expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("puts the name the server kept on each chosen place it has one for", async () => {
+    const named = { installKey: "github:1", scopeKey: "repo:1" };
+    const unnamed = { installKey: "github:1", scopeKey: "repo:2" };
+    const mentions = [
+      { provider: "github", state: "narrowed", scopes: [named, unnamed] },
+    ];
+    const { transport } = transportAnswering(
+      json(200, { mentions, scopeNames: [{ ...named, name: "acme/docs" }] }),
+    );
+
+    expect(
+      await call(transport, { op: "mentions.list", bot: BOT }),
+    ).toMatchObject({
+      kind: "ok",
+      answer: {
+        mentions: [{ scopes: [{ ...named, label: "acme/docs" }, unnamed] }],
+      },
+    });
   });
 
   it("passes on that the asker may not change the connectors", async () => {
@@ -1653,7 +1694,21 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
         mentions: [],
         chatMentions: [chat],
         canEdit: true,
+        githubRemoved: false,
       },
+    });
+  });
+
+  it("reads removed: true on mentions as githubRemoved: true", async () => {
+    const { transport } = transportAnswering(
+      json(200, { mentions: [], removed: true }),
+    );
+
+    expect(
+      await call(transport, { op: "mentions.list", bot: BOT }),
+    ).toMatchObject({
+      kind: "ok",
+      answer: { githubRemoved: true },
     });
   });
 
@@ -1741,6 +1796,22 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
     expect(sent[0]?.request.method).toBe("PUT");
     expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/mentions");
     expect(sent[0]?.request.body).toEqual(write);
+  });
+
+  it("reads a 409 CONNECTOR_BINDING_LIMIT on mentions.update as binding_limit", async () => {
+    const write: ConnectorMentionUpdate = {
+      ...BOT,
+      provider: "github",
+      installKey: "github-install",
+      scopeKeys: ["repo:1"],
+    };
+    const { transport } = transportAnswering(
+      json(409, { code: "CONNECTOR_BINDING_LIMIT" }),
+    );
+
+    expect(await call(transport, { op: "mentions.update", write })).toEqual({
+      kind: "binding_limit",
+    });
   });
 
   it.each([

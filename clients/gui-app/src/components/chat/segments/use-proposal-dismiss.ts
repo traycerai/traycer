@@ -40,7 +40,10 @@ export function proposalDismissRequest(
   };
 }
 
-/** Dismisses the proposal `blockId` holds, on the computer its chat is on. */
+/**
+ * Dismisses the proposal `blockId` holds, or reports the repository it asked
+ * for as added, on the computer its chat is on.
+ */
 export function useProposalDismiss(
   session: ChatTileSessionValue | null,
   blockId: string,

@@ -236,6 +236,7 @@ function failedTrip(
 ): ReturnView {
   return {
     github: false,
+    askers: [],
     key: "discord",
     name: "Discord",
     catalogueId: "discord",

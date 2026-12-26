@@ -64,6 +64,7 @@ const NONE: OwnTeamsAppState = {
 
 const TRIP: ReturnView = {
   github: false,
+  askers: [],
   key: "teams",
   name: "Teams",
   discord: null,

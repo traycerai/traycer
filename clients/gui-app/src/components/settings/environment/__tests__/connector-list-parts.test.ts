@@ -15,6 +15,7 @@ function holding(rows: readonly string[]): ListContents {
     rows: new Set(rows),
     attempts: new Map(),
     saved: 0,
+    returns: 0,
   };
 }
 
@@ -97,7 +98,7 @@ describe("a connector that must be seen", () => {
 });
 
 describe("an attempt that ends", () => {
-  it.each(["failed", "cancelling", "opening", "adding"] as const)(
+  it.each(["failed", "cancelling", "opening", "adding", "accounts"] as const)(
     "opens those to add when it was %s and left no row",
     (at) => {
       const open = listed(attempting(["sentry"], { sentry: at }), holding([]));
@@ -198,6 +199,32 @@ describe("the person's press on the switch", () => {
     const open = follow(pressPart(ended, "add"), holding(["sentry"]));
 
     expect(open.part).toBe("add");
+  });
+});
+
+describe("a return from GitHub", () => {
+  const returnedTimes = (returns: number): ListContents => ({
+    ...holding(["notion"]),
+    returns,
+  });
+
+  it("opens the connectors there are, over the part the person pressed", () => {
+    const pressed = pressPart(listed(holding(["notion"])), "add");
+
+    expect(follow(pressed, returnedTimes(1)).part).toBe("yours");
+  });
+
+  it("is not one where a new sign-in counts them from the start", () => {
+    const pressed = pressPart(listed(returnedTimes(2)), "add");
+
+    expect(follow(pressed, returnedTimes(0)).part).toBe("add");
+  });
+
+  it("decides nothing before the list is read", () => {
+    const unread = { ...holding([]), read: false, returns: 1 };
+
+    expect(listed(unread).part).toBeNull();
+    expect(listed(unread, { ...holding([]), returns: 1 }).part).toBe("add");
   });
 });
 

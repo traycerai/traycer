@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
@@ -10,11 +11,24 @@ import {
   type ConnectorReturnDelivery,
 } from "@traycer-clients/shared/platform/connector-return";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type {
+  GithubConnectorAccount,
+  GithubSignIn,
+} from "@traycer/protocol/environment/connector-installs";
+import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
+import type { ProposalEnvironmentResolver } from "@/components/chat/segments/connector-proposal-policy";
+import {
+  ProposalDismissConnectContext,
+  ProposalEditContext,
+} from "@/components/chat/segments/trigger-proposal-context";
 import type { TeamsConnection } from "@traycer/protocol/environment/connector-teams-app";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
+import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 import "@/lib/theme-applier";
 import "@/index.css";
 import {
@@ -36,9 +50,13 @@ import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The real Connectors page and the real connect flow over fake server
- * answers. `?scene=` picks what is connected, `?role=viewer` who looks, and
- * `?back=` is how the attempts begun before this opening of the page ended,
- * and `?asked=teammate` that somebody else asked Sentry's admin.
+ * answers. `?scene=` picks what is connected, `?role=viewer` who looks,
+ * `?asked=teammate` that somebody else asked Sentry's admin, `?back=` how the
+ * attempts begun before this opening of the page ended, `?environment=` its
+ * name, "Personal" for the person's own, `?agents=all` a computer with every
+ * agent, `?visit` a bot's settings that sent the person to connect GitHub, and
+ * `?card=asked` or `?card=added` a chat's card for a repository that no bot
+ * reaches.
  * `?jira=<state>` lets bots be in Jira under their own names, with the first
  * bot in that state and the second in `?jira-second=<state>`;
  * `?jira-connect=<state>` is what a Connect there answers. With
@@ -56,6 +74,12 @@ interface ConnectorListProbe {
   readonly connect: (id: string) => void;
   /** Ends it with the service's tools alone connected. */
   readonly finishTools: (id: string) => void;
+  /** Moves GitHub as the server would. A reread shows it. */
+  readonly github: (
+    accounts: readonly GithubConnectorAccount[],
+    signIn: GithubSignIn | null,
+    bots: number,
+  ) => void;
   /** What was asked of Discord's servers, without the reads. */
   readonly discordCalls: () => readonly string[];
   /** Fails every later call of this kind, until told otherwise. */
@@ -75,6 +99,8 @@ declare global {
 
 const query = new URLSearchParams(window.location.search);
 const viewer = query.get("role") === "viewer";
+const environmentName = query.get("environment");
+const personal = environmentName === "Personal";
 const world = new ConnectorListWorld();
 const discord = new ConnectorListDiscord();
 
@@ -105,6 +131,42 @@ const ACME_FILES = {
   args: ["-y", "@acme/files-mcp"],
   authType: "NO_AUTH",
 } as const;
+
+const REPOSITORIES = Array.from(
+  { length: 300 },
+  (_, index) => `service-${String(index + 1)}`,
+);
+
+function signedIn(status: GithubSignIn["status"]): GithubSignIn {
+  return {
+    status,
+    login: "samlee",
+    version: "5".repeat(64),
+    severalUsers: false,
+  };
+}
+
+/** What the viewer's own GitHub user can connect. */
+function listAccounts(logins: readonly string[]): void {
+  world.answer("accounts", {
+    kind: "result",
+    result: {
+      login: "samlee",
+      version: "5".repeat(64),
+      accounts: logins.map((accountLogin, index) => ({
+        installationId: String(index + 1),
+        accountLogin,
+        accountType: "Organization",
+        repositorySelection: "selected",
+        repositoryCount: 12,
+        state: "available",
+        linkId: null,
+        manageUrl: "https://github.com/settings/installations/1",
+        alsoIn: [],
+      })),
+    },
+  });
+}
 
 /** Bots with apps of their own in Teams, beside two other connectors. */
 function teams(connection: TeamsConnection): void {
@@ -215,6 +277,10 @@ const SCENES: Readonly<Record<string, () => void>> = {
     world.connect("notion", null, 0);
     world.addCustom({ ...ACME_FILES, signedIn: true, on: true });
   },
+  pair: () => {
+    world.connect("slack", "Acme", 3);
+    world.connect("sentry", "Acme", 1);
+  },
   services: () => {
     world.connect("gitlab", "Acme", 2);
     world.connect("teams", "Acme", 0);
@@ -260,6 +326,43 @@ const SCENES: Readonly<Record<string, () => void>> = {
       }),
       githubAccount(5, "acme-infra", { repositorySelection: "all" }),
     ];
+    world.signIn = signedIn("linked");
+  },
+  githubLinked: () => {
+    world.accounts = [
+      githubAccount(1, "acme", {
+        installationId: "1",
+        repositoryCount: 412,
+        toolsServerId: "66666666-0000-4000-8000-000000000001",
+      }),
+    ];
+    world.signIn = signedIn("linked");
+    world.answer("accounts/1/repositories", {
+      kind: "result",
+      result: {
+        names: REPOSITORIES,
+        more: true,
+        manageUrl: "https://github.com/settings/installations/1",
+        alsoIn: ["Acme Team", "Launch", "Docs"],
+      },
+    });
+  },
+  githubKnown: () => {
+    world.signIn = signedIn("known");
+    listAccounts([
+      "acme",
+      ...Array.from({ length: 30 }, (_, index) => `acme-${String(index + 1)}`),
+    ]);
+  },
+  githubTripBeside: () => {
+    world.connect("linear", "Acme", 0);
+    world.accounts = [githubAccount(1, "acme", {})];
+    listAccounts(["acme"]);
+  },
+  githubKnownBeside: () => {
+    world.connect("linear", "Acme", 0);
+    world.signIn = signedIn("known");
+    listAccounts(["acme"]);
   },
   noBots: () => {
     world.connect("sentry", "Acme", 0);
@@ -480,11 +583,16 @@ if (jiraState !== null) {
 
 const SOURCE: ConfigurationSource = {
   kind: "pool",
-  configuration: "team",
+  configuration: personal ? "personal" : "team",
   environmentId: ENVIRONMENT_ID,
   roomId: "room-a",
   providerHandle: "handle-a",
   effectiveRole: viewer ? "viewer" : "editor",
+};
+
+const CARD_ENVIRONMENT: ProposalEnvironmentResolver = {
+  resolve: () =>
+    Promise.resolve({ kind: "environment", environmentId: ENVIRONMENT_ID }),
 };
 
 const base = new ConnectorPageRunner({
@@ -500,14 +608,14 @@ const base = new ConnectorPageRunner({
   environments: [
     {
       environmentId: ENVIRONMENT_ID,
-      ownerKind: "organization",
-      ownerId: "team-a",
-      roomId: "room-a",
-      label: "Acme Team",
+      ownerKind: personal ? "user" : "organization",
+      ownerId: personal ? "owner-a" : "team-a",
+      roomId: SOURCE.roomId,
+      label: environmentName ?? "Acme Team",
       effectiveRole: viewer ? "viewer" : "editor",
-      kind: "team",
+      kind: personal ? "personal" : "team",
       hostCount: 1,
-      providerHandle: "handle-a",
+      providerHandle: personal ? null : "handle-a",
     },
   ],
   onRequest: (request) => discord.respond(request) ?? world.respond(request),
@@ -557,6 +665,9 @@ const TOOLS = [
   "delete_document",
 ];
 const unreadTools = query.get("tools") === "unread";
+const agents = ORDERED_PROVIDERS.map(({ providerId }) => providerId).filter(
+  (id) => id === "codex" || query.get("agents") === "all",
+);
 recordNegotiatedHostManifest(HOST_ID, {
   "providers.list": { major: 1, minor: 0 },
 });
@@ -568,7 +679,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       "providers.list": (request) => {
         if (request.native === null)
           return {
-            providers: [providerState("codex", ["global"])],
+            providers: agents.map((id) => providerState(id, ["global"])),
             native: null,
           };
         if (unreadTools) throw new Error("The tools can't be read.");
@@ -620,12 +731,63 @@ window.__connectorList = {
   discordCalls: () => [...discord.calls],
   failDiscord: (op) => discord.fail(op),
   finishTools: (id) => world.finishTools(id),
+  github: (accounts, signIn, bots) => {
+    world.accounts = accounts;
+    world.signIn = signIn;
+    world.setBots("github", bots);
+  },
   attempts: connectorReturn.attempts,
   deliver: connectorReturn.deliver,
   rereadPage: () => queryClient.invalidateQueries(),
   hold: (request) => world.hold(request),
   release: () => world.release(),
 };
+
+const card = query.get("card");
+
+function shownPage(): ReactNode {
+  if (card !== null)
+    return (
+      <ProposalDismissConnectContext value={query.get("role") !== "viewer"}>
+        <ProposalEditContext value={query.get("role") !== "viewer"}>
+          <ChatTileSessionContext
+            value={{ epicId: "epic-a", address: "chat-a", hostId: HOST_ID }}
+          >
+            <div className="mx-auto max-w-170">
+              <ConnectorProposalLive
+                blockId="block-a"
+                catalogueId="github"
+                dismissed={false}
+                repository={{
+                  state: card === "added" ? "added" : "asked",
+                  owner: "acme",
+                  name: "billing",
+                }}
+                place={undefined}
+                environmentResolver={CARD_ENVIRONMENT}
+                connect={undefined}
+                dismiss={(request) =>
+                  world.requests.push(`card ${request.action}`)
+                }
+              />
+            </div>
+          </ChatTileSessionContext>
+        </ProposalEditContext>
+      </ProposalDismissConnectContext>
+    );
+  if (query.has("visit"))
+    return (
+      <EnvironmentMcpServersPage
+        visit={{
+          catalogueId: "github",
+          environmentId: ENVIRONMENT_ID,
+          claimStart: () => false,
+          onReturn: () => undefined,
+        }}
+      />
+    );
+  return <EnvironmentMcpServersPage />;
+}
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root missing");
@@ -637,5 +799,6 @@ createRoot(root).render(
     messengerFactory={messengerFactory}
     source={SOURCE}
     beside={<UnifiedConnectorConnectMount />}
+    page={shownPage()}
   />,
 );

@@ -106,13 +106,17 @@ function BindingWords(props: {
     descriptor: service.descriptor,
     read: service.connected,
   });
-  const mentions = service.descriptor.triggers
-    .filter(
-      ({ kind, addressesBot }) =>
-        addressesBot &&
-        binding.triggers.some((trigger) => trigger.kind === kind),
-    )
-    .map(({ label }) => label);
+  // On GitHub it says where the bot's name works, which is no trigger.
+  const mentions =
+    binding.provider === "github"
+      ? []
+      : service.descriptor.triggers
+          .filter(
+            ({ kind, addressesBot }) =>
+              addressesBot &&
+              binding.triggers.some((trigger) => trigger.kind === kind),
+          )
+          .map(({ label }) => label);
   // Its place and events, then the one filter they share, fit one line.
   const words = lines.length > 2 ? lines : [lines.join(" · ")];
   return (

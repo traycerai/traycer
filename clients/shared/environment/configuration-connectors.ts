@@ -15,10 +15,7 @@ import {
   connectorServiceDisconnectResponseReaderSchema,
   CONNECTOR_RETURN_CAPABILITY,
   environmentConnectorsResponseReaderSchema,
-  GITHUB_CONNECT_CAPABILITY,
   githubConnectorAccountSchema,
-  githubPersonLinkDeleteResponseReaderSchema,
-  githubPersonLinkResponseReaderSchema,
   githubConnectorDisconnectBodySchema,
   githubConnectorDisconnectResponseReaderSchema,
   sentryRequestRenewResponseReaderSchema,
@@ -29,7 +26,6 @@ import {
   type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorsResponse,
   type GithubConnectorAccount,
-  type GithubPersonLink,
 } from "@traycer/protocol/environment/connector-installs";
 import { telegramPersonLinkAnswerReaderSchema } from "@traycer/protocol/environment/connector-telegram";
 import {
@@ -51,6 +47,7 @@ import {
   type EnvironmentCloud,
   type EnvironmentErrorKind,
 } from "./environment-cloud";
+import { GITHUB_CAPABILITIES } from "./configuration-github-accounts";
 
 const CONNECT_FAILED = "Couldn't connect. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
@@ -123,7 +120,7 @@ export async function listConfigurationConnectors(
   const answer = await readSettings(
     cloud,
     `${environmentPath(environmentId)}/connector-services`,
-    [GITHUB_CONNECT_CAPABILITY, CONNECTOR_RETURN_CAPABILITY],
+    [...GITHUB_CAPABILITIES, CONNECTOR_RETURN_CAPABILITY],
     null,
   );
   if (
@@ -301,34 +298,6 @@ function checkStartAnswer(
   }
 }
 
-const GITHUB_PERSON_LINK_PATH = "/api/v3/user/github/link";
-
-/** The person's own GitHub link, in no environment. Null when there is none. */
-export async function readGithubPersonLink(
-  cloud: EnvironmentCloud,
-  signal: AbortSignal,
-): Promise<GithubPersonLink | null> {
-  const answer = await readSettings(cloud, GITHUB_PERSON_LINK_PATH, [], signal);
-  // An older server has no such read.
-  if (answer.status === 404) return null;
-  return parseSettings(answer, githubPersonLinkResponseReaderSchema).link;
-}
-
-/** Ends the link `version` names; a link changed since is a revision conflict. */
-export async function unlinkGithubPerson(
-  cloud: EnvironmentCloud,
-  version: string,
-): Promise<void> {
-  const answer = await sendRemoval(
-    cloud,
-    "DELETE",
-    GITHUB_PERSON_LINK_PATH,
-    { version },
-    "unlink",
-  );
-  parseSettings(answer, githubPersonLinkDeleteResponseReaderSchema);
-}
-
 /**
  * What a person sends to a Discord server's admin, for a bot that waits there.
  * It has a link in it that works for days, so it belongs in no log.
@@ -402,10 +371,8 @@ export async function disconnectConfigurationConnectorService(
   }
   const answer = await sendRemoval(
     cloud,
-    "POST",
     `${environmentPath(environmentId)}/connector-services/${encodeURIComponent(catalogueId)}/disconnect`,
     body.data,
-    "disconnect",
   );
   const { sentryUninstallUrl } = parseSettings(
     answer,
@@ -434,37 +401,29 @@ export async function disconnectConfigurationGithubAccount(
   }
   const answer = await sendRemoval(
     cloud,
-    "POST",
     `${environmentPath(environmentId)}/connector-installs/github/links/${link.data}/disconnect`,
     body.data,
-    "disconnect",
   );
   parseSettings(answer, githubConnectorDisconnectResponseReaderSchema);
 }
 
 async function sendRemoval(
   cloud: EnvironmentCloud,
-  method: "POST" | "DELETE",
   path: string,
   body: object,
-  action: "disconnect" | "unlink",
 ): Promise<EnvironmentAnswer> {
-  const answer = await sendSettings(cloud, method, path, body);
+  const answer = await sendSettings(cloud, "POST", path, body);
   if (!cloud.onOriginSignIn()) {
     throw new EnvironmentCloudError(
       "no_response",
-      action === "unlink"
-        ? SETTINGS_REFUSED_MESSAGE
-        : "Could not disconnect this connector.",
+      "Could not disconnect this connector.",
     );
   }
   if (
     answer.status === 409 &&
     errorBodyCode(answer.body) === "revision_conflict"
   ) {
-    throw new ConnectorRevisionConflictError(
-      action === "unlink" ? SETTINGS_REFUSED_MESSAGE : DISCONNECT_FAILED,
-    );
+    throw new ConnectorRevisionConflictError(DISCONNECT_FAILED);
   }
   return answer;
 }

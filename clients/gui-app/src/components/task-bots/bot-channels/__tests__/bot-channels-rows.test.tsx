@@ -61,13 +61,14 @@ setupBotChannelsHooks();
 
 beforeEach(resetPersonLinkCloud);
 
-const GITHUB_INSTALL = "account-a";
-const GITHUB_DESCRIPTOR: ConnectorTriggerDescriptor = {
+const LINEAR_INSTALL = "account-a";
+const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
   ...UNCONNECTED_GITHUB,
-  installs: [{ installKey: GITHUB_INSTALL, accountDisplayName: "Alpha" }],
+  provider: "linear",
+  installs: [{ installKey: LINEAR_INSTALL, accountDisplayName: "Alpha" }],
 };
-const GITHUB_CHOICE: ConnectorMentionChoice = {
-  provider: "github",
+const LINEAR_CHOICE: ConnectorMentionChoice = {
+  provider: "linear",
   state: "everywhere",
   scopes: [],
 };
@@ -128,11 +129,11 @@ describe("the channel list", () => {
       ],
       descriptors: [
         { ...UNCONNECTED_GITHUB, provider: "jira" },
-        { ...GITHUB_DESCRIPTOR, provider: "linear" },
+        LINEAR_DESCRIPTOR,
         { ...UNCONNECTED_GITHUB, provider: "gitlab" },
         UNCONNECTED_GITHUB,
       ],
-      mentions: [{ ...GITHUB_CHOICE, provider: "linear" }],
+      mentions: [LINEAR_CHOICE],
       gitlab: { connection: GITLAB_CONNECTION, bot: gitlabBot({}) },
       chatMentions: [chatMention("teams")],
     });
@@ -143,9 +144,7 @@ describe("the channel list", () => {
 
     expect(
       within(section)
-        .getAllByText(
-          /^(Slack|Discord|Teams|Telegram|GitHub|GitLab|Linear|Jira)$/,
-        )
+        .getAllByText(/^(Slack|Discord|Teams|Telegram|GitLab|Linear|Jira)$/)
         .map((title) => title.textContent),
     ).toEqual(["Teams", "Telegram", "GitLab", "Linear"]);
     await addTile(user, "Slack");
@@ -153,12 +152,7 @@ describe("the channel list", () => {
       within(screen.getByRole("group", { name: "Add" }))
         .getAllByRole("button")
         .map((tile) => tile.getAttribute("aria-label")),
-    ).toEqual([
-      "Add to Slack",
-      "Add to GitHub",
-      "Add to Jira",
-      "Add to Discord",
-    ]);
+    ).toEqual(["Add to Slack", "Add to Jira", "Add to Discord"]);
     expect(screen.getByRole("switch", { name: "Telegram" })).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Add to Discord" }));
@@ -184,12 +178,15 @@ describe("the channel list", () => {
         { provider: "discord", state: "not_connected" },
         { provider: "teams", state: "not_connected" },
       ],
-      descriptors: [UNCONNECTED_GITHUB],
+      descriptors: [
+        { ...UNCONNECTED_GITHUB, provider: "jira" },
+        UNCONNECTED_GITHUB,
+      ],
       chatMentions,
     });
     mount(server, { ...EDITABLE, canEdit: false });
     await sectionLoaded();
-    await screen.findByRole("button", { name: "Add to GitHub" });
+    await screen.findByRole("button", { name: "Add to Jira" });
 
     for (const name of ["Discord", "Teams"]) {
       expect(screen.queryByText(name) !== null).toBe(offered);
@@ -348,17 +345,17 @@ describe("the channel list", () => {
     },
   );
 
-  it("keeps Teams and GitHub when the channels read fails", async () => {
+  it("keeps Teams and Linear when the channels read fails", async () => {
     const server = createServer({
       channelsFailure: { kind: "unavailable" },
-      descriptors: [GITHUB_DESCRIPTOR],
-      mentions: [GITHUB_CHOICE],
+      descriptors: [LINEAR_DESCRIPTOR],
+      mentions: [LINEAR_CHOICE],
       chatMentions: [chatMention("teams")],
     });
     mount(server, EDITABLE);
     await screen.findByText("channels failed");
     await screen.findByRole("switch", { name: "Teams" });
-    expect(switchNamed("GitHub")).toBeTruthy();
+    expect(switchNamed("Linear")).toBeTruthy();
     expect(screen.getByText("Couldn't load Channels.")).toBeTruthy();
     expect(screen.queryByText("Slack")).toBeNull();
   });
@@ -385,7 +382,6 @@ describe("an owner who may not change the connectors", () => {
     expect(switchNamed("Teams").hasAttribute("disabled")).toBe(true);
     expect(screen.queryByRole("button", { name: "Teams" })).toBeNull();
     expect((await addTile(user, "Slack")).disabled).toBe(false);
-    expect((await addTile(user, "GitHub")).disabled).toBe(false);
     expect(
       screen.queryByRole("button", { name: "Add to Telegram" }),
     ).toBeNull();
@@ -495,32 +491,30 @@ describe("a Teams row", () => {
 });
 
 describe("an unsaved switch", () => {
-  it("writes nothing when a narrowed GitHub is switched off and on again", async () => {
+  it("writes nothing when a narrowed Linear is switched off and on again", async () => {
     const server = createServer({
       channels: [],
-      descriptors: [GITHUB_DESCRIPTOR],
+      descriptors: [LINEAR_DESCRIPTOR],
       mentions: [
         {
-          ...GITHUB_CHOICE,
+          ...LINEAR_CHOICE,
           state: "narrowed",
-          scopes: [
-            { installKey: GITHUB_INSTALL, scopeKey: "repo:alpha/service" },
-          ],
+          scopes: [{ installKey: LINEAR_INSTALL, scopeKey: "team:alpha" }],
         },
       ],
-      options: [{ key: "repo:alpha/service", label: "Alpha repo" }],
+      options: [{ key: "team:alpha", label: "Alpha team" }],
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
     await sectionLoaded();
-    await screen.findByText("Alpha repo");
+    await screen.findByText("Alpha team");
 
-    await user.click(switchNamed("GitHub"));
+    await user.click(switchNamed("Linear"));
     expect(pendingFields()).toBe("Channels");
-    await user.click(switchNamed("GitHub"));
+    await user.click(switchNamed("Linear"));
 
     expect(pendingFields()).toBe("");
-    expect(screen.getByText("Alpha repo")).toBeTruthy();
+    expect(screen.getByText("Alpha team")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(mentionWrites(server)).toEqual([]);
   });
@@ -529,15 +523,15 @@ describe("an unsaved switch", () => {
     const teams = chatMention("teams");
     const server = createServer({
       channels: [],
-      descriptors: [GITHUB_DESCRIPTOR],
-      mentions: [GITHUB_CHOICE],
+      descriptors: [LINEAR_DESCRIPTOR],
+      mentions: [LINEAR_CHOICE],
       chatMentions: [teams],
     });
     const user = userEvent.setup();
     const { queryClient } = mount(server, EDITABLE);
     await sectionLoaded();
     await screen.findByText("@Traycer Triage Bot");
-    await user.click(switchNamed("GitHub"));
+    await user.click(switchNamed("Linear"));
 
     server.state.chatMentions = [
       {
@@ -551,7 +545,7 @@ describe("an unsaved switch", () => {
     await queryClient.invalidateQueries();
     await screen.findByText("@Traycer Night Triage");
 
-    expect(isChecked(switchNamed("GitHub"))).toBe(false);
+    expect(isChecked(switchNamed("Linear"))).toBe(false);
     expect(pendingFields()).toBe("Channels");
   });
 });
@@ -584,7 +578,7 @@ describe("Telegram's tile", () => {
     mount(
       createServer({
         channels: [NOT_CONNECTED_SLACK, NOT_IN_TELEGRAM],
-        descriptors: [UNCONNECTED_GITHUB],
+        descriptors: [{ ...UNCONNECTED_GITHUB, provider: "jira" }],
       }),
       EDITABLE,
     );
@@ -596,7 +590,7 @@ describe("Telegram's tile", () => {
       group
         .getAllByRole("button")
         .map((tile) => tile.getAttribute("aria-label")),
-    ).toEqual(["Add to Slack", "Add to GitHub", "Add to Telegram"]);
+    ).toEqual(["Add to Slack", "Add to Jira", "Add to Telegram"]);
     expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
   });
 
@@ -836,8 +830,8 @@ describe("an editor whose bot was once not found", () => {
       bindings: [
         binding("b1", "channel:C1", [{ kind: "mention", parameters: {} }]),
       ],
-      descriptors: [GITHUB_DESCRIPTOR],
-      mentions: [GITHUB_CHOICE],
+      descriptors: [LINEAR_DESCRIPTOR],
+      mentions: [LINEAR_CHOICE],
     });
     const refuse = (failure: typeof NOT_FOUND | null): void => {
       server.state.channelsFailure = failure;
@@ -848,7 +842,7 @@ describe("an editor whose bot was once not found", () => {
     if (fromTheStart) refuse(NOT_FOUND);
     const { queryClient } = mount(server, EDITABLE);
     if (!fromTheStart) {
-      await screen.findByRole("switch", { name: "GitHub" });
+      await screen.findByRole("switch", { name: "Linear" });
       await idle(queryClient);
       refuse(NOT_FOUND);
       await act(() => queryClient.invalidateQueries());
@@ -862,7 +856,7 @@ describe("an editor whose bot was once not found", () => {
       window.dispatchEvent(new Event("focus"));
     });
 
-    expect(await screen.findByRole("switch", { name: "GitHub" })).toBeTruthy();
+    expect(await screen.findByRole("switch", { name: "Linear" })).toBeTruthy();
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Slack" }));
@@ -947,8 +941,8 @@ describe("what a Telegram press reads again", () => {
   async function opsAfter(init: Partial<Server["state"]>, act: Press) {
     const server = createServer({
       channels: [NOT_IN_TELEGRAM],
-      descriptors: [GITHUB_DESCRIPTOR],
-      mentions: [GITHUB_CHOICE],
+      descriptors: [LINEAR_DESCRIPTOR],
+      mentions: [LINEAR_CHOICE],
       ...init,
     });
     const user = userEvent.setup();

@@ -33,8 +33,6 @@ import {
   EMPTY_ACTION_SNAPSHOT,
   GITHUB_AUTHORIZE_URL,
   githubAccount,
-  githubCandidate,
-  githubChooseResult,
   githubRow,
 } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import {
@@ -62,10 +60,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const FAMILY_ID = "test-session-family";
-export const PHASE_TWO = "33333333-3333-4333-8333-333333333333";
-export const PHASE_THREE = "44444444-4444-4444-8444-444444444444";
 // 43 canonical unpadded base64url bytes: the last digit must be one of AEIMQUYcgkosw048.
-export const SECOND_NONCE = `${"B".repeat(42)}A`;
 export const RECEIPT = "E".repeat(43);
 export const OTHER_ATTEMPT_ID = "88888888-8888-4888-8888-888888888888";
 const SLACK_INSTALL_KEY = "99999999-9999-4999-8999-999999999998";
@@ -707,35 +702,6 @@ export async function githubReturn(input: {
     seedGithubServices(card.live.queryClient, input.cached);
   deliverReturn(card, wire);
   return { card, wire, trace };
-}
-
-/** A GitHub press whose return is the picker over two approved accounts. */
-export async function githubPicker(allowAnother: boolean): Promise<{
-  readonly card: MountedCard;
-  readonly wire: ReturnsWire;
-  readonly serve: (accounts: readonly GithubConnectorAccount[]) => void;
-}> {
-  let served: readonly GithubConnectorAccount[] = [];
-  harness.servicesRoute = () => githubServices(served);
-  const wire = newReturnsWire(["github"]);
-  wire.redeem = () =>
-    githubChooseResult([githubCandidate(1), githubCandidate(2)], allowAnother);
-  const card = await mountCard({
-    wire,
-    catalogueId: "github",
-    directory: proposalDirectory,
-  });
-  await pressUntilWaiting(card, "GitHub");
-  wire.phaseId = PHASE_TWO;
-  deliverReturn(card, wire);
-  expect(await screen.findByText("Choose a GitHub account")).toBeTruthy();
-  return {
-    card,
-    wire,
-    serve: (accounts) => {
-      served = accounts;
-    },
-  };
 }
 
 export const teamViewerDirectory: EnvironmentListResponseV11 = {

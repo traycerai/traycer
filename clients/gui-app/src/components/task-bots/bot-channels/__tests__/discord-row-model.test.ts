@@ -40,6 +40,7 @@ const FACTS: DiscordRowFacts = {
 function failedTrip(code: string): ReturnView {
   return {
     github: false,
+    askers: [],
     key: "discord",
     name: "Discord",
     catalogueId: "discord",

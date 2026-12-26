@@ -13,6 +13,7 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   chatProjection,
   coolAllEpics,
@@ -42,6 +43,21 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+
+/** Linear with mentions that can be narrowed to a team. */
+export const MENTIONED_LINEAR: ConnectorTriggerDescriptor = {
+  provider: "linear",
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["team"],
+    mentionScope: {
+      key: "all",
+      label: "All connected teams",
+      narrowKind: "team",
+    },
+  },
+  installs: [{ installKey: "L1", accountDisplayName: "Acme" }],
+};
 
 export const host = {
   methods: new Set<string>(),
@@ -86,6 +102,15 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
   useHostClientForHostId: () => null,
   useHostDirectoryEntryForHostId: () => null,
 }));
+vi.mock(
+  "@/hooks/environment/use-window-host-is-team-computer",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-window-host-is-team-computer")
+    >()),
+    useWindowHostOwnership: () => "not-team",
+  }),
+);
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")

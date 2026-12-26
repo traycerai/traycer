@@ -1,6 +1,6 @@
 import type {
   HostNotificationsCloudFeedRowV112,
-  HostNotificationsCloudFeedRowV115,
+  HostNotificationsCloudFeedRowV116,
 } from "@traycer/protocol/host/notifications/contracts";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -46,7 +46,7 @@ export function commentEntry({
 }
 
 export function publishCloudRows(
-  rows: readonly HostNotificationsCloudFeedRowV115[],
+  rows: readonly HostNotificationsCloudFeedRowV116[],
 ): void {
   useCloudNotificationsStore.setState({
     accountId: useAuthStore.getState().contextMetadata?.userId ?? null,

@@ -45,6 +45,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import { connectorCatalogueName } from "./connector-proposal-policy";
+import { proposedRepositoryTitle } from "./proposal-card-text";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { firstLineOf, genericToolRowName } from "./tool-row-display";
 import {
@@ -1298,7 +1299,11 @@ function subagentToolLine(
       "state" in proposal ? proposal.state === "dismissed" : proposal.dismissed
     )
       return null;
-    const proposed = connectorCatalogueName(proposal.catalogueId);
+    const repository = child.connectorProposal?.repository;
+    const proposed =
+      repository === undefined
+        ? connectorCatalogueName(proposal.catalogueId)
+        : proposedRepositoryTitle(repository);
     return proposed === null ? null : endTruncated(proposed);
   }
   const name = genericToolRowName(child.toolName);

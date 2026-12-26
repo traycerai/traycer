@@ -14,10 +14,15 @@ import {
   connectorServiceActionSnapshotSchema,
   connectorServiceActionSnapshotReaderSchema,
   githubCommittedLinkSchema,
+  githubConnectTripSchema,
   githubRefusalNames,
   isSentryOrganizationInstall,
   validGithubRefusal,
 } from "./connector-installs";
+import {
+  githubSignInLossReaderSchema,
+  githubSignInLossSchema,
+} from "./github-accounts";
 
 export const connectorReturnProviderSchema = lazySchema(() =>
   z.enum([
@@ -146,6 +151,7 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       selectionVersion: selectionVersion.optional(),
       /** Connects this link's GitHub account or refuses. Without it, any. */
       githubLinkId: z.uuid().optional(),
+      github: githubConnectTripSchema.optional(),
       /** Asks the server to go on to the events approval in the same browser. */
       continueTo: z.literal("events").optional(),
       /**
@@ -179,8 +185,12 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
         return false;
       if (catalogueId === "github") {
         return (
-          (part === "events" ||
-            (part === "person" && selection.githubLinkId === undefined)) &&
+          (part === "events"
+            ? selection.github === undefined ||
+              selection.githubLinkId === undefined
+            : part === "person" &&
+              selection.github === undefined &&
+              selection.githubLinkId === undefined) &&
           selection.selectionVersion !== undefined &&
           serverId === null &&
           offer.tools === null &&
@@ -191,7 +201,8 @@ export const connectorReturnSelectionSchema = lazySchema(() =>
       }
       if (
         selection.selectionVersion !== undefined ||
-        selection.githubLinkId !== undefined
+        selection.githubLinkId !== undefined ||
+        selection.github !== undefined
       )
         return false;
       if (part === "person") {
@@ -346,6 +357,8 @@ export const connectorReturnChooseBodySchema = lazySchema(() =>
         installationId: z.string().min(1),
       }),
       z.strictObject({ kind: z.literal("github-another") }),
+      /** Yes to `github-switch`. Cancelling the attempt keeps the user. */
+      z.strictObject({ kind: z.literal("github-switch") }),
     ]),
   }),
 );
@@ -508,19 +521,15 @@ function resultSchema(reader: boolean) {
         )
         .min(1),
     }),
+    /** Signed in. The app opens the account list. */
+    object({ kind: z.literal("github-accounts") }),
+    /** The person came back as another GitHub user, and something would go. */
     object({
-      kind: z.literal("choose-github"),
-      candidates: z.array(
-        object({
-          installationId: z.string().min(1),
-          accountLogin: z.string().min(1),
-          accountType: z.string().min(1),
-        }),
-      ),
-      allowAnother: z.boolean(),
-    }).refine(
-      ({ candidates, allowAnother }) => candidates.length > 0 || allowAnother,
-    ),
+      kind: z.literal("github-switch"),
+      from: z.string().min(1),
+      to: z.string().min(1),
+      loss: reader ? githubSignInLossReaderSchema : githubSignInLossSchema,
+    }),
   ]);
 }
 
@@ -771,7 +780,7 @@ export const connectorReturnOutcomeBodySchema = lazySchema(() =>
   z.strictObject({ attemptId: connectorReturnAttemptIdSchema }),
 );
 function outcomeAnswerSchema(reader: boolean) {
-  const { object, label, names, retry, adminMessage, refused } =
+  const { object, shown, label, names, retry, adminMessage, refused } =
     browserAnswerShapes(reader);
   return z.discriminatedUnion("kind", [
     object({
@@ -781,10 +790,19 @@ function outcomeAnswerSchema(reader: boolean) {
         "choose",
         "next",
         "linked",
-        "awaiting_approval",
+        /** The app has the account list, or the Switch question, open. */
+        "github-accounts",
+        "github-switch",
         /** Nothing is known of the return any more. It may have connected. */
         "unknown",
       ]),
+    }),
+    object({
+      kind: z.literal("awaiting_approval"),
+      /** The GitHub account whose owner is asked. */
+      accountLogin: shown(label),
+      /** What an owner opens to connect it, for a team. */
+      ownerLink: shown(httpsUrl.nullable()),
     }),
     object({ kind: z.literal("cancelled"), retry, adminMessage }),
     object({
@@ -829,7 +847,7 @@ const destinations = {
   },
   github: {
     origin: "https://github.com",
-    path: /^\/(?:login\/oauth\/authorize|apps\/[a-zA-Z0-9_-]+\/installations\/new)$/,
+    path: /^\/(?:login\/oauth\/authorize|apps\/[a-zA-Z0-9_-]+\/installations\/new(?:\/permissions)?)$/,
   },
 };
 

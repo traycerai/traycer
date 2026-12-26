@@ -1,4 +1,13 @@
-import { createElement } from "react";
+import type { CloudConfigurationTarget } from "@/components/settings/environment/configuration-source-boundary";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
+import { HostRuntimeContext } from "@/lib/host/runtime";
+import { ConfigurationSourceBoundary } from "@/components/settings/environment/configuration-source-boundary";
+import { requireTeamHostBinding } from "./team-configuration-test-support";
+import { requireTeamHostClient } from "./team-configuration-test-support";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createElement, type ReactNode } from "react";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
 import {
@@ -9,7 +18,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { expect, vi } from "vitest";
+import { afterEach, expect, vi } from "vitest";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
@@ -19,8 +28,12 @@ import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type {
   GithubConnectorAccount,
   GithubConnectorSummary,
+  GithubSignIn,
 } from "@traycer/protocol/environment/connector-installs";
+import { useGithubAccountsStore } from "@/stores/settings/github-accounts-store";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import ConnectorSettingsVisit from "@/components/settings/environment/connector-settings-visit";
 import { deliverConnectorReturn } from "@/components/settings/environment/connector-return-broker";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
@@ -29,6 +42,7 @@ import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mo
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
+  controlTeamSignIn,
   mountSignedInTeamPage,
   poolSource,
   type TeamPageHarness,
@@ -46,7 +60,17 @@ import {
   mountConnectorReturns,
   type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
-import { choose, isTile, menuOf } from "./connector-list-test-support";
+import { choose, isTile } from "./connector-list-test-support";
+import { settled } from "./environment-connectors-plain-row-support";
+import type { GithubListedAccount } from "@traycer/protocol/environment/github-accounts";
+
+// A test's open list and refused Connects must not reach the next one's page.
+afterEach(() => {
+  useGithubAccountsStore.setState(
+    useGithubAccountsStore.getInitialState(),
+    true,
+  );
+});
 
 // environment-mcp-servers-test-support mocks the spinner with this marker.
 export const SPINNER = '[data-testid="muted-agent-spinner"]';
@@ -91,15 +115,14 @@ export const FAILED_LINE = "Couldn't connect";
 export const UNKNOWN_FAILURE_LINE = "Something went wrong in Traycer";
 export const CHANGED_LINE = "The GitHub connection changed. Try again."; // revision_conflict, on connect too
 export const UPDATE_LINE = "Update Traycer to connect GitHub";
-export const DENIED_LINE = "You cancelled in GitHub";
+export const DENIED_LINE = "Cancelled on GitHub";
 export const EXPIRED_LINE = "GitHub request expired";
-export const CONNECT_ANOTHER = "Connect another account"; // S8
+export const CONNECT_ANOTHER = "Add account";
 export const ATTEMPT_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const VERIFIER_SHAPE = /^[A-Za-z0-9_-]{43}$/u;
 export const verifierShape: unknown = expect.stringMatching(VERIFIER_SHAPE);
 export const RECEIPT = "E".repeat(43);
-export const NEXT_PHASE_ID = "44444444-4444-4444-8444-444444444444";
 export const PROVIDERS_WITHOUT_GITHUB = [
   "slack",
   "discord",
@@ -116,6 +139,8 @@ export const PROVIDERS_WITHOUT_GITHUB = [
 export interface World {
   accounts: GithubConnectorAccount[];
   personLinked: boolean;
+  /** The person's GitHub user. Null for a server that says nothing of one. */
+  signIn: GithubSignIn | null;
   /** The selection version the combined read shows. */
   selectionVersion: string;
   /** The combined read answers the released shape, with no `github` member. */
@@ -140,6 +165,7 @@ export function newWorld(accounts: GithubConnectorAccount[]): World {
   return {
     accounts,
     personLinked: false,
+    signIn: null,
     selectionVersion: GITHUB_SELECTION_VERSION,
     released: false,
     servers: [],
@@ -154,7 +180,11 @@ export function rowOf(world: World): GithubConnectorSummary {
   const row = githubRow(world.accounts, world.personLinked);
   return {
     ...row,
-    github: { ...row.github, selectionVersion: world.selectionVersion },
+    github: {
+      ...row.github,
+      selectionVersion: world.selectionVersion,
+      ...(world.signIn !== null && { signIn: world.signIn }),
+    },
   };
 }
 
@@ -200,24 +230,11 @@ export async function deniedUnobservedRead(
   );
 }
 
-/** Whether GitHub's own "⋯" is there and takes no press for now. */
+/** Whether GitHub's own button is there and takes no press for now. */
 export function githubHeld(github: HTMLElement): boolean {
-  return (
-    within(github)
-      .queryByRole("button", { name: "More for GitHub" })
-      ?.getAttribute("aria-disabled") === "true"
-  );
-}
-
-/**
- * What GitHub's own "⋯" holds, empty where GitHub has none. A held "⋯" opens
- * nothing, so reading one would pass for an empty one.
- */
-export function githubMenu(): string[] {
-  const github = screen.queryByText("GitHub", { exact: true })?.closest("li");
-  if (!github) return [];
-  if (githubHeld(github)) throw new Error("GitHub's menu is held.");
-  return menuOf(github);
+  return within(github)
+    .getByRole("button", { name: CONNECT_ANOTHER })
+    .hasAttribute("disabled");
 }
 
 /** Starts another account beside the ones held, or the first from the tile. */
@@ -248,16 +265,31 @@ export function githubServicesAnswer(
   accounts: readonly GithubConnectorAccount[],
   world: World,
 ): EnvironmentTransportAnswer {
-  const row = githubRow(accounts, world.personLinked);
   return json(200, {
-    connectors: [
-      {
-        ...row,
-        github: { ...row.github, selectionVersion: world.selectionVersion },
-      },
-    ],
+    connectors: [rowOf({ ...world, accounts: [...accounts] })],
   });
 }
+
+/** `login`'s sign-in here, of the version the list and Unlink are asked with. */
+export function signedInAs(
+  status: GithubSignIn["status"],
+  login: string | null,
+  severalUsers: boolean,
+): GithubSignIn {
+  return { status, login, version: GITHUB_SELECTION_VERSION, severalUsers };
+}
+
+const GITHUB_INSTALLS = "/api/v3/environments/env-a/connector-installs/github";
+/** The paths of the account list, an account's repositories and the sign-in. */
+export const GITHUB_ACCOUNT_PATHS = {
+  list: `${GITHUB_INSTALLS}/accounts`,
+  connect: `${GITHUB_INSTALLS}/accounts/connect`,
+  close: `${GITHUB_INSTALLS}/accounts/close`,
+  repositories: (installationId: string) =>
+    `${GITHUB_INSTALLS}/accounts/${installationId}/repositories`,
+  loss: `${GITHUB_INSTALLS}/sign-in/loss`,
+  unlink: `${GITHUB_INSTALLS}/sign-in/unlink`,
+} as const;
 
 /** Answers the services read from a server that says whether a start may name an account. */
 export function answerWithAccounts(
@@ -334,7 +366,7 @@ function mountGithubOver(
 ): TeamPageHarness {
   const { source, declared, hostServers, extra } = setup;
   negotiateMethods(ALL_METHODS);
-  const harness = mountSignedInTeamPage(source, {
+  const mounted = mountSignedInTeamPage(source, {
     ...handlers({
       servers: () => [...declared],
       hostServers,
@@ -347,6 +379,7 @@ function mountGithubOver(
     },
     ...extra,
   });
+  const harness = themed(mounted);
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
     world.released
       ? json(200, { connectors: [releasedGithubRow()] })
@@ -356,6 +389,14 @@ function mountGithubOver(
     json(200, { servers: world.servers }),
   );
   return harness;
+}
+
+/** GitHub's windows read the theme. */
+function themed(harness: TeamPageHarness): TeamPageHarness {
+  const Base = harness.Wrapper;
+  const Wrapper = ({ children }: { readonly children: ReactNode }) =>
+    createElement(Base, null, createElement(ThemeProvider, { children }));
+  return { ...harness, Wrapper };
 }
 
 /** The same page, with the real connect-return runtime mounted over the fake wire. */
@@ -398,6 +439,28 @@ export function renderVisit(harness: TeamPageHarness): void {
   renderServiceVisit(harness, "github");
 }
 
+/** The window a person's press on GitHub opens, in env-a. */
+export function renderGithubWindow(harness: TeamPageHarness) {
+  const onReturn = vi.fn<(connected: boolean) => void>();
+  const { unmount } = render(
+    createElement(ConnectorSettingsVisit, {
+      intent: {
+        catalogueId: "github",
+        returnTo: {
+          kind: "chat",
+          environmentId: "env-a",
+          taskId: "task-visit",
+          chatId: "bot-visit",
+          hostId: "host-visit",
+        },
+      },
+      onReturn,
+    }),
+    { wrapper: harness.Wrapper, reactStrictMode: true },
+  );
+  return { onReturn, close: unmount };
+}
+
 /** Answers env-b's connector-services read from `world` and counts its reads. */
 export function answerEnvironmentB(
   harness: TeamPageHarness,
@@ -428,4 +491,147 @@ export function accountItem(github: HTMLElement, login: string): HTMLElement {
     .find((row) => row.textContent.includes(login));
   if (item === undefined) throw new Error(`No account row for ${login}.`);
   return item;
+}
+
+/** The version the list is read with, which Connect sends back. */
+export const LIST_VERSION = "7".repeat(64);
+export const MANAGE_URL = "https://github.com/settings/installations/42";
+
+export function listed(
+  login: string,
+  overrides: Partial<GithubListedAccount>,
+): GithubListedAccount {
+  return {
+    installationId: "42",
+    accountLogin: login,
+    accountType: "Organization",
+    repositorySelection: "selected",
+    repositoryCount: 12,
+    state: "available",
+    linkId: null,
+    manageUrl: MANAGE_URL,
+    alsoIn: [],
+    ...overrides,
+  };
+}
+
+export function listAnswer(
+  accounts: readonly GithubListedAccount[],
+): EnvironmentTransportAnswer {
+  return json(200, { login: "octocat", version: LIST_VERSION, accounts });
+}
+
+interface ListPage {
+  readonly status: GithubSignIn["status"];
+  readonly list: () => EnvironmentTransportAnswer;
+}
+
+/** The page of a person whose GitHub user needs no browser. */
+export function mountList(input: ListPage) {
+  return mountListOver(input, {});
+}
+
+/** The same, over a connect-return wire that answers as `overrides` says. */
+export async function mountListOver(
+  input: ListPage,
+  overrides: Partial<ConnectorReturnWireOptions>,
+) {
+  const world = newWorld([]);
+  world.signIn = signedInAs(input.status, "octocat", false);
+  const { harness, wire, runtime } = await mountGithubReturns(
+    world,
+    "editor",
+    overrides,
+  );
+  harness.cloudResponses.set(`GET ${GITHUB_ACCOUNT_PATHS.list}`, input.list);
+  const signIn = controlTeamSignIn(harness);
+  renderPage(harness);
+  await githubItem();
+  await settled(harness);
+  return { harness, wire, runtime, signIn, world };
+}
+
+export async function openList(): Promise<HTMLElement> {
+  pressConnect(await githubItem());
+  return screen.findByRole("dialog", { name: "Choose a GitHub account" });
+}
+
+/** The list once it shows `words`: it replaces the window that was loading. */
+export async function openLoaded(
+  harness: TeamPageHarness,
+  words: string,
+): Promise<HTMLElement> {
+  await openList();
+  await settled(harness);
+  await screen.findByText(words);
+  return screen.getByRole("dialog", { name: "Choose a GitHub account" });
+}
+
+const MEMBERS = "/api/v3/environments/env-a/members";
+export const TEAM: CloudConfigurationTarget = {
+  kind: "team",
+  environmentId: "env-a",
+};
+
+/** The team's directory row: the seat read, not this row, says the role and the handle. */
+export const TEAM_ROW: EnvironmentDescriptorV11 = {
+  environmentId: "env-a",
+  ownerKind: "organization",
+  ownerId: "team-a",
+  roomId: "room-a",
+  label: "Acme",
+  effectiveRole: "viewer",
+  kind: "team",
+  hostCount: 1,
+  providerHandle: "handle-a",
+};
+
+/** Answers the person's own seat read, or fails it as the degraded row does. */
+export function answerSeat(
+  harness: TeamPageHarness,
+  seat: "editor" | "viewer" | "fails",
+) {
+  harness.cloudResponses.set(`GET ${MEMBERS}`, () =>
+    seat === "fails"
+      ? json(500, { code: "unavailable" })
+      : json(200, { members: [], viewer: { effectiveRole: seat } }),
+  );
+}
+
+/** The list the page reads, until a test makes its next read fail. */
+export function listing(row: EnvironmentDescriptorV11) {
+  const state = { fails: false };
+  const read = (): EnvironmentListResponseV11 => {
+    if (state.fails) throw new Error("The list read failed.");
+    return { environments: [row] };
+  };
+  return { state, read };
+}
+
+export async function rereadList(harness: TeamPageHarness) {
+  await harness.queryClient.refetchQueries({
+    queryKey: hostQueryKeys.methodScope(
+      ENVIRONMENT_CLOUD_QUERY_SCOPE,
+      "environment.list",
+    ),
+  });
+}
+
+/** The page under the real boundary, on this window's own host. */
+export function underBoundary(target: CloudConfigurationTarget) {
+  return createElement(
+    HostRuntimeContext.Provider,
+    {
+      value: {
+        ...requireTeamHostBinding(),
+        hostClient: requireTeamHostClient(),
+        hostId: mockLocalHostEntry.hostId,
+      },
+    },
+    createElement(ConfigurationSourceBoundary, {
+      target,
+      section: "providers",
+      children: createElement(EnvironmentMcpServersPage),
+    }),
+  );
 }
