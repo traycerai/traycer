@@ -24,6 +24,9 @@ export const TYPING_PAUSE_MS = 200;
 /** What a task or bot this person cannot open says of itself. */
 export const CANNOT_OPEN = "You can't open it";
 
+/** What a ticked task says beside its name: its bots have the skill through it. */
+export const WHOLE_TASK = "Whole task";
+
 export const ROADMAP = {
   kind: "factory",
   taskId: "task-roadmap",

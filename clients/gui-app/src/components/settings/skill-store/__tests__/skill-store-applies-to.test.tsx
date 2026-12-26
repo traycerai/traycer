@@ -19,6 +19,7 @@ import {
   REVIEW_BOT,
   ROADMAP,
   TYPING_PAUSE_MS,
+  WHOLE_TASK,
   acmeBotRow,
   choicesOf,
   chosenCount,
@@ -191,7 +192,7 @@ describe("the choices of who gets a skill", () => {
 });
 
 describe("only some tasks and bots", () => {
-  it("stand each bot under its task, and one found by its name alone under the task's name, which has no box", async () => {
+  it("stand each bot under its task, and one found by its name alone under the task's name, which has no box and says why while the bot is locked", async () => {
     const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
     // Each bot answered apart from its task, before it or after.
     shell.places = [
@@ -212,10 +213,22 @@ describe("only some tasks and bots", () => {
     ]);
     expect(roadmapRows(panel)).toEqual(["[ ] Roadmap", "[ ] Planner"]);
 
-    await user.type(within(panel).getByRole("searchbox"), "planner");
+    const search = within(panel).getByRole("searchbox");
+    await user.type(search, "planner");
 
     await waitFor(() => {
       expect(rowsIn(panel)).toEqual(["Roadmap", "[ ] Planner"]);
+    });
+
+    await user.clear(search);
+    await press(user, panel, "Roadmap");
+    await user.type(search, "planner");
+
+    await waitFor(() => {
+      expect(rowsIn(panel)).toEqual([
+        `Roadmap${WHOLE_TASK}`,
+        "[x] Planner, locked",
+      ]);
     });
   });
 
