@@ -147,7 +147,10 @@ import {
 } from "@/stores/epics/canvas/store";
 import { useMergedPaneTabRefs } from "@/stores/epics/canvas/canvas-selectors";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
-import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
+import {
+  useEpicTabInTopLevelSplit,
+  usesModalTaskPanel,
+} from "@/stores/tabs/tab-split-mode";
 import { PaneEmphasis } from "@/components/epic-canvas/canvas/pane-emphasis";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import {
@@ -343,8 +346,11 @@ export const TabGroupView = memo(function TabGroupView(
   const taskPane = pane.role === "bots" || pane.role === "threads";
   // Hide the strip only for a lone, empty root pane - there is nothing to
   // act on. Every other pane keeps its strip with the split + close
-  // buttons; an empty pane inside a split still needs them.
-  const showTabStrip = pane.tabInstanceIds.length > 0 || canvasIsSplit;
+  // buttons; an empty pane inside a split still needs them. A fixed pane
+  // offers neither tabs nor a place to drop one.
+  const fixed = pane.fixed === true;
+  const showTabStrip =
+    !fixed && (pane.tabInstanceIds.length > 0 || canvasIsSplit);
 
   const handleSelectTab = useCallback(
     (groupId: string, tileTabId: string) => {
@@ -583,6 +589,18 @@ export const TabGroupView = memo(function TabGroupView(
     ],
   );
 
+  const stripProps = {
+    epicId,
+    tabId,
+    groupId: pane.id,
+    onSelectTab: handleSelectTab,
+    onCloseTab: handleCloseTab,
+    onPromotePreview: handlePromotePreview,
+    onOpenBlankTab: handleOpenBlankTab,
+    canRenameTabs,
+    taskPane,
+    menuHandlers,
+  };
   const activeTab = useMemo<EpicCanvasTileRef | null>(() => {
     if (tabs.length === 0) return null;
     const activeInstanceId = resolveActivePaneTab(
@@ -613,23 +631,15 @@ export const TabGroupView = memo(function TabGroupView(
             onPointerDownCapture={paneActivation.onPointerDownCapture}
             onPointerCancelCapture={paneActivation.onPointerCancelCapture}
           >
+            {fixed ? <FixedPaneStrip {...stripProps} inert={readOnly} /> : null}
             {showTabStrip ? (
               <div inert={readOnly}>
                 <TabStrip
-                  epicId={epicId}
-                  tabId={tabId}
-                  groupId={pane.id}
+                  {...stripProps}
                   tabs={tabs}
                   activeTabId={pane.activeTabId}
-                  onSelectTab={handleSelectTab}
-                  onCloseTab={handleCloseTab}
-                  onPromotePreview={handlePromotePreview}
                   onSplit={handleSplit}
                   onCloseGroup={handleCloseGroup}
-                  onOpenBlankTab={handleOpenBlankTab}
-                  canRenameTabs={canRenameTabs}
-                  taskPane={taskPane}
-                  menuHandlers={menuHandlers}
                 />
               </div>
             ) : null}
@@ -656,13 +666,15 @@ export const TabGroupView = memo(function TabGroupView(
                 tabId={tabId}
                 tabs={tabs}
               />
-              <div inert={readOnly}>
-                <PaneDropZone
-                  paneId={pane.id}
-                  viewTabId={tabId}
-                  tabCount={pane.tabInstanceIds.length}
-                />
-              </div>
+              {fixed ? null : (
+                <div inert={readOnly}>
+                  <PaneDropZone
+                    paneId={pane.id}
+                    viewTabId={tabId}
+                    tabCount={pane.tabInstanceIds.length}
+                  />
+                </div>
+              )}
             </div>
           </div>
           <PaneEmphasis activeInstanceId={activeTab?.instanceId ?? null} />
@@ -706,10 +718,66 @@ function resolveMergedActiveSelection(
   return { pane: fallbackPane, tab: fallbackTab };
 }
 
+const NO_TABS: ReadonlyArray<EpicCanvasTileRef> = [];
+
+/**
+ * Over a fixed chat that fills a side-by-side task: the strip without a tab,
+ * for its button of the task's panel.
+ */
+function FixedPaneStrip({
+  inert,
+  ...strip
+}: Omit<
+  TabStripProps,
+  "tabs" | "activeTabId" | "onSplit" | "onCloseGroup" | "onOpenTaskPanel"
+> & { readonly inert: boolean }): ReactNode {
+  const { tabId } = strip;
+  const inSideBySide = useEpicTabInTopLevelSplit(tabId);
+  const alone = useEpicCanvasStore(
+    (s) => s.canvasByTabId[tabId]?.root?.kind === "pane",
+  );
+  if (!inSideBySide || !alone) return null;
+  return (
+    <div inert={inert}>
+      <TabStrip
+        {...strip}
+        tabs={NO_TABS}
+        activeTabId={null}
+        onSplit={null}
+        onCloseGroup={null}
+        onOpenTaskPanel={() => {
+          useMobileTaskPanelStore.getState().setOpen(tabId, true);
+        }}
+      />
+    </div>
+  );
+}
+
+/**
+ * The pane the merged view shows, and whether it holds the active one. Beside
+ * a fixed chat that chat can be active instead: the pane last active here then
+ * stays in front.
+ */
+function useMergedActivePane(
+  activePaneId: string | null,
+  paneIds: ReadonlySet<string>,
+  besideFixed: boolean,
+): { readonly shownPaneId: string | null; readonly globallyActive: boolean } {
+  const [lastActivePaneId, setLastActivePaneId] = useState(activePaneId);
+  if (!besideFixed) return { shownPaneId: activePaneId, globallyActive: true };
+  if (activePaneId === null || !paneIds.has(activePaneId)) {
+    return { shownPaneId: lastActivePaneId, globallyActive: false };
+  }
+  if (lastActivePaneId !== activePaneId) setLastActivePaneId(activePaneId);
+  return { shownPaneId: activePaneId, globallyActive: true };
+}
+
 interface MergedTabGroupViewProps {
   readonly epicId: string;
   readonly tabId: string;
   readonly root: TileLayoutNode;
+  /** Drawn beside the task's fixed chat, which can be the active pane instead. */
+  readonly besideFixed: boolean;
 }
 
 /**
@@ -721,7 +789,7 @@ interface MergedTabGroupViewProps {
 export const MergedTabGroupView = memo(function MergedTabGroupView(
   props: MergedTabGroupViewProps,
 ) {
-  const { epicId, tabId, root } = props;
+  const { epicId, tabId, root, besideFixed } = props;
   const presentation = use(EpicSessionPresentationContext);
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
@@ -771,20 +839,26 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
       };
     }, [panes]);
 
+  const { shownPaneId, globallyActive } = useMergedActivePane(
+    activePaneId,
+    paneIds,
+    besideFixed,
+  );
+
   const activeSelection = useMemo(
     () =>
       resolveMergedActiveSelection(
         panes,
         tabs,
-        activePaneId,
+        shownPaneId,
         paneIdByInstanceId,
       ),
-    [activePaneId, paneIdByInstanceId, panes, tabs],
+    [paneIdByInstanceId, panes, shownPaneId, tabs],
   );
 
   const anchorPane =
     activeSelection?.pane ??
-    panes.find((pane) => pane.id === activePaneId) ??
+    panes.find((pane) => pane.id === shownPaneId) ??
     panes[0];
   const activeTab = activeSelection?.tab ?? null;
   const lastPane = panes[panes.length - 1];
@@ -870,14 +944,16 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
   ]);
   const paneRootRef = useRef<HTMLDivElement | null>(null);
   const paneActivation = usePaneActivationOwnership({
-    active: true,
+    active: globallyActive,
     activate: activateAnchorPane,
   });
   const { claimFocus, claimPointerDown } = paneActivation;
   const parentPaneFocusProbe = usePaneFocusProbe();
   const isPaneFocused = useCallback(
-    () => parentPaneFocusProbe(),
-    [parentPaneFocusProbe],
+    () =>
+      parentPaneFocusProbe() &&
+      (!besideFixed || paneRootRef.current?.dataset.active === "true"),
+    [besideFixed, parentPaneFocusProbe],
   );
 
   useLayoutEffect(() => {
@@ -1012,7 +1088,7 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
             data-testid="tab-group"
             data-merged-pane="true"
             data-group-id={anchorPane.id}
-            data-active="true"
+            data-active={globallyActive ? "true" : "false"}
             tabIndex={-1}
             className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas"
             onFocusCapture={paneActivation.onFocusCapture}
@@ -1049,14 +1125,14 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
                     epicId={epicId}
                     tabId={tabId}
                     groupId={anchorPane.id}
-                    active
+                    active={globallyActive}
                   />
                 </div>
               ) : null}
               <PaneTabBodies
                 activeTab={activeTab}
                 epicId={epicId}
-                globallyActive
+                globallyActive={globallyActive}
                 pane={anchorPane}
                 retainedPanes={panes}
                 paneIdByInstanceId={paneIdByInstanceId}
@@ -1132,7 +1208,7 @@ function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
     const selected = activeTab.instanceId === tab.instanceId;
     const owningPaneId = paneIdByInstanceId?.get(tab.instanceId) ?? pane.id;
     const bodyGloballyActive =
-      paneIdByInstanceId !== undefined ? selected : globallyActive;
+      globallyActive && (paneIdByInstanceId === undefined || selected);
     // Hidden terminals, retained chats, and HTML tabs conceal
     // via `visibility` so the concealed body keeps its box -
     // xterm needs its dimensions, a chat reflowed at zero width

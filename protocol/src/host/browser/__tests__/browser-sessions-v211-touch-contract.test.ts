@@ -40,7 +40,7 @@ describe("browser.sessions@2.11 desktop touch contract", () => {
   it("registers 2.11 desktop touch minor and V2.11 CDP command kinds", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
     expect(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR).toBe(11);
-    expect(line.latestMinor).toBe(14);
+    expect(line.latestMinor).toBe(15);
     expect(line.versions[11]?.contract).toBe(browserSessionsV211);
     expect(browserSessionsV211.schemaVersion).toEqual({ major: 2, minor: 11 });
     expect(BROWSER_CDP_V211_COMMAND_KINDS).toEqual([
