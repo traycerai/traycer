@@ -8,22 +8,25 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import type { DeletedSkill } from "@/lib/skill-store/skill-store-answers";
 import { focusOpenTab } from "./focus-open-tab";
+import { LOCK_TOOLTIP_MEMBER } from "./skill-dialog-words";
 import type { DeletedRow } from "./skill-list-model";
 import { unavailableAria } from "./unavailable-aria";
 import { useViewerLock } from "./viewer-lock";
 
 /**
- * Restore on a deleted skill the person may bring back. A viewer may bring
- * back none, so theirs is off on each, except where a restore already waits.
+ * Restore on a deleted skill, or that a restore of it waits. It is an admin's to
+ * press: for everyone else it is off and says so.
  */
 export function RestoreSkill(props: {
   readonly environmentId: string;
   readonly row: DeletedRow;
 }): ReactNode {
-  const { skill, restore, waiting } = props.row;
-  const locked = useViewerLock();
-  if (locked !== null)
-    return waiting ? null : <LockedRestore reason={locked} />;
+  const { skill, restore, admin, waiting } = props.row;
+  const viewerLock = useViewerLock();
+  if (waiting && restore === null)
+    return <span className="text-muted-foreground">A restore is waiting.</span>;
+  const locked = viewerLock ?? (admin ? null : LOCK_TOOLTIP_MEMBER);
+  if (locked !== null) return <LockedRestore reason={locked} />;
   return restore === null ? null : (
     <RestoreButton
       environmentId={props.environmentId}

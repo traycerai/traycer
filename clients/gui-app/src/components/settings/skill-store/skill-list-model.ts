@@ -21,12 +21,14 @@ import type { OpenOverList } from "./skill-open-selection";
 export type SkillListsStatus = "reading" | "ready" | "failed";
 
 /**
- * A skill under Deleted: `restore`, the version Restore brings back, null
- * where Restore is not offered; `waiting`, a change waits on it.
+ * A deleted skill: `restore`, the version Restore brings back, null where
+ * Restore is not offered; `admin`, the person decides on the environment's
+ * skills, which restoring one is; `waiting`, a change waits on it.
  */
 export interface DeletedRow {
   readonly skill: DeletedSkill;
   readonly restore: string | null;
+  readonly admin: boolean;
   readonly waiting: boolean;
 }
 
@@ -75,6 +77,7 @@ export function skillListsForActions(
       rows: removedHere?.map((skill) => ({
         skill,
         restore: skill.restore,
+        admin: listData?.reviewer ?? true,
         waiting: (knownSkills.get(skill.skillId)?.waiting.length ?? 0) > 0,
       })),
     },
@@ -269,6 +272,7 @@ function taskKey(taskId: string | null, name: string | null): string {
   return `task:${name === null || taskId === null ? "" : taskId}`;
 }
 
+/** Whose the environment's own skills are. */
 export function environmentOwner(
   environment: SkillsPickEnvironment,
 ): SkillOwner {

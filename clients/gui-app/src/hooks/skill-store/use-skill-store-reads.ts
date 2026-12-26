@@ -19,6 +19,7 @@ import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { useHostBinding } from "@/lib/host";
 import { isSkillListOf, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
+  LAST_30_DAYS,
   SINCE_SEEN,
   type SkillActivitySince,
 } from "@/lib/skill-store/skill-activity";
@@ -279,23 +280,23 @@ async function readSkillActivity(
   }
 }
 
-/** What changed in the environment after `since`, kept current while shown. */
+/** What History shows of the environment, kept current while shown. */
 export function useSkillActivityQuery(
   environmentId: string,
-  since: SkillActivitySince,
 ): UseQueryResult<SkillActivityAnswer> {
   return useSkillStoreRead(
-    (userId) => skillStoreQueryKeys.activity(userId, environmentId, since),
-    (auth, userId) => readSkillActivity(auth, userId, environmentId, since),
+    (userId) =>
+      skillStoreQueryKeys.activity(userId, environmentId, LAST_30_DAYS),
+    (auth, userId) =>
+      readSkillActivity(auth, userId, environmentId, LAST_30_DAYS),
     "changing",
     refusedActivity,
   );
 }
 
 /**
- * What changed after the person's seen moment, as the bell's rounds and the
- * Skills page share it: the same entry, so a read by either is the other's.
- * Like the list's, it sets no freshness of its own.
+ * What changed after the person's seen moment, for the bell. Like the list's,
+ * it sets no freshness of its own.
  */
 export function skillActivitySeenQueryOptions(
   auth: SkillStoreAuth | null,

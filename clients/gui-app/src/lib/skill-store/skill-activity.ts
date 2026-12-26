@@ -17,8 +17,7 @@ import {
 
 /**
  * Where an activity read starts: after the person's seen moment in the
- * environment (the bell's line and the tab's dot), or this many hours back from
- * now.
+ * environment (the bell's line), or this many hours back from now.
  */
 export type SkillActivitySince =
   | { readonly kind: "seen" }
@@ -39,10 +38,7 @@ export function endsRemoved(skill: ActivitySkill): boolean {
 }
 
 /** One thing that happened in an environment's skills: a row of History. */
-export type Happened = {
-  readonly at: number;
-  readonly isNew: boolean;
-} & (
+export type Happened = { readonly at: number } & (
   | { readonly saved: SkillRun }
   | { readonly decision: SkillDecision }
   | { readonly event: PullRequestHappening }
@@ -59,15 +55,13 @@ export interface SkillRun {
   readonly run: ChangeRun;
 }
 
-/**
- * Everything the answer tells, newest first. `newAfter`: the moment after
- * which something is new to the person.
- */
-export function whatHappened(
-  answer: SkillActivity,
-  newAfter: number,
-): Happened[] {
-  const { skills, decisions, pullRequests, laterSaves } = answer;
+/** Everything the answer tells, newest first. */
+export function whatHappened({
+  skills,
+  decisions,
+  pullRequests,
+  laterSaves,
+}: SkillActivity): Happened[] {
   return [
     ...skills.filter(appliesHere).flatMap((skill) =>
       changeRuns(
@@ -75,23 +69,13 @@ export function whatHappened(
         decisions.filter((decision) => decision.skillId === skill.skillId),
       ).map((run) => ({
         at: run[0].at,
-        isNew: run.some((change) => isNewSince(change, newAfter)),
         saved: { skill, run },
       })),
     ),
-    ...decisions.map((decision) => ({
-      at: decision.at,
-      isNew: isNewSince(decision, newAfter),
-      decision,
-    })),
-    ...pullRequests.map((event) => ({
-      at: event.at,
-      isNew: isNewSince(event, newAfter),
-      event,
-    })),
+    ...decisions.map((decision) => ({ at: decision.at, decision })),
+    ...pullRequests.map((event) => ({ at: event.at, event })),
     ...lastSavesInARow(laterSaves).map((save) => ({
       at: save.at,
-      isNew: save.at > newAfter,
       event: { ...save, kind: "changed" as const },
     })),
   ].sort((a, b) => b.at - a.at);
@@ -100,14 +84,6 @@ export function whatHappened(
 /** A skill reaches an agent of the environment, or did before it was removed. */
 function appliesHere(skill: ActivitySkill): boolean {
   return skill.places.length > 0;
-}
-
-/** The person has not seen this: it is not their own, and came after `newAfter`. */
-function isNewSince(
-  happened: Pick<ActivityChange, "mine" | "at">,
-  newAfter: number,
-): boolean {
-  return !happened.mine && happened.at > newAfter;
 }
 
 /** One change, or several saves in a row, newest first. */

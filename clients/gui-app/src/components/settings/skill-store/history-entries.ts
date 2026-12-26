@@ -20,7 +20,6 @@ import type { RowColumn } from "./use-table-rows";
 /** A deletion from before what the activity read goes back to. */
 interface OlderDeletion {
   readonly at: number;
-  readonly isNew: false;
   readonly deleted: DeletedRow;
 }
 
@@ -54,11 +53,7 @@ export function historyEntries(
       .filter((row) => deletionOf(row) === undefined)
       .map((row) => ({
         key: `deleted:${row.skill.skillId}`,
-        happened: {
-          at: row.skill.deleted.at,
-          isNew: false as const,
-          deleted: row,
-        },
+        happened: { at: row.skill.deleted.at, deleted: row },
         stillDeleted: row,
       })),
   ].sort((a, b) => b.happened.at - a.happened.at);

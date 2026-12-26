@@ -33,8 +33,7 @@ export type SkillSeenFrom =
 
 /**
  * Moves the person's seen moment, then reads again what is new after it, so
- * the bell's line and the History tab's dot go wherever this window shows
- * them, and on the person's other devices at their next read. A failed move
+ * the bell's line goes, and on the person's other devices at their next read. A failed move
  * says so, and what was new stays new until the person looks again.
  */
 export function useSkillSeenMutation(

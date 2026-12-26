@@ -4,7 +4,6 @@ import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-w
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenLink } from "@/lib/links/open-link";
 import { useCompactRelativeTime } from "@/lib/relative-time";
-import { cn } from "@/lib/utils";
 import {
   DELETED,
   decidedBy,
@@ -14,11 +13,13 @@ import {
   runWords,
   viewOf,
   viewOfDecision,
+  type ChangeView,
   type PullRequestHappening,
   type SkillRun,
 } from "@/lib/skill-store/skill-activity";
 import type {
   Author,
+  DeletedSkill,
   SkillDecision,
 } from "@/lib/skill-store/skill-store-answers";
 import {
@@ -26,27 +27,26 @@ import {
   authorNameInLine,
   authorWhere,
 } from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { authorValue } from "./author-value";
 import type { ViewedChange } from "./history-change-dialog";
 import { skillOf, type HistoryEntry } from "./history-entries";
-import { RestoreSkill } from "./restore-skill";
 import {
   DECLINED_DIFF_HEADINGS,
   HISTORY_DIFF_HEADINGS,
 } from "./skill-dialog-words";
+import { environmentOwner } from "./skill-list-model";
 import {
-  RowControls,
   RowOpener,
   TableRow,
   type OpenRow,
   type TableColumns,
 } from "./skill-table-parts";
 import { SkillValueMark } from "./skill-value-mark";
-import { SkillWaitingDot } from "./skill-waiting-dot";
 
 interface HistoryRowProps {
   readonly columns: TableColumns;
-  readonly environmentId: string;
+  readonly environment: SkillsPickEnvironment;
   readonly entry: HistoryEntry;
   readonly rowIndex: number;
   readonly onView: (viewed: ViewedChange) => void;
@@ -61,20 +61,30 @@ export function HistoryRow(props: HistoryRowProps): ReactNode {
     return <DecisionRow {...props} decision={happened.decision} />;
   if ("event" in happened)
     return <PullRequestRow {...props} event={happened.event} />;
+  const { skill } = happened.deleted;
+  const { by, at } = skill.deleted;
   return (
     <HistoryLine
       {...props}
       happened={<Words text={DELETED} />}
-      who={
-        <Who
-          author={happened.deleted.skill.deleted.by}
-          lead={null}
-          hover={null}
-        />
+      who={<Who author={by} lead={null} hover={null} />}
+      onOpen={() =>
+        props.onView({
+          skill: { ...skill, owner: environmentOwner(props.environment) },
+          said: `${DELETED} · ${authorName(by)}`,
+          at,
+          view: whatItDeleted(skill),
+          headings: HISTORY_DIFF_HEADINGS,
+          deletion: skill.deleted.version,
+        })
       }
-      onOpen={null}
     />
   );
+}
+
+/** The skill as it was: what Restore brings back, else the deletion, which keeps the files. */
+function whatItDeleted({ restore, deleted }: DeletedSkill): ChangeView {
+  return { before: restore ?? deleted.version, after: null };
 }
 
 /** One change to one skill, or several saves in a row. It opens what changed. */
@@ -83,7 +93,10 @@ function ChangeRow(
 ): ReactNode {
   const { skill, run } = props.changed;
   const [{ by, at }] = run;
-  const view = viewOf(run);
+  const { stillDeleted } = props.entry;
+  const view =
+    viewOf(run) ??
+    (stillDeleted === null ? null : whatItDeleted(stillDeleted.skill));
   return (
     <HistoryLine
       {...props}
@@ -99,8 +112,7 @@ function ChangeRow(
                 at,
                 view,
                 headings: HISTORY_DIFF_HEADINGS,
-                deletion:
-                  props.entry.stillDeleted?.skill.deleted.version ?? null,
+                deletion: stillDeleted?.skill.deleted.version ?? null,
               })
       }
     />
@@ -178,9 +190,8 @@ function PullRequestRow(
 }
 
 /**
- * The cells of a row: the skill's name, what happened, who did it and when, and
- * Restore where it deleted a skill that is still deleted. Narrow, it stacks: the
- * name beside when, what happened, then who.
+ * The cells of a row: the skill's name, what happened, who did it and when.
+ * Narrow, it stacks: the name beside when, what happened, then who.
  */
 function HistoryLine(
   props: HistoryRowProps & {
@@ -191,10 +202,7 @@ function HistoryLine(
   },
 ): ReactNode {
   const { entry, onOpen } = props;
-  const { stillDeleted } = entry;
   const { name } = skillOf(entry);
-  // Beside Restore where there is one.
-  const acrossRow = stillDeleted === null && "@max-xl/skills:col-span-full";
   const label = (
     <TruncatedTextWithTooltip text={name} className="block min-w-0 truncate" />
   );
@@ -206,25 +214,18 @@ function HistoryLine(
       ticked={false}
       className="min-h-10 grid-cols-[minmax(0,1fr)_auto] gap-y-0.5"
     >
-      <span
-        role="cell"
-        className="flex min-w-0 items-center gap-1.5 font-medium"
-      >
-        {entry.happened.isNew ? <NewDot /> : null}
+      <span role="cell" className="flex min-w-0 font-medium">
         {onOpen === null ? label : <RowOpener className="">{label}</RowOpener>}
       </span>
       <span
         role="cell"
-        className={cn("min-w-0 @max-xl/skills:row-start-2", acrossRow)}
+        className="min-w-0 @max-xl/skills:col-span-full @max-xl/skills:row-start-2"
       >
         {props.happened}
       </span>
       <span
         role="cell"
-        className={cn(
-          "flex min-w-0 text-muted-foreground @max-xl/skills:row-start-3",
-          acrossRow,
-        )}
+        className="flex min-w-0 text-muted-foreground @max-xl/skills:col-span-full @max-xl/skills:row-start-3"
       >
         {props.who}
       </span>
@@ -234,30 +235,7 @@ function HistoryLine(
       >
         <Age at={entry.happened.at} />
       </span>
-      <RowControls className="flex items-center justify-end gap-1.5 @max-xl/skills:col-start-2 @max-xl/skills:row-span-2 @max-xl/skills:row-start-2 @max-xl/skills:empty:hidden">
-        {stillDeleted === null ? null : (
-          <>
-            <RestoreSkill
-              environmentId={props.environmentId}
-              row={stillDeleted}
-            />
-            {stillDeleted.restore === null && stillDeleted.waiting ? (
-              <SkillWaitingDot words="A restore is waiting." />
-            ) : null}
-          </>
-        )}
-      </RowControls>
     </TableRow>
-  );
-}
-
-/** Before the name on what the person has not seen before this visit. */
-function NewDot(): ReactNode {
-  return (
-    <span className="flex shrink-0">
-      <span aria-hidden className="size-1.5 rounded-full bg-info" />
-      <span className="sr-only">New</span>
-    </span>
   );
 }
 

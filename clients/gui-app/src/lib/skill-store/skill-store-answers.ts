@@ -657,8 +657,6 @@ const activityChangeSchema = z.object({
   ]),
   /** Who made it; for an accepted change, who asked for it. */
   by: authorSchema,
-  /** The person made it by hand or accepted it, so it is never new to them. */
-  mine: z.boolean(),
   /** It counts for the person's bell line. */
   told: z.boolean(),
 });
@@ -695,16 +693,11 @@ const pullRequestEventSchema = z.object({
   url: z.string(),
   /** Who proposed it, on every event: who merged or closed it is not known. */
   by: authorSchema,
-  /** The person raised it by hand; false for what became of it. */
-  mine: z.boolean().default(false),
 });
 export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
 
 /** A change another agent put on such a pull request after it was raised. */
-const pullRequestSaveSchema = pullRequestEventSchema.omit({
-  kind: true,
-  mine: true,
-});
+const pullRequestSaveSchema = pullRequestEventSchema.omit({ kind: true });
 export type PullRequestSave = z.infer<typeof pullRequestSaveSchema>;
 
 /**
@@ -728,8 +721,6 @@ const skillDecisionSchema = z.object({
   /** The admin, with their agent when it carried the decision. */
   by: authorSchema,
   askedBy: authorSchema,
-  /** The person decided it themselves. */
-  mine: z.boolean(),
 });
 export type SkillDecision = z.infer<typeof skillDecisionSchema>;
 

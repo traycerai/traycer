@@ -36,7 +36,7 @@ import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-r
 import { AddSkillButton } from "./add-skill-button";
 import { AddSkillDialog } from "./add-skill-dialog";
 import { ReviewHistoryEntry } from "./review-history-entry";
-import { HistoryTab, HistoryTabDot } from "./history-tab";
+import { HistoryTab } from "./history-tab";
 import { InstalledTab } from "./installed-tab";
 import { NeedsApproval } from "./needs-approval";
 import { SkillListRead } from "./skill-list-read";
@@ -212,13 +212,7 @@ export function SkillsPage(props: {
               Needs approval
               <WaitingCount count={read?.waiting.length ?? 0} />
             </TabsTrigger>
-            <TabsTrigger value="history">
-              History
-              <HistoryTabDot
-                environmentId={environmentId}
-                historyOpen={tab === "history"}
-              />
-            </TabsTrigger>
+            <TabsTrigger value="history">History</TabsTrigger>
             <TabsTrigger value="sources">Sources</TabsTrigger>
             {/* The tabs before this one are the environment's, and it a computer's. */}
             <span
