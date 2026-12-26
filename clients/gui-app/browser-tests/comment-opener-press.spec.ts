@@ -11,6 +11,7 @@ import {
   recordNotices,
 } from "./support/comment-line.ts";
 import { fixture } from "./support/fixtures.ts";
+import { hoverOutline } from "./support/selection-outline.ts";
 
 // A press that starts a comment replaces the task's open draft, so the draft
 // must be asked about, once. The question comes from the opener
@@ -228,11 +229,6 @@ async function boxDelta(
     Math.abs(outline.width - target.width),
     Math.abs(outline.height - target.height),
   );
-}
-
-/** The hover rectangle, which is the outline without the selection's ring. */
-function hoverOutline(page: Page): Locator {
-  return page.locator("[data-canvas-selection-outline]:not(.ring-1)");
 }
 
 /** The picked element's rectangle: the outline with the selection's ring. */
