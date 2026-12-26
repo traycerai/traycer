@@ -3,7 +3,7 @@ import {
   spokenDigits,
   spokenNumber,
   type SaidNumber,
-} from "@/lib/voice/spoken-number";
+} from "@/lib/voice/said-number";
 
 /** What the voice may say for a sign. */
 const SIGN_NAMES: ReadonlyMap<string, ReadonlyArray<string>> = new Map([

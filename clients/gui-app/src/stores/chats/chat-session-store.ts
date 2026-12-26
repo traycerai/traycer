@@ -7750,17 +7750,22 @@ function buildChatSessionStore(
     };
 
     /**
-     * A spoken send the host has neither answered nor recorded when this
-     * session ends. It has no composer to go back to, so its chat keeps it.
+     * What was said and the host had not recorded when this session ends,
+     * whether or not it had taken it. It has no composer to go back to, so its
+     * chat keeps it, until it shows the message.
      */
-    const keepUnansweredSpeech = (): void => {
-      const { pendingActions, messageDelivery } = get();
-      for (const send of Object.values(pendingActions)) {
-        if (
-          send.spoken === true &&
-          !send.messageConfirmedByHost &&
-          !messageDeliveryNames(messageDelivery, send.messageId)
-        ) {
+    const keepUnrecordedSpeech = (): void => {
+      const { pendingActions, acceptedActions, messageDelivery } = get();
+      const unrecorded = [
+        ...Object.values(pendingActions).filter(
+          (send) => send.spoken === true && !send.messageConfirmedByHost,
+        ),
+        ...Object.values(acceptedActions).flatMap((accepted) =>
+          accepted.confirmedByHost ? [] : (accepted.spokenSend ?? []),
+        ),
+      ];
+      for (const send of unrecorded) {
+        if (!messageDeliveryNames(messageDelivery, send.messageId)) {
           keepUnsentSend(send, null);
         }
       }
@@ -17151,12 +17156,11 @@ function buildChatSessionStore(
           draftAnswers: [],
           delivery: frame.delivery,
         });
-        const resolvedPendingOwner =
-          lifecycle.resolvedPendingOwner ||
-          (!lifecycle.matchedOwner &&
-            state.pendingInterviews.some(
-              (interview) => interview.blockId === frame.blockId,
-            ));
+        const resolvedPendingOwner = settlesPendingInterview(
+          state,
+          lifecycle,
+          frame,
+        );
         const { messages, liveAssistantMessage } = lifecycle.patch;
         set({
           ...lifecycle.patch,
@@ -17210,12 +17214,11 @@ function buildChatSessionStore(
           draftAnswers: frame.draftAnswers,
           delivery: frame.delivery,
         });
-        const resolvedPendingOwner =
-          lifecycle.resolvedPendingOwner ||
-          (!lifecycle.matchedOwner &&
-            state.pendingInterviews.some(
-              (interview) => interview.blockId === frame.blockId,
-            ));
+        const resolvedPendingOwner = settlesPendingInterview(
+          state,
+          lifecycle,
+          frame,
+        );
         const { messages, liveAssistantMessage } = lifecycle.patch;
         set({
           ...lifecycle.patch,
@@ -20201,7 +20204,7 @@ function buildChatSessionStore(
         // it.
         if (!identityTeardownInProgress) {
           handOffUnrecordedPromptToStash();
-          keepUnansweredSpeech();
+          keepUnrecordedSpeech();
         }
         transcripts?.dispose();
         clearSuppressedNotices();
@@ -23921,16 +23924,59 @@ function interviewLifecycleBlockIndex(
   // owner. Never fall back to an older terminal row that merely reused the id.
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     const block = blocks[index];
-    if (
-      block.type === "interview" &&
-      block.blockId === projection.blockId &&
-      block.status === "streaming" &&
-      block.settlement === null
-    ) {
-      return index;
-    }
+    if (isOpenInterviewBlock(block, projection.blockId)) return index;
   }
   return -1;
+}
+
+function isOpenInterviewBlock(
+  block: OpenContentBlock,
+  blockId: string,
+): boolean {
+  return (
+    block.type === "interview" &&
+    block.blockId === blockId &&
+    block.status === "streaming" &&
+    block.settlement === null
+  );
+}
+
+/**
+ * Whether a lifecycle frame ends the question the store lists as pending.
+ *
+ * Its card can be settled before the frame arrives: the block delta settles it,
+ * and a snapshot the host built before it took the question off its own list can
+ * land in between and list it again. The frame is then the last word on the
+ * question, so an already settled card does not keep it pending.
+ *
+ * The host also sends an old settlement again when its delivery changes. A
+ * question asked again under the same block id outlives that frame: it was
+ * requested after the settlement, or its own card is still open. The first
+ * holds without either card in the window.
+ */
+function settlesPendingInterview(
+  state: ChatSessionState,
+  lifecycle: {
+    readonly matchedOwner: boolean;
+    readonly resolvedPendingOwner: boolean;
+  },
+  frame: { readonly blockId: string; readonly resolvedAt: number },
+): boolean {
+  if (lifecycle.resolvedPendingOwner) return true;
+  const pending = state.pendingInterviews.find(
+    (interview) => interview.blockId === frame.blockId,
+  );
+  if (pending === undefined) return false;
+  if (pending.requestedAt > frame.resolvedAt) return false;
+  if (!lifecycle.matchedOwner) return true;
+  const isOpen = (block: OpenContentBlock): boolean =>
+    isOpenInterviewBlock(block, frame.blockId);
+  return !(
+    state.messages.some(
+      (message) => message.role === "assistant" && message.blocks.some(isOpen),
+    ) ||
+    (state.liveAssistantMessage?.blocks.some(isOpen) ?? false)
+  );
 }
 
 function withInterviewLifecycleProjectionPass(

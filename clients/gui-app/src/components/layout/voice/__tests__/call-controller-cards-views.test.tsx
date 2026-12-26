@@ -10,6 +10,8 @@ import {
   sentTexts,
   say,
   world,
+  onBothLists,
+  serveList,
 } from "./call-controller-harness";
 import {
   MIGRATION,
@@ -67,13 +69,8 @@ async function answered({ words, outcome }: Card): Promise<void> {
   await say("yes");
 }
 
-describe.each([
-  { view: "full", focused: false },
-  { view: "Focused", focused: true },
-])("a card on a chat that opens on its $view list", ({ focused }) => {
-  beforeEach(() => {
-    bot().focused = focused;
-  });
+onBothLists("a card on a chat ($list)", ({ focused }) => {
+  beforeEach(() => serveList(focused));
 
   it.each([QUESTION, APPROVAL, INTERVIEW])(
     "reads $card and takes its answer",

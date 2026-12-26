@@ -19,6 +19,7 @@ describe("notification presence", () => {
     useEpicCanvasStore.setState({
       tabsById: {},
       canvasByTabId: {},
+      modalCanvasByTabId: {},
       openTabOrder: [],
       activeTabId: null,
       mostRecentTabIdByEpicId: {},
@@ -102,6 +103,50 @@ describe("notification presence", () => {
 
     expect(sendPresence).toHaveBeenCalledTimes(2);
 
+    unsubscribe();
+  });
+
+  it("publishes what a tab's modal covers and uncovers", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic 1");
+    useEpicCanvasStore.getState().openTileInTab(
+      tabId,
+      makeOpenableNodeRef({
+        id: "chat-1",
+        instanceId: "chat-instance-1",
+        type: "chat",
+        name: "Chat",
+        hostId: "host-1",
+      }),
+    );
+    const published: unknown[] = [];
+    const unsubscribe = subscribeHostNotificationPresence(() => {
+      published.push(
+        readHostNotificationPresenceFrame({
+          windowId: "window-1",
+          now: () => 1,
+        }).entity,
+      );
+    });
+
+    useEpicCanvasStore.getState().placeTileInModalFromSource(
+      tabId,
+      makeOpenableNodeRef({
+        id: "spec-1",
+        instanceId: "spec-instance-1",
+        type: "spec",
+        name: "Spec",
+        hostId: "host-1",
+      }),
+      "direct_ui",
+      undefined,
+    );
+    useEpicCanvasStore.getState().closeTileModal(tabId);
+
+    expect(published).toEqual([
+      { epicId: "epic-1" },
+      { epicId: "epic-1", chatId: "chat-1" },
+    ]);
     unsubscribe();
   });
 

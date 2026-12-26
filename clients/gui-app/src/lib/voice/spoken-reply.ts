@@ -14,5 +14,5 @@ export function spokenReply(markdown: string): string {
     (block, index) =>
       block !== MORE_ON_SCREEN_LINE || blocks[index - 1] !== block,
   );
-  return said.length === 0 ? MORE_ON_SCREEN_LINE : said.join("\n");
+  return said.join("\n").trim() || MORE_ON_SCREEN_LINE;
 }

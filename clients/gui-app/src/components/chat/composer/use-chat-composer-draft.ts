@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -405,9 +406,9 @@ function useTakeComposerMention(args: {
   readonly editorReadyTick: number;
   readonly takesMention: boolean;
 }): void {
-  const { address, editorRef, editorReadyTick, takesMention } = args;
+  const { address, editorRef, editorReadyTick } = args;
+  const presence = useSurfacePresence(args.takesMention);
   useEffect(() => {
-    if (!takesMention) return;
     const take = (): void => {
       const editor = editorRef.current;
       if (editor === null || !editor.isReady()) return;
@@ -418,9 +419,11 @@ function useTakeComposerMention(args: {
         editor.focusAtEnd("reveal-caret");
       }
     };
-    take();
-    return subscribeComposerMentions(address, take);
-  }, [address, editorReadyTick, editorRef, takesMention]);
+    return presence.during(() => {
+      take();
+      return subscribeComposerMentions(address, take);
+    });
+  }, [address, editorReadyTick, editorRef, presence]);
 }
 
 /** Whether the person's caret is in a field other than a message box's own. */

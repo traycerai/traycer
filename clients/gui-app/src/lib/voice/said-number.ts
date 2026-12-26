@@ -1,37 +1,5 @@
-export const ONES: ReadonlyArray<string> = [
-  "zero",
-  "one",
-  "two",
-  "three",
-  "four",
-  "five",
-  "six",
-  "seven",
-  "eight",
-  "nine",
-  "ten",
-  "eleven",
-  "twelve",
-  "thirteen",
-  "fourteen",
-  "fifteen",
-  "sixteen",
-  "seventeen",
-  "eighteen",
-  "nineteen",
-];
-export const TENS: ReadonlyArray<string> = [
-  "",
-  "",
-  "twenty",
-  "thirty",
-  "forty",
-  "fifty",
-  "sixty",
-  "seventy",
-  "eighty",
-  "ninety",
-];
+import { ONES, TENS } from "@/lib/voice/spoken-numbers";
+
 const SCALES: ReadonlyMap<string, number> = new Map([
   ["thousand", 1_000],
   ["million", 1_000_000],

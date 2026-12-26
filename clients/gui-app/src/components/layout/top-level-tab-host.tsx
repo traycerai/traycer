@@ -90,7 +90,6 @@ import {
   retainedTopLevelSurfaceKeys,
 } from "@/stores/tabs/top-level-surface-retention";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
-import { STABLE_TILE_SURFACE_HOST_ENABLED } from "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
 import { useRemeasureMovedSurfaces } from "@/components/epic-canvas/surface-host/use-remeasure-moved-surfaces";
 import {
@@ -286,14 +285,12 @@ export function TopLevelTabHost() {
           surfaceFocusIntents={surfaceFocusIntents}
         />
       ))}
-      {STABLE_TILE_SURFACE_HOST_ENABLED ? (
-        <HostedTileSurfaceHostMount
-          tabsByRefKey={ownersBySurfaceKey}
-          activeItem={activeItem}
-          activateSurface={activateSurface}
-          surfaceFocusIntents={surfaceFocusIntents}
-        />
-      ) : null}
+      <HostedTileSurfaceHostMount
+        tabsByRefKey={ownersBySurfaceKey}
+        activeItem={activeItem}
+        activateSurface={activateSurface}
+        surfaceFocusIntents={surfaceFocusIntents}
+      />
       <TaskEntranceLayer
         frontTabId={
           mounts.find(

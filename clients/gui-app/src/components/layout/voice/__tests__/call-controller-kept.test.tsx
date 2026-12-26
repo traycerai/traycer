@@ -50,6 +50,9 @@ import {
   world,
   type ChatServer,
   type SendFrame,
+  type TurnEnd,
+  onBothLists,
+  serveList,
 } from "./call-controller-harness";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -437,7 +440,9 @@ describe("words the voice acknowledged before the chat could take them", () => {
   });
 });
 
-describe("what is new to the call", () => {
+onBothLists("what is new to the call ($list)", ({ focused }) => {
+  beforeEach(() => serveList(focused));
+
   it("reads only the reply written while the stream was down since the dial", async () => {
     const server = chat(CALL.chatId);
     server.messages = [assistantRow("old", toPerson("block-old", "Yesterday"))];
@@ -497,7 +502,9 @@ describe("what is new to the call", () => {
   });
 });
 
-describe("what is owed, message by message", () => {
+onBothLists("what is owed, message by message ($list)", ({ focused }) => {
+  beforeEach(() => serveList(focused));
+
   it("waits on each message from the turn that takes it, and fails only that one", async () => {
     await dialLive(CALL);
     const server = chat(CALL.chatId);
@@ -681,6 +688,104 @@ describe("a turn that ended while a Focused view's chat was away", () => {
     return { server, frame };
   }
 
+  /** A message the host took as the stream dropped, before any turn had it. */
+  async function takenAsTheStreamDropped(): Promise<{
+    readonly server: ChatServer;
+    readonly frame: SendFrame;
+  }> {
+    const server = chat(CALL.chatId);
+    server.focused = true;
+    await dialLive(CALL);
+    await say("run the tests");
+    const [frame] = sentMessages(server);
+    acceptSend(server, frame);
+    disconnect(server);
+    server.messages = [userRow(frame)];
+    return { server, frame };
+  }
+
+  /** A turn somebody else's message starts, and which says nothing. */
+  async function unrelatedTurn(
+    server: ChatServer,
+    turnId: string,
+    end: TurnEnd,
+  ): Promise<void> {
+    const messageId = `message-of-${turnId}`;
+    server.messages = [...server.messages, userMessage(messageId, 3)];
+    server.turnInProgress = true;
+    server.activeTurn = runningTurn(turnId, messageId);
+    publish(server);
+    await advance(CALL_HOLD_DELAY_MS * 2);
+    server.turnInProgress = false;
+    endTurn(server, turnId, messageId, end);
+    await untilQuiet();
+  }
+
+  it("says nothing for a message whose whole turn ran unseen, then or when a later turn ends", async () => {
+    const { server } = await takenAsTheStreamDropped();
+
+    openChat(server);
+    await advance(CALL_HOLD_DELAY_MS * 2);
+    await unrelatedTurn(server, "turn-2", "completed");
+    await unrelatedTurn(server, "turn-3", "failed");
+
+    expect(appendedTexts()).toEqual([]);
+  });
+
+  it("says the failure line at the reconnect when the turn failed and left only a command running", async () => {
+    const { server, frame } = await askedAndRunningFocused();
+
+    disconnect(server);
+    // The event a snapshot carries is cut down and reads as an interruption.
+    recordTurnEnd(server, "turn-1", frame.messageId, "handed on");
+    server.activeTurn = null;
+    server.turnInProgress = false;
+    server.backgroundRunning = true;
+    openChat(server);
+    await readAll();
+    expect(appendedTexts()).toEqual([FAILURE]);
+
+    await unrelatedTurn(server, "turn-2", "completed");
+
+    expect(appendedTexts()).toEqual([FAILURE]);
+  });
+
+  it.each([
+    {
+      then: "replies",
+      finish: (server: ChatServer) => {
+        server.messages = [
+          ...server.messages,
+          assistantRow("turn-1", toPerson("block-reply", "Tests passed")),
+        ];
+        publish(server);
+      },
+      heard: ["Tests passed"],
+    },
+    {
+      then: "ends with no reply",
+      finish: (server: ChatServer, frame: SendFrame) =>
+        endTurn(server, "turn-1", frame.messageId, "completed"),
+      heard: [FAILURE],
+    },
+  ])(
+    "owes the message to a turn still activating at the reconnect, which $then",
+    async ({ finish, heard }) => {
+      const { server, frame } = await takenAsTheStreamDropped();
+      server.turnInProgress = true;
+
+      openChat(server);
+      await advance(CALL_HOLD_DELAY_MS * 2);
+      expect(appendedTexts()).toEqual([]);
+      server.activeTurn = runningTurn("turn-1", frame.messageId);
+      publish(server);
+      finish(server, frame);
+      await readAll();
+
+      expect(appendedTexts()).toEqual(heard);
+    },
+  );
+
   it.each([
     {
       what: "finished with nothing drawn",
@@ -746,27 +851,16 @@ describe("a turn that ended while a Focused view's chat was away", () => {
     expect(appendedTexts()).toEqual([CALL_HOLD_LINE]);
     voiceSays(CALL_HOLD_LINE);
 
-    // While connected the host sends a turn's end whole, ahead of the rows.
-    recordTurnEnd(server, "turn-2", "message-other", "completed");
-    const [completed] = server.events.slice(-1);
-    act(() =>
-      callbacksOf(server).onEventAppended({
-        kind: "eventAppended",
-        hasBinaryPayload: false,
-        epicId: CALL.epicId,
-        chatId: server.chatId,
-        event: completed,
-      }),
-    );
-    server.activeTurn = null;
-    publish(server);
+    endTurn(server, "turn-2", "message-other", "completed");
     await untilQuiet();
 
     expect(appendedTexts()).toEqual([CALL_HOLD_LINE, FAILURE]);
   });
 });
 
-describe("words said while the chat reconnects", () => {
+onBothLists("words said while the chat reconnects ($list)", ({ focused }) => {
+  beforeEach(() => serveList(focused));
+
   async function saidWhileDown(said: string): Promise<ChatServer> {
     await dialLive(CALL);
     const server = chat(CALL.chatId);
@@ -909,7 +1003,9 @@ describe("words said while the chat reconnects", () => {
   });
 });
 
-describe("replies as they are written", () => {
+onBothLists("replies as they are written ($list)", ({ focused }) => {
+  beforeEach(() => serveList(focused));
+
   function write(
     server: ChatServer,
     events: ReadonlyArray<RuntimeEvent>,

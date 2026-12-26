@@ -45,6 +45,9 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
+import { seedActiveEpicTabInTabsStore } from "@/stores/tabs/test-support/tabs-store-fixtures";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 
 function ctx(): CommandContext {
   return {
@@ -393,6 +396,34 @@ describe("actionsSource", () => {
     );
     expect(item).toBeDefined();
     expect(item?.keywords).toContain("inbox");
+  });
+
+  // These act on panes and their tabs, which the assistant's screen has none of.
+  it("omits the pane rows on the assistant's tab and keeps them elsewhere", () => {
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "Person", email: "p@example.test" },
+        { userId: "user-1", username: "Person" },
+        [],
+      );
+    const rows = [
+      "action:tab.new",
+      "action:tab.close",
+      "action:group.split.horizontal",
+      "action:group.split.vertical",
+    ];
+    const paneRowsOn = (epicId: string): ReadonlyArray<string> => {
+      const tabId = useEpicCanvasStore.getState().openEpicTab(epicId, "Task");
+      seedActiveEpicTabInTabsStore(tabId);
+      const ids = captureItems().map((item) => item.id);
+      cleanup();
+      return rows.filter((row) => ids.includes(row));
+    };
+
+    expect(paneRowsOn("epic-ordinary")).toEqual(rows);
+    expect(paneRowsOn(assistantTaskIdFor("user-1"))).toEqual([]);
   });
 
   // `isPaletteEligible` (actions.source.ts) special-cases app.home.open: its

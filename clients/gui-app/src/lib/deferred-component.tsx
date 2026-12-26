@@ -38,6 +38,8 @@ export interface DeferredComponent<Props extends object> {
    * promise; it rejects when the load fails or times out.
    */
   readonly preload: () => Promise<void>;
+  /** Whether the code is here, for a caller with something to show until then. */
+  readonly useLoaded: () => boolean;
 }
 
 interface DeferredState<Props extends object> {
@@ -107,6 +109,9 @@ export function deferredComponent<Props extends object>(
     return loading;
   };
 
+  const useLoaded = (): boolean =>
+    useSyncExternalStore(subscribe, snapshot).component !== null;
+
   const Component = (props: Props): ReactNode => {
     const current = useSyncExternalStore(subscribe, snapshot);
     useEffect(() => {
@@ -121,5 +126,5 @@ export function deferredComponent<Props extends object>(
       : createElement(current.component, props);
   };
 
-  return { Component, preload };
+  return { Component, preload, useLoaded };
 }

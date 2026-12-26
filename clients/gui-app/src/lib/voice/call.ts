@@ -28,6 +28,10 @@ export function callFailureLine(botTitle: string): string {
   return `${botTitle} couldn't finish that. The call is still open.`;
 }
 
+/** What the voice says for a reply it could not be brought to read. */
+export const CALL_UNREAD_REPLY_LINE =
+  "That reply couldn't be read aloud. It's on screen.";
+
 /** What the voice says when the bot cannot be reached; the call then ends. */
 export function callUnreachableLine(botTitle: string): string {
   return `${botTitle} can't be reached right now.`;
@@ -183,8 +187,8 @@ function acknowledgementStart(
   return parts[start]?.began ?? null;
 }
 
-/** A text's letters and digits, lowercased: how what the voice says is held to a text. */
-export function spokenLetters(text: string): string {
+/** A text's letters and digits, lowercased: how what the voice says is held to a line. */
+function spokenLetters(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 }
 
@@ -197,8 +201,14 @@ export function spokenLetters(text: string): string {
  */
 export const REMINT_CONTEXT_USAGE_RATIO = 0.8;
 
-/** The latest a re-mint happens before the session's expiry, whatever the usage says. */
-export const REMINT_BEFORE_EXPIRY_MS = 60_000;
+/**
+ * How long before the session's expiry a re-mint is due, whatever the usage
+ * says. It waits for the voice to be done with the text it is saying, and the
+ * longest text the voice is handed fits in the wait.
+ */
+export const REMINT_BEFORE_EXPIRY_MS = 150_000;
+/** The latest a re-mint that is due happens, even during a reading. */
+export const REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS = 15_000;
 
 /**
  * A started session that ends within this is short-lived: it did not outlive

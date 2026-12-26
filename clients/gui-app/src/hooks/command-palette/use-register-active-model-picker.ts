@@ -8,6 +8,7 @@
  * lifts automatically.
  */
 import { useEffect, useRef } from "react";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import {
   notifyActiveModelPickerChanged,
   registerActiveModelPicker,
@@ -19,20 +20,25 @@ export function useRegisterActiveModelPicker(
   controller: ActiveModelPickerController,
 ): void {
   const controllerRef = useRef<ActiveModelPickerController>(controller);
+  const presence = useSurfacePresence(enabled);
 
   useEffect(() => {
     controllerRef.current = controller;
     notifyActiveModelPickerChanged();
   }, [controller]);
 
-  useEffect(() => {
-    if (!enabled) return;
-    return registerActiveModelPicker({
-      toggle: () => controllerRef.current.toggle(),
-      openForHarness: (harnessId) =>
-        controllerRef.current.openForHarness?.(harnessId),
-      getSurfaceKey: () => controllerRef.current.getSurfaceKey?.() ?? null,
-      getSelectionSummary: () => controllerRef.current.getSelectionSummary(),
-    });
-  }, [enabled]);
+  useEffect(
+    () =>
+      presence.during(() =>
+        registerActiveModelPicker({
+          toggle: () => controllerRef.current.toggle(),
+          openForHarness: (harnessId) =>
+            controllerRef.current.openForHarness?.(harnessId),
+          getSurfaceKey: () => controllerRef.current.getSurfaceKey?.() ?? null,
+          getSelectionSummary: () =>
+            controllerRef.current.getSelectionSummary(),
+        }),
+      ),
+    [presence],
+  );
 }

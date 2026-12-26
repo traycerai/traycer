@@ -7,6 +7,7 @@ import {
   dialLive,
   disconnect,
   endCall,
+  events,
   hearVoiceWithLevelDetection,
   remoteSpeaking,
   say,
@@ -35,6 +36,7 @@ import {
   soon,
   fieldCard,
 } from "./call-controller-cards-support";
+import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { VoiceAnswerOutcome } from "@traycer-clients/shared/host-client/voice-sessions";
 import { CALL_HOLD_LINE } from "@/lib/voice/call";
@@ -354,5 +356,68 @@ describe("a long answer in the person's own words", () => {
     expect(
       reading.startsWith(`${"a".repeat(300)}. ${MORE_ON_SCREEN_LINE}`),
     ).toBe(true);
+  });
+});
+
+describe("a card's reading cut off by a lost voice connection", () => {
+  it.each([
+    {
+      card: "a question",
+      raised: () => raise([question("r1")]),
+      words: "number one",
+      outcome: picked(["1"], null, true),
+      asks: "Option A. Is that right?",
+    },
+    {
+      card: "a permission",
+      raised: () => raiseApproval(MIGRATION),
+      words: "yes",
+      outcome: { outcome: "decision", decision: "allow" } as const,
+      asks: MIGRATION_READ_BACK,
+    },
+  ])(
+    "reads $card again whole, and takes no $words before that reading ends",
+    async ({ raised, words, outcome, asks }) => {
+      await raised();
+      await soon();
+      const whole = appendedTexts()[0];
+      hearVoiceWithLevelDetection();
+      remoteSpeaking(true);
+      voiceSays(whole.slice(0, 12));
+
+      act(() => events().onClosed("connection"));
+      await soon();
+      expect(appendedTexts()).toEqual([whole]);
+      await answer(words, outcome);
+      await soon();
+
+      expect(cardActions(bot())).toEqual(SENT_NOTHING);
+      await voiceReads(whole);
+      await soon();
+      expect(appendedTexts().at(-1)).toBe(asks);
+    },
+  );
+});
+
+describe("words for the bot said over a question's reading", () => {
+  it("go to the bot, and the question is read again whole and then answered", async () => {
+    await raise([question("r1")]);
+    await soon();
+    const whole = appendedTexts()[0];
+    hearVoiceWithLevelDetection();
+    remoteSpeaking(true);
+    voiceSays(whole.slice(0, 12));
+
+    routes({ outcome: "other" });
+    await say("what is the nightly build doing?");
+    remoteSpeaking(false);
+    await soon();
+
+    expect(sentTexts(bot())).toEqual(["what is the nightly build doing?"]);
+    expect(appendedTexts()).toEqual([whole, whole]);
+    await voiceReads(whole);
+    await soon();
+    await answer("number one", picked(["1"], null, true));
+    expect(cardActions(bot())).toHaveLength(1);
   });
 });

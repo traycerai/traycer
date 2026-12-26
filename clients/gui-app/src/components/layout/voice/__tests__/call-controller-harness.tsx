@@ -9,7 +9,7 @@
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
-import { expect, vi, type Mock } from "vitest";
+import { describe, expect, vi, type Mock } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -53,6 +53,7 @@ import {
   disposeAllChatSessions,
 } from "@/lib/registries/chat-session-registry";
 import type { VoiceEngineEvents } from "@/lib/voice/engine";
+import type { GptLivePeer } from "@/lib/voice/gpt-live-engine";
 import {
   OUTPUT_HANGOVER_WITHOUT_LEVEL_MS,
   estimateSpeechMs,
@@ -124,6 +125,10 @@ const fake = vi.hoisted(() => {
     engines: [] as FakeEngine[],
     /** The elements the voice's sound was played through, oldest first. */
     audios: [] as Array<{ muted: boolean }>,
+    /** Set for a case that runs the real engine, over this peer. */
+    peer: null as GptLivePeer | null,
+    /** Whether a chat first served from now on is served the Focused view. */
+    focused: false,
     /** The order the microphone, the sends and the end route were touched in. */
     order: [] as string[],
     auth: null as AuthService | null,
@@ -175,31 +180,57 @@ vi.mock("@/lib/voice/audio-level", async (importOriginal) => ({
     return { stop: () => undefined };
   },
 }));
-vi.mock("@/lib/voice/gpt-live-engine", () => ({
-  createBrowserGptLiveEngine: () => {
-    const engine: FakeEngine = {
-      events: null,
-      onRemoteAudio: null,
-      clockFrom: Date.now(),
-      appendCommentary: vi.fn<(text: string, id: string | null) => string>(
-        () => `append-${engine.appendCommentary.mock.calls.length}`,
-      ),
-      connect: vi.fn<(input: ConnectInput) => Promise<void>>(async (input) => {
-        engine.events = input.events;
-        engine.onRemoteAudio = input.onRemoteAudio;
-        await input.exchangeSdp("offer");
-      }),
-      close: vi.fn<() => Promise<void>>(() => Promise.resolve()),
-    };
-    fake.engines.push(engine);
-    return engine;
-  },
-}));
+vi.mock("@/lib/voice/gpt-live-engine", async (importOriginal) => {
+  const real =
+    await importOriginal<typeof import("@/lib/voice/gpt-live-engine")>();
+  return {
+    createBrowserGptLiveEngine: () => {
+      const { peer } = fake;
+      if (peer !== null) {
+        return real.createGptLiveEngine({ createPeer: () => peer });
+      }
+      const engine: FakeEngine = {
+        events: null,
+        onRemoteAudio: null,
+        clockFrom: Date.now(),
+        appendCommentary: vi.fn<(text: string, id: string | null) => string>(
+          () => `append-${engine.appendCommentary.mock.calls.length}`,
+        ),
+        connect: vi.fn<(input: ConnectInput) => Promise<void>>(
+          async (input) => {
+            engine.events = input.events;
+            engine.onRemoteAudio = input.onRemoteAudio;
+            await input.exchangeSdp("offer");
+          },
+        ),
+        close: vi.fn<() => Promise<void>>(() => Promise.resolve()),
+      };
+      fake.engines.push(engine);
+      return engine;
+    },
+  };
+});
 
 export const track = fake.track;
 export const stream = fake.stream;
 export const engines = fake.engines;
 export const order = fake.order;
+
+/** Every dial from here to the case's end runs the real engine over `peer`. */
+export function runRealEngine(peer: GptLivePeer): void {
+  fake.peer = peer;
+}
+
+/** A group run once on each of the two lists a chat is shown on. */
+export const onBothLists = describe.each([
+  { list: "Detailed", focused: false },
+  { list: "Focused", focused: true },
+]);
+
+/** For a `beforeEach`: the case's chats are served this list. */
+export function serveList(focused: boolean): void {
+  fake.focused = focused;
+}
 
 /* ---- The chat's stream ------------------------------------------------- */
 
@@ -228,6 +259,10 @@ export interface ChatServer {
   pendingApprovals: Snapshot["pendingApprovals"];
   pendingFileEditApprovals: Snapshot["pendingFileEditApprovals"];
   pendingInterviews: Snapshot["pendingInterviews"];
+  /** The host's word on whether a turn runs; unsaid, `activeTurn` tells. */
+  turnInProgress: boolean | undefined;
+  /** A command left running, which keeps the chat running with no turn. */
+  backgroundRunning: boolean;
   settings: ChatRunSettings | null;
   callbacks: ChatStreamCallbacks | null;
   /** Whether a new subscription is answered at once. */
@@ -252,10 +287,12 @@ export function chat(chatId: string): ChatServer {
     pendingApprovals: [],
     pendingFileEditApprovals: [],
     pendingInterviews: [],
+    turnInProgress: undefined,
+    backgroundRunning: false,
     settings: SETTINGS,
     callbacks: null,
     autoOpen: true,
-    focused: false,
+    focused: fake.focused,
   };
   chats.set(chatId, created);
   return created;
@@ -297,8 +334,14 @@ function snapshotOf(server: ChatServer): SnapshotFrame {
       accessVerdict: { kind: "allowed" },
       publication: { kind: "published" },
       queue: { status: "idle", items: [...server.queue] },
-      runStatus: server.activeTurn === null ? "idle" : "running",
+      runStatus:
+        server.activeTurn !== null ||
+        server.turnInProgress === true ||
+        server.backgroundRunning
+          ? "running"
+          : "idle",
       activeTurn: server.activeTurn,
+      turnInProgress: server.turnInProgress,
       pendingApprovals: [...server.pendingApprovals],
       pendingInterviews: [...server.pendingInterviews],
       pendingRequests: [],
@@ -311,6 +354,20 @@ function snapshotOf(server: ChatServer): SnapshotFrame {
       portForwards: [],
     },
   };
+}
+
+/** Rows as the Focused view serves them, their tool calls cut to copies. */
+function focusedRows(messages: ReadonlyArray<ChatRow>): ChatRow[] {
+  return messages.map((message) =>
+    message.role === "assistant"
+      ? {
+          ...message,
+          blocks: message.blocks.map((block) =>
+            block.type === "tool_call" ? toolCallCopy(block) : block,
+          ),
+        }
+      : message,
+  );
 }
 
 /**
@@ -346,19 +403,11 @@ export function focusedSnapshotOf(
       pendingApprovals: live.pendingApprovals,
       pendingFileEditApprovals: live.pendingFileEditApprovals,
       pendingInterviews: live.pendingInterviews,
+      turnInProgress: live.turnInProgress,
       focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
       tail: {
         fromOrdinal: 0,
-        messages: server.messages.map((message) =>
-          message.role === "assistant"
-            ? {
-                ...message,
-                blocks: message.blocks.map((block) =>
-                  block.type === "tool_call" ? toolCallCopy(block) : block,
-                ),
-              }
-            : message,
-        ),
+        messages: focusedRows(server.messages),
         events: server.events.flatMap((event) => focusedEventCopy(event) ?? []),
       },
     },
@@ -395,7 +444,7 @@ export function openWindowed(
   const base = snapshot({
     rowCount,
     tailFromOrdinal: rowCount - tail.length,
-    tailMessages: [...tail],
+    tailMessages: server.focused ? focusedRows(tail) : [...tail],
   });
   act(() => {
     callbacksOf(server).onConnectionStatus("open", null, null, null);
@@ -413,6 +462,9 @@ export function openWindowed(
           settings: server.settings,
         },
         access: { role: "owner", ownerUserId: USER_ID, canAct: true },
+        ...(server.focused
+          ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
+          : {}),
       },
     });
   });
@@ -626,8 +678,8 @@ const END_EVENTS: Readonly<
 };
 
 /**
- * The host's event for the end of the turn `userMessageId` started. No frame
- * carries it until the next publish.
+ * The host's event for the end of the turn `userMessageId` started, as one
+ * that ends while the stream is down: only a later snapshot carries it.
  */
 export function recordTurnEnd(
   server: ChatServer,
@@ -661,6 +713,18 @@ export function endTurn(
   end: TurnEnd,
 ): void {
   recordTurnEnd(server, turnId, userMessageId, end);
+  const [ended] = server.events.slice(-1);
+  // A connected chat is sent the whole event ahead of the rows: the Focused
+  // view's snapshot holds a cut copy that no longer says a turn failed.
+  act(() =>
+    callbacksOf(server).onEventAppended({
+      kind: "eventAppended",
+      hasBinaryPayload: false,
+      epicId: CALL.epicId,
+      chatId: server.chatId,
+      event: ended,
+    }),
+  );
   server.activeTurn = null;
   publish(server);
 }
@@ -822,12 +886,16 @@ function identityFetch(input: unknown, init: RequestInit): Promise<Response> {
 }
 
 export function okMint(id: string): VoiceSessionMintFetchResult {
+  return mintExpiringIn(id, 7_200_000);
+}
+
+function mintExpiringIn(id: string, ms: number): VoiceSessionMintFetchResult {
   return {
     kind: "ok",
     session: {
       voiceSessionId: id,
       answerSdp: "answer",
-      expiresAt: Date.now() + 7_200_000,
+      expiresAt: Date.now() + ms,
       acknowledgementLines: [...LINES],
       voiceSelection: { kind: "absent" },
     },
@@ -890,6 +958,8 @@ export async function setUpCall(): Promise<void> {
   chats.clear();
   fake.engines.length = 0;
   fake.audios.length = 0;
+  fake.peer = null;
+  fake.focused = false;
   fake.level = null;
   fake.watched = null;
   fake.order.length = 0;
@@ -1040,6 +1110,17 @@ export async function dial(target: CallTarget): Promise<void> {
 export async function dialLive(target: CallTarget): Promise<void> {
   await dial(target);
   expect(useVoiceSessionStore.getState().phase).toBe("live");
+}
+
+/** {@link dialLive}, on a session that expires `ms` from now. */
+export async function dialLiveExpiringIn(
+  target: CallTarget,
+  ms: number,
+): Promise<void> {
+  world().mint.mockImplementationOnce(() =>
+    Promise.resolve(mintExpiringIn("vs-expiring", ms)),
+  );
+  await dialLive(target);
 }
 
 export async function endCall(): Promise<void> {

@@ -70,6 +70,26 @@ function windowNaming(rowIds: readonly string[]): TranscriptWindow {
   };
 }
 
+function windowWithSpans(
+  rowIds: readonly string[],
+  spans: ReadonlyArray<{
+    readonly fromOrdinal: number;
+    readonly rowIds: readonly string[];
+  }>,
+): TranscriptWindow {
+  return {
+    ...windowNaming(rowIds),
+    spans: spans.map(({ fromOrdinal, rowIds: spanRowIds }) => ({
+      fromOrdinal,
+      rowIds: spanRowIds,
+      rowContext: {},
+      messageIds: [],
+      eventIds: [],
+      contextBytes: 0,
+    })),
+  };
+}
+
 /** Only the two fields either resolver reads; the rest is inert scaffolding. */
 function renderedRow(input: {
   readonly id: string;
@@ -995,16 +1015,18 @@ function focusedWindowNaming(rowIds: readonly string[]): TranscriptWindow {
 describe("hostLocatorForJumpTarget: a `block` target that a held row holds", () => {
   const BLOCK_ID = "held-block";
   const card = subagentSegment({ id: BLOCK_ID, children: [] });
+  const nestedCard = subagentSegment({ id: "outer", children: [card] });
   const tool = toolSegment({ id: BLOCK_ID, agentMessageReceipt: null });
 
-  function locatorFor(
+  function locatorForRow(
     transcriptWindow: TranscriptWindow,
+    rowId: string,
     segment: MessageSegment,
   ) {
     return hostLocatorForJumpTarget({
       target: { kind: "block", blockId: BLOCK_ID },
       transcriptWindow,
-      messages: [messageWithSegments("m-1", [segment])],
+      messages: [messageWithSegments(rowId, [segment])],
       pendingInterviewBlockId: null,
     });
   }
@@ -1013,21 +1035,85 @@ describe("hostLocatorForJumpTarget: a `block` target that a held row holds", () 
     { name: "a helper's card", segment: card },
     {
       name: "a helper's card nested in another card",
-      segment: subagentSegment({ id: "outer", children: [card] }),
+      segment: nestedCard,
     },
   ])("asks the host in a Focused window for $name", ({ segment }) => {
-    expect(locatorFor(focusedWindowNaming(["m-1"]), segment)).toEqual({
-      kind: "block",
-      blockId: BLOCK_ID,
-    });
+    expect(locatorForRow(focusedWindowNaming(["m-1"]), "m-1", segment)).toEqual(
+      {
+        kind: "block",
+        blockId: BLOCK_ID,
+      },
+    );
   });
 
   it("does not ask for a helper's card in a window of every row", () => {
-    expect(locatorFor(windowNaming(["m-1"]), card)).toBeNull();
+    expect(locatorForRow(windowNaming(["m-1"]), "m-1", card)).toBeNull();
   });
 
   it("does not ask for a tool's block in a Focused window", () => {
-    expect(locatorFor(focusedWindowNaming(["m-1"]), tool)).toBeNull();
+    expect(locatorForRow(focusedWindowNaming(["m-1"]), "m-1", tool)).toBeNull();
+  });
+
+  it.each([
+    { name: "a helper's card", segment: card },
+    {
+      name: "a helper's card nested in another card",
+      segment: nestedCard,
+    },
+  ])(
+    "asks the host in a window of every row when an earlier row is unseated for $name",
+    ({ segment }) => {
+      expect(
+        locatorForRow(
+          windowWithSpans(
+            ["m-0", "m-1"],
+            [{ fromOrdinal: 1, rowIds: ["m-1"] }],
+          ),
+          "m-1",
+          segment,
+        ),
+      ).toEqual({
+        kind: "block",
+        blockId: BLOCK_ID,
+      });
+    },
+  );
+
+  it("does not ask for a tool's block in a window of every row when an earlier row is unseated", () => {
+    expect(
+      locatorForRow(
+        windowWithSpans(["m-0", "m-1"], [{ fromOrdinal: 1, rowIds: ["m-1"] }]),
+        "m-1",
+        tool,
+      ),
+    ).toBeNull();
+  });
+
+  it("does not ask for a helper's card in a window of every row once every earlier row is seated", () => {
+    expect(
+      locatorForRow(
+        windowWithSpans(
+          ["m-0", "m-1"],
+          [{ fromOrdinal: 0, rowIds: ["m-0", "m-1"] }],
+        ),
+        "m-1",
+        card,
+      ),
+    ).toBeNull();
+  });
+
+  it("asks the host for a live row's helper card until every skeleton row is seated", () => {
+    expect(locatorForRow(windowNaming(["m-0"]), "m-live", card)).toEqual({
+      kind: "block",
+      blockId: BLOCK_ID,
+    });
+    expect(
+      locatorForRow(
+        windowWithSpans(["m-0"], [{ fromOrdinal: 0, rowIds: ["m-0"] }]),
+        "m-live",
+        card,
+      ),
+    ).toBeNull();
   });
 });
 
@@ -1280,6 +1366,72 @@ describe("landingOfJumpTarget", () => {
 
   it("waits for a listed row that is still to be loaded", () => {
     expect(landingListedAs("drawn")).toBeNull();
+  });
+
+  const BLOCK_ID = "held-block";
+  const helperCard = subagentSegment({ id: BLOCK_ID, children: [] });
+  const helperRows = ["m-0", "m-start", "m-copy"] as const;
+
+  function blockLanding(input: {
+    readonly seatedFrom: 1 | 2;
+    readonly messages: ReadonlyArray<ChatMessage>;
+    readonly located: ChatLocateRowAnswer;
+  }): LocatedRow | null {
+    return landingOfJumpTarget({
+      target: { kind: "block", blockId: BLOCK_ID },
+      messages: input.messages,
+      transcriptWindow: windowWithSpans(helperRows, [
+        {
+          fromOrdinal: input.seatedFrom,
+          rowIds: helperRows.slice(input.seatedFrom),
+        },
+      ]),
+      located: input.located,
+      locateGivenUp: false,
+    });
+  }
+
+  it("waits for a helper's block in a window of every row while an earlier row is unseated", () => {
+    expect(
+      blockLanding({
+        seatedFrom: 2,
+        messages: [messageWithSegments("m-copy", [helperCard])],
+        located: { status: "waiting" },
+      }),
+    ).toBeNull();
+  });
+
+  it("waits for the host's starting row to load rather than landing on a later copy", () => {
+    expect(
+      blockLanding({
+        seatedFrom: 2,
+        messages: [messageWithSegments("m-copy", [helperCard])],
+        located: { status: "found", ordinal: 1, row: null },
+      }),
+    ).toBeNull();
+  });
+
+  it("lands on the host's starting row once loaded even if an earlier row stays unseated", () => {
+    expect(
+      blockLanding({
+        seatedFrom: 1,
+        messages: [
+          messageWithSegments("m-start", [helperCard]),
+          messageWithSegments("m-copy", [helperCard]),
+        ],
+        located: { status: "found", ordinal: 1, row: null },
+      }),
+    ).toEqual({ rowId: "m-start", blockId: BLOCK_ID });
+  });
+
+  it("falls back to the first loaded copy when the host cannot locate the helper", () => {
+    expect(
+      blockLanding({
+        seatedFrom: 2,
+        messages: [messageWithSegments("m-copy", [helperCard])],
+        located: { status: "missing", cause: "absent" },
+      }),
+    ).toEqual({ rowId: "m-copy", blockId: BLOCK_ID });
   });
 });
 

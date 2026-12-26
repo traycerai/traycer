@@ -3,12 +3,10 @@ import {
   appendedTexts,
   cardActions,
   events,
-  remoteSpeaking,
   settle,
   setUpCall,
   tearDownCall,
   voiceReads,
-  voiceSays,
 } from "./call-controller-harness";
 import {
   answer,
@@ -22,7 +20,7 @@ import {
 } from "./call-controller-cards-support";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { leastSoundMs } from "@/lib/voice/scheduler";
+import { OUTPUT_HANGOVER_MS } from "@/lib/voice/scheduler";
 
 beforeEach(setUpCall);
 afterEach(tearDownCall);
@@ -32,23 +30,25 @@ const JAPANESE = "来週の月曜日まで発表を延期してください。".
 /** A question too long for one append. */
 const LONG_QUESTION = fieldCard(JAPANESE, [JAPANESE, "Staging"]);
 
-/** The long question raised: the pieces its reading went to the voice in. */
-async function pieces(): Promise<ReadonlyArray<string>> {
+/** The long question raised: the first piece of its reading, the only one given. */
+async function firstPiece(): Promise<string> {
   await raise([LONG_QUESTION]);
   await soon();
-  return appendedTexts();
+  expect(appendedTexts()).toHaveLength(1);
+  return appendedTexts()[0];
+}
+
+/** The voice reads each line from the `from`th on, until it is given no more. */
+async function readsFrom(from: number): Promise<ReadonlyArray<string>> {
+  for (let at = from; at < appendedTexts().length; at += 1) {
+    await voiceReads(appendedTexts()[at]);
+    await advance(OUTPUT_HANGOVER_MS);
+  }
+  return appendedTexts().slice(from);
 }
 
 function refuseLast(): void {
   act(() => events().onAppendRefused(`append-${appendedTexts().length}`));
-}
-
-/** The voice says `piece` with the sound it takes, its words ending with it. */
-async function sounds(piece: string): Promise<void> {
-  remoteSpeaking(true);
-  await advance(leastSoundMs(piece) + 500);
-  voiceSays(piece);
-  remoteSpeaking(false);
 }
 
 async function answerFirst(): Promise<void> {
@@ -57,57 +57,48 @@ async function answerFirst(): Promise<void> {
 
 describe("a reading too long for one append", () => {
   it("is heard once all its pieces were said, and answered once", async () => {
-    const given = await pieces();
-    expect(given).toHaveLength(2);
+    await firstPiece();
 
-    await voiceReads(given.join(" "));
+    expect(await readsFrom(0)).toHaveLength(2);
     await quiet();
     expect(appendedTexts()).toHaveLength(2);
     await answerFirst();
 
-    expect(cardActions(bot())).toHaveLength(1);
-  });
-
-  it("spends nothing on a pause of 2.9 s between its pieces", async () => {
-    const [first, second] = await pieces();
-
-    await sounds(first);
-    await advance(2_900);
-    expect(appendedTexts()).toHaveLength(2);
-    await sounds(second);
-    await quiet();
-    await answerFirst();
-
-    expect(appendedTexts()).toHaveLength(2);
     expect(cardActions(bot())).toHaveLength(1);
   });
 
   it("is given again whole when a word of its second piece was left out", async () => {
-    const [first, second] = await pieces();
-    const whole = `${first} ${second}`;
+    const first = await firstPiece();
+    await voiceReads(first);
+    await advance(OUTPUT_HANGOVER_MS);
+    const second = appendedTexts()[1];
+    expect(second).toContain("Staging");
 
-    await voiceReads(whole.replace("Staging", ""));
+    await voiceReads(second.replace("Staging", ""));
     await quiet();
+    await answerFirst();
 
-    expect(appendedTexts().slice(2).join(" ")).toContain("Staging");
-    expect(appendedTexts()[2].startsWith(first.slice(0, 40))).toBe(true);
+    expect(appendedTexts()[2]).toBe(first);
     expect(cardActions(bot())).toEqual(SENT_NOTHING);
   });
 });
 
 describe("a text the vendor refuses", () => {
-  it("is not heard, whatever was said, and is given again whole in smaller pieces", async () => {
-    const given = await pieces();
-    const whole = given.join(" ");
+  it("goes again in smaller pieces in its place, and is heard after the last", async () => {
+    const first = await firstPiece();
 
     refuseLast();
-    await voiceReads(whole);
     await soon();
+    const again = await readsFrom(1);
+    await quiet();
+    await answerFirst();
 
-    const again = appendedTexts().slice(given.length);
-    expect(again.length).toBeGreaterThan(given.length);
     const letters = (text: string): string => text.replace(/\s/g, "");
-    expect(letters(again.join(""))).toBe(letters(whole));
+    const halves = again.slice(0, -1);
+    expect(halves.length).toBeGreaterThan(1);
+    expect(letters(halves.join(""))).toBe(letters(first));
+    expect(again.at(-1)).toContain("Staging");
+    expect(cardActions(bot())).toHaveLength(1);
   });
 
   it("ends in the on-screen line after three refusals", async () => {

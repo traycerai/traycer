@@ -7,9 +7,11 @@ import {
   disconnect,
   endCall,
   hearVoiceWithLevelDetection,
+  onBothLists,
   openChat,
   phase,
   say,
+  serveList,
   sentTexts,
   settle,
   setUpCall,
@@ -72,14 +74,12 @@ async function comeBack(requests: ReadonlyArray<ChatRequest>): Promise<void> {
   await quiet();
 }
 
-describe.each([
-  { view: "full", focused: false },
-  { view: "Focused", focused: true },
-])("words said while a chat on its $view list is away", ({ focused }) => {
+onBothLists("words said while the chat is away ($list)", ({ focused }) => {
+  beforeEach(() => serveList(focused));
+
   /** A question read to its end on a chat that opens again only with its cards. */
   async function questionRead(): Promise<void> {
     bot().autoOpen = false;
-    bot().focused = focused;
     await dialLive(CALL);
     hearVoiceWithLevelDetection();
     openHolding([question("r1")]);

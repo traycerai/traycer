@@ -40,7 +40,7 @@ import {
   speakAt,
   voiceSaysAt,
 } from "./call-controller-cards-support";
-import { estimateSpeechMs } from "@/lib/voice/scheduler";
+import { estimateSpeechMs, READING_PAUSE_MS } from "@/lib/voice/scheduler";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { VoiceAnswerOutcome } from "@traycer-clients/shared/host-client/voice-sessions";
@@ -395,7 +395,9 @@ describe("only words begun after a whole hearing settle a card", () => {
     await awaitingReadBack();
     const given = appendedTexts().length;
     voiceSays("Is that right?");
-    await advance(2_000);
+    await advance(READING_PAUSE_MS - 1);
+    expect(appendedTexts()).toHaveLength(given);
+    await advance(1);
     expect(appendedTexts()).toHaveLength(given + 1);
 
     await answer("yes", YES);
