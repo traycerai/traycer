@@ -116,6 +116,7 @@ const mocks = vi.hoisted(() => ({
   createStoreBackedRevalidatorMock: vi.fn(),
   readHostOwnershipMock: vi.fn(),
   readOwnTeamSeatRoleMock: vi.fn(),
+  probeHostHealth: vi.fn(),
   ensureHostMock: vi.fn(),
   runSignInPreflightMock: vi.fn(),
   runDeviceAuthFlowMock: vi.fn(),
@@ -269,6 +270,10 @@ vi.mock("../../host/team-install-token", async (importOriginal) => {
 vi.mock("../../host/pid-metadata", () => ({
   readHostPidMetadata: async () => mocks.pidMetadata,
   readHostPidMetadataEvidence: async () => ({ kind: "absent" }),
+}));
+
+vi.mock("../../service/health-probe", () => ({
+  probeHostHealth: mocks.probeHostHealth,
 }));
 
 vi.mock("../../host/ensure", () => ({
@@ -559,6 +564,26 @@ describe("buildHostEnsureCommand", () => {
     expect(mocks.callOrder.indexOf("sign-in-list-read")).toBeLessThan(
       mocks.callOrder.indexOf("ensure-enter"),
     );
+  });
+
+  it("waits for a registered computer to start before giving it to the team", async () => {
+    registerHostOnMachine();
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({ running: false, serviceLifecycle: lifecycle({}) }),
+    );
+    mocks.probeHostHealth.mockResolvedValue({ healthy: true, detail: "ready" });
+
+    const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
+      fakeCtx(),
+    );
+
+    expect(mocks.probeHostHealth).toHaveBeenCalledBefore(
+      mocks.completeTeamInstallMock,
+    );
+    expect(result).toMatchObject({
+      exitCode: 0,
+      data: { running: true, teamBinding: teamBindingFixture },
+    });
   });
 
   // What the summary says of the credential probe while the give is pending.
@@ -880,15 +905,26 @@ describe("buildHostEnsureCommand", () => {
         mocks.completeTeamInstallMock.mockRejectedValue(
           new Error("transfer failed"),
         );
-      if (failure === "not-running")
+      if (failure === "not-running") {
         mocks.ensureHostMock.mockResolvedValue(
-          baseEnsureResult({ running: false }),
+          baseEnsureResult({ running: false, serviceLifecycle: lifecycle({}) }),
         );
+        mocks.probeHostHealth.mockResolvedValue({
+          healthy: false,
+          detail: "timeout",
+        });
+      }
       try {
         const pending = buildHostEnsureCommand(baseArgs({ team: "acme" }))(ctx);
-        if (failure === "not-running")
-          await expect(pending).resolves.toMatchObject({ exitCode: 1 });
-        else await expect(pending).rejects.toThrow(`${failure} failed`);
+        if (failure === "not-running") {
+          await expect(pending).rejects.toMatchObject({
+            exitCode: 1,
+            code: CLI_ERROR_CODES.HOST_NOT_RUNNING,
+            message:
+              "The host didn't start in time. Run `traycer host status`. Once it's running, run `traycer host use acme`.",
+          });
+          expect(mocks.completeTeamInstallMock).not.toHaveBeenCalled();
+        } else await expect(pending).rejects.toThrow(`${failure} failed`);
         if (failure === "unreadable") {
           expect(ctx.output.humanRequired).toHaveBeenCalledWith(
             "Your sign-in could still be on this computer. Run `traycer logout` to remove it.",
@@ -916,9 +952,12 @@ describe("buildHostEnsureCommand", () => {
         tokenFileAtEnsure.push(stagedTeamTokenFile());
         return Promise.resolve(
           baseEnsureResult({
-            action: "started",
-            serviceLifecycle: lifecycle({ postSwapAction: "start" }),
-            postSwapError: null,
+            action: "installed",
+            running: false,
+            serviceLifecycle: lifecycle({
+              priorServiceState: "not-installed",
+              postSwapAction: "install",
+            }),
           }),
         );
       });
@@ -926,7 +965,11 @@ describe("buildHostEnsureCommand", () => {
         hostId: "host-local",
         environmentId: MINTED_ENVIRONMENT_ID,
       };
-      mocks.waitForTeamTokenInstallMock.mockResolvedValue(receipt);
+      mocks.waitForTeamTokenInstallMock.mockImplementation(async () => {
+        expect(stagedTeamTokenFile()).toBe(MINTED_TOKEN_FILE);
+        rmSync(hostTeamInstallTokenPath("production"));
+        return receipt;
+      });
 
       const ctx = fakeCtx();
       const result = await buildHostEnsureCommand(baseArgs({ team: "acme" }))(
@@ -961,6 +1004,7 @@ describe("buildHostEnsureCommand", () => {
       expect(result.exitCode).toBe(0);
       expect(result.data).toMatchObject({
         teamBinding: null,
+        running: true,
         teamInstallReceipt: receipt,
       });
       expect(mocks.maybeProvisionCredentialMock).not.toHaveBeenCalled();
@@ -976,6 +1020,23 @@ describe("buildHostEnsureCommand", () => {
       expect(
         JSON.stringify(vi.mocked(ctx.output.human).mock.calls),
       ).not.toContain(MINTED_TOKEN);
+    });
+
+    it("keeps the token until the receipt wait expires when startup precedes the pid record", async () => {
+      stubMintAnswer(mintedAnswer);
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({ running: false, serviceLifecycle: lifecycle({}) }),
+      );
+      mocks.waitForTeamTokenInstallMock.mockImplementation(async () => {
+        expect(stagedTeamTokenFile()).toBe(MINTED_TOKEN_FILE);
+        throw new Error("receipt deadline reached");
+      });
+
+      await expect(
+        buildHostEnsureCommand(baseArgs({ team: "acme" }))(fakeCtx()),
+      ).rejects.toThrow("receipt deadline reached");
+      expect(stagedTeamTokenFile()).toBeNull();
+      expect(mocks.probeHostHealth).not.toHaveBeenCalled();
     });
 
     it("a cancel signal during the held ensure clears the stage, and the abandoned ensure's lifecycle hook is refused", async () => {
@@ -1161,6 +1222,26 @@ describe("buildHostEnsureCommand", () => {
     expect(result.data).toMatchObject({ teamInstallReceipt: receipt });
     expect(JSON.stringify(result.data)).not.toContain(prepared.tokenHash);
     expect(JSON.stringify(result.data)).not.toContain('"token"');
+  });
+
+  it("reports a failed service start without waiting for a team receipt", async () => {
+    mocks.teamTokenPreparationMock.mockResolvedValue({
+      environmentId: "environment-acme",
+      tokenHash: "e".repeat(64),
+    });
+    const postSwapError = "service start failed";
+    mocks.ensureHostMock.mockResolvedValue(
+      baseEnsureResult({
+        running: false,
+        serviceLifecycle: lifecycle({ postSwapError }),
+        postSwapError,
+      }),
+    );
+
+    await expect(
+      buildHostEnsureCommand(baseArgs({ team: "environment-acme" }))(fakeCtx()),
+    ).resolves.toMatchObject({ exitCode: 1, data: { postSwapError } });
+    expect(mocks.waitForTeamTokenInstallMock).not.toHaveBeenCalled();
   });
 
   it("keeps a failing ensure inside the team-token operation before any receipt wait", async () => {

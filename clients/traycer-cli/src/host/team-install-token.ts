@@ -370,6 +370,13 @@ const refusedInstallSchema = completedInstallSchema
  */
 export const TEAM_INSTALL_RECEIPT_WAIT_MS = 60_000 + 45_000 + 15_000;
 
+export function teamUseCommand(teamSelector: string): string {
+  const selector = /^[A-Za-z0-9_/-]+$/.test(teamSelector)
+    ? teamSelector
+    : `'${teamSelector.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")}'`;
+  return `traycer host use ${selector}`;
+}
+
 /** Only the host's receipt for this exact attempt settles the wait early. */
 export async function waitForTeamTokenInstall(
   environment: Environment,
@@ -417,12 +424,9 @@ export async function waitForTeamTokenInstall(
         refusal.data.tokenHash === prepared.tokenHash &&
         refusal.data.environmentId === prepared.environmentId
       ) {
-        const selector = /^[A-Za-z0-9_/-]+$/.test(teamSelector)
-          ? teamSelector
-          : `'${teamSelector.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")}'`;
         throw cliError({
           code: CLI_ERROR_CODES.AUTH_REJECTED,
-          message: `This computer is already registered. To give it to the team, run \`traycer host use ${selector}\` on this computer.`,
+          message: `This computer is already registered. To give it to the team, run \`${teamUseCommand(teamSelector)}\` on this computer.`,
           details: null,
           exitCode: 1,
         });
