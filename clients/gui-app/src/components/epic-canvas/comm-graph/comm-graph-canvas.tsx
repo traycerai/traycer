@@ -713,7 +713,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
           ref={canvasRef}
           // `relative` so the mode toggle floats over the graph rather than over
           // a detail panel, which is this element's sibling.
-          className="relative min-h-0 min-w-0 flex-1 comm-graph-covered:invisible comm-graph-covered:[content-visibility:hidden]"
+          className="relative min-h-0 min-w-0 flex-1 comm-graph-covered:invisible comm-graph-covered:**:invisible!"
           data-testid="comm-graph-canvas"
           onPointerDownCapture={stopAutoPan}
           onWheelCapture={stopAutoPan}

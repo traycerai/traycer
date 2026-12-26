@@ -513,7 +513,7 @@ test.describe("a canvas that a panel covers", () => {
     });
 
   for (const mode of ["office", "graph"] as const) {
-    test(`of the ${mode} is out of reach of Tab, and comes back as it was`, async ({
+    test(`of the ${mode} is out of reach of Tab and of assistive technology, and comes back as it was`, async ({
       page,
     }) => {
       await openTile(page, { mode, width: 240, height: 300, font: 16 });
@@ -535,7 +535,13 @@ test.describe("a canvas that a panel covers", () => {
         agent: await boxOf(agent),
         camera: await cameraText(page).innerText(),
       };
+      // Its controls, and its agents as buttons of their own.
+      const buttons = area.getByRole("button");
+      const agentButton = area.getByRole("button", { name: /Bot a/ });
+      const count = await buttons.count();
+      await expect(agentButton).toHaveCount(1);
       await openPanel(page, mode);
+      await expect(buttons).toHaveCount(0);
 
       await retryButton(page).focus();
       const stops: string[] = [];
@@ -550,6 +556,8 @@ test.describe("a canvas that a panel covers", () => {
       await page.getByRole("button", { name: "Close details" }).click();
 
       await expect(panel(page)).toHaveCount(0);
+      await expect(buttons).toHaveCount(count);
+      await expect(agentButton).toHaveCount(1);
       expect(await boxOf(area)).toEqual(before.area);
       expect(await boxOf(agent)).toEqual(before.agent);
       await expect(cameraText(page)).toHaveText(before.camera);

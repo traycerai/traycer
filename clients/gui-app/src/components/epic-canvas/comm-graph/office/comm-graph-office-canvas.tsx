@@ -4498,7 +4498,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       >
         <div
           ref={containerRef}
-          className="relative h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden comm-graph-covered:invisible comm-graph-covered:[content-visibility:hidden]"
+          className="relative h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden comm-graph-covered:invisible comm-graph-covered:**:invisible!"
           data-testid="comm-graph-office-canvas"
           onPointerMove={trackHoverPointer}
         >
