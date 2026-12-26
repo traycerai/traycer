@@ -208,7 +208,7 @@ describe("the phone drawer's tab row", () => {
     expect(rowPanelIds().slice(0, 2)).toEqual(["artifacts", "bots"]);
   });
 
-  it("offers no folder or sharing panel in the assistant task, as a tab or under More", async () => {
+  it("offers no Bots, folder or sharing panel in the assistant task, as a tab or under More", async () => {
     assistant.task = true;
     for (const region of [
       "railSimulators",
@@ -224,6 +224,7 @@ describe("the phone drawer's tab row", () => {
     }
     renderPanel(vi.fn());
     const missing = [
+      "bots",
       "simulators",
       "git-diff",
       "pull-requests",
@@ -239,6 +240,7 @@ describe("the phone drawer's tab row", () => {
       await screen.findByRole("menuitem", { name: "Browsers" }),
     ).toBeTruthy();
     for (const name of [
+      "Bots",
       "Mobile simulators",
       "Git Diff",
       "Pull Requests",
@@ -247,6 +249,15 @@ describe("the phone drawer's tab row", () => {
     ]) {
       expect(screen.queryByRole("menuitem", { name })).toBeNull();
     }
+  });
+
+  it("opens the assistant task on Artifacts when Bots is the stored panel", () => {
+    assistant.task = true;
+    useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
+
+    renderPanel(vi.fn());
+
+    expectShownPanel("artifacts", "Artifacts");
   });
 
   it("keeps a panel switched off in the layout out of the row and under More, where picking it shows its body", async () => {

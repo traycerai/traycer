@@ -521,7 +521,7 @@ function TabStripTools(props: {
   );
 }
 
-function OpenTaskPanelButton(props: { readonly onOpen: () => void }) {
+export function OpenTaskPanelButton(props: { readonly onOpen: () => void }) {
   const sidebarSide = useArrangementValue("sidebarSide");
   const sidebarToggleBinding = useShownChord("app.sidebar.toggle");
   return (
