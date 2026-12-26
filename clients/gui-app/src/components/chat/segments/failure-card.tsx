@@ -49,7 +49,7 @@ export function FailureCard(props: {
 }): ReactNode {
   const { failures, sandboxRefusal, message } = props;
   const firstId = failures[0].error.id;
-  const { open, setOpen, openedByFind } = useFailuresOpen(firstId);
+  const { open, setOpen, find } = useFailuresOpen(firstId);
   const alone = failures.length === 1;
   const words = failureRunWords(failures);
   const folds = !alone || sandboxRefusal === null;
@@ -104,7 +104,7 @@ export function FailureCard(props: {
         </div>
         {alone ? null : (
           <CollapsibleContent>
-            <FailureList failures={failures} openedByFind={openedByFind} />
+            <FailureList failures={failures} find={find} />
           </CollapsibleContent>
         )}
       </div>

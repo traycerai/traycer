@@ -1,6 +1,7 @@
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
 import {
+  type CardFind,
   useCardFind,
   useOpenedByFind,
 } from "@/stores/chats/chat-find-force-store-context";
@@ -12,7 +13,8 @@ import {
 export function useFailuresOpen(firstErrorId: string): {
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
-  readonly openedByFind: boolean;
+  /** How find holds the run open, for the row its match is in. */
+  readonly find: CardFind | null;
 } {
   const unitId = chatFindSegmentUnitId(firstErrorId);
   const find = useCardFind(unitId);
@@ -20,5 +22,5 @@ export function useFailuresOpen(firstErrorId: string): {
     find,
     useCourierDisclosure(`courier-failures:${firstErrorId}`),
   );
-  return { open, setOpen, openedByFind: find?.forcedOpen === true };
+  return { open, setOpen, find };
 }

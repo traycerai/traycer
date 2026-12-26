@@ -252,6 +252,14 @@ function isRequestItem(segment: MessageSegment): boolean {
   }
 }
 
+/**
+ * Whether `segment` has no time of its own: a line, or routing's notice that
+ * its error's card says, whichever of the two the host wrote last.
+ */
+function endsNoRun(segment: MessageSegment, row: ChatMessage): boolean {
+  return isCourierLine(segment) || segment.id === row.routingSettledNoticeId;
+}
+
 /** Whether the row is a post's line alone, with no bubble to hold a time. */
 export function isBarePost(segment: MessageSegment): boolean {
   return (
@@ -504,8 +512,7 @@ function walkTurn(
   }
   const run = walk.run;
   for (const segment of message.segments) {
-    // A line has no time and ends no run.
-    if (isCourierLine(segment)) continue;
+    if (endsNoRun(segment, message)) continue;
     const at = courierItemTime(segment, floor);
     floor = at;
     if (drawn?.has(segment) === false) continue;

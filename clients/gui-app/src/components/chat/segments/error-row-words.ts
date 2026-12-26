@@ -117,7 +117,7 @@ export function failureWords({
       ? unknownPayerFrozenRefusalCopy(refusal)
       : refusal;
     return {
-      title: withoutPeriod(headline),
+      title: headline,
       broke: false,
       detail:
         hostDetail === null ? description : `${description}\n${hostDetail}`,
@@ -129,12 +129,8 @@ export function failureWords({
   );
   const named = presentation === "interrupted" && headline !== null;
   return {
-    title: withoutPeriod(named ? headline : BOT_COULD_NOT_REPLY),
+    title: named ? headline : BOT_COULD_NOT_REPLY,
     broke: !named,
     detail: visibleErrorMessage(code, message),
   };
-}
-
-function withoutPeriod(sentence: string): string {
-  return sentence.replace(/\.$/, "");
 }

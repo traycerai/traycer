@@ -132,13 +132,19 @@ export function joinFailuresAcrossRows(
   return joinedAny ? joined : rows;
 }
 
-/** The error an ended turn's row draws first or last, if that is one. */
+/**
+ * The error that failed an ended turn, where its row draws that first or last.
+ * Any other error stands alone: a send that never became a turn, or a notice
+ * beside the failure. In a run it would take the place of the turn to recover.
+ */
 function failureAt(row: ChatMessage, index: 0 | -1): ErrorSegment | null {
   if (row.role !== "assistant" || row.runState !== null) return null;
   const segment = row.segments
     .filter(({ id }) => id !== row.routingSettledNoticeId)
     .at(index);
-  return segment?.kind === "error" ? segment : null;
+  return segment?.kind === "error" && segment.id === row.manualRungAnchorId
+    ? segment
+    : null;
 }
 
 function sameDay(earlier: ChatMessage, later: ChatMessage): boolean {
@@ -255,7 +261,8 @@ export function failureRunWords(
 ): FailureRunWords {
   const counts = new Map<string, { count: number; broke: boolean }>();
   for (const { error } of failures) {
-    const { title, broke } = failureWords(error);
+    const { title: sentence, broke } = failureWords(error);
+    const title = sentence.replace(/\.$/, "");
     const counted = counts.get(title);
     if (counted === undefined) counts.set(title, { count: 1, broke });
     else counted.count += 1;

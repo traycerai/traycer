@@ -64,7 +64,7 @@ function FailureLine(props: {
   readonly failures: ReadonlyArray<CourierFailure>;
 }): ReactNode {
   const { failures } = props;
-  const { open, setOpen, openedByFind } = useFailuresOpen(failures[0].error.id);
+  const { open, setOpen, find } = useFailuresOpen(failures[0].error.id);
   const { title, reasons, broke } = failureRunWords(failures);
   return (
     <Collapsible
@@ -95,7 +95,7 @@ function FailureLine(props: {
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent className="w-full">
-        <FailureList failures={failures} openedByFind={openedByFind} />
+        <FailureList failures={failures} find={find} />
       </CollapsibleContent>
     </Collapsible>
   );

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ChevronRight, Settings } from "lucide-react";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
@@ -15,6 +15,7 @@ import {
   type CourierFailure,
 } from "@/components/courier/courier-failures";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { useCourierDisclosureFrom } from "@/components/courier/use-courier-disclosure";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,
@@ -22,6 +23,10 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
+import {
+  type CardFind,
+  useOpenedByFind,
+} from "@/stores/chats/chat-find-force-store-context";
 
 /**
  * Turns that failed one after another, one short row each, oldest first: when,
@@ -29,10 +34,10 @@ import { cn } from "@/lib/utils";
  */
 export function FailureList(props: {
   readonly failures: ReadonlyArray<CourierFailure>;
-  /** A match inside opened the list, which can be in any of its rows. */
-  readonly openedByFind: boolean;
+  /** How find holds the list open, for the row its match is in. */
+  readonly find: CardFind | null;
 }): ReactNode {
-  const { failures, openedByFind } = props;
+  const { failures, find } = props;
   return (
     <ul
       data-testid="failure-list"
@@ -43,7 +48,7 @@ export function FailureList(props: {
           key={failure.error.id}
           failure={failure}
           alone={failures.length === 1}
-          openedByFind={openedByFind}
+          find={find}
         />
       ))}
     </ul>
@@ -53,21 +58,21 @@ export function FailureList(props: {
 function FailureListRow(props: {
   readonly failure: CourierFailure;
   readonly alone: boolean;
-  readonly openedByFind: boolean;
+  readonly find: CardFind | null;
 }): ReactNode {
-  const { failure, alone, openedByFind } = props;
+  const { failure, alone, find } = props;
   const { error, settled, at } = failure;
-  const [open, setOpen] = useState(alone);
-  // A match opens it as a press would, so it stays open after find.
-  const [foundBefore, setFoundBefore] = useState(false);
-  if (openedByFind !== foundBefore) {
-    setFoundBefore(openedByFind);
-    if (openedByFind) setOpen(true);
-  }
+  // Routing's own account of the turn is what a settled one is found by.
+  const unitId = chatFindSegmentUnitId(
+    settled === null ? error.id : settled.id,
+  );
+  const [open, setOpen] = useOpenedByFind(
+    find?.activeUnitId === unitId ? find : null,
+    useCourierDisclosureFrom(`courier-failure:${error.id}`, alone),
+  );
   const timesShown = useTimestampsShown();
   const { title, broke, detail } = failureWords(error);
   const tried = settled === null ? null : accountsTriedText(settled);
-  // Routing's own account of the turn is what a settled one is found by.
   const names = settled === null && title.length > 0;
   return (
     <li>
@@ -76,11 +81,7 @@ function FailureListRow(props: {
         onOpenChange={setOpen}
         className="group/failure flex flex-col"
       >
-        <div
-          data-chat-find-unit={
-            settled === null ? chatFindSegmentUnitId(error.id) : undefined
-          }
-        >
+        <div data-chat-find-unit={settled === null ? unitId : undefined}>
           <div className="flex min-h-8 items-center gap-1 pr-1.5 pl-2">
             <CollapsibleTrigger
               variant="quiet"

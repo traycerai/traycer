@@ -103,6 +103,12 @@ describe("joinFailuresAcrossRows", () => {
   });
 
   const two = rateLimitedRows(1, [0, 14]);
+  /** A send that failed before any turn took it, as its event is projected. */
+  const failedSend = {
+    ...failedRowAt(9, 20, brokenTurn(9)),
+    turnId: undefined,
+    manualRungAnchorId: undefined,
+  };
   it.each([
     {
       name: "a message between them",
@@ -115,6 +121,11 @@ describe("joinFailuresAcrossRows", () => {
       adjacent: whole,
     },
     { name: "rows not loaded", rows: two, adjacent: () => false },
+    {
+      name: "a send that failed",
+      rows: [two[0], failedSend],
+      adjacent: whole,
+    },
     {
       name: "a turn that still runs",
       rows: [two[0], { ...two[1], runState: "running" as const }],
