@@ -233,6 +233,29 @@ describe("chat selection edge scrolling", () => {
     expect(onReaderGesture).toHaveBeenCalled();
   });
 
+  it("keeps horizontal-only code selections eligible with computed overflow-y auto", () => {
+    const codeContainer = document.createElement("div");
+    codeContainer.style.overflowX = "auto";
+    // Model the browser's computed overflow-y for an overflow-x:auto container.
+    codeContainer.style.overflowY = "auto";
+    Object.defineProperties(codeContainer, {
+      clientHeight: { value: 80 },
+      scrollHeight: { value: 80 },
+      clientWidth: { value: 200 },
+      scrollWidth: { value: 400 },
+    });
+    codeContainer.append(paragraph);
+    node.append(codeContainer);
+    selection.setBaseAndExtent(text, 0, text, 5);
+
+    dragTo(320);
+    expect(node.scrollTop).toBe(412);
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(0);
+    expect(selection.focusOffset).toBe(10);
+    expect(onReaderGesture).toHaveBeenCalled();
+  });
+
   it("ignores collapsed and foreign selections", () => {
     selection.collapse(text, 0);
     dragTo(320);

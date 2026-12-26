@@ -108,7 +108,11 @@ export function watchChatSelectionAutoScroll(
       element = element.parentElement
     ) {
       const { overflowY } = getComputedStyle(element);
-      if (overflowY === "auto" || overflowY === "scroll") return;
+      if (
+        (overflowY === "auto" || overflowY === "scroll") &&
+        element.scrollHeight > element.clientHeight
+      )
+        return;
     }
     pointer = event;
     lastScrollTop = node.scrollTop;
