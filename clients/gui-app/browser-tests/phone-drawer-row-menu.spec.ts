@@ -15,6 +15,7 @@ const TRIGGER_ID = `switcher-more-${TASK_ID}`;
 async function openDrawer(
   page: Page,
   installedApp: boolean,
+  hostActions: boolean,
 ): Promise<{
   readonly drawer: Locator;
   readonly row: Locator;
@@ -23,7 +24,7 @@ async function openDrawer(
   await page.clock.install();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(
-    `${fixture("phone-drawer")}?${installedApp ? "app=1&" : ""}history=1`,
+    `${fixture("phone-drawer")}?${installedApp ? "app=1&" : ""}history=1${hostActions ? "&host=1" : ""}`,
   );
   await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
   const drawer = page.getByTestId("mobile-nav-drawer");
@@ -116,6 +117,38 @@ async function proveHoldOpensMenu(page: Page, row: Locator): Promise<void> {
   await expect(page.getByRole("menu")).toHaveCount(0);
 }
 
+async function openTaskMenuByHold(
+  page: Page,
+  drawer: Locator,
+  epicId: string,
+  title: string,
+): Promise<{
+  readonly row: Locator;
+  readonly trigger: Locator;
+  readonly menu: Locator;
+}> {
+  const row = drawer.getByTestId(ROW_ID).filter({ hasText: title });
+  const trigger = drawer.getByTestId(`switcher-more-${epicId}`);
+  const cdp = await touchStartAt(page, [{ ...(await rowPoint(row)), id: 1 }]);
+  await page.clock.fastForward(700);
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  await endTouch(cdp);
+  return { row, trigger, menu };
+}
+
+async function menuEntryNames(menu: Locator): Promise<string[]> {
+  return menu
+    .locator('[role="menuitem"], [role="menuitemradio"]')
+    .evaluateAll((entries) =>
+      entries.map((entry) =>
+        entry instanceof HTMLElement
+          ? (entry.innerText.split("\n")[0]?.trim() ?? "")
+          : "",
+      ),
+    );
+}
+
 test.describe("phone drawer task row menu", () => {
   test.use({
     viewport: { width: 390, height: 844 },
@@ -129,7 +162,7 @@ test.describe("phone drawer task row menu", () => {
     test(`${surface}: a hold opens the menu and lifting opens no task`, async ({
       page,
     }) => {
-      const { row, drawer } = await openDrawer(page, installedApp);
+      const { row, drawer } = await openDrawer(page, installedApp, false);
       const before = await tabsState(page);
       const cdp = await touchStartAt(page, [
         { ...(await rowPoint(row)), id: 1 },
@@ -142,10 +175,33 @@ test.describe("phone drawer task row menu", () => {
       expect(await tabsState(page)).toEqual(before);
     });
 
+    test(`${surface}: a held task menu has the complete action order`, async ({
+      page,
+    }) => {
+      await openDrawer(page, installedApp, true);
+      const { menu } = await openTaskMenuByHold(
+        page,
+        page.getByTestId("mobile-nav-drawer"),
+        "fixture-history-3",
+        "Recent 1 · Delta migration",
+      );
+      expect(await menuEntryNames(menu)).toEqual([
+        "Rename",
+        "Pin",
+        "Move to…",
+        "Task",
+        "Factory",
+        "Labels",
+        "Open in Background",
+        "Sweep Worktrees…",
+        "Delete",
+      ]);
+    });
+
     test(`${surface}: a real scroll before the hold opens neither menu nor task`, async ({
       page,
     }) => {
-      const { row, drawer } = await openDrawer(page, installedApp);
+      const { row, drawer } = await openDrawer(page, installedApp, false);
       await proveHoldOpensMenu(page, row);
       const before = await tabsState(page);
       const point = await rowPoint(row);
@@ -165,7 +221,7 @@ test.describe("phone drawer task row menu", () => {
     test(`${surface}: a real pull to refresh before the hold opens neither menu nor task`, async ({
       page,
     }) => {
-      const { row, drawer } = await openDrawer(page, installedApp);
+      const { row, drawer } = await openDrawer(page, installedApp, false);
       await proveHoldOpensMenu(page, row);
       const before = await tabsState(page);
       const scroller = drawer.getByTestId("mobile-nav-task-scroller");
@@ -196,7 +252,7 @@ test.describe("phone drawer task row menu", () => {
     });
 
     test(`${surface}: a second finger cancels the hold`, async ({ page }) => {
-      const { row, drawer } = await openDrawer(page, installedApp);
+      const { row, drawer } = await openDrawer(page, installedApp, false);
       await proveHoldOpensMenu(page, row);
       const before = await tabsState(page);
       const point = await rowPoint(row);
@@ -218,7 +274,7 @@ test.describe("phone drawer task row menu", () => {
     test(`${surface}: dragging the open menu's finger down does not pull to refresh`, async ({
       page,
     }) => {
-      const { row, drawer } = await openDrawer(page, installedApp);
+      const { row, drawer } = await openDrawer(page, installedApp, false);
       const point = await rowPoint(row);
       const cdp = await touchStartAt(page, [{ ...point, id: 1 }]);
       await page.clock.fastForward(700);
@@ -239,7 +295,7 @@ test.describe("phone drawer task row menu", () => {
       test("installed app: dragging the drawer closed before the hold opens neither menu nor task", async ({
         page,
       }) => {
-        const { row, drawer } = await openDrawer(page, true);
+        const { row, drawer } = await openDrawer(page, true, false);
         await proveHoldOpensMenu(page, row);
         const before = await tabsState(page);
         const rowCenter = await rowPoint(row);
@@ -261,7 +317,7 @@ test.describe("phone drawer task row menu", () => {
       test("installed app: dragging the open menu's finger left does not close the drawer", async ({
         page,
       }) => {
-        const { row, drawer } = await openDrawer(page, true);
+        const { row, drawer } = await openDrawer(page, true, false);
         const before = await tabsState(page);
         const rowCenter = await rowPoint(row);
         const start = { x: 270, y: rowCenter.y };
@@ -284,7 +340,7 @@ test.describe("phone drawer task row menu", () => {
       test("installed app: dragging from Sort still moves the drawer", async ({
         page,
       }) => {
-        const { drawer } = await openDrawer(page, true);
+        const { drawer } = await openDrawer(page, true, false);
         const sortButton = drawer.getByRole("button", { name: /^Sort:/u });
         const box = await sortButton.boundingBox();
         if (box === null) throw new Error("Sort button has no box");
@@ -335,7 +391,7 @@ test.describe("phone drawer task row menu", () => {
       test("installed app: a cancelled hold leaves the row to the next drag", async ({
         page,
       }) => {
-        const { drawer, row } = await openDrawer(page, true);
+        const { drawer, row } = await openDrawer(page, true, false);
         const point = await rowPoint(row);
         const cdp = await touchStartAt(page, [{ ...point, id: 1 }]);
         await page.clock.fastForward(700);
@@ -368,31 +424,89 @@ test.describe("phone drawer task row menu", () => {
         await endTouch(touch);
       });
 
-      test("installed app: an assistant row has no leading menu divider", async ({
+      test("installed app: Rename saves, and Sweep and Delete can be cancelled, with focus back on the row", async ({
+        page,
+      }) => {
+        const { drawer } = await openDrawer(page, true, true);
+        const taskId = "fixture-history-3";
+        let title = "Recent 1 · Delta migration";
+
+        let held = await openTaskMenuByHold(page, drawer, taskId, title);
+        await held.menu.getByRole("menuitem", { name: "Rename" }).tap();
+        const renameInput = page.getByTestId(`switcher-rename-input-${taskId}`);
+        await expect(renameInput).toBeVisible();
+        title = "Renamed from phone";
+        await renameInput.fill(title);
+        await page.getByTestId(`switcher-rename-save-${taskId}`).tap();
+        const renamedRow = drawer
+          .getByTestId(ROW_ID)
+          .filter({ hasText: title });
+        await expect(renamedRow).toBeVisible();
+        await expect(held.trigger).toBeFocused();
+
+        held = await openTaskMenuByHold(page, drawer, taskId, title);
+        await held.menu
+          .getByRole("menuitem", { name: "Sweep Worktrees…" })
+          .tap();
+        await expect(page.getByTestId("sweep-worktrees-dialog")).toBeVisible();
+        await page.getByTestId("sweep-worktrees-cancel").tap();
+        await expect(page.getByTestId("sweep-worktrees-dialog")).toHaveCount(0);
+        await expect(held.trigger).toBeFocused();
+
+        held = await openTaskMenuByHold(page, drawer, taskId, title);
+        await held.menu.getByRole("menuitem", { name: "Delete" }).tap();
+        const dialog = page.getByRole("alertdialog");
+        await expect(dialog).toBeVisible();
+        await dialog.getByRole("button", { name: "Cancel" }).tap();
+        await expect(dialog).toHaveCount(0);
+        await expect(held.trigger).toBeFocused();
+        await expect(drawer).toBeInViewport();
+      });
+
+      test("installed app: Pin and Unpin move the task in the drawn list", async ({
+        page,
+      }) => {
+        const { drawer } = await openDrawer(page, true, true);
+        const rows = drawer.getByTestId(ROW_ID);
+        const taskId = "fixture-history-6";
+        const title = "Recent 4 · Launch notes";
+        await expect(rows.nth(6)).toContainText(title);
+        await expect(drawer.getByTestId("mobile-nav-task-pin")).toHaveCount(3);
+
+        let held = await openTaskMenuByHold(page, drawer, taskId, title);
+        await held.menu.getByRole("menuitem", { name: "Pin" }).tap();
+        await expect(rows.nth(3)).toContainText(title);
+        await expect(drawer.getByTestId("mobile-nav-task-pin")).toHaveCount(4);
+
+        held = await openTaskMenuByHold(page, drawer, taskId, title);
+        await held.menu.getByRole("menuitem", { name: "Unpin" }).tap();
+        await expect(rows.nth(6)).toContainText(title);
+        await expect(drawer.getByTestId("mobile-nav-task-pin")).toHaveCount(3);
+      });
+
+      test("installed app: a phase row has Delete alone and no menu divider", async ({
         page,
       }) => {
         await page.clock.install();
         await page.setViewportSize({ width: 390, height: 844 });
-        await page.goto(
-          `${fixture("phone-drawer")}?app=1&history=1&assistant=1`,
-        );
+        await page.goto(`${fixture("phone-drawer")}?app=1&history=1&phase=1`);
         await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
         const drawer = page.getByTestId("mobile-nav-drawer");
-        const assistantRow = drawer
+        const phaseRow = drawer
           .getByTestId(ROW_ID)
-          .filter({ hasText: "Assistant task" });
-        await expect(assistantRow).toBeVisible();
-        const assistantPoint = await rowPoint(assistantRow);
-        const cdp = await touchStartAt(page, [{ ...assistantPoint, id: 1 }]);
+          .filter({ hasText: "Phase row" });
+        await expect(phaseRow).toBeVisible();
+        const phasePoint = await rowPoint(phaseRow);
+        const cdp = await touchStartAt(page, [{ ...phasePoint, id: 1 }]);
         await page.clock.fastForward(700);
-        const assistantMenu = page.getByRole("menu");
-        await expect(assistantMenu.getByRole("menuitem")).toHaveCount(1);
+        const phaseMenu = page.getByRole("menu");
+        await expect(phaseMenu.getByRole("menuitem")).toHaveCount(1);
         await expect(
-          assistantMenu.getByRole("menuitem", { name: "Open in Background" }),
+          phaseMenu.getByRole("menuitem", { name: "Delete" }),
         ).toBeVisible();
-        await expect(assistantMenu.getByRole("menuitemradio")).toHaveCount(0);
+        await expect(phaseMenu.getByRole("menuitemradio")).toHaveCount(0);
         await expect(
-          assistantMenu.locator('[role="separator"]:visible'),
+          phaseMenu.locator('[role="separator"]:visible'),
         ).toHaveCount(0);
         await endTouch(cdp);
       });

@@ -2,7 +2,7 @@
 // migrations that read it, and loading it first is what lets the Vite dev
 // server evaluate them in order.
 import "@/lib/persist/preference-storage";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -16,8 +16,14 @@ import { LazyMotion, domMax } from "motion/react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import {
+  buildConnectionManifest,
+  SERVES_EVERY_INSTALLED_MAJOR,
+} from "@traycer/protocol/framework";
 import type { HostNotificationsCloudFeedRowV17 } from "@traycer/protocol/host/notifications/contracts";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
@@ -27,6 +33,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
+  useHostBinding,
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
@@ -44,6 +51,10 @@ import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import {
   PHONE_HISTORY_TASK_COUNT,
   phoneHistoryTaskId,
+  phoneHistoryTaskTitle,
+  phoneDrawerTasksPage,
+  setPhoneDrawerPin,
+  setPhoneDrawerTitle,
   seedLocalHomeTasks,
   seedPhoneDrawerBots,
   seedPhoneDrawerHistory,
@@ -52,6 +63,12 @@ import { feedRowInChat } from "./side-tab-strip-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import { historyWorktree } from "./history-worktree";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
+import {
+  directHistoryGrant,
+  taskContextsAt14,
+} from "@/lib/history-composition/test-support/history-wire-fixtures";
 
 /**
  * THE PHONE'S DRAWER (`MobileNavDrawer`), open over the real stores.
@@ -66,7 +83,8 @@ import { createPageQueryClient } from "./page-query-client";
  * on two and failed is a local-only task, marked "Not synced". `?bots=1`, with
  * `?history=1`, gives two of the listed tasks live bots and a thread
  * (`seedPhoneDrawerBots`), which nest under their rows once "Show bots and
- * threads" is ticked.
+ * threads" is ticked. `?phase=1` adds a phase row for its menu; `?host=1`
+ * enables host-backed task menu actions for the phone row-menu fixture.
  */
 declare global {
   interface Window {
@@ -77,6 +95,7 @@ declare global {
 }
 
 const params = new URLSearchParams(window.location.search);
+const HOST_ACTIONS = params.get("host") === "1";
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-workstation",
@@ -105,6 +124,21 @@ const runnerHost = new MockRunnerHost({
 const WINDOWS_BRIDGE = { bridge: null, hasHydrated: true } as const;
 
 const queryClient = createPageQueryClient();
+if (HOST_ACTIONS) {
+  recordNegotiatedHostManifest(
+    LOCAL_HOST.hostId,
+    buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+  );
+  for (let index = 0; index < PHONE_HISTORY_TASK_COUNT; index += 1) {
+    queryClient.setQueryData(
+      taskMoveQueryKeys.move(
+        FIXTURE_ORGANIZATION_OWNER_ID,
+        phoneHistoryTaskId(index),
+      ),
+      { kind: "move", move: null, startsAllowed: true },
+    );
+  }
+}
 queryClient.getQueryCache().subscribe(() => {
   for (const query of queryClient
     .getQueryCache()
@@ -146,7 +180,63 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         complete: true,
         copyDelta: null,
       }),
-      "epic.getTaskContexts": () => ({ tasks: {} }),
+      "epic.getTaskContexts": (request) =>
+        HOST_ACTIONS
+          ? taskContextsAt14(
+              request.taskIds,
+              request.taskIds.map((id) => {
+                const index = Number(id.slice("fixture-history-".length));
+                return {
+                  kind: "cloud-found",
+                  taskId: id,
+                  title: phoneHistoryTaskTitle(index),
+                  grant: directHistoryGrant(
+                    "owner",
+                    FIXTURE_ORGANIZATION_OWNER_ID,
+                  ),
+                  pinned: index < 3,
+                  recentAt: Date.now(),
+                };
+              }),
+            )
+          : { tasks: {} },
+      ...(HOST_ACTIONS
+        ? {
+            "epic.setPinned": (request) => {
+              setPhoneDrawerPin(request.epicId, request.pinned);
+              return { pinned: request.pinned, home: "cloud" as const };
+            },
+            "epic.updateTitle": (request) => {
+              const delta = request.epicDelta;
+              if (delta !== null && delta.title !== undefined)
+                setPhoneDrawerTitle(delta.id, delta.title);
+              return { updated: true };
+            },
+            "epic.listTasks": (request) =>
+              phoneDrawerTasksPage(request.cursor, request.limit),
+            "worktree.listAllForHost": () => ({
+              worktrees: [
+                historyWorktree(
+                  {
+                    epicId: phoneHistoryTaskId(3),
+                    title: phoneHistoryTaskTitle(3),
+                    repo: "app",
+                  },
+                  0,
+                ),
+                historyWorktree(
+                  {
+                    epicId: phoneHistoryTaskId(6),
+                    title: phoneHistoryTaskTitle(6),
+                    repo: "app",
+                  },
+                  1,
+                ),
+              ],
+              nextCursor: null,
+            }),
+          }
+        : {}),
     },
   });
 
@@ -172,10 +262,8 @@ if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
     accountId: FIXTURE_ORGANIZATION_OWNER_ID,
     hostIds: [LOCAL_HOST.hostId],
     pageSize: HISTORY_PARAM === "all" ? PHONE_HISTORY_TASK_COUNT : 20,
-    assistantTaskOwnerId:
-      params.get("assistant") === "1"
-        ? FIXTURE_ORGANIZATION_OWNER_ID
-        : undefined,
+    includePhase: params.get("phase") === "1",
+    taskRole: HOST_ACTIONS ? "owner" : "editor",
   });
 }
 if (params.get("theme") === "dark")
@@ -281,11 +369,28 @@ function DrawerScene(): ReactNode {
       <MobileNavDrawer />
     </>
   );
-  return params.get("assistant") === "1" ? (
-    page
-  ) : (
-    <FixtureOrganizationContext>{page}</FixtureOrganizationContext>
-  );
+  const scene = <FixtureOrganizationContext>{page}</FixtureOrganizationContext>;
+  return HOST_ACTIONS ? <SignedInClient>{scene}</SignedInClient> : scene;
+}
+
+function SignedInClient(props: { readonly children: ReactNode }): ReactNode {
+  const binding = useHostBinding();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready || binding === null) return;
+    const unsubscribe = binding.hostClient.onChange(() => setReady(true));
+    binding.hostClient.setRequestContext(
+      createRendererContextFixture({
+        identity: {
+          userId: FIXTURE_ORGANIZATION_OWNER_ID,
+          username: "sample.person",
+          providerHandle: null,
+        },
+      }),
+    );
+    return unsubscribe;
+  }, [binding, ready]);
+  return ready ? props.children : null;
 }
 
 function buildRouter() {
