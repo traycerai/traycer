@@ -1,3 +1,4 @@
+import { createElement } from "react";
 import { toast } from "sonner";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -7,7 +8,10 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { InterviewAnswerability } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import type { RestoreResultEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
+import {
+  RESTORE_REASON_PATH_MOVED,
+  type RestoreResultEntry,
+} from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import type { AuthProfile } from "@/stores/auth/auth-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -35,6 +39,7 @@ import type {
   PendingInterviewView,
   UnanswerableInterviewView,
 } from "./chat-tile-types";
+import { RestoreMovedPathsDescription } from "./restore-moved-paths-description";
 
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -523,8 +528,16 @@ export function showRestoreResultToast(
     toast.success(title);
     return;
   }
+  const movedPaths = results.flatMap((result) =>
+    result.reason === RESTORE_REASON_PATH_MOVED ? [result.filePath] : [],
+  );
   const options = {
-    description: "Some files were skipped or failed.",
+    description:
+      movedPaths.length === 0
+        ? "Some files were skipped or failed."
+        : createElement(RestoreMovedPathsDescription, {
+            filePaths: movedPaths,
+          }),
     action: {
       label: "Show details",
       onClick: () => {
@@ -539,6 +552,10 @@ export function showRestoreResultToast(
       code: null,
       source: "File restore",
     });
+    return;
+  }
+  if (movedPaths.length > 0) {
+    toast.warning(title, options);
     return;
   }
   toast.success(title, options);
@@ -570,11 +587,17 @@ function restoreResultDetails(
     result.status === "restored"
       ? []
       : [
-          `${result.status}: ${result.filePath}${result.reason === null ? "" : ` (${result.reason})`}`,
+          `${result.status}: ${result.filePath}${result.reason === null ? "" : ` (${restoreReasonCopy(result.reason)})`}`,
         ],
   );
   if (details.length === 0) return null;
   return details.join("\n");
+}
+
+function restoreReasonCopy(reason: string): string {
+  return reason === RESTORE_REASON_PATH_MOVED
+    ? "this path now leads to a different file than the one that was edited"
+    : reason;
 }
 
 export function userMessageSenderForProfile(

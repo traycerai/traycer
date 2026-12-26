@@ -1,3 +1,5 @@
+import * as slackPage from "@/components/task-bots/bot-channels/__tests__/slack-page-mock";
+import { EnvironmentListRecoveryContext } from "@/hooks/environment/use-environment-list-query";
 import {
   host,
   PUSH_SCHEMA,
@@ -20,7 +22,7 @@ import {
   SENTRY_NEW_ISSUE_DESCRIPTOR,
   formSaveButton,
 } from "./bot-settings-dialog-trigger-support";
-import { useEffect, type ReactNode } from "react";
+import { use, useEffect, type ReactNode } from "react";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -179,6 +181,33 @@ function SettingsBridge() {
   }, [modal]);
   return null;
 }
+
+it("withdraws the retained Slack row’s environment reads on empty Triggers", async () => {
+  const usePage = slackPage.useSlackPage;
+  const recovery = vi.fn<(allowed: boolean) => void>();
+  const page = vi
+    .spyOn(slackPage, "useSlackPage")
+    .mockImplementation(function useObservedPage() {
+      recovery(use(EnvironmentListRecoveryContext));
+      return usePage();
+    });
+  onTestFinished(() => {
+    page.mockRestore();
+  });
+  const server = createServer({
+    channels: [DISABLED_SLACK],
+    descriptors: [],
+    bindings: [],
+  });
+  openDialogAtTab(server, OWNER_ID, false, "channels");
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() => expect(recovery).toHaveBeenLastCalledWith(true));
+  await userEvent.click(within(dialog).getByRole("tab", { name: "Triggers" }));
+  expect(
+    within(dialog).queryByRole("list", { name: "Event triggers" }),
+  ).toBeNull();
+  expect(recovery).toHaveBeenLastCalledWith(false);
+});
 
 it.each([
   { section: "Channels", service: "Slack", press: "Add to Slack" },
