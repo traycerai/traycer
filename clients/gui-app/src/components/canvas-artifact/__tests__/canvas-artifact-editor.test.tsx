@@ -3234,12 +3234,14 @@ describe("an expanded canvas is the same editor the tile rendered", () => {
       const dialog = expandCanvas();
 
       act(() =>
-        store.peer.last.cursor({
-          page: "page-1",
-          x: 10,
-          y: 20,
-          user: { name: "Grace", color: "#aabbcc" },
-        }),
+        store.peer.last.cursors([
+          {
+            page: "page-1",
+            x: 10,
+            y: 20,
+            user: { name: "Grace", color: "#aabbcc" },
+          },
+        ]),
       );
 
       expect(within(dialog).getByText("Grace")).toBeTruthy();

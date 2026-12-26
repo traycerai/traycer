@@ -486,6 +486,17 @@ describe("a change to one item", () => {
     dragTo(90, 670);
     expect(first.style.transform).toBe("translate(90px,670px)");
     expect(partsDrawn()).toEqual(["note:first"]);
+
+    // A drag from the reader's own other window is shown too: of what is
+    // theirs, only the pointer is left out.
+    act(() =>
+      store.peer.last.drag({
+        page: "page-1",
+        user: { name: "Ada", color: "#112233" },
+        items: [{ kind: "note", id: "first", x: 120, y: 700 }],
+      }),
+    );
+    expect(first.style.transform).toBe("translate(120px,700px)");
   });
 
   it("draws only the note that is picked", () => {
