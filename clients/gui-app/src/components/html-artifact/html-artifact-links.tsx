@@ -34,6 +34,7 @@ import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
 import { classifyHref } from "@/markdown/links/classify-href";
 import { resolveArtifactRelativeLinkPath } from "@/markdown/links/resolve-artifact-relative-link";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { HtmlArtifactLinkContext } from "./html-artifact-link-context";
 
 /**
@@ -250,6 +251,10 @@ function authoredTreeLinkFor(link: SandboxArtifactLink): {
 /**
  * Gives frames in an open task tab a way to open links within its artifact
  * tree. Indexed destinations follow the task session's serving peer.
+ *
+ * The wrapper is chosen by the retained session: another component here would
+ * remount the frame, and reload its page, each time the index is withheld and
+ * given back. A link still opens only through the active one.
  */
 export function HtmlArtifactLinks(props: {
   readonly epicId: string;
@@ -267,8 +272,9 @@ export function HtmlArtifactLinks(props: {
   const tileHost = use(TabHostContext);
   const epicHandle = useMaybeOpenEpicHandle();
   const source = useIndexArtifactPathSource();
+  const onLane = useArtifactIndexDisplaySession() !== null;
   if (props.viewTabId === null || epicHandle === null) return props.children;
-  if (source !== null) {
+  if (onLane) {
     return (
       <IndexedTreeLinks
         epicId={props.epicId}
@@ -345,7 +351,7 @@ function indexedLinkTarget(
 interface IndexedLinkView {
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly source: IndexArtifactPathSource;
+  readonly source: IndexArtifactPathSource | null;
   readonly pagePlacement: PagePlacement | null;
   pending: AbortController | null;
 }
@@ -359,7 +365,8 @@ function IndexedTreeLinks({
 }: {
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly source: IndexArtifactPathSource;
+  /** `null` while the index is withheld. */
+  readonly source: IndexArtifactPathSource | null;
   readonly pagePlacement: PagePlacement | null;
   readonly children: ReactNode;
 }) {
@@ -400,10 +407,15 @@ function IndexedTreeLinks({
       view.pending?.abort();
       view.pending = null;
       const target = indexedLinkTarget(link, epicId, pagePlacement);
+      if (target !== null && source === null) {
+        toast("Loading artifacts…");
+        return;
+      }
       // A relative link from a page no longer where its artifact is would
       // name the wrong place.
       if (
         target === null ||
+        source === null ||
         target.placement?.holds() === false ||
         source.session.epicId !== epicId
       ) {

@@ -30,7 +30,10 @@ import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { appLogger } from "@/lib/logger";
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type {
   ArtifactIndexTreeRow,
   ArtifactIndexTreeStart,
@@ -40,7 +43,7 @@ import {
   useArtifactIndexTree,
   type ArtifactIndexTree,
 } from "@/stores/epics/artifact-index/use-artifact-index-tree";
-import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 interface ArtifactChildIndexProps {
   readonly epicId: string;
@@ -74,10 +77,11 @@ const BODY_SCROLL_SELECTOR = "[data-artifact-body-scroll]";
  * "the children are the page". Renders nothing when the artifact has no
  * children. Each row mirrors the sidebar's node identity (canonical kind icon +
  * color, status dot for status-bearing kinds) and is navigation-only: clicking
- * opens the child as a preview tile in the same tab.
+ * opens the child as a preview tile in the same tab. While the index is
+ * withheld the rows last read stay, and open and drag nothing.
  */
 export function ArtifactChildIndex(props: ArtifactChildIndexProps) {
-  const session = useArtifactIndexSession();
+  const session = useArtifactIndexDisplaySession();
   if (session === null) return <ProjectedChildIndex {...props} />;
   return <IndexedChildIndex {...props} session={session} />;
 }
@@ -137,6 +141,7 @@ function ChildIndexRow(props: {
         title: treeNode.title,
         status: treeNode.status,
       }}
+      openable
     />
   );
 }
@@ -154,9 +159,13 @@ function getSkippedChildRowReason(
  * Where the child index's tree starts: the parent's own level, laid out at
  * its pinned row's child count until the lane states the level's total.
  */
-function useChildIndexStart(parentId: string): ArtifactIndexTreeStart {
-  const pin = useArtifactPin(parentId, "row");
-  const rowCount = pin?.state === "live" ? pin.row.childCount : 0;
+function useChildIndexStart(
+  session: ArtifactIndexSession,
+  parentId: string,
+): ArtifactIndexTreeStart {
+  const pin = useArtifactPinOn(session, parentId, "row");
+  const answer = pin?.state === "pending" ? pin.previous : pin;
+  const rowCount = answer?.state === "live" ? answer.row.childCount : 0;
   return useMemo(
     () => ({ position: { kind: "artifact", artifactId: parentId }, rowCount }),
     [parentId, rowCount],
@@ -179,7 +188,7 @@ function IndexedChildIndex(
     () => new Set(),
   );
   const writes = useEpicStore((state) => state.indexWrites);
-  const start = useChildIndexStart(parentId);
+  const start = useChildIndexStart(session, parentId);
   const tree = useArtifactIndexTree(
     session,
     { sort: UPDATED_DESC, expanded, writes },
@@ -273,6 +282,7 @@ function IndexedChildRow(
   },
 ) {
   const { row } = props;
+  const openable = useArtifactIndexSession() !== null;
   if (row.kind === "folder")
     return <ChildFolderRow row={row} onToggle={props.onToggle} />;
   if (row.kind !== "artifact")
@@ -289,6 +299,7 @@ function IndexedChildRow(
         title: artifact.title,
         status: indexArtifactStatus(artifact),
       }}
+      openable={openable}
     />
   );
 }
@@ -333,8 +344,10 @@ function ChildArtifactLink(props: {
   readonly viewTabId: string;
   readonly hostId: string;
   readonly artifact: ChildArtifact;
+  /** Whether the row may open or be dragged now. */
+  readonly openable: boolean;
 }) {
-  const { epicId, viewTabId, hostId, artifact } = props;
+  const { epicId, viewTabId, hostId, artifact, openable } = props;
   const { id, kind, title } = artifact;
   const { openTile } = useEpicTileNavigation();
   const {
@@ -348,7 +361,7 @@ function ChildArtifactLink(props: {
     viewTabId,
     identity:
       title.length === 0 ? null : { id, type: kind, name: title, hostId },
-    enabled: title.length > 0,
+    enabled: openable && title.length > 0,
   });
   // dnd-kit reads a drag's data from its mounted source at the drop, so a
   // dragged row stays drawn for the gesture though it scrolls out of view.
@@ -356,6 +369,7 @@ function ChildArtifactLink(props: {
 
   const open = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
+      if (!openable) return;
       openTile(
         {
           node: makeOpenableNodeRef({
@@ -375,7 +389,7 @@ function ChildArtifactLink(props: {
         "user",
       );
     },
-    [kind, title, id, viewTabId, hostId, openTile],
+    [kind, title, id, viewTabId, hostId, openTile, openable],
   );
 
   return (
@@ -384,6 +398,7 @@ function ChildArtifactLink(props: {
       {...(isDraggable ? dragAttributes : undefined)}
       {...(isDraggable ? dragListeners : undefined)}
       type="button"
+      aria-disabled={!openable}
       onClick={open}
       onAuxClick={onMiddleClick(open)}
       data-testid={`artifact-child-index-row-${id}`}

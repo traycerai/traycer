@@ -386,8 +386,8 @@ export interface LaneSessionDriver {
   stateCallbacks(): EpicStateStreamCallbacks;
 }
 
-/** Serves the status and metadata lanes of an editor's paged task. */
-export function servePagedTask(
+/** An editor's paged task as its status lane states it, at `authorityEpoch`. */
+export function announcePagedTask(
   lanes: LaneSessionDriver,
   authorityEpoch: string,
 ): void {
@@ -406,6 +406,14 @@ export function servePagedTask(
     },
     true,
   );
+}
+
+/** Serves the status and metadata lanes of an editor's paged task. */
+export function servePagedTask(
+  lanes: LaneSessionDriver,
+  authorityEpoch: string,
+): void {
+  announcePagedTask(lanes, authorityEpoch);
 
   const state = lanes.stateCallbacks();
   state.onNegotiatedMajor?.(2);

@@ -32,12 +32,13 @@ export function makeTraycerReference(config: {
 }) {
   return function TraycerReference(props: TraycerReferenceProps) {
     const rawNodeId = config.idAttr === null ? undefined : props[config.idAttr];
-    const { onOpen, sameEpicNodeRef } = useTraycerReferenceOpenHandler({
-      epicId: props["data-epic-id"],
-      nodeId: typeof rawNodeId === "string" ? rawNodeId : undefined,
-      requiresNode: config.requiresNode,
-      nodeIsArtifact: config.refKind !== "epic",
-    });
+    const { onOpen, sameEpicNodeRef, withheld } =
+      useTraycerReferenceOpenHandler({
+        epicId: props["data-epic-id"],
+        nodeId: typeof rawNodeId === "string" ? rawNodeId : undefined,
+        requiresNode: config.requiresNode,
+        nodeIsArtifact: config.refKind !== "epic",
+      });
     return (
       <TraycerReferenceChip
         icon={config.icon}
@@ -45,6 +46,7 @@ export function makeTraycerReference(config: {
         refKind={config.refKind}
         onOpen={onOpen}
         sameEpicNodeRef={sameEpicNodeRef}
+        withheld={withheld}
         epicId={props["data-epic-id"]}
       >
         {props.children}

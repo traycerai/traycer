@@ -73,7 +73,11 @@ import {
   useHeldEpicArtifactBody,
   useOpenEpicId,
 } from "@/lib/epic-selectors";
-import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactPin,
+  useArtifactPinOn,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -650,11 +654,15 @@ function useOwnedDraftForBody(args: {
  * Whether the artifact has children. Where the task is read through the
  * index lane: while its pinned row counts any, or a move into it from this
  * device is in flight. A move out never empties it before an answer does:
- * the row counts a folder once, however many of its artifacts move. Else
- * from the projection.
+ * the row counts a folder once, however many of its artifacts move. While the
+ * pin waits, the row last answered counts. Else from the projection.
  */
 function useArtifactHasChildren(artifactId: string): boolean {
-  const view = useArtifactPin(artifactId, "row");
+  const view = useArtifactPinOn(
+    useArtifactIndexDisplaySession(),
+    artifactId,
+    "row",
+  );
   return useEpicStore((state) => {
     if (view === null) {
       return (
@@ -662,9 +670,10 @@ function useArtifactHasChildren(artifactId: string): boolean {
         state.tree.childrenByParent[artifactId].length > 0
       );
     }
-    if (view.state !== "live") return false;
+    const answer = view.state === "pending" ? view.previous : view;
+    if (answer?.state !== "live") return false;
     const movedIn = state.indexWrites.childDeltas.get(artifactId) ?? 0;
-    return view.row.childCount > 0 || movedIn > 0;
+    return answer.row.childCount > 0 || movedIn > 0;
   });
 }
 

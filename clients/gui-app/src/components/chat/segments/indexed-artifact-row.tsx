@@ -8,7 +8,7 @@ import {
 import type { ChatAttachmentScopeValue } from "@/components/chat/chat-attachment-scope-context";
 import { selectedHtmlVersion } from "@/hooks/epic/use-epic-html-artifact-version";
 import {
-  useIndexArtifactContent,
+  useDisplayedIndexArtifactContent,
   useIndexPagePlacement,
   type IndexArtifactContent,
   type PagePlacement,
@@ -26,6 +26,7 @@ import {
 } from "@/hooks/epic/use-index-served-head";
 import type { IndexPageMount } from "@/lib/artifacts/index-artifact-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type {
   ArtifactManifest,
   ArtifactReadSpan,
@@ -307,6 +308,7 @@ function cardView(input: {
   readonly source: ArtifactFrameSource | null;
   readonly latest: LatestPage | null;
   readonly pagePlacement: PagePlacement | null;
+  readonly openable: boolean;
 }): ArtifactRowView {
   const { content, pick, shown, source } = input;
   if (content?.state === "closed")
@@ -330,6 +332,7 @@ function cardView(input: {
     html: true,
     live: input.latest?.selection ?? null,
     pagePlacement: input.pagePlacement,
+    openable: input.openable,
   };
 }
 
@@ -339,7 +342,8 @@ function cardView(input: {
  * host, mounted where the current row places the artifact, and look nowhere
  * outside it. Latest is the head, mount folder and reader of one content pin
  * answer. An answer still to come, or one without content, is not evidence
- * that the capture's files are gone: only a read of one is.
+ * that the capture's files are gone: only a read of one is. While the index is
+ * withheld the card keeps the page it last showed, and opens nothing.
  */
 export function IndexedArtifactRow(props: {
   readonly toolCallId: string;
@@ -347,7 +351,8 @@ export function IndexedArtifactRow(props: {
   readonly scope: ChatAttachmentScopeValue;
 }) {
   const { stamp, scope } = props;
-  const content = useIndexArtifactContent(stamp.artifactId);
+  const content = useDisplayedIndexArtifactContent(stamp.artifactId);
+  const openable = useArtifactIndexSession() !== null;
   const stampedManifest = useStableManifest(stamp.manifest);
   const [missingManifest, setMissingManifest] =
     useState<ArtifactManifest | null>(null);
@@ -396,6 +401,7 @@ export function IndexedArtifactRow(props: {
     source,
     latest,
     pagePlacement,
+    openable,
   });
   // Only a Latest the card renders is kept through a gap: one decided while
   // it says Loading was never shown.

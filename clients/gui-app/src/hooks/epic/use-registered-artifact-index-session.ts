@@ -23,3 +23,25 @@ export function useRegisteredArtifactIndexSession(
   );
   return useSyncExternalStore(subscribe, read, () => null);
 }
+
+/**
+ * {@link useRegisteredArtifactIndexSession}, kept while the task's index is
+ * held: for drawing what it last confirmed, never for an action or an answer.
+ */
+export function useRegisteredArtifactIndexDisplaySession(
+  epicId: string | null,
+): ArtifactIndexSession | null {
+  const controller = getEpicSessionController();
+  const subscribe = useCallback(
+    (listener: () => void) => controller.subscribe(listener),
+    [controller],
+  );
+  const read = useCallback(
+    () =>
+      epicId === null
+        ? null
+        : controller.readArtifactIndexDisplaySession(epicId),
+    [controller, epicId],
+  );
+  return useSyncExternalStore(subscribe, read, () => null);
+}

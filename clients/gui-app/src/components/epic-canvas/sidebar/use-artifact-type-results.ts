@@ -4,6 +4,10 @@ import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
 import type { EpicIndexAncestor } from "@traycer/protocol/host/epic/index-subscribe";
 import {
+  useDrawnIndexAnswer,
+  useIndexAuthorityEpoch,
+} from "@/hooks/epic/use-drawn-index-answer";
+import {
   useEpicIndexConfirmation,
   useEpicIndexQuestion,
   type UseEpicIndexQuestionArgs,
@@ -19,8 +23,11 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { displayTitle } from "@/lib/display-title";
 import type { HostRpcRegistry } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useArtifactTypeFilter } from "@/stores/epics/left-panel-store";
 import type {
   ArtifactProjection,
@@ -47,6 +54,8 @@ export interface ArtifactTypeResults {
   readonly hasPreviousPage: boolean;
   readonly previousPageLabel: "Previous" | "First page";
   readonly hasNextPage: boolean;
+  /** `false` while the results are only drawn: no other page can be asked for. */
+  readonly canTurnPage: boolean;
   readonly previousPage: () => void;
   readonly nextPage: () => void;
   readonly retry: () => void;
@@ -80,12 +89,14 @@ export function useArtifactTypeResults({
 }): ArtifactTypeResults {
   const kinds = useArtifactTypeFilter(epicId);
   const session = useArtifactIndexSession();
+  const displaySession = useArtifactIndexDisplaySession();
+  const authorityEpoch = useIndexAuthorityEpoch(displaySession);
   const client = useEpicSessionHostClient();
   const hostId = useEpicSessionHostId();
   const readiness = useReactiveHostReadiness(client);
   const confirmation = useEpicIndexConfirmation(session);
   const active = enabled && kinds.length > 0;
-  const indexed = session !== null;
+  const indexed = displaySession !== null;
   const { requestContextUserId } = readiness;
   const kindsKey = kinds.join(",");
   const scope = useMemo(
@@ -93,21 +104,21 @@ export function useArtifactTypeResults({
       active,
       epicId,
       kindsKey,
-      session,
+      displaySession,
+      authorityEpoch,
       client,
       hostId,
       requestContextUserId,
-      confirmation,
     }),
     [
       active,
       epicId,
       kindsKey,
-      session,
+      displaySession,
+      authorityEpoch,
       client,
       hostId,
       requestContextUserId,
-      confirmation,
     ],
   );
   const { page, setPage } = useTypePage(scope);
@@ -140,7 +151,7 @@ export function useArtifactTypeResults({
       active &&
       !indexed &&
       state.epicId === epicId &&
-      projectionHasArtifactRecords(state)
+      projectionDisplaysArtifactRecords(state)
         ? state.artifacts
         : null,
     null,
@@ -159,12 +170,19 @@ export function useArtifactTypeResults({
     confirmation,
     expired: expired && !query.isFetching,
   });
-  const nextCursor = answer?.kind === "answer" ? answer.nextCursor : null;
   const scopeError = canShowIndexAnswer && query.isError;
+  const drawn = useDrawnIndexAnswer({
+    displaySession,
+    client,
+    hostId,
+    question: [epicId, kindsKey, PAGE_SIZE, page.cursor],
+    activeAnswer: settledPage(answer, scopeError),
+  });
   const indexedHits = useMemo(
     (): readonly ArtifactTypeHit[] =>
-      answer?.kind === "answer" && !scopeError
-        ? answer.hits.map(({ artifact, ancestors }) => ({
+      drawn === null
+        ? EMPTY_HITS
+        : drawn.hits.map(({ artifact, ancestors }) => ({
             artifactId: artifact.id,
             kind: artifact.kind,
             title: artifact.title,
@@ -175,9 +193,8 @@ export function useArtifactTypeResults({
             ),
             ancestors,
             status: "status" in artifact ? artifact.status : null,
-          }))
-        : EMPTY_HITS,
-    [answer, scopeError],
+          })),
+    [drawn],
   );
   const state = typeResultsState({
     active,
@@ -185,6 +202,7 @@ export function useArtifactTypeResults({
     projected: projection !== null,
     error: scopeError,
     answerKind: answer?.kind,
+    drawn: drawn !== null,
     refreshing: expired,
   });
 
@@ -193,7 +211,8 @@ export function useArtifactTypeResults({
     indexed,
     page,
     projected,
-    nextCursor,
+    nextCursor: drawn?.nextCursor ?? null,
+    canTurnPage: !indexed || canShowIndexAnswer,
     state,
     setPage,
   });
@@ -270,6 +289,18 @@ function useRestartExpiredPage({
   }, [currentHash, expired, firstHash, page, queryClient, setPage]);
 }
 
+/** What the active index settled a page with, or `undefined` before it has. */
+function settledPage(
+  answer: EpicIndexSearchTitlesResponse | undefined,
+  failed: boolean,
+):
+  | Extract<EpicIndexSearchTitlesResponse, { kind: "answer" }>
+  | null
+  | undefined {
+  if (failed) return null;
+  return answer === undefined || answer.kind === "answer" ? answer : null;
+}
+
 function indexPageIsReadable(input: {
   readonly sameTask: boolean;
   readonly confirmation: string | null;
@@ -290,6 +321,7 @@ function typePageNavigation({
   page,
   projected,
   nextCursor,
+  canTurnPage,
   state,
   setPage,
 }: {
@@ -298,6 +330,7 @@ function typePageNavigation({
   readonly page: TypePage;
   readonly projected: { readonly page: number; readonly hasNext: boolean };
   readonly nextCursor: string | null;
+  readonly canTurnPage: boolean;
   readonly state: ArtifactTypeResults["state"];
   readonly setPage: (update: (current: TypePage) => TypePage) => void;
 }): Pick<
@@ -305,6 +338,7 @@ function typePageNavigation({
   | "hasPreviousPage"
   | "previousPageLabel"
   | "hasNextPage"
+  | "canTurnPage"
   | "previousPage"
   | "nextPage"
 > {
@@ -318,8 +352,9 @@ function typePageNavigation({
         : "Previous",
     hasNextPage:
       state === "ready" && (indexed ? nextCursor !== null : projected.hasNext),
+    canTurnPage,
     previousPage: () => {
-      if (!active) return;
+      if (!active || !canTurnPage) return;
       setPage((current) => {
         if (current !== page) return current;
         if (!indexed)
@@ -332,7 +367,7 @@ function typePageNavigation({
       });
     },
     nextPage: () => {
-      if (state !== "ready") return;
+      if (state !== "ready" || !canTurnPage) return;
       setPage((current) => {
         if (current !== page) return current;
         if (!indexed)
@@ -359,6 +394,7 @@ function typeResultsState(input: {
   readonly projected: boolean;
   readonly error: boolean;
   readonly answerKind: "answer" | "cursorExpired" | "unavailable" | undefined;
+  readonly drawn: boolean;
   readonly refreshing: boolean;
 }): ArtifactTypeResults["state"] {
   if (!input.active) return "idle";
@@ -367,7 +403,7 @@ function typeResultsState(input: {
   // A failed recovery retains the unavailable answer and its spent allowance.
   if (input.answerKind === "unavailable") return "unavailable";
   if (input.error || input.answerKind === "cursorExpired") return "error";
-  return input.answerKind === "answer" ? "ready" : "loading";
+  return input.drawn ? "ready" : "loading";
 }
 
 function projectPage(

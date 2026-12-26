@@ -53,7 +53,7 @@ import {
 import {
   createAttestedIndexLaneRig,
   disposeIndexLaneRig,
-  type AttestedIndexLaneRig,
+  type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -115,7 +115,7 @@ const DELETE_OK = {
   outcome: "deleted",
   descendantsByKind: NO_DESCENDANTS,
 } as const;
-let rig: AttestedIndexLaneRig;
+let rig: IndexLaneRig;
 let task: OpenEpicStoreHandle | null = null;
 /** What the next summary says: each read can give other counts and tokens. */
 const computer = { read: "r1", tickets: 2 };

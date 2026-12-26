@@ -144,8 +144,8 @@ import {
 } from "@/lib/bots-in-tasks/task-chat-census";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 import { drawableIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
@@ -2161,17 +2161,19 @@ function tabMatchesProjectedHost(
 /**
  * The live title of a tab's record, `null` for none or an empty one. An
  * artifact tab of a task read through the index lane takes it from its pin,
- * the last answer heard while the pin waits; a chat tab, and every tab of a
- * task that is not, from the projection.
+ * the last answer heard while the pin waits or the index is held; a chat tab,
+ * and every tab of a task that is not, from the projection.
  */
 function useTabLiveRecordTitle(
   node: EpicTabDisplayTitleNode,
   matchesProjection: boolean,
 ): string | null {
-  const indexSession = useArtifactIndexSession();
-  const pinsArtifact = indexSession !== null && isEpicArtifactKind(node.type);
+  const display = useArtifactIndexDisplaySession();
+  const pinsArtifact = display !== null && isEpicArtifactKind(node.type);
   const pinnedArtifact = useDrawnIndexArtifact(
-    drawableIndexArtifact(useArtifactPin(pinsArtifact ? node.id : null, "row")),
+    drawableIndexArtifact(
+      useArtifactPinOn(display, pinsArtifact ? node.id : null, "row"),
+    ),
   );
   const projectedTitle = useEpicLiveArtifactTitle(
     matchesProjection && !pinsArtifact ? node.id : null,
@@ -3066,21 +3068,20 @@ export function useArtifactById(id: string | null): ArtifactProjection | null {
  * Whether an artifact is one loose file and not a folder. A loose HTML page
  * carries the same kind as an HTML folder, so its change is that one file's
  * own and never a folder of files. From its pin where the task is read
- * through the index lane, else the projection; false outside an open epic.
+ * through the index lane, held or not, else the projection; false outside an
+ * open epic.
  */
 export function useIsLooseFileArtifact(id: string): boolean {
-  const indexSession = useArtifactIndexSession();
-  const pinned = drawableIndexArtifact(
-    useArtifactPin(indexSession === null ? null : id, "row"),
-  );
+  const display = useArtifactIndexDisplaySession();
+  const pinned = drawableIndexArtifact(useArtifactPinOn(display, id, "row"));
   const projected = useMaybeEpicStore(
     (s) =>
-      indexSession === null &&
+      display === null &&
       Object.hasOwn(s.artifacts.byId, id) &&
       s.artifacts.byId[id].layout === "file",
     false,
   );
-  return indexSession === null ? projected : pinned?.layout === "file";
+  return display === null ? projected : pinned?.layout === "file";
 }
 
 /**

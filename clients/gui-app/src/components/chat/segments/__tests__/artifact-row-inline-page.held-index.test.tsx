@@ -1,0 +1,290 @@
+/** The inline page of a chat turn across a hold of the task's index. */
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { use, useEffect, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { ArtifactRow } from "@/components/chat/segments/artifact-row";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
+  confirmedHead,
+  placed,
+  resetSessionReads,
+  sessionReads,
+  sessionRequester,
+} from "@/components/epic-canvas/renderers/__tests__/index-lane-session-reads";
+import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import type { SandboxArtifactLink } from "@/lib/sandbox/bridge-host";
+import {
+  createIndexLaneRig,
+  disposeIndexLaneRig,
+  type IndexLaneRig,
+} from "@/lib/host/test-support/index-lane-session-rig";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { ChatFindForceTileInstanceIdContext } from "@/stores/chats/chat-find-force-store-context";
+import {
+  HEAD_SHA,
+  STAMP,
+  makeArtifactReadClient,
+  scopeWithClient,
+} from "./artifact-row-fixtures";
+
+const EPIC_ID = "epic-row-held-index";
+const TAB_ID = "tab-row-held-index";
+
+const mocks = vi.hoisted(() => ({
+  sessionClient: null as HostClient<
+    import("@/lib/host").HostRpcRegistry
+  > | null,
+  frameMounts: 0,
+  openPageLink: null as
+    | ((link: SandboxArtifactLink, documentSignal: AbortSignal) => void)
+    | null,
+  openTile: vi.fn(() => null),
+}));
+
+vi.mock("@/components/sandbox/sandbox-frame", () => ({
+  SandboxFrame: () => {
+    mocks.openPageLink = use(HtmlArtifactLinkContext);
+    useEffect(() => {
+      mocks.frameMounts += 1;
+    }, []);
+    return <div data-testid="sandbox-frame" />;
+  },
+}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: mocks.openTile }),
+}));
+vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
+  useCoarsePointer: () => false,
+}));
+vi.mock("@/components/html-artifact/html-artifact-download-button", () => ({
+  HtmlArtifactDownloadButton: () => null,
+}));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: () => true,
+}));
+vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
+  useHostQuery: () => ({
+    data: undefined,
+    isPending: false,
+    isError: false,
+    isFetching: false,
+    refetch: () => undefined,
+  }),
+}));
+vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
+  useFrameCommentsEnabled: () => true,
+}));
+vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
+  useFrameCommentThreads: () => [],
+}));
+vi.mock("@/components/comments/anchored-draft-popover", () => ({
+  AnchoredDraftPopover: () => null,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => null,
+  useAuthService: () => ({
+    revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+  }),
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => mocks.sessionClient,
+}));
+vi.mock("@/lib/host/use-durable-stream-transport", async () => {
+  const { fakeDurableStreamTransports } =
+    await import("@/lib/host/test-support/fake-durable-stream-transport");
+  return {
+    useDurableStreamTransportFactory: () =>
+      fakeDurableStreamTransports().opener,
+  };
+});
+vi.mock("@/hooks/host/use-effective-host-id", async () => {
+  const { mockLocalHostEntry } =
+    await import("@traycer-clients/shared/host-client/mock/mock-host-directory");
+  return {
+    useEffectiveHostId: () => mockLocalHostEntry.hostId,
+    useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
+  };
+});
+
+const SCOPE = {
+  ...scopeWithClient(
+    makeArtifactReadClient(() =>
+      Promise.reject(new Error("the frame shim reads nothing")),
+    ),
+  ),
+  epicId: EPIC_ID,
+};
+
+let rig: IndexLaneRig;
+
+function clickPageLink(): void {
+  const open = mocks.openPageLink;
+  if (open === null) return;
+  act(() =>
+    open(
+      {
+        href: "../sibling/index.html",
+        pagePath: "report/index.html",
+        pageUrl: "traycer-artifact://artifact-page--m1/report/index.html",
+      },
+      new AbortController().signal,
+    ),
+  );
+}
+
+function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
+  return useMaybeOpenEpicHandle() === null ? null : props.children;
+}
+
+beforeEach(() => {
+  mocks.frameMounts = 0;
+  mocks.openPageLink = null;
+  mocks.openTile.mockClear();
+  resetSessionReads();
+  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+  mocks.sessionClient = sessionRequester(
+    rig.questions.hostClient,
+    sessionReads,
+  );
+  setTestEpicSessionHostClientResolver(() => mocks.sessionClient);
+});
+
+afterEach(() => {
+  cleanup();
+  disposeIndexLaneRig();
+  mocks.sessionClient = null;
+});
+
+/** The turn's inline row for the HTML page `page`, inside `viewTabId`. */
+function renderRow(viewTabId: string | null): void {
+  rig.lane.upsert([
+    placed(
+      {
+        id: "page",
+        kind: "html",
+        folderName: "report",
+        layout: "folder",
+        relativePath: null,
+        parentId: null,
+      },
+      confirmedHead({ "index.html": HEAD_SHA }, 2_000),
+    ),
+  ]);
+  render(
+    <rig.Wrapper>
+      <WhenSessionOpen>
+        <TooltipProvider>
+          <ChatFindForceTileInstanceIdContext value="chat-tile">
+            <EpicViewTabContext value={viewTabId}>
+              <TabHostContext.Provider value="host-1">
+                <ChatAttachmentScopeContext.Provider value={SCOPE}>
+                  <ArtifactRow
+                    toolCallId="tool-call-1"
+                    artifact={{
+                      ...STAMP,
+                      artifactId: "page",
+                      title: "Report",
+                    }}
+                    fallback={<div data-testid="fallback" />}
+                  />
+                </ChatAttachmentScopeContext.Provider>
+              </TabHostContext.Provider>
+            </EpicViewTabContext>
+          </ChatFindForceTileInstanceIdContext>
+        </TooltipProvider>
+      </WhenSessionOpen>
+    </rig.Wrapper>,
+  );
+}
+
+function holdIndex(): void {
+  act(() => rig.lane.setIndexConfirmed(false));
+  expect(
+    getEpicSessionController().readArtifactIndexSession(EPIC_ID),
+  ).toBeNull();
+}
+
+describe("a chat turn's inline page across a hold of the task's index", () => {
+  it("keeps the same frame on its page through the hold and after it", async () => {
+    renderRow(null);
+    const frame = await screen.findByTestId("sandbox-frame");
+
+    holdIndex();
+
+    expect(screen.queryByText("Loading artifact")).toBeNull();
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+  });
+
+  it("disables Open in panel during the hold, and opens the tile once after it", async () => {
+    renderRow(null);
+    await screen.findByTestId("sandbox-frame");
+    const user = userEvent.setup();
+
+    holdIndex();
+
+    const held = screen.getByRole("button", { name: "Open in panel" });
+    expect(held).toHaveProperty("disabled", true);
+    await user.click(held);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    await user.click(screen.getByRole("button", { name: "Open in panel" }));
+
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps one mounted frame inside a task tab, and opens no page link during the hold", async () => {
+    rig.questions.answer("resolvePaths", (request) => ({
+      kind: "answer",
+      paths: request.paths.map((path) => ({
+        path,
+        resolved: {
+          result: "artifact",
+          artifactId: "sibling",
+          artifactKind: "html",
+          title: "Sibling",
+          naming: "confirmed",
+          object: { coverage: "unavailable" },
+        },
+      })),
+    }));
+    renderRow(TAB_ID);
+    const frame = await screen.findByTestId("sandbox-frame");
+    expect(mocks.openPageLink).not.toBeNull();
+    clickPageLink();
+    await waitFor(() =>
+      expect(rig.questions.requests("resolvePaths")).toHaveLength(1),
+    );
+    await waitFor(() => expect(mocks.openTile).toHaveBeenCalledTimes(1));
+    expect(mocks.frameMounts).toBe(1);
+
+    holdIndex();
+
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+    expect(mocks.frameMounts).toBe(1);
+    clickPageLink();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(mocks.openTile).toHaveBeenCalledTimes(1);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+    expect(mocks.frameMounts).toBe(1);
+  });
+});

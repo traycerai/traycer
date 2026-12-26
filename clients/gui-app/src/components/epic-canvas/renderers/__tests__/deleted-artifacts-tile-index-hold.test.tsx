@@ -25,7 +25,7 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import {
   createAttestedIndexLaneRig,
   disposeIndexLaneRig,
-  type AttestedIndexLaneRig,
+  type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -181,7 +181,7 @@ const RESTORE_NEWEST = {
 const OLDER = entry("Older", 2);
 const FRESH = entry("Fresh", 3);
 
-let rig: AttestedIndexLaneRig;
+let rig: IndexLaneRig;
 
 /**
  * Mounts the tile only once the index session is published, so no read is

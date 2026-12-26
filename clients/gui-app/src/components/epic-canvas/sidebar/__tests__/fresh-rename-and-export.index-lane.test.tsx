@@ -38,7 +38,7 @@ import {
 import {
   createAttestedIndexLaneRig,
   disposeIndexLaneRig,
-  type AttestedIndexLaneRig,
+  type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import {
   createFakeIndexExportStreamClient,
@@ -109,7 +109,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 const EPIC_ID = "epic-fresh-rename-export";
 const TAB_ID = "tab-fresh-rename-export";
 
-let rig: AttestedIndexLaneRig;
+let rig: IndexLaneRig;
 let exportStream: FakeIndexExportStreamClient;
 
 let openTask: OpenEpicStoreHandle | null = null;

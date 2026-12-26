@@ -49,7 +49,7 @@ export function useMentionNamesInText(
       const bindStores = (): boolean => {
         const handles = epicIds.map((epicId) => registry.peek(epicId));
         const indexSessions = epicIds.map((epicId) =>
-          controller.readArtifactIndexSession(epicId),
+          controller.readArtifactIndexDisplaySession(epicId),
         );
         const next = [...handles, ...indexSessions];
         if (
@@ -143,8 +143,8 @@ function mentionedArtifacts(text: string): ReadonlyArray<ArtifactMention> {
 
 /**
  * An artifact's title from its pin in a task read through the index lane: a
- * live one's, a deleted one's as it was, or while it waits the last one
- * heard; `null` for none.
+ * live one's, a deleted one's as it was, or while it waits or the index is
+ * held the last one heard; `null` for none.
  */
 function pinnedArtifactTitle(
   indexSession: ArtifactIndexSession,
@@ -196,7 +196,7 @@ const OPEN_TASK_NAMES: MentionNameLookup = {
     const task = openTask(epicId);
     if (task === null) return null;
     const indexSession =
-      getEpicSessionController().readArtifactIndexSession(epicId);
+      getEpicSessionController().readArtifactIndexDisplaySession(epicId);
     return indexSession === null
       ? artifactTitleIn(task, artifactId)
       : pinnedArtifactTitle(indexSession, artifactId);

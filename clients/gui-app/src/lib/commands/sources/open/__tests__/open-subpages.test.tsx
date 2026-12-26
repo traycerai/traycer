@@ -627,6 +627,7 @@ function cloudChat(args: {
 }
 vi.mock("@/lib/commands/sources/open/use-active-epic-projection", () => ({
   useActiveEpicProjection: () => activeEpicProjectionMock.current,
+  useActiveEpicArtifactsAwaitIndex: () => false,
   useActiveEpicHandle: () => null,
   // The host serving the active epic's projection - what the opener stamps
   // into tiles and reads the epic's own records from (PR #1243). The

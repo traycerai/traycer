@@ -77,7 +77,7 @@ import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/tas
 import {
   createAttestedIndexLaneRig,
   disposeIndexLaneRig,
-  type AttestedIndexLaneRig,
+  type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -241,7 +241,7 @@ function requestFor(artifactId: string) {
   };
 }
 
-let rig: AttestedIndexLaneRig | null = null;
+let rig: IndexLaneRig | null = null;
 let handle: OpenedStoreForTest | null = null;
 let exportStream: FakeIndexExportStreamClient | null = null;
 
@@ -261,7 +261,7 @@ function Panel(): ReactNode {
   );
 }
 
-function openPagedRig(targetKind: "spec" | "html"): AttestedIndexLaneRig {
+function openPagedRig(targetKind: "spec" | "html"): IndexLaneRig {
   const paged = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
   paged.lane.upsert(
     TREE.map((row) =>

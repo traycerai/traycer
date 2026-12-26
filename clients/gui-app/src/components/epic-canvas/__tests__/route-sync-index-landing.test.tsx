@@ -870,6 +870,7 @@ describe("where a task read through the index lane lands", () => {
     });
     await act(async () => {
       rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
       await vi.advanceTimersByTimeAsync(0);
     });
     await settle(10_000);
@@ -887,6 +888,7 @@ describe("where a task read through the index lane lands", () => {
     await settle(10_000);
     await act(async () => {
       rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
       await vi.advanceTimersByTimeAsync(0);
     });
     await settle(10_000);

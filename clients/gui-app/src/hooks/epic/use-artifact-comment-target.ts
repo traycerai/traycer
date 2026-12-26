@@ -5,7 +5,7 @@ import {
   supportsArtifactComments,
 } from "@/lib/comments/artifact-comment-kind";
 import { useEpicArtifact } from "@/lib/epic-selectors";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   artifactPinView,
   useHeldIndexPin,
@@ -26,14 +26,16 @@ export interface ArtifactCommentTarget {
 /**
  * The open task's artifact `artifactId`, as a comments surface needs it, or
  * `null` for a chat, another tile, or an artifact not known here. `nodeType`
- * is the tile ref's type: only an artifact's id is pinned, never a chat's. Read from the artifact's pin where the task is read through
- * the index lane, else from the task's projection.
+ * is the tile ref's type: only an artifact's id is pinned, never a chat's.
+ * Read from the artifact's pin where the task is read through the index lane,
+ * else from the task's projection. For drawing the surface: while the index is
+ * withheld it is the artifact as last answered, and permits nothing.
  */
 export function useArtifactCommentTarget(
   artifactId: string | null,
   nodeType: string | null,
 ): ArtifactCommentTarget | null {
-  const indexSession = useArtifactIndexSession();
+  const indexSession = useArtifactIndexDisplaySession();
   const pin = useHeldIndexPin(
     indexSession,
     isEpicArtifactKind(nodeType) ? artifactId : null,

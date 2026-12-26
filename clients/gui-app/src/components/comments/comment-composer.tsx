@@ -68,6 +68,8 @@ function readMentionAttrs(attrs: unknown): MentionAttrs {
 export interface CommentComposerProps {
   readonly interactionBlocked?: boolean;
   readonly canInteract?: () => boolean;
+  /** Nothing can be sent for now. The text can still be written. */
+  readonly submitBlocked?: boolean;
   /** Epic the composer is mounted under - drives the mention picker source. */
   readonly epicId: string;
   /** The host serving the surface this composer was mounted from - the tab's
@@ -126,6 +128,10 @@ interface SuggestionRenderState {
   }>;
   readonly command: (attrs: { id: string; label: string }) => void;
   readonly clientRect: (() => DOMRect | null) | null;
+}
+
+function takesNoSubmit(props: CommentComposerProps): boolean {
+  return props.sharedDraft?.pending === true || props.submitBlocked === true;
 }
 
 function SubmitButton(props: {
@@ -229,6 +235,7 @@ export function CommentComposer(props: CommentComposerProps) {
   // keyboard shortcuts. Keep the latch until the caller finishes saving.
   const submittingRef = useRef(false);
   const isPendingRef = useRef(isPending);
+  const submitBlockedRef = useRef(props.submitBlocked);
   const onCancelRef = useRef(onCancel);
   // Editor's `handleKeyDown` is captured under `useEditor`'s `[]` deps so it
   // would see a stale `suggestionState`. Mirror it in a ref so Escape can
@@ -244,7 +251,8 @@ export function CommentComposer(props: CommentComposerProps) {
 
   useEffect(() => {
     isPendingRef.current = isPending;
-  }, [isPending]);
+    submitBlockedRef.current = props.submitBlocked;
+  }, [isPending, props.submitBlocked]);
 
   useEffect(() => {
     onCancelRef.current = onCancel;
@@ -438,6 +446,7 @@ export function CommentComposer(props: CommentComposerProps) {
       e.isEmpty ||
       submittingRef.current ||
       isPendingRef.current ||
+      submitBlockedRef.current === true ||
       sharedDraftRef.current?.pending === true
     )
       return;
@@ -547,7 +556,7 @@ export function CommentComposer(props: CommentComposerProps) {
         <SubmitButton
           label={submitLabel}
           isPending={isPending}
-          disabled={isEmpty || props.sharedDraft?.pending === true}
+          disabled={isEmpty || takesNoSubmit(props)}
           onSubmit={() => void submitFromEditor()}
         />
       </div>

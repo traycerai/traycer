@@ -42,9 +42,12 @@ import {
   useArtifactPathResolver,
   type ResolvedArtifact,
 } from "@/lib/commands/sources/open/artifact-path-resolver";
+import { useActiveEpicArtifactsAwaitIndex } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { useEpicIndexResolvePaths } from "@/hooks/epic/use-epic-index-resolve-paths-query";
-import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { workspaceFileRefFromTreePath } from "@/components/epic-canvas/workspace-file/workspace-file-ref";
 import { setWorkspaceFileRevealTarget } from "@/stores/epics/canvas/workspace-file-reveal-store";
@@ -196,10 +199,10 @@ function SearchRun({
   // roots and artifact hits belong to that same host.
   const client = useEpicSessionHostClient();
   const defaultHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
-  const session = useArtifactIndexSession();
-  const indexedTask = target.kind === "artifact" && session !== null;
+  const artifactEpicId = target.kind === "artifact" ? ctx.activeEpicId : null;
+  const awaitsIndex = useActiveEpicArtifactsAwaitIndex(artifactEpicId);
   const resolveArtifact = useArtifactPathResolver(
-    target.kind === "artifact" && !indexedTask ? ctx.activeEpicId : null,
+    awaitsIndex ? null : artifactEpicId,
   );
   const query = usePaletteLiveQuery();
   const trimmed = query.trim();
@@ -318,9 +321,8 @@ function SearchRun({
     return (
       <>
         <CommandGroup heading={sourceLabel}>
-          {target.kind === "artifact" && session !== null ? (
+          {target.kind === "artifact" && awaitsIndex ? (
             <IndexedSearchMatches
-              session={session}
               ctx={ctx}
               target={target}
               matches={data.results}
@@ -421,22 +423,27 @@ function openSearchArtifact(
   });
 }
 
+/**
+ * An artifact task's matches, named by its index. Before the index stands and
+ * while it is held they stay drawn, and none opens.
+ */
 function IndexedSearchMatches({
-  session,
   ctx,
   target,
   matches,
 }: {
-  readonly session: ArtifactIndexSession;
   readonly ctx: CommandContext;
   readonly target: Extract<SearchRunTarget, { kind: "artifact" }>;
   readonly matches: readonly WorkspaceSearchTextMatch[];
 }) {
+  const session = useArtifactIndexSession();
+  const displaySession = useArtifactIndexDisplaySession();
   const paths = useMemo(() => matches.map((match) => match.relPath), [matches]);
   const client = useEpicSessionHostClient();
   const hostId = useEpicSessionHostId();
   const lookup = useEpicIndexResolvePaths({
     session,
+    displaySession,
     client,
     epicId: ctx.activeEpicId ?? "",
     hostId,
@@ -461,8 +468,8 @@ function IndexedSearchMatches({
       target={target}
       match={match}
       artifactTitle={
-        resolvedArtifactFromIndex(lookup.paths.get(match.relPath))?.title ??
-        null
+        resolvedArtifactFromIndex(lookup.drawnPaths.get(match.relPath))
+          ?.title ?? null
       }
       onOpen={() => open(match.relPath)}
     />

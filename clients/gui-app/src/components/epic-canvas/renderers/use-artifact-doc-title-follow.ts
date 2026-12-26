@@ -15,7 +15,10 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { drawnIndexArtifact } from "@/stores/epics/artifact-index/index-write-overlay";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -261,7 +264,9 @@ function owedAtStart(
  * until the tile is reopened; the replacement's next heading edit then
  * follows as usual. A change of record mode, either way and at any time,
  * drops the rename a run owed: the heading stays in the document, and the
- * next run starts from it.
+ * next run starts from it. An index withheld and given back is not one: the
+ * rename waits, and is judged and sent once the index has answered for the
+ * artifact again.
  */
 export function useArtifactDocTitleFollow(params: {
   readonly editor: Editor | null;
@@ -284,7 +289,9 @@ export function useArtifactDocTitleFollow(params: {
     subscribeReadiness,
   } = params;
   const indexSession = useArtifactIndexSession();
-  const onLane = indexSession !== null;
+  // The record mode. It stands while the index is withheld, which leaves
+  // `indexSession` null and the retained session in place.
+  const onLane = useArtifactIndexDisplaySession() !== null;
   const isServerReadyRef = useRef(isServerReady);
   const editableRef = useRef(editable);
   const serverReadyRef = useRef(serverReady);
@@ -384,8 +391,12 @@ export function useArtifactDocTitleFollow(params: {
     let disposed = false;
     const key = writeFieldKey("rename", artifactId);
     const busy = () => readWriteFieldBusy(handle, "rename", artifactId);
+    /** Whether the index has yet to answer for the artifact as it stands. */
+    const answerWithheld = () =>
+      onLane &&
+      indexSessionRef.current?.pinAnswerConfirmed(artifactId) !== true;
     const canFollow = () =>
-      serverReadyRef.current && isServerReadyRef.current();
+      serverReadyRef.current && isServerReadyRef.current() && !answerWithheld();
 
     /**
      * A heading this run saw with no artifact bound, until it changes: see
@@ -398,6 +409,8 @@ export function useArtifactDocTitleFollow(params: {
       // the run reads no artifact: its debounce, readiness and cleanup
       // callbacks send nothing through the new mode, and the next run, which
       // takes nothing carried across modes, starts from the heading as it is.
+      // It reads none while the index is withheld either, and `canFollow`
+      // keeps what it owes until then.
       if ((indexSessionRef.current !== null) !== onLane) return null;
       const artifact = readArtifact(state, indexSessionRef.current, artifactId);
       if (artifact === null) return null;
@@ -732,10 +745,12 @@ export function useArtifactDocTitleFollow(params: {
       }
       // A session replaced in place has ended its writes. A rename this run
       // still owes goes to the next run, which sends it through the
-      // successor; when the task closed instead, no next run reads it.
+      // successor; when the task closed instead, no next run reads it. A run
+      // cleaned up while the index is withheld hands it on the same way.
       if (
         handle.store.getState().writeSessionEnded ||
-        !serverReadyRef.current
+        !serverReadyRef.current ||
+        answerWithheld()
       ) {
         if (pendingPersistTitle !== null || deferredHeading) {
           carriedFollow.current = {
@@ -786,4 +801,19 @@ export function useArtifactDocTitleFollow(params: {
     if (serverReady) resumeFollow.current();
     else pauseFollow.current();
   }, [serverReady, editor, editable, handle]);
+
+  // The index standing again is not enough: the artifact's own answer follows
+  // it, and what is owed is judged on that.
+  useEffect(() => {
+    if (!onLane) return;
+    if (indexSession === null) {
+      pauseFollow.current();
+      return;
+    }
+    const resumeOnceAnswered = (): void => {
+      if (indexSession.pinAnswerConfirmed(artifactId)) resumeFollow.current();
+    };
+    resumeOnceAnswered();
+    return indexSession.store.subscribe(resumeOnceAnswered);
+  }, [onLane, indexSession, artifactId]);
 }

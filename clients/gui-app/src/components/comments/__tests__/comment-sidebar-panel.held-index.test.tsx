@@ -1,0 +1,190 @@
+/** The comments panel, and a reply being typed in it, across a hold of the task's index. */
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import { CommentSidebarPanel } from "@/components/comments/comment-sidebar-panel";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  createAttestedIndexLaneRig,
+  disposeIndexLaneRig,
+  type IndexLaneRig,
+} from "@/lib/host/test-support/index-lane-session-rig";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  composerEditorAt,
+  typeIntoEditor,
+} from "./comment-submit-test-support";
+
+const EPIC_ID = "epic-held-comments";
+const TAB_ID = "tab-held-comments";
+const THREAD_ID = "thread-1";
+
+// The threads reach the panel from the state lane; one array for every render.
+const laneThreads = vi.hoisted((): CommentThreadWire[] => [
+  {
+    threadId: "thread-1",
+    resolved: false,
+    createdAt: 1,
+    comments: [
+      {
+        commentId: "comment-1",
+        content: { type: "doc", content: [] },
+        createdAt: 1,
+        updatedAt: null,
+        author: { userId: "user-1", fallbackHandle: "someone" },
+      },
+    ],
+    data: { createdByUserId: "user-1", quotedText: "the quoted sentence" },
+  },
+]);
+vi.mock(
+  "@/hooks/comments/use-lane-comment-threads",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/comments/use-lane-comment-threads")
+    >()),
+    useEpicLaneCommentThreads: () => laneThreads,
+    useEpicLaneCommentThreadsDroppedAt: () => null,
+  }),
+);
+vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
+  useEpicSessionHostClient: () => null,
+}));
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
+  useAuthService: () => ({
+    revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+  }),
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/lib/host/use-durable-stream-transport", async () => {
+  const { fakeDurableStreamTransports } =
+    await import("@/lib/host/test-support/fake-durable-stream-transport");
+  return {
+    useDurableStreamTransportFactory: () =>
+      fakeDurableStreamTransports().opener,
+  };
+});
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => "host-test",
+  useDerivedEffectiveHostId: () => "host-test",
+}));
+
+let rig: IndexLaneRig;
+
+function WhenTaskOpen(props: { readonly children: ReactNode }): ReactNode {
+  return useMaybeOpenEpicHandle() === null ? null : props.children;
+}
+
+beforeEach(() => {
+  // Comments of a cloud-backed task are reachable only to a signed-in person.
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "user-1", userName: "U", email: "u@example.com" },
+      { userId: "user-1", username: "U" },
+      [],
+    );
+  rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
+  rig.lane.upsert([entryOf("doc", { kind: "ticket", title: "Design doc" })]);
+});
+
+afterEach(() => {
+  cleanup();
+  useCommentThreadsStore.getState().setActiveThread(EPIC_ID, null);
+  useNewConversationModalOpenStore.getState().close();
+  useNewConversationModalStore.getState().resetForTests();
+  disposeIndexLaneRig();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+});
+
+/** The panel on the ticket `doc`, with its one thread open. */
+async function openThread(): Promise<void> {
+  render(
+    <WhenTaskOpen>
+      <TooltipProvider>
+        <EpicViewTabContext value={TAB_ID}>
+          <CommentSidebarPanel
+            epicId={EPIC_ID}
+            activeArtifactId="doc"
+            activeArtifactType="ticket"
+          />
+        </EpicViewTabContext>
+      </TooltipProvider>
+    </WhenTaskOpen>,
+    { wrapper: rig.Wrapper },
+  );
+  act(() => {
+    useCommentThreadsStore.getState().setActiveThread(EPIC_ID, THREAD_ID);
+  });
+  await waitFor(() =>
+    expect(screen.getByText("the quoted sentence")).toBeTruthy(),
+  );
+}
+
+/** The content a "New bot" press put in the new conversation's draft. */
+function quotedDraft(): string | undefined {
+  const content =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID]
+      ?.content;
+  return content === undefined ? undefined : JSON.stringify(content);
+}
+
+describe("the comments panel across a hold of the task's index", () => {
+  it("keeps the panel and the reply being typed", async () => {
+    await openThread();
+    const editor = await waitFor(() => composerEditorAt(0));
+    typeIntoEditor(editor, "half a reply");
+    const box = editor.view.dom;
+    expect(box.isConnected).toBe(true);
+    expect(box.textContent).toBe("half a reply");
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    expect(
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID),
+    ).toBeNull();
+
+    expect(box.isConnected).toBe(true);
+    expect(box.textContent).toBe("half a reply");
+
+    act(() => rig.lane.setIndexConfirmed(true));
+
+    expect(box.isConnected).toBe(true);
+    expect(box.textContent).toBe("half a reply");
+  });
+
+  it("never quotes the thread as an untitled artifact during the hold", async () => {
+    await openThread();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "New bot" }));
+    expect(quotedDraft()).toContain("Design doc");
+    useNewConversationModalOpenStore.getState().close();
+    useNewConversationModalStore.getState().resetForTests();
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    expect(
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID),
+    ).toBeNull();
+
+    // The panel stays; whether its Send to can be pressed is the fix's choice.
+    expect(screen.getByText("the quoted sentence")).toBeTruthy();
+    const send = screen.queryByRole("button", { name: "New bot" });
+    if (send !== null) await user.click(send);
+    const quoted = quotedDraft();
+    if (quoted !== undefined) {
+      expect(quoted).toContain("Design doc");
+      expect(quoted).toContain('"status":0');
+    }
+  });
+});

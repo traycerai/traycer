@@ -246,7 +246,7 @@ let artifactIndexLaneOverride: ArtifactIndexLaneSource | null = null;
 
 /**
  * Turn the artifact index lane on for every session a suite opens from here
- * on, from `source` (see `fakeArtifactIndexLaneSource`); `null` turns it off,
+ * on, from `source` (see `permissiveArtifactIndexLaneSource`); `null` turns it off,
  * as it is for every suite that names none. Reset after each test.
  */
 export function setTestArtifactIndexLane(
@@ -272,8 +272,14 @@ export const TEST_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
   },
 };
 
-/** Every session reads its artifacts through `lane`. */
-export function fakeArtifactIndexLaneSource(
+/**
+ * Every session reads its artifacts through `lane`, whatever its task states:
+ * with no selected record mode the controller checks neither the epoch nor the
+ * confirmation, so this publishes an index the app would withhold. Only for a
+ * suite whose claim is what it does with an injected session; one that asks
+ * when a session is published uses `installPagedIndexLane`.
+ */
+export function permissiveArtifactIndexLaneSource(
   lane: FakeEpicIndexLane,
 ): ArtifactIndexLaneSource {
   return { serves: () => true, streamClientFor: () => lane };

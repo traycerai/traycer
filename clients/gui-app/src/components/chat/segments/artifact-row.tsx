@@ -17,7 +17,7 @@ import type {
   ArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
 import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   artifactManifestsEqual,
   selectArtifactRowState,
@@ -40,7 +40,8 @@ export function ArtifactRow(props: {
   readonly fallback: ReactNode;
 }): ReactNode {
   const scope = useChatAttachmentScope();
-  const indexed = useArtifactIndexSession() !== null;
+  // The retained session keeps the card's page up while the index is withheld.
+  const indexed = useArtifactIndexDisplaySession() !== null;
   if (scope === null) return props.fallback;
   if (indexed)
     return (
@@ -221,6 +222,7 @@ function ShownArtifact(props: {
       html: record?.kind === "html",
       live: projectedHtmlArtifactSelection(record),
       pagePlacement: null,
+      openable: true,
     };
   return (
     <ArtifactRowBody
