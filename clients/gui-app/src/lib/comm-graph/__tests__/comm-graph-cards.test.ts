@@ -4,9 +4,10 @@ import {
   commGraphForeignEnds,
   type CommGraphListedChats,
 } from "@/lib/comm-graph/comm-graph-cards";
-import type {
-  CommGraphEnd,
-  CommGraphEvent,
+import {
+  commGraphAgentAt,
+  type CommGraphEnd,
+  type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import type { StretchChat } from "@/lib/comm-graph/held-stretch";
@@ -21,6 +22,26 @@ const PEER = "epic-peer";
 
 /** A message between `a` and `b` of which one is in the task `PEER`. */
 const CROSS = commGraphMessageOf({ id: 1, peerEpicId: PEER });
+
+/**
+ * The `endOf` and `chatOf` of a feed holding `entries`, one to an id, whose
+ * messages do not say which end is in another task.
+ */
+function untoldEnds(
+  entries: ReadonlyArray<StretchChat>,
+): Pick<CommGraphHeldFeed, "chatOf" | "endOf"> {
+  const held = heldChatsOf(TASK, entries, () => null);
+  return {
+    ...held,
+    endOf: (event, end) => ({
+      isInOtherTask: event.peerEpicId === null ? false : null,
+      chat:
+        entries.find(
+          (entry) => entry.chatId === commGraphAgentAt(event, end),
+        ) ?? null,
+    }),
+  };
+}
 
 /** An `endOf` that tells what `told` says of each end, and holds no entry. */
 function toldEnds(
@@ -101,7 +122,7 @@ describe("commGraphForeignEnds", () => {
     },
   ])("reads the end off the entry where $what", ({ entry, foreign }) => {
     const foreignEndOf = commGraphForeignEnds(
-      heldChatsOf([entry]).endOf,
+      untoldEnds([entry]).endOf,
       new Set(),
     );
 
@@ -143,7 +164,7 @@ describe("commGraphForeignEnds", () => {
     "goes by the chat list where nothing tells and $what",
     ({ entries, listed, foreign }) => {
       const foreignEndOf = commGraphForeignEnds(
-        heldChatsOf(entries).endOf,
+        untoldEnds(entries).endOf,
         new Set(listed),
       );
 
@@ -171,7 +192,7 @@ function cardAgents(
   events: ReadonlyArray<CommGraphEvent>,
   listed: CommGraphListedChats,
 ) {
-  return commGraphCardAgents({ ...heldChatsOf(entries), events }, listed);
+  return commGraphCardAgents({ ...untoldEnds(entries), events }, listed);
 }
 
 /** A message from `senderAgentId` to the listed agent `listed`. */
@@ -393,7 +414,7 @@ describe("commGraphCardAgents", () => {
   });
 
   it("goes once round two threads that name each other", () => {
-    const held = heldChatsOf([
+    const held = untoldEnds([
       thread("child", "other"),
       thread("other", "child"),
     ]);

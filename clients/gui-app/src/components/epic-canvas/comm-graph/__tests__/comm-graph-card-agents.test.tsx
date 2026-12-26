@@ -106,19 +106,23 @@ const UNKNOWN_ID = "stranger-chat";
 
 const harness = createEpicSessionTestHarness(EPIC_ID);
 
-const ENTRIES = heldChatsOf([
-  stretchCardOf({
-    chatId: WORKER_ID,
-    taskId: EPIC_ID,
-    title: "Retired fixer",
-    kind: "agent",
-    parentChatId: LISTED_ID,
-    archived: true,
-    archivedAt: 5,
-    createdAt: 2,
-  }),
-  { result: "unknown", taskId: EPIC_ID, chatId: UNKNOWN_ID, named: true },
-]);
+const ENTRIES = heldChatsOf(
+  EPIC_ID,
+  [
+    stretchCardOf({
+      chatId: WORKER_ID,
+      taskId: EPIC_ID,
+      title: "Retired fixer",
+      kind: "agent",
+      parentChatId: LISTED_ID,
+      archived: true,
+      archivedAt: 5,
+      createdAt: 2,
+    }),
+    { result: "unknown", taskId: EPIC_ID, chatId: UNKNOWN_ID, named: true },
+  ],
+  () => null,
+);
 
 /** A message from `senderAgentId` to the listed chat. */
 function toListed(id: number, senderAgentId: string): CommGraphEvent {
