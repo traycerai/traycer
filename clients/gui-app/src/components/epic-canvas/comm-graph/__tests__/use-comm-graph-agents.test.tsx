@@ -306,7 +306,7 @@ describe("useCommGraphKnownAgents", () => {
     rerender(heldNaming([cardIn("card-chat", "agent")]));
 
     expect(
-      result.current.nodes.find((node) => node.id === "card-chat")?.cardKind,
+      result.current.nodes.find((node) => node.id === "card-chat")?.card?.kind,
     ).toBe("agent");
     expect(result.current.namedOnlyIds).toBe(namedOnlyIds);
   });

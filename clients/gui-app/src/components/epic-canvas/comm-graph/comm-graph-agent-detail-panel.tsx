@@ -77,7 +77,7 @@ export function CommGraphAgentDetailPanel(
     onOpenAgentId,
   } = props;
   const recordedKind = useChatTitleKind(agent.id);
-  const noun = chatNoun(agent.cardKind ?? recordedKind);
+  const noun = chatNoun(agent.card?.kind ?? recordedKind);
   const openLabel = `Open ${noun}`;
   const iconNode = {
     id: agent.id,
@@ -113,7 +113,7 @@ export function CommGraphAgentDetailPanel(
             thread={null}
             worker={workerIcon}
             fallback={
-              agent.cardKind === "agent" ? (
+              agent.card?.kind === "agent" ? (
                 workerIcon
               ) : (
                 <EpicNodeTabIcon
