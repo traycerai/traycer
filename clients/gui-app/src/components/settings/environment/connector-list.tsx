@@ -255,7 +255,7 @@ export function ConnectorParts(props: {
       {open === null ? null : (
         // Wider than the list by the focus ring of what passes under it.
         <div className="sticky top-0 z-10 -mx-1 bg-background px-1 pt-2 pb-3">
-          <TabsList size="wrap" className="w-full">
+          <TabsList size="wrap" className="w-full @md:h-8">
             <PartTab
               part="yours"
               title={COPY.yours}
