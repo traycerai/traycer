@@ -407,6 +407,8 @@ describe("the graph's agents known only by what the messages bring", () => {
   });
 
   it("links only the local end of a message from another task's chat with that agent's id", async () => {
+    const requestTileJump = vi.fn();
+    useChatTranscriptJumpStore.setState({ requestTileJump });
     await renderTileOver(
       acrossTasks(
         {
@@ -432,11 +434,12 @@ describe("the graph's agents known only by what the messages bring", () => {
     expect(
       tileNavigation.openTileReportingPlacement.mock.calls[0][0].node.id,
     ).toBe(SECOND_LISTED_ID);
-    expect(useChatTranscriptJumpStore.getState().requestsByTab).toMatchObject({
-      "opened-tab": {
-        target: { kind: "message", messageId: "agent-msg-1" },
-      },
-    });
+    expect(requestTileJump).toHaveBeenCalledExactlyOnceWith(
+      "host-a",
+      SECOND_LISTED_ID,
+      "opened-tab",
+      { kind: "message", messageId: "agent-msg-1" },
+    );
   });
 
   it("does not link a sender to the origin of a message to another task's chat with its id", async () => {

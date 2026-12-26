@@ -257,7 +257,6 @@ import {
 import { isThinkingShown } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
-import { useChatTabInstanceId } from "@/components/epic-canvas/renderers/use-chat-tile-load-wait";
 import { resolveHostedTileOwnership } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { ConcealmentKeepsBoxContext } from "@/components/epic-canvas/surface-host/concealment-keeps-box-context";
 import {
@@ -9003,7 +9002,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       ? FULLY_LOADED_TRANSCRIPT
       : chatFindTranscriptPlacement(window);
   }, []);
-  const tabInstanceId = useChatTabInstanceId(instanceId);
   // An older index hit is navigated the way a History hit is: the tile's jump
   // resolves it - a row id through the skeleton, a message id through the
   // rows or the host - and hydrates the row. Addressed to this tile, since
@@ -9013,9 +9011,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (hostId === null) return;
       useChatTranscriptJumpStore
         .getState()
-        .requestTileJump(tabInstanceId, { kind: "message", messageId: target });
+        .requestTileJump(hostId, taskId, instanceId, {
+          kind: "message",
+          messageId: target,
+        });
     },
-    [hostId, tabInstanceId],
+    [hostId, instanceId, taskId],
   );
   // The index hit find is confirming: its row is hydrated where it stands, and
   // the client scan then keeps or drops the hit. See `ChatFindIndexReadSource`.

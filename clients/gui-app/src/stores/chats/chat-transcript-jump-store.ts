@@ -4,16 +4,10 @@
  * `ChatScrollToBlockContext` already covers scrolling from INSIDE a mounted
  * chat tile, but a jump from another tile (the communication-graph timeline)
  * has no such context - the target tile may not even be mounted yet when the
- * jump is issued. So the request is parked here and the chat tile picks it up on
- * its next render, whether that is the current one or the first one after
- * `openTile` mounts it.
- *
- * TWO KINDS, kept apart so that neither displaces the other. A jump for a WHOLE
- * CHAT waits under the chat's id and its host, since separate hosts may
- * legitimately expose the same chat id, for whichever tile shows it. A jump for
- * ONE TAB waits under the instance id of the tab's tile on the canvas, whatever
- * the tab reads the chat from: the chat's own computer or a published copy. It
- * ends with the tab.
+ * jump is issued. So the request is parked here by chat id and the chat tile
+ * picks it up on its next render, whether that is the current one or the first
+ * one after `openTile` mounts it. Host identity is part of the key:
+ * separate hosts may legitimately expose the same chat id.
  *
  * Session-only and deliberately not persisted: a jump is a navigation intent,
  * not reading position (that belongs to the global reading-position service). Requests are
@@ -97,20 +91,16 @@ export type ChatTranscriptJumpTarget =
 /** The two ways a bot's chat or thread is drawn. */
 export type BotChatView = "conversation" | "detailed";
 
-/**
- * How long a parked cross-tile transcript jump waits for its target row to
- * stream in before it is dropped. Generous enough to cover a cold tile pulling
- * a large transcript, short enough that a stale request cannot fire minutes
- * later and yank the reader somewhere they no longer expect.
- *
- * Also the bound on a chat find index read waiting for its row's ordinal: the
- * same wait on the same host, with the same cost of waiting forever.
- */
-export const TRANSCRIPT_JUMP_TTL_MS = 30_000;
-
 export interface ChatTranscriptJumpRequest {
   readonly target: ChatTranscriptJumpTarget;
   readonly requestId: number;
+  /**
+   * The one tile of the chat this jump is for, or `null` for every tile of it.
+   * A jump from another surface names the chat; find inside a tile names the
+   * tile, because the same chat can be open in two and only the one the
+   * reader is searching should move.
+   */
+  readonly tileInstanceId: string | null;
   /**
    * The landing scrolls visibly to the row instead of appearing there, so the
    * reader sees which way they moved: a reply's quote, with the view of the
@@ -125,46 +115,27 @@ export interface ChatTranscriptJumpRequest {
   readonly card?: ChatScrollCardKind;
 }
 
-/** A tab that shows a chat, and the host it reads the chat from. */
-export interface ChatJumpTab {
-  readonly hostId: string;
-  readonly chatId: string;
-  readonly tabInstanceId: string;
-}
-
-interface ParkedJumps {
-  /** The jumps for whole chats, by {@link chatTranscriptJumpKey}. */
+interface ChatTranscriptJumpStore {
   readonly requestsByChatId: Readonly<
     Record<string, ChatTranscriptJumpRequest | undefined>
   >;
-  /** The jumps for one tab each, by the instance id of the tab's tile. */
-  readonly requestsByTab: Readonly<
-    Record<string, ChatTranscriptJumpRequest | undefined>
-  >;
-  /**
-   * The newest request each tab is done with. It takes none from before, or a
-   * whole chat's that still waits would take the reader back.
-   */
-  readonly doneByTab: Readonly<Record<string, number | undefined>>;
-}
-
-interface ChatTranscriptJumpStore extends ParkedJumps {
   readonly requestJump: (
     hostId: string,
     chatId: string,
     target: ChatTranscriptJumpTarget,
   ) => void;
-  /**
-   * {@link requestJump}, for one tab only: the same chat can be open in two,
-   * and only the one the reader is in should move.
-   */
+  /** {@link requestJump}, for one tile of the chat only. */
   readonly requestTileJump: (
-    tabInstanceId: string,
+    hostId: string,
+    chatId: string,
+    tileInstanceId: string,
     target: ChatTranscriptJumpTarget,
   ) => void;
   /** {@link requestTileJump}, landed with a visible scroll (`glide`). */
   readonly requestTileGlideJump: (
-    tabInstanceId: string,
+    hostId: string,
+    chatId: string,
+    tileInstanceId: string,
     pressed: {
       readonly target: ChatTranscriptJumpTarget;
       readonly view: BotChatView;
@@ -172,33 +143,30 @@ interface ChatTranscriptJumpStore extends ParkedJumps {
   ) => void;
   /** {@link requestTileJump} to a block, for a press inside the tile. */
   readonly requestPressedBlock: (
-    tabInstanceId: string,
+    hostId: string,
+    chatId: string,
+    tileInstanceId: string,
     pressed: { readonly blockId: string; readonly card: ChatScrollCardKind },
   ) => void;
-  /**
-   * `tab` is done with `requestId`, and with every request before it. A whole
-   * chat's earlier one stays for the chat's other tabs, for as long as a tab
-   * waits for a jump to land.
-   */
-  readonly consumeJump: (tab: ChatJumpTab, requestId: number) => void;
-  /** Forgets tabs that have closed, and drops what waits for them. */
-  readonly dropTabJumps: (tabInstanceIds: ReadonlyArray<string>) => void;
+  readonly consumeJump: (
+    hostId: string,
+    chatId: string,
+    requestId: number,
+  ) => void;
 }
 
 export function chatTranscriptJumpKey(hostId: string, chatId: string): string {
   return JSON.stringify([hostId, chatId]);
 }
 
-/** The newest request `tab` has yet to make: its own, or its whole chat's. */
-export function chatTranscriptJumpForTab(
-  parked: ParkedJumps,
-  tab: ChatJumpTab,
+/** The parked request as the tile `tileInstanceId` sees it. */
+export function chatTranscriptJumpForTile(
+  request: ChatTranscriptJumpRequest | undefined,
+  tileInstanceId: string,
 ): ChatTranscriptJumpRequest | undefined {
-  const own = parked.requestsByTab[tab.tabInstanceId];
-  const shared =
-    parked.requestsByChatId[chatTranscriptJumpKey(tab.hostId, tab.chatId)];
-  const newestSeen = own?.requestId ?? parked.doneByTab[tab.tabInstanceId] ?? 0;
-  return shared !== undefined && shared.requestId > newestSeen ? shared : own;
+  if (request === undefined) return undefined;
+  if (request.tileInstanceId === null) return request;
+  return request.tileInstanceId === tileInstanceId ? request : undefined;
 }
 
 /**
@@ -208,103 +176,64 @@ export function chatTranscriptJumpForTab(
  */
 export { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 
-function withoutKeys<T>(
-  parked: Readonly<Record<string, T>>,
-  keys: ReadonlyArray<string>,
-): Readonly<Record<string, T>> {
-  return Object.fromEntries(
-    Object.entries(parked).filter(([key]) => !keys.includes(key)),
-  );
-}
-
 let nextRequestId = 0;
 
 export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
-  (set, get) => {
-    const parkForTab = (
-      tabInstanceId: string,
+  (set) => {
+    const park = (
+      hostId: string,
+      chatId: string,
       fields: Omit<ChatTranscriptJumpRequest, "requestId">,
     ): void => {
       nextRequestId += 1;
-      const request = { ...fields, requestId: nextRequestId };
+      const request: ChatTranscriptJumpRequest = {
+        ...fields,
+        requestId: nextRequestId,
+      };
+      const key = chatTranscriptJumpKey(hostId, chatId);
       set((state) => ({
-        requestsByTab: { ...state.requestsByTab, [tabInstanceId]: request },
+        requestsByChatId: { ...state.requestsByChatId, [key]: request },
       }));
-    };
-    /** Drops a whole chat's request that a tab has gone past. */
-    const expire = (key: string, requestId: number): void => {
-      setTimeout(() => {
-        const { requestsByChatId } = get();
-        if (requestsByChatId[key]?.requestId !== requestId) return;
-        set({ requestsByChatId: withoutKeys(requestsByChatId, [key]) });
-      }, TRANSCRIPT_JUMP_TTL_MS);
     };
     return {
       requestsByChatId: {},
-      requestsByTab: {},
-      doneByTab: {},
       requestJump: (hostId, chatId, target) => {
-        nextRequestId += 1;
-        const request = { target, requestId: nextRequestId };
-        const key = chatTranscriptJumpKey(hostId, chatId);
-        set((state) => ({
-          requestsByChatId: { ...state.requestsByChatId, [key]: request },
-        }));
+        park(hostId, chatId, { target, tileInstanceId: null });
       },
-      requestTileJump: (tabInstanceId, target) => {
-        parkForTab(tabInstanceId, { target });
+      requestTileJump: (hostId, chatId, tileInstanceId, target) => {
+        park(hostId, chatId, { target, tileInstanceId });
       },
-      requestTileGlideJump: (tabInstanceId, pressed) => {
-        parkForTab(tabInstanceId, {
+      requestTileGlideJump: (hostId, chatId, tileInstanceId, pressed) => {
+        park(hostId, chatId, {
           target: pressed.target,
+          tileInstanceId,
           glide: pressed.view,
         });
       },
-      requestPressedBlock: (tabInstanceId, pressed) => {
-        parkForTab(tabInstanceId, {
+      requestPressedBlock: (hostId, chatId, tileInstanceId, pressed) => {
+        park(hostId, chatId, {
           target: { kind: "block", blockId: pressed.blockId },
+          tileInstanceId,
           card: pressed.card,
         });
       },
-      consumeJump: ({ hostId, chatId, tabInstanceId }, requestId) => {
-        const { doneByTab, requestsByChatId, requestsByTab } = get();
-        const doneBefore = doneByTab[tabInstanceId] ?? 0;
-        // A newer jump, issued while the tab was busy with this one, survives.
-        const own = requestsByTab[tabInstanceId];
-        const isOwnDone = own !== undefined && own.requestId <= requestId;
-        const key = chatTranscriptJumpKey(hostId, chatId);
-        const shared = requestsByChatId[key];
-        const isSharedDone = shared?.requestId === requestId;
-        set({
-          doneByTab: {
-            ...doneByTab,
-            [tabInstanceId]: Math.max(doneBefore, requestId),
-          },
-          requestsByTab: isOwnDone
-            ? withoutKeys(requestsByTab, [tabInstanceId])
-            : requestsByTab,
-          requestsByChatId: isSharedDone
-            ? withoutKeys(requestsByChatId, [key])
-            : requestsByChatId,
-        });
-        if (
-          shared !== undefined &&
-          shared.requestId < requestId &&
-          shared.requestId > doneBefore
-        ) {
-          expire(key, shared.requestId);
-        }
-      },
-      dropTabJumps: (tabInstanceIds) => {
-        const { doneByTab, requestsByTab } = get();
-        const isHeld = (id: string): boolean =>
-          Object.hasOwn(doneByTab, id) || Object.hasOwn(requestsByTab, id);
-        if (!tabInstanceIds.some(isHeld)) return;
-        set({
-          doneByTab: withoutKeys(doneByTab, tabInstanceIds),
-          requestsByTab: withoutKeys(requestsByTab, tabInstanceIds),
-        });
-      },
+      consumeJump: (hostId, chatId, requestId) =>
+        set((state) => {
+          const key = chatTranscriptJumpKey(hostId, chatId);
+          const current = state.requestsByChatId[key];
+          // Only the exact request that was handled is cleared: a newer jump
+          // issued while the tile was mounting must survive.
+          if (current === undefined || current.requestId !== requestId) {
+            return state;
+          }
+          return {
+            requestsByChatId: Object.fromEntries(
+              Object.entries(state.requestsByChatId).filter(
+                ([id]) => id !== key,
+              ),
+            ),
+          };
+        }),
     };
   },
 );

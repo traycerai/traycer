@@ -73,7 +73,6 @@ import type {
 import type { DesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
 import { evictChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { evictChatTileLoadEpisodes } from "@/stores/chats/chat-tile-load-waits";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { evictPendingHydrationRestores } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
 import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
@@ -5371,7 +5370,6 @@ useEpicCanvasStore.subscribe((state) => {
     // tool/subagent are global stores namespaced by that id via `reset`.
     evictChatTabState(removed);
     evictChatTileLoadEpisodes(removed);
-    useChatTranscriptJumpStore.getState().dropTabJumps(removed);
     evictPendingHydrationRestores(removed);
     evictActivityGroupOpenStores(removed);
     evictA2AOpenStores(removed);
@@ -5410,25 +5408,6 @@ useEpicCanvasStore.subscribe((state) => {
       subagentOpenInitializedScopes.delete(instanceId);
     });
   }
-});
-
-// A task tab that closes keeps its canvas for a reopen, so the sweep above
-// never sees its tiles go. A jump that waits for one of them ends with the tab.
-useEpicCanvasStore.subscribe((state, previous) => {
-  if (state.openTabOrder === previous.openTabOrder) return;
-  const { dropTabJumps, requestsByTab } = useChatTranscriptJumpStore.getState();
-  const waiting = Object.keys(requestsByTab);
-  if (waiting.length === 0) return;
-  const closed = previous.openTabOrder.flatMap((tabId) => {
-    if (state.openTabOrder.includes(tabId)) return [];
-    const canvas = state.canvasByTabId[tabId];
-    return canvas === undefined ? [] : [canvas.tilesByInstanceId];
-  });
-  dropTabJumps(
-    waiting.filter((instanceId) =>
-      closed.some((tiles) => tiles[instanceId] !== undefined),
-    ),
-  );
 });
 
 /**

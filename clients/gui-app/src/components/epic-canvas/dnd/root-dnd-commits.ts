@@ -821,7 +821,7 @@ function goToDroppedPlace(
   ) {
     useChatTranscriptJumpStore
       .getState()
-      .requestTileJump(open.instanceId, source.jump);
+      .requestTileJump(tile.hostId, tile.id, open.instanceId, source.jump);
   }
 }
 

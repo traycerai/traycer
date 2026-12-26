@@ -624,50 +624,24 @@ export function renderChatTileWithSession(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
 ): RenderedChatTile {
-  return renderChatTileIn({ ...DRAWN_ALONE, ownerUserId, session });
+  return renderChatTileIn(ownerUserId, session, null, null);
 }
-
-/** The tile with whatever `wrap` puts around it. */
-export function renderChatTileWithin(
-  wrap: (tile: ReactNode) => ReactNode,
-): RenderedChatTile {
-  return renderChatTileIn({ ...DRAWN_ALONE, wrap });
-}
-
-/** What stands around the tile, and what it is opened with. */
-interface ChatTileSetting {
-  readonly ownerUserId: string | undefined;
-  readonly session:
-    | import("@/stores/epics/open-epic/store").OpenEpicStoreHandle
-    | null;
-  readonly opening: OpeningBot | null;
-  readonly prewarm: ReactNode;
-  readonly wrap: (tree: ReactNode) => ReactNode;
-}
-
-const DRAWN_ALONE: ChatTileSetting = {
-  ownerUserId: undefined,
-  session: null,
-  opening: null,
-  prewarm: null,
-  wrap: (tree) => tree,
-};
 
 /**
  * The tile of a chat the canvas remembers from before: the session opens with
  * the task, ahead of the tile, which waits for the chat's row.
  */
 export function renderChatTileOverPrewarm(): RenderedChatTile {
-  return renderChatTileIn({
-    ...DRAWN_ALONE,
-    prewarm: (
-      <PrewarmedChatSession
-        epicId={EPIC_ID}
-        chatId={CHAT_ARTIFACT.id}
-        hostId={CHAT_ARTIFACT.hostId}
-      />
-    ),
-  });
+  return renderChatTileIn(
+    undefined,
+    null,
+    null,
+    <PrewarmedChatSession
+      epicId={EPIC_ID}
+      chatId={CHAT_ARTIFACT.id}
+      hostId={CHAT_ARTIFACT.hostId}
+    />,
+  );
 }
 
 /** The tile drawn as a new task's opening chat. */
@@ -675,16 +649,15 @@ export function renderChatTileOpening(
   opening: OpeningBot,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
 ): RenderedChatTile {
-  return renderChatTileIn({ ...DRAWN_ALONE, session, opening });
+  return renderChatTileIn(undefined, session, opening, null);
 }
 
-function renderChatTileIn({
-  ownerUserId,
-  session,
-  opening,
-  prewarm,
-  wrap,
-}: ChatTileSetting): RenderedChatTile {
+function renderChatTileIn(
+  ownerUserId: string | undefined,
+  session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
+  opening: OpeningBot | null,
+  prewarm: ReactNode,
+): RenderedChatTile {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -737,9 +710,9 @@ function renderChatTileIn({
       </QueryClientProvider>
     </TestRouterProvider>
   );
-  const rendered = render(wrap(tree()));
+  const rendered = render(tree());
   return {
-    rerender: () => rendered.rerender(wrap(tree())),
+    rerender: () => rendered.rerender(tree()),
     unmount: () => rendered.unmount(),
     queryClient,
   };

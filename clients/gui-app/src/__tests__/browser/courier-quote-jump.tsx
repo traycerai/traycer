@@ -44,7 +44,8 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  chatTranscriptJumpForTab,
+  chatTranscriptJumpForTile,
+  chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
   type BotChatView,
   type ChatTranscriptJumpTarget,
@@ -142,11 +143,6 @@ const CHAT_ID = "courier-quote-jump-chat";
 const HOST_ID = "courier-quote-jump-host";
 const VIEW_TAB_ID = "courier-quote-jump-tab";
 const INSTANCE_ID = "courier-quote-jump-instance";
-const JUMP_TAB = {
-  hostId: HOST_ID,
-  chatId: CHAT_ID,
-  tabInstanceId: INSTANCE_ID,
-};
 const VIEWER_ID = "courier-quote-jump-viewer";
 const BOT_NAME = "Release helper";
 const EXCHANGES = 32;
@@ -690,7 +686,10 @@ function Conversation(): ReactNode {
   );
   const consumeJump = useChatTranscriptJumpStore((s) => s.consumeJump);
   const parked = useChatTranscriptJumpStore((s) =>
-    chatTranscriptJumpForTab(s, JUMP_TAB),
+    chatTranscriptJumpForTile(
+      s.requestsByChatId[chatTranscriptJumpKey(HOST_ID, CHAT_ID)],
+      INSTANCE_ID,
+    ),
   );
 
   useLayoutEffect(() => {
@@ -716,7 +715,7 @@ function Conversation(): ReactNode {
   const quoteJumpAction = useCallback(
     (target: ChatTranscriptJumpTarget): void => {
       setJumps((before) => [...before, target]);
-      requestTileGlideJump(INSTANCE_ID, {
+      requestTileGlideJump(HOST_ID, CHAT_ID, INSTANCE_ID, {
         target,
         view: quoteView,
       });
@@ -726,7 +725,7 @@ function Conversation(): ReactNode {
   const requestJumpAction = useCallback(
     (target: ChatTranscriptJumpTarget): void => {
       setJumps((before) => [...before, target]);
-      requestTileJump(INSTANCE_ID, target);
+      requestTileJump(HOST_ID, CHAT_ID, INSTANCE_ID, target);
     },
     [requestTileJump],
   );
@@ -896,7 +895,7 @@ function Conversation(): ReactNode {
         requestId,
         ...(glide === undefined ? {} : { glide }),
       });
-      consumeJump(JUMP_TAB, requestId);
+      consumeJump(HOST_ID, CHAT_ID, requestId);
     });
   }, [consumeJump, messages, parked]);
 

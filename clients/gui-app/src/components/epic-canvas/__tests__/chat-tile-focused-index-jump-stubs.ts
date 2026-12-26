@@ -29,13 +29,6 @@ vi.mock("@/hooks/agent/use-host-reachability", async (importActual) => {
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => held.client,
 }));
-// Find asks by the serving host's id.
-vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => ({
-  ...(await importActual<
-    typeof import("@/hooks/host/use-host-client-for-host-id")
-  >()),
-  useHostClientForHostId: () => held.client,
-}));
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
   useReactiveHostReadiness: () => ({
     hostId: "host-test",

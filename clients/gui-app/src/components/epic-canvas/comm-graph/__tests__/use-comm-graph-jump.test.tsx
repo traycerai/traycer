@@ -42,7 +42,6 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
@@ -54,6 +53,7 @@ import {
   build,
   followDirectoryInRegistry,
   hostDirectory,
+  jumpSenders,
   localHost,
   resetJumpWorld,
   tileNavigation,
@@ -195,9 +195,10 @@ function taskSession() {
   };
 }
 
-/** The jumps waiting for one tile each, by the tile's instance id. */
-function parked() {
-  return useChatTranscriptJumpStore.getState().requestsByTab;
+/** No tab was sent to a place in its chat. */
+function expectNothingSent(): void {
+  expect(jumpSenders.requestTileJump).not.toHaveBeenCalled();
+  expect(jumpSenders.requestJump).not.toHaveBeenCalled();
 }
 
 /** The tiles the canvas holds, over every tab. */
@@ -277,7 +278,7 @@ describe("useCommGraphJump", () => {
     expect(tileNavigation.openTileReportingPlacement).toHaveBeenCalledTimes(1);
     expect(canvasTiles()).toEqual([]);
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual(tabsBefore);
-    expect(parked()).toEqual({});
+    expectNothingSent();
   });
 });
 
@@ -536,11 +537,16 @@ function renderRow(moved: CommGraphAgentNode, event: CommGraphEvent) {
   return task.store;
 }
 
-/** The one request parked is for the one tile the canvas holds, to `place`. */
-function expectParkedForOpenedTab(place: string): void {
+/** The one tab the canvas holds, and no other, was sent to `place`. */
+function expectOpenedTabSentTo(place: string): void {
   const tile = onlyTile();
-  expect(Object.keys(parked())).toEqual([tile.instanceId]);
-  expect(parked()[tile.instanceId]).toMatchObject({ target: { kind: place } });
+  expect(jumpSenders.requestTileJump).toHaveBeenCalledExactlyOnceWith(
+    tile.hostId,
+    MOVED_ID,
+    tile.instanceId,
+    expect.objectContaining({ kind: place }),
+  );
+  expect(jumpSenders.requestJump).not.toHaveBeenCalled();
 }
 
 /** Any link to the moved chat, whatever it says it does. */
@@ -569,7 +575,7 @@ describe.each(WAYS)("$way", ({ event, place, landing }) => {
         type: "chat",
         hostId: AGENT_HOST_ID,
       });
-      expectParkedForOpenedTab(place);
+      expectOpenedTabSentTo(place);
     },
   );
 
@@ -585,7 +591,7 @@ describe.each(WAYS)("$way", ({ event, place, landing }) => {
       type: "published-chat",
       hostId: SESSION_HOST_ID,
     });
-    expectParkedForOpenedTab(place);
+    expectOpenedTabSentTo(place);
   });
 
   it("is no link while the agent's computer is off, though the message's is on", () => {
@@ -634,7 +640,7 @@ describe("the links of a row", () => {
     click("Open Moved and scroll to this message");
 
     expect(onlyTile()).toMatchObject({ type: "chat", hostId: AGENT_HOST_ID });
-    expectParkedForOpenedTab("message");
+    expectOpenedTabSentTo("message");
   });
 
   it("scrolls a listed agent's chat with a published head while its computer is away, in a build with a pool", () => {
@@ -660,7 +666,7 @@ describe("the links of a row", () => {
     click("Open Moved and scroll to this message");
 
     expect(onlyTile()).toMatchObject({ type: "chat", hostId: AGENT_HOST_ID });
-    expectParkedForOpenedTab("message");
+    expectOpenedTabSentTo("message");
   });
 
   it("only opens an agent whose record names no computer", () => {
@@ -670,7 +676,7 @@ describe("the links of a row", () => {
     click("Open Moved");
 
     expect(onlyTile()).toMatchObject({ type: "chat", id: MOVED_ID });
-    expect(parked()).toEqual({});
+    expectNothingSent();
   });
 });
 
@@ -683,7 +689,7 @@ describe("a chat and its fork on one computer", () => {
     { order: "the chat first", first: "live" },
     { order: "the fork first", first: "fork" },
   ] as const)(
-    "keeps a jump for each tile it opened, clicked $order",
+    "sends each tile it opened to its own place, clicked $order",
     ({ first }) => {
       reach(SESSION_HOST_ID, "dialable");
       const chats = {
@@ -728,15 +734,20 @@ describe("a chat and its fork on one computer", () => {
         SESSION_HOST_ID,
         SESSION_HOST_ID,
       ]);
-      expect(Object.keys(parked())).toHaveLength(2);
-      expect(parked()[liveTile.instanceId]?.target).toEqual({
-        kind: "message",
-        messageId: "message-1",
-      });
-      expect(parked()[copyTile.instanceId]?.target).toEqual({
-        kind: "block",
-        blockId: "block-1",
-      });
+      const sent = jumpSenders.requestTileJump.mock.calls;
+      expect(sent).toHaveLength(2);
+      expect(sent).toContainEqual([
+        SESSION_HOST_ID,
+        MOVED_ID,
+        liveTile.instanceId,
+        { kind: "message", messageId: "message-1" },
+      ]);
+      expect(sent).toContainEqual([
+        SESSION_HOST_ID,
+        MOVED_ID,
+        copyTile.instanceId,
+        { kind: "block", blockId: "block-1" },
+      ]);
     },
   );
 });
@@ -885,8 +896,7 @@ describe("a click", () => {
     click(SCROLL_LINK);
 
     expect(onlyTile()).toMatchObject({ type: "published-chat" });
-    expect(parked()).toEqual({});
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expectNothingSent();
   });
 });
 

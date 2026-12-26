@@ -1,4 +1,3 @@
-import type { DeferredCloudChatHead } from "@/components/epic-canvas/renderers/__tests__/published-chat-tile-test-support";
 import {
   cloudPartRequests,
   cloudResolverRequests,
@@ -17,18 +16,8 @@ import {
   assistantMessage,
   DEFAULT_PUBLISH,
   publishCloudChat,
-  servingBehaviour,
   userMessage,
 } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
-import {
-  closeTileInTab,
-  SPEC_A,
-} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
-import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
 import {
   act,
   fireEvent,
@@ -36,7 +25,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   chatSubscribeV17,
   chatSubscribeV18,
@@ -114,30 +103,6 @@ async function publishCohort(blocks: readonly JsonObject[]): Promise<void> {
   });
 }
 
-/** A jump to the published answer, for the tab `tab`. */
-function parkJumpForTab(tab: EpicCanvasTileRef): void {
-  useChatTranscriptJumpStore.getState().requestTileJump(tab.instanceId, {
-    kind: "message",
-    messageId: "m-assistant",
-  });
-}
-
-/** The tabs a jump waits for, by the instance ids of their tiles. */
-function tabsWaiting(): ReadonlyArray<string> {
-  return Object.keys(useChatTranscriptJumpStore.getState().requestsByTab);
-}
-
-/** The row the reader has been taken to, if any. */
-function landedRow(): Element | null {
-  return document.querySelector('[data-navigation-highlighted="true"]');
-}
-
-/** Nothing is left to jump, and the reader is on the row that reads `text`. */
-async function expectLandedOn(text: string): Promise<void> {
-  await waitFor(() => expect(tabsWaiting()).toEqual([]));
-  await waitFor(() => expect(landedRow()?.textContent).toContain(text));
-}
-
 describe("TabGroupView with the live and published chat renderers", () => {
   const canvas = mountPublishedChatCanvas();
   const {
@@ -150,7 +115,6 @@ describe("TabGroupView with the live and published chat renderers", () => {
     FATAL_OWNER_STORE_REFUSAL,
     installRealPoolChatTransport,
     installRealPoolTransportForFirstStream,
-    installRecordingChatTransport,
     markCanvasOwnerDead,
     mountPoolSession,
     openCanvasChat,
@@ -162,7 +126,6 @@ describe("TabGroupView with the live and published chat renderers", () => {
     restoreCanvasOwner,
     retirePoolSessionFixtures,
     seedOwnerRecord,
-    startDeferredPoolCopyRead,
     TAB_ID,
     TASK_ID,
     waitForCanvasHandle,
@@ -506,294 +469,6 @@ describe("TabGroupView with the live and published chat renderers", () => {
       chatId: OWNER_NODE.id,
       ownerUserId: "u-1",
     });
-  });
-
-  /** The tab on the pool view, its owner then back and refusing its store. */
-  async function showRefusedOwnersCopy(
-    node: EpicCanvasTileRef,
-    restoreOwner: () => void,
-  ): Promise<void> {
-    await advanceLegendListTime(0);
-    await waitForCanvasHandle(node, "pool");
-    act(() => {
-      canvas.canvasStreamCallbacks[0].onConnectionStatus(
-        "open",
-        null,
-        null,
-        null,
-      );
-    });
-    act(restoreOwner);
-    await waitFor(() => expect(canvas.canvasStreamCallbacks).toHaveLength(2));
-    await waitForCanvasHandle(node, "owner");
-    act(() => {
-      canvas.canvasStreamCallbacks[1].onConnectionStatus(
-        "closed",
-        FATAL_OWNER_STORE_REFUSAL,
-        null,
-        null,
-      );
-    });
-    expect(await screen.findByText("here is the change")).not.toBeNull();
-  }
-
-  it.each(["before the canvas renders", "while the copy shows"] as const)(
-    "lands a jump parked for the tab %s in the copy it shows",
-    async (when) => {
-      const authority = createCanvasAuthority("dead");
-      const node = { ...OWNER_NODE, instanceId: "jumped-owner-refusal" };
-      openCanvasChat(node);
-      if (when === "before the canvas renders") {
-        parkJumpForTab(node);
-        expect(tabsWaiting()).toEqual([node.instanceId]);
-      }
-      renderCanvas();
-      await showRefusedOwnersCopy(node, () => restoreCanvasOwner(authority));
-
-      if (when === "while the copy shows") {
-        act(() => parkJumpForTab(node));
-      }
-      await advanceLegendListTime(0);
-
-      await expectLandedOn("here is the change");
-    },
-  );
-
-  it("leaves a jump for the whole chat under the owner's host", async () => {
-    const authority = createCanvasAuthority("dead");
-    const node = { ...OWNER_NODE, instanceId: "chat-wide-owner-refusal" };
-    openCanvasChat(node);
-    renderCanvas();
-    await showRefusedOwnersCopy(node, () => restoreCanvasOwner(authority));
-
-    act(() => {
-      useChatTranscriptJumpStore.getState().requestJump(node.hostId, node.id, {
-        kind: "message",
-        messageId: "m-assistant",
-      });
-    });
-    await advanceLegendListTime(0);
-
-    expect(tabsWaiting()).toEqual([]);
-    expect(
-      Object.keys(useChatTranscriptJumpStore.getState().requestsByChatId),
-    ).toEqual([chatTranscriptJumpKey(node.hostId, node.id)]);
-  });
-
-  function answerCopyRead(deferred: DeferredCloudChatHead): void {
-    const fixture = fixtureState.cloudResolverFixture;
-    if (fixture === null) throw new Error("expected the published fixture");
-    act(() => deferred.resolve(servingBehaviour(fixture).resolve()));
-  }
-
-  it("lands a jump in the copy after the tab is renamed while the copy loads", async () => {
-    const pending = await startDeferredPoolCopyRead("renamed-while-loading");
-    const tab = canvasChatNode(OWNER_NODE.id);
-    if (tab === null) throw new Error("expected the clicked chat tab");
-    act(() => parkJumpForTab(tab));
-
-    act(() => {
-      useEpicCanvasStore
-        .getState()
-        .renameArtifactInTab(TAB_ID, tab.id, "Renamed chat", tab.hostId);
-    });
-    await advanceLegendListTime(0);
-    expect(tabsWaiting()).toEqual([tab.instanceId]);
-    answerCopyRead(pending.deferred);
-    await advanceLegendListTime(0);
-
-    await expectLandedOn("here is the change");
-  });
-
-  it("lands a jump parked while the copy loads in the chat of the owner who returns first", async () => {
-    const pending = await startDeferredPoolCopyRead("owner-back-while-loading");
-    const tab = canvasChatNode(OWNER_NODE.id);
-    if (tab === null) throw new Error("expected the clicked chat tab");
-    act(() => {
-      useChatTranscriptJumpStore.getState().requestTileJump(tab.instanceId, {
-        kind: "message",
-        messageId: "pool-window-row",
-      });
-    });
-    expect(tabsWaiting()).toEqual([tab.instanceId]);
-
-    installRecordingChatTransport();
-    act(() => restoreCanvasOwner(pending.authority));
-    await waitFor(() => expect(canvas.canvasStreamCallbacks).toHaveLength(1));
-    await waitForCanvasHandle(tab, "owner");
-    deliverWindow(canvas.canvasStreamCallbacks[0], "The owner is back");
-    await advanceLegendListTime(0);
-
-    await expectLandedOn("The owner is back");
-  });
-
-  /** The clicked chat tab, its copy still being read, a jump parked for it. */
-  async function parkWhileCopyLoads(instanceId: string) {
-    const pending = await startDeferredPoolCopyRead(instanceId);
-    const tab = canvasChatNode(OWNER_NODE.id);
-    if (tab === null) throw new Error("expected the clicked chat tab");
-    act(() => parkJumpForTab(tab));
-    expect(tabsWaiting()).toEqual([tab.instanceId]);
-    return { pending, tab };
-  }
-
-  /** Answers the copy's read, and waits as long as a landing takes. */
-  async function answerAndShowCopy(
-    deferred: DeferredCloudChatHead,
-  ): Promise<void> {
-    answerCopyRead(deferred);
-    await advanceLegendListTime(0);
-    expect(await screen.findByText("here is the change")).not.toBeNull();
-    await advanceLegendListTime(0);
-  }
-
-  it("lands a jump once the copy is read, the tab having been left and come back to", async () => {
-    const { pending, tab } = await parkWhileCopyLoads("left-while-loading");
-
-    act(() => {
-      useEpicCanvasStore.getState().openTileInTab(TAB_ID, SPEC_A);
-    });
-    await advanceLegendListTime(0);
-    const paneId =
-      useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.activePaneId;
-    if (paneId === undefined || paneId === null) throw new Error("no pane");
-    act(() => {
-      useEpicCanvasStore
-        .getState()
-        .setActiveTileTab(TAB_ID, paneId, tab.instanceId);
-    });
-    await advanceLegendListTime(0);
-    await answerAndShowCopy(pending.deferred);
-
-    await expectLandedOn("here is the change");
-  });
-
-  it("forgets a jump when its tile is closed before the copy is read", async () => {
-    const { pending, tab } = await parkWhileCopyLoads("closed-while-loading");
-
-    act(() => {
-      // An emptied pane would need the app's command palette.
-      useEpicCanvasStore.getState().openTileInTab(TAB_ID, SPEC_A);
-      closeTileInTab(TAB_ID, tab.instanceId);
-    });
-    await advanceLegendListTime(0);
-    fireEvent.click(screen.getByTestId(`cloud-chat-open-${OWNER_NODE.id}`));
-    await advanceLegendListTime(0);
-    expect(canvasChatNode(OWNER_NODE.id)?.instanceId).not.toBe(tab.instanceId);
-    await answerAndShowCopy(pending.deferred);
-
-    expect(landedRow()).toBeNull();
-    expect(tabsWaiting()).toEqual([]);
-  });
-
-  it("forgets a jump when its task tab is closed before the copy is read", async () => {
-    const { pending, tab } = await parkWhileCopyLoads("task-closed-loading");
-
-    act(() => useEpicCanvasStore.getState().closeTab(TAB_ID));
-    await advanceLegendListTime(0);
-    act(() => useEpicCanvasStore.getState().setActiveTab(TAB_ID));
-    await advanceLegendListTime(0);
-    expect(canvasChatNode(OWNER_NODE.id)?.instanceId).toBe(tab.instanceId);
-    await answerAndShowCopy(pending.deferred);
-
-    expect(landedRow()).toBeNull();
-    expect(tabsWaiting()).toEqual([]);
-  });
-
-  /** A settled permission, the answer to it drawn apart from its card. */
-  async function publishAnsweredRequest(): Promise<void> {
-    fixtureState.cloudResolverFixture = await publishCloudChat({
-      ...DEFAULT_PUBLISH,
-      cohorts: [
-        [
-          assistantMessage("m-asking", [
-            {
-              type: "approval",
-              blockId: "asking-block",
-              parentBlockId: null,
-              status: "completed",
-              timestamp: 10,
-              toolName: "bash",
-              description: null,
-              inputSummary: null,
-              inputDetail: null,
-              decision: null,
-              request: {
-                requestId: "r1",
-                input: null,
-                secret: null,
-                settlement: {
-                  outcome: "allowedOnce",
-                  at: Date.now(),
-                  by: "owner",
-                  answers: [],
-                  note: null,
-                },
-              },
-            },
-          ]),
-          userMessage("m-between"),
-          {
-            ...userMessage("request-answer:r1"),
-            sender: {
-              type: "agent",
-              harnessId: "starfleet-cli",
-              agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
-              displayName: null,
-              reply: { expectsReply: false },
-              inReplyTo: null,
-            },
-            message: {
-              kind: "agent",
-              content: { type: "doc" },
-              fromAgentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
-              senderTitle: null,
-              senderHarnessId: null,
-              reply: { expectsReply: false },
-              inReplyTo: null,
-            },
-          },
-        ],
-      ],
-    });
-  }
-
-  it("lands a request's link pressed in a copy the tab shows", async () => {
-    await publishAnsweredRequest();
-    createCanvasAuthority("ready");
-    const node = { ...OWNER_NODE, instanceId: "linked-in-copy" };
-    openCanvasChat(node);
-    renderCanvas();
-    await advanceLegendListTime(0);
-    await waitForCanvasHandle(node, "owner");
-    act(() => {
-      canvas.canvasStreamCallbacks[0].onConnectionStatus(
-        "closed",
-        FATAL_OWNER_STORE_REFUSAL,
-        null,
-        null,
-      );
-    });
-    const link = await screen.findByRole("button", { name: /allowed today/ });
-    const parked: string[] = [];
-    onTestFinished(
-      useChatTranscriptJumpStore.subscribe((state) => {
-        parked.push(...Object.keys(state.requestsByTab));
-      }),
-    );
-
-    fireEvent.click(link);
-    await advanceLegendListTime(0);
-
-    expect(parked[0]).toBe(node.instanceId);
-    await waitFor(() => expect(tabsWaiting()).toEqual([]));
-    await waitFor(() =>
-      expect(
-        landedRow()
-          ?.closest("[data-message-id]")
-          ?.getAttribute("data-message-id"),
-      ).toBe("request-answer:r1"),
-    );
   });
 
   it("switches from the held pool view to the refused ready owner copy", async () => {

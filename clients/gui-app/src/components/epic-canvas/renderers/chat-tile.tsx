@@ -429,10 +429,10 @@ import type {
 } from "@/stores/chats/transcript-window";
 import { holdDetailedRow } from "@/stores/chats/hold-detailed-row";
 import {
-  chatTranscriptJumpForTab,
+  chatTranscriptJumpForTile,
+  chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
   type BotChatView,
-  type ChatJumpTab,
   type ChatTranscriptJumpRequest,
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
@@ -838,10 +838,7 @@ import {
   type ChatTilePreContentFrame,
 } from "./chat-pre-content";
 import { useChatMovePreContentSession } from "./use-chat-move-pre-content-session";
-import {
-  useChatTabInstanceId,
-  useChatTileLoadWait,
-} from "./use-chat-tile-load-wait";
+import { useChatTileLoadWait } from "./use-chat-tile-load-wait";
 import { useChatOriginalComputerRetryAction } from "./use-chat-original-computer-retry";
 import {
   useChatRefusalUnsettled,
@@ -3290,11 +3287,14 @@ function openBlockCard(
 
 /** The parked jump of a press in this tile on a block its rows do not hold. */
 function pressedBlockJump(
-  tab: ChatJumpTab,
+  hostId: string,
+  chatId: string,
+  tileInstanceId: string,
 ): ChatTranscriptJumpRequest | undefined {
-  const parked = chatTranscriptJumpForTab(
-    useChatTranscriptJumpStore.getState(),
-    tab,
+  const { requestsByChatId } = useChatTranscriptJumpStore.getState();
+  const parked = chatTranscriptJumpForTile(
+    requestsByChatId[chatTranscriptJumpKey(hostId, chatId)],
+    tileInstanceId,
   );
   return parked?.card === undefined ? undefined : parked;
 }
@@ -3899,19 +3899,23 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const requestPressedBlock = useChatTranscriptJumpStore(
     (s) => s.requestPressedBlock,
   );
-  // Jumps are parked for the tab, which a copy stands in as the chat does.
-  const tabInstanceId = useChatTabInstanceId(props.node.instanceId);
-  const jumpTab = useMemo<ChatJumpTab>(
-    () => ({ hostId, chatId: props.node.id, tabInstanceId }),
-    [hostId, props.node.id, tabInstanceId],
-  );
   // The person has gone elsewhere in this tile since the press.
   const dropPressedBlock = useCallback((): void => {
-    const pressed = pressedBlockJump(jumpTab);
+    const pressed = pressedBlockJump(
+      hostId,
+      props.node.id,
+      props.node.instanceId,
+    );
     if (pressed === undefined) return;
-    consumeTranscriptJump(jumpTab, pressed.requestId);
+    consumeTranscriptJump(hostId, props.node.id, pressed.requestId);
     transcriptSession.getState().requestTranscriptOrdinal(null);
-  }, [consumeTranscriptJump, jumpTab, transcriptSession]);
+  }, [
+    consumeTranscriptJump,
+    hostId,
+    props.node.id,
+    props.node.instanceId,
+    transcriptSession,
+  ]);
   const issueScrollRequest = useCallback(
     (request: ChatMessageScrollRequest): void => {
       dropPressedBlock();
@@ -4001,7 +4005,10 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         // the host locates its first row, loads it when the view shows it, and
         // goes with the person to the other view.
         if (transcriptWindow !== null) {
-          requestPressedBlock(tabInstanceId, { blockId, card });
+          requestPressedBlock(hostId, props.node.id, props.node.instanceId, {
+            blockId,
+            card,
+          });
         }
         return;
       }
@@ -4018,12 +4025,13 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       clearComposerHighlight,
       dropPressedBlock,
       highlightComposerBlock,
+      hostId,
       issueScrollRequest,
       nextScrollRequestId,
       pendingComposerInterviewBlockId,
+      props.node.id,
       props.node.instanceId,
       requestPressedBlock,
-      tabInstanceId,
     ],
   );
   const scrollToTranscriptBlock = useCallback(
@@ -4118,7 +4126,10 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   // mounts it and the request is waiting here when it renders. A press in this
   // tile on a block its rows do not hold is parked here too.
   const parkedTranscriptJump = useChatTranscriptJumpStore((s) =>
-    chatTranscriptJumpForTab(s, jumpTab),
+    chatTranscriptJumpForTile(
+      s.requestsByChatId[chatTranscriptJumpKey(hostId, props.node.id)],
+      props.node.instanceId,
+    ),
   );
   // Reached through the session rather than the `view` projection: this is an
   // ACTION, stable for the life of the window it belongs to, so routing it
@@ -4132,7 +4143,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     parkedTranscriptJump,
     quoteView,
     (requestId) => {
-      consumeTranscriptJump(jumpTab, requestId);
+      consumeTranscriptJump(hostId, props.node.id, requestId);
       requestTranscriptOrdinal(null);
     },
   );
@@ -4291,7 +4302,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       queueMicrotask(() => {
         highlightComposerBlock(target.blockId);
       });
-      consumeTranscriptJump(jumpTab, transcriptJump.requestId);
+      consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
       requestTranscriptOrdinal(null);
       return;
     }
@@ -4306,7 +4317,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         queueMicrotask(() => {
           highlightComposerBlock(landing.approvalId);
         });
-        consumeTranscriptJump(jumpTab, transcriptJump.requestId);
+        consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
         requestTranscriptOrdinal(null);
         return;
       }
@@ -4331,14 +4342,14 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       });
       // The ordinal is released by `onScrollRequestSettled` once the plan
       // card's row has landed, not here.
-      consumeTranscriptJump(jumpTab, transcriptJump.requestId);
+      consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
       return;
     }
     if (target.kind === "end") {
       queueMicrotask(() => {
         scrollToTranscriptEnd(true);
       });
-      consumeTranscriptJump(jumpTab, transcriptJump.requestId);
+      consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
       // Same release as the resolved-target path below, and it returns before
       // reaching it. An `end` jump that REPLACED a parked request is the case:
       // changing `pendingTranscriptJumpId` clears the previous request's TTL
@@ -4402,14 +4413,14 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         scrollToMessage(landingRowId, glide);
       });
     }
-    consumeTranscriptJump(jumpTab, transcriptJump.requestId);
+    consumeTranscriptJump(hostId, props.node.id, transcriptJump.requestId);
     // The ordinal it named stays held until the messages surface reports the
     // landing's outcome (`onScrollRequestSettled`) - the target row must not
     // be evictable while the viewport is still on its way there.
   }, [
     consumeTranscriptJump,
     highlightComposerBlock,
-    jumpTab,
+    hostId,
     // The host's answer arrives asynchronously, so it is the retry signal for
     // the two target kinds that need it - exactly as `view.messages` is for
     // every other kind.
@@ -4417,6 +4428,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     locateGivenUp,
     poolStream,
     pendingComposerInterviewBlockId,
+    props.node.id,
     requestTranscriptOrdinal,
     scrollToBlock,
     scrollToMessage,
@@ -4439,8 +4451,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const pendingTranscriptJumpId = transcriptJump?.requestId ?? null;
   useEffect(() => {
     if (pendingTranscriptJumpId === null) return;
+    const chatId = props.node.id;
     const timer = setTimeout(() => {
-      consumeTranscriptJump(jumpTab, pendingTranscriptJumpId);
+      consumeTranscriptJump(hostId, chatId, pendingTranscriptJumpId);
       // The ordinal goes with it, and this is the ONLY place that can release
       // it on this path. The effect above releases it after consuming - but it
       // opens with `if (transcriptJump === undefined) return`, and consuming is
@@ -4461,8 +4474,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     };
   }, [
     consumeTranscriptJump,
-    jumpTab,
+    hostId,
     pendingTranscriptJumpId,
+    props.node.id,
     requestTranscriptOrdinal,
   ]);
   // Canvas-owned implementation of the chat file-change contract. The chat
@@ -4533,12 +4547,18 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   );
   const quoteJumpTarget = useCallback(
     (target: ChatTranscriptJumpTarget) => {
-      requestTileGlideJump(tabInstanceId, {
+      requestTileGlideJump(hostId, view.node.id, view.node.instanceId, {
         target,
         view: quoteView,
       });
     },
-    [quoteView, requestTileGlideJump, tabInstanceId],
+    [
+      hostId,
+      quoteView,
+      requestTileGlideJump,
+      view.node.id,
+      view.node.instanceId,
+    ],
   );
   const identifyPerson = usePersonIdentityResolver();
   const memberName = useCallback(

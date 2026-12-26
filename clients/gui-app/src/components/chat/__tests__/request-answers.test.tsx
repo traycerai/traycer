@@ -80,10 +80,7 @@ beforeEach(() => {
   session = openRequestSession(true);
   mockSession.handle = session.handle;
   seatRequests(session, OWNER_ACCESS, []);
-  useChatTranscriptJumpStore.setState(
-    useChatTranscriptJumpStore.getInitialState(),
-    true,
-  );
+  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 });
 
 afterEach(() => {

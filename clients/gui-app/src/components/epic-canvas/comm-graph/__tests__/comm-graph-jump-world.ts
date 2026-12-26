@@ -18,7 +18,10 @@ import {
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  useChatTranscriptJumpStore,
+  type ChatTranscriptJumpTarget,
+} from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const listeners = new Set<() => void>();
@@ -56,6 +59,24 @@ export const tileNavigation = {
   ),
 };
 
+/** What a link sends to a place in a chat: one tab of it, or every tab. */
+export const jumpSenders = {
+  requestTileJump:
+    vi.fn<
+      (
+        hostId: string,
+        chatId: string,
+        tileInstanceId: string,
+        target: ChatTranscriptJumpTarget,
+      ) => void
+    >(),
+  requestJump:
+    vi.fn<
+      (hostId: string, chatId: string, target: ChatTranscriptJumpTarget) => void
+    >(),
+};
+useChatTranscriptJumpStore.setState(jumpSenders);
+
 /** Whether the build has Traycer cloud's server pool. */
 export const build = { pool: false };
 
@@ -89,8 +110,6 @@ export function resetJumpWorld(): void {
   tileNavigation.openTileReportingPlacement.mockReset();
   resetHostConnectionRegistryForTest();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useChatTranscriptJumpStore.setState(
-    useChatTranscriptJumpStore.getInitialState(),
-    true,
-  );
+  jumpSenders.requestTileJump.mockReset();
+  jumpSenders.requestJump.mockReset();
 }

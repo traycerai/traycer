@@ -76,10 +76,7 @@ beforeEach(() => {
   vi.useFakeTimers({ now: 1_700_000_000_000 });
   session = openRequestSession(true);
   mockSession.handle = session.handle;
-  useChatTranscriptJumpStore.setState(
-    useChatTranscriptJumpStore.getInitialState(),
-    true,
-  );
+  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   openSettings.mockClear();
 });
 

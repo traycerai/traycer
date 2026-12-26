@@ -226,7 +226,7 @@ export function useCommGraphJump(
       ) {
         return;
       }
-      requestTileJump(placement.instanceId, place);
+      requestTileJump(node.hostId, agent.id, placement.instanceId, place);
     },
     [
       availableHostIds,

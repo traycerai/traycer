@@ -1,9 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  chatTranscriptJumpForTab,
+  chatTranscriptJumpForTile,
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
-  type ChatJumpTab,
   type ChatTranscriptJumpTarget,
 } from "../chat-transcript-jump-store";
 
@@ -12,16 +11,9 @@ const CHAT_ID = "chat-glide";
 const TILE_ID = "tile-glide-1";
 const OTHER_TILE_ID = "tile-glide-2";
 
-function tabOf(tabInstanceId: string): ChatJumpTab {
-  return { hostId: HOST_ID, chatId: CHAT_ID, tabInstanceId };
-}
-
 describe("useChatTranscriptJumpStore glide requests", () => {
   beforeEach(() => {
-    useChatTranscriptJumpStore.setState(
-      useChatTranscriptJumpStore.getInitialState(),
-      true,
-    );
+    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   });
 
   it("requestTileGlideJump parks a tile-scoped request with the view it was pressed in and an advancing requestId", () => {
@@ -33,31 +25,36 @@ describe("useChatTranscriptJumpStore glide requests", () => {
       kind: "message",
       messageId: "message-2",
     };
-    useChatTranscriptJumpStore.getState().requestTileGlideJump(TILE_ID, {
-      target: firstTarget,
-      view: "conversation",
-    });
-    const first = useChatTranscriptJumpStore.getState().requestsByTab[TILE_ID];
+    const key = chatTranscriptJumpKey(HOST_ID, CHAT_ID);
+
+    useChatTranscriptJumpStore
+      .getState()
+      .requestTileGlideJump(HOST_ID, CHAT_ID, TILE_ID, {
+        target: firstTarget,
+        view: "conversation",
+      });
+    const first = useChatTranscriptJumpStore.getState().requestsByChatId[key];
 
     expect(first).toMatchObject({
       target: firstTarget,
+      tileInstanceId: TILE_ID,
       glide: "conversation",
     });
     expect(typeof first?.requestId).toBe("number");
-    const parked = useChatTranscriptJumpStore.getState();
-    expect(chatTranscriptJumpForTab(parked, tabOf(TILE_ID))).toBe(first);
-    expect(
-      chatTranscriptJumpForTab(parked, tabOf(OTHER_TILE_ID)),
-    ).toBeUndefined();
+    expect(chatTranscriptJumpForTile(first, TILE_ID)).toEqual(first);
+    expect(chatTranscriptJumpForTile(first, OTHER_TILE_ID)).toBeUndefined();
 
-    useChatTranscriptJumpStore.getState().requestTileGlideJump(TILE_ID, {
-      target: secondTarget,
-      view: "conversation",
-    });
-    const second = useChatTranscriptJumpStore.getState().requestsByTab[TILE_ID];
+    useChatTranscriptJumpStore
+      .getState()
+      .requestTileGlideJump(HOST_ID, CHAT_ID, TILE_ID, {
+        target: secondTarget,
+        view: "conversation",
+      });
+    const second = useChatTranscriptJumpStore.getState().requestsByChatId[key];
 
     expect(second).toMatchObject({
       target: secondTarget,
+      tileInstanceId: TILE_ID,
       glide: "conversation",
     });
     expect(second?.requestId).toBeGreaterThan(first?.requestId ?? 0);
@@ -70,12 +67,15 @@ describe("useChatTranscriptJumpStore glide requests", () => {
     };
     const key = chatTranscriptJumpKey(HOST_ID, CHAT_ID);
 
-    useChatTranscriptJumpStore.getState().requestTileJump(TILE_ID, target);
+    useChatTranscriptJumpStore
+      .getState()
+      .requestTileJump(HOST_ID, CHAT_ID, TILE_ID, target);
     const tileRequest =
-      useChatTranscriptJumpStore.getState().requestsByTab[TILE_ID];
+      useChatTranscriptJumpStore.getState().requestsByChatId[key];
 
     expect(tileRequest).toMatchObject({
       target,
+      tileInstanceId: TILE_ID,
     });
     expect(tileRequest?.glide).toBeUndefined();
     expect("glide" in (tileRequest ?? {})).toBe(false);
@@ -86,6 +86,7 @@ describe("useChatTranscriptJumpStore glide requests", () => {
 
     expect(chatRequest).toMatchObject({
       target,
+      tileInstanceId: null,
     });
     expect(chatRequest?.glide).toBeUndefined();
     expect("glide" in (chatRequest ?? {})).toBe(false);

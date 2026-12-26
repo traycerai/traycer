@@ -10,7 +10,6 @@ import {
   type NotificationHostPlane,
 } from "@/stores/notifications/host-copy-delta";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
-import { SubstitutedChatOccurrenceContext } from "@/components/epic-canvas/renderers/use-chat-tile-load-wait";
 import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
 import {
   censusOf,
@@ -85,13 +84,12 @@ export function useTranscriptJump(): (
     (state) => state.requestTileJump,
   );
   const tileInstanceId = use(TileMinimapContext);
-  const tabInstanceId = use(SubstitutedChatOccurrenceContext) ?? tileInstanceId;
   return (target) => {
     if (scope === null) return;
-    if (tabInstanceId === null) {
+    if (tileInstanceId === null) {
       requestJump(scope.hostId, scope.chatId, target);
     } else {
-      requestTileJump(tabInstanceId, target);
+      requestTileJump(scope.hostId, scope.chatId, tileInstanceId, target);
     }
   };
 }

@@ -5,14 +5,7 @@
  */
 import "./chat-tile-queue-edit-stubs";
 import { tabHost } from "./chat-tile-focused-index-jump-stubs";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   act,
   fireEvent,
@@ -64,33 +57,13 @@ import {
 } from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
-import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limits";
 import { QueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { ChatFindResponse } from "@traycer/protocol/host/chat-find/schemas";
-import type { UserMessage } from "@traycer/protocol/persistence/epic/messages";
-import {
-  TileFindContext,
-  type TileFindContextValue,
-} from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
-import { SubstitutedChatOccurrenceContext } from "@/components/epic-canvas/renderers/use-chat-tile-load-wait";
-import type { TileFindAdapter } from "@/stores/tile-find/types";
-import {
-  COPY_TAB_ID,
-  expectTakenByCopysTab,
-  watchParkedTabs,
-} from "./copy-tab-jumps";
 import {
   CHAT_ARTIFACT,
   cleanUpQueueEditTileTest,
   EPIC_ID,
   hostState,
   renderChatTile,
-  renderChatTileWithin,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import { HELD_ROW_WAIT_MS } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
@@ -147,16 +120,6 @@ let locate: (
 /** The session's subscription first, then the Detailed view's once opened. */
 const streams: PagedStream[] = [];
 const closedStreams = new Set<PagedStream>();
-/** What the host's find answers. */
-let findHits: ChatFindResponse["hits"] = [];
-
-function inCopysTab(tile: ReactNode): ReactNode {
-  return (
-    <SubstitutedChatOccurrenceContext value={COPY_TAB_ID}>
-      {tile}
-    </SubstitutedChatOccurrenceContext>
-  );
-}
 
 function scriptedClient(): HostClient<HostRpcRegistry> {
   let requests = 0;
@@ -172,7 +135,6 @@ function scriptedClient(): HostClient<HostRpcRegistry> {
         return `req-${String(requests)}`;
       },
       handlers: {
-        "chat.find": () => ({ hits: [...findHits], nextCursor: null }),
         "chat.locateRow": (params) => {
           locateRequests.push(params);
           return locate(params);
@@ -267,13 +229,6 @@ function allLoaded(messages: ReadonlyArray<Message>): Scene {
 }
 
 async function openDense(scene: Scene): Promise<Opened> {
-  return openDenseAs(scene, renderChatTile);
-}
-
-async function openDenseAs(
-  scene: Scene,
-  renderTile: () => void,
-): Promise<Opened> {
   const { messages, focusedTailFrom, detailedTailFrom } = scene;
   const focused = focusedChat(messages, scene.runningMessageId);
   const detailed = detailedChat(messages);
@@ -310,7 +265,7 @@ async function openDenseAs(
     return client;
   });
   forgetChatCreatedHere(CHAT_ARTIFACT.id);
-  renderTile();
+  renderChatTile();
   await waitFor(() => {
     expect(
       document.querySelector('[data-testid^="chat-tile-pre-content-"]'),
@@ -375,10 +330,7 @@ beforeEach(() => {
   evictChatTabStateForEpic(EPIC_ID);
   hostState.turnRunning = false;
   useToolOpenStore.setState({ openIds: new Set() });
-  useChatTranscriptJumpStore.setState(
-    useChatTranscriptJumpStore.getInitialState(),
-    true,
-  );
+  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   useSubagentOpenStore.setState({ openIds: new Set() });
   subagentOpenInitializedScopes.delete(CHAT_ARTIFACT.instanceId);
   evictSubagentOpenStoresForEpic(EPIC_ID);
@@ -387,7 +339,6 @@ beforeEach(() => {
   streams.length = 0;
   closedStreams.clear();
   locate = () => ({ found: false });
-  findHits = [];
   tabHost.client = scriptedClient();
   tabHost.unreachable = false;
 });
@@ -685,31 +636,6 @@ describe("a jump in the Focused view over the Focused index", () => {
 
     expectLandedOn("assistant:turn-message-mixed");
     expect(openedReads()).toHaveLength(1);
-  });
-
-  it("lands a background item pressed in a tab that shows a copy", async () => {
-    const scene = {
-      ...allLoaded([
-        ...personTurns().slice(0, 1),
-        ...sends(0, 99),
-        mixedTurn(),
-        ...sends(200, 100),
-      ]),
-      focusedTailFrom: 190,
-      scrollHeight: 40_000,
-    };
-    const { focused, session } = await openDenseAs(scene, () => {
-      renderChatTileWithin(inCopysTab);
-    });
-    locate = locateHiddenRead(focused);
-    await serveRanges(session, focused);
-    const parkedTabs = watchParkedTabs();
-
-    await pressBackgroundItem(session, focused, 190);
-    await serveRanges(session, focused);
-
-    await expectTakenByCopysTab(parkedTabs);
-    expectLandedOn("assistant:turn-message-mixed");
   });
 
   it("lands a newer press and not the background item still being looked up", async () => {
@@ -1561,105 +1487,5 @@ describe("the load of Detailed behind a Focused chat", () => {
 
     expect(closedStreams.has(behind)).toBe(true);
     expect(closedStreams.has(session)).toBe(false);
-  });
-});
-
-describe("a find hit in an older row of a tab that shows a copy", () => {
-  function textContent(text: string): UserMessage["message"] {
-    return {
-      kind: "user",
-      content: {
-        type: "doc",
-        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
-      },
-      browserAnnotations: [],
-    };
-  }
-
-  const NEEDLE: UserMessage = {
-    ...personMessage("message-needle", 1),
-    message: textContent("needle"),
-  };
-
-  it("is jumped to by that tab", async () => {
-    // The host's handshake said it can search a chat.
-    recordNegotiatedHostMethods(CHAT_ARTIFACT.hostId, [
-      "chat.find",
-      "chat.locateRow",
-    ]);
-    onTestFinished(resetNegotiatedManifests);
-    let adapter: TileFindAdapter | null = null;
-    const find: TileFindContextValue = {
-      tileInstanceId: CHAT_ARTIFACT.instanceId,
-      registerAdapter: (registered) => {
-        adapter = registered;
-        return () => undefined;
-      },
-    };
-    const { focused, session } = await openDenseAs(
-      {
-        ...allLoaded([...personTurns().slice(0, 1), NEEDLE, ...sends(0, 99)]),
-        focusedTailFrom: 60,
-        scrollHeight: 10_000,
-      },
-      () => {
-        renderChatTileWithin((tile) =>
-          inCopysTab(<TileFindContext value={find}>{tile}</TileFindContext>),
-        );
-      },
-    );
-    findHits = [{ messageId: NEEDLE.messageId, createdAt: NEEDLE.timestamp }];
-    const registered = (): TileFindAdapter => {
-      if (adapter === null) throw new Error("expected the chat's find");
-      return adapter;
-    };
-    const step = async (run: () => void | Promise<void>): Promise<void> => {
-      await act(async () => {
-        await run();
-      });
-      await settleLegendList();
-    };
-
-    await step(() =>
-      registered().search({
-        requestId: 1,
-        query: "needle",
-        matchCase: false,
-      }),
-    );
-    await advanceLegendListTime(1_000);
-    await settleLegendList();
-    // Read once, so that find counts it.
-    await step(() => registered().next());
-    await serveRanges(session, focused);
-    expect(registered().getSnapshot()).toMatchObject({ current: 1, total: 1 });
-    // A message too large to keep beside older rows arrives at the end. The
-    // next range the reader loads then drops the found row from memory.
-    await wheelTo(100_000);
-    await serveRanges(session, focused);
-    act(() => {
-      session.callbacks.onMessageAccepted({
-        kind: "messageAccepted",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-        message: {
-          ...NEEDLE,
-          messageId: "message-huge",
-          timestamp: 500,
-          message: textContent("x".repeat(TRANSCRIPT_WINDOW_MAX_BYTES + 1024)),
-        },
-      });
-    });
-    await settleLegendList();
-    await wheelTo(40 * 90);
-    await serveRanges(session, focused);
-    const parkedTabs = watchParkedTabs();
-
-    await step(() => registered().next());
-    await serveRanges(session, focused);
-
-    await expectTakenByCopysTab(parkedTabs);
-    expect(mountedRow(NEEDLE.messageId)).not.toBeNull();
   });
 });

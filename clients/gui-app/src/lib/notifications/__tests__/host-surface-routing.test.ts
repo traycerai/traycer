@@ -595,10 +595,7 @@ describe("host surface notification routing", () => {
     const hostARequestId = state.requestsByChatId[hostAKey]?.requestId;
     expect(hostARequestId).toBeDefined();
     if (hostARequestId === undefined) return;
-    state.consumeJump(
-      { hostId: "host-a", chatId: "chat-1", tabInstanceId: "tab-1" },
-      hostARequestId,
-    );
+    state.consumeJump("host-a", "chat-1", hostARequestId);
     expect(
       useChatTranscriptJumpStore.getState().requestsByChatId[hostBKey],
     ).toBeDefined();
