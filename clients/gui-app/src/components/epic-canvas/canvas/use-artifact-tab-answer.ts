@@ -1,4 +1,10 @@
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, useState } from "react";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import { useIndexAuthorityEpoch } from "@/hooks/epic/use-drawn-index-answer";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
@@ -11,7 +17,10 @@ import {
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  useArtifactPinOn,
+  type ArtifactPinView,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   readDrawnTabPin,
@@ -33,6 +42,8 @@ export interface ArtifactTabProtection {
   readonly isPendingCreate: boolean;
   /** Its body is held for this user across a change of session. */
   readonly bodyHeld: boolean;
+  /** The whole-list row whose body this tab is drawing. */
+  readonly projectedArtifact?: { readonly createdAt: number } | null;
 }
 
 /**
@@ -44,24 +55,141 @@ export function useArtifactTabAnswer(
   protection: ArtifactTabProtection,
 ): ArtifactTabAnswer | null {
   const isArtifact = isEpicArtifactKind(tab.type);
+  const handoff = useWholeListBodyHandoff(
+    tab,
+    isArtifact ? (protection.projectedArtifact ?? null) : null,
+  );
   const { pin, hasSource, confirmed } = useArtifactTabPin(
     tab.instanceId,
     isArtifact ? tab.id : null,
+    handoff,
   );
   const projected = useMaybeEpicStore(
     projectionDisplaysArtifactRecords,
     projectionDisplaysArtifactRecords(null),
   );
   const whileLoading =
-    protection.isPendingCreate || protection.bodyHeld ? "present" : "pending";
+    protection.isPendingCreate || protection.bodyHeld || handoff !== null
+      ? "present"
+      : "pending";
   if (pin !== null) return answeredArtifactTab(pin, protection);
   if (!hasSource) return isArtifact && !projected ? whileLoading : null;
   return projected && confirmed ? "present" : whileLoading;
 }
 
+interface WholeListBodyHandoff {
+  readonly handle: OpenEpicStoreHandle;
+  readonly instanceId: string;
+  readonly artifactId: string;
+  readonly kind: EpicCanvasTileRef["type"];
+  readonly createdAt: number | null;
+  readonly destination: ArtifactRecordMode | null;
+}
+
+type TabIdentity = Pick<EpicCanvasTileRef, "id" | "instanceId" | "type">;
+
+function modeForBodyHandoff(state: OpenEpicState): ArtifactRecordMode | null {
+  if (
+    state.accessLost ||
+    state.epicDeleted !== null ||
+    state.hostTransportStatus === "closed" ||
+    state.poolTaskStatus === "replace"
+  )
+    return null;
+  const mode = state.artifactRecordMode ?? state.artifactRecordDisplayMode;
+  const epoch = state.statusAuthorityEpoch;
+  return mode?.pair === "state2Index1" &&
+    epoch !== null &&
+    epoch !== mode.authorityEpoch
+    ? null
+    : mode;
+}
+
+function sameDrawnTab(
+  drawn: WholeListBodyHandoff | null,
+  handle: OpenEpicStoreHandle | null,
+  tab: TabIdentity,
+): drawn is WholeListBodyHandoff {
+  return (
+    drawn !== null &&
+    drawn.handle === handle &&
+    drawn.instanceId === tab.instanceId &&
+    drawn.artifactId === tab.id &&
+    drawn.kind === tab.type
+  );
+}
+
+/** A rendered whole-list body bridges only this tab's switch to paged records. */
+function useWholeListBodyHandoff(
+  tab: TabIdentity,
+  row: { readonly createdAt: number } | null,
+): WholeListBodyHandoff | null {
+  const handle = useMaybeOpenEpicHandle();
+  const mode = useMaybeEpicStore(modeForBodyHandoff, null);
+  const [drawn, setDrawn] = useState<WholeListBodyHandoff | null>(null);
+  const own = sameDrawnTab(drawn, handle, tab) ? drawn : null;
+  if (handle === null || mode === null) {
+    if (drawn !== null) setDrawn(null);
+    return null;
+  }
+  if (mode.pair === "state1") {
+    const createdAt = row?.createdAt ?? null;
+    if (row === null) {
+      if (drawn !== null) setDrawn(null);
+    } else if (
+      own === null ||
+      own.destination !== null ||
+      own.createdAt !== createdAt
+    ) {
+      setDrawn({
+        handle,
+        instanceId: tab.instanceId,
+        artifactId: tab.id,
+        kind: tab.type,
+        createdAt,
+        destination: null,
+      });
+    }
+    return null;
+  }
+  if (!holdsHandoff(own, mode)) {
+    if (drawn !== null) setDrawn(null);
+    return null;
+  }
+  if (own.destination === null) setDrawn({ ...own, destination: mode });
+  return own;
+}
+
+function holdsHandoff(
+  drawn: WholeListBodyHandoff | null,
+  mode: ArtifactRecordMode,
+): drawn is WholeListBodyHandoff {
+  if (drawn === null) return false;
+  const destination = drawn.destination;
+  return (
+    destination === null ||
+    (destination.authorityEpoch === mode.authorityEpoch &&
+      destination.replicaGeneration === mode.replicaGeneration)
+  );
+}
+
+function pinAnswerForTab(
+  view: ArtifactPinView | null,
+  handoff: WholeListBodyHandoff | null,
+): AnsweredPinState | null {
+  if (view === null || view.state === "pending") return null;
+  if (view.state !== "live" || handoff === null) return view.state;
+  const { kind, createdAt } = view.row.artifact;
+  return handoff.kind !== kind ||
+    (handoff.createdAt !== null && handoff.createdAt !== createdAt)
+    ? "unknownId"
+    : "live";
+}
+
 function useArtifactTabPin(
   instanceId: string,
   id: string | null,
+  handoff: WholeListBodyHandoff | null,
 ): {
   readonly pin: AnsweredPinState | null;
   readonly hasSource: boolean;
@@ -75,12 +203,11 @@ function useArtifactTabPin(
     active !== null &&
     active === display &&
     (projectionHasArtifactRecords(null) || active.pinAnswerConfirmed(id));
-  const state = view?.state;
   const pin = useDrawnTabPin(
     display,
     instanceId,
     id,
-    confirmed && state !== undefined && state !== "pending" ? state : null,
+    confirmed ? pinAnswerForTab(view, handoff) : null,
   );
   return { pin, hasSource: view !== null, confirmed };
 }
