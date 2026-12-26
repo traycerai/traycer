@@ -814,6 +814,42 @@ describe("the fixed pane as the task's records arrive", () => {
     },
   );
 
+  it("puts her chat back in a fresh fixed pane when its tile is retired", async () => {
+    openAssistant();
+    await openFromChat(artifactIntent(SPEC_A));
+    const [retired] = collectPanes(canvas().root)[0].tabInstanceIds;
+
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .retireRefusedChatTiles(ASSISTANT_ID, new Set([retired]), TAB_ID);
+    });
+
+    expect(layout()).toEqual([[BOT.id], [SPEC_A.id]]);
+    const [chat] = collectPanes(canvas().root);
+    expect(chat.id).toBe(fixedPaneId());
+    expect(chat.tabInstanceIds[0]).not.toBe(retired);
+    expect(screen.getByTestId(`body-${BOT.id}`)).toBeTruthy();
+  });
+
+  it("draws the saved layout while reading its chats has failed, and fixes hers once read", () => {
+    seed(ASSISTANT_ID, earlierLayout());
+    mount(ASSISTANT_ID);
+    expect(screen.queryByTestId(/^body-/)).toBeNull();
+
+    act(() => session?.handle.store.getState().setChatRecordListFailed(true));
+
+    expect(screen.getByTestId(`body-${BOT.id}`)).toBeTruthy();
+    expect(screen.getByTestId(`body-${WORKER.id}`)).toBeTruthy();
+    expect(layout()).toEqual([[BOT.id, SPEC_A.id], [WORKER.id]]);
+    expect(collectPanes(canvas().root).some((each) => each.fixed)).toBe(false);
+
+    act(() => session?.handle.store.getState().setChatRecordListFailed(false));
+    recordsArrive(BOT_AND_WORKER);
+    expect(layout()).toEqual([[BOT.id], [SPEC_A.id], [WORKER.id]]);
+    expect(fixedPaneId()).toBe(collectPanes(canvas().root)[0].id);
+  });
+
   it("gives an ordinary task no fixed pane, a closable chat tab and a duplicate", async () => {
     seed(ORDINARY_ID, earlierLayout());
     mount(ORDINARY_ID);

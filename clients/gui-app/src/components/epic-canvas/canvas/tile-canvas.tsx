@@ -48,6 +48,7 @@ import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-
 import { SideBySideTaskPanelDrawer } from "@/components/epic-canvas/mobile/side-by-side-task-panel-drawer";
 import { EpicSurfaceContainerContext } from "@/components/epic-tabs/epic-surface-container-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useEpicChatRecordListFailed } from "@/lib/epic-selectors";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import { useEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import { PendingSandboxSendStrip } from "@/components/sandboxes/pending-sandbox-sends";
@@ -390,6 +391,7 @@ function EmptyEpicRoot(props: { readonly tabId: string }) {
 /**
  * Whether the assistant's task still has to put its bot's chat in a fixed pane.
  * Until its records name that bot, any chat of a saved layout can be a worker's.
+ * While reading them has failed, the layout is drawn as any task's.
  */
 function useAwaitsFixedChat(
   epicId: string,
@@ -397,7 +399,10 @@ function useAwaitsFixedChat(
   shownAnyway: boolean,
 ): boolean {
   const assistantTask = useIsAssistantTask(epicId);
-  return assistantTask && !shownAnyway && findFixedPane(root) === null;
+  const listFailed = useEpicChatRecordListFailed();
+  return (
+    assistantTask && !shownAnyway && !listFailed && findFixedPane(root) === null
+  );
 }
 
 /**

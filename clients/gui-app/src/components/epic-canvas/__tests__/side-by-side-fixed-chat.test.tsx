@@ -124,15 +124,30 @@ vi.mock("@/components/epic-canvas/canvas/pane-opener", () => ({
 }));
 
 vi.mock("@/components/epic-canvas/renderers/epic-node-tile", () => ({
-  EpicNodeTile: (props: { readonly node: EpicCanvasTileRef }) => (
-    <div data-testid={`body-${props.node.id}`} />
+  EpicNodeTile: (props: {
+    readonly node: EpicCanvasTileRef;
+    readonly isActive: boolean;
+  }) => (
+    <div data-testid={`body-${props.node.id}`} data-active={props.isActive} />
   ),
 }));
 
 vi.mock("@/components/epic-canvas/surface-host/tile-surface-slot", () => ({
-  TileSurfaceSlot: (props: { readonly node: EpicCanvasTileRef }) => (
-    <div data-testid={`body-${props.node.id}`} />
+  TileSurfaceSlot: (props: {
+    readonly node: EpicCanvasTileRef;
+    readonly canvasPaneActive: boolean;
+  }) => (
+    <div
+      data-testid={`body-${props.node.id}`}
+      data-active={props.canvasPaneActive}
+    />
   ),
+}));
+
+// A body is only ever active for a person whose role in the task is known.
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
+  useEpicPermissionRole: () => "editor",
 }));
 
 const EPIC_ID = "epic-sbs-fixed";
@@ -253,12 +268,16 @@ describe("a fixed chat in a task shown side by side", () => {
   it("leaves the tab last looked at in front while the chat is used", () => {
     open(canvasWithFixedChat());
     fireEvent.click(screen.getAllByRole("tab")[2]);
+    const front = screen.getByTestId(`body-${TICKET_C.id}`);
+    expect(front.dataset.active).toBe("true");
 
     const body = screen.getByTestId(`body-${CHAT.id}`);
     fireEvent.pointerDown(body, { button: 0 });
     fireEvent.pointerUp(body, { button: 0 });
 
     expect(canvas().activePaneId).toBe("p-chat");
+    expect(body.dataset.active).toBe("true");
+    expect(front.dataset.active).toBe("false");
     const [, rest] = parts();
     expect(within(rest).getByTestId(`body-${TICKET_C.id}`)).toBeTruthy();
     expect(screen.getAllByRole("tab")[2].getAttribute("aria-selected")).toBe(
@@ -270,6 +289,7 @@ describe("a fixed chat in a task shown side by side", () => {
       button: 0,
     });
     expect(canvas().activePaneId).toBe("p-two");
+    expect(front.dataset.active).toBe("true");
   });
 
   it("resizes the two parts and keeps the proportions behind the strip", () => {

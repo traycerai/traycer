@@ -163,6 +163,7 @@ import {
   collectPanes,
   findPaneById,
   paneRemovalDissolveHandoffTargets,
+  replacePane,
   resolveActivePaneTab,
   type TilePaneRole,
 } from "@/stores/epics/canvas/tile-tree";
@@ -1860,7 +1861,18 @@ function withMembersClosedInOnePane(
         );
   if (canvas === undefined || pane === undefined) return null;
   const ids = pane.tabInstanceIds.filter((id) => members.has(id));
-  const after = closeRequestedTabs(canvas, pane.id, ids, (requested) =>
+  // A fixed pane goes with its chat: a close leaves it, with nothing to draw.
+  const closable =
+    canvas.root === null || pane.fixed !== true
+      ? canvas
+      : {
+          ...canvas,
+          root: replacePane(canvas.root, pane.id, (current) => ({
+            ...current,
+            fixed: undefined,
+          })),
+        };
+  const after = closeRequestedTabs(closable, pane.id, ids, (requested) =>
     ids.reduce((next, id) => closeTileTab(next, pane.id, id), requested),
   );
   if (after === canvas) return null;

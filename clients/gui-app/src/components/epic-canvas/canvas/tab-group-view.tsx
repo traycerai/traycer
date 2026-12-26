@@ -1208,7 +1208,7 @@ function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
     const selected = activeTab.instanceId === tab.instanceId;
     const owningPaneId = paneIdByInstanceId?.get(tab.instanceId) ?? pane.id;
     const bodyGloballyActive =
-      paneIdByInstanceId !== undefined ? selected : globallyActive;
+      globallyActive && (paneIdByInstanceId === undefined || selected);
     // Hidden terminals, retained chats, and HTML tabs conceal
     // via `visibility` so the concealed body keeps its box -
     // xterm needs its dimensions, a chat reflowed at zero width
