@@ -5,7 +5,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import {
-  useArtifactGone,
+  useArtifactRenameRefused,
   useOpenedArtifact,
 } from "@/hooks/epic/use-opened-artifact";
 import {
@@ -63,10 +63,10 @@ export function useTabRenameEditor(artifactId: string | null): TabRenameEditor {
     onEnded: close,
   });
   const held = artifactId !== null && active === null && awaitsIndex;
-  const gone = useArtifactGone(session, artifactId);
+  const refused = useArtifactRenameRefused(session, artifactId, null);
   return {
     editor,
-    startBlocked: held || gone,
+    startBlocked: held || refused,
     isBlocked: () => held || (isOpen && !writable),
     send: (title) =>
       artifactId === null ? null : { openedOn, settled: editor.send(title) },

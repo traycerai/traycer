@@ -1,3 +1,7 @@
+import {
+  bindSidebarDrag,
+  sidebarDragHolds,
+} from "@/components/epic-canvas/dnd/sidebar-index-drag";
 /**
  * The desktop row's inline rename and nested export across a loss of the
  * index's standing: each waits until the row it was opened on is confirmed
@@ -209,6 +213,97 @@ afterEach(() => {
 });
 
 describe("an artifact row's inline rename across a loss of the index's standing", () => {
+  it("does not rename a known replacement from the sidebar row retained after a hold", async () => {
+    const computer = holdRenames();
+    renderSection();
+    await screen.findByText("Spec one");
+    const session = indexSession();
+    act(() => {
+      session.acquirePin("a-1", "row");
+    });
+    await waitFor(() => expect(session.pinAnswerConfirmed("a-1")).toBe(true));
+    const lane = rig.lane.session;
+    const deliver = lane.deliver.bind(lane);
+    const cues: Parameters<typeof deliver>[0][] = [];
+    vi.spyOn(lane, "deliver").mockImplementation((frame) => {
+      if (frame.kind === "levelsChanged") cues.push(frame);
+      else deliver(frame);
+    });
+    loseStanding(rig);
+    act(() => {
+      rig.lane.remove([markerOf("a-1")]);
+      rig.lane.upsert([
+        entryOf("a-1", { kind: "spec", title: "Replacement", createdAt: 2 }),
+      ]);
+    });
+    regainStanding(rig);
+    await waitFor(() => expect(session.pinAnswerConfirmed("a-1")).toBe(true));
+    expect(cues.length).toBeGreaterThan(0);
+    expect(
+      listedArtifactsOf(session.store.getState(), "a-1").map(
+        (a) => a.createdAt,
+      ),
+    ).toEqual([1]);
+    expect(session.store.getState().pins["a-1"]?.answer).toMatchObject({
+      state: "live",
+      row: { artifact: { createdAt: 2, title: "Replacement" } },
+    });
+    await screen.findByText("Spec one");
+
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Artifact actions for Spec one" }),
+      { button: 0 },
+    );
+    const rename = await screen.findByTestId("epic-sidebar-rename-a-1");
+    expect(isDisabled(rename)).toBe(true);
+    expect(
+      screen.queryByRole("textbox", { name: "Rename Spec one" }),
+    ).toBeNull();
+    expect(computer.sent).toEqual([]);
+  });
+
+  it("does not cancel sidebar Move admission on a negative pin from before a hold", async () => {
+    renderSection();
+    await screen.findByText("Spec one");
+    const session = indexSession();
+    act(() => {
+      session.acquirePin("a-1", "row");
+    });
+    await waitFor(() => expect(session.pinAnswerConfirmed("a-1")).toBe(true));
+    const lane = rig.lane.session;
+    const deliver = lane.deliver.bind(lane);
+    const delayed: Parameters<typeof deliver>[0][] = [];
+    let delayPins = false;
+    vi.spyOn(lane, "deliver").mockImplementation((frame) => {
+      if (frame.kind === "levelsChanged") return;
+      if (frame.kind === "pins" && delayPins) delayed.push(frame);
+      else deliver(frame);
+    });
+    act(() => rig.lane.remove([markerOf("a-1")]));
+    expect(session.pinAnswerConfirmed("a-1")).toBe(true);
+    expect(session.store.getState().pins["a-1"]?.answer?.state).toBe("deleted");
+
+    loseStanding(rig);
+    delayPins = true;
+    act(() => rig.lane.upsert([rowEntry("a-1", 1)]));
+    regainStanding(rig);
+    await waitFor(() => expect(delayed.length).toBeGreaterThan(0));
+    expect(session.store.getState().indexConfirmed).toBe(true);
+    expect(session.pinAnswerConfirmed("a-1")).toBe(false);
+    expect(session.store.getState().pins["a-1"]?.answer?.state).toBe("deleted");
+    await screen.findByText("Spec one");
+
+    const drag = { epicId: EPIC_ID, viewTabId: TAB_ID, nodeId: "a-1" };
+    bindSidebarDrag(drag);
+    const admittedBeforeFreshPin = sidebarDragHolds(drag);
+    act(() => {
+      for (const frame of delayed) deliver(frame);
+    });
+    expect(session.pinAnswerConfirmed("a-1")).toBe(true);
+    expect(sidebarDragHolds(drag)).toBe(true);
+    expect(admittedBeforeFreshPin).toBe(true);
+  });
+
   /** What left the app: the fake computer serves no rename, so it only hears it. */
   function renamesSent(calls: readonly (readonly unknown[])[]): unknown[] {
     return calls

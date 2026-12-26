@@ -1,3 +1,4 @@
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
@@ -13,7 +14,7 @@ import {
 import { useRemovedWhileOpen } from "@/components/epic-canvas/sidebar/use-removed-while-open";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { useArtifactGone } from "@/hooks/epic/use-opened-artifact";
+import { useArtifactRenameRefused } from "@/hooks/epic/use-opened-artifact";
 import { useEpicIndexSubtreeDescendants } from "@/hooks/epic/use-epic-index-subtree-descendants";
 import type { EpicExportArtifactsInput } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -41,6 +42,7 @@ export interface ArtifactRowMenuInput {
   readonly canMutate: boolean;
   /** Rename is disabled: one is in flight, or the artifact is gone. */
   readonly renameBusy: boolean;
+  readonly renameIdentity?: LaneArtifactIdentity | null;
   /** The row's export runs; the row holds it, so it outlasts the menu. */
   readonly exportPending: boolean;
   readonly onExport: (input: EpicExportArtifactsInput) => void;
@@ -265,7 +267,11 @@ function LaneArtifactRowMenuItems(
     session,
     open ? nodeId : null,
   );
-  const gone = useArtifactGone(session, nodeId);
+  const refused = useArtifactRenameRefused(
+    session,
+    nodeId,
+    items.input.renameIdentity ?? null,
+  );
   const exportable = active && confirmed && isPinnedMarkdown(pin);
   const descendants = useEpicIndexSubtreeDescendants({
     session: active ? session : null,
@@ -286,7 +292,7 @@ function LaneArtifactRowMenuItems(
       input={{
         ...items.input,
         canMutate: active && items.input.canMutate,
-        renameBusy: gone || items.input.renameBusy,
+        renameBusy: refused || items.input.renameBusy,
       }}
       nested={nested}
       exportAvailable={exportable ? availability.body : false}

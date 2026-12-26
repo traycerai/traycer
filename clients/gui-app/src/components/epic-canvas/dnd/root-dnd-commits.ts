@@ -5,7 +5,10 @@ import {
   withBoundSourcePin,
   type SidebarDragBinding,
 } from "./sidebar-index-drag";
-import { readSidebarIndexDrop } from "./sidebar-index-reparent";
+import {
+  readSidebarIndexMove,
+  type SidebarIndexMove,
+} from "./sidebar-index-reparent";
 /**
  * Drop resolution + commit logic for the single root DndContext. Every
  * function here is called from the root provider's drag handlers and reads
@@ -861,26 +864,26 @@ export interface SidebarReparentDropInput {
  * rows. Only an artifact moves: a chat is never nested under another, nor
  * moved to the top level, by a drag (the preview offers no such drop either).
  */
-function sidebarReparentDropHolds(
+function sidebarReparentDrop(
   handle: OpenEpicStoreHandle,
   input: SidebarReparentDropInput,
-): boolean {
+): SidebarIndexMove | "projection" | null {
   const { binding } = input;
-  if (binding.kind === "refused") return false;
+  if (binding.kind === "refused") return null;
   if (binding.kind === "index") {
     const drag = {
       epicId: input.epicId,
       viewTabId: input.viewTabId,
       nodeId: input.sourceNodeId,
     };
-    if (boundSidebarRow(binding, drag) === null) return false;
-    return readSidebarIndexDrop({
+    if (boundSidebarRow(binding, drag) === null) return null;
+    return readSidebarIndexMove({
       session: binding.session,
       tabId: input.viewTabId,
       panelId: input.panelId,
       sourceId: input.sourceNodeId,
       nextParent: input.newParentId,
-    }).valid;
+    });
   }
   if (
     !sidebarProjectionBindingHolds(binding, {
@@ -889,24 +892,24 @@ function sidebarReparentDropHolds(
       nodeId: input.sourceNodeId,
     })
   )
-    return false;
+    return null;
   const evaluation = canReparentProjected(
     handle.store.getState().tree,
     input.sourceNodeId,
     input.newParentId,
   );
-  return (
-    evaluation.ok &&
+  return evaluation.ok &&
     evaluation.node.family === "artifact" &&
     (input.newParentId !== null ||
       evaluation.node.family === PANEL_NODE_FAMILY[input.panelId])
-  );
+    ? "projection"
+    : null;
 }
 
 /**
  * Imperative reparent commit for a `sidebar-node` released on a reparent
  * target. Resolves the live epic session via the registry (`peek`, never
- * `acquire`), re-checks the drop (`sidebarReparentDropHolds`), then enqueues
+ * `acquire`), re-checks the drop (`sidebarReparentDrop`), then enqueues
  * the artifact's `reparent-artifact` write command.
  *
  * Silent no-op when the session is gone or the re-check fails - matching the
@@ -917,7 +920,9 @@ export function commitSidebarReparentDrop(
   input: SidebarReparentDropInput,
 ): void {
   const handle = getOpenEpicRegistry().peek(input.epicId);
-  if (handle === null || !sidebarReparentDropHolds(handle, input)) return;
+  if (handle === null) return;
+  const drop = sidebarReparentDrop(handle, input);
+  if (drop === null) return;
   // Artifacts, whose pointer lives in the doc, move through the write-command
   // queue. A rejection is logged, never toasted: an invalid drop is a silent
   // cancel by this file's own rule, and two reads of one tree disagreeing is
@@ -931,13 +936,24 @@ export function commitSidebarReparentDrop(
   // rejects on a worker-handler or bridge-response fault, and a bare `void`
   // turned every one of those into an unhandled rejection that also lost the
   // only record that this drop recorded no command at all.
+  const { binding } = input;
+  const drawnMove =
+    drop !== "projection" && binding.kind === "index"
+      ? {
+          source: {
+            identity: binding.identity,
+            value: drop.source.artifact.parentId,
+          },
+          destination: drop.destination,
+        }
+      : undefined;
   const submit = (): "busy" | Promise<string | null> =>
     handle.store.getState().submitWriteCommand({
       kind: "reparent-artifact",
       artifactId: input.sourceNodeId,
       parentId: input.newParentId,
+      ...(drawnMove === undefined ? {} : { drawnMove }),
     });
-  const { binding } = input;
   const submission =
     binding.kind === "index"
       ? withBoundSourcePin(binding, input.sourceNodeId, submit)

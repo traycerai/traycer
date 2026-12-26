@@ -524,6 +524,60 @@ describe("a sidebar move on a task read through the index lane", () => {
     },
   );
 
+  it("sends a move along the drawn path while only a stale negative answers its destination", async () => {
+    const { seam } = await openTask();
+    const { lane, session } = seam.records;
+    holdPin(seam, "b");
+    const subscription = lane.session;
+    const deliver = subscription.deliver.bind(subscription);
+    let delayPins = false;
+    vi.spyOn(subscription, "deliver").mockImplementation((frame) => {
+      if (frame.kind === "levelsChanged") return;
+      if (frame.kind === "pins" && delayPins) return;
+      deliver(frame);
+    });
+    act(() => {
+      lane.remove([markerOf("b")]);
+      seam.records.settle();
+    });
+    expect(session.pinAnswerConfirmed("b")).toBe(true);
+    expect(readArtifactPin(session, "b", "row").state).toBe("deleted");
+
+    act(() => {
+      lane.setIndexConfirmed(false);
+      seam.records.settle();
+      delayPins = true;
+      lane.upsert([folderOf("b", "p2")]);
+      lane.setIndexConfirmed(true);
+      seam.records.settle();
+    });
+    expect(session.store.getState().indexConfirmed).toBe(true);
+    expect(session.pinAnswerConfirmed("b")).toBe(false);
+    expect(readArtifactPin(session, "b", "row").state).toBe("deleted");
+
+    commitSidebarReparentDrop(dropOf("s", "b"));
+
+    await vi.waitFor(() => expect(seam.requests).toHaveLength(1));
+    expect(enqueuedChain(seam)).toEqual(["b", "p2", "p1", "p0"]);
+    expect(reparentRequests(seam)).toEqual([
+      expect.objectContaining({ artifactId: "s", parentId: "b" }),
+    ]);
+  });
+
+  it("refuses a move when the destination pin confirms a different creation from the drawn one", async () => {
+    const { seam } = await openTask();
+    holdPin(seam, "b");
+    const subscription = seam.records.lane.session;
+    act(() => subscription.deliver(pinFrameAnswering(subscription, "b", 2)));
+    expect(seam.records.session.pinAnswerConfirmed("b")).toBe(true);
+
+    commitSidebarReparentDrop(dropOf("s", "b"));
+
+    await settled(seam);
+    expect(seam.enqueued).toEqual([]);
+    expect(seam.requests).toEqual([]);
+  });
+
   it("sends nothing, and logs nothing, when an earlier move of a link of the path is still queued", async () => {
     const { seam, sidebar } = await openTask();
     const refs = refsOf();

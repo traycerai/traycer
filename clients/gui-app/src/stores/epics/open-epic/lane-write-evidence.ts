@@ -357,17 +357,17 @@ export function createLaneWriteEvidence(
 
   /**
    * Whether an earlier move from this device on the current authority puts
-   * `row`'s artifact under another parent than the row shows: any not yet
+   * the link's artifact under another parent than the drop showed: any not yet
    * answered, stamped or still on its way to the queue, since its request
    * names only the id, or the latest committed one's veto.
    */
-  function earlierMovesConflict(row: EpicIndexArtifact): boolean {
+  function earlierMovesConflict(link: LaneChainLink): boolean {
     const authorityEpoch = records.authorityEpoch();
     const movesAway = (hold: EvidenceHold): boolean =>
       hold.intent.kind === "reparent-artifact" &&
-      hold.intent.artifactId === row.id &&
+      hold.intent.artifactId === link.artifactId &&
       hold.authorityEpoch === authorityEpoch &&
-      hold.intent.parentId !== row.parentId;
+      hold.intent.parentId !== link.parentId;
     for (const [commandId, hold] of holds) {
       if (
         commandsById.get(commandId)?.state !== "committed" &&
@@ -380,12 +380,7 @@ export function createLaneWriteEvidence(
       if (movesAway(hold)) return true;
     }
     return (
-      authorityEpoch !== null &&
-      moveVetoes.conflicts(authorityEpoch, {
-        artifactId: row.id,
-        identity: identityOf(row),
-        parentId: row.parentId,
-      })
+      authorityEpoch !== null && moveVetoes.conflicts(authorityEpoch, link)
     );
   }
 
@@ -523,39 +518,55 @@ export function createLaneWriteEvidence(
     return identity;
   }
 
-  /** A link's raw row for a path being taken, `null` where it cannot be. */
-  function rawRowForPath(artifactId: string): EpicIndexArtifact | null {
-    const row = rawRowOf(artifactId);
-    return row === null || earlierMovesConflict(row) ? null : row;
+  /** A present row for a move that has no sidebar path of its own. */
+  function presentPathRow(artifactId: string): EpicIndexArtifact | null {
+    if (records.answerConfirmed(artifactId)) {
+      const record = records.read(artifactId);
+      if (record?.state === "deleted" || record?.state === "unknown")
+        return null;
+      const pinned = records.pinnedRow(artifactId);
+      if (pinned !== null) return pinned.artifact;
+    }
+    return records.confirmedListedArtifact(artifactId);
   }
 
-  /** The artifact as its live pin shows it, else as a current level lists it. */
-  function rawRowOf(artifactId: string): EpicIndexArtifact | null {
-    const pinned = records.pinnedRow(artifactId);
-    if (pinned !== null) return pinned.artifact;
-    const state = records.read(artifactId)?.state;
-    return state === "deleted" || state === "unknown"
-      ? null
-      : records.listedArtifact(artifactId);
+  /** A present pin or level can disprove a drawn link. Silence does not. */
+  function destinationRefuted(link: LaneChainLink): boolean {
+    const { artifactId, identity, parentId } = link;
+    const answer = liveMoveAnswerOf(artifactId, identity);
+    return (
+      answer === "refuted" ||
+      (answer !== "pending" && answer.parentId !== parentId)
+    );
   }
 
   function destinationChainOf(
     intent: LaneWriteIntent,
   ): readonly LaneChainLink[] | null | "unproven" {
     if (intent.kind !== "reparent-artifact") return null;
+    const drawn = intent.drawnMove?.destination;
+    if (drawn !== undefined) {
+      return drawn.some(
+        (link) => earlierMovesConflict(link) || destinationRefuted(link),
+      )
+        ? "unproven"
+        : drawn;
+    }
     const chain: LaneChainLink[] = [];
     const visited = new Set([intent.artifactId]);
     let next = intent.parentId;
     while (next !== null) {
       if (visited.has(next)) return "unproven";
       visited.add(next);
-      const row = rawRowForPath(next);
+      const row = presentPathRow(next);
       if (row === null) return "unproven";
-      chain.push({
+      const link = {
         artifactId: next,
         identity: identityOf(row),
         parentId: row.parentId,
-      });
+      };
+      if (earlierMovesConflict(link)) return "unproven";
+      chain.push(link);
       next = row.parentId;
     }
     return chain;
@@ -667,6 +678,19 @@ export function createLaneWriteEvidence(
       : "refuted";
   }
 
+  /** For an ordinary move a present level can answer when the pin is silent. */
+  function liveMoveAnswerOf(
+    artifactId: string,
+    identity: LaneArtifactIdentity | null,
+  ): LiveAnswer | "pending" | "refuted" {
+    const pin = liveAnswerOf(artifactId, identity);
+    if (pin !== "pending" || identity === null) return pin;
+    const row = records.confirmedListedArtifact(artifactId);
+    if (row === null) return "pending";
+    if (!sameLaneIdentity(identity, row)) return "refuted";
+    return liveArtifactAnswer(row);
+  }
+
   /**
    * The field values the carried write at `index` may find its artifact at:
    * its own enqueue baseline, the targets earlier writes of the field had
@@ -731,21 +755,12 @@ export function createLaneWriteEvidence(
     // Made on no known artifact, it has none to compare a live one with.
     const comparesNothing =
       lane.identity === null && answerOf(intent.artifactId).state === "live";
-    if (
-      !comparesNothing &&
-      liveAnswerOf(intent.artifactId, lane.identity) === "refuted"
-    ) {
-      return true;
-    }
-    return (
-      lane.destinationChain?.some(({ artifactId, identity, parentId }) => {
-        const answer = liveAnswerOf(artifactId, identity);
-        return (
-          answer === "refuted" ||
-          (answer !== "pending" && answer.parentId !== parentId)
-        );
-      }) === true
-    );
+    const answer =
+      intent.kind === "reparent-artifact"
+        ? liveMoveAnswerOf(intent.artifactId, lane.identity)
+        : liveAnswerOf(intent.artifactId, lane.identity);
+    if (!comparesNothing && answer === "refuted") return true;
+    return lane.destinationChain?.some(destinationRefuted) === true;
   }
 
   /**
@@ -760,7 +775,10 @@ export function createLaneWriteEvidence(
     fieldValues: readonly (string | number | null)[] | null,
   ): boolean {
     if (fieldValues === null) return false;
-    const answer = liveAnswerOf(intent.artifactId, lane.identity);
+    const answer =
+      intent.kind === "reparent-artifact"
+        ? liveMoveAnswerOf(intent.artifactId, lane.identity)
+        : liveAnswerOf(intent.artifactId, lane.identity);
     if (answer === "pending" || answer === "refuted") return false;
     const value = answerField(intent, answer);
     const mayHaveRun = marks.has(commandId) || possiblyRun.has(commandId);
@@ -810,7 +828,10 @@ export function createLaneWriteEvidence(
     if (record?.state === "unknown") return { state: "unknownId" };
     const pinned = records.pinnedRow(artifactId);
     if (pinned === null) return { state: "unanswered" };
-    const { artifact } = pinned;
+    return liveArtifactAnswer(pinned.artifact);
+  }
+
+  function liveArtifactAnswer(artifact: EpicIndexArtifact): LiveAnswer {
     return {
       state: "live",
       identity: identityOf(artifact),

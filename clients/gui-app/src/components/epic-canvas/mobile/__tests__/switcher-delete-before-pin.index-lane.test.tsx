@@ -511,6 +511,55 @@ function TaskList(): ReactNode {
 }
 
 describe("the phone's Rename on an artifact row", () => {
+  it("does not rename a replacement from a Type result retained while the fresh page is in flight", async () => {
+    holder.search = INACTIVE_SEARCH;
+    typeFilterFinds();
+    const computer = holdRenames();
+    await enabledRow();
+    const session = indexSession();
+    const result = screen.getByTestId(`switcher-artifact-row-${TARGET}`);
+    within(result).getByText("Far ticket");
+    const confirmation = session.store.getState().indexConfirmations;
+    act(() => {
+      session.acquirePin(TARGET, "row");
+    });
+    await waitFor(() => expect(session.pinAnswerConfirmed(TARGET)).toBe(true));
+    const freshPage = rig.questions.holdNext("searchTitles");
+    act(() => rig.lane.setIndexConfirmed(false));
+    act(() => {
+      rig.lane.remove([markerOf(TARGET)]);
+      rig.lane.upsert([
+        entryOf(TARGET, {
+          kind: "ticket",
+          title: "Replacement",
+          parentId: "p-1",
+          createdAt: 2,
+        }),
+      ]);
+      rig.lane.setIndexConfirmed(true);
+    });
+    await freshPage.requested;
+    await waitFor(() => expect(isDisabled(result)).toBe(false));
+    expect(indexSession()).toBe(session);
+    expect(session.store.getState().indexConfirmations).toBe(confirmation + 1);
+    within(result).getByText("Far ticket");
+    await waitFor(() => {
+      expect(session.pinAnswerConfirmed(TARGET)).toBe(true);
+      expect(session.store.getState().pins[TARGET]?.answer).toMatchObject({
+        state: "live",
+        row: { artifact: { createdAt: 2, title: "Replacement" } },
+      });
+    });
+
+    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${TARGET}`), {
+      button: 0,
+    });
+    const rename = await screen.findByTestId(`switcher-rename-${TARGET}`);
+    expect(isDisabled(rename)).toBe(true);
+    expect(screen.queryByTestId(`switcher-rename-input-${TARGET}`)).toBeNull();
+    expect(computer.sent).toEqual([]);
+  });
+
   beforeEach(() => {
     // A queued write goes out only under the account that queued it.
     useAuthStore.setState({

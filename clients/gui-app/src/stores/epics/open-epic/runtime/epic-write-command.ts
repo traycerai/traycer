@@ -90,7 +90,7 @@ export function sameLaneIdentity(
   return a.kind === b.kind && a.createdAt === b.createdAt;
 }
 
-/** One artifact on a move's destination path, as a raw row showed it. */
+/** One artifact on a move's destination path, as it was shown at the drop. */
 export interface LaneChainLink {
   readonly artifactId: string;
   readonly identity: LaneArtifactIdentity;
@@ -202,6 +202,11 @@ export type EpicWriteCommandIntent =
       readonly kind: "reparent-artifact";
       readonly artifactId: string;
       readonly parentId: string | null;
+      /** The source and destination as drawn by the sidebar at the drop. */
+      readonly drawnMove?: {
+        readonly source: LaneWriteBaseline;
+        readonly destination: readonly LaneChainLink[];
+      };
       readonly lane?: LaneWriteAdmission;
     }
   | {

@@ -5,7 +5,7 @@ import {
   type EpicCanvasDragSourceData,
   type EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
-import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
+import { confirmedLevelArtifacts } from "@/stores/epics/artifact-index/artifact-index-store";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
@@ -159,28 +159,24 @@ export function sidebarDragBinding(drag: SidebarNodeDrag): SidebarDragBinding {
   return bindings.get(drag) ?? bindingNow(drag);
 }
 
-/**
- * Whether what the session already holds for the artifact names `identity`
- * and nothing else: the answer of its row pin, held by any reader, and every
- * row a current range lists for it, at least one of which must exist. These
- * are what the write queue's lane admission takes the artifact's identity
- * from (`artifact-record-port.ts`: the live pin's row, else the first listed
- * row), so admission cannot take another artifact under the id, nor none. A
- * pin answering `deleted` or `unknownId` disagrees, and one with no answer
- * adds nothing. It takes no pin.
- */
+/** Present evidence may refute the creation the drag began on. */
 function heldAnswersName(
   session: ArtifactIndexSession,
   artifactId: string,
   identity: LaneArtifactIdentity,
 ): boolean {
-  const view = readArtifactPin(session, artifactId, "row");
-  if (view.state === "deleted" || view.state === "unknownId") return false;
+  const state = session.store.getState();
+  if (!state.indexConfirmed) return false;
   const named = (artifact: EpicIndexArtifact): boolean =>
     sameLaneIdentity(identityOf(artifact), identity);
-  if (view.state === "live" && !named(view.row.artifact)) return false;
-  const listed = listedArtifactsOf(session.store.getState(), artifactId);
-  return listed.every(named) && (view.state === "live" || listed.length > 0);
+  if (session.pinAnswerConfirmed(artifactId)) {
+    const view = readArtifactPin(session, artifactId, "row");
+    if (view.state !== "live" || !named(view.row.artifact)) return false;
+  }
+  for (const row of confirmedLevelArtifacts(state)) {
+    if (row.id === artifactId && !named(row)) return false;
+  }
+  return true;
 }
 
 /**
@@ -188,7 +184,7 @@ function heldAnswersName(
  * tab draws for the bound session, while that tab still reads the bound
  * handle and session, the registry still serves that handle, and the row is
  * still the artifact the drag began on (its kind and creation time), as
- * everything the session holds for its id agrees (`heldAnswersName`). It
+ * no present answer refutes it (`heldAnswersName`). It
  * takes no pin. `null` otherwise.
  */
 export function boundSidebarRow(
@@ -308,6 +304,7 @@ export function withBoundSourcePin<Result>(
   admit: () => Result,
 ): Result {
   const live =
+    binding.session.pinAnswerConfirmed(artifactId) &&
     readArtifactPin(binding.session, artifactId, "row").state === "live";
   const release = live
     ? binding.session.acquirePin(artifactId, "row")

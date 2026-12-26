@@ -906,15 +906,23 @@ export function createLaneWriteOverlay(
       const pinned = records.pinnedRow(intent.artifactId);
       const openedOn =
         intent.kind === "rename-artifact" ? intent.openedOn : undefined;
-      const from = rowWrittenFrom(intent, openedOn);
-      if (drawnValue(intent, from) === targetOf(intent)) return null;
+      const drawnMove =
+        intent.kind === "reparent-artifact" ? intent.drawnMove : undefined;
+      const from =
+        drawnMove === undefined ? rowWrittenFrom(intent, openedOn) : null;
       const baseline: LaneWriteBaseline | null =
-        from === null
+        drawnMove?.source ??
+        (from === null
           ? (openedOn ?? null)
           : {
               identity: identityOf(from),
               value: fieldOf(mutationKindOf(intent), from),
-            };
+            });
+      const drawn =
+        drawnMove === undefined
+          ? drawnValue(intent, from)
+          : drawnMove.source.value;
+      if (drawn === targetOf(intent)) return null;
       const gathered = evidence.begin(intent, baseline?.identity ?? null);
       if (gathered === null) return null;
       const release = records.hold(intent.artifactId);

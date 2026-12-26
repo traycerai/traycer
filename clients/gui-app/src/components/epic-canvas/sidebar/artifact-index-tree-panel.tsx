@@ -1,3 +1,4 @@
+import { renameBaselineOf } from "@/hooks/epic/use-opened-artifact";
 import { useEpicIndexConfirmation } from "@/hooks/epic/use-epic-index-question";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEffect, useLayoutEffect, useRef, type CSSProperties } from "react";
@@ -347,6 +348,7 @@ function IndexedArtifactRow(
       facts={{
         title: artifact.title,
         kind: artifact.kind,
+        renameBaseline: renameBaselineOf(artifact),
         status: indexArtifactStatus(artifact),
         fileLayout: artifact.layout === "file",
         fileViewer: indexArtifactFileViewer(artifact, null),

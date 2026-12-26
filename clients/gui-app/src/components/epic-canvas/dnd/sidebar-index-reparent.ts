@@ -1,3 +1,5 @@
+import { identityOf } from "@/stores/epics/open-epic/lane-write-evidence";
+import type { LaneChainLink } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type { EpicIndexLevelRow } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import type { ArtifactIndexTreeLayout } from "@/stores/epics/artifact-index/artifact-index-tree";
@@ -82,39 +84,70 @@ export interface SidebarIndexDrop {
   readonly targetHasChildren: boolean;
 }
 
+export interface SidebarIndexMove {
+  readonly source: IndexedArtifactRow;
+  readonly destination: readonly LaneChainLink[];
+  readonly targetHasChildren: boolean;
+}
+
+interface SidebarIndexDropInput {
+  readonly session: ArtifactIndexSession;
+  readonly tabId: string;
+  readonly panelId: RootCreatePanelId;
+  readonly sourceId: string;
+  readonly nextParent: string | null;
+}
+
 /**
  * A move as the tab's sidebar draws `session`'s index, decided from current
  * loaded rows (`readSidebarIndexRow`), including the target's whole parent
  * chain. A sidebar drawing another session or none, a missing or cyclic
  * chain, or a file target cannot permit it.
  */
-export function readSidebarIndexDrop(input: {
-  readonly session: ArtifactIndexSession;
-  readonly tabId: string;
-  readonly panelId: RootCreatePanelId;
-  readonly sourceId: string;
-  readonly nextParent: string | null;
-}): SidebarIndexDrop {
+export function readSidebarIndexMove(
+  input: SidebarIndexDropInput,
+): SidebarIndexMove | null {
   const { session, tabId, panelId, sourceId, nextParent } = input;
-  const refused = { valid: false, targetHasChildren: false };
-  if (panelId !== "artifacts") return refused;
+  if (panelId !== "artifacts") return null;
   const rowOf = (artifactId: string): IndexedArtifactRow | null =>
     readSidebarIndexRow({ session, tabId, artifactId });
   // Only an artifact row is drawn here, so a chat id finds nothing.
   const from = rowOf(sourceId);
-  if (from === null || from.artifact.parentId === nextParent) return refused;
-  if (nextParent === null) return { valid: true, targetHasChildren: false };
+  if (from === null || from.artifact.parentId === nextParent) return null;
+  if (nextParent === null)
+    return { source: from, destination: [], targetHasChildren: false };
   const target = rowOf(nextParent);
-  if (target === null || target.artifact.layout === "file") return refused;
+  if (target === null || target.artifact.layout === "file") return null;
   const seen = new Set([sourceId]);
+  const destination: LaneChainLink[] = [];
   let next: IndexedArtifactRow | null = target;
   while (next !== null) {
-    if (seen.has(next.artifact.id)) return refused;
-    seen.add(next.artifact.id);
+    const { id } = next.artifact;
     const parentId: string | null = next.artifact.parentId;
+    if (seen.has(id)) return null;
+    seen.add(id);
+    destination.push({
+      artifactId: id,
+      identity: identityOf(next.artifact),
+      parentId,
+    });
     if (parentId === null)
-      return { valid: true, targetHasChildren: target.childCount > 0 };
+      return {
+        source: from,
+        destination,
+        targetHasChildren: target.childCount > 0,
+      };
     next = rowOf(parentId);
   }
-  return refused;
+  return null;
+}
+
+export function readSidebarIndexDrop(
+  input: SidebarIndexDropInput,
+): SidebarIndexDrop {
+  const move = readSidebarIndexMove(input);
+  return {
+    valid: move !== null,
+    targetHasChildren: move?.targetHasChildren ?? false,
+  };
 }

@@ -173,7 +173,7 @@ describe("what an editor says it opened on", () => {
   );
 
   it.each(OPENERS)(
-    "is not taken from an unconfirmed pin, which $opener then holds to what it shows",
+    "keeps the drawn creation for $opener only when that opener draws it from the retained pin",
     async ({ fromRow }) => {
       const { lane, session } = await sessionWithDoc();
       session.acquirePin("doc", "row");
@@ -199,7 +199,7 @@ describe("what an editor says it opened on", () => {
       expect(session.pinAnswerConfirmed("doc")).toBe(false);
       const onEnded = vi.fn();
       render(editorOn(session, fromRow, onEnded));
-      expect(openedOn()).toBe("nothing");
+      expect(openedOn()).toBe(fromRow ? "nothing" : "1");
       expect(onEnded).not.toHaveBeenCalled();
 
       act(() => {
@@ -214,7 +214,7 @@ describe("what an editor says it opened on", () => {
         expect(onEnded).not.toHaveBeenCalled();
       } else {
         await waitFor(() => expect(onEnded).toHaveBeenCalled());
-        expect(openedOn()).toBe("nothing");
+        expect(openedOn()).toBe("1");
       }
     },
   );

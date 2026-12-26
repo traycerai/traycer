@@ -56,6 +56,7 @@ import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-regist
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import { renameBaselineOf } from "@/hooks/epic/use-opened-artifact";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   useArtifactIndexDisplaySession,
@@ -313,6 +314,7 @@ function IndexedSwitcherArtifacts(
   const renderHit = (
     hit: Pick<ArtifactTypeHit, "artifactId" | "kind" | "title" | "status">,
     rowBaseline: LaneWriteBaseline | undefined,
+    nameUnconfirmed: boolean,
   ) => (
     <IndexedSwitcherArtifactRow
       key={hit.artifactId}
@@ -330,7 +332,7 @@ function IndexedSwitcherArtifacts(
       openDisabled={openDisabled || searchQuery !== debouncedQuery}
       pressOpensMenu={props.pressOpensMenu}
       // The index answers a Type result's title. It does not answer a search.
-      nameUnconfirmed={rowBaseline === undefined}
+      nameUnconfirmed={nameUnconfirmed}
       rowBaseline={rowBaseline}
     />
   );
@@ -339,15 +341,7 @@ function IndexedSwitcherArtifacts(
       <ArtifactTypePage page={page}>
         <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1 pb-safe-bottom">
           {page.results.map((hit) =>
-            renderHit(
-              hit,
-              page.resultsAnswered
-                ? {
-                    identity: { kind: hit.kind, createdAt: hit.createdAt },
-                    value: hit.title,
-                  }
-                : undefined,
-            ),
+            renderHit(hit, renameBaselineOf(hit), !page.resultsAnswered),
           )}
         </div>
       </ArtifactTypePage>
@@ -368,7 +362,7 @@ function IndexedSwitcherArtifacts(
   const hits = search.results;
   return (
     <SwitcherArtifactSearchResults search={search} resultCount={hits.length}>
-      {hits.map((hit) => renderHit(hit, undefined))}
+      {hits.map((hit) => renderHit(hit, undefined, true))}
     </SwitcherArtifactSearchResults>
   );
 }
@@ -682,7 +676,8 @@ function IndexedSwitcherTreeItem(
               </div>
             }
             onSelect={() => props.openArtifact(row.row.artifact.id)}
-            // The row can be one read before a hold.
+            rowBaseline={renameBaselineOf(row.row.artifact)}
+            // Delete reads its title from a present answer.
             nameUnconfirmed
           />
         )}

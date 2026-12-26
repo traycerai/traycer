@@ -1,3 +1,5 @@
+import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
 /**
  * Artifact tree body for the sidebar. Renders specs, tickets, stories, and
@@ -1037,6 +1039,7 @@ interface ArtifactNodeProps {
 
 interface ArtifactSidebarRowFacts {
   readonly title: string;
+  readonly renameBaseline?: LaneWriteBaseline;
   readonly kind: EpicNodeKind;
   readonly status: number | null;
   readonly fileLayout: boolean;
@@ -1136,7 +1139,14 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
     changeConfirmDeleteOpen,
     deletePending,
     renameBusy,
-  } = useArtifactRenameDelete({ epicId, tabId, nodeId, nodeName, canMutate });
+  } = useArtifactRenameDelete({
+    epicId,
+    tabId,
+    nodeId,
+    nodeName,
+    canMutate,
+    rowBaseline: props.facts.renameBaseline,
+  });
   const openableType: OpenableEpicNodeKind | null = isOpenableEpicNodeKind(
     artifactType,
   )
@@ -1375,6 +1385,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
       canEdit={canEdit}
       canMutate={canMutate}
       renameBusy={renameBusy || props.renameAvailable === false}
+      renameIdentity={props.facts.renameBaseline?.identity ?? null}
       isDisconnected={isDisconnected}
       showAdd={showAdd}
       openableType={openableType}
@@ -1427,6 +1438,7 @@ interface ArtifactNodeShellProps {
   readonly canEdit: boolean;
   readonly canMutate: boolean;
   readonly renameBusy: boolean;
+  readonly renameIdentity: LaneArtifactIdentity | null;
   readonly isDisconnected: boolean;
   readonly showAdd: boolean;
   readonly openableType: OpenableEpicNodeKind | null;
@@ -1539,6 +1551,7 @@ function ArtifactNodeShellContent(
     artifactType,
     canMutate,
     renameBusy,
+    renameIdentity: props.renameIdentity,
     exportPending: exportArtifacts.isPending,
     onExport: exportArtifacts.mutate,
     onShare: () => {

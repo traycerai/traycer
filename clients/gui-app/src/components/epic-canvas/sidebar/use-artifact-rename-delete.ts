@@ -1,3 +1,4 @@
+import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import {
   useCallback,
@@ -11,7 +12,10 @@ import {
   useEpicDeleteArtifact,
   useEpicRenameArtifact,
 } from "@/hooks/epic/use-epic-node-mutations";
-import { useOpenedArtifact } from "@/hooks/epic/use-opened-artifact";
+import {
+  artifactRenameRefused,
+  useOpenedArtifact,
+} from "@/hooks/epic/use-opened-artifact";
 import { useRenameEditor } from "@/hooks/epic/use-rename-editor";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -61,8 +65,9 @@ export function useArtifactRenameDelete(args: {
   readonly nodeId: string;
   readonly nodeName: string;
   readonly canMutate: boolean;
+  readonly rowBaseline?: LaneWriteBaseline;
 }): ArtifactRenameDelete {
-  const { epicId, tabId, nodeId, nodeName, canMutate } = args;
+  const { epicId, tabId, nodeId, nodeName, canMutate, rowBaseline } = args;
   const navigateNested = useEpicNestedFocusNavigation();
   const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
     (s) => s.prepareCloseCanvasTabFocusTarget,
@@ -101,6 +106,7 @@ export function useArtifactRenameDelete(args: {
     session: indexSession,
     nodeId,
     fromRow: true,
+    rowBaseline,
     open: isRenaming || renameSent,
     onEnded: stopRenaming,
   });
@@ -125,14 +131,27 @@ export function useArtifactRenameDelete(args: {
   const deletePending = deleteArtifact.isPending;
 
   const startRename = useCallback(() => {
-    if (!canMutate || readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
+    if (
+      !canMutate ||
+      readWriteFieldBusy(epicHandle, "rename", nodeId) ||
+      artifactRenameRefused(indexSession, nodeId, rowBaseline?.identity ?? null)
+    )
+      return;
     setRenameValue(nodeName);
     setRenaming(true);
     setTimeout(() => {
       renameInputRef.current?.focus();
       renameInputRef.current?.select();
     }, 0);
-  }, [canMutate, epicHandle, nodeId, nodeName, setRenaming]);
+  }, [
+    canMutate,
+    epicHandle,
+    indexSession,
+    nodeId,
+    nodeName,
+    rowBaseline,
+    setRenaming,
+  ]);
 
   const commitRename = useCallback(() => {
     if (
