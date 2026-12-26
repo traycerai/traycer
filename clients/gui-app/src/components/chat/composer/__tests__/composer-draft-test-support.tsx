@@ -2,7 +2,7 @@ import {
   ComposerCompositionContext,
   useChatDraftComposition,
 } from "../composer-composition";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
 import { useChatComposerDraft } from "../use-chat-composer-draft";
 import { ComposerPromptEditor } from "../composer-prompt-editor";
@@ -40,8 +40,9 @@ export function ComposerDraftEditorHarness(
     takesMention,
   } = props;
   const [editorReadyTick, setEditorReadyTick] = useState(0);
+  const address = useMemo(() => ({ epicId, chatId }), [epicId, chatId]);
   const draft = useChatComposerDraft({
-    address: { epicId, chatId },
+    address,
     followsStoredDraft: true,
     hostId,
     editorRef,
@@ -52,7 +53,7 @@ export function ComposerDraftEditorHarness(
   });
   const [pickerStore] = useState(() => createComposerPickerStore());
 
-  const report = useChatDraftComposition({ epicId, chatId });
+  const report = useChatDraftComposition(address);
   const prompt = (
     <ComposerPromptEditor
       ref={(instance) => {

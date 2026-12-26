@@ -1,5 +1,8 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { draftWithBoxBelow } from "@/components/chat/composer/draft-with-box-below";
+import {
+  draftWithBoxBelow,
+  editorNodeSize,
+} from "@/components/chat/composer/draft-with-box-below";
 import { contentHasInput } from "@/lib/composer/composer-content";
 import {
   joinTypedText,
@@ -52,31 +55,47 @@ function width({ node, letter }: Unit): number {
 
 /** A sent draft is gone, including all unchanged words and attachments. */
 function additions(base: string[], local: string[]): JoinStep[] {
-  const changes = textChanges(base, local);
-  // A replacement can share a letter with the old word ("one" -> "two").
-  // Do not carve that letter out of the middle of the replacement.
-  const runs = changes.flatMap<JoinStep>(({ from, to }) =>
-    local
-      .slice(from, to)
-      .map((_, index) => ({ kind: "add", local: from + index })),
-  );
-  const sharedWords = new Set(base.join("").match(/\S+/gu));
-  const first = changes.at(0);
-  const last = changes.at(-1);
-  if (
-    first &&
-    last &&
-    changes.some((h) => h.baseFrom < h.baseTo) &&
-    runs.length &&
-    first.from === 0 &&
-    last.to === local.length &&
-    !local
+  const words = (letters: string[]) =>
+    letters
       .join("")
-      .match(/\S+/gu)
-      ?.some((word) => sharedWords.has(word))
-  )
-    return local.map((_, index) => ({ kind: "add", local: index }));
-  return runs;
+      .match(/\s*[^\s\u{f0000}-\u{ffffd}]+|[\u{f0000}-\u{ffffd}]|\s+/gu) ?? [];
+  const original = words(base);
+  const ours = words(local);
+  const offsets = [0];
+  for (const word of ours)
+    offsets.push(offsets[offsets.length - 1] + Array.from(word).length);
+  const runs: JoinStep[] = [];
+  for (const change of textChanges(original, ours)) {
+    const start = offsets[change.from];
+    const before = Array.from(
+      original.slice(change.baseFrom, change.baseTo).join(""),
+    );
+    const after = local.slice(start, offsets[change.to]);
+    const edits = textChanges(before, after);
+    // Keep a replacement whole, including shared letters (Monday → Tuesday).
+    // For an extension or a deletion keep only the characters actually added.
+    const replaced =
+      edits.some((h) => h.baseTo > h.baseFrom) &&
+      edits.some((h) => h.to > h.from);
+    let fromWord = 0;
+    while (
+      replaced &&
+      before[fromWord] === after[fromWord] &&
+      fromWord < after.length &&
+      /\s/u.test(after[fromWord])
+    )
+      fromWord++;
+    for (const { from, to } of replaced
+      ? [{ from: fromWord, to: after.length }]
+      : edits)
+      for (let index = from; index < to; index++)
+        runs.push({ kind: "add", local: start + index });
+  }
+  // A new paragraph's leading boundary follows a paragraph that was sent.
+  const first = runs.findIndex(
+    (step) => step.kind === "add" && local[step.local] !== "\n",
+  );
+  return first > 0 ? runs.slice(first) : runs;
 }
 
 const letters = (items: Unit[]) => items.map((item) => item.letter);
@@ -118,6 +137,77 @@ function withSharedEdits(before: Unit[], ours: Unit[], theirs: Unit[]): Unit[] {
   return result.concat(before.slice(start));
 }
 
+// Rich blocks have no stable IDs in a composer. Match only exact blocks,
+// preserving a modified block whole rather than guessing which spans moved.
+function joinBlocks(
+  base: JsonContent,
+  local: JsonContent,
+  selection: DraftSelection | null,
+  saved: JsonContent,
+) {
+  const before = base.content ?? [];
+  const ours = local.content ?? [];
+  const deleted = !contentHasInput(saved);
+  const omit = new Set<number>();
+  if (deleted) {
+    const keys = (blocks: JsonContent[]) =>
+      blocks.map((block) => JSON.stringify(block));
+    let from = 0;
+    for (const edit of textChanges(keys(before), keys(ours))) {
+      for (let i = from; i < edit.from; i++) omit.add(i);
+      from = edit.to;
+    }
+    for (let i = from; i < ours.length; i++) omit.add(i);
+  } else if (jsonValuesEqual(before, ours.slice(0, before.length))) {
+    // A previous fallback put the saved document above the local one.
+    before.forEach((_, i) => omit.add(i));
+  }
+  const map = (offset: number) => {
+    let start = 0;
+    let removed = 0;
+    for (const [index, block] of ours.entries()) {
+      if (start >= offset) break;
+      const size = editorNodeSize(block);
+      if (omit.has(index)) removed += Math.min(size, offset - start);
+      start += size;
+    }
+    return Math.max(1, offset - removed);
+  };
+  const remaining = { ...local, content: ours.filter((_, i) => !omit.has(i)) };
+  const caret = selection && {
+    from: map(selection.from),
+    to: map(selection.to),
+  };
+  if (deleted && contentHasInput(remaining))
+    return { content: remaining, selection: caret };
+  return draftWithBoxBelow(saved, remaining, caret);
+}
+
+function joinLetters(
+  before: string[],
+  ours: string[],
+  theirs: string[],
+): JoinStep[] {
+  // Appending punctuation changes no existing word, even when the saved
+  // version also changed the word immediately before the insertion.
+  const at = before.length;
+  const suffix = ours.slice(at).join("");
+  if (
+    at > 0 &&
+    /^\p{P}+$/u.test(suffix) &&
+    !theirs.join("").endsWith(suffix) &&
+    before.every((c, i) => ours[i] === c)
+  ) {
+    return [
+      ...joinTypedText(before, before, theirs),
+      ...ours
+        .slice(at)
+        .map<JoinStep>((_, i) => ({ kind: "add", local: at + i })),
+    ];
+  }
+  return joinTypedText(before, ours, theirs);
+}
+
 export function joinComposerEdits(
   base: JsonContent | undefined,
   local: JsonContent,
@@ -127,13 +217,13 @@ export function joinComposerEdits(
   if (jsonValuesEqual(local, saved) || jsonValuesEqual(base, saved))
     return { content: local, selection };
   if (jsonValuesEqual(local, base)) return { content: saved, selection: null };
+  if (!base) return draftWithBoxBelow(saved, local, selection);
   if (
-    !base ||
     [base, local, saved].some((doc) =>
       doc.content?.some((block) => block.type !== "paragraph"),
     )
   )
-    return draftWithBoxBelow(saved, local, selection);
+    return joinBlocks(base, local, selection, saved);
   const atoms = new Map<string, string>();
   const original = units(base, atoms);
   const ours = units(local, atoms);
@@ -142,7 +232,7 @@ export function joinComposerEdits(
     ? withSharedEdits(original, ours, theirs)
     : original;
   const steps = contentHasInput(saved)
-    ? joinTypedText(letters(before), letters(ours), letters(theirs))
+    ? joinLetters(letters(before), letters(ours), letters(theirs))
     : additions(letters(before), letters(ours));
   return assemble(steps, { before, ours, theirs }, saved, selection);
 }
@@ -193,7 +283,13 @@ function assemble(
     }
     appendInline(paragraph, node, letter);
   }
-  const at = (offset: number) => positions.get(offset) ?? position;
+  const at = (offset: number) => {
+    const exact = positions.get(offset);
+    if (exact !== undefined) return exact;
+    if (offset === 1) return 1;
+    for (const [own, mapped] of positions) if (own >= offset) return mapped;
+    return position;
+  };
   return {
     content: { ...saved, content: blocks },
     selection: selection && { from: at(selection.from), to: at(selection.to) },
