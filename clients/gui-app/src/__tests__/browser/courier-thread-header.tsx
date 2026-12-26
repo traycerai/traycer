@@ -301,7 +301,6 @@ export function HeaderFixture(): ReactNode {
             taskId={EPIC_ID}
             chatId="thread-header-thread"
             tile={TILE}
-            visible
           >
             <div className="flex h-safe-dvh w-full flex-col bg-background text-foreground">
               <div style={WIDTH === null ? undefined : { width: `${WIDTH}px` }}>

@@ -2,7 +2,11 @@ import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
-import { useBackgroundTranscript } from "@/hooks/chats/use-background-transcript";
+import {
+  useBackgroundTranscript,
+  useBackgroundTranscriptLoad,
+  type BackgroundTranscript,
+} from "@/hooks/chats/use-background-transcript";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   background,
@@ -20,7 +24,16 @@ afterEach(() => {
   removeIdleQueue();
 });
 
-type Props = Parameters<typeof useBackgroundTranscript>[0];
+type Props = Omit<Parameters<typeof useBackgroundTranscript>[0], "loaded"> & {
+  readonly shown: boolean;
+};
+
+/** Both halves, as a chat's tile and the part of it on screen use them. */
+function useLoadBehind({ shown, ...input }: Props): BackgroundTranscript {
+  const behind = useBackgroundTranscript({ ...input, loaded: true });
+  useBackgroundTranscriptLoad(behind.work, shown);
+  return behind;
+}
 
 /** A chat showing Focused, with Detailed behind it. */
 function mountHook(over: Partial<Props>) {
@@ -34,7 +47,7 @@ function mountHook(over: Partial<Props>) {
     readOpening: readAtTheNewest,
     ...over,
   };
-  const hook = renderHook((props: Props) => useBackgroundTranscript(props), {
+  const hook = renderHook((props: Props) => useLoadBehind(props), {
     initialProps,
   });
   return { run, hook, initialProps };

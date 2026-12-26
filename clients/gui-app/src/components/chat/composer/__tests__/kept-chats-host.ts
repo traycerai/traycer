@@ -52,6 +52,7 @@ function ambientProfile(authenticated: boolean): ProviderProfile {
 let reads: ListRead[] = [];
 let signedIn = true;
 let usageUpdatedAt: number | null = null;
+let missingFolders: ReadonlyArray<string> = [];
 let requestCounter = 0;
 
 function read(method: string, names: string | null): void {
@@ -87,6 +88,10 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
         ],
         native: null,
       };
+    },
+    "worktree.getBinding": () => {
+      read("worktree.getBinding", null);
+      return { binding: null, missingWorktreePaths: [...missingFolders] };
     },
     "providers.readModelRoutes": ({ profileIds, workingDirectory }) => {
       read("providers.readModelRoutes", workingDirectory);
@@ -126,6 +131,10 @@ export const keptChatsHost = {
   setSignedIn: (next: boolean): void => {
     signedIn = next;
   },
+  /** The folders of a chat that are not on the disk. */
+  setMissingFolders: (next: ReadonlyArray<string>): void => {
+    missingFolders = next;
+  },
   /** A turn of the account has ended: its usage was read at that time. */
   endTurn: (at: number): void => {
     usageUpdatedAt = at;
@@ -142,6 +151,7 @@ export const keptChatsHost = {
   },
   reset: (): void => {
     reads = [];
+    missingFolders = [];
     signedIn = true;
     usageUpdatedAt = null;
     queryClient.clear();
