@@ -229,7 +229,7 @@ export function consequenceLine(
 ): string | null {
   if (to.kind !== "only")
     return from.kind === "all_users" && to.kind === "environment"
-      ? "Agents in members' Personal lose it."
+      ? "Members' own agents lose it."
       : null;
   if (from.kind === "all_users") return "Every other agent loses it.";
   if (from.kind === "environment")

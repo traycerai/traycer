@@ -200,6 +200,7 @@ function AppliesToPanel(props: {
   readonly onApply: (appliesTo: AppliesTo) => void;
 }): ReactNode {
   const { environment, start } = props;
+  const all = reachWords([{ kind: "environment" }], environment.name);
   const [kind, setKind] = useState(start.kind);
   const [picked, setPicked] = useState(() => pickedAtFirst(start));
   const choice = kind === "only" ? onlyOf(picked) : { kind };
@@ -226,26 +227,20 @@ function AppliesToPanel(props: {
           }}
         >
           <div className="flex flex-col gap-px">
-            <Choice
-              kind="environment"
-              label={
-                reachWords([{ kind: "environment" }], environment.name).text
-              }
-              who={`Every agent in ${environment.name}.`}
-            />
+            <Choice kind="environment" label={all.text} who={all.tooltip} />
             {environment.personal ? null : (
               <Choice
                 kind="all_users"
                 label={
                   reachWords([{ kind: "all_users" }], environment.name).text
                 }
-                who="Also every agent in each member's own Personal."
+                who="Also each member's own agents."
               />
             )}
             <Choice
               kind="only"
               label="Only some tasks and bots"
-              who="Pick a whole task, or single bots."
+              who="Pick whole tasks or single bots."
             />
           </div>
         </RadioGroup>
