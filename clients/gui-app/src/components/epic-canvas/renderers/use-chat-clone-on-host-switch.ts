@@ -264,17 +264,20 @@ export function useChatCloneOnHostSwitch(
       return;
     }
     const targetHostId = cloneTargetHostId;
-    let targetHostLabel = UNNAMED_HOST_LABEL;
-    try {
-      targetHostLabel = hostNameFromLabel(
-        binding.directory.findById(targetHostId)?.label ?? null,
-        targetHostId,
-      );
-    } catch {
-      // "the host" when a directory implementation cannot serve its name: the
-      // id is true, but it names nothing a person can act on.
-    }
-    if (cancelRef.current !== null) cancelRef.current();
+    const readTargetLabel = () => {
+      try {
+        return hostNameFromLabel(
+          binding.directory.findById(targetHostId)?.label ?? null,
+          targetHostId,
+        );
+      } catch {
+        // "the host" when a directory implementation cannot serve its name: the
+        // id is true, but it names nothing a person can act on.
+        return UNNAMED_HOST_LABEL;
+      }
+    };
+    const targetHostLabel = readTargetLabel();
+    if (cancelRef.current !== null) return;
     setCloning(true);
     setPressedTargetHostId(targetHostId);
     const source: CloneSourceChat = {
@@ -298,15 +301,31 @@ export function useChatCloneOnHostSwitch(
     // The clone has ended: release its target and end anything still asked
     // of the source under its deadline.
     const settle = (): void => {
+      if (cancel.signal.aborted) return;
+      cancelRef.current = null;
       cancel.abort();
       setCloning(false);
       setPressedTargetHostId(null);
     };
-    if (attachTarget !== null) {
-      cancelRef.current = () => cancel.abort();
-      const attached = await attachTarget(signInUnchanged);
-      if (cancel.signal.aborted) return;
-      if (!attached) {
+    cancelRef.current = () => cancel.abort();
+    const browser: { readonly locks?: LockManager } = navigator;
+    const current = () => !cancel.signal.aborted && signInUnchanged();
+    const prepare = async (locks: LockManager | undefined) => {
+      if (locks !== undefined) {
+        const key = JSON.stringify([
+          viewerUserId,
+          source.epicId,
+          source.chatId,
+          source.sourceHostId,
+          targetHostId,
+        ]);
+        if (!(await holdClone(locks, key, cancel.signal))) return false;
+      }
+      if (!current()) return false;
+      return attachTarget === null || (await attachTarget(current));
+    };
+    if (browser.locks !== undefined || attachTarget !== null) {
+      if (!(await prepare(browser.locks)) || !current()) {
         settle();
         return;
       }
@@ -417,6 +436,7 @@ export function useChatCloneOnHostSwitch(
             cloneTargetClient.getRequestContextUserId() === viewerUserId,
         }),
     });
+    if (cancel.signal.aborted) return;
     cancelRef.current = () => {
       cancel.abort();
       cancelClone();
@@ -468,4 +488,24 @@ export function useChatCloneTargetLabel(): string | null {
     targetHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
   return targetHostId === null ? null : resolvedHostLabel(reachability);
+}
+
+// A clone allocates a fresh chat id. Keep the cross-window lock until the
+// create callback settles the clone, including any settings retry.
+function holdClone(
+  locks: LockManager,
+  key: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const granted = Promise.withResolvers<boolean>();
+  void locks
+    .request(`traycer:clone:${key}`, { ifAvailable: true }, async (lock) => {
+      granted.resolve(lock !== null);
+      if (lock === null || signal.aborted) return;
+      await new Promise<void>((release) => {
+        signal.addEventListener("abort", () => release(), { once: true });
+      });
+    })
+    .catch(() => granted.resolve(false));
+  return granted.promise;
 }

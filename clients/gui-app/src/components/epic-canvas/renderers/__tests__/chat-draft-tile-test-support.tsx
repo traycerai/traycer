@@ -232,6 +232,10 @@ export interface MountedTileRig {
   readonly queryClient: QueryClient;
   /** Mounts the draft once more, as a second tab of this window shows it. */
   readonly mountCopy: () => void;
+  /** Publishes a changed host directory to mounted consumers. */
+  readonly replaceRemoteHosts: (
+    hosts: ReadonlyArray<HostDirectoryEntry>,
+  ) => Promise<void>;
   /** Remounts the tile as a page reload would: only what is stored survives. */
   readonly reload: () => void;
   readonly dispose: () => void;
@@ -243,7 +247,7 @@ let mountedRig: MountedTileRig | null = null;
 export async function mountDraftTileRig(
   setup: DraftTileSetup,
 ): Promise<MountedTileRig> {
-  const hosts = [HOST_ENTRY, ...setup.remoteHosts];
+  let hosts = [HOST_ENTRY, ...setup.remoteHosts];
   vi.stubGlobal("fetch", () => Promise.resolve(profileResponse(USER)));
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.test.invalid/sign-in",
@@ -408,6 +412,11 @@ export async function mountDraftTileRig(
     messenger,
     queryClient,
     mountCopy: mountTile,
+    replaceRemoteHosts: async (remoteHosts) => {
+      hosts = [HOST_ENTRY, ...remoteHosts];
+      runnerHost.setHosts(hosts);
+      await directory.refresh();
+    },
     reload: () => {
       cleanup();
       queryClient.clear();

@@ -6,6 +6,7 @@ import {
   useEpicAttachmentClient,
 } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 
 /** A share grants the team access, but its computer needs the task attached
@@ -17,7 +18,10 @@ export function useChatTargetAttachment(
   surface: "modal" | "fork",
 ): ((current: () => boolean) => Promise<boolean>) | null {
   const serving = useEpicSessionHostClient();
-  const servingTeamId = useHostOwnerTeamId(serving?.getActiveHostId() ?? null);
+  const sessionHostId = useEpicSessionHostId();
+  const servingTeamId = useHostOwnerTeamId(
+    serving?.getActiveHostId() ?? sessionHostId,
+  );
   const teamId = useHostOwnerTeamId(targetHostId);
   const client = useEpicAttachmentClient(serving);
   const attach = useEpicAttachEnvironment(client, surface);

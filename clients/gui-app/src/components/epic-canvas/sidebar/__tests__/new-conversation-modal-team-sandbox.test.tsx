@@ -94,6 +94,14 @@ import { NewConversationTransientContext } from "../new-conversation-transient-c
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { promptWithFileContent } from "@/lib/composer/file-attachments";
+import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
+import {
   createAttachClientRig,
   type AttachClientRig,
 } from "@/hooks/epic/__tests__/attach-environment-client-rig";
@@ -198,6 +206,11 @@ interface PlacementTargetShape {
   readonly client: {
     readonly getActiveHostId: () => string | null;
     readonly request: (method: string, payload: unknown) => Promise<unknown>;
+    readonly requestWithOptions?: (
+      method: string,
+      payload: unknown,
+      options: { readonly signal: AbortSignal | undefined },
+    ) => Promise<unknown>;
   } | null;
   readonly hostLabel: string;
   readonly isPinned: boolean;
@@ -906,6 +919,7 @@ function signedInResponse(userId: string): Response {
 
 async function createAttachmentAuthBinding(
   heldPost: Promise<TaskEnvironmentAttachmentResult> | null,
+  directoryEntries: ReadonlyArray<RemoteHostDirectoryEntry>,
 ): Promise<AttachmentAuthFixture> {
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
@@ -925,12 +939,14 @@ async function createAttachmentAuthBinding(
   await auth.start();
   const directory = new HostDirectoryService({
     runnerHost,
-    remoteFetcher: () => Promise.resolve({ kind: "hosts", entries: [] }),
+    remoteFetcher: () =>
+      Promise.resolve({ kind: "hosts", entries: directoryEntries }),
     onRegistryPollTick: null,
     authContextId: () => auth.currentAuthEra().identity,
     credentialGeneration: () => auth.getCredentialGeneration(),
     localHostIdSeeder: () => Promise.resolve("host-modal"),
   });
+  await directory.startSeeded();
   const queryClient = new QueryClient();
   const authnCalls: AttachmentAuthFixture["authnCalls"] = [];
   vi.spyOn(runnerHost, "listEnvironments").mockImplementation((bearer) => {
@@ -962,11 +978,18 @@ async function createAttachmentAuthBinding(
     schedulingPolicy: hostRpcSchedulingPolicy,
     authorityRegistry: null,
     requestCoordinator: null,
-    connectionRegistry: null,
+    connectionRegistry: {
+      directory: {
+        findById: (hostId) => directory.findById(hostId),
+        onDirectoryChanged: (listener) => directory.onChange(listener),
+      },
+      leases: null,
+    },
     selectedHostId: () => "host-modal",
     servingDecision: () => NO_SERVING_PEER_DECISION,
     singleAttemptMessenger: null,
   });
+  runtime.start();
   const fixture: AttachmentAuthFixture = {
     auth,
     runnerHost,
@@ -1033,7 +1056,7 @@ function renderModal(
 async function renderSignedInModal(
   heldPost: Promise<TaskEnvironmentAttachmentResult> | null,
 ): Promise<AttachmentAuthFixture> {
-  const fixture = await createAttachmentAuthBinding(heldPost);
+  const fixture = await createAttachmentAuthBinding(heldPost, []);
   useAuthStore.getState().setSignedIn(
     {
       userId: "modal-user",
@@ -1076,6 +1099,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const dispose of attachmentFixtureDisposers.splice(0)) dispose();
+  resetHostConnectionRegistryForTest();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   useAuthStore.getState().setSignedOut();
@@ -1597,7 +1621,7 @@ describe("new-conversation modal's send on a staged sandbox", () => {
   it("does not continue or reopen the team arms when the same account signs in again while the attachment POST is out", async () => {
     toastLog.length = 0;
     const post = deferred<TaskEnvironmentAttachmentResult>();
-    const fixture = await createAttachmentAuthBinding(post.promise);
+    const fixture = await createAttachmentAuthBinding(post.promise, []);
     const reopenArms = vi.spyOn(environmentArms, "reopenEnvironmentArms");
     const pressedIdentityGeneration = fixture.auth.getIdentityGeneration();
     useAuthStore.getState().setSignedIn(
@@ -1652,7 +1676,7 @@ describe("new-conversation modal's send on a staged sandbox", () => {
   it("continues the staged modal handoff when the bearer rotates on the same sign-in during the attachment POST", async () => {
     toastLog.length = 0;
     const post = deferred<TaskEnvironmentAttachmentResult>();
-    const fixture = await createAttachmentAuthBinding(post.promise);
+    const fixture = await createAttachmentAuthBinding(post.promise, []);
     const reopenArms = vi.spyOn(environmentArms, "reopenEnvironmentArms");
     useAuthStore.getState().setSignedIn(
       {
@@ -2194,7 +2218,7 @@ describe("new-conversation modal's team send on the client that serves the task"
     sessionClient: HostClient<HostRpcRegistry>,
     heldPost: Promise<TaskEnvironmentAttachmentResult>,
   ): Promise<AttachmentAuthFixture> {
-    const fixture = await createAttachmentAuthBinding(heldPost);
+    const fixture = await createAttachmentAuthBinding(heldPost, []);
     useAuthStore.getState().setSignedIn(
       {
         userId: "modal-user",
@@ -2325,4 +2349,82 @@ describe("new-conversation modal's team send on the client that serves the task"
     expect(fixture.authnCalls).toEqual([]);
     expect(rig.frames).toEqual([]);
   });
+
+  it.each([
+    {
+      label: "plain text",
+      content: plainTextPromptContent("Keep this message"),
+    },
+    {
+      label: "text and files",
+      content: promptWithFileContent("Keep this message", {
+        id: "draft-file-1",
+        hash: "a".repeat(64),
+        fileName: "notes.txt",
+        mediaType: "text/plain",
+        size: 12,
+        uploadState: null,
+      }),
+    },
+  ])(
+    "attaches an existing team target before supplying $label, and keeps it when refused",
+    async ({ content }) => {
+      toastLog.length = 0;
+      const targetHostId = "host-existing-team-target";
+      const fileCalls: string[] = [];
+      const target = {
+        resolvedHostId: targetHostId,
+        client: {
+          getActiveHostId: () => targetHostId,
+          request: (method: string) => {
+            fileCalls.push(method);
+            return Promise.resolve({ ok: true });
+          },
+          requestWithOptions: (method: string) => {
+            fileCalls.push(method);
+            return Promise.resolve({ missing: [], unread: [] });
+          },
+        },
+        hostLabel: "Team computer",
+        isPinned: false,
+        namedHostDead: false,
+      } satisfies PlacementTargetShape;
+      testState.placement.current = target;
+      testState.editorContent = content;
+      const fixture = await createAttachmentAuthBinding(
+        Promise.resolve({ kind: "forbidden" }),
+        [remoteEntry(targetHostId, sandboxFacts("team-9"))],
+      );
+      useAuthStore.getState().setSignedIn(
+        {
+          userId: "modal-user",
+          userName: "Modal User",
+          email: "modal-user@example.com",
+        },
+        { userId: "modal-user", username: "Modal User" },
+        [],
+      );
+      render(
+        <EpicSessionHostClientContext.Provider value={rig.computerClient}>
+          <HostRuntimeContext.Provider value={fixture.binding}>
+            <Harness />
+          </HostRuntimeContext.Provider>
+        </EpicSessionHostClientContext.Provider>,
+        { wrapper: QueryWrapper },
+      );
+      act(() => {
+        testState.installEditor?.();
+        testState.bodySubmit?.();
+      });
+
+      await waitFor(() => {
+        expect(fixture.authnCalls).toContainEqual(ATTACH_CALL);
+        expect(testState.bodySubmitting).toBe(false);
+      });
+      expect(rig.frames).toEqual(["epic.attachEnvironment"]);
+      expect(fileCalls).toEqual([]);
+      expect(testState.createChat).not.toHaveBeenCalled();
+      expect(draftSurvived()).toBe(true);
+    },
+  );
 });

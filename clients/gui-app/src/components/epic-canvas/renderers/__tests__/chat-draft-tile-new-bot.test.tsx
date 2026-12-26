@@ -838,6 +838,148 @@ describe("ChatDraftTile New bot draft", () => {
     ]);
   });
 
+  it("keeps another window's edit and quote when a held team attachment is refused", async () => {
+    const attachStarted = Promise.withResolvers<void>();
+    const attach = Promise.withResolvers<{ prepared: true }>();
+    const editAndQuote: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "edited in another window" }],
+        },
+        {
+          type: "blockquote",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "quoted selection" }],
+            },
+          ],
+        },
+      ],
+    };
+    const { draft, messenger, reload } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [remoteEntry(HOST_B, sandboxFacts("team-target"))],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("first window text") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST_B, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "epic.attachEnvironment": () => {
+          attachStarted.resolve();
+          return attach.promise;
+        },
+        "epic.createChat": (request) => ({
+          chatId: request.chatId,
+          resolution: "created",
+        }),
+      },
+    });
+
+    await untilClockless(() => composerBody().canSubmit);
+    switchComputer(HOST_B);
+    await untilClockless(() => composerBody().canSubmit);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await attachStarted.promise;
+
+    const visibleBeforeOtherWindowEdit = useChatDrafts.getState();
+    const current = await readChatDraft(USER, draft.id);
+    if (current === undefined) throw new Error("expected the draft");
+    await act(async () => {
+      await editChatDraft(current, { content: editAndQuote });
+      useChatDrafts.setState(visibleBeforeOtherWindowEdit, true);
+    });
+    attach.reject(
+      new HostRpcError({
+        code: "FORBIDDEN",
+        message: "The task owner refused this attachment.",
+        requestId: "draft-attach-refusal-after-edit",
+        method: "epic.attachEnvironment",
+        fatalDetails: null,
+      }),
+    );
+    await untilClockless(() => locks?.heldNames().length === 0);
+
+    expect(
+      messenger.calls.some((call) => call.method === "epic.createChat"),
+    ).toBe(false);
+    const restored = {
+      type: "doc",
+      content: [
+        ...(doc("first window text").content ?? []),
+        ...(editAndQuote.content ?? []),
+      ],
+    };
+    expect((await readChatDraft(USER, draft.id))?.content).toEqual(restored);
+
+    reload();
+    await untilClockless(
+      () =>
+        screen.queryByTestId("draft-box")?.textContent ===
+        JSON.stringify(restored),
+    );
+    expect(screen.getByTestId("draft-box").textContent).toBe(
+      JSON.stringify(restored),
+    );
+  });
+
+  it("shows the reconnect message when the selected computer leaves the directory during attachment", async () => {
+    const attachStarted = Promise.withResolvers<void>();
+    const attach = Promise.withResolvers<{ prepared: true }>();
+    const { messenger, replaceRemoteHosts } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [remoteEntry(HOST_B, sandboxFacts("team-target"))],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST_B, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "epic.attachEnvironment": () => {
+          attachStarted.resolve();
+          return attach.promise;
+        },
+        "epic.createChat": (request) => ({
+          chatId: request.chatId,
+          resolution: "created",
+        }),
+      },
+    });
+
+    await untilClockless(() => composerBody().canSubmit);
+    switchComputer(HOST_B);
+    await untilClockless(() => composerBody().canSubmit);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await attachStarted.promise;
+
+    await replaceRemoteHosts([]);
+    attach.resolve({ prepared: true });
+    const alert = await screen.findByRole("alert");
+    await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+
+    expect(alert.textContent).toContain(
+      "Reconnect to this computer and retry.",
+    );
+    expect(
+      messenger.calls.some((call) => call.method === "epic.createChat"),
+    ).toBe(false);
+  });
+
   it("sends a message that already went out again from Retry while its agent downloads", async () => {
     let claudePack: ProviderManagedInstallState = { status: "installed" };
     const requests: CreateChatRequestV18[] = [];

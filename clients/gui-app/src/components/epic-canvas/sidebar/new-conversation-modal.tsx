@@ -193,6 +193,7 @@ import {
 } from "@/hooks/host/use-composer-placement";
 import { useStagingResetOnMove } from "@/hooks/composer/use-staging-reset-on-move";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useChatTargetAttachment } from "@/hooks/epic/use-chat-target-attachment";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useNewBotHandoffPending } from "@/hooks/sandboxes/use-new-bot-handoff-pending";
 import { useAskedModelPicker } from "@/hooks/epic/use-asked-model-picker";
@@ -1751,6 +1752,11 @@ function ComputerNewConversationModalBody(
   // closure the marker holds outlives this modal, which closes synchronously on
   // submit while the create is still in flight.
   const queryClient = useQueryClient();
+  const attachTarget = useChatTargetAttachment(epicId, resolvedHostId, "modal");
+  const attachmentNeeded = useRef(attachTarget !== null);
+  useLayoutEffect(() => {
+    attachmentNeeded.current = attachTarget !== null;
+  }, [attachTarget]);
   const { isSubmitting, handStagedSandbox } = useStagedTaskAttachment({
     epicId,
     sessionHostId,
@@ -2796,7 +2802,7 @@ function ComputerNewConversationModalBody(
    * it changes about ordering is confined to the branch that has one.
    */
   const handleSubmit = useCallback(
-    (press: WritePress): void => {
+    async (press: WritePress): Promise<void> => {
       const lifetime = captureAccountWriteLifetime();
       if (draftImagePrepFlight.current) return;
       // THE ATTEMPT COUNT BELONGS TO ONE PRESS OF SEND, so it is reset here
@@ -2870,10 +2876,22 @@ function ComputerNewConversationModalBody(
       // message waits in this task, behind the setup line, until the agent the
       // person picked is ready on the sandbox, and the modal closes at once. It
       // runs on that agent and model, never one this host would swap in.
-      const stagedKey = stagingSurfaceKey(sandboxStaging);
-      const staged = stagedKey === null ? null : readStagedSandbox(stagedKey);
-      if (stagedKey !== null && staged !== null && staged.phase !== "handoff") {
-        void submitStagedSandbox(stagedKey, staged, editorContent, press);
+      const pendingSandbox = () => {
+        const key = stagingSurfaceKey(sandboxStaging);
+        if (key === null) return null;
+        const staged = readStagedSandbox(key);
+        return staged !== null && staged.phase !== "handoff"
+          ? { key, staged }
+          : null;
+      };
+      const pendingStage = pendingSandbox();
+      if (pendingStage !== null) {
+        void submitStagedSandbox(
+          pendingStage.key,
+          pendingStage.staged,
+          editorContent,
+          press,
+        );
         return;
       }
 
@@ -2883,6 +2901,34 @@ function ComputerNewConversationModalBody(
           useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
             ?.revision ?? 0,
       );
+      const prepareTarget = async (
+        attach: NonNullable<typeof attachTarget>,
+      ) => {
+        if (placedHostOrTold() !== resolvedHostId) return false;
+        draftImagePrepFlight.current = true;
+        const current = () =>
+          !writePressEnded(press) && accountWriteLifetimeCurrent(lifetime);
+        const attached = await attach(current).finally(() => {
+          draftImagePrepFlight.current = false;
+        });
+        if (!attached || !current()) return false;
+        if (
+          placedHostOrTold() !== resolvedHostId ||
+          readDraftId() !== pressedDraftId ||
+          editorRef.current !== editor ||
+          !generation.stillCurrent() ||
+          pendingSandbox() !== null ||
+          submitAccountChangedOnHost(submittedAccount, {
+            ...toolbarStore.getState().selection,
+            hostId: resolvedHostId,
+          })
+        ) {
+          refuseImagePrep(draftChangedNotice);
+          return false;
+        }
+        return true;
+      };
+      if (attachTarget !== null && !(await prepareTarget(attachTarget))) return;
       // Nothing this surface INHERITS from the host, so the host-held set starts
       // empty: a new chat has no sent message and no queued prompt to re-open.
       // `epic.createChat@1.2` is what can WIDEN it - see the upload below - and
@@ -2912,7 +2958,7 @@ function ComputerNewConversationModalBody(
         return draftImageInliningNeeded(live.getJSON(), liveHostHeld());
       };
       if (pending.length === 0 && messageFiles(captured).length === 0) {
-        void submitPreparedDraft(
+        void submitPreparedDraftRef.current(
           editorContent,
           { attachmentsByHash: false, files: NO_FILES },
           lifetime,
@@ -3047,7 +3093,8 @@ function ComputerNewConversationModalBody(
               if (
                 live.getEditorIncarnation() !== incarnation ||
                 !generation.stillCurrent() ||
-                (messageFiles(captured).length > 0 &&
+                ((messageFiles(captured).length > 0 ||
+                  attachmentNeeded.current) &&
                   submitTargetRef.current.resolvedHostId !== flightHostId)
               ) {
                 if (submitReentryAttempt.current === 0) {
@@ -3172,7 +3219,7 @@ function ComputerNewConversationModalBody(
       setSubmitReentryTick,
       setSupplyingFiles,
       submitStagedSandbox,
-      submitPreparedDraft,
+      attachTarget,
       placedHostOrTold,
       supplyMessageFiles,
       toolbarStore,
@@ -3203,11 +3250,11 @@ function ComputerNewConversationModalBody(
     if (reentry === null) return;
     if (writePressEnded(reentry.press)) return;
     startingReentry.current = reentry;
-    handleSubmit(reentry.press);
+    void handleSubmit(reentry.press);
   }, [submitReentryTick, handleSubmit]);
   const submitFromComposer = useCallback(() => {
     queuedSubmitReentry.current = null;
-    handleSubmit(takeWritePress());
+    void handleSubmit(takeWritePress());
   }, [handleSubmit, takeWritePress]);
   usePrimaryActionShortcut(true, submitFromComposer);
   const notePrestartEdit = prestart.noteEdit;
