@@ -10,6 +10,7 @@ import {
   LINEAR_PERSON_ENDED,
   LINEAR_REVOKED,
   LINEAR_SIGN_IN_REFUSED,
+  LINEAR_TEAM_REMOVED,
   type LinearState,
 } from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
 import {
@@ -114,6 +115,22 @@ const ENDED = [
 ] as const;
 
 describe("Reconnect on a Linear row that needs approval again", () => {
+  it("reuses the hidden tools snapshot when Linear removed the team's app", async () => {
+    const mounted = await mountReconnect("team", LINEAR_TEAM_REMOVED, AGAIN);
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    await expectOneConnect(mounted, "events", false);
+    expect(mounted.wire.prepares()[0]?.body).toMatchObject({
+      selection: {
+        actionSnapshot: {
+          tools: {
+            serverId: SELECTED_TOOLS_SERVER_ID,
+            updatedAt: new Date(10).toISOString(),
+          },
+        },
+      },
+    });
+  });
+
   it.each(
     (["personal", "team"] as const).flatMap((viewer) =>
       ENDED.map((ended) => ({ ...ended, viewer })),

@@ -622,6 +622,8 @@ const connectorBaseSchema = lazySchema(() =>
     tools: toolsSchema.nullable(),
     events: eventsSchema.nullable(),
     actionSnapshot: connectorServiceActionSnapshotSchema,
+    /** The signed-out tools server is omitted from the member's server list. */
+    toolsServerHidden: z.literal(true).optional(),
     /** Opens Microsoft Teams on adding the app to a team. Teams row only. */
     teamsAddUrl: teamsAddUrl.optional(),
     /** Linear row only. */
@@ -629,6 +631,7 @@ const connectorBaseSchema = lazySchema(() =>
   }),
 );
 function hasConsistentConnector(connector: {
+  readonly toolsServerHidden?: true | undefined;
   readonly catalogueId: string;
   readonly tools: { readonly serverId: string | null } | null;
   readonly events: {
@@ -646,6 +649,8 @@ function hasConsistentConnector(connector: {
       connector.catalogueId === "github") &&
     (connector.catalogueId !== "github" ||
       connector.actionSnapshot.install === null) &&
+    (!connector.toolsServerHidden ||
+      (connector.tools === null && connector.actionSnapshot.tools !== null)) &&
     // A hidden tools part may retain its snapshot for fenced disconnects.
     (connector.tools === null ||
       connector.tools.serverId ===

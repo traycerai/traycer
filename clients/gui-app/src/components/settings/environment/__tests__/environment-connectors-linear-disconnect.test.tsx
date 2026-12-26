@@ -8,12 +8,20 @@ import {
   within,
 } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { LINEAR_CONNECTED } from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
+import {
+  LINEAR_ADMIN_NEEDED,
+  LINEAR_CONNECTED,
+  LINEAR_PERSON_ENDED,
+  LINEAR_SIGN_IN_REFUSED,
+  LINEAR_TEAM_REMOVED,
+  type LinearState,
+} from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
 import { authnWritesSince } from "./environment-mcp-servers-test-support";
 import {
   INSTALL,
   linearBot,
   linearDeclaration,
+  linearReported,
   prepareLinearPage,
   type LinearBot,
   type Viewer,
@@ -31,7 +39,7 @@ const SEVERAL = [
 const ONE = [linearBot("reviewer", "Reviewer")];
 
 /** How Linear's tools are signed in. */
-type ToolsSignIn = "a browser" | "a pasted key";
+type ToolsSignIn = "a browser" | "a pasted key" | LinearState;
 
 async function ask(
   viewer: Viewer,
@@ -39,7 +47,7 @@ async function ask(
   signIn: ToolsSignIn,
 ) {
   const mounted = prepareLinearPage(viewer, {
-    state: LINEAR_CONNECTED,
+    state: typeof signIn === "string" ? LINEAR_CONNECTED : signIn,
     bots,
     unnamed: { kind: "none", canChange: true },
   });
@@ -141,10 +149,32 @@ describe("Linear's Disconnect question", () => {
     },
   );
 
-  it.each(["personal", "team"] as const)(
-    "%s: Disconnect sends one write and the row goes back to the tile",
-    async (viewer) => {
-      const mounted = await ask(viewer, SEVERAL, "a browser");
+  it.each([
+    ["personal", "connected", LINEAR_CONNECTED],
+    ["team", "connected", LINEAR_CONNECTED],
+    ["team", "removed in Linear", LINEAR_TEAM_REMOVED],
+    ["personal", "removed in Linear", LINEAR_TEAM_REMOVED],
+    ["personal", "person's approval ended", LINEAR_PERSON_ENDED],
+    ["personal", "sign-in refused", LINEAR_SIGN_IN_REFUSED],
+    ["personal", "waiting for an admin", LINEAR_ADMIN_NEEDED],
+  ] as const)(
+    "%s, %s: Disconnect sends one write and the row goes back to the tile",
+    async (viewer, _when, state) => {
+      const named = state === LINEAR_CONNECTED || state === LINEAR_TEAM_REMOVED;
+      const mounted = await ask(
+        viewer,
+        SEVERAL,
+        named ? state : { ...state, tools: null, toolsServerHidden: true },
+      );
+      const namedReach =
+        viewer === "team"
+          ? "Reviewer, Release notes and the team’s other agents stop working with Linear."
+          : "Reviewer, Release notes and your other agents stop working with Linear.";
+      const reach = named
+        ? namedReach
+        : "Your agents stop working with Linear.";
+      expect(mounted.question.getByText(reach)).toBeTruthy();
+      expect(authnWritesSince(mounted.harness, mounted.start)).toEqual([]);
       const path = `${mounted.environmentPath}/connector-services/linear/disconnect`;
       mounted.harness.cloudResponses.set(`POST ${path}`, () => {
         mounted.world.state = null;
@@ -164,9 +194,63 @@ describe("Linear's Disconnect question", () => {
         {
           method: "POST",
           path,
-          body: { actionSnapshot: { install: INSTALL } },
+          body: {
+            actionSnapshot: {
+              install: INSTALL,
+              tools: {
+                serverId: SELECTED_TOOLS_SERVER_ID,
+                updatedAt: new Date(10).toISOString(),
+              },
+            },
+          },
         },
       ]);
+    },
+  );
+
+  it.each([true, false])(
+    "refuses a contradictory server list (hidden in the service: %s)",
+    async (hidden) => {
+      const mounted = prepareLinearPage("team", {
+        state: LINEAR_TEAM_REMOVED,
+        bots: SEVERAL,
+        unnamed: { kind: "none", canChange: true },
+      });
+      const { harness, environmentPath } = mounted;
+      const service = linearReported("env-a", LINEAR_TEAM_REMOVED, false);
+      harness.cloudResponses.set(
+        `GET ${environmentPath}/connector-services`,
+        () => ({
+          status: 200,
+          text: JSON.stringify({
+            connectors: [
+              { ...service, toolsServerHidden: hidden || undefined },
+            ],
+          }),
+        }),
+      );
+      harness.cloudResponses.set(`GET ${environmentPath}/mcp-servers`, () => ({
+        status: 200,
+        text: JSON.stringify({
+          servers: hidden ? [pastedTokenServer(linearDeclaration())] : [],
+        }),
+      }));
+      render(mounted.page, { wrapper: harness.Wrapper });
+      const status = await screen.findByText(/Needs approval again/);
+      const row = status.closest("li");
+      if (!row) throw new Error("missing Linear row");
+      const more = within(row).getByRole("button", {
+        name: "More for Linear",
+      });
+      await settled(harness);
+      const start = harness.cloudRequests.length;
+      fireEvent.keyDown(more, { key: "Enter" });
+      fireEvent.click(
+        screen.getByRole("menuitem", { name: "Disconnect for Acme" }),
+      );
+      await screen.findByText("Couldn't disconnect. Try again.");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(authnWritesSince(harness, start)).toEqual([]);
     },
   );
 

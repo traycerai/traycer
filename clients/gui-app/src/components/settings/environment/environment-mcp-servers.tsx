@@ -800,6 +800,18 @@ function ConnectorWriteDialogs(props: {
   );
 }
 
+/** A signed-out companion keeps its revision for the write, but has
+ * no separate row or pasted credential to warn about. */
+function toolsListDisagrees(
+  service: EnvironmentConnectorSummary,
+  server: ConfigurationConnectorServer | undefined,
+): boolean {
+  if (service.actionSnapshot.tools === null) return false;
+  return "toolsServerHidden" in service && service.toolsServerHidden
+    ? server !== undefined
+    : server === undefined;
+}
+
 /** The open question. Only a press asks: one that closed under the person stays closed. */
 function useServiceDisconnect(
   answerable: boolean,
@@ -1334,7 +1346,7 @@ function EnvironmentMcpServers({
     ) {
       const toolsId = service.actionSnapshot.tools?.serverId;
       const server = query.data.find((item) => item.serverId === toolsId);
-      if (toolsId !== undefined && server === undefined) {
+      if (toolsListDisagrees(service, server)) {
         startPress();
         // Its credential is unknown, so what the question says is too.
         setIssue({ kind: "refused", line: DISCONNECT_FAILED });
