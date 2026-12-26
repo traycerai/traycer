@@ -111,6 +111,9 @@ export function IndexedBulkDeleteScope(props: {
           onRootsEnded={(ended) =>
             selection.dropEndedPicks(ended, confirmation.revision)
           }
+          onRootsDeleted={(roots) =>
+            selection.dropDeletedRoots(roots, confirmation.revision)
+          }
         />
       )}
     </IndexedBulkDeleteRequestContext.Provider>

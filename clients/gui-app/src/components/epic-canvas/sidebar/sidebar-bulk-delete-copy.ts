@@ -1,5 +1,8 @@
 import type { OwnerHostBatchWriteCopy } from "@/lib/owner-host-write-error-toast";
 
+/** Asks about one item whose title is not known. */
+export const UNTITLED_DELETE_TITLE = "Delete selected item?";
+
 /** The notice names the selected rows, including rows covered by a cascade. */
 export function sidebarBulkDeleteCopy(
   targets: readonly { readonly kind: "chat" | "artifact" }[],

@@ -42,6 +42,7 @@ import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifac
 import { epicIndexConfirmationOf } from "./use-epic-index-question";
 import type { EpicIndexSummaryAuthority } from "./use-epic-index-selection-summary";
 import { useEpicSessionHostClient } from "./use-epic-session-host-client";
+import { pinRefusesDelete } from "./use-index-delete-refusal";
 
 const DELETE_SUBTREE = "epic.index.deleteSubtree";
 const DELETE_ARTIFACT = "epic.deleteArtifact";
@@ -264,32 +265,17 @@ async function sendLegacyDelete(
   }
 }
 
-/** A summary supplies a root ID. A held pin can also withdraw that evidence. */
+/**
+ * A summary supplies a root ID. An answered pin can withdraw that evidence,
+ * and one still unanswered in the present confirmation cannot.
+ */
 function legacyPinGuard(
   session: ArtifactIndexSession,
   artifactId: string,
 ): () => boolean {
-  const read = () => indexPinOf(session.store.getState(), artifactId);
-  const pin = read();
-  return () => {
-    const current = read();
-    if (current === null) return pin === null;
-    if (
-      !session.pinAnswerConfirmed(artifactId) ||
-      current.answer?.state !== "live"
-    )
-      return false;
-    if (pin === null) return true;
-    const original = pin.answer;
-    if (original?.state !== "live") return false;
-    const left = original.row.artifact;
-    const right = current.answer.row.artifact;
-    return (
-      left.createdAt === right.createdAt &&
-      left.kind === right.kind &&
-      left.parentId === right.parentId
-    );
-  };
+  const answer = indexPinOf(session.store.getState(), artifactId)?.answer;
+  const original = answer?.state === "live" ? answer.row.artifact : null;
+  return () => !pinRefusesDelete(session, artifactId, original);
 }
 
 /**

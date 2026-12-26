@@ -216,48 +216,45 @@ afterEach(() => {
   disposeIndexLaneRig();
 });
 
-describe("the phone's Delete on a result row whose pin has no answer yet", () => {
+describe("the phone's Delete on a result row", () => {
+  async function drawResult(find: () => void): Promise<void> {
+    if (handle === null) throw new Error("no store");
+    find();
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <SwitcherArtifactsList
+          epicId={EPIC_ID}
+          tabId={TAB_ID}
+          onClose={() => undefined}
+        />
+      </EpicSessionContext.Provider>,
+      { wrapper: rig.Wrapper },
+    );
+    const row = await screen.findByTestId(`switcher-artifact-row-${TARGET}`);
+    await waitFor(() => expect(isDisabled(row)).toBe(false));
+  }
+
+  async function openDelete(): Promise<void> {
+    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${TARGET}`), {
+      button: 0,
+    });
+    fireEvent.click(await screen.findByTestId(`switcher-delete-${TARGET}`));
+    await screen.findByRole("dialog");
+    await waitFor(() => expect(isDisabled(confirmButton())).toBe(false));
+  }
+
   it.each([
     { from: "a search hit", find: searchFinds },
     { from: "a type-filter result", find: typeFilterFinds },
   ])(
-    "opens $from disabled, and sends one checked delete once the pin and the summary arrive",
+    "sends one checked delete for $from on the summary alone, before the row's pin has an answer",
     async ({ find }) => {
-      if (handle === null) throw new Error("no store");
-      find();
-      render(
-        <EpicSessionContext.Provider value={handle}>
-          <SwitcherArtifactsList
-            epicId={EPIC_ID}
-            tabId={TAB_ID}
-            onClose={() => undefined}
-          />
-        </EpicSessionContext.Provider>,
-        { wrapper: rig.Wrapper },
-      );
-      const row = await screen.findByTestId(`switcher-artifact-row-${TARGET}`);
-      await waitFor(() => expect(isDisabled(row)).toBe(false));
-
+      await drawResult(find);
       act(() => rig.lane.session.hold());
-      fireEvent.pointerDown(screen.getByTestId(`switcher-more-${TARGET}`), {
-        button: 0,
-      });
-      fireEvent.click(await screen.findByTestId(`switcher-delete-${TARGET}`));
-      await screen.findByRole("dialog");
-      await waitFor(() =>
-        expect(
-          rig.questions.requests("summarizeSubtrees").length,
-        ).toBeGreaterThan(0),
-      );
-      await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
 
+      await openDelete();
       expect(rig.lane.session.deliveredOfKind("pins")).toEqual([]);
-      expect(isDisabled(confirmButton())).toBe(true);
-      fireEvent.click(confirmButton());
-      expect(rig.questions.requests("deleteSubtree")).toEqual([]);
-
-      act(() => rig.lane.session.resume());
-      await waitFor(() => expect(isDisabled(confirmButton())).toBe(false));
+      within(screen.getByRole("dialog")).getByText('Delete "Far ticket"?');
       fireEvent.click(confirmButton());
 
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -269,6 +266,26 @@ describe("the phone's Delete on a result row whose pin has no answer yet", () =>
       expect(rig.questions.requests("deleteArtifact")).toEqual([]);
     },
   );
+
+  it("waits for an unchecked delete's reply when the row's pin says it is gone first, and reports nothing unconfirmed", async () => {
+    act(() =>
+      recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
+        "epic.deleteArtifact",
+      ]),
+    );
+    await drawResult(searchFinds);
+    await openDelete();
+    const reply = rig.questions.holdNext("deleteArtifact");
+    fireEvent.click(confirmButton());
+    await reply.requested;
+
+    act(() => rig.lane.remove([markerOf(TARGET)]));
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    act(() => reply.release({ deleted: true }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toasts.messages).toEqual([]);
+  });
 });
 
 /** The list on the task's own session, whose writes reach the computer. */

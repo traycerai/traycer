@@ -26,6 +26,11 @@ export interface LaneSelection {
     ended: ReadonlySet<string>,
     revision: number,
   ) => void;
+  /** Drops deleted roots and everything selected under them, on the same terms. */
+  readonly dropDeletedRoots: (
+    roots: ReadonlySet<string>,
+    revision: number,
+  ) => void;
 }
 
 export interface SidebarIndexTree {

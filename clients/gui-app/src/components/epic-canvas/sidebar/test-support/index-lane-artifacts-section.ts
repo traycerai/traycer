@@ -20,6 +20,7 @@ import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { IndexLaneRig } from "@/lib/host/test-support/index-lane-session-rig";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
@@ -84,6 +85,10 @@ export function summaryOfRows(
 export function resetArtifactsSectionStores(tabId: string): void {
   window.innerWidth = 1024;
   useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
+  useEpicSidebarExpansionStore.setState(
+    useEpicSidebarExpansionStore.getInitialState(),
+    true,
+  );
   usePanelHeaderMenuStore.setState(
     usePanelHeaderMenuStore.getInitialState(),
     true,

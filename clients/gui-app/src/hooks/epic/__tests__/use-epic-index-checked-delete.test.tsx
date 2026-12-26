@@ -17,6 +17,10 @@ import {
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS } from "@traycer/protocol/host/epic/index-delete";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   recordNegotiatedHostMethods,
@@ -802,6 +806,93 @@ describe("useEpicIndexCheckedDelete", () => {
         "pending",
       ]);
     });
+
+    it.each([
+      {
+        answer: "that it is gone",
+        change: () => rig.lane.remove([markerOf("a-4")]),
+      },
+      {
+        answer: "as another creation",
+        change: () => {
+          rig.lane.remove([markerOf("a-4")]);
+          rig.lane.upsert([entryOf("a-4", { kind: "spec", createdAt: 2 })]);
+        },
+      },
+      {
+        answer: "under another parent",
+        change: () =>
+          rig.lane.upsert([
+            entryOf("a-4", { kind: "spec", createdAt: 1, parentId: "a-1" }),
+          ]),
+      },
+    ])(
+      "does not send a root still waiting for a slot once its pin answers $answer",
+      async ({ change }) => {
+        const run = await startWithFourthPinned(() => undefined);
+
+        act(change);
+        run.releaseFirstThree();
+        const results = await run.results;
+
+        expect(legacyRequests().map((r) => r.artifactId)).toEqual([
+          "a-1",
+          "a-2",
+          "a-3",
+        ]);
+        expect(results.at(3)).toEqual({ outcome: "changed" });
+      },
+    );
+
+    it("sends a root still waiting for a slot while its pin has not answered in the present confirmation", async () => {
+      const run = await startWithFourthPinned((session) => {
+        act(() => {
+          rig.lane.setIndexConfirmed(false);
+          rig.lane.setIndexConfirmed(true);
+          rig.lane.session.hold();
+        });
+        expect(session.pinAnswerConfirmed("a-4")).toBe(false);
+      });
+
+      run.releaseFirstThree();
+      await run.results;
+
+      expect(legacyRequests().map((r) => r.artifactId)).toEqual([
+        "a-1",
+        "a-2",
+        "a-3",
+        "a-4",
+      ]);
+    });
+
+    /** Four roots out, three of them held, the fourth with an answered pin. */
+    async function startWithFourthPinned(
+      beforePress: (session: ArtifactIndexSession) => void,
+    ) {
+      const ids = ["a-1", "a-2", "a-3", "a-4"];
+      rig.lane.upsert(
+        ids.map((id) => entryOf(id, { kind: "spec", createdAt: 1 })),
+      );
+      const holds = ids
+        .slice(0, 3)
+        .map(() => rig.questions.holdNext("deleteArtifact"));
+      rig.questions.answer("deleteArtifact", { deleted: true });
+      const mounted = await mount();
+      const { session } = mounted;
+      act(() => {
+        session.acquirePin("a-4", "row");
+      });
+      await waitFor(() => expect(session.pinAnswerConfirmed("a-4")).toBe(true));
+      beforePress(session);
+      const run = start(mounted, authorityOf(session), ids);
+      await waitFor(() => expect(legacyRequests()).toHaveLength(3));
+      return {
+        results: run.results,
+        releaseFirstThree: () => {
+          for (const hold of holds) hold.release({ deleted: true });
+        },
+      };
+    }
 
     it("does not turn to the checked delete when the unchecked one fails", async () => {
       rig.questions.fail("deleteArtifact", "connection dropped");

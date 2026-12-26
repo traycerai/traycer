@@ -16,7 +16,10 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -145,6 +148,7 @@ const selection = { current: true };
 const onClose = vi.fn<() => void>();
 const onDeletedSelection = vi.fn<() => void>();
 const onRootsEnded = vi.fn<(ended: ReadonlySet<string>) => void>();
+const onRootsDeleted = vi.fn<(roots: ReadonlySet<string>) => void>();
 
 function selectionOf(
   ids: readonly string[],
@@ -176,6 +180,7 @@ function Harness(props: {
       currentSelection={props.snapshot.selection}
       onDeletedSelection={onDeletedSelection}
       onRootsEnded={onRootsEnded}
+      onRootsDeleted={onRootsDeleted}
     />
   );
 }
@@ -242,10 +247,15 @@ beforeEach(() => {
   onClose.mockReset();
   onDeletedSelection.mockReset();
   onRootsEnded.mockReset();
+  onRootsDeleted.mockReset();
   rig = createAttestedIndexLaneRig({
     epicId: EPIC_ID,
     tabId: TAB_ID,
   });
+  // The lane lists what the summaries offer, so no pin contradicts them.
+  rig.lane.upsert(
+    ["a-1", "a-2", "a-3"].map((id) => entryOf(id, { kind: "spec" })),
+  );
   vi.spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep").mockResolvedValue();
   selection.current = true;
   recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
@@ -618,34 +628,6 @@ describe("IndexedBulkDeleteDialog when one root covers several selected rows", (
   );
 });
 
-describe("IndexedBulkDeleteDialog when the only selected artifact is gone by the terminal summary", () => {
-  it("keeps the generic title its pin gives, and confirms with nothing sent", async () => {
-    rig.questions.answer("summarizeSubtrees", () => ({
-      kind: "answer",
-      subtrees: [],
-      notLive: ["a-1"],
-      selectedByKind: NONE,
-      descendantsByKind: NONE,
-      nextCursor: null,
-    }));
-    open(selectionOf(["a-1"], 1, { artifactId: "a-1" }), NO_HELD_TITLE);
-
-    expect(
-      await within(await dialog()).findByText("Delete selected item?"),
-    ).toBeTruthy();
-    await waitFor(() => expect(summaryCursors()).toEqual([null]));
-    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
-    expect(
-      within(await dialog()).getByText("Delete selected item?"),
-    ).toBeTruthy();
-
-    fireEvent.click(await confirmEnabled());
-
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(deleteRequests()).toHaveLength(0);
-  });
-});
-
 describe("IndexedBulkDeleteDialog naming a single selected artifact", () => {
   const SINGLE = selectionOf(["a-1"], 1, { artifactId: "a-1" });
 
@@ -676,50 +658,13 @@ describe("IndexedBulkDeleteDialog naming a single selected artifact", () => {
     expect(rig.lane.session.sentOfKind("pin")).toHaveLength(1);
   });
 
-  it("keeps Delete disabled while the pin has no answer", async () => {
-    function OnPublishedIndex(props: { readonly drawn: boolean }) {
-      const published = useArtifactIndexSession() !== null;
-      return props.drawn ? (
-        <Harness snapshot={SINGLE} readHeldTitle={NO_HELD_TITLE} />
-      ) : (
-        <output data-testid="index-published" data-published={published} />
-      );
-    }
-    const view = render(<OnPublishedIndex drawn={false} />, {
-      wrapper: rig.Wrapper,
-    });
-    await waitFor(() =>
-      expect(
-        screen.getByTestId("index-published").getAttribute("data-published"),
-      ).toBe("true"),
-    );
-    // From here the lane holds what the client sends, the pin included.
-    rig.lane.mode = "queued";
-    view.rerender(<OnPublishedIndex drawn />);
-
-    expect(
-      within(await dialog()).getByText("Delete 1 selected artifact?"),
-    ).toBeTruthy();
-    await waitFor(() =>
-      expect(rig.lane.session.sentOfKind("pin")).toHaveLength(1),
-    );
-    await waitFor(() => expect(summaryCursors()).toEqual([null]));
-    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
-    expect(isDisabled(await confirmButton())).toBe(true);
-    fireEvent.click(await confirmButton());
-    expect(deleteRequests()).toHaveLength(0);
-
-    act(() => rig.lane.flush());
-    await confirmEnabled();
-  });
-
-  it("falls back to a general title once the artifact is no longer in the index", async () => {
+  it("closes once the lane answers that the artifact is not in the index, though the summary still offers it", async () => {
+    rig.lane.remove([markerOf("a-1")]);
     open(SINGLE, NO_HELD_TITLE);
 
-    expect(
-      await within(await dialog()).findByText("Delete selected item?"),
-    ).toBeTruthy();
-    expect(rig.lane.session.sentOfKind("pin")).toHaveLength(1);
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(onRootsEnded).toHaveBeenCalledWith(new Set(["a-1"]));
+    expect(deleteRequests()).toHaveLength(0);
   });
 
   it("waits for the summary to say which artifact a position-only selection is before it pins or names one", async () => {
@@ -739,7 +684,7 @@ describe("IndexedBulkDeleteDialog naming a single selected artifact", () => {
     );
 
     expect(
-      within(await dialog()).getByText("Delete 1 selected artifact?"),
+      within(await dialog()).getByText("Delete selected item?"),
     ).toBeTruthy();
     expect(isDisabled(await confirmButton())).toBe(true);
     expect(rig.lane.session.sentOfKind("pin")).toHaveLength(0);
@@ -753,8 +698,9 @@ describe("IndexedBulkDeleteDialog naming a single selected artifact", () => {
     expect(rig.lane.session.sentOfKind("pin")).toHaveLength(1);
   });
 
-  it("keeps Delete disabled with a complete summary until the lane answers the artifact's pin", async () => {
+  it("offers Delete on a complete summary before the lane answers the artifact's pin, and names it once it has", async () => {
     rig.lane.upsert([entryOf("a-1", { kind: "spec", title: "Spec one" })]);
+    rig.questions.answer("deleteSubtree", DELETE_OK);
     const opened = renderHook(() => useArtifactIndexSession(), {
       wrapper: rig.Wrapper,
     });
@@ -762,21 +708,24 @@ describe("IndexedBulkDeleteDialog naming a single selected artifact", () => {
     await waitFor(() => expect(rig.lane.sessions).toHaveLength(1));
     act(() => rig.lane.session.hold());
     open(SINGLE, NO_HELD_TITLE);
-    await waitFor(() =>
-      expect(rig.lane.session.sentOfKind("pin")).toHaveLength(1),
-    );
-    await waitFor(() => expect(summaryCursors()).toEqual([null]));
-    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
 
-    expect(isDisabled(await confirmButton())).toBe(true);
-    fireEvent.click(await confirmButton());
-    expect(deleteRequests()).toHaveLength(0);
+    await confirmEnabled();
+    expect(rig.lane.session.deliveredOfKind("pins")).toEqual([]);
+    expect(
+      within(await dialog()).getByText("Delete selected item?"),
+    ).toBeTruthy();
 
     act(() => rig.lane.session.resume());
 
     expect(
       await within(await dialog()).findByText('Delete "Spec one"?'),
     ).toBeTruthy();
-    await confirmEnabled();
+    expect(isDisabled(await confirmButton())).toBe(false);
+    fireEvent.click(await confirmButton());
+    await waitFor(() =>
+      expect(deleteRequests().map((r) => r.subtreeToken)).toEqual([
+        "token-p-a-1",
+      ]),
+    );
   });
 });

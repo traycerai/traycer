@@ -1,5 +1,6 @@
 import {
   EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH,
+  epicIndexSelectionPositionKey,
   type EpicIndexSelection,
 } from "@traycer/protocol/host/epic/index-questions";
 import {
@@ -281,6 +282,39 @@ export function withoutEndedArtifactPicks(
     : withSelection(state, state.positions, picks, false);
 }
 
+/** Only the levels, and the picks in levels, whose chain `keep` accepts. */
+function withChains(
+  state: ArtifactIndexSelectionState,
+  keep: (chain: readonly string[]) => boolean,
+): ArtifactIndexSelectionState {
+  const positions = new Map(
+    [...state.positions].filter(([, level]) => keep(level.chain)),
+  );
+  const picks = new Map(
+    [...state.picks].filter(([, pick]) => keep(pick.chain)),
+  );
+  return withSelection(state, positions, picks, false);
+}
+
+/**
+ * Without the picked `roots` and everything selected under them: deleting a
+ * root deletes its whole subtree.
+ */
+export function withoutDeletedArtifactRoots(
+  state: ArtifactIndexSelectionState,
+  roots: ReadonlySet<string>,
+): ArtifactIndexSelectionState {
+  const levels = new Set(
+    [...roots].map((artifactId) =>
+      epicIndexSelectionPositionKey({ kind: "artifact", artifactId }),
+    ),
+  );
+  return withoutEndedArtifactPicks(
+    withChains(state, (chain) => !chain.some((key) => levels.has(key))),
+    roots,
+  );
+}
+
 export function artifactIndexSelectionReducer(
   state: ArtifactIndexSelectionState,
   action: ArtifactIndexSelectionAction,
@@ -300,19 +334,9 @@ export function artifactIndexSelectionReducer(
     case "layout":
       return reconcileLayout(state, action.layout);
     case "collapse":
-    case "collapseAll": {
-      const keep = (chain: readonly string[]): boolean =>
-        action.type === "collapse"
-          ? !chain.includes(action.positionKey)
-          : chain.length === 1;
-      const positions = new Map(
-        [...state.positions].filter(([, level]) => keep(level.chain)),
-      );
-      const picks = new Map(
-        [...state.picks].filter(([, pick]) => keep(pick.chain)),
-      );
-      return withSelection(state, positions, picks, false);
-    }
+      return withChains(state, (chain) => !chain.includes(action.positionKey));
+    case "collapseAll":
+      return withChains(state, (chain) => chain.length === 1);
     case "toggle":
       return togglePick(state, action.id, action.chain);
   }
