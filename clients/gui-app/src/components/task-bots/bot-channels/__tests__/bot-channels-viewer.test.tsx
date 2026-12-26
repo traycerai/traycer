@@ -68,6 +68,12 @@ beforeEach(() => {
     onOriginSignIn: () => true,
     transport: (request) => {
       cloudSent.push(request);
+      // The task is shared with the viewer, but the environment is not.
+      if (request.method === "GET" && request.url.endsWith("/teams/connection"))
+        return Promise.resolve({
+          status: 404,
+          text: JSON.stringify({ code: "environment_not_found" }),
+        });
       return Promise.resolve({ status: 404, text: "{}" });
     },
   };

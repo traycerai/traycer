@@ -109,6 +109,7 @@ const ASKED: TeamsAppState = {
 interface Cloud {
   readonly sent: EnvironmentTransportRequest[];
   connection: TeamsConnection;
+  connectionRead: Promise<EnvironmentTransportAnswer> | null;
   /** Answers each change of the connection; a held one is awaited. */
   answerChange: () => Promise<EnvironmentTransportAnswer>;
   /** How the open trip stands, when read; null is a read that fails. */
@@ -124,6 +125,7 @@ function answered(body: unknown): EnvironmentTransportAnswer {
 function cloudSide(): Cloud {
   const side: Cloud = {
     sent: [],
+    connectionRead: null,
     connection: {
       state: "connected",
       access: "full",
@@ -152,7 +154,8 @@ function cloudSide(): Cloud {
     const path = new URL(request.url).pathname;
     if (path.endsWith("/connector-installs/teams/connection"))
       return request.method === "GET"
-        ? Promise.resolve(answered({ teams: side.connection }))
+        ? (side.connectionRead ??
+            Promise.resolve(answered({ teams: side.connection })))
         : side.answerChange();
     if (path.endsWith("/connector-returns/capabilities"))
       return Promise.resolve(
@@ -1220,6 +1223,152 @@ describe("removing a bot from Teams", () => {
       ),
     ).not.toBeNull();
   });
+});
+
+it("keeps the Teams menu and Listening for a bot editor outside its environment", async () => {
+  cloud.connectionRead = Promise.resolve({
+    status: 404,
+    text: JSON.stringify({ code: "environment_not_found" }),
+  });
+  const user = userEvent.setup();
+  const server = teamsServer(CONNECTED, { places: placesPage({}) });
+  const view = open(server);
+  await screen.findByText("@Reviewer");
+  await vi.waitFor(() => {
+    expect(
+      cloud.sent.some((request) => request.url.endsWith("/teams/connection")),
+    ).toBe(true);
+    expect(view.queryClient.isFetching()).toBe(0);
+  });
+  view.rerender(OPTIONS, server);
+  await openMenu(user);
+  expect(
+    screen.getAllByRole("menuitem").map((item) => item.textContent),
+  ).toEqual(["Copy @Reviewer", "Change teams", "Remove from Teams"]);
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Teams settings" }));
+  await screen.findByRole("dialog", { name: "Listening in Teams" });
+});
+
+describe("a bot without a Teams app maker", () => {
+  it.each(["full", "each"] as const)(
+    "keeps only Open, Copy and Remove with %s access and hides the row after removal",
+    async (access) => {
+      cloud.connection = { state: "unavailable" };
+      const server = teamsServer(
+        { ...CONNECTED, access },
+        {
+          places: placesPage({}),
+          onTeamsWrite: () => ({ state: "unavailable" }),
+        },
+      );
+      const user = userEvent.setup();
+      const view = open(server);
+      await screen.findByText("@Reviewer");
+      await screen.findByRole("button", { name: "Open in Teams" });
+      expect(
+        screen.queryByRole("button", { name: "Teams settings" }),
+      ).toBeNull();
+      await openMenu(user);
+      expect(
+        screen.getAllByRole("menuitem").map((item) => item.textContent),
+      ).toEqual(["Copy @Reviewer", "Remove from Teams"]);
+      await user.click(
+        screen.getByRole("menuitem", { name: "Remove from Teams" }),
+      );
+      const dialog = await screen.findByRole("dialog", { name: /^Remove @/ });
+      expect(dialog.textContent).toContain("Its app stays there");
+      await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+      await vi.waitFor(() => {
+        expect(writes(server)).toEqual([
+          {
+            op: "teams-app.disconnect",
+            write: { ...BOT, installKey: INSTALL_KEY },
+          },
+        ]);
+        expect(view.queryClient.isMutating()).toBe(0);
+        expect(screen.queryByText("@Reviewer")).toBeNull();
+      });
+      expect(screen.queryByRole("button", { name: "Add to Teams" })).toBeNull();
+    },
+  );
+
+  it.each([
+    ["submitted", "Waiting for a Teams admin", "Cancel"],
+    ["submitted-refused", "A Teams admin turned this down.", "Dismiss"],
+  ])("keeps the existing way out for %s", async (page, line, label) => {
+    cloud.connection = { state: "unavailable" };
+    const server = teamsServer(TEAMS_PAGE_STATES[page].app, {
+      onTeamsWrite: () => ({ state: "unavailable" }),
+    });
+    const user = userEvent.setup();
+    open(server);
+
+    await screen.findByText(line);
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+    });
+    await user.click(screen.getByRole("button", { name: label }));
+    expect(writes(server)).toEqual([
+      {
+        op: "teams-app.disconnect",
+        write: { ...BOT, installKey: INSTALL_KEY },
+      },
+    ]);
+  });
+
+  // Opening the menu closes the list, so watch each across the same reads.
+  it.each(["list", "menu"])(
+    "keeps the %s through a pending and failed read until Teams is unavailable",
+    async (watch) => {
+      const user = userEvent.setup();
+      const server = teamsServer(CONNECTED, {});
+      const view = open(server);
+      if (watch === "list") {
+        await choose(user, "Change teams");
+        await teamBox(ENGINEERING.name);
+      } else {
+        await openMenu(user);
+        await screen.findByRole("menuitem", { name: "Change teams" });
+      }
+      const shown = () =>
+        watch === "list"
+          ? screen.queryByRole("dialog", { name: "Teams with @Reviewer" })
+          : screen.queryByRole("menuitem", { name: "Change teams" });
+      const read = Promise.withResolvers<EnvironmentTransportAnswer>();
+      cloud.connectionRead = read.promise;
+      const refresh = view.queryClient.refetchQueries({
+        predicate: (query) => query.queryKey.at(-1) === "teams-connection",
+      });
+      try {
+        await vi.waitFor(() =>
+          expect(
+            cloud.sent.filter((request) =>
+              request.url.endsWith("/teams/connection"),
+            ),
+          ).toHaveLength(2),
+        );
+        view.rerender(OPTIONS, server);
+        expect(shown()).not.toBeNull();
+      } finally {
+        read.resolve({ status: 503, text: "{}" });
+        await act(() => refresh);
+      }
+      view.rerender(OPTIONS, server);
+      expect(shown()).not.toBeNull();
+
+      cloud.connectionRead = null;
+      cloud.connection = { state: "unavailable" };
+      await readAgain(view);
+      await vi.waitFor(() => expect(shown()).toBeNull());
+      if (watch === "menu")
+        expect(
+          screen.getByRole("menuitem", { name: "Remove from Teams" }),
+        ).not.toBeNull();
+    },
+  );
 });
 
 describe("which Teams row a bot has", () => {

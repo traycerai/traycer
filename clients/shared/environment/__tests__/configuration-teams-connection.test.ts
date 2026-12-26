@@ -49,6 +49,17 @@ describe("an environment's Teams connection", () => {
     });
   });
 
+  it("refuses a read outside the environment even on a server with Teams", async () => {
+    const { cloud } = cloudAnswering(
+      answered(404, { code: "environment_not_found" }),
+    );
+
+    await expect(readTeamsConnection(cloud, "env-1")).rejects.toMatchObject({
+      name: "EnvironmentCloudError",
+      kind: "not_readable",
+    });
+  });
+
   it("asks a Global administrator with the bot's address", async () => {
     const change = { action: "ask_full", botAddress: "bot-addr" } as const;
     const { cloud, sent } = cloudAnswering(answered(200, { teams: ASKED }));
