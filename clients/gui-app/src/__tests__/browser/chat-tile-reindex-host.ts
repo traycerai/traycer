@@ -110,6 +110,7 @@ export function createResetHost(options: Options) {
           window.rowCount,
           window.invalidated,
           window.skeletonComplete,
+          window.indexRevision,
         ]
       : [];
   }
@@ -175,12 +176,13 @@ export function createResetHost(options: Options) {
   function snapshot(
     receiver: ChatStreamCallbacks | undefined,
     bridge: boolean,
+    aux: { revision: number; start: number } | undefined,
   ) {
-    if (!receiver) {
+    if (!receiver && !aux) {
       snapshotCount++;
       through = 0;
     }
-    const start = rows.length - 4;
+    const start = aux?.start ?? rows.length - 4;
     const fromOrdinal = bridge ? options.count : Math.max(0, start - 4);
     const suffix = suffixMode
       ? {
@@ -219,7 +221,7 @@ export function createResetHost(options: Options) {
               turnInProgress: !!activeTurn,
               transcriptEpoch: epoch,
               rowCount: rows.length,
-              indexRevision: bridge ? 0 : null,
+              indexRevision: aux?.revision ?? (bridge ? 0 : null),
               ...suffix,
               ...(focused
                 ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
@@ -228,7 +230,10 @@ export function createResetHost(options: Options) {
                 fromOrdinal: start,
                 rowIds: [...tail.rowIds],
                 incompleteRowIds: [...tail.incompleteRowIds],
-                messages: [...tail.messages],
+                messages:
+                  aux && aux.revision >= 2
+                    ? tail.messages.filter((m) => m.messageId !== "row-93")
+                    : [...tail.messages],
                 events: [...tail.events],
                 rowContext: tail.rowContext,
               },
@@ -247,6 +252,7 @@ export function createResetHost(options: Options) {
         },
       });
     }
+    if (aux) return;
     if (bridge) {
       through = rows.length;
       return;
@@ -280,7 +286,7 @@ export function createResetHost(options: Options) {
     if (suffixMode) {
       waiting = false;
       log.push("suffix " + String(epoch));
-      snapshot(undefined, true);
+      snapshot(undefined, true, undefined);
       return;
     }
     log.push("reset " + String(epoch));
@@ -330,7 +336,7 @@ export function createResetHost(options: Options) {
     window.setTimeout(() => {
       for (const callbacks of [...subscribers.keys()])
         callbacks.onConnectionStatus("open", null, null, null);
-      snapshot(undefined, false);
+      snapshot(undefined, false, undefined);
     }, 100);
   }
   function accept() {
@@ -360,6 +366,22 @@ export function createResetHost(options: Options) {
     replaceTail();
     reset();
   }
+  function markRunning(turnId: string, userMessageId: string, now: number) {
+    activeTurn = {
+      turnId,
+      agentMode: "regular",
+      sameTurnSteeringSupported: false,
+      status: "running",
+      harnessId: "claude",
+      model: "claude-sonnet-4-5",
+      profileId: null,
+      userMessageId,
+      startedAt: now,
+      updatedAt: now,
+      reasoningEffort: null,
+      serviceTier: null,
+    };
+  }
   function beginReply() {
     const now = Date.now();
     const user = messages.findLast((m) => m.role === "user");
@@ -372,20 +394,7 @@ export function createResetHost(options: Options) {
     );
     if (base.role !== "assistant") throw new Error("Expected assistant");
     const turnId = "turn:draft-" + String(turnNumber);
-    activeTurn = {
-      turnId,
-      agentMode: "regular",
-      sameTurnSteeringSupported: false,
-      status: "running",
-      harnessId: "claude",
-      model: "claude-sonnet-4-5",
-      profileId: null,
-      userMessageId: user.messageId,
-      startedAt: now,
-      updatedAt: now,
-      reasoningEffort: null,
-      serviceTier: null,
-    };
+    markRunning(turnId, user.messageId, now);
     for (const callbacks of [...subscribers.keys()])
       callbacks.onTurnStateChanged({
         ...common,
@@ -546,7 +555,53 @@ export function createResetHost(options: Options) {
     }
     messages[i] = { ...record, blocks };
   }
+  function runningRow(i: number, revision: number) {
+    if (i === 93 && revision >= 3) {
+      const record = options.assistantMessage("row-93", "", runningAt + i);
+      if (record.role !== "assistant") throw new Error("Expected an assistant");
+      return { ...record, blocks: [] };
+    }
+    const make = i % 2 === 0 ? options.userMessage : options.bubbleReply;
+    return make(
+      "row-" + String(i),
+      "Line " + String(i) + " v" + String(revision),
+      runningAt + i,
+    );
+  }
+  const runningAt = Date.now() - 1000;
+  function startRunning() {
+    epoch = 0;
+    for (let i = 84; i < 94; i++) messages[i] = runningRow(i, 0);
+    markRunning("row-93-turn", "row-92", runningAt + 93);
+    replaceTail();
+    driver.start();
+  }
+  // Publish the auxiliary tail at the held revision, followed by the new
+  // index metadata. The last assistant is listed but silent in Focused.
+  function publishRunning(revision: 1 | 2 | 3 | 4) {
+    blocked = revision >= 3;
+    const ordinal = revision === 4 ? 92 : 93;
+    messages[ordinal] = runningRow(ordinal, revision);
+    replaceTail();
+    rows[93] = { ...rows[93], byteLength: 0, focusedClass: "none" };
+    snapshot(undefined, false, {
+      revision: revision - 1,
+      start: blocked ? ordinal : 0,
+    });
+    const entries = [{ ordinal, entry: rows[ordinal] }];
+    for (const callbacks of subscribers.keys())
+      callbacks.onIndexChanged({
+        ...common,
+        kind: "indexChanged",
+        epoch,
+        rowCount: rows.length,
+        indexRevision: revision,
+        changes: [{ type: "updated", entries }],
+      });
+  }
   const driver = {
+    startRunning,
+    publishRunning,
     reconnect,
     accept,
     beginReply,
@@ -557,7 +612,7 @@ export function createResetHost(options: Options) {
     start() {
       for (const callbacks of [...subscribers.keys()])
         callbacks.onConnectionStatus("open", null, null, null);
-      snapshot(undefined, false);
+      snapshot(undefined, false, undefined);
     },
     retains(rowId: string) {
       const ordinal = rows.findIndex((row) => row.rowId === rowId);
@@ -590,7 +645,7 @@ export function createResetHost(options: Options) {
         window.setTimeout(() => {
           if (!subscribers.has(cb)) return;
           cb.onConnectionStatus("open", null, null, null);
-          snapshot(cb, false);
+          snapshot(cb, false, undefined);
         }, 0);
     },
     detach(cb: ChatStreamCallbacks) {
@@ -617,13 +672,13 @@ export function createResetHost(options: Options) {
           pendingRecovery = false;
           gap = false;
           stream++;
-          snapshot(undefined, false);
+          snapshot(undefined, false, undefined);
         }, 30);
         return;
       }
       if (!waiting) return;
       waiting = false;
-      window.setTimeout(() => snapshot(undefined, false), 150);
+      window.setTimeout(() => snapshot(undefined, false, undefined), 150);
     },
   };
 }
