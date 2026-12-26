@@ -76,9 +76,9 @@ export function CommGraphAgentDetailSurface(
   const agentEvents = useMemo(() => {
     if (agent === null) return [];
     return events.filter((event) =>
-      commGraphEventTouchesAgent(event, agent.id),
+      commGraphEventTouchesAgent(event, agent.id, foreignEndOf),
     );
-  }, [agent, events]);
+  }, [agent, events, foreignEndOf]);
 
   const openAgentById = useCommGraphOpenAgentById(agents, onOpenAgent);
 

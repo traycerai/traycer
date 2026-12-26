@@ -35,7 +35,10 @@ import { useEffect, useMemo, useState } from "react";
 import { useStableItems } from "@/hooks/ui/use-stable-items";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import type {
+  CommGraphAgentNode,
+  CommGraphForeignEndOf,
+} from "@/lib/comm-graph/comm-graph-model";
 import {
   commGraphNamedAgentIds,
   commGraphPictureBounds,
@@ -64,16 +67,20 @@ import {
  */
 const LIVE_PULSE_MS = 1_400;
 
-export interface CommGraphTimelineProjection {
+/** The held rows at the held feed's position. */
+export interface CommGraphPictureRows {
   /** Every held row up to the position, which the detail panels list. */
   readonly asOfEvents: ReadonlyArray<CommGraphEvent>;
   /** The rows the picture is drawn from: the newest of `asOfEvents`. */
   readonly drawnEvents: ReadonlyArray<CommGraphEvent>;
   /** `drawnEvents` and the rows just ahead of the position. */
   readonly placedEvents: ReadonlyArray<CommGraphEvent>;
+}
+
+export interface CommGraphTimelineProjection {
   /**
    * The agents with a place in the picture: the bots and the threads, and the
-   * workers `placedEvents` names. One can have it before it is shown.
+   * workers the rows of the picture name. One can have it before it is shown.
    */
   readonly placedAgents: ReadonlyArray<CommGraphAgentNode>;
   /** The ones of `placedAgents` that are shown. */
@@ -111,28 +118,10 @@ function isSameAgent(
   return held === next;
 }
 
-interface CommGraphProjectedAgents {
-  /** Every agent the app can draw. */
-  readonly nodes: ReadonlyArray<CommGraphAgentNode>;
-  /**
-   * The ones of `nodes` that are there only while a message names them: the
-   * workers, and every agent the app holds no record of.
-   */
-  readonly namedOnlyIds: ReadonlySet<string>;
-}
-
-/** Tile-side derivations: the graph at the held position, plus its pulse. */
-export function useCommGraphTimelineProjection(
-  epicId: string,
-  held: CommGraphHeldFeed,
-  agents: CommGraphProjectedAgents,
-): CommGraphTimelineProjection {
-  const { events, lastArrival, position } = held;
-  const { namedOnlyIds, nodes } = agents;
-  const playing = useCommGraphPlaying(epicId);
-  const canPlayOn = commGraphCanPlayOn(held, useCommGraphCursor(epicId));
-  const isPlayWaiting = playing && !canPlayOn;
-
+export function useCommGraphPictureRows(
+  held: Pick<CommGraphHeldFeed, "events" | "position">,
+): CommGraphPictureRows {
+  const { events, position } = held;
   const { after, end, start } = useMemo(() => {
     const around = commGraphRowsAround(events, position);
     const bounds = commGraphPictureBounds(events, around);
@@ -150,16 +139,44 @@ export function useCommGraphTimelineProjection(
     () => rowsBetween(events, start, end),
     [end, events, start],
   );
+  return { asOfEvents, drawnEvents, placedEvents };
+}
+
+interface CommGraphProjectedAgents {
+  /** Every agent the app can draw. */
+  readonly nodes: ReadonlyArray<CommGraphAgentNode>;
+  /**
+   * The ones of `nodes` that are there only while a message names them: the
+   * workers, and every agent the app holds no record of.
+   */
+  readonly namedOnlyIds: ReadonlySet<string>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+}
+
+/** Tile-side derivations: the graph at the held position, plus its pulse. */
+export function useCommGraphTimelineProjection(
+  epicId: string,
+  held: CommGraphHeldFeed,
+  rows: CommGraphPictureRows,
+  agents: CommGraphProjectedAgents,
+): CommGraphTimelineProjection {
+  const { lastArrival, position } = held;
+  const { asOfEvents, drawnEvents, placedEvents } = rows;
+  const { foreignEndOf, namedOnlyIds, nodes } = agents;
+  const playing = useCommGraphPlaying(epicId);
+  const canPlayOn = commGraphCanPlayOn(held, useCommGraphCursor(epicId));
+  const isPlayWaiting = playing && !canPlayOn;
+
   const placedAgents = useStableItems(
     useMemo(() => {
-      const named = commGraphNamedAgentIds(placedEvents);
+      const named = commGraphNamedAgentIds(placedEvents, foreignEndOf);
       return nodes.filter(({ id }) => !namedOnlyIds.has(id) || named.has(id));
-    }, [namedOnlyIds, nodes, placedEvents]),
+    }, [foreignEndOf, namedOnlyIds, nodes, placedEvents]),
     isSameAgent,
   );
   const creationCursorByAgentId = useMemo(
-    () => commGraphCreationCursorByAgentId(placedEvents),
-    [placedEvents],
+    () => commGraphCreationCursorByAgentId(placedEvents, foreignEndOf),
+    [foreignEndOf, placedEvents],
   );
   const visibleAgentIds = useMemo(
     () =>
@@ -167,12 +184,14 @@ export function useCommGraphTimelineProjection(
         agents: placedAgents,
         namedOnlyIds,
         drawn: drawnEvents,
+        foreignEndOf,
         position,
         creationCursorByAgentId,
       }),
     [
       creationCursorByAgentId,
       drawnEvents,
+      foreignEndOf,
       namedOnlyIds,
       placedAgents,
       position,
@@ -219,8 +238,8 @@ export function useCommGraphTimelineProjection(
     position === null ? arrivalPulseEvent : heldPulseEvent;
   const pulseEvent = isPlayWaiting ? null : shownPulseEvent;
   const pulse = useMemo(
-    () => commGraphPulseForEvent(pulseEvent, visibleAgentIds),
-    [pulseEvent, visibleAgentIds],
+    () => commGraphPulseForEvent(pulseEvent, visibleAgentIds, foreignEndOf),
+    [foreignEndOf, pulseEvent, visibleAgentIds],
   );
 
   // Keyed off the row the pulse was resolved FROM, not off the pulse: a row
@@ -232,9 +251,6 @@ export function useCommGraphTimelineProjection(
       : commGraphEventKey(pulseEvent);
 
   return {
-    asOfEvents,
-    drawnEvents,
-    placedEvents,
     placedAgents,
     visibleAgentIds,
     playing,

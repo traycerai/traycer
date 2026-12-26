@@ -47,7 +47,10 @@ import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-g
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import {
+  useCommGraphPictureRows,
+  useCommGraphTimelineProjection,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
 import {
   CommGraphNotice,
@@ -299,6 +302,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
   const tabHostId = useEpicSessionHostId();
   const held = useCommGraphHeldFeed(node.epicId, listed.hostIds, tabHostId);
   useCommGraphPlayback(node.epicId, held);
+  const rows = useCommGraphPictureRows(held);
   const known = useCommGraphKnownAgents(listed, held);
   // THE DEV BENCH, substituted as far upstream as there is: everything below -
   // the timeline projection, the visible set, the partition, the plan - runs on
@@ -306,9 +310,10 @@ export function CommGraphTile(props: CommGraphTileProps) {
   // where the whole thing folds away. The SUBSCRIPTIONS stay on the real epic's
   // hosts: a synthetic agent's host is a label, not a machine to dial.
   const epicAgents = officeBenchOverride() ?? known.nodes;
-  const projection = useCommGraphTimelineProjection(node.epicId, held, {
+  const projection = useCommGraphTimelineProjection(node.epicId, held, rows, {
     nodes: epicAgents,
     namedOnlyIds: known.namedOnlyIds,
+    foreignEndOf: known.foreignEndOf,
   });
   const updateView = useEpicCanvasStore((s) => s.updateCommGraphTileViewInTab);
   const updateCamera = useEpicCanvasStore(
@@ -328,7 +333,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
     canJumpToCreated,
     jumpToCreated,
     openAgent,
-  } = useCommGraphJump(node.epicId, epicAgents, projection.asOfEvents);
+  } = useCommGraphJump(node.epicId, epicAgents, rows.asOfEvents);
 
   // The CAMERA, patched. A renderer knows where it has been panned to and
   // nothing else, and its write lands on a debounce - so a whole-value write
@@ -575,9 +580,9 @@ export function CommGraphTile(props: CommGraphTileProps) {
     epicAgents,
     agents,
     agentIds: projection.visibleAgentIds,
-    events: projection.drawnEvents,
-    placedEvents: projection.placedEvents,
-    asOfEvents: projection.asOfEvents,
+    events: rows.drawnEvents,
+    placedEvents: rows.placedEvents,
+    asOfEvents: rows.asOfEvents,
     foreignEndOf: known.foreignEndOf,
     held,
     hosts: held.hosts,
