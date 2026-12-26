@@ -218,8 +218,13 @@ describe("the tile of a chat that is opening", () => {
     render(tile(NODE, null));
     const box = await editor();
 
-    expect(screen.getByText("fix the login bug")).toBeTruthy();
-    expect(await screen.findAllByTestId("sandbox-setup-line")).toHaveLength(1);
+    const message = screen.getByText("fix the login bug");
+    const status = await screen.findByTestId("sandbox-setup-line");
+    expect(
+      status.compareDocumentPosition(message) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(status.closest('[data-testid="chat-lower-dock"]')).toBeNull();
     expect(
       box.querySelector('[data-placeholder="Write your next message"]'),
     ).not.toBeNull();
@@ -399,7 +404,6 @@ describe("the status of a message the person stopped", () => {
 
     const line = await screen.findByTestId("sandbox-setup-line");
     expect(line.textContent).toContain(STOPPING);
-    // The card is what says the cost, and holds Stop and Retry.
     expect(within(line).queryByText(COST_LINE)).toBeNull();
   });
 
@@ -421,7 +425,7 @@ describe("the status of a message the person stopped", () => {
       name: "Retry",
     });
     expect(retry.disabled).toBe(false);
-    expect(within(line).getByText(COST_LINE)).toBeTruthy();
+    expect(within(line).queryByText(COST_LINE)).toBeNull();
   });
 });
 

@@ -221,6 +221,7 @@ export const RunnerHostInvoke = {
   // unsynced-edits interception. Asked before authorizing that install.
   unsyncableWorkAcrossWindows:
     "runnerHost:appLifecycle:unsyncableWorkAcrossWindows",
+  windowsReportLaunchPanel: "runnerHost:windows:reportLaunchPanel",
   windowsList: "runnerHost:windows:list",
   windowsRequestNew: "runnerHost:windows:requestNew",
   windowsRequestFocus: "runnerHost:windows:requestFocus",

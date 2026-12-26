@@ -42,6 +42,10 @@ export type TaskBotsMessageSearch =
 export interface TaskBotsSearch {
   readonly results: TaskSearchResults;
   readonly messages: TaskBotsMessageSearch;
+  /** The query and exact host request identity behind current message hits. */
+  readonly messageRequestQuery: string;
+  readonly messageRequestKey: string;
+  readonly messageResultsRequestKey: string | null;
   /** The request each answer was ranked under, for expanding one of its hits. */
   readonly expansionBases: Readonly<
     Record<TaskSearchMessageSource, ChatSearchBaseRequest | null>
@@ -115,6 +119,10 @@ export function useTaskBotsSearch(input: {
   return {
     results,
     messages,
+    messageRequestQuery: ownWords.requestQuery,
+    messageRequestKey: ownWords.requestKey,
+    messageResultsRequestKey:
+      ownWords.status.kind === "ready" ? ownWords.status.requestKey : null,
     expansionBases: { "own-words": expansionBaseOf(ownWords.status) },
     messagesUnsupported: ownWords.unsupported,
     client,

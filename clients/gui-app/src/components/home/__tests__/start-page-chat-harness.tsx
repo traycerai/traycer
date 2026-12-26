@@ -139,8 +139,6 @@ export interface StartPageHost {
   readonly beside: ReactNode;
   /** The sign-ins the connected host lists for the picked provider. */
   readonly traycerProfiles: () => ProviderCliState["profiles"];
-  /** Whether it has answered with its models; a send waits for them. */
-  readonly listsModels: () => boolean;
   /** Whether the person chose the account the draft's settings run on. */
   readonly accountChosen: boolean;
 }
@@ -150,7 +148,6 @@ export const ACCEPTING_HOST: StartPageHost = {
   recordsCreates: false,
   beside: null,
   traycerProfiles: () => [],
-  listsModels: () => true,
   accountChosen: true,
 };
 
@@ -317,10 +314,10 @@ export async function mountStartPage(
     "agent.gui.listHarnesses": () => ({
       harnesses: [harnessRow("traycer", {})],
     }),
-    "agent.gui.listModels": ({ harnessId }) =>
-      host.listsModels()
-        ? { harnessId, models: [MODEL] }
-        : new Promise<never>(() => undefined),
+    "agent.gui.listModels": ({ harnessId }) => ({
+      harnessId,
+      models: [MODEL],
+    }),
     "providers.list": () => ({
       providers: [
         {

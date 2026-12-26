@@ -201,8 +201,9 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   const showsStoredDraftRef = useRef(followsStoredDraft);
   const { editorRef, address } = args;
   const applyPendingDraft = useCallback(() => {
-    const editor = followsStoredDraft ? readyEditor(editorRef) : null;
-    if (editor === null) return;
+    if (!followsStoredDraft) return true;
+    const editor = readyEditor(editorRef);
+    if (editor === null) return false;
     const shown = showsStoredDraftRef.current;
     showsStoredDraftRef.current = true;
     const draft = selectComposerDraft(
@@ -219,11 +220,12 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
       !ownerChanged &&
       resetEpoch === appliedResetEpochRef.current
     )
-      return;
+      return true;
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
     appliedOwnerRef.current = owner;
     showDraft(editor, draft, cleared || ownerChanged, shown);
+    return true;
   }, [editorRef, address, followsStoredDraft]);
   useEffect(() => {
     applyPendingDraft();

@@ -1,3 +1,4 @@
+import { cn } from "@/lib/utils";
 import { createContext, use } from "react";
 import { ResolvedTaskChatMarkIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
@@ -73,14 +74,18 @@ export function SavedPane(props: {
   readonly engaged: boolean;
 }) {
   const scope = use(ScopeContext);
-  const pending =
-    useFirstSelection(props.tile, props.paneId, props.slot) !== null;
+  const selection = useFirstSelection(props.tile, props.paneId, props.slot);
+  const pending = selection !== null;
   usePanelWait(
     scope?.epicId ?? "",
     scope?.tabId ?? "",
     pending && props.engaged,
   );
-  return pending ? <ChatWaitLine /> : <CanvasSkeleton />;
+  return pending ? (
+    <ChatWaitLine chat={selection} engaged={props.engaged} />
+  ) : (
+    <CanvasSkeleton />
+  );
 }
 
 const MergedContext = createContext<EpicCanvasState | null>(null);
@@ -294,10 +299,10 @@ function SavedPhone(props: {
   const visible = usePaneVisible();
   return (
     <div
-      className={
-        "flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas" +
-        (props.slot === "secondary" ? " border-l border-canvas-border/70" : "")
-      }
+      className={cn(
+        "flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas",
+        props.slot === "secondary" && "border-l border-canvas-border/70",
+      )}
       onFocusCapture={props.engage}
       onPointerDownCapture={props.engage}
     >

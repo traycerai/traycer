@@ -494,6 +494,8 @@ import {
   peekSavedChatTabState,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { noteShownTranscript } from "@/stores/chats/drawn-screen";
+import { canResumeTranscript } from "@/stores/chats/use-first-screen-loaded";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import { useChatExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
@@ -2302,7 +2304,6 @@ function LiveChatTile(props: ChatTileProps) {
         chatId={node.id}
         tabId={viewTabId}
       />
-      <SandboxReadyLineForChat chatId={node.id} />
       <TileRemovedProfiles hostId={tabHostId}>
         <ChatSandboxLineContext value={sandbox.line !== null}>
           <ChatSandboxFooterBlocksComposerContext
@@ -3494,6 +3495,7 @@ function useReadViewOpening(
       courierSkin,
     );
     return {
+      identity: view,
       savedPlace: pendingHydrationRestore(view) ?? peekSavedChatTabState(view),
       oldHistory,
     };
@@ -3602,6 +3604,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
         courierSkin={index === "focused"}
         transcriptSession={transcriptSession}
         sessionTranscript={sessionTranscript}
+        opening={courierSkin === (index === "focused") ? opening : null}
         opensLoaded={opensLoaded}
         issuedScrollRequest={issuedScrollRequest}
         setIssuedScrollRequest={setIssuedScrollRequest}
@@ -3613,6 +3616,9 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
 }
 
 interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
+  /** A view switch can still be drawing the previous index. Do not give
+   * its rows to the requested view. */
+  readonly opening: ViewOpening | null;
   /** Whether the transcript on screen is drawn as a conversation. */
   readonly courierSkin: boolean;
   /**
@@ -4629,7 +4635,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     view,
     startupTile,
     dock,
-    props.transcriptLayoutHandleRef,
+    props,
   );
   const { boxStateLine, footerLine } = useSandboxLinePlace(
     props.sandboxLine,
@@ -5037,6 +5043,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
           </ChatHoldDetailedRowContext>
         </ChatSendOffReasonContext>
         <ChatReadReceipt
+          opening={props.opening}
+          session={transcriptSession}
+          wholeMessages={props.sessionTranscript.messages}
           chatId={view.node.id}
           snapshotLoaded={paint.receiptReady}
           failed={view.fatalClose !== null}
@@ -5067,6 +5076,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
 });
 
 interface ChatReadReceiptProps {
+  readonly opening: ViewOpening | null;
+  readonly session: StoreApi<ChatSessionState>;
+  readonly wholeMessages: TranscriptFields["messages"];
   readonly chatId: string;
   readonly snapshotLoaded: boolean;
   readonly failed: boolean;
@@ -5078,7 +5090,19 @@ interface ChatReadReceiptProps {
 // Keep presence changes local to the receipt. The transcript can install a
 // history hold in layout before the receipt rechecks focus in its effect.
 function ChatReadReceipt(props: ChatReadReceiptProps) {
-  useMarkCourierChatSeen({ ...props, visible: useTileBodyVisible() });
+  const visible = useTileBodyVisible();
+  const { session, snapshotLoaded, failed } = props;
+  const identity = props.opening?.identity;
+  const scope =
+    props.transcriptWindow === null
+      ? props.wholeMessages
+      : props.transcriptWindow.screenScope;
+  const hasRows = props.messages.length > 0;
+  useLayoutEffect(() => {
+    if (visible && snapshotLoaded && !failed && hasRows && identity && scope)
+      noteShownTranscript(scope, identity, session);
+  }, [visible, snapshotLoaded, failed, hasRows, identity, scope, session]);
+  useMarkCourierChatSeen({ ...props, visible });
   return null;
 }
 
@@ -5098,7 +5122,10 @@ function useChatArrival(
   },
   tile: StartupChatTile,
   dock: MeasuredElement,
-  transcript: RefObject<ChatTranscriptLayoutHandle | null>,
+  props: Pick<
+    ChatTileSessionViewBodyProps,
+    "opening" | "transcriptSession" | "transcriptLayoutHandleRef"
+  >,
 ) {
   const openingOwner = use(OpeningComposerContext);
   const hasOpeningDock =
@@ -5114,10 +5141,13 @@ function useChatArrival(
   const opening =
     hasOpeningDock || view.drawsOpening || runtime.movingInPlace === true;
   const paint = useFirstChatPaint({
+    canResume: () =>
+      props.opening !== null &&
+      canResumeTranscript(props.transcriptSession, props.opening),
     loaded: view.transcriptLoaded,
     opening,
     dock,
-    transcript,
+    transcript: props.transcriptLayoutHandleRef,
   });
   // The transcript has arrived. Mounting another pre-snapshot status here
   // could show a stale connection verdict over a healthy, measured chat.
@@ -9261,6 +9291,10 @@ function ContextUsageChipForChat(props: {
 export function ChatSessionMessagesSurface(
   props: ChatSessionMessagesSurfaceProps,
 ): ReactNode {
+  const sandboxHeader = useMemo(
+    () => <SandboxReadyLineForChat chatId={props.node.id} />,
+    [props.node.id],
+  );
   const reader = props.readerSession?.store;
   const instanceId = props.node.instanceId;
   const visible = useTileBodyVisible();
@@ -9324,6 +9358,7 @@ export function ChatSessionMessagesSurface(
           // The conversation and the full transcript list different rows, so a
           // switch between them starts a fresh list rather than reconciling one.
           key={courierSkin ? "courier" : "transcript"}
+          firstMessageHeader={sandboxHeader}
           taskTitle={props.taskTitle}
           taskId={props.node.id}
           epicId={props.epicId}

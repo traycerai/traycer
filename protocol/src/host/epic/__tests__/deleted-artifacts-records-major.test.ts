@@ -113,6 +113,18 @@ describe("epic.deletedArtifacts.revive@2.0", () => {
   });
 });
 
+it("only a 2.1 restore can be continued while the host waits for text", () => {
+  const current = hostRpcRegistry[REVIVE][2].versions[1].contract;
+  const waiting = { ...queued, status: "waiting-for-text" };
+  expect(revive().responseSchema.safeParse(waiting).success).toBe(false);
+  expect(current.responseSchema.parse(waiting)).toEqual(waiting);
+  const request = { epicId: "e1", artifactId: "a1", deleteId: "d1" };
+  expect(current.requestSchema.parse(request)).toEqual(request);
+  const next = { ...request, continueWaiting: true };
+  expect(current.requestSchema.parse(next)).toEqual(next);
+  expect(revive().requestSchema.parse(next)).toEqual(request);
+});
+
 const legacyReads = [
   { kind: "unavailable", reason: "not_deleted" },
   {

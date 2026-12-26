@@ -272,6 +272,12 @@ export function saveStartupKeysBeforeMove(tabId: string): boolean {
   if (current.retryMove) {
     if (!current.retryMove()) return false;
     delete current.retryMove;
+    // A same-pane reorder keeps the editor mounted. Nothing else will
+    // finish guarding the draft after the retry publishes it.
+    if (!current.text) {
+      if (!current.finished) finish(current);
+      return true;
+    }
   }
   const { backup, text } = current;
   if (!text) return true;

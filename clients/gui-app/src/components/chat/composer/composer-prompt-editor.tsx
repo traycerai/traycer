@@ -62,6 +62,7 @@ import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-contex
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 
 import { buildComposerExtensions } from "./editor/editor-config";
+import { composerDocumentJson } from "./editor/extensions/dropped-path-extension";
 import { useComposerCompositionReport } from "./composer-composition";
 import { ComposerStartupTextContext } from "./composer-startup-text-context";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
@@ -690,7 +691,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         const authored =
           !applyingContentRef.current &&
           isAuthoredComposerUpdate(updatedEditor, transaction);
-        onDocumentChange(updatedEditor.getJSON(), {
+        onDocumentChange(composerDocumentJson(updatedEditor), {
           from: updatedEditor.state.selection.from,
           to: updatedEditor.state.selection.to,
         });
@@ -791,11 +792,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       startupHistory.current = null;
     }
   }, [editor, startupText, waitingForInput, preparing]);
-  // A held chat has already installed its editor and followed incoming drafts.
-  // For a newly mounted ordinary editor let the whole mount finish first.
-  useLayoutEffect(() => {
-    if (preparing) deliverStartupText();
-  }, [preparing, deliverStartupText]);
+  // For an ordinary editor let the whole mount finish first.
   useEffect(() => {
     if (!preparing) deliverStartupText();
   }, [preparing, deliverStartupText]);
@@ -1009,7 +1006,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   const getJSON = useCallback((): JsonContent => {
     if (editor === null) return normalizedInitial.content;
-    return editor.getJSON();
+    return composerDocumentJson(editor);
   }, [editor, normalizedInitial.content]);
 
   const isEmpty = useCallback((): boolean => {
@@ -1463,6 +1460,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       syncContent,
     ],
   );
+
+  // The first layout must deliver before the parent measures the box, but
+  // after the draft bridge can apply a replacement through this handle.
+  useLayoutEffect(() => {
+    if (preparing) deliverStartupText();
+  }, [preparing, deliverStartupText]);
 
   if (editor === null) return null;
 

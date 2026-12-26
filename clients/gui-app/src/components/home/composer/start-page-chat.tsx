@@ -102,13 +102,8 @@ function SignedInStartPageChat(
         instanceId={draftId}
         isActive={isActive}
         message={message}
-        status={
-          <div className="flex flex-col gap-3">
-            {phase.kind === "starting" ? line : null}
-            {phase.kind === "sending" ? <SandboxDeliveringLine /> : null}
-            {notices}
-          </div>
-        }
+        status={phase.kind === "sending" ? <SandboxDeliveringLine /> : line}
+        notices={<div className="flex flex-col gap-3">{notices}</div>}
         computer={computer}
         nextMessage={nextMessage}
         stillGoesOut={!stopping}

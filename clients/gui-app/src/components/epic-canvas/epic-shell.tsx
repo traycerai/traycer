@@ -1,4 +1,4 @@
-import { FirstChatScope } from "./first-chat-wait";
+import { FirstChatScope, TaskWait } from "./first-chat-wait";
 import { FirstCanvasFallback } from "./first-canvas-fallback";
 /**
  * Canvas-only since the sidebar hoist: the left sidebar is ONE app-level
@@ -133,6 +133,8 @@ export function EpicShell(props: EpicShellProps) {
   });
   const openingHostId = useOpeningLocalHost(sessionReady, presentation);
   const prewarms = !snapshotFailed && failure === null && !hasActiveHandoff;
+  const mayWaitForSavedChat =
+    prewarms && successor === null && firstChatId === null && !holdsOpening;
 
   return (
     <div
@@ -146,14 +148,7 @@ export function EpicShell(props: EpicShellProps) {
       <FirstChatScope
         epicId={epicId}
         tabId={tabId}
-        enabled={
-          !snapshotFailed &&
-          failure === null &&
-          successor === null &&
-          !hasActiveHandoff &&
-          firstChatId === null &&
-          !holdsOpening
-        }
+        enabled={mayWaitForSavedChat}
       >
         <WorkspaceFileIconSpriteSheet />
         {prewarms ? (
@@ -183,7 +178,15 @@ export function EpicShell(props: EpicShellProps) {
             <EpicRepointOverlays successor={successor} failure={failure} />
           </>
         ) : (
-          <EpicShellFallback failure={failure} successor={successor} />
+          <EpicShellFallback
+            tabId={tabId}
+            awaitingServer={
+              presentation?.kind === "establishing" &&
+              presentation.targetHostId === null
+            }
+            failure={failure}
+            successor={successor}
+          />
         )}
         <DisplayedTaskStore tabId={tabId} />
       </FirstChatScope>
@@ -351,6 +354,8 @@ function EpicShellServices(props: EpicShellProps) {
 }
 
 function EpicShellFallback(props: {
+  readonly tabId: string;
+  readonly awaitingServer: boolean;
   readonly failure: Extract<EpicSessionPresentation, { kind: "failed" }> | null;
   readonly successor: Extract<
     EpicSessionPresentation,
@@ -358,6 +363,15 @@ function EpicShellFallback(props: {
   > | null;
 }) {
   const { failure, successor } = props;
+  const active = useEpicSurfaceActive();
+  // Once the saved tabs have appeared, closing the last one must not
+  // take the task back to the launch animation.
+  const hasTabs = useEpicCanvasStore((state) => {
+    const canvas = state.canvasByTabId[props.tabId];
+    return !!canvas?.root && Object.keys(canvas.tilesByInstanceId).length > 0;
+  });
+  const [hadTabs, setHadTabs] = useState(hasTabs);
+  if (hasTabs && !hadTabs) setHadTabs(true);
   if (failure !== null) return <EpicRepointFailure presentation={failure} />;
   return (
     <>
@@ -368,7 +382,13 @@ function EpicShellFallback(props: {
             className="canvas-token-scope relative h-full min-h-0 w-full overflow-hidden bg-canvas text-canvas-foreground"
             data-testid="tile-canvas-loading"
           >
-            <FirstCanvasFallback />
+            {active && props.awaitingServer && !hadTabs && !hasTabs ? (
+              <div className="flex h-full items-center justify-center">
+                <TaskWait />
+              </div>
+            ) : (
+              <FirstCanvasFallback />
+            )}
           </div>
         }
       />

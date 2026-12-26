@@ -1,0 +1,602 @@
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import {
+  buildTranscriptRecordLookup,
+  sliceTranscriptRange,
+} from "@traycer/protocol/persistence/chat-transcript/read-range";
+import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
+import {
+  buildRowSkeleton,
+  transcriptPreviewProjection,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
+
+type RecordFactory = (id: string, text: string, at: number) => Message;
+interface Options {
+  readonly count: number;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly focused: boolean;
+  readonly snapshot: (callbacks: ChatStreamCallbacks) => void;
+  readonly userMessage: RecordFactory;
+  readonly bubbleReply: RecordFactory;
+  readonly assistantMessage: RecordFactory;
+  readonly remount: () => void;
+}
+
+function project(
+  messages: Message[],
+  chatId: string,
+  activeTurnId: string | null,
+) {
+  const input = { messages, events: [], chatId, activeTurnId };
+  const descriptors = projectTranscriptRows(input);
+  const { classes, exchangeAgentIds } = focusedRowClasses(
+    descriptors,
+    messages,
+    [],
+    null,
+  );
+  const rows = buildRowSkeleton(input, transcriptPreviewProjection, null).map(
+    (entry, i) => ({
+      ...entry,
+      focusedClass: classes[i],
+      focusedExchangeAgentIds: exchangeAgentIds[i]?.slice(),
+    }),
+  );
+  return { descriptors, rows };
+}
+
+// The old part of the index is immutable. Avoid making the fixture spend
+// the time under test projecting 34,000 old rows again on every reset.
+function history(options: Options) {
+  const at = Date.now() - options.count * 100 - 60000;
+  const stride = 6;
+  const messages = Array.from({ length: options.count }, (_, i) => {
+    // Focused can show dozens of ordinals in one screen because work
+    // between sends appears only in Detailed.
+    const distance = options.count - 1 - i;
+    let make = options.userMessage;
+    if (distance < 500) {
+      if (distance % stride !== 0) make = options.assistantMessage;
+      else if (distance % (2 * stride) === 0) make = options.bubbleReply;
+    }
+    return make(
+      "row-" + String(i),
+      "Transcript line " + String(i),
+      at + i * 100,
+    );
+  });
+  const { rows, descriptors } = project(messages, options.chatId, null);
+  if (rows.length !== options.count)
+    throw new Error("Expected one row per historical message");
+  return { messages, rows, descriptors: [...descriptors] };
+}
+
+export function createResetHost(options: Options) {
+  const { epicId, chatId } = options;
+  const common = { epicId, chatId, hasBinaryPayload: false as const };
+  const { messages, rows, descriptors } = history(options);
+  let lookup = buildTranscriptRecordLookup(messages, []);
+  const subscribers = new Map<ChatStreamCallbacks, boolean>();
+  let epoch = 1;
+  let stream = 0;
+  let blocked = false;
+  let turnNumber = 0;
+  const trace: string[][] = [];
+  function transcript() {
+    const handle = __getChatSessionRegistryForTests().peek(
+      epicId,
+      chatId,
+      options.hostId,
+    );
+    const store =
+      handle?.transcripts?.storeOf(options.focused ? "focused" : "detailed") ??
+      handle?.store;
+    return store?.getState().transcriptWindow;
+  }
+  function coordinate() {
+    const window = transcript();
+    return window
+      ? [
+          window.epoch,
+          window.rowCount,
+          window.invalidated,
+          window.skeletonComplete,
+        ]
+      : [];
+  }
+  let requests: (() => void)[] = [];
+  let snapshotCount = 0;
+  let through = 0;
+  let sentId: string | null = null;
+  let actionId: string | null = null;
+  let gap = false;
+  let lostChunk = false;
+  let rangesHeld = 0;
+  let activeTurn: ChatActiveTurn | null = null;
+  let waiting = false;
+  let pendingRecovery = false;
+  const log: string[] = [];
+  function answer(
+    callbacks: ChatStreamCallbacks,
+    request: ChatLoadRangeRequest,
+  ) {
+    if (!subscribers.has(callbacks)) return;
+    if (request.epoch !== epoch) return;
+    const slice = sliceTranscriptRange(descriptors, lookup, request, null);
+    callbacks.onRange({
+      ...common,
+      kind: "range",
+      range: {
+        ...slice,
+        requestId: request.requestId,
+        epoch,
+        rowIds: [...slice.rowIds],
+        incompleteRowIds: [...slice.incompleteRowIds],
+        messages: [...slice.messages],
+        events: [...slice.events],
+      },
+    });
+  }
+  function replaceTail() {
+    const start = options.count - 12;
+    const tail = project(
+      messages.slice(start),
+      chatId,
+      activeTurn?.turnId ?? null,
+    );
+    rows.splice(start, rows.length - start, ...tail.rows);
+    descriptors.splice(start, descriptors.length - start, ...tail.descriptors);
+    lookup = buildTranscriptRecordLookup(messages, []);
+  }
+  function chunk(from: number, to: number) {
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onSkeletonChunk({
+        ...common,
+        kind: "skeletonChunk",
+        chunk: {
+          epoch,
+          fromOrdinal: from,
+          entries: rows.slice(from, to),
+          isFinal: to === rows.length,
+        },
+      });
+    through = to;
+  }
+  function snapshot(receiver: ChatStreamCallbacks | undefined) {
+    if (!receiver) {
+      snapshotCount++;
+      through = 0;
+    }
+    const start = rows.length - 4;
+    trace.push(rows.slice(-5).map((r) => r.rowId));
+    const tail = sliceTranscriptRange(
+      descriptors,
+      lookup,
+      { fromOrdinal: start, toOrdinal: rows.length - 1, maxBytes: 1000000 },
+      null,
+    );
+    log.push("snapshot " + String(epoch));
+    for (const [callbacks, focused] of [...subscribers]) {
+      if (receiver && receiver !== callbacks) continue;
+      options.snapshot({
+        ...callbacks,
+        onConnectionStatus: () => undefined,
+        onSnapshot(frame) {
+          const { messages: _m, events: _e, ...chat } = frame.snapshot.chat;
+          callbacks.onWindowedSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              chat,
+              backgroundItems: [],
+              accumulatedFileChangeCount: 0,
+              activeTurn,
+              runStatus: activeTurn ? "running" : "idle",
+              turnInProgress: !!activeTurn,
+              transcriptEpoch: epoch,
+              rowCount: rows.length,
+              indexRevision: null,
+              ...(focused
+                ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
+                : {}),
+              tail: {
+                fromOrdinal: start,
+                rowIds: [...tail.rowIds],
+                incompleteRowIds: [...tail.incompleteRowIds],
+                messages: [...tail.messages],
+                events: [...tail.events],
+                rowContext: tail.rowContext,
+              },
+              derived: {
+                latestAssistantUsage: null,
+                pinnedTodo: null,
+                pinnedTaskTodoItems: [],
+                latestForkableAssistantMessageId: null,
+                restorableSetupInterruption: null,
+                interviewAnswerability: [],
+                latestAssistantAuthFailureTurnKey: null,
+                setupCardWindows: [],
+              },
+            },
+          });
+        },
+      });
+    }
+    if (!receiver) {
+      chunk(0, Math.min(rows.length, 1000));
+      return;
+    }
+    // A new subscription gets the current prefix, without restarting
+    // the other subscription or changing its position in the script.
+    for (let from = 0; from < through; from += 2000) {
+      const to = Math.min(from + 2000, through);
+      receiver.onSkeletonChunk({
+        ...common,
+        kind: "skeletonChunk",
+        chunk: {
+          epoch,
+          fromOrdinal: from,
+          entries: rows.slice(from, to),
+          isFinal: to === rows.length,
+        },
+      });
+    }
+  }
+  function reset() {
+    blocked = true;
+    waiting = true;
+    epoch++;
+    gap = false;
+    stream++;
+    log.push("reset " + String(epoch));
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onIndexChanged({
+        ...common,
+        kind: "indexChanged",
+        epoch,
+        rowCount: rows.length,
+        indexRevision: 0,
+        changes: [{ type: "reindexed" }],
+      });
+  }
+  async function finish(delivery: "burst" | "frame") {
+    const tag = stream;
+    const from = through;
+    const pieces = Math.ceil((rows.length - from) / 2000);
+    const omitted = lostChunk ? Math.floor(pieces / 2) : 0;
+    for (let i = 1; i <= pieces; i++) {
+      // Paint every chunk of the interrupted rebuild. Setup and gap recovery
+      // send the same chunks in a burst, still painting before the final one.
+      if (delivery === "frame" || i === omitted || i === pieces)
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => window.setTimeout(resolve, 0));
+        });
+      if (tag !== stream) return;
+      if (i === omitted) {
+        gap = true;
+        through += 2000;
+        log.push("omitted middle chunk");
+      } else chunk(through, Math.min(rows.length, through + 2000));
+    }
+    lostChunk = false;
+    if (gap) return;
+    blocked = false;
+    const release = requests;
+    requests = [];
+    for (const reply of release) reply();
+  }
+  function reconnect() {
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onConnectionStatus("reconnecting", null, null, null);
+    stream++;
+    blocked = true;
+    lostChunk = true;
+
+    window.setTimeout(() => {
+      for (const callbacks of [...subscribers.keys()])
+        callbacks.onConnectionStatus("open", null, null, null);
+      snapshot(undefined);
+    }, 100);
+  }
+  function accept() {
+    if (!sentId || !actionId) throw new Error("Expected a composer send");
+    const message = options.userMessage(sentId, "Reset check", Date.now());
+    if (message.role !== "user" || message.message.kind !== "user")
+      throw new Error("Expected user record");
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onActionAck({
+        ...common,
+        kind: "actionAck",
+        clientActionId: actionId,
+        action: "send",
+        status: "accepted",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onMessageAccepted({
+        ...common,
+        kind: "messageAccepted",
+        message: { ...message, message: message.message },
+      });
+    messages.push(message);
+    replaceTail();
+    reset();
+  }
+  function beginReply() {
+    const now = Date.now();
+    const user = messages.findLast((m) => m.role === "user");
+    if (!user) throw new Error("Missing user message");
+    turnNumber++;
+    const base = options.bubbleReply(
+      "live-" + String(turnNumber),
+      "Running start " + String(turnNumber),
+      now,
+    );
+    if (base.role !== "assistant") throw new Error("Expected assistant");
+    const turnId = "turn:draft-" + String(turnNumber);
+    activeTurn = {
+      turnId,
+      agentMode: "regular",
+      sameTurnSteeringSupported: false,
+      status: "running",
+      harnessId: "claude",
+      model: "claude-sonnet-4-5",
+      profileId: null,
+      userMessageId: user.messageId,
+      startedAt: now,
+      updatedAt: now,
+      reasoningEffort: null,
+      serviceTier: null,
+    };
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onTurnStateChanged({
+        ...common,
+        kind: "turnStateChanged",
+        runStatus: "running",
+        activeTurn,
+        turnInProgress: true,
+        sendWouldQueue: false,
+      });
+    messages.push({ ...base, turnId });
+    replaceTail();
+    reset();
+  }
+  function providerKey() {
+    const current = messages.at(-1);
+    if (!activeTurn || current?.role !== "assistant")
+      throw new Error("Expected draft");
+    activeTurn = { ...activeTurn, turnId: "turn-" + String(turnNumber) };
+    messages[messages.length - 1] = { ...current, turnId: activeTurn.turnId };
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onTurnStateChanged({
+        ...common,
+        kind: "turnStateChanged",
+        runStatus: "running",
+        activeTurn,
+        turnInProgress: true,
+        sendWouldQueue: false,
+      });
+    replaceTail();
+    reset();
+  }
+  function split() {
+    const current = messages.at(-1);
+    const timestamp = Date.now();
+    const user = options.userMessage("incoming", "Incoming steer", timestamp);
+
+    if (
+      current?.role !== "assistant" ||
+      user.role !== "user" ||
+      user.message.kind !== "user"
+    )
+      throw new Error("Missing running turn");
+    const steer = {
+      type: "steer.submitted" as const,
+      blockId: "steer",
+      timestamp,
+      queueItemId: "queue",
+      messageId: user.messageId,
+      content: user.message.content,
+      mode: "safe_point" as const,
+      sender: null,
+    };
+    messages[messages.length - 1] = {
+      ...current,
+      blocks: accumulateEvent(current.blocks, steer),
+    };
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onBlockDelta({ ...common, kind: "blockDelta", event: steer });
+    messages.push(user);
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onMessageAccepted({
+        ...common,
+        kind: "messageAccepted",
+        message: { ...user, message: user.message },
+      });
+    // This send creates the second slice. It travels on the live stream
+    // as well as in the snapshot that later names its row.
+    delta(0);
+    replaceTail();
+    reset();
+  }
+  function settle() {
+    const assistant = messages.at(-2);
+    const incoming = messages.at(-1);
+    if (
+      !activeTurn ||
+      assistant?.role !== "assistant" ||
+      incoming?.role !== "user"
+    )
+      throw new Error("Missing split");
+    const { turnId } = activeTurn;
+    const timestamp = Date.now();
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onBlockDelta({
+        ...common,
+        kind: "blockDelta",
+        event: { type: "turn.completed", blockId: turnId, timestamp, turnId },
+      });
+    messages[messages.length - 2] = {
+      ...assistant,
+      blocks: assistant.blocks.filter((b) => b.type !== "steer"),
+    };
+    activeTurn = null;
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onTurnStateChanged({
+        ...common,
+        kind: "turnStateChanged",
+        runStatus: "idle",
+        activeTurn,
+        turnInProgress: false,
+        sendWouldQueue: false,
+      });
+    const before = rows.length;
+    replaceTail();
+    if (rows.length !== before - 1)
+      throw new Error(
+        "Expected 4 to 3 at settle: " +
+          JSON.stringify(rows.slice(-5).map((r) => r.rowId)),
+      );
+    reset();
+  }
+  function delta(index: number) {
+    const i = messages.findLastIndex((m) => m.role === "assistant");
+    const record = messages[i];
+    if (record.role !== "assistant") throw new Error("Missing active reply");
+    const timestamp = Date.now();
+    const blockId = "status-" + String(index);
+    const toolName = "mcp__traycer_a2a__traycer_send_message";
+    const agentMessageSend = {
+      receiverAgentId: COURIER_PERSON_RECIPIENT,
+      message:
+        index === 0 ? "Running after steer" : "Progress " + String(index),
+      responseId: null,
+      expectReply: false,
+    };
+    const events = [
+      {
+        type: "text.delta" as const,
+        blockId: "update-" + String(index),
+        delta: "Working " + String(index),
+        timestamp,
+      },
+      {
+        type: "tool_call.started" as const,
+        blockId,
+        timestamp,
+        toolName,
+        input: {
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+          message: agentMessageSend.message,
+        },
+        agentMessageSend,
+      },
+      {
+        type: "tool_call.completed" as const,
+        blockId,
+        timestamp: timestamp + 1,
+        toolName,
+        agentMessageSend,
+        imageResults: [],
+      },
+    ];
+    let blocks = record.blocks;
+    for (const event of events) {
+      blocks = accumulateEvent(blocks, event);
+      for (const callbacks of [...subscribers.keys()])
+        callbacks.onBlockDelta({ ...common, kind: "blockDelta", event });
+    }
+    messages[i] = { ...record, blocks };
+  }
+  const driver = {
+    reconnect,
+    accept,
+    beginReply,
+    providerKey,
+    split,
+    delta,
+    settle,
+    start() {
+      for (const callbacks of [...subscribers.keys()])
+        callbacks.onConnectionStatus("open", null, null, null);
+      snapshot(undefined);
+    },
+    retains(rowId: string) {
+      const ordinal = rows.findIndex((row) => row.rowId === rowId);
+      return transcript()?.carriedSkeleton[ordinal]?.rowId === rowId;
+    },
+    reset,
+    finish,
+    remount: options.remount,
+    state: () => ({
+      epoch,
+      through,
+      count: rows.length,
+      snapshotCount,
+      held: requests.length,
+      sentId,
+      log,
+      rangesHeld,
+      trace,
+      index: coordinate(),
+    }),
+  };
+  return {
+    attach(cb: ChatStreamCallbacks) {
+      const focused =
+        subscribers.size === 0 ? options.focused : !options.focused;
+      subscribers.set(cb, focused);
+      log.push("attach " + String(focused));
+      Object.assign(window, { __resetTile: driver });
+      if (snapshotCount > 0)
+        window.setTimeout(() => {
+          if (!subscribers.has(cb)) return;
+          cb.onConnectionStatus("open", null, null, null);
+          snapshot(cb);
+        }, 0);
+    },
+    detach(cb: ChatStreamCallbacks) {
+      subscribers.delete(cb);
+      log.push("detach");
+    },
+    sent(frame: { messageId: string; clientActionId: string }) {
+      sentId = frame.messageId;
+      actionId = frame.clientActionId;
+    },
+    range(cb: ChatStreamCallbacks, request: ChatLoadRangeRequest) {
+      if (blocked) {
+        rangesHeld++;
+        requests.push(() => answer(cb, request));
+      } else window.setTimeout(() => answer(cb, request), 0);
+    },
+    resnapshot() {
+      if (gap) {
+        if (pendingRecovery) return;
+        pendingRecovery = true;
+        log.push("requested gap recovery");
+        window.setTimeout(() => {
+          pendingRecovery = false;
+          gap = false;
+          stream++;
+          snapshot(undefined);
+        }, 30);
+        return;
+      }
+      if (!waiting) return;
+      waiting = false;
+      window.setTimeout(() => snapshot(undefined), 150);
+    },
+  };
+}

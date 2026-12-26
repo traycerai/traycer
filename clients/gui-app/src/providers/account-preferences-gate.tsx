@@ -18,6 +18,7 @@ export const ACCOUNT_LAUNCH_WAIT_MS = 2_000;
 
 export interface AccountPreferencesGateProps {
   readonly children: ReactNode;
+  readonly fallback?: ReactNode;
 }
 
 /**
@@ -25,9 +26,9 @@ export interface AccountPreferencesGateProps {
  * signed in as, through `startAccountPreferenceEdge`, which decides every
  * binding.
  *
- * At launch it shows nothing until those records install and the window has the
- * tabs it saved for that account, for at most `ACCOUNT_LAUNCH_WAIT_MS`; after
- * that the app shows with the stores running in memory until they do. An app
+ * It keeps the launch surface until the records and saved tabs arrive,
+ * for at most `ACCOUNT_LAUNCH_WAIT_MS`. If the wait expires, the app opens
+ * with the stores running in memory until the records arrive. An app
  * drawn before its tabs would take the empty strip for the person's own: Home
  * in front, no task open. After launch the app stays mounted through every
  * sign-in, switch and sign-out, as it always has. On the web and the phone
@@ -80,7 +81,7 @@ export function AccountPreferencesGate(
     accountPreferencesServedByMainProcess() &&
     !launched
   ) {
-    return null;
+    return props.fallback ?? null;
   }
   return <>{props.children}</>;
 }

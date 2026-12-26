@@ -334,6 +334,7 @@ function holdFrames(page: Page) {
 test("one undo removes words typed on either side of a layout wait", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.goto(
     fixture("chat-unlabelled-closed") + "?restore&typed&holdReads",
   );
@@ -344,9 +345,7 @@ test("one undo removes words typed on either side of a layout wait", async ({
   const input = page.locator("[contenteditable=true]");
   await expect(input).toHaveText("part one");
   await expect(input).toBeHidden();
-  await page.evaluate(
-    () => new Promise<void>((resolve) => setTimeout(resolve, 570)),
-  );
+  await page.clock.fastForward(570);
   await page.keyboard.type(" and part two");
   await expect(input).toHaveText("part one and part two");
   await resume.evaluate((play) => play());
@@ -358,6 +357,7 @@ test("one undo removes words typed on either side of a layout wait", async ({
 test("both chunks land at the saved caret and undo together", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.goto(
     fixture("chat-unlabelled-closed") + "?restore&typed&holdReads&caret",
   );
@@ -368,9 +368,7 @@ test("both chunks land at the saved caret and undo together", async ({
   const input = page.locator("[contenteditable=true]");
   await expect(input).toHaveText("abXcd");
   await expect(input).toBeHidden();
-  await page.evaluate(
-    () => new Promise<void>((resolve) => setTimeout(resolve, 570)),
-  );
+  await page.clock.fastForward(570);
   await page.keyboard.type("Y");
   await expect(input).toHaveText("abXYcd");
   await resume.evaluate((play) => play());

@@ -141,12 +141,13 @@ export function useSavedModelName(input: ModelLabelInput): string {
         pick.modelSlug === scope.slug &&
         pick.profileId === scope.profileId,
     );
-  const row =
-    exact && !input.placeholder && catalog?.harnessId === scope.harnessId
-      ? catalog.models.find(
-          (m) => m.harnessId === scope.harnessId && m.slug === scope.slug,
-        )
-      : undefined;
+  const answered =
+    exact && !input.placeholder && catalog?.harnessId === scope.harnessId;
+  const row = answered
+    ? catalog.models.find(
+        (m) => m.harnessId === scope.harnessId && m.slug === scope.slug,
+      )
+    : undefined;
   const name = row && modelDisplayLabel(row);
   const saved =
     scope && scope.saved?.key === scope.key ? scope.saved.label : undefined;
@@ -169,7 +170,12 @@ export function useSavedModelName(input: ModelLabelInput): string {
         saveChatModelLabel(scope, { key: scope.key, label: name });
     });
   }, [scope, name, saved]);
-  if (exact) return name || saved || scope.slug;
+  if (exact) {
+    // Once the selected harness has answered, let the picker handle a
+    // missing model just as it does for an ordinary chat.
+    if (answered) return name ?? "";
+    return saved || scope.slug;
+  }
   return editedSlug(scope, input);
 }
 
