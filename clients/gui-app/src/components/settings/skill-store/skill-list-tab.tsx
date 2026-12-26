@@ -2,7 +2,6 @@ import { useRef, type ReactNode } from "react";
 import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { ChevronRight } from "lucide-react";
 import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useIsTeamTask } from "@/hooks/epic/use-is-team-task";
@@ -26,6 +25,7 @@ import {
 } from "./skill-list-view";
 import type { OpenOverList } from "./skill-open-selection";
 import { SkillTable } from "./skill-table";
+import { SkillValueMark } from "./skill-value-mark";
 import {
   botTableContents,
   filterColumns,
@@ -103,6 +103,7 @@ function BotCrumb(props: {
   readonly onWholeList: () => void;
 }): ReactNode {
   const { environment, bot } = props;
+  const { mark, label } = placeValue(environment, bot);
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-ui-sm text-muted-foreground">
       <Button
@@ -116,15 +117,8 @@ function BotCrumb(props: {
       </Button>
       <ChevronRight aria-hidden className="size-3.5 shrink-0" />
       <span className="flex min-w-0 items-center gap-1.5">
-        <BotMascot
-          chatId={bot.chatId}
-          appearance={bot.appearance}
-          taskId={bot.taskId}
-          size="xs"
-        />
-        <span className="truncate font-medium text-foreground">
-          {placeValue(environment, bot).label}
-        </span>
+        {mark === null ? null : <SkillValueMark mark={mark} />}
+        <span className="truncate font-medium text-foreground">{label}</span>
       </span>
     </div>
   );

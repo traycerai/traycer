@@ -5,6 +5,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
 import {
   PERSONAL_OWNER,
+  RELEASE_BOT,
   TEAM_OWNER,
   WHOLE_ENVIRONMENT,
   skillOn,
@@ -79,6 +80,13 @@ function paneScrolledDown(): HTMLElement {
   return pane;
 }
 
+/** The bot icon drawn in `element`, with the box that colours it. */
+function botIconIn(element: HTMLElement): string {
+  const box = element.querySelector("svg.lucide-bot")?.parentElement;
+  if (!box) throw new Error("no bot icon drawn");
+  return box.outerHTML;
+}
+
 describe("a bot's table", () => {
   it("opens at the top of the Settings pane each time, though the list was left scrolled down", async () => {
     const shell = shellWithReleaseBot();
@@ -102,13 +110,19 @@ describe("a bot's table", () => {
     shell.skills = world();
     const user = mountBesideReleaseBot(shell, "admin");
     await findListRow("epsilon");
+    const inList = botIconIn(await findListRow("delta"));
 
     await browseReleaseBot(user, "Acme");
 
     await showsRowsInOrder("delta", "alpha", "gamma", "beta");
-    expect(wholeListLink("Acme")?.parentElement?.textContent).toBe(
-      "Skills in AcmeRelease bot",
-    );
+    const crumb = wholeListLink("Acme")?.parentElement;
+    if (!crumb) throw new Error("no line above the bot's table");
+    expect(crumb.textContent).toBe("Skills in AcmeRelease bot");
+    // Before the bot's name is the icon the tables draw, not the bot's picture.
+    expect(botIconIn(crumb)).toBe(inList);
+    expect(
+      within(crumb).queryByTestId(`bot-mascot-${RELEASE_BOT.chatId}`),
+    ).toBeNull();
     expect(
       within(table())
         .getAllByRole("columnheader")
