@@ -657,6 +657,29 @@ describe("comm-graph steps that wait for messages", () => {
     expect(asked()).toEqual(at(7));
   });
 
+  it.each([
+    { pressed: "before", first: "still there", rows: EVENTS },
+    { pressed: "after", first: "still there", rows: EVENTS },
+    { pressed: "before", first: "deleted meanwhile", rows: EVENTS.slice(1) },
+    { pressed: "after", first: "deleted meanwhile", rows: EVENTS.slice(1) },
+  ])(
+    "ends on the second message for Left then Right pressed $pressed the older page lands, the first one $first",
+    ({ pressed, rows }) => {
+      const { result, rerender } = mountTransport(
+        heldFeedOf({ events: EVENTS, older: "more" }),
+      );
+      act(() => result.current.moveTo(at(1)));
+      const land = () => rerender(heldFeedOf({ events: rows }));
+      if (pressed === "after") land();
+
+      act(() => result.current.stepBackward());
+      act(() => result.current.stepForward());
+      if (pressed === "before") land();
+
+      expect(asked()).toEqual(at(2));
+    },
+  );
+
   it("counts a step taken late as one jump", () => {
     const { result, rerender } = mountTransport(MIDDLE);
     act(() => result.current.moveTo(null));

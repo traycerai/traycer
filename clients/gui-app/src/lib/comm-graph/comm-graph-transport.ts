@@ -439,33 +439,58 @@ export function commGraphStep(
   return newer === "end" ? TO_LIVE : "unheld";
 }
 
-/** Where several steps lead, and how many of them wait for messages. */
+/**
+ * Steps in the order they were pressed. Each entry is how many go one way: on
+ * or, below zero, back.
+ *
+ * OPPOSITE STEPS ARE NEVER ADDED UP. A step past an end leads nowhere, so one
+ * back and one on from the first message come to the second, not to the first.
+ */
+export type CommGraphStepRuns = ReadonlyArray<number>;
+
+export const NO_COMM_GRAPH_STEPS: CommGraphStepRuns = [];
+
+export function commGraphStepsWith(
+  runs: CommGraphStepRuns,
+  step: 1 | -1,
+): CommGraphStepRuns {
+  const last = runs.at(-1);
+  return last === undefined || Math.sign(last) !== step
+    ? [...runs, step]
+    : [...runs.slice(0, -1), last + step];
+}
+
+/** Where several steps lead, and which of them wait for messages. */
 export interface CommGraphWalk {
   readonly to: CommGraphTimeCursor | null;
-  /** The steps not taken yet, on from `to` or, below zero, back from it. */
-  readonly waiting: number;
+  /** The steps not taken yet, from `to`. */
+  readonly waiting: CommGraphStepRuns;
 }
 
 /**
- * Takes `steps` from `from`, on or, below zero, back. It stops at live and at
- * the first message, and steps past either are gone. Where the next message is
- * not held yet, the rest wait for it.
+ * Takes the steps of `runs` from `from`. A run stops at live and at the first
+ * message, and what it had left is gone. Where the next message is not held
+ * yet, that step and all after it wait.
  */
 export function commGraphWalk(
   rows: CommGraphHeldRows,
   from: CommGraphTimeCursor | null,
-  steps: number,
+  runs: CommGraphStepRuns,
 ): CommGraphWalk {
-  const step = steps < 0 ? -1 : 1;
   let to = from;
-  for (let left = steps; left !== 0; left -= step) {
-    const next = commGraphStep(rows, to, step);
-    if (next === "unheld") return { to, waiting: left };
-    if (next === "end") break;
-    to = next.to;
-    if (to === null) break;
+  for (const [index, run] of runs.entries()) {
+    const step = run < 0 ? -1 : 1;
+    for (let left = run; left !== 0; left -= step) {
+      const next = commGraphStep(rows, to, step);
+      if (next === "unheld") {
+        return { to, waiting: [left, ...runs.slice(index + 1)] };
+      }
+      if (next === "end") break;
+      to = next.to;
+      if (to === null) break;
+    }
   }
-  return { to, waiting: 0 };
+  return { to, waiting: NO_COMM_GRAPH_STEPS };
 }
 
 /**
