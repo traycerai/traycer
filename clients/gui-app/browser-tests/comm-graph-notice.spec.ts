@@ -216,7 +216,11 @@ async function inspect(page: Page) {
     const meet = (a: DOMRect, b: DOMRect) =>
       Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
       Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
-    const shown = [...tile.querySelectorAll(`${controls}, [role="slider"]`)]
+    const shown = [
+      ...tile.querySelectorAll(
+        `${controls}, [data-testid="comm-graph-agent-panel-open"], [role="slider"]`,
+      ),
+    ]
       .filter(
         (element) =>
           element.closest(".sr-only, .react-flow__viewport") === null &&
@@ -352,6 +356,7 @@ const CANVAS_CONTROLS = {
     "comm-graph-mode-graph",
   ],
 };
+const PANEL_CONTROLS = ["Open agent", "Close details"];
 const BAR_CONTROLS = [
   "Play timeline",
   "Playback speed 1x",
@@ -374,9 +379,28 @@ test.describe("every control of a graph tile with its bar", () => {
 
         await openPanel(page, mode);
 
-        await expectWhole(page, [...bar, "Close details"]);
+        await expectWhole(page, [...bar, ...PANEL_CONTROLS]);
         await expectPanel(page, mode, "covers");
         expect(await hasWords(retryButton(page))).toBe(false);
+      });
+
+      // A tile of 240 less its tab strip, where the panel has its low form.
+      test(`of a 240x195 ${mode} with a ${String(font)}px font is whole and clear of the others, with the panel closed and open`, async ({
+        page,
+      }) => {
+        await openTile(page, { mode, width: 240, height: 195, font });
+        const bar = ["Try again", ...BAR_CONTROLS];
+        // The office's controls have no room at 20px with its panel closed.
+        if (mode === "graph" || font === 16) {
+          await expectWhole(page, [...bar, ...CANVAS_CONTROLS[mode]]);
+        }
+
+        await openPanel(page, mode);
+
+        await expect(
+          panel(page).locator("[data-comm-graph-list-note], p > span"),
+        ).toHaveCount(1);
+        await expectWhole(page, [...bar, ...PANEL_CONTROLS]);
       });
 
       test(`of a 600x500 ${mode} with a ${String(font)}px font is whole, in the full form, with the panel closed and beside`, async ({
@@ -394,7 +418,7 @@ test.describe("every control of a graph tile with its bar", () => {
 
         await openPanel(page, mode);
 
-        await expectWhole(page, [...controls, "Close details"]);
+        await expectWhole(page, [...controls, ...PANEL_CONTROLS]);
         await expectPanel(page, mode, "beside");
         await expectForm(page, "full");
       });
@@ -599,26 +623,264 @@ test.describe("a canvas that a panel covers", () => {
       expect(await boxOf(agent)).toEqual(before.agent);
       await expect(cameraText(page)).toHaveText(before.camera);
     });
+  }
+});
 
-    test(`a low panel over the ${mode}, for an agent without activity, does not lie over the bar`, async ({
+const list = (page: Page) => panel(page).getByTestId(/-events$/);
+const emptyText = (page: Page) => panel(page).getByTestId(/-empty$/);
+const listNote = (page: Page) =>
+  panel(page).locator("[data-comm-graph-list-note]");
+const headerTitle = (page: Page) =>
+  panel(page).locator("header").getByText("Bot a");
+const newestToggle = (page: Page) =>
+  panel(page)
+    .getByTestId(/^comm-graph-detail-toggle-/)
+    .last();
+
+/**
+ * For each line of the text of `element`, whether it lies wholly in the panel's
+ * scrolling area with nothing over it.
+ */
+async function linesInView(element: Locator): Promise<boolean[]> {
+  return element.evaluate((text) => {
+    const holder = text.closest(
+      '[data-testid$="-events"], [data-testid$="-empty"]',
+    );
+    if (holder === null) throw new Error("no scrolling area");
+    const area = holder.getBoundingClientRect();
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    return [...range.getClientRects()].map(
+      (line) =>
+        line.left >= area.left - 0.5 &&
+        line.right <= area.right + 0.5 &&
+        line.top >= area.top - 0.5 &&
+        line.bottom <= area.bottom + 0.5 &&
+        [0.02, 0.25, 0.5, 0.75, 0.98].every((across) =>
+          [line.top + 2, line.top + line.height / 2, line.bottom - 2].every(
+            (y) =>
+              text.contains(
+                document.elementFromPoint(line.left + line.width * across, y),
+              ),
+          ),
+        ),
+    );
+  });
+}
+
+async function isInView(element: Locator): Promise<boolean> {
+  const lines = await linesInView(element);
+  return lines.length > 0 && lines.every(Boolean);
+}
+
+/** Turns the wheel over `scroller`, by more than it has to go where asked. */
+async function wheelOver(
+  page: Page,
+  scroller: Locator,
+  by: number,
+): Promise<void> {
+  await pointAt(page, await boxOf(scroller));
+  await page.mouse.wheel(0, by);
+}
+
+async function scrollToEnd(page: Page, scroller: Locator): Promise<void> {
+  await wheelOver(page, scroller, 10_000);
+  await expect
+    .poll(() =>
+      scroller.evaluate(
+        (element) =>
+          element.scrollHeight - element.clientHeight - element.scrollTop,
+      ),
+    )
+    .toBeLessThan(1);
+}
+
+async function scrollToStart(page: Page, scroller: Locator): Promise<void> {
+  await wheelOver(page, scroller, -10_000);
+  await expect
+    .poll(() => scroller.evaluate((element) => element.scrollTop))
+    .toBe(0);
+}
+
+/** Scrolls until `element` is wholly in view with nothing over it. */
+async function bringIntoView(
+  page: Page,
+  scroller: Locator,
+  element: Locator,
+): Promise<void> {
+  const below = (await boxOf(element)).y - (await boxOf(scroller)).y;
+  await wheelOver(page, scroller, below - 4);
+  await expect.poll(() => isInView(element)).toBe(true);
+}
+
+/** Close and Open are whole, in reach, and not over what scrolls. */
+async function expectButtonsClear(
+  page: Page,
+  scroller: Locator,
+): Promise<void> {
+  const [side, scrolled] = [await boxOf(panel(page)), await boxOf(scroller)];
+  for (const button of [
+    page.getByRole("button", { name: "Close details" }),
+    page.getByTestId("comm-graph-agent-panel-open"),
+  ]) {
+    const box = await boxOf(button);
+    expectInside(box, side);
+    expect(overlaps(box, scrolled)).toBe(false);
+    expect(
+      await button.evaluate((element) => {
+        const own = element.getBoundingClientRect();
+        return [0.25, 0.5, 0.75].every((part) =>
+          element.contains(
+            document.elementFromPoint(
+              own.left + own.width * part,
+              own.top + own.height * part,
+            ),
+          ),
+        );
+      }),
+    ).toBe(true);
+  }
+}
+
+async function openMessages(
+  page: Page,
+  size: { readonly height: number; readonly font: number },
+  extra: "&bar" | "",
+): Promise<void> {
+  await page.goto(
+    `${fixture("comm-graph-notice")}?width=240&height=${String(size.height)}&font=${String(size.font)}&messages${extra}`,
+  );
+  await openPanel(page, "office");
+}
+
+test.describe("a low detail panel", () => {
+  // Only the larger text is more, without messages, than the panel holds.
+  for (const { font, overflows } of [
+    { font: 16, overflows: false },
+    { font: 20, overflows: true },
+  ]) {
+    test(`with a ${String(font)}px font can be read line by line, its title at the start`, async ({
       page,
     }) => {
-      await openTile(page, { mode, width: 240, height: 240, font: 20 });
-      await openPanel(page, mode);
-      const empty = panel(page).getByTestId(/-empty$/);
-      // More text than there is room for.
+      await openMessages(page, { height: 195, font }, "&bar");
+      const rows = list(page);
+      await newestToggle(page).click();
+      const line = (number: number) =>
+        rows.getByText(`Line ${String(number)} of the newest message.`, {
+          exact: true,
+        });
+      await expect(line(12)).toBeAttached();
+
+      await scrollToEnd(page, rows);
+      expect((await linesInView(line(12))).at(-1)).toBe(true);
+      await expectButtonsClear(page, rows);
+
+      // The end of the message, then its middle.
+      for (const number of [12, 6]) {
+        await bringIntoView(page, rows, line(number));
+        await expectButtonsClear(page, rows);
+      }
+
+      await scrollToStart(page, rows);
+      await expect(listNote(page)).toHaveText("Bot a");
+      expect(await isInView(listNote(page).getByText("Bot a"))).toBe(true);
+      await expectButtonsClear(page, rows);
+    });
+
+    test(`with a ${String(font)}px font, for an agent without activity, can be read to its last line above the bar`, async ({
+      page,
+    }) => {
+      await openTile(page, { mode: "office", width: 240, height: 195, font });
+      await openPanel(page, "office");
+      const empty = emptyText(page);
+      // Whether there is more text than room for it.
       expect(
         await empty.evaluate(
           (element) => element.scrollHeight > element.clientHeight,
         ),
-      ).toBe(true);
+      ).toBe(overflows);
+      expect(await isInView(empty.getByText("Bot a"))).toBe(true);
+      await expectButtonsClear(page, empty);
 
+      await scrollToEnd(page, empty);
+
+      expect((await linesInView(empty)).at(-1)).toBe(true);
+      await expectButtonsClear(page, empty);
       const [text, bar] = [
         await boxOf(empty),
         await boxOf(page.getByTestId("comm-graph-transport")),
       ];
-
       expect(text.y + text.height).toBeLessThanOrEqual(bar.y);
     });
   }
+
+  // Without the bar, the panel is the tile less the notice's line, 28px.
+  for (const { height, form } of [
+    { height: 167, form: "low" },
+    { height: 169, form: "full" },
+  ] as const) {
+    test(`a panel ${String(height - 28)}px high has the ${form} form`, async ({
+      page,
+    }) => {
+      await openMessages(page, { height, font: 16 }, "");
+      expect((await boxOf(panel(page))).height).toBe(height - 28);
+      await newestToggle(page).click();
+      await expect(list(page).getByText("Line 12 of")).toBeAttached();
+      await scrollToEnd(page, list(page));
+      const full = form === "full";
+
+      await expect(headerTitle(page)).toBeVisible({ visible: full });
+      await expect(listNote(page)).toHaveCount(full ? 0 : 1);
+      // The newest message's heading stays over its text in the full form alone.
+      const [heading, scrolled] = [
+        await boxOf(newestToggle(page)),
+        await boxOf(list(page)),
+      ];
+      expect(heading.y >= scrolled.y - 0.5).toBe(full);
+    });
+  }
+
+  /** The first row in view, and how far below the list's top it begins. */
+  const readersRow = (page: Page) =>
+    list(page).evaluate((element) => {
+      const top = element.getBoundingClientRect().top;
+      const row = [...element.children]
+        .filter((child) => !child.hasAttribute("data-comm-graph-list-note"))
+        .find((child) => child.getBoundingClientRect().bottom > top);
+      if (row === undefined) throw new Error("no row in view");
+      return {
+        id: row.getAttribute("data-testid"),
+        offset: row.getBoundingClientRect().top - top,
+      };
+    });
+
+  test("keeps the reader's row where it was in the list as its form changes", async ({
+    page,
+  }) => {
+    await openMessages(page, { height: 169, font: 16 }, "");
+    await newestToggle(page).click();
+    await expect(list(page).getByText("Line 12 of")).toBeAttached();
+    const fitted = await list(page).evaluate((element) => element.scrollTop);
+    await wheelOver(page, list(page), -150);
+    await expect
+      .poll(() => list(page).evaluate((element) => element.scrollTop))
+      .toBeLessThan(fitted);
+    const before = await readersRow(page);
+    const resize = (height: number) =>
+      page.getByTestId("tile").evaluate((tile, pixels) => {
+        tile.style.height = `${String(pixels)}px`;
+      }, height);
+
+    for (const { height, notes } of [
+      { height: 167, notes: 1 },
+      { height: 169, notes: 0 },
+    ]) {
+      await resize(height);
+      await expect(listNote(page)).toHaveCount(notes);
+
+      const now = await readersRow(page);
+      expect(now.id).toBe(before.id);
+      expect(Math.abs(now.offset - before.offset)).toBeLessThanOrEqual(1);
+    }
+  });
 });

@@ -46,3 +46,11 @@
     @slot;
   }
 }
+
+/* A detail panel (the container `comm-graph-panel`) too low for its header, the
+   heading of a message and the two lines of its preview, one below the other:
+   2.6rem, 3.6rem and 2.5rem, measured in Chrome. The header and the heading stay
+   in view and would leave less than that to read in. Instead the title scrolls
+   with the messages, no heading stays, and the panel's buttons stand beside the
+   list, as it opens at its end, far from its start. */
+@custom-variant comm-graph-panel-short (@container comm-graph-panel (height < 8.75rem));

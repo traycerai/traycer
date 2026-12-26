@@ -577,7 +577,7 @@ function CommGraphSectionedRow(props: {
       >
         <div
           className={cn(
-            "sticky top-0 z-10 flex min-w-0 items-stretch bg-background",
+            "sticky top-0 z-10 flex min-w-0 items-stretch bg-background comm-graph-panel-short:static",
             // Elevated only when a preview sits under it - a bodyless notice
             // row has nothing to separate itself from.
             hasBody && "border-b border-border/30 shadow-sm",
@@ -602,7 +602,7 @@ function CommGraphSectionedRow(props: {
     >
       <div
         className={cn(
-          "sticky top-0 z-10 flex min-w-0 items-stretch bg-background",
+          "sticky top-0 z-10 flex min-w-0 items-stretch bg-background comm-graph-panel-short:static",
           open && "border-b border-border/30 shadow-sm",
         )}
       >

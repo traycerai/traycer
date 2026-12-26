@@ -38,7 +38,8 @@ import "@/index.css";
  * feed that failed, on the real office or, with `?mode=graph`, the real graph.
  * `?width=` and `?height=` set the size of the tile in pixels, `?font=` the
  * interface font size, and `?bar` adds the transport bar below the canvas.
- * `?view=mission-control` puts the office in that view.
+ * `?view=mission-control` puts the office in that view, and `?messages` gives
+ * the two agents messages to read, the newest a long one.
  *
  * It also shows the camera the canvas last asked to keep, and which directions
  * the desktop shell would leave to the content at the last wheel.
@@ -101,6 +102,18 @@ const view =
 const font = query.get("font");
 if (font !== null) useSettingsStore.getState().setUiFontSize(Number(font));
 
+const LINES = Array.from(
+  { length: 12 },
+  (_unused, index) => `Line ${String(index + 1)} of the newest message.`,
+);
+const MESSAGES = query.has("messages")
+  ? numberedMessages(1, 8).map((message) =>
+      message.id === 8
+        ? { ...message, messageText: LINES.join("\n\n") }
+        : message,
+    )
+  : [];
+
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
@@ -126,9 +139,9 @@ function NoticeOnCanvas(): ReactNode {
     agents: AGENTS,
     epicAgents: AGENTS,
     agentIds: AGENT_IDS,
-    placedEvents: [],
-    asOfEvents: [],
-    events: [],
+    placedEvents: MESSAGES,
+    asOfEvents: MESSAGES,
+    events: MESSAGES,
     hosts: [],
     initialHistoryCaughtUp: true,
     position: null,

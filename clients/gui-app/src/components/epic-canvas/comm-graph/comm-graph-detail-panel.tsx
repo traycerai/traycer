@@ -30,6 +30,7 @@ import {
 } from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
+import { useIsDisplayed } from "@/components/epic-canvas/comm-graph/use-is-displayed";
 import {
   pointerDragHandleAxisClassName,
   usePointerDragCommit,
@@ -228,6 +229,9 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   } = props;
   const panelWidthPx = useCommGraphPanelWidthPx();
   const eventListRef = useRef<HTMLDivElement | null>(null);
+  // A short panel (`styles/comm-graph.css`) has no room for a header above the
+  // list: its title scrolls with the rows, and its buttons stand beside them.
+  const [titleRef, hasHeaderTitle] = useIsDisplayed();
   const jumps = useCommGraphJumps(epicId);
   const [held, setHeld] = useState(NOTHING_DRAWN);
   const drawn = nextDrawnRows(held, events, initialHistoryCaughtUp, jumps);
@@ -257,6 +261,12 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     eventList.scrollTop = eventList.scrollHeight;
   }, [drawn.openings]);
 
+  const listTitle = hasHeaderTitle ? null : (
+    <span className="flex min-w-0 items-center gap-1.5 truncate text-ui-sm font-medium text-foreground/90">
+      {title}
+    </span>
+  );
+
   return (
     <aside
       aria-label={ariaLabel}
@@ -267,17 +277,20 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
       // keeps space on a narrow tile. Where that half is too narrow for the
       // canvas's controls, the panel covers the canvas and leaves the notice
       // above it in view (`styles/comm-graph.css`).
-      className="relative flex max-w-[50%] min-w-0 shrink-0 flex-col border-l border-border bg-background comm-graph-narrow:absolute comm-graph-narrow:inset-0 comm-graph-narrow:w-auto! comm-graph-narrow:max-w-none comm-graph-narrow:border-l-0 comm-graph-narrow:peer-has-[[data-comm-graph-notice]]/comm-graph-frame:top-7"
+      className="relative flex max-w-[50%] min-w-0 shrink-0 flex-col border-l border-border bg-background [container:comm-graph-panel/size] comm-graph-narrow:absolute comm-graph-narrow:inset-0 comm-graph-narrow:w-auto! comm-graph-narrow:max-w-none comm-graph-narrow:border-l-0 comm-graph-narrow:peer-has-[[data-comm-graph-notice]]/comm-graph-frame:top-7"
       style={{ width: panelWidthPx }}
     >
       <CommGraphPanelResizeHandle />
-      <header className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2">
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-ui-sm font-medium text-foreground/90">
+      <header className="flex min-w-0 items-center gap-2 border-b border-border px-3 py-2 comm-graph-panel-short:absolute comm-graph-panel-short:top-0 comm-graph-panel-short:right-0 comm-graph-panel-short:border-b-0 comm-graph-panel-short:p-1">
+        <span
+          ref={titleRef}
+          className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-ui-sm font-medium text-foreground/90 comm-graph-panel-short:hidden"
+        >
           {title}
         </span>
         {/* One action cluster, tight, so the header reads as title-then-actions
             rather than three separately-floating controls. */}
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5 comm-graph-panel-short:flex-col">
           {actions}
           <TooltipWrapper
             label="Close details"
@@ -300,8 +313,9 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
       {events.length === 0 ? (
         <p
           data-testid={`${testId}-empty`}
-          className="min-h-0 overflow-y-auto px-3 py-4 text-ui-xs text-muted-foreground"
+          className="min-h-0 overflow-y-auto px-3 py-4 text-ui-xs text-muted-foreground comm-graph-panel-short:mr-8 comm-graph-panel-short:px-2.5 comm-graph-panel-short:py-1.5"
         >
+          {listTitle}
           {emptyLabel}
         </p>
       ) : (
@@ -309,9 +323,14 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
           <div
             ref={eventListRef}
             data-testid={`${testId}-events`}
-            className="min-h-0 flex-1 overflow-y-auto"
+            className="min-h-0 flex-1 overflow-y-auto comm-graph-panel-short:mr-8"
             onScroll={drawMore}
           >
+            {listTitle === null ? null : (
+              <div data-comm-graph-list-note="" className="px-2.5 pt-1.5">
+                {listTitle}
+              </div>
+            )}
             {drawn.events.slice(drawn.start, drawn.end).map((event) => (
               <CommGraphEventRow
                 key={commGraphEventKey(event)}
