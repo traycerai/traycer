@@ -150,7 +150,8 @@ function answerSegments(streaming: boolean): readonly MessageSegment[] {
     {
       kind: "reasoning",
       id: "reasoning",
-      markdown: "Checking the **tide**.",
+      markdown:
+        "Checking the **tide**. See the [forecast](https://example.com/forecast).",
       isStreaming: false,
       durationMs: 4000,
     },
@@ -160,7 +161,7 @@ function answerSegments(streaming: boolean): readonly MessageSegment[] {
       markdown: [
         "## Coastal walk",
         "Follow the **blue trail** from the harbour.",
-        "> The path closes at high tide.",
+        "> The path closes at [high tide](https://example.com/tide).",
         "- Pack water\n- Check the tide",
         "See the [map](https://example.com/map) or run `walk --map`.",
         "| Stop | Distance |\n| --- | --- |\n| Lighthouse | 3 km |",

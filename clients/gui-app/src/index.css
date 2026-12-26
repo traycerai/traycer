@@ -1420,7 +1420,7 @@ html[data-chips-as-twins]
   --tw-prose-body: var(--color-foreground);
   --tw-prose-headings: var(--color-foreground);
   --tw-prose-lead: var(--color-muted-foreground);
-  --tw-prose-links: var(--color-primary);
+  --tw-prose-links: var(--color-foreground);
   --tw-prose-bold: var(--color-foreground);
   --tw-prose-counters: var(--color-muted-foreground);
   --tw-prose-bullets: var(--color-muted-foreground);
@@ -1437,7 +1437,7 @@ html[data-chips-as-twins]
   --tw-prose-invert-body: var(--color-foreground);
   --tw-prose-invert-headings: var(--color-foreground);
   --tw-prose-invert-lead: var(--color-muted-foreground);
-  --tw-prose-invert-links: var(--color-primary);
+  --tw-prose-invert-links: var(--color-foreground);
   --tw-prose-invert-bold: var(--color-foreground);
   --tw-prose-invert-counters: var(--color-muted-foreground);
   --tw-prose-invert-bullets: var(--color-muted-foreground);
@@ -1456,6 +1456,13 @@ html[data-chips-as-twins]
 .md-prose-muted-body {
   --tw-prose-body: var(--color-muted-foreground);
   --tw-prose-invert-body: var(--color-muted-foreground);
+}
+
+/* In muted passages, links inherit the surrounding text colour. */
+.md-prose-muted-body,
+.md-prose :where(blockquote) {
+  --tw-prose-links: currentColor;
+  --tw-prose-invert-links: currentColor;
 }
 
 .md-prose-muted-emphasis {

@@ -68,6 +68,26 @@ for (const state of ["settled", "streaming"]) {
           "color",
           expected.quote,
         );
+        const links = await answer
+          .or(thought)
+          .locator("a")
+          .evaluateAll((anchors) =>
+            anchors.map((anchor) => {
+              const style = getComputedStyle(anchor);
+              return {
+                label: anchor.textContent,
+                color: style.color,
+                decoration: style.textDecorationLine,
+                weight: style.fontWeight,
+              };
+            }),
+          );
+        const linkStyle = { decoration: "underline", weight: "500" };
+        expect.soft(links, `${preset} ${mode} links`).toEqual([
+          { label: "forecast", color: expected.quote, ...linkStyle },
+          { label: "high tide", color: expected.quote, ...linkStyle },
+          { label: "map", color: expected.text, ...linkStyle },
+        ]);
         expect.soft(actual, `${preset} ${mode}`).toEqual(expected);
       }
     }
