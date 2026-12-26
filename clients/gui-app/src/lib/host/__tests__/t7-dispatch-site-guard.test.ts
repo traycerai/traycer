@@ -281,7 +281,8 @@ const censusRows: ReadonlyArray<{
       {
         name: "Canvas anchored thread creation",
         source: "src/components/canvas-artifact/canvas-selection-provider.tsx",
-        evidence: "renderCommentDraft: () => (\n        <AnchoredDraftPopover",
+        evidence:
+          "renderCommentDraft: (canvas) => (\n        <AnchoredDraftPopover",
       },
     ],
   },

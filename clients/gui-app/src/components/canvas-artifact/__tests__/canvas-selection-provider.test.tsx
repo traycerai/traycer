@@ -26,10 +26,14 @@ import type { AnchoredDraftTidInsertion } from "@/components/comments/anchored-d
 import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
-import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasElement,
+  CanvasElementPlace,
+} from "@/lib/sandbox/canvas-bridge";
 import type { CanvasFrameEvents } from "../canvas-frame";
 import type { CanvasCommentView } from "../canvas-frame-registry";
 import {
+  canvasCommentView,
   disposeBridges,
   realBridgeWithPages,
 } from "./canvas-edit-test-support";
@@ -47,6 +51,8 @@ import {
   activateTile,
   leaveEveryTile,
 } from "@/stores/tile-find/test-support/activate-tile";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
+import type { CommentedSurface } from "@/components/comments/commented-surface";
 
 // The panels and annotation action are other tests' subjects, and the real ones
 // need the host's edit transport. The editing overlay is stood in for by the
@@ -94,6 +100,7 @@ const popover = vi.hoisted(() => ({
     | ((insertion: AnchoredDraftTidInsertion) => Promise<void>)
     | null,
   captureFrameDocument: null as ((path: string) => () => boolean) | null,
+  surface: null as CommentedSurface | null,
 }));
 vi.mock("@/components/comments/anchored-draft-popover", () => ({
   AnchoredDraftPopover: (props: {
@@ -101,7 +108,9 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
       insertion: AnchoredDraftTidInsertion,
     ) => Promise<void>;
     readonly captureFrameDocument: (path: string) => () => boolean;
+    readonly surface: CommentedSurface;
   }) => {
+    popover.surface = props.surface;
     popover.onTidInserted = props.onTidInserted;
     popover.captureFrameDocument = props.captureFrameDocument;
     return null;
@@ -627,22 +636,9 @@ function reportCommentingView(
   setCommenting: Mock<(enabled: boolean) => void>,
 ): void {
   act(() =>
-    provider.events().onCanvasView?.({
-      // As the editor reports it: comment mode is the armed tool.
-      tool: commenting ? "comment" : "select",
-      play: false,
-      playedBoard: null,
-      commenting,
-      setCommenting,
-      order: [],
-      drawn: { pages: [""], boards: [] },
-      sourceForBoard: () => null,
-      revealBoard: () => true,
-      notePages: new Map(),
-      placedNotesOn: () => new Map(),
-      revealCanvasPin: () => true,
-      clearNodeSelection: () => undefined,
-    }),
+    provider
+      .events()
+      .onCanvasView?.(canvasCommentView(commenting, setCommenting, [])),
   );
 }
 
@@ -713,7 +709,6 @@ describe("CanvasSelectionProvider comment mode", () => {
 
     act(() =>
       provider.events().onPaneComment?.({
-        screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
         on: null,
@@ -728,7 +723,7 @@ describe("CanvasSelectionProvider comment mode", () => {
       y: -12,
       label: "Pinned on canvas",
     });
-    expect(draft?.rect).toEqual({ x: 300, y: 200, width: 0, height: 0 });
+    expect(draft?.rect).toEqual({ x: 40, y: -12, width: 0, height: 0 });
     expect(
       useCommentThreadsStore.getState().activeByEpicId[EPIC_ID],
     ).toBeNull();
@@ -744,7 +739,6 @@ describe("CanvasSelectionProvider comment mode", () => {
 
     act(() =>
       provider.events().onPaneComment?.({
-        screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
         on: { noteId: "note-7", quote: "rectangle" },
@@ -763,7 +757,6 @@ describe("CanvasSelectionProvider comment mode", () => {
       const other = mountProvider("artifact-b");
       act(() =>
         other.events().onPaneComment?.({
-          screen: { x: 300, y: 200 },
           canvas: { x: 40, y: -12 },
           page: "flow",
           on: { noteId: "note-7", quote: "rectangle" },
@@ -816,7 +809,6 @@ describe("CanvasSelectionProvider comment mode", () => {
       await settle();
       act(() =>
         provider.events().onPaneComment?.({
-          screen: { x: 10, y: 10 },
           canvas: { x: 10, y: 10 },
           page: "flow",
           on: null,
@@ -1011,7 +1003,6 @@ describe("CanvasSelectionProvider turning Comments off", () => {
   function openNewCommentBox(provider: MountedProvider, typed: boolean): void {
     act(() =>
       provider.events().onPaneComment?.({
-        screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
         on: null,
@@ -1254,7 +1245,9 @@ describe("CanvasSelectionProvider tid adoption", () => {
   };
 
   async function adopt(provider: MountedProvider): Promise<void> {
-    render(<>{provider.events().renderCommentDraft?.()}</>);
+    render(
+      <>{provider.events().renderCommentDraft?.(STILL_COMMENT_SURFACE)}</>,
+    );
     const onTidInserted = popover.onTidInserted;
     if (onTidInserted === null) throw new Error("no popover rendered");
     await act(async () => {
@@ -1317,7 +1310,9 @@ describe("CanvasSelectionProvider while a comment is being posted", () => {
     });
 
   function frameCapture(provider: MountedProvider) {
-    render(<>{provider.events().renderCommentDraft?.()}</>);
+    render(
+      <>{provider.events().renderCommentDraft?.(STILL_COMMENT_SURFACE)}</>,
+    );
     const capture = popover.captureFrameDocument;
     if (capture === null) throw new Error("no popover rendered");
     return capture;
@@ -1470,7 +1465,6 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
   ): void {
     act(() =>
       provider.events().onPaneComment?.({
-        screen: { x: 300, y: 200 },
         canvas: { x: 40, y: -12 },
         page: "flow",
         on,
@@ -1642,8 +1636,8 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       });
     });
 
-    it("keeps it, without asking, on a pick at its place in its own pane after such a change", async () => {
-      const { first, draftId } = await writingOnElement(element("div.a"));
+    it("keeps its words, without asking, on a pick at its place in its own pane after such a change", async () => {
+      const { first } = await writingOnElement(element("div.a"));
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       serveChangedPage(first);
 
@@ -1651,7 +1645,6 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
       expect(confirm).not.toHaveBeenCalled();
       expect(openDraft()).toMatchObject({
-        draftId,
         tileId: "tile-first",
         content: WORDS,
         selection: { servedSha256: "sha-2" },
@@ -1691,24 +1684,112 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
     );
 
     // Only an element's own id says it is the same one after such a change.
-    it.each([
-      { commented: "with its own id", tid: "t-a", selected: "div.a" },
-      { commented: "without an id", tid: null, selected: null },
-    ])(
-      "selects $selected after Cancel once the page changed, for a comment on an element $commented",
-      async ({ tid, selected }) => {
-        const { first } = await writingOnElement({
-          ...element("div.a"),
-          tid,
-        });
-        vi.spyOn(window, "confirm").mockReturnValue(false);
-        serveChangedPage(first);
+    it("selects the commented element after Cancel once the page changed, for one with its own id", async () => {
+      const { first } = await writingOnElement({
+        ...element("div.a"),
+        tid: "t-a",
+      });
+      vi.spyOn(window, "confirm").mockReturnValue(false);
+      serveChangedPage(first);
 
-        await pickIn(first, { ...element("div.b"), marker: 2 });
+      await pickIn(first, { ...element("div.b"), marker: 2 });
 
-        expect(selectedSelector()).toBe(selected);
-      },
-    );
+      expect(selectedSelector()).toBe("div.a");
+    });
+
+    // As after a save the page refused: the next pick takes the words.
+    it("takes the words to another element picked once the page changed, without asking, for one without an id", async () => {
+      const { first } = await writingOnElement(element("div.a"));
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      serveChangedPage(first);
+
+      await pickIn(first, { ...element("div.b"), marker: 2 });
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(openDraft()).toMatchObject({
+        content: WORDS,
+        selection: { element: { selector: "div.b" } },
+      });
+      expect(selectedSelector()).toBe("div.b");
+    });
+
+    it("asks about another pick again once the page has its element again", async () => {
+      const { first } = await writingOnElement(element("div.a"));
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
+      vi.spyOn(first.host, "elementPlace").mockResolvedValue(
+        element("div.a").box,
+      );
+      serveChangedPage(first);
+      expect(openDraft().selectAgain).toBe(true);
+
+      // The page as it was.
+      act(() => first.events().onServedSource?.(BOARD, SHA));
+      await settle();
+      await pickIn(first, { ...element("div.b"), marker: 2 });
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(openDraft()).toMatchObject({
+        content: WORDS,
+        selection: { element: { selector: "div.a" } },
+      });
+    });
+
+    // A page can answer while its view is hidden, and the app read that once
+    // the view is back and has a size again.
+    it("says nothing of a page's answer asked for while its view was hidden", async () => {
+      vi.useFakeTimers();
+      commentsFlag.enabled = true;
+      const first = mountProviderInTile("tile-first");
+      vi.spyOn(first.host, "describeElement").mockResolvedValue(null);
+      const frame = document.createElement("iframe");
+      document.body.appendChild(frame);
+      onTestFinished(() => frame.remove());
+      const width = vi.spyOn(frame, "clientWidth", "get").mockReturnValue(0);
+      act(() => first.events().onFrame?.(BOARD, frame));
+      act(() =>
+        first
+          .events()
+          .onCanvasView?.(canvasCommentView(true, () => undefined, [BOARD])),
+      );
+      vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
+      const answers: ((place: CanvasElementPlace) => void)[] = [];
+      vi.spyOn(first.host, "elementPlace").mockImplementation(
+        () => new Promise((resolve) => answers.push(resolve)),
+      );
+      await pickIn(first, element("div.a"));
+      expect(answers).toHaveLength(1);
+
+      width.mockReturnValue(640);
+      await act(async () => {
+        answers[0]("not-drawn");
+        await Promise.resolve();
+      });
+
+      render(<>{first.events().renderCommentDraft?.(null)}</>);
+      expect(popover.surface?.locate(openDraft())).not.toBe("not-shown");
+    });
+
+    // Picked again, one that may be saved already would be saved twice.
+    it("does not ask for a new pick of a comment that may be saved already, as its page changes", async () => {
+      const { first, draftId } = await writingOnElement(element("div.a"));
+      act(() =>
+        useAnchoredDraftStore.getState().updateDraft(EPIC_ID, draftId, {
+          submission: {
+            epicId: EPIC_ID,
+            artifactId: openDraft().artifactId,
+            artifactType: "canvas",
+            content: openDraft().content ?? { type: "doc" },
+            quotedText: "",
+            anchor: { kind: "artifact" },
+          },
+        }),
+      );
+
+      serveChangedPage(first);
+
+      expect(openDraft().selectAgain).toBeUndefined();
+    });
 
     // Another artifact's view cannot tell whether someone changed the page the
     // comment is on, so only an id says which element it was. The commented

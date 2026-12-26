@@ -23,6 +23,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { createStore } from "zustand/vanilla";
@@ -103,6 +104,7 @@ import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 import { HtmlArtifactFrame } from "../html-artifact-frame";
 import { HtmlArtifactVersionPicker } from "../html-artifact-version-picker";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 const route = vi.hoisted(() => vi.fn());
 // Where a call's Return goes; here only whether it was let through.
@@ -1250,7 +1252,6 @@ describe("a card whose draft a blocker has parked", () => {
           boardPath: "index.html",
         },
         bridge: realBridge(),
-        frame: document.createElement("iframe"),
         board: { adoptedText: null, source: null },
         registry: new CanvasFrameRegistry(),
         queryClient: new QueryClient(),
@@ -1523,6 +1524,9 @@ describe("a card whose draft a blocker has parked", () => {
         if (!(action instanceof HTMLElement))
           throw new Error("the Comment action is not an element");
 
+        // The box takes the keyboard a frame after it opens. A reader reaches the
+        // action after that, and a key pressed before it lands in the box.
+        await waitFor(() => expect(composerEditorAt(0).isFocused).toBe(true));
         action.focus();
         await user.keyboard(keys);
         await settle();
@@ -1590,7 +1594,7 @@ describe("a card whose draft a blocker has parked", () => {
       useEffect(() => {
         pin.events = events;
       }, [events]);
-      return events?.renderCommentDraft?.() ?? null;
+      return events?.renderCommentDraft?.(STILL_COMMENT_SURFACE) ?? null;
     }
 
     function paneCommentHandler(): CanvasFrameEvents["onPaneComment"] {
@@ -1619,7 +1623,6 @@ describe("a card whose draft a blocker has parked", () => {
         throw new Error("no pane comment handler");
       act(() =>
         onPaneComment({
-          screen: { x: 300, y: 200 },
           canvas: { x: 40, y: -12 },
           page: "flow",
           on: null,
@@ -1765,7 +1768,6 @@ describe("a card whose draft a blocker has parked", () => {
       if (pinAgain === undefined) throw new Error("no pane comment handler");
       act(() => {
         pinAgain({
-          screen: { x: 10, y: 20 },
           canvas: { x: 5, y: 6 },
           page: "other",
           on: null,

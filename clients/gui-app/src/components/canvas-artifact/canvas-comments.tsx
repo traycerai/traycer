@@ -110,7 +110,7 @@ export function CanvasCommentAction(
           // a button acts once, and the Comments toggle is what enters the
           // sticky mode.
           const entry = props.registry.get(props.selection.boardPath);
-          if (entry.bridge === null || entry.frame === null) return;
+          if (entry.bridge === null) return;
           void openFrameCommentDraft({
             epicId: props.scope.epicId,
             tileId: props.tileId,
@@ -118,7 +118,6 @@ export function CanvasCommentAction(
             artifactType: props.scope.artifactType,
             selection: props.selection,
             bridge: entry.bridge,
-            frame: entry.frame,
             board: entry,
             registry: props.registry,
             queryClient,

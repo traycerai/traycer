@@ -747,8 +747,8 @@ describe("<CanvasCommentAction />", () => {
     act(() =>
       registry.setView({ ...viewWith(() => true, false), setCommenting }),
     );
-    const frame = document.createElement("iframe");
-    registry.update(BOARD, { bridge: realBridge(), frame });
+    const bridge = realBridge();
+    registry.update(BOARD, { bridge });
     const selection = quotedSelection("Hello", 0, 5, { tid: "t" });
 
     render(
@@ -767,8 +767,10 @@ describe("<CanvasCommentAction />", () => {
     expect(vi.mocked(openFrameCommentDraft).mock.calls[0][0]).toMatchObject({
       epicId: EPIC_ID,
       artifactType: "html",
-      frame,
     });
+    expect(vi.mocked(openFrameCommentDraft).mock.calls[0][0].bridge).toBe(
+      bridge,
+    );
     expect(setCommenting).not.toHaveBeenCalled();
   });
 });

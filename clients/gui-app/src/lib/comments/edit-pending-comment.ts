@@ -23,12 +23,6 @@ export function editPendingComment(epicId: string, threadId: string): void {
   const { draft, status } = entry;
   const owner = commentDraftOwner(epicId, draft.artifactId, draft);
   if (owner === null || !yieldOpenDraft(epicId, false)) return;
-  // The page may have moved since the press; the pin has moved with it.
-  const pin = document
-    .querySelector(
-      `[data-tile-instance-id="${owner.tileId}"] [data-comment-pin="${threadId}"]`,
-    )
-    ?.getBoundingClientRect();
   useAnchoredDraftStore.getState().setDraft(epicId, {
     ...draft,
     tileId: owner.tileId,
@@ -38,10 +32,6 @@ export function editPendingComment(epicId: string, threadId: string): void {
       status.state === "failed" &&
       (status.reason === "E_COMMENT_BOARD_STALE" ||
         status.reason === "page-changed"),
-    rect:
-      pin === undefined
-        ? draft.rect
-        : { x: pin.x, y: pin.y, width: pin.width, height: pin.height },
   });
   usePendingCommentStore.getState().remove(epicId, threadId);
 }

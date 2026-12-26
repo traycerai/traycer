@@ -7,6 +7,7 @@ import {
 } from "react";
 import { MessageSquarePlus, Scan } from "lucide-react";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
+import { useElementSurface } from "@/components/comments/commented-surface";
 import {
   FrameCommentsToolbar,
   FrameCommentsUnavailable,
@@ -460,6 +461,7 @@ export function PdfComments({
     return watchRegionDrag(container, (pick) => openRegionDraft(pick));
   }, [commenting, drawing, containerRef, rotation]);
 
+  const surface = useElementSurface(draftElement ?? undefined, containerRef);
   // Shown for every draft that is this tile's, also one written on a file that
   // was replaced since: nowhere else would its text be on screen.
   const box =
@@ -470,6 +472,7 @@ export function PdfComments({
         tileId={tileId}
         hostClient={client}
         isOnPage={(target) => containerRef.current?.contains(target) === true}
+        surface={surface}
         onCreated={activate}
         onClosed={() => setRequested(true)}
         anchorElement={draftElement?.isConnected ? draftElement : undefined}

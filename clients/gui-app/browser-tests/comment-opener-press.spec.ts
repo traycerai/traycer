@@ -1,5 +1,15 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import {
+  ANOTHER_PAGE,
+  expectPointing,
+  IN_VIEW,
+  lineSays,
+  NOT_SHOWN,
+  PAGE_CHANGED,
+  recordBox,
+  recordNotices,
+} from "./support/comment-line.ts";
 import { fixture } from "./support/fixtures.ts";
 
 // A press that starts a comment replaces the task's open draft, so the draft
@@ -36,6 +46,7 @@ interface CommentModeProbe {
     readonly base64: string;
   }>;
   readonly lastThreadId: () => string | null;
+  readonly changePage: () => void;
 }
 
 interface PressTrace {
@@ -125,7 +136,7 @@ function draftText(page: Page): Locator {
 
 /** What the draft says it is on: the line above its composer. */
 function draftLabel(page: Page): Locator {
-  return page.locator('[data-slot="anchored-draft-popover"] > p').first();
+  return page.locator('[data-slot="anchored-draft-popover"] > button').first();
 }
 
 async function serveArtifactFromPage(page: Page): Promise<void> {
@@ -149,12 +160,16 @@ async function serveArtifactFromPage(page: Page): Promise<void> {
   );
 }
 
-async function open(page: Page): Promise<void> {
+async function openAt(page: Page, query: string): Promise<void> {
   await serveArtifactFromPage(page);
   await page.addInitScript(installPressTrace);
-  await page.goto(fixture("html-artifact-comment-mode"));
+  await page.goto(`${fixture("html-artifact-comment-mode")}${query}`);
   await expect(pageFrame(page).locator("#counter")).toHaveText("count 0");
   await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
+}
+
+async function open(page: Page): Promise<void> {
+  await openAt(page, "");
 }
 
 /**
@@ -462,6 +477,510 @@ test("a press on a control beside the page asks nothing and acts, and the draft 
   );
   expect(saved).toBe("thread-posted-1");
   expect(answers.asked).toHaveLength(0);
+});
+
+function draftBox(page: Page): Locator {
+  return page.locator('[data-slot="anchored-draft-popover"]');
+}
+
+async function ringBox(page: Page): Promise<Box> {
+  const at = await selectionRing(page).boundingBox();
+  if (at === null) throw new Error("no outline");
+  return at;
+}
+
+/** How far the box is from standing under the outline, its left edge on it. */
+async function boxOffOutline(page: Page): Promise<number> {
+  const on = await ringBox(page);
+  const at = await draftBox(page).boundingBox();
+  if (at === null) return Number.POSITIVE_INFINITY;
+  return Math.max(
+    Math.abs(at.x - on.x),
+    Math.abs(at.y - (on.y + on.height + 8)),
+  );
+}
+
+// The page scrolls inside its frame: the outline follows its element there, and
+// the box follows the outline, to the edge of its view once that is past it.
+test("takes the box along as the page scrolls", async ({ page }) => {
+  await open(page);
+  await pressComments(page, true);
+  // Indented, so that the box is not held off the edge of its view beside it.
+  await mousePick(page, "#fresh");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  const box = draftBox(page);
+  const outline = (): Promise<Box> => ringBox(page);
+  const offOutline = (): Promise<number> => boxOffOutline(page);
+  await expect.poll(offOutline).toBeLessThanOrEqual(1);
+  const before = await outline();
+  // Over the page, clear of the box.
+  await page.mouse.move(800, 600);
+
+  await page.mouse.wheel(0, 20);
+
+  await expect
+    .poll(async () => (await outline()).y)
+    .toBeLessThan(before.y - 10);
+  await expect.poll(offOutline).toBeLessThanOrEqual(1);
+
+  await page.mouse.wheel(0, 900);
+
+  // Past the element, the box rests below the chip over the page's corner.
+  const chip = await page
+    .getByRole("toolbar", { name: "HTML artifact controls" })
+    .boundingBox();
+  if (chip === null) throw new Error("no layout box for the chip");
+  await expect
+    .poll(async () => {
+      const at = await box.boundingBox();
+      return at === null ? null : Math.round(at.y - chip.y - chip.height);
+    })
+    .toBe(8);
+  // The element is above the page's view.
+  await expectPointing(draftBox(page), 0);
+  await expect(draftText(page)).toHaveText(WORDS);
+});
+
+/** A comment on the detail page, with the entry page then put on show. */
+async function commentThenGoHome(page: Page): Promise<void> {
+  await open(page);
+  await mouseClick(page, "#detail");
+  await expect(pageFrame(page).locator("#marked")).toBeVisible();
+  await pressComments(page, true);
+  await mousePick(page, "#marked");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+  await page.getByRole("button", { name: "Home" }).click();
+  await expect(pageFrame(page).locator("#top")).toBeVisible();
+}
+
+test("says it is on another page, with no arrow, with another page on show", async ({
+  page,
+}) => {
+  await commentThenGoHome(page);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(ANOTHER_PAGE);
+  await expect(draftText(page)).toHaveText(WORDS);
+});
+
+test("pressed with another page on show, the line turns back to the comment's page", async ({
+  page,
+}) => {
+  await commentThenGoHome(page);
+
+  await draftBox(page).locator(":scope > button").first().click();
+
+  await expect(pageFrame(page).locator("#marked")).toBeVisible();
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  await expect(draftText(page)).toBeFocused();
+});
+
+/**
+ * How far the box is from standing under the element, by height alone: the box
+ * is held off the page's edge, where some elements start.
+ */
+async function offUnder(page: Page, selector: string): Promise<number> {
+  const at = await draftBox(page).boundingBox();
+  if (at === null) return Number.POSITIVE_INFINITY;
+  const on = await boxInPage(page, selector);
+  return Math.abs(at.y - on.y - on.height - 8);
+}
+
+// Centred, so that the box has room under the element and does not lie over it.
+for (const from of [
+  {
+    where: "from another page",
+    leave: async (page: Page): Promise<void> => {
+      await page.getByRole("button", { name: "Home" }).click();
+      await expect(pageFrame(page).locator("#top")).toBeVisible();
+      await expect.poll(() => lineSays(draftBox(page))).toEqual(ANOTHER_PAGE);
+    },
+  },
+  {
+    where: "on the same page",
+    leave: async (page: Page): Promise<void> => {
+      await pageFrame(page)
+        .locator("html")
+        .evaluate(() => {
+          scrollTo(0, 0);
+        });
+      await expectPointing(draftBox(page), 180);
+    },
+  },
+])
+  test(`brings an element far down into view, clear of the box, with one press ${from.where}`, async ({
+    page,
+  }) => {
+    await open(page);
+    await mouseClick(page, "#detail");
+    const far = pageFrame(page).locator("#far");
+    await far.evaluate((element) => {
+      element.scrollIntoView({ block: "center" });
+    });
+    await pressComments(page, true);
+    await mousePick(page, "#far");
+    await expect(newComment(page)).toBeVisible();
+    await draftText(page).fill(WORDS);
+    await from.leave(page);
+    const stop = await recordNotices(page);
+
+    await draftBox(page).locator(":scope > button").first().click();
+
+    await expect(far).toBeInViewport();
+    await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+    await expect.poll(() => offUnder(page, "#far")).toBeLessThanOrEqual(1);
+    await expect(draftText(page)).toBeFocused();
+    // A page still loading does not say that it has lost the element.
+    expect(await stop()).not.toContain("Not found");
+  });
+
+// The line waits for the other page to come up and then brings the element into
+// view: once however often it is pressed, and not once the comment is gone.
+test("leaves another page at its top as it comes, once the comment waiting for it is cancelled", async ({
+  page,
+}) => {
+  answerConfirms(page).accept = true;
+  await open(page);
+  await mouseClick(page, "#detail");
+  const far = pageFrame(page).locator("#far");
+  await far.evaluate((element) => {
+    element.scrollIntoView({ block: "center" });
+  });
+  await pressComments(page, true);
+  await mousePick(page, "#far");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  await page.getByRole("button", { name: "Home" }).click();
+  await expect(pageFrame(page).locator("#top")).toBeVisible();
+  // The detail page does not come until it is let.
+  const held: (() => void)[] = [];
+  let holds = true;
+  await page.route(
+    /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
+    async (route) => {
+      if (holds)
+        await new Promise<void>((resolve) => {
+          held.push(resolve);
+        });
+      await route.fallback();
+    },
+  );
+  const line = draftBox(page).locator(":scope > button").first();
+  await line.click();
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  await line.click();
+  await draftBox(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(draftBox(page)).toHaveCount(0);
+
+  holds = false;
+  for (const release of held) release();
+
+  await expect(far).toBeAttached();
+  await painted(page);
+  // A new comment picked on the page as it came: by the time its box is up, the
+  // page has answered what was asked of it after anything asked as it came, a
+  // scroll to the element among them. The element picked is held on screen,
+  // wherever such a scroll would leave the page.
+  await pageFrame(page)
+    .locator("#marked")
+    .evaluate((element: HTMLElement) => {
+      Object.assign(element.style, {
+        position: "fixed",
+        top: "200px",
+        left: "16px",
+      });
+    });
+  // The pin on that element's comment: the app has taken the page in, and
+  // hears what it reports.
+  await expect(
+    page.getByRole("button", { name: /^Open comment/ }),
+  ).toBeVisible();
+  await mousePick(page, "#marked");
+  await expect(newComment(page)).toBeVisible();
+  expect(
+    await pageFrame(page)
+      .locator("html")
+      .evaluate(() => scrollY),
+  ).toBe(0);
+});
+
+/** A comment with words on an element of the page on show, its box under it. */
+async function commentOn(page: Page, selector: string): Promise<void> {
+  await open(page);
+  await pressComments(page, true);
+  await mousePick(page, selector);
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  await expect.poll(() => offUnder(page, selector)).toBeLessThanOrEqual(1);
+}
+
+/**
+ * Moves the app off the window's corner, where a task's tile is: a frame taken
+ * out of the document measures as that corner.
+ */
+async function moveOffTheCorner(page: Page, selector: string): Promise<void> {
+  await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>("#root");
+    if (root !== null)
+      Object.assign(root.style, {
+        boxSizing: "border-box",
+        height: "100vh",
+        padding: "76px 0 0 16px",
+      });
+  });
+  await expect.poll(() => offUnder(page, selector)).toBeLessThanOrEqual(1);
+}
+
+/**
+ * Waits for the page on show to have painted. It has a process of its own, and
+ * a pointer move made before then can be lost.
+ */
+async function painted(page: Page): Promise<void> {
+  await pageFrame(page)
+    .locator("html")
+    .evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+}
+
+/** Somebody else writes the page anew, and it has loaded again. */
+async function changePage(page: Page): Promise<void> {
+  const document = pageFrame(page).locator("html");
+  const loaded = await document.getAttribute("data-load-id");
+  await page.evaluate(() =>
+    (window as ProbeWindow).__commentModeProbe?.changePage(),
+  );
+  await expect(document).not.toHaveAttribute("data-load-id", loaded ?? "");
+  await painted(page);
+}
+
+async function boxNow(page: Page): Promise<Box> {
+  const at = await draftBox(page).boundingBox();
+  if (at === null) throw new Error("no comment box");
+  return at;
+}
+
+// A page loading again has no frame for a moment, and is still the page on
+// show: its box may not say otherwise in any frame the browser paints.
+test("takes the box from its element's old place to the new one, and nowhere else, as the page loads again", async ({
+  page,
+}) => {
+  await commentOn(page, "#top");
+  await moveOffTheCorner(page, "#top");
+  const before = await boxNow(page);
+  const stop = await recordBox(page);
+
+  await changePage(page);
+
+  // The element has moved down the new page: a box that stayed where it was
+  // would be above it.
+  await expect.poll(() => offUnder(page, "#top")).toBeLessThanOrEqual(1);
+  const after = await boxNow(page);
+  expect(after.y - before.y).toBeGreaterThan(20);
+  const frames = await stop();
+  expect(frames.length).toBeGreaterThan(2);
+  // In every frame at the old place or the new one, and nowhere else.
+  expect(
+    frames.filter(({ x, y }) =>
+      [before, after].every(
+        (at) => Math.abs(x - at.x) > 1 || Math.abs(y - at.y) > 1,
+      ),
+    ),
+  ).toEqual([]);
+  expect(frames.filter(({ notice }) => notice !== "")).toEqual([]);
+  await expect(draftText(page)).toHaveText(WORDS);
+});
+
+// As after a save the page refused: what is picked next takes the words.
+for (const next of [
+  // The element can lie right under the box by then.
+  { pick: "that element", selector: "#fresh", scroll: 200 },
+  { pick: "another element", selector: "#top", scroll: 0 },
+])
+  test(`says its page changed, its box where it was, of an element with no id, and takes the words to ${next.pick}, picked then, with no question`, async ({
+    page,
+  }) => {
+    const answers = answerConfirms(page);
+    // The paragraph has no id of its own.
+    await commentOn(page, "#fresh");
+    await moveOffTheCorner(page, "#fresh");
+    const before = await boxNow(page);
+    const stop = await recordBox(page);
+
+    await changePage(page);
+
+    await expect.poll(() => lineSays(draftBox(page))).toEqual(PAGE_CHANGED);
+    const frames = await stop();
+    expect(frames.length).toBeGreaterThan(2);
+    // Not moved, and nothing else said, in any frame.
+    expect(
+      frames.filter(
+        ({ x, y, notice }) =>
+          x !== before.x ||
+          y !== before.y ||
+          (notice !== "" && notice !== "Page changed"),
+      ),
+    ).toEqual([]);
+    await expect(draftText(page)).toHaveText(WORDS);
+
+    await pageFrame(page)
+      .locator("html")
+      .evaluate((_, by) => {
+        scrollBy(0, by);
+      }, next.scroll);
+    await mousePick(page, next.selector);
+
+    await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+    await expect
+      .poll(() => offUnder(page, next.selector))
+      .toBeLessThanOrEqual(1);
+    await expect(draftText(page)).toHaveText(WORDS);
+    expect(answers.asked).toEqual([]);
+  });
+
+// Saving writes the element's id into its page, which is no change to say.
+// Traycer cloud shows the written page before it answers.
+test("never says its page changed as a first comment is saved", async ({
+  page,
+}) => {
+  await openAt(page, "?server=cloud");
+  await pressComments(page, true);
+  await mousePick(page, "#fresh");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  const stop = await recordNotices(page);
+
+  await draftBox(page)
+    .getByRole("button", { name: "Comment", exact: true })
+    .click();
+
+  await expect(draftBox(page)).toHaveCount(0);
+  await expect(pageFrame(page).locator("#fresh")).toHaveAttribute(
+    "data-tid",
+    /./,
+  );
+  expect(await stop()).not.toContain("Page changed");
+});
+
+// A page says where a text is again each time it lays out, which is no new
+// press: the box stays on the side of the text that it opened on.
+test("keeps a text's box under it through a scroll and a resize, down to the page's edge", async ({
+  page,
+}) => {
+  await open(page);
+  const text = pageFrame(page).locator("#deep");
+  // Scrolls the page so that the text stands `from` under the top of its view.
+  const scrollTextTo = (from: number): Promise<void> =>
+    text.evaluate((element, top) => {
+      scrollBy(0, element.getBoundingClientRect().top - top);
+    }, from);
+  await scrollTextTo(120);
+  await pressComments(page, true);
+  await mousePick(page, "#deep");
+  await expect(newComment(page)).toBeVisible();
+  const onElement = await draftLabel(page).textContent();
+  await text.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    getSelection()?.removeAllRanges();
+    getSelection()?.addRange(range);
+  });
+  // The comment is on the text now.
+  await expect(draftLabel(page)).not.toHaveText(onElement ?? "");
+  await draftText(page).fill(WORDS);
+
+  // How far the box is from 8px under the text, or from resting at the bottom
+  // of the page's view where there is no room for that.
+  const offPlace = async (): Promise<number> => {
+    const at = await draftBox(page).boundingBox();
+    const view = await frameElement(page).boundingBox();
+    if (at === null || view === null) return Number.POSITIVE_INFINITY;
+    const textEnds = await text.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getBoundingClientRect().bottom;
+    });
+    const under = view.y + textEnds + 8;
+    const lowest = view.y + view.height - 8 - at.height;
+    return Math.abs(at.y - Math.min(under, lowest));
+  };
+  await expect.poll(offPlace).toBeLessThanOrEqual(1);
+  const height = (await frameElement(page).boundingBox())?.height ?? 0;
+
+  // In the middle, then with the text near the bottom, then high again.
+  for (const top of [300, height - 70, 200]) {
+    await scrollTextTo(top);
+    await expect.poll(offPlace).toBeLessThanOrEqual(1);
+  }
+  await page.setViewportSize({ width: 700, height: 640 });
+  await expect.poll(offPlace).toBeLessThanOrEqual(1);
+});
+
+// Nothing says where an element that is not drawn would be, though it is there.
+test("says out of view, with no arrow, while its element is in a closed fold, its box where it was", async ({
+  page,
+}) => {
+  await open(page);
+  const fold = pageFrame(page).locator("details#fold");
+  const setOpen = (isOpen: boolean): Promise<void> =>
+    fold.evaluate((element, open) => {
+      element.toggleAttribute("open", open);
+    }, isOpen);
+  await setOpen(true);
+  await pressComments(page, true);
+  await mousePick(page, "#fold p");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  await expect.poll(() => offUnder(page, "#fold p")).toBeLessThanOrEqual(1);
+  const before = await draftBox(page).boundingBox();
+
+  await setOpen(false);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
+  expect(await draftBox(page).boundingBox()).toEqual(before);
+  await expect(draftText(page)).toHaveText(WORDS);
+
+  await setOpen(true);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  await expect.poll(() => offUnder(page, "#fold p")).toBeLessThanOrEqual(1);
+});
+
+// The box stays in a tile too narrow for it where its element is, narrowing.
+// Raised over the window, the page leaves the tile, and the box goes with it.
+test("keeps the box in its tile as the tile narrows, and under its element as the page is expanded", async ({
+  page,
+}) => {
+  await open(page);
+  await pressComments(page, true);
+  await mousePick(page, "#fresh");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  await expect.poll(() => boxOffOutline(page)).toBeLessThanOrEqual(1);
+
+  await page.evaluate(() => {
+    const tile = document.querySelector<HTMLElement>("#root");
+    if (tile !== null) tile.style.width = "300px";
+  });
+
+  // Held off both edges of the tile, so no longer under the element's left.
+  await expect
+    .poll(async () => {
+      const at = await draftBox(page).boundingBox();
+      return at === null ? null : [at.x, at.x + at.width];
+    })
+    .toEqual([8, 292]);
+
+  await page.getByRole("button", { name: "Expand" }).click();
+
+  await expect(page.getByRole("button", { name: "Close" })).toBeVisible();
+  await expect.poll(() => boxOffOutline(page)).toBeLessThanOrEqual(1);
+  await expect(draftText(page)).toHaveText(WORDS);
 });
 
 test.describe("on a touch screen", () => {

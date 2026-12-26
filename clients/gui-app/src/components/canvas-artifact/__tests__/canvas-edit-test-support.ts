@@ -8,7 +8,10 @@ import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
-import { CanvasFrameRegistry } from "../canvas-frame-registry";
+import {
+  CanvasFrameRegistry,
+  type CanvasCommentView,
+} from "../canvas-frame-registry";
 import type { CanvasSelection } from "../canvas-selection-store";
 import type { CanvasEditVariables } from "../use-artboard-edit";
 
@@ -135,6 +138,29 @@ export function canvasElement(
     computedStyles: [],
     generated: false,
     ...overrides,
+  };
+}
+
+/** A canvas view as the editor reports it: comment mode is the armed tool. */
+export function canvasCommentView(
+  commenting: boolean,
+  setCommenting: (enabled: boolean) => void,
+  order: readonly string[],
+): CanvasCommentView {
+  return {
+    tool: commenting ? "comment" : "select",
+    play: false,
+    playedBoard: null,
+    commenting,
+    setCommenting,
+    order,
+    drawn: { pages: [""], boards: [] },
+    sourceForBoard: () => null,
+    revealBoard: () => true,
+    notePages: new Map(),
+    placedNotesOn: () => new Map(),
+    revealCanvasPin: () => true,
+    clearNodeSelection: () => undefined,
   };
 }
 

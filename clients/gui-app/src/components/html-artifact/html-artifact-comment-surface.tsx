@@ -516,7 +516,7 @@ function HtmlArtifactCommentFrame(
       {/* Whatever the page on show: a draft begun on the current version
           outlasts a move off it, and still posts on what it is anchored to. */}
       <CommentDraftActivity raiseToComment={props.raiseToComment}>
-        {events.renderCommentDraft?.()}
+        {events.renderCommentDraft?.(null)}
       </CommentDraftActivity>
     </>
   );

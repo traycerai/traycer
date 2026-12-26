@@ -1,0 +1,134 @@
+import { expect, type Locator, type Page } from "@playwright/test";
+
+// The first line of a comment's box: what the comment is on, and, while that
+// cannot be seen, why, with which way it is.
+
+/** What the line says: its notice, and the turn of the arrow that is drawn. */
+export interface LineSays {
+  readonly notice: string | null;
+  /** In degrees, 0 up and 90 right; `null` with no arrow drawn. */
+  readonly arrow: number | null;
+}
+
+export const IN_VIEW: LineSays = { notice: null, arrow: null };
+/**
+ * Out of view with nowhere to point: there, and not drawn, as behind another
+ * board in full view or in a closed fold.
+ */
+export const NOT_SHOWN: LineSays = { notice: "Out of view", arrow: null };
+export const ANOTHER_PAGE: LineSays = {
+  notice: "On another page",
+  arrow: null,
+};
+export const PAGE_CHANGED: LineSays = { notice: "Page changed", arrow: null };
+export const NOT_FOUND: LineSays = { notice: "Not found", arrow: null };
+
+const NOTICE = /^(Out of view|On another page|Page changed|Not found) ·$/;
+
+export async function lineSays(box: Locator): Promise<LineSays> {
+  const line = box.locator(":scope > button").first();
+  const arrow = line.locator(".lucide-arrow-up");
+  const shown = await line
+    .getByText(NOTICE)
+    .filter({ visible: true })
+    .allInnerTexts();
+  return {
+    notice:
+      shown.length === 0
+        ? null
+        : shown.map((text) => text.replace(" ·", "")).join(", "),
+    arrow: (await arrow.isVisible())
+      ? await arrow.evaluate((e) =>
+          Number.parseFloat(getComputedStyle(e).rotate),
+        )
+      : null,
+  };
+}
+
+/** How many degrees lie between two turns. */
+export function apart(one: number, other: number): number {
+  return Math.abs(((((one - other) % 360) + 540) % 360) - 180);
+}
+
+/** Waits until the line says out of view, its arrow within 30 degrees of `way`. */
+export async function expectPointing(box: Locator, way: number): Promise<void> {
+  await expect
+    .poll(async () => {
+      const { notice, arrow } = await lineSays(box);
+      return notice === "Out of view" && arrow !== null
+        ? apart(arrow, way)
+        : Number.NaN;
+    })
+    .toBeLessThan(30);
+}
+
+/** What one painted frame has of a comment's box. */
+export interface PaintedBox {
+  readonly x: number;
+  readonly y: number;
+  /** The notice its line shows, "" for none. */
+  readonly notice: string;
+}
+
+interface FrameWindow extends Window {
+  __paintedSoFar?: () => number;
+  __stopPainted?: () => readonly PaintedBox[];
+}
+
+/**
+ * Records a comment's box after each frame the browser paints until the answer
+ * is called. It resolves with two frames recorded.
+ */
+export async function recordBox(
+  page: Page,
+): Promise<() => Promise<readonly PaintedBox[]>> {
+  await page.evaluate((notice) => {
+    const frames: PaintedBox[] = [];
+    let stopped = false;
+    const channel = new MessageChannel();
+    const frame = (): void => channel.port2.postMessage(null);
+    channel.port1.onmessage = () => {
+      const box = document.querySelector(
+        '[data-slot="anchored-draft-popover"]',
+      );
+      if (box !== null) {
+        const { x, y } = box.getBoundingClientRect();
+        const spans = box.querySelectorAll(":scope > button span");
+        frames.push({
+          x,
+          y,
+          notice: Array.from(spans)
+            .filter(
+              (span) =>
+                span.getClientRects().length > 0 &&
+                new RegExp(notice).test(span.textContent),
+            )
+            .map((span) => span.textContent.replace(" ·", ""))
+            .join(", "),
+        });
+      }
+      if (!stopped) requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    Object.assign(window, {
+      __paintedSoFar: () => frames.length,
+      __stopPainted: () => {
+        stopped = true;
+        return frames;
+      },
+    });
+  }, NOTICE.source);
+  await page.waitForFunction(
+    () => ((window as FrameWindow).__paintedSoFar?.() ?? 0) >= 2,
+  );
+  return () =>
+    page.evaluate(() => (window as FrameWindow).__stopPainted?.() ?? []);
+}
+
+/** The notice of each painted frame from now until the answer is called. */
+export async function recordNotices(
+  page: Page,
+): Promise<() => Promise<readonly string[]>> {
+  const stop = await recordBox(page);
+  return async () => (await stop()).map((frame) => frame.notice);
+}

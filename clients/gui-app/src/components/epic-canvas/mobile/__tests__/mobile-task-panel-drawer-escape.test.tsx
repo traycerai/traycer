@@ -73,6 +73,7 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   (
@@ -727,6 +728,7 @@ describe("a failed comment and the phone's drawer", () => {
                   onCreated={() => undefined}
                   onClosed={() => undefined}
                   sendToChat={null}
+                  surface={STILL_COMMENT_SURFACE}
                 />
               </SnapshotLoadingProvider>
             </EpicViewTabContext.Provider>

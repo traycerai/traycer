@@ -141,11 +141,15 @@ function pageDocument(body: string): string {
   return `<!doctype html><html><head><meta charset="utf-8">${PAGE_STYLE}</head><body>${body}${PAGE_BEHAVIOR}</body></html>`;
 }
 
-const PAGE_HTML = pageDocument(
-  `<p id="top" data-tid="top">On the entry page.</p>${PAGE_CONTROLS}${sections}<div id="tall"></div>`,
-);
+function entryPage(above: string): string {
+  return pageDocument(
+    `${above}<p id="top" data-tid="top">On the entry page.</p>${PAGE_CONTROLS}${sections}<div id="tall"></div>`,
+  );
+}
+
+const PAGE_HTML = entryPage("");
 const DETAIL_HTML = pageDocument(
-  `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p>`,
+  `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p><div id="tall"></div><p id="far" data-tid="far">Far down the detail page.</p><div style="height:900px"></div>`,
 );
 
 interface ServedFile {
@@ -158,6 +162,11 @@ interface CommentModeProbe {
   /** What the comments panel calls: select the thread, then ask its editor to reveal it. */
   readonly revealThread: (threadId: string) => void;
   readonly lastThreadId: () => string | null;
+  /**
+   * Writes the entry page anew, as somebody else does: it loads again, with a
+   * paragraph added at its top, so that all below it has moved.
+   */
+  readonly changePage: () => void;
 }
 interface ProbeWindow extends Window {
   __commentModeProbe?: CommentModeProbe;
@@ -344,6 +353,19 @@ probeWindow.__commentModeProbe = {
     requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, threadId);
   },
   lastThreadId: () => lastCreatedThreadId,
+  changePage: () => {
+    const sha256 = "f".repeat(64);
+    const bytes = new TextEncoder().encode(
+      entryPage("<p>Added by somebody else.</p>"),
+    );
+    bytesBySha.set(sha256, bytes);
+    publishManifest({
+      files: {
+        ...currentManifest.files,
+        [ENTRY_PATH]: manifestFile(sha256, bytes),
+      },
+    });
+  },
 };
 
 const files: Record<string, ArtifactObjectRef> = {

@@ -95,6 +95,7 @@ import {
   typeIntoEditor,
 } from "../../comments/__tests__/comment-submit-test-support";
 import { buildDirtyHandle } from "../bridges/__tests__/window-reload-test-support";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
   (
@@ -430,6 +431,7 @@ function renderMenuWithAnchoredDraft(menu: FakeDesktopMenu): void {
             onCreated={() => undefined}
             onClosed={() => undefined}
             sendToChat={null}
+            surface={STILL_COMMENT_SURFACE}
           />
           <p data-page>The page commented on</p>
         </>
