@@ -923,13 +923,16 @@ function ProgressHead(props: {
           testId={undefined}
           variant={undefined}
         />
-      ) : (
-        <AlertCircle
-          aria-hidden
-          className="size-3.5 shrink-0 text-destructive"
-        />
-      )}
-      <span className="text-foreground/85">{props.title}</span>
+      ) : null}
+      <span className="text-foreground/85">
+        {waiting ? null : (
+          <AlertCircle
+            aria-hidden
+            className="mr-2 inline size-3.5 align-text-bottom text-destructive"
+          />
+        )}
+        {props.title}
+      </span>
       {namesSandbox ? <HeadPart text={props.name} /> : null}
       {reference === null ? null : <HeadPart text={reference} />}
       {props.view.queued &&
