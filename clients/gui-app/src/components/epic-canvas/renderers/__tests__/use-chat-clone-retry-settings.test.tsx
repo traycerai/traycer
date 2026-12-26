@@ -195,9 +195,11 @@ const DIRECTORY = {
   findById: (hostId) =>
     KNOWN_HOSTS.find((entry) => entry.hostId === hostId) ?? null,
   refresh: () => Promise.resolve(KNOWN_HOSTS),
+  awaitsFirstListing: () => false,
   refreshForEra: () => Promise.resolve(KNOWN_HOSTS),
   invalidateInFlightRefresh: () => undefined,
 } satisfies IHostDirectoryService & {
+  readonly awaitsFirstListing: () => boolean;
   readonly onChange: () => { dispose(): void };
   readonly getLocalHostId: () => null;
 };

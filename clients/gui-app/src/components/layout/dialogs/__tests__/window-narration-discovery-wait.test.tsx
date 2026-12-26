@@ -126,6 +126,10 @@ class FakeDirectory {
     return this.concluded;
   }
 
+  awaitsFirstListing(): boolean {
+    return !this.concluded || this.failed;
+  }
+
   hasFailedDiscovery(): boolean {
     return this.failed;
   }

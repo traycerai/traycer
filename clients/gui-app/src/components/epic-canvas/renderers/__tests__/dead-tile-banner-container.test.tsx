@@ -179,6 +179,7 @@ const MOCK_HOST_CLIENT = {
 };
 const MOCK_HOST_DIRECTORY = {
   onChange: () => ({ dispose() {} }),
+  awaitsFirstListing: () => false,
   getLocalHostId: () => null,
   getLocalEntry: () => null,
   findById: (hostId: string) => {

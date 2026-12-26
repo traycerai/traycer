@@ -122,11 +122,13 @@ export function installAttachGrantFetch(
 export async function mountRuntimeWindow(args: {
   readonly runnerHost: MockRunnerHost;
   readonly authority: TestAuthority;
-  readonly rows: () => readonly RemoteHostDirectoryEntry[];
+  /** null uses the real registry fetcher. */
+  readonly rows: (() => readonly RemoteHostDirectoryEntry[]) | null;
   readonly awaitedHostId: string;
   readonly children: ReactNode;
   readonly onBinding: (binding: HostRuntimeBinding<HostRpcRegistry>) => void;
 }) {
+  const { rows } = args;
   const authorityClient = createInProcessSelectionAuthorityClient(
     args.authority.engine,
     silentAuthorityLog,
@@ -160,8 +162,10 @@ export async function mountRuntimeWindow(args: {
           messengerFactory={null}
           invalidator={null}
           requestId={null}
-          remoteFetcher={() =>
-            Promise.resolve({ kind: "hosts", entries: [...args.rows()] })
+          remoteFetcher={
+            rows === null
+              ? null
+              : () => Promise.resolve({ kind: "hosts", entries: [...rows()] })
           }
         >
           <BindingProbe />

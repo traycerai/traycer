@@ -6,6 +6,7 @@ import {
   useQuery,
   useQueryClient,
   type QueryClient,
+  type QueryKey,
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -65,6 +66,34 @@ export function sandboxListReadSequence(
   data: SandboxListResponse,
 ): number | null {
   return listReadStarts.get(data)?.sequence ?? null;
+}
+
+// A cancelled request may still answer. Track the send on the exact query
+// while pending, and on the accepted response once the query settles.
+const listReadInFlight = new WeakMap<Promise<unknown>, number>();
+
+export function sandboxListReadAfter(
+  client: QueryClient,
+  queryKey: QueryKey,
+  boundary: number,
+): Promise<unknown> | null {
+  const query = client
+    .getQueryCache()
+    .find<SandboxListResponse | null>({ queryKey, exact: true });
+  if (!query) return null;
+  const { fetchStatus, status, data, isInvalidated } = query.state;
+  if (fetchStatus !== "idle") {
+    const pending = query.promise;
+    return pending && (listReadInFlight.get(pending) ?? 0) > boundary
+      ? pending
+      : null;
+  }
+  return status === "success" &&
+    !isInvalidated &&
+    data &&
+    (sandboxListReadSequence(data) ?? 0) > boundary
+    ? Promise.resolve(data)
+    : null;
 }
 
 /** The state the account's cached list gives a sandbox; `null` if unlisted. */
@@ -159,9 +188,10 @@ export function sandboxListQueryOptions(
     meta: signInReadMeta(userId, null),
     queryFn: async (context) => {
       clearOnAccountChange(setup.resetSandboxSetupOwner);
-      const previous = context.client.getQueryState(
-        context.queryKey,
-      )?.fetchFailureReason;
+      const query = context.client
+        .getQueryCache()
+        .find({ queryKey: context.queryKey, exact: true });
+      const previous = query?.state.fetchFailureReason;
       if (
         previous instanceof Error &&
         (userId !== signedInUserId() ||
@@ -170,6 +200,7 @@ export function sandboxListQueryOptions(
         return null;
       const sentAt = Date.now();
       const read = setup.beginSandboxListRead(userId);
+      if (query?.promise) listReadInFlight.set(query.promise, read.sequence);
       const result = await auth.listSandboxes().catch((error: unknown) => {
         // Even a non-Error rejection needs an identity for the retry fence.
         const failure =
