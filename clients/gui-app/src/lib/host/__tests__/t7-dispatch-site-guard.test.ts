@@ -600,6 +600,11 @@ const methodCensus: readonly (readonly [
     },
   ],
   [
+    "src/hooks/epic/use-epic-update-artifact-share-mutation.ts",
+    "Task session artifact sharing",
+    { "epic.updateArtifactShare": 2 },
+  ],
+  [
     "src/stores/epics/open-epic/store.ts",
     "Private replacement preparation and activation",
     {},
@@ -707,6 +712,12 @@ const methodCensus: readonly (readonly [
     "Mention: reads negotiated version",
     { "epic.setPinned": 1 },
     [pinVersionProbe],
+  ],
+  [
+    "src/hooks/epic/use-epic-artifact-share-query.ts",
+    "Mention: reads negotiated support",
+    { "epic.updateArtifactShare": 1 },
+    ['useHostSupportsMethod(hostId, "epic.updateArtifactShare")'],
   ],
   [
     "src/hooks/comments/use-frame-comments-enabled.ts",

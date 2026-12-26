@@ -2,6 +2,7 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { useContext } from "react";
 import { FileDown, Pencil, Trash2 } from "lucide-react";
+import { useArtifactShareMenuEntry } from "@/components/epic-canvas/artifact-share/use-artifact-share-menu-entry";
 import { RowMenuOpenContext } from "@/components/epic-canvas/sidebar/row-menu-open-context";
 import {
   SidebarContextMenuItems,
@@ -33,12 +34,15 @@ export interface ArtifactRowMenuInput {
   readonly nodeName: string;
   /** The row is a Markdown artifact, the only kind a document export takes. */
   readonly markdown: boolean;
+  /** The row is of a kind that can be shared on its own. */
+  readonly shareable: boolean;
   readonly canMutate: boolean;
   /** A rename is in flight: Rename waits for it. */
   readonly renameBusy: boolean;
   /** The row's export runs; the row holds it, so it outlasts the menu. */
   readonly exportPending: boolean;
   readonly onExport: (input: EpicExportArtifactsInput) => void;
+  readonly onShare: () => void;
   readonly onStartRename: () => void;
   readonly onPerformDelete: () => void;
 }
@@ -91,6 +95,14 @@ function useArtifactRowMenuEntries(
   } = input;
   const exportDisabled = exportPending || !exportAvailable;
   const copyIdEntry = useSidebarCopyIdMenuEntry(nodeId);
+  const shareEntries = useArtifactShareMenuEntry({
+    epicId: input.epicId,
+    artifactId: nodeId,
+    shareable: input.shareable,
+    menuOpen: useContext(RowMenuOpenContext),
+    testIdPrefix: "epic-sidebar",
+    onShare: input.onShare,
+  });
   const exportOne = (format: "markdown" | "pdf"): void => {
     onExport({
       artifacts: [{ id: nodeId, title: nodeName }],
@@ -173,11 +185,14 @@ function useArtifactRowMenuEntries(
                 onSelect: () => exportNested(format),
               }),
             )),
-        { kind: "separator", id: "after-export" },
       ]
     : [];
+  const outward = [...shareEntries, ...exportEntries];
   return [
-    ...exportEntries,
+    ...outward,
+    ...(outward.length === 0
+      ? []
+      : [{ kind: "separator" as const, id: "after-export" }]),
     {
       kind: "item",
       id: "rename",

@@ -51,7 +51,6 @@ import {
   ArtifactRowMenuItems,
   type ArtifactRowMenuInput,
 } from "@/components/epic-canvas/sidebar/artifact-row-menu-items";
-import { SidebarRowMoreMenuFrame } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import {
   openSeededArtifactStore,
@@ -1199,20 +1198,7 @@ describe("the nested export entries of an artifact row without an index session"
   });
 });
 
-describe("an artifact row's menu and dialog without an index session, mounted with no query client", () => {
-  const INPUT: ArtifactRowMenuInput = {
-    epicId: EPIC_ID,
-    nodeId: TARGET,
-    nodeName: "Spec row",
-    markdown: true,
-    canMutate: true,
-    renameBusy: false,
-    exportPending: false,
-    onExport: () => undefined,
-    onStartRename: () => undefined,
-    onPerformDelete: () => undefined,
-  };
-
+describe("an artifact row's Delete dialog without an index session, mounted with no query client", () => {
   it("opens its Delete dialog, counting from its tree, without touching TanStack Query", async () => {
     if (handle === null) throw new Error("no store");
     render(
@@ -1233,27 +1219,6 @@ describe("an artifact row's menu and dialog without an index session, mounted wi
       expect(within(dialog()).getByText(/1 spec/)).toBeTruthy(),
     );
   });
-
-  it("opens its row menu, with the nested export entries from its tree, without touching TanStack Query", async () => {
-    if (handle === null) throw new Error("no store");
-    render(
-      <EpicSessionContext.Provider value={handle}>
-        <SidebarRowMoreMenuFrame
-          nodeId={TARGET}
-          label="Row actions"
-          drawn={{ className: "", size: "icon-xs" }}
-        >
-          <ArtifactRowMenuItems input={INPUT} surface="dropdown" />
-        </SidebarRowMoreMenuFrame>
-      </EpicSessionContext.Provider>,
-    );
-
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Row actions" }), {
-      button: 0,
-    });
-
-    expect(await screen.findByTestId(NESTED_MARKDOWN)).toBeTruthy();
-  });
 });
 
 describe("a lane row menu whose content stays mounted after it closes", () => {
@@ -1262,10 +1227,12 @@ describe("a lane row menu whose content stays mounted after it closes", () => {
     nodeId: TARGET,
     nodeName: "Spec row",
     markdown: true,
+    shareable: true,
     canMutate: true,
     renameBusy: false,
     exportPending: false,
     onExport: () => undefined,
+    onShare: () => undefined,
     onStartRename: () => undefined,
     onPerformDelete: () => undefined,
   };

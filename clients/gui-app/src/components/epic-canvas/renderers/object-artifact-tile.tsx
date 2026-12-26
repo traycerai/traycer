@@ -4,6 +4,7 @@ import {
 } from "../document-preview/file-comment-context";
 import { FileArtifactViewer } from "./file-artifact-viewer";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
+import { ArtifactShareButton } from "@/components/epic-canvas/artifact-share/artifact-share-button";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -218,7 +219,13 @@ function ProjectedObjectArtifactTile(props: {
           object={fileVersion.object}
           readSpan={readSpan}
           guard={null}
-          toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
+          toolbarControls={
+            <FileToolbarControls
+              epicId={props.epicId}
+              artifactId={artifact.id}
+              version={fileVersion}
+            />
+          }
         />
       </FileCommentContext>
     );
@@ -535,9 +542,32 @@ function IndexedFileTile(props: {
         object={viewed.object}
         readSpan={viewed.readSpan}
         guard={viewed.guard}
-        toolbarControls={<FileArtifactVersionPicker version={fileVersion} />}
+        toolbarControls={
+          <FileToolbarControls
+            epicId={epicId}
+            artifactId={node.id}
+            version={fileVersion}
+          />
+        }
       />
     </FileCommentContext>
+  );
+}
+
+function FileToolbarControls(props: {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly version: FileArtifactVersionState;
+}) {
+  return (
+    <>
+      <FileArtifactVersionPicker version={props.version} />
+      <ArtifactShareButton
+        epicId={props.epicId}
+        artifactId={props.artifactId}
+        appearance="text"
+      />
+    </>
   );
 }
 

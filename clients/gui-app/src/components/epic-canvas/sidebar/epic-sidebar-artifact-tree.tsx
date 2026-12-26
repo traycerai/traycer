@@ -12,8 +12,10 @@ import {
   FILE_ARTIFACT_VIEWER_ICONS,
   isCreatableArtifactKind,
   isMarkdownArtifactKind,
+  isShareableArtifactKind,
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
+import { ArtifactShareDialog } from "@/components/epic-canvas/artifact-share/artifact-share-dialog";
 import { AddNodeDropdown } from "@/components/epic-canvas/add-node-dropdown";
 import {
   ARIA_DISABLED_TRIGGER_CLASS,
@@ -50,6 +52,7 @@ import {
   type PanelVirtualRow,
 } from "@/components/task-bots/task-panel/task-panel-virtual-list";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { SidebarDialogMount } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
 import { LazySidebarTooltipWrapper } from "@/components/epic-canvas/sidebar/lazy-sidebar-hover";
 import {
   useAcknowledgedRootCreatePending,
@@ -1512,15 +1515,20 @@ function ArtifactNodeShellContent(
     onToggleSelection,
     exportArtifacts,
   } = props;
+  const [shareOpen, setShareOpen] = useState(false);
+  // The dialog lives in this row, which the list unmounts when it scrolls away.
+  useOverlayAnchorHold(shareOpen);
   const menuInput: ArtifactRowMenuInput = {
     epicId,
     nodeId,
     nodeName,
     markdown: isMarkdownArtifactKind(artifactType),
+    shareable: isShareableArtifactKind(artifactType),
     canMutate,
     renameBusy,
     exportPending: exportArtifacts.isPending,
     onExport: exportArtifacts.mutate,
+    onShare: () => setShareOpen(true),
     onStartRename,
     onPerformDelete,
   };
@@ -1612,6 +1620,16 @@ function ArtifactNodeShellContent(
           />
         ) : null}
       </SidebarReparentRowDropWrapper>
+      <SidebarDialogMount open={shareOpen}>
+        <ArtifactShareDialog
+          epicId={epicId}
+          artifactId={nodeId}
+          title={nodeName}
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          returnFocusTo={null}
+        />
+      </SidebarDialogMount>
       {renderDeleteDialog ? (
         <ArtifactRowDeleteDialog
           tabId={tabId}
