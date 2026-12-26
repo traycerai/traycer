@@ -1356,6 +1356,27 @@ describe("a bot's owner who may not change the connectors", () => {
 });
 
 describe("Add again on a bot removed in Slack", () => {
+  it("retries channels instead of offering Add again while Slack is unread", async () => {
+    const server = createServer({
+      channels: [],
+      channelsFailed: ["slack"],
+      slackApp: NONE,
+      chatServices: [slackService({ removed: true })],
+    });
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("button", { name: "Add again" })).toBeNull();
+    await screen.findByText("Couldn't load Slack.");
+    const status = opsOf(server, "chat-services.list").length;
+    server.state.channelsFailed = [];
+    server.state.channels = [DISABLED_SLACK];
+    await userEvent.setup().click(buttonNamed("Retry"));
+    await screen.findByRole("button", { name: "Add again" });
+    expect(opsOf(server, "chat-services.list")).toHaveLength(status);
+    expect(opsOf(server, "slack-app.connect")).toEqual([]);
+  });
+
   it("says why Slack refused it, in place of the removal", async () => {
     const server = createServer({
       channels: [DISABLED_SLACK],

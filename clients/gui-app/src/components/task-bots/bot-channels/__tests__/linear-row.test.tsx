@@ -707,6 +707,28 @@ describe("Linear's row", () => {
     },
   );
 
+  it("does not offer Add after Remove while Linear status is unread", async () => {
+    const { server, queryClient } = await show(ADDED, EDITABLE);
+    await screen.findByText(HANDLE);
+    server.state.chatServices = [];
+    server.state.chatServicesFailed = ["linear"];
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByRole("button", { name: "Retry" });
+    openMenu();
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Remove from Linear" }),
+    );
+    await waitFor(() => expect(screen.queryByText(HANDLE)).toBeNull());
+    expect(screen.queryByRole("button", { name: "Add to Linear" })).toBeNull();
+    expect(screen.getByText("Couldn't load Linear.")).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(
+        opsOf(server, "mentions.update").map(({ write }) => write.scopeKeys),
+      ).toEqual([[]]),
+    );
+  });
+
   it("stays removable once the bot's sandbox is gone, and offers no tile after", async () => {
     await show(ADDED, { ...EDITABLE, sandboxRemoved: true });
     await screen.findByText(HANDLE);
@@ -722,6 +744,26 @@ describe("Linear's row", () => {
 });
 
 describe("Linear's tile", () => {
+  it("skips a held Add when Linear status fails", async () => {
+    const { server, queryClient } = await show(
+      { ...ADDED, choice: REMOVED },
+      EDITABLE,
+    );
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Add to Linear" }),
+    );
+    await screen.findByText(HANDLE);
+    server.state.chatServices = [];
+    server.state.chatServicesFailed = ["linear"];
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText("Couldn't load Linear.");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(pendingFields()).toBe(""));
+    expect(opsOf(server, "mentions.update")).toEqual([]);
+    await screen.findByText("Channels:false");
+  });
+
   it("asks to connect Linear where it isn't, and sends nothing", async () => {
     const user = userEvent.setup();
     const { server } = await show(

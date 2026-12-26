@@ -1238,6 +1238,27 @@ describe("which Teams row a bot has", () => {
   });
   const sharedRow = () => screen.queryByRole("switch", { name: "Teams" });
 
+  it("retries the shared Teams mention beside the connected own app", async () => {
+    const server = teamsServer(CONNECTED, shared(true));
+    const { queryClient } = open(server);
+    await screen.findByRole("switch", { name: "Teams" });
+    await screen.findByText("@Reviewer");
+    server.state.chatMentions = [];
+    server.state.mentionsFailed = ["teams"];
+    await act(() => queryClient.invalidateQueries());
+    await vi.waitFor(() => expect(sharedRow()).toBeNull());
+    expect(screen.getByText("@Reviewer")).toBeTruthy();
+    expect(screen.getByText("Couldn't load Teams.")).toBeTruthy();
+    const own = opsOf(server, "teams-app.get").length;
+    server.state.chatMentions = shared(true).chatMentions;
+    server.state.mentionsFailed = [];
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("switch", { name: "Teams" });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(own);
+  });
+
   it("keeps the shared app's row where the server has no apps for bots", async () => {
     open(createServer({ channels: [], ...shared(false) }));
 

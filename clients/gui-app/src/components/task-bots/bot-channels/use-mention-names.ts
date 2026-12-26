@@ -3,7 +3,7 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   connectorMentionNameUpdateSchema,
@@ -122,6 +122,13 @@ export interface MentionNames {
   readonly discardProvider: (provider: MentionProvider) => void;
 }
 
+function holdsEdit(state: Names, edit: NameEdit): boolean {
+  return (
+    state.editing === edit ||
+    (state.editing === null && state.accepted.get(edit.workspace.id) === edit)
+  );
+}
+
 function retireUnread(
   state: Names,
   unread: (provider: string) => boolean,
@@ -159,6 +166,9 @@ export function useMentionNames(input: {
   if (state !== held) setHeld(state);
   const update = (fn: (current: Names) => Names) =>
     setHeld((current) => (current.stamp === stamp ? fn(current) : current));
+  // A retry can restore the same workspace, but never a retired edit.
+  const latest = useRef(state);
+  const opening = useRef<MentionWorkspace | null>(null);
   const { editing, accepted } = state;
   const edits = new Map(accepted);
   if (editing) {
@@ -268,7 +278,7 @@ export function useMentionNames(input: {
       }
       try {
         const name = await load(provider, workspace);
-        if (!verified(target)) return;
+        if (opening.current !== workspace || !verified(target)) return;
         recordName(provider, name);
         update((current) => ({
           ...current,
@@ -284,6 +294,7 @@ export function useMentionNames(input: {
           },
         }));
       } catch {
+        if (opening.current !== workspace) return;
         update((current) => ({
           ...current,
           failed: new Set(current.failed).add(workspace.id),
@@ -292,7 +303,16 @@ export function useMentionNames(input: {
     },
   });
 
+  useLayoutEffect(() => {
+    latest.current = state;
+    if (begin.isPending && input.unread(begin.variables.service.provider)) {
+      opening.current = null;
+      begin.reset();
+    }
+  });
+
   async function refuse(edit: NameEdit, reason: unknown) {
+    if (!holdsEdit(latest.current, edit)) return;
     const kind =
       reason instanceof BotConnectorSettingsError ? reason.failure.kind : null;
     let revised = edit;
@@ -306,6 +326,7 @@ export function useMentionNames(input: {
     if (kind === "stale") {
       try {
         const fresh = await load(edit.provider, edit.workspace);
+        if (!holdsEdit(latest.current, edit)) return;
         if (verified(edit)) recordName(edit.provider, fresh);
         revised = {
           ...edit,
@@ -318,6 +339,7 @@ export function useMentionNames(input: {
       }
     }
     update((current) => {
+      if (!holdsEdit(current, edit)) return current;
       const remaining = new Map(current.accepted);
       remaining.delete(edit.workspace.id);
       return {
@@ -353,16 +375,20 @@ export function useMentionNames(input: {
     }
     try {
       await sendBotConnectorRead(viewer, { op: "mention-name.check", write });
-      if (!verified(edit)) return false;
-      update((current) => ({
-        ...current,
-        editing: null,
-        accepted: new Map(current.accepted).set(edit.workspace.id, {
-          ...edit,
-          text: write.mentionName,
-          error: null,
-        }),
-      }));
+      if (latest.current.editing !== edit || !verified(edit)) return false;
+      update((current) =>
+        current.editing !== edit
+          ? current
+          : {
+              ...current,
+              editing: null,
+              accepted: new Map(current.accepted).set(edit.workspace.id, {
+                ...edit,
+                text: write.mentionName,
+                error: null,
+              }),
+            },
+      );
       return true;
     } catch (error) {
       await refuse(edit, error);
@@ -447,9 +473,13 @@ export function useMentionNames(input: {
     unavailable: invalid,
     lostTarget,
     editingService,
-    pending: begin.isPending || check.isPending,
+    pending:
+      begin.isPending || (check.isPending && check.variables === editing),
     opening: begin.isPending,
-    begin: (service, workspace) => begin.mutate({ service, workspace }),
+    begin: (service, workspace) => {
+      opening.current = workspace;
+      begin.mutate({ service, workspace });
+    },
     change: (text) =>
       update((current) =>
         current.editing

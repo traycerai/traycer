@@ -935,6 +935,12 @@ function unreadChats({ form, mentions, slack }: ChannelListProps) {
       (slackMissing &&
         (!form.slackApp.own ||
           slack.state === null ||
+          slack.state.buttons.some(
+            ({ press }) =>
+              press === "add" ||
+              press === "finish" ||
+              press === "connect_again",
+          ) ||
           form.slackApp.query.isError)));
   const teamsUnread =
     mentions.unread("teams") ||
@@ -1196,8 +1202,13 @@ function ChannelList(props: ChannelListProps): ReactNode {
    * The shared connection's row. A bot in Jira by its own name has one row
    * there, so it draws none.
    */
-  function sharedJiraRow(service: MentionService, offer: ReactNode): ReactNode {
+  function sharedJiraRow(
+    service: MentionService | undefined,
+    offer: ReactNode,
+  ): ReactNode {
     if (form.jiraApp.query.data?.state === "connected") return null;
+    if (mentions.unread("jira")) return unreadRow("jira").row;
+    if (!service?.answers) return null;
     const shared = mentionRow(service, offer);
     return shared !== null && "row" in shared ? shared.row : null;
   }
@@ -1220,7 +1231,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
       : jiraAppStands(jiraApp) || !(form.canEdit || answers);
     if (!stands && !answers) return addable("jira", locked, jiraApp.connect);
     const offer = stands || locked ? null : <OwnNameButton jiraApp={jiraApp} />;
-    const shared = answers ? sharedJiraRow(service, offer) : null;
+    const shared = sharedJiraRow(service, offer);
     return {
       provider: "jira",
       row: (
@@ -1313,7 +1324,9 @@ function ChannelList(props: ChannelListProps): ReactNode {
   function failedRows() {
     return [
       slackUnread ? unreadRow("slack") : null,
-      teamsUnread && !ownApps.some((app) => app.provider === "teams")
+      teamsUnread &&
+      (mentions.unread("teams") ||
+        !ownApps.some((app) => app.provider === "teams"))
         ? unreadRow("teams")
         : null,
       mentions.unread("github") ? unreadRow("github") : null,
