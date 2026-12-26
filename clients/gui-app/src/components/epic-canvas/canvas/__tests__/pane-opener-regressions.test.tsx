@@ -603,6 +603,7 @@ describe("PaneOpener whitespace-only root query", () => {
       "Threads",
       "Workers",
       "Worker office",
+      "Bots in 3D",
       "Files",
       "Diff",
       "Artifacts",

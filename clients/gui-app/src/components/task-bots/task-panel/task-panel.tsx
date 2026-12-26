@@ -1,5 +1,6 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { CommGraphOpenAction } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
+import { BotsDepthOpenAction } from "@/components/task-bots/bots-depth/bots-depth-open-action";
 import {
   createContext,
   use,
@@ -638,6 +639,8 @@ function PinnableTaskAction(props: {
       );
     case "workerOffice":
       return <CommGraphOpenAction surface={surface} epicId={epicId} />;
+    case "botsDepth":
+      return <BotsDepthOpenAction surface={surface} epicId={epicId} />;
     case "cleanUpWorktrees":
       return (
         <EpicSweepAction
@@ -826,6 +829,7 @@ function TaskPanelMoreMenuBody(props: {
                 }}
               />
               {pinnableRow("workerOffice")}
+              {pinnableRow("botsDepth")}
               {pinnableRow("cleanUpWorktrees")}
             </>
           ) : null}

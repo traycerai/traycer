@@ -50,6 +50,7 @@ const SCREEN_KIND_OF_TILE: Readonly<Record<TileKindId, VisibleScreenKind>> = {
   "pr-detail": "pull_request",
   simulator: "simulator",
   "comm-graph": "graph",
+  "bots-depth": "graph",
   blank: "task",
   dashboard: "other",
   "deleted-artifacts": "other",
