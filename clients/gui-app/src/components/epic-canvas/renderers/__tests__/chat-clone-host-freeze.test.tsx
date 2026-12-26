@@ -51,6 +51,10 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 
+vi.mock("@/hooks/epic/use-chat-target-attachment", () => ({
+  useChatTargetAttachment: () => null,
+}));
+
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => mocks.effectiveHostId.current,
   useDerivedEffectiveHostId: () => mocks.effectiveHostId.current,

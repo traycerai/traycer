@@ -38,8 +38,14 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { untilClockless } from "@/__tests__/until-clockless";
 import type { ComposerBodyProps } from "@/components/home/composer/composer-body";
 import type * as HostWorkspaceSelector from "@/components/home/host-workspace-selector/host-workspace-selector";
@@ -638,6 +644,198 @@ describe("ChatDraftTile New bot draft", () => {
       () => creates().length > 0 && (locks?.heldNames().length ?? 0) === 0,
     );
     expect(creates()).toHaveLength(1);
+    expect(
+      messenger.calls.some((call) => call.method === "epic.attachEnvironment"),
+    ).toBe(false);
+  });
+
+  it("attaches a personal task to the selected team's environment before creating its first bot", async () => {
+    const attach = Promise.withResolvers<{ prepared: true }>();
+    const cloudCalls: string[] = [];
+    const listEnvironments = vi
+      .spyOn(MockRunnerHost.prototype, "listEnvironments")
+      .mockImplementation(() => {
+        cloudCalls.push("listEnvironments");
+        return Promise.resolve({
+          kind: "ok",
+          list: {
+            environments: [
+              {
+                environmentId: "env-team-target",
+                ownerKind: "organization",
+                ownerId: "team-target",
+                roomId: "room-team-target",
+                label: "Team",
+                effectiveRole: "editor",
+                kind: "team",
+                hostCount: 1,
+                providerHandle: "team-target",
+              },
+            ],
+          },
+        });
+      });
+    const attachTaskEnvironment = vi
+      .spyOn(MockRunnerHost.prototype, "attachTaskEnvironment")
+      .mockImplementation((_bearer, request) => {
+        cloudCalls.push(
+          `attachTaskEnvironment:${request.taskId}:${request.environmentId}`,
+        );
+        return Promise.resolve({ kind: "ok" });
+      });
+    onTestFinished(() => {
+      listEnvironments.mockRestore();
+      attachTaskEnvironment.mockRestore();
+    });
+    const { messenger } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [remoteEntry(HOST_B, sandboxFacts("team-target"))],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("build it") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST_B, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "epic.attachEnvironment": () => attach.promise,
+        "epic.createChat": (request) => ({
+          chatId: request.chatId,
+          resolution: "created",
+        }),
+      },
+    });
+
+    await untilClockless(() => composerBody().canSubmit);
+    switchComputer(HOST_B);
+    await untilClockless(() => composerBody().canSubmit);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await untilClockless(() =>
+      messenger.calls.some(
+        (call) =>
+          call.method === "epic.attachEnvironment" ||
+          call.method === "epic.createChat",
+      ),
+    );
+    expect(
+      messenger.calls.some((call) => call.method === "epic.attachEnvironment"),
+    ).toBe(true);
+    expect(
+      messenger.calls.some((call) => call.method === "epic.createChat"),
+    ).toBe(false);
+    attach.resolve({ prepared: true });
+    await untilClockless(() =>
+      messenger.calls.some((call) => call.method === "epic.createChat"),
+    );
+    expect(
+      messenger.calls.findIndex(
+        (call) => call.method === "epic.attachEnvironment",
+      ),
+    ).toBeLessThan(
+      messenger.calls.findIndex((call) => call.method === "epic.createChat"),
+    );
+    expect(cloudCalls).toEqual([
+      "listEnvironments",
+      "attachTaskEnvironment:epic-draft-tile:env-team-target",
+    ]);
+  });
+
+  it("keeps the draft and its file when the selected team's attachment is refused", async () => {
+    vi.stubGlobal("File", NodeFile);
+    const file = await deviceFile("a.csv");
+    const { draft, messenger } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [remoteEntry(HOST_B, sandboxFacts("team-target"))],
+      rows: [],
+      prepareDraft: async (created) => {
+        await changeChatDraft(created, (current) => ({
+          ...current,
+          content: docOfDeviceFiles([file]),
+          files: [
+            {
+              hash: file.hash,
+              fileName: file.fileName,
+              mediaType: "text/plain",
+              file: new File([file.bytes], file.fileName, {
+                type: "text/plain",
+              }),
+            },
+          ],
+        }));
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST_B, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "epic.attachEnvironment": () => {
+          throw new HostRpcError({
+            code: "FORBIDDEN",
+            message: "The task owner refused this attachment.",
+            requestId: "draft-attach-refusal",
+            method: "epic.attachEnvironment",
+            fatalDetails: null,
+          });
+        },
+        "epic.createChat": (request) => ({
+          chatId: request.chatId,
+          resolution: "created",
+        }),
+      },
+    });
+
+    await untilClockless(() => composerBody().canSubmit);
+    switchComputer(HOST_B);
+    await untilClockless(() => composerBody().canSubmit);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(
+      () =>
+        messenger.calls.some(
+          (call) => call.method === "epic.attachEnvironment",
+        ) && (locks?.heldNames().length ?? 0) === 0,
+    );
+
+    expect(
+      messenger.calls.some((call) => call.method === "epic.createChat"),
+    ).toBe(false);
+    expect(
+      messenger.calls.some(
+        (call) =>
+          call.method === "drafts.findFiles" ||
+          call.method === "drafts.putBlob",
+      ),
+    ).toBe(false);
+    const savedDraft = await readChatDraft(USER, draft.id);
+    expect(savedDraft?.content).toMatchObject({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "fileAttachment",
+              attrs: {
+                hash: file.hash,
+                fileName: file.fileName,
+                mediaType: "text/plain",
+                uploadState: null,
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(savedDraft?.files).toMatchObject([
+      { hash: file.hash, fileName: file.fileName },
+    ]);
   });
 
   it("sends a message that already went out again from Retry while its agent downloads", async () => {

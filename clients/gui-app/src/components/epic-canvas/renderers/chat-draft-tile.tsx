@@ -1,3 +1,4 @@
+import { useChatTargetAttachment } from "@/hooks/epic/use-chat-target-attachment";
 import {
   useCallback,
   useEffect,
@@ -2343,6 +2344,11 @@ function DraftEditor(props: {
   });
   const supplyMessageFiles = useSupplyMessageFiles();
   const create = useEpicSendChatDraft(hostClient, userId);
+  const attachTarget = useChatTargetAttachment(
+    epicId,
+    choosesPlace(draft) ? activeHostId : null,
+    "modal",
+  );
   const takePress = useWritePress();
   const held = composerAttachmentsHoldSend(
     paste,
@@ -2448,6 +2454,10 @@ function DraftEditor(props: {
     // Heard again below, unless another window holds the draft.
     saving.catch(() => undefined);
     showAsSent(started?.chatId ?? draft.chatId);
+    const currentTarget = (targetHostId: string) =>
+      !writePressEnded(press) &&
+      hostClient?.getActiveHostId() === targetHostId &&
+      sendsAsQueueOwner(hostClient, userId);
     const submitDraft = async () => {
       await saving;
       await flushHostSwitch();
@@ -2476,17 +2486,17 @@ function DraftEditor(props: {
       const preparesWorkspace = [!current.submission, ownsWorkspace].every(
         Boolean,
       );
-      if (preparesWorkspace) {
-        if (
-          !settings.model ||
-          carriedSettingsPending ||
-          hostHold.held ||
-          !workspaceCanStart
-        ) {
-          setProblem("Check the model and task folders before sending.");
-          return;
-        }
+      if (preparesWorkspace && (!settings.model || !launchReady)) {
+        setProblem("Check the model and task folders before sending.");
+        return;
       }
+      // A refused attachment must leave a draft, without sending its files
+      // or recording a first-send attempt.
+      if (
+        attachTarget !== null &&
+        !(await attachTarget(() => currentTarget(submitHostId)))
+      )
+        return;
       const written = buildSubmittedChatJSONContent(
         current.content,
         pickerStore.getState().knownSlashCommands,
@@ -2539,11 +2549,7 @@ function DraftEditor(props: {
         onFlushError: saveFailed,
         dispatch: async (request) => {
           const targetHostId = request.hostId;
-          const currentTarget = () =>
-            !writePressEnded(press) &&
-            hostClient?.getActiveHostId() === targetHostId &&
-            sendsAsQueueOwner(hostClient, userId);
-          if (!hostClient || !currentTarget())
+          if (!hostClient || !currentTarget(targetHostId))
             throw new Error("Reconnect to this computer and retry.");
           if (!request.initialMessage)
             throw new Error("The draft has no opening message.");
@@ -2554,7 +2560,7 @@ function DraftEditor(props: {
           const content = sendableContent(resent.content, files);
           if (resent.unresolved.length > 0 || content === null)
             throw new Error("An attachment isn't available. Try again.");
-          if (!currentTarget())
+          if (!currentTarget(targetHostId))
             throw new Error(
               "Reconnect to the computer and account that started this draft.",
             );
