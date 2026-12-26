@@ -1760,23 +1760,6 @@ function telegramGateFor(
     : state.telegramWriteGate;
 }
 
-/** The holds of the requests `gateFor` does not name. */
-function otherGate(
-  state: ServerState,
-  request: BotConnectorSettingsRequest,
-): Promise<void> | null {
-  switch (request.op) {
-    case "bindings.create":
-      return state.bindingCreateGate;
-    case "chat-services.list":
-      return state.chatServicesGate;
-    case "places.list":
-      return state.placesGate;
-    default:
-      return null;
-  }
-}
-
 function gateFor(
   state: ServerState,
   request: BotConnectorSettingsRequest,
@@ -1789,6 +1772,8 @@ function gateFor(
       return state.optionsGate;
     case "bindings.create":
       return state.bindingCreateGate;
+    case "chat-services.list":
+      return state.chatServicesGate;
     case "channels.update":
       return state.channelUpdateGate;
     case "service-audience.update":
@@ -1825,10 +1810,8 @@ function appGate(
     case "teams-app.submit":
     case "teams-app.disconnect":
       return state.teamsWriteGate;
-    case "places.update":
-      return state.placeUpdateGate;
     default:
-      return otherGate(state, request);
+      return null;
   }
 }
 
