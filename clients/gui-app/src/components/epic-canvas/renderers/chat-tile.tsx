@@ -7186,8 +7186,9 @@ function useChatTileSessionViewModel(
         workerChanges ?? [],
         displayedMessages,
         foldWindow,
+        props.courierSkin,
       ),
-    [displayedMessages, foldWindow, workerChanges],
+    [displayedMessages, foldWindow, props.courierSkin, workerChanges],
   );
   // Renderer policy, like the pinned-todo pass below: a row that paints
   // nothing (`rowPaintsNothing`: the legacy auto-mode judge notice; a person's
@@ -7204,9 +7205,10 @@ function useChatTileSessionViewModel(
           displayedMessages,
           workerSkillChanges,
           foldWindow,
+          props.courierSkin,
         ),
       ),
-    [displayedMessages, foldWindow, workerSkillChanges],
+    [displayedMessages, foldWindow, props.courierSkin, workerSkillChanges],
   );
   // Reactions are paired from the chat's rows: a person's reaction is a row
   // the view never draws (it withholds it after its projection), read here as
