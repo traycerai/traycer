@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   boxOutOfFrame,
-  caretOutOfFrame,
   intoFrame,
+  isCutByFrame,
   outOfFrame,
   viewThrough,
+  wholeBoxOutOfFrame,
   type FrameView,
 } from "@traycer/protocol/host/browser/touch-frame-view";
 
@@ -71,17 +72,42 @@ describe("frames within frames", () => {
   });
 
   it.each([
-    { edge: "left", caret: { x: -50, y: 10 }, held: { x: 120, y: 240 } },
-    { edge: "right", caret: { x: 500, y: 10 }, held: { x: 400, y: 240 } },
-    // Scrolled out above or below, its foot or its head stands at the edge.
-    { edge: "top", caret: { x: 30, y: -90 }, held: { x: 150, y: 214 } },
-    { edge: "bottom", caret: { x: 30, y: 90 }, held: { x: 150, y: 280 } },
+    { edge: "left", caret: { x: -50, y: 10 }, place: { x: 70, y: 240 } },
+    { edge: "right", caret: { x: 500, y: 10 }, place: { x: 620, y: 240 } },
+    { edge: "top", caret: { x: 30, y: -90 }, place: { x: 150, y: 140 } },
+    { edge: "bottom", caret: { x: 30, y: 90 }, place: { x: 150, y: 320 } },
   ])(
-    "holds an end that is scrolled out at the $edge edge",
-    ({ caret, held }) => {
-      expect(caretOutOfFrame(BOTH, { ...caret, width: 0, height: 16 })).toEqual(
-        { ...held, width: 0, height: 16 },
-      );
+    "keeps the true place of an end scrolled out past the $edge edge, and cuts it",
+    ({ caret, place }) => {
+      const whole = wholeBoxOutOfFrame(BOTH, {
+        ...caret,
+        width: 0,
+        height: 16,
+      });
+
+      expect(whole).toEqual({ ...place, width: 0, height: 16 });
+      expect(isCutByFrame(BOTH, whole)).toBe(true);
     },
   );
+
+  it.each([
+    { edge: "left", beside: (by: number) => ({ x: 120 - by, y: 240 }) },
+    { edge: "right", beside: (by: number) => ({ x: 400 + by, y: 240 }) },
+    { edge: "top", beside: (by: number) => ({ x: 150, y: 230 - 16 - by }) },
+    { edge: "bottom", beside: (by: number) => ({ x: 150, y: 280 + by }) },
+  ])(
+    "cuts an end 2 px past the $edge edge, and not one 1 px past it",
+    ({ beside }) => {
+      const isCutAt = (by: number): boolean =>
+        isCutByFrame(BOTH, { ...beside(by), width: 0, height: 16 });
+
+      expect([isCutAt(1), isCutAt(2)]).toEqual([false, true]);
+    },
+  );
+
+  it("cuts nothing in a view with no clip", () => {
+    const far = { x: -5000, y: 5000, width: 0, height: 16 };
+
+    expect(isCutByFrame({ ...BOTH, clip: null }, far)).toBe(false);
+  });
 });
