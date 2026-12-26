@@ -4271,6 +4271,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     if (frame === null || container === null) return;
     const onWheel = (event: WheelEvent): void => {
       event.preventDefault();
+      // Under a detail panel the floor stays as it was, whatever is done on
+      // the notice above.
+      if (getComputedStyle(container).visibility === "hidden") return;
       runtime.takeManualControl();
       // Deltas arrive in the event's `deltaMode` units - a line- or page-mode
       // mouse reports a notch as 1-3, not pixels, so applying them raw moved

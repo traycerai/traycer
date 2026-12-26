@@ -442,6 +442,43 @@ test.describe("the limits of the graph's forms", () => {
   }
 });
 
+test("a wheel on the notice above a panel that covers the office leaves the floor where it is", async ({
+  page,
+}) => {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await openTile(page, { mode: "office", width: 240, height: 300, font: 16 });
+  await openPanel(page, "office");
+  const wheel = async (): Promise<void> => {
+    await page.mouse.wheel(30, 0);
+  };
+  const pinch = async (): Promise<void> => {
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -120);
+    await page.keyboard.up("Control");
+  };
+
+  await pointAt(page, await boxOf(retryButton(page)));
+  await wheel();
+  await pinch();
+  await expect(page.getByLabel("Swipe ownership")).toHaveText(
+    JSON.stringify({ back: true, forward: true }),
+  );
+  // Past the wait before a camera is kept.
+  await page.clock.runFor(2_000);
+  await expect(cameraText(page)).toHaveText("null");
+
+  await page.getByRole("button", { name: "Close details" }).click();
+  await expect(panel(page)).toHaveCount(0);
+  await pointAt(page, await boxOf(retryButton(page)));
+  await wheel();
+  const panned = await cameraAfter(page, "null");
+  const pannedText = await cameraText(page).innerText();
+  await pinch();
+
+  const zoomed = await cameraAfter(page, pannedText);
+  expect(zoomed.zoom).toBeGreaterThan(panned.zoom);
+});
+
 test.describe("the short forms' names", () => {
   const named = (page: Page) => [
     { button: modeButton(page, "office"), name: "Office" },
