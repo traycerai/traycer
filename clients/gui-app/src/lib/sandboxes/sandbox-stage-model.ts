@@ -1,7 +1,4 @@
-import type {
-  SandboxCatalogue,
-  SandboxOs,
-} from "@traycer/protocol/host/sandbox-control";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
   sandboxCreateTeams,
@@ -14,18 +11,13 @@ import {
   type StageSize,
 } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import {
-  awakeHourlyRate,
   notEnoughCreditsLine,
   teamCreditsShortLine,
-  teamPossessive,
   audienceClause,
   costLine,
-  moveClause,
   reachSentence,
-  restingStorageClause,
   shortAwakePriceLabel,
   teamAccessClause,
-  UNPRICED_AWAKE_RATE,
   unpricedCostLine,
   type SandboxConfigurationCopy,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -129,118 +121,40 @@ export function stageCreditShortfallMc(
     : Math.max(1, price.awakeMcPerHour - balanceMc);
 }
 
-/** The audience the block speaks to: a task that has or may gain readers. */
 export type StageAudience = "private" | "shared";
 
-/** What the consequences block is composed from. */
-export interface ConsequencesInput {
-  readonly os?: SandboxOs;
+export interface StagePriceInput {
   readonly configuration: StageConfiguration;
   readonly price: StagePrice | null;
   readonly needsCredits: boolean;
-  /** Ongoing billing stays visible even when the balance needs replenishing. */
-  readonly billingStarted: boolean;
-  readonly shortfallMc?: number | null;
-  /** The existing sandbox this action wakes. Its configuration pays. */
-  readonly wakingName?: string | null;
-  readonly audience: StageAudience;
-  /**
-   * A host of another configuration the task already holds, named, or
-   * `your hosts` where the reader may not learn its name; `null` when the
-   * task holds none.
-   */
-  readonly reachHost: string | null;
-  /** The computer whose settings have not moved, or `null`. */
-  readonly unmovedComputer: string | null;
+  readonly shortfallMc: number | null;
 }
 
-export type ConsequenceClauseKind =
-  | "price"
-  | "audience"
-  | "reach"
-  | "team"
-  | "resting-storage"
-  | "move";
-
-export interface ConsequenceClause {
-  readonly kind: ConsequenceClauseKind;
-  readonly text: string;
-}
-
-/** The price clause, never collapsed: a price is not a disclosure. */
-export function priceClause(input: ConsequencesInput): ConsequenceClause {
+export function priceClause(input: StagePriceInput): string {
   const copy = stageConfigurationCopy(input.configuration);
-  if (input.wakingName && copy.kind === "team") {
-    const payer =
-      input.needsCredits && !input.billingStarted
-        ? teamCreditsShortLine(copy.teamName, input.shortfallMc ?? null)
-        : `Waking ${input.wakingName} uses ${teamPossessive(copy.teamName)} credits.`;
-    const price = input.price;
-    const rate =
-      price === null
-        ? UNPRICED_AWAKE_RATE
-        : `${price.exact ? "" : "from "}${awakeHourlyRate(price.awakeMcPerHour, price.offer)} while awake`;
-    return { kind: "price", text: `${payer} ${rate}.` };
+  if (input.needsCredits) {
+    return copy.kind === "team"
+      ? teamCreditsShortLine(copy.teamName, input.shortfallMc)
+      : notEnoughCreditsLine(input.shortfallMc);
   }
-  if (input.needsCredits && !input.billingStarted) {
-    return {
-      kind: "price",
-      text:
-        copy.kind === "team"
-          ? teamCreditsShortLine(copy.teamName, input.shortfallMc ?? null)
-          : notEnoughCreditsLine(input.shortfallMc ?? null),
-    };
-  }
-  if (input.price === null) {
-    return { kind: "price", text: unpricedCostLine(copy) };
-  }
+  if (input.price === null) return unpricedCostLine(copy);
   const line = costLine(input.price.awakeMcPerHour, input.price.offer, copy);
-  return { kind: "price", text: input.price.exact ? line : `from ${line}` };
+  return input.price.exact ? line : `from ${line}`;
 }
 
-/**
- * Every clause the block shows in full, in order: the price
- * always, with its funding context; the audience when the task has or may
- * gain readers; the reach when it holds a host of another configuration;
- * team access and resting storage on a team; the move clause on an unmoved
- * computer.
- */
-export function consequenceClauses(
-  input: ConsequencesInput,
-): readonly ConsequenceClause[] {
-  const copy = stageConfigurationCopy(input.configuration);
-  const clauses: ConsequenceClause[] = [priceClause(input)];
-  if (input.audience === "shared") {
-    clauses.push({ kind: "audience", text: audienceClause(copy) });
-  }
-  if (input.reachHost !== null) {
-    clauses.push({ kind: "reach", text: reachSentence(input.reachHost) });
-  }
-  if (copy.kind === "team") {
-    clauses.push(
-      { kind: "team", text: teamAccessClause(copy.teamName) },
-      { kind: "resting-storage", text: restingStorageClause() },
-    );
-  }
-  if (input.unmovedComputer !== null) {
-    clauses.push({ kind: "move", text: moveClause(input.unmovedComputer) });
-  }
-  return clauses;
+export interface ShapeSheetContext {
+  readonly audience: StageAudience;
+  readonly reachHost: string | null;
 }
 
-/**
- * The context a full render is recorded under: the configuration, the
- * audience category and the wording version. An unchanged repeat of all
- * three collapses the block to its price.
- */
-export function consequencesShownSubject(
+export function shapeDisclosures(
   configuration: StageConfiguration,
-  audience: StageAudience,
-  wordingVersion: number,
-): string {
-  return [
-    stageConfigurationKey(configuration),
-    audience,
-    String(wordingVersion),
-  ].join("\u0000");
+  context: ShapeSheetContext,
+): string[] {
+  const copy = stageConfigurationCopy(configuration);
+  const lines: string[] = [];
+  if (copy.kind === "team") lines.push(teamAccessClause(copy.teamName));
+  if (context.audience === "shared") lines.push(audienceClause(copy));
+  if (context.reachHost !== null) lines.push(reachSentence(context.reachHost));
+  return lines;
 }
