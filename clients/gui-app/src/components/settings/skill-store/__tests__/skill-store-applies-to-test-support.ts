@@ -8,39 +8,92 @@ import {
   PERSONAL_PLACE,
   SkillStoreShell,
   appliesToButton,
-  botRow,
   environmentRow,
   findListRow,
   listedSkill,
   minutesAgo,
+  taskBotRow,
   taskRow,
   type ListedSkill,
   type Place,
+  type PlaceRow,
 } from "./skill-store-test-support";
 
 export const TYPING_PAUSE_MS = 200;
 
+/** What a task or bot this person cannot open says of itself. */
+export const CANNOT_OPEN = "You can't open it";
+
+export const ROADMAP = {
+  kind: "factory",
+  taskId: "task-roadmap",
+  name: "Roadmap",
+} satisfies Place;
+
+export const PLANNER = {
+  kind: "bot",
+  taskId: "task-roadmap",
+  taskName: "Roadmap",
+  chatId: "chat-planner",
+  name: "Planner",
+} satisfies Place;
+
 export const REVIEW_BOT = {
   kind: "bot",
   taskId: "task-review",
+  taskName: "Code review",
   chatId: "chat-review",
   name: "Review bot",
+} satisfies Place;
+
+export const RELEASE_BOT = {
+  kind: "bot",
+  taskId: "task-release",
+  taskName: "Release 2.1",
+  chatId: "chat-release",
+  name: "Release bot",
 } satisfies Place;
 
 export function setupUser(): UserEvent {
   return userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
 }
 
-function teamPlaces() {
+/** A bot's row in the team's search, with its task by name. */
+export function acmeBotRow(bot: typeof PLANNER): PlaceRow {
+  return taskBotRow({
+    taskId: bot.taskId,
+    taskName: bot.taskName,
+    chatId: bot.chatId,
+    name: bot.name,
+    appearance: null,
+    environment: ACME_PLACE,
+  });
+}
+
+/** The search's answer: each of the team's tasks with its bot, and one task of Personal's. */
+function teamPlaces(): PlaceRow[] {
   return [
     environmentRow(ACME_PLACE),
     environmentRow(PERSONAL_PLACE),
-    taskRow("task-roadmap", "Roadmap", ACME_PLACE),
-    botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
-    botRow("task-review", "chat-review", "Review bot", ACME_PLACE),
+    taskRow(ROADMAP.taskId, ROADMAP.name, ACME_PLACE),
+    acmeBotRow(PLANNER),
+    taskRow(RELEASE_BOT.taskId, RELEASE_BOT.taskName, ACME_PLACE),
+    acmeBotRow(RELEASE_BOT),
+    taskRow(REVIEW_BOT.taskId, REVIEW_BOT.taskName, ACME_PLACE),
+    acmeBotRow(REVIEW_BOT),
     taskRow("task-journal", "Journal", PERSONAL_PLACE),
   ];
 }
+
+/** Every row of {@link teamPlaces} as the team's picker lists them, none ticked. */
+export const EVERY_ROW = [
+  "[ ] Roadmap",
+  "[ ] Planner",
+  "[ ] Release 2.1",
+  "[ ] Release bot",
+  "[ ] Code review",
+  "[ ] Review bot",
+];
 
 export function teamSkill(
   fields: Partial<ListedSkill> & { readonly skillId: string },
@@ -78,16 +131,48 @@ export async function openSkillAndPanel(
   return screen.findByRole("dialog", { name: PICKER_NAME });
 }
 
-/** The panel's tasks and bots from the top down, each with its box; a task that is only named over its bots without one. */
-export function rowsIn(panel: HTMLElement): readonly string[] {
+/** The values of the choices the picker offers, from the top down. */
+export function choicesOf(panel: HTMLElement): readonly (string | null)[] {
   return within(panel)
+    .getAllByRole("radio")
+    .map((radio) => radio.getAttribute("value"));
+}
+
+/** The values of the choices that are picked. */
+export function pickedChoices(panel: HTMLElement): readonly (string | null)[] {
+  return within(panel)
+    .getAllByRole("radio", { checked: true })
+    .map((radio) => radio.getAttribute("value"));
+}
+
+/**
+ * The tasks and bots under `inside` from the top down, each by its box, ticked
+ * or not, and "locked" where it cannot be pressed; a task that is only named
+ * over its bots by that name.
+ */
+export function rowsIn(inside: HTMLElement): readonly string[] {
+  return within(inside)
     .queryAllByRole("listitem")
     .map((row) => {
       const box = within(row).queryByRole("checkbox");
       if (box === null) return row.textContent;
-      const ticked = box.getAttribute("aria-checked") === "true";
-      return `${ticked ? "[x]" : "[ ]"} ${row.textContent}`;
+      const tick = box.getAttribute("aria-checked") === "true" ? "[x]" : "[ ]";
+      const locked = box.hasAttribute("disabled") ? ", locked" : "";
+      return `${tick} ${box.getAttribute("aria-label")}${locked}`;
     });
+}
+
+/** The count of what was picked, beside Apply. */
+export function chosenCount(panel: HTMLElement): string {
+  return within(panel).getByText(/^\d+ chosen$/).textContent;
+}
+
+/** The panel's line saying who loses the skill; null where it has none. */
+export function lossLine(panel: HTMLElement): string | null {
+  return (
+    within(panel).queryByText(/ lose it\.|loses it\.|^Removed from /)
+      ?.textContent ?? null
+  );
 }
 
 /** What scrolls in the panel: the element around its lists. */

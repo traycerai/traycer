@@ -18,6 +18,7 @@ import {
   unmountSkillsPage,
   type Place,
   PICKER_NAME,
+  whoChoice,
 } from "./skill-store-test-support";
 import {
   box,
@@ -112,6 +113,7 @@ async function pressInAppliesTo(
     }),
   );
   const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
+  await user.click(whoChoice(panel, "only"));
   for (const name of boxes)
     await user.click(await within(panel).findByRole("checkbox", { name }));
   await user.click(within(panel).getByRole("button", { name: "Apply" }));

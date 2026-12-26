@@ -32,6 +32,7 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
 import { WHO_GETS_IT } from "@/lib/skill-store/skill-store-words";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import {
@@ -1364,6 +1365,21 @@ export const RESTORE_NAME = "Restore";
 
 /** What the picker is called, and Add skill's field that opens it. */
 export const PICKER_NAME = "Who gets it";
+
+/**
+ * The picker's choice of who gets a skill that stands for `kind`, taken by its
+ * value, so that a case holds when the choices are worded anew.
+ */
+export function whoChoice(
+  panel: HTMLElement,
+  kind: AppliesTo["kind"],
+): HTMLElement {
+  const found = within(panel)
+    .getAllByRole("radio")
+    .find((radio) => radio.getAttribute("value") === kind);
+  if (found === undefined) throw new Error(`the picker offers no ${kind}`);
+  return found;
+}
 
 /** The name of an opened skill's button that says who gets it, whatever it says. */
 export function whoGetsItButtonName(): RegExp {
