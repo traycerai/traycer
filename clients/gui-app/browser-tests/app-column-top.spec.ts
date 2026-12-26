@@ -537,11 +537,11 @@ test("side tabs in a browser window start the content at the top, and nothing co
   expect(drags).toBe(0);
 });
 
-// The task list's controls: back, forward, the bell, History and "Hide the
-// task list" last, at the end of one row; at the largest type size in the
-// narrowest list the arrows take a line of their own. Under a macOS title band
-// the band keeps its height and is never narrower than 314px, with 24px left
-// to drag by.
+// The task list's controls in one row: back and forward at its start, then the
+// bell, History and "Hide the task list" last, at its end; at the largest type
+// size in the narrowest list the arrows take a line of their own, above. Under
+// a macOS title band the band keeps its height and is never narrower than
+// 314px, with 24px left to drag by.
 //
 // Pictures: each case attaches the task list's top.
 // TASK_LIST_TOP_SHOTS_DIR=<dir> also writes them into <dir>.
@@ -930,9 +930,20 @@ for (const topCase of TOP_CASES) {
           expect(box.y).toBeGreaterThanOrEqual(band.y);
           expect(box.y + box.height).toBeLessThanOrEqual(band.y + band.height);
         }
-        expect(await effectiveAppRegionOf(controls.back)).toBe("no-drag");
-        expect(await effectiveAppRegionOf(controls.bell)).toBe("no-drag");
-        expect(await effectiveAppRegionOf(controls.history)).toBe("no-drag");
+        for (const control of [
+          controls.back,
+          controls.forward,
+          controls.bell,
+          controls.history,
+          controls.toggle,
+        ]) {
+          expect(await effectiveAppRegionOf(control)).toBe("no-drag");
+        }
+        expect(
+          await effectiveAppRegionOf(
+            page.getByTestId("side-strip-title-band-gap"),
+          ),
+        ).toBe("drag");
         expect(
           (await boxOf(page.getByTestId("side-strip-title-band-gap"))).width,
         ).toBeGreaterThanOrEqual(TITLE_BAND_MIN_DRAG_PX);
@@ -1140,11 +1151,16 @@ for (const placement of ["left", "right"]) {
         true,
       );
     }
-    // At the end of its line: the end group's right edge meets the row's.
-    const end = await boxOf(page.getByTestId("side-strip-list-controls-end"));
-    expect(
-      Math.abs(end.x + end.width - (toggle.x + toggle.width)),
-    ).toBeLessThan(1.5);
+    // The arrows' own line is above the others and starts the row; the toggle
+    // ends the line below.
+    const content = await contentEdges(
+      page.getByTestId("side-strip-list-controls"),
+    );
+    expect(overlapVertically(back, forward)).toBe(true);
+    expect(back.x + back.width).toBeLessThanOrEqual(forward.x);
+    expect(forward.y + forward.height).toBeLessThanOrEqual(toggle.y);
+    expect(Math.abs(back.x - content.start)).toBeLessThan(1);
+    expect(Math.abs(toggle.x + toggle.width - content.end)).toBeLessThan(1);
   });
 }
 

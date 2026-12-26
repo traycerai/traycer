@@ -314,10 +314,7 @@ function ListControls({ toggle }: { readonly toggle: ReactNode }): ReactNode {
   return (
     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 [-webkit-app-region:no-drag]">
       <HistoryNavButtons />
-      <div
-        data-testid="side-strip-list-controls-end"
-        className="ml-auto flex shrink-0 items-center gap-1"
-      >
+      <div className="ms-auto flex shrink-0 items-center gap-1">
         <BellAndHistory />
         {toggle}
       </div>
@@ -354,9 +351,7 @@ function TitleBandListControls({
       data-testid="side-strip-title-band-controls"
       className="flex min-w-0 flex-1 items-center gap-1"
     >
-      <div className="flex shrink-0">
-        <HistoryNavButtons />
-      </div>
+      <HistoryNavButtons />
       <div
         aria-hidden
         data-testid="side-strip-title-band-gap"
