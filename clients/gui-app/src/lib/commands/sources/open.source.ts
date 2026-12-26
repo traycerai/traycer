@@ -6,11 +6,10 @@
  * `openTileIntoTargetGroup`.
  *
  * The visual root layout (Conversations, Workspace, Tools) is defined once by
- * stable item IDs in `OPENER_ROOT_GROUPS`, including both direct leaves
- * (`open:comm-graph` and `open:deleted-artifacts`).
+ * stable item IDs in `OPENER_ROOT_GROUPS`, including the direct leaves
+ * (`open:bots-depth`, `open:comm-graph` and `open:deleted-artifacts`).
  */
 import {
-  useAgentsOpenerItems,
   useBotsOpenerItems,
   useThreadsOpenerItems,
 } from "@/lib/commands/sources/open/agents-subpage";
@@ -54,9 +53,8 @@ export const OPENER_ROOT_GROUPS: ReadonlyArray<OpenerRootGroup> = [
     itemIds: [
       "open:category:bots",
       "open:category:threads",
-      "open:category:agents",
-      "open:comm-graph",
       "open:bots-depth",
+      "open:comm-graph",
     ],
   },
   {
@@ -93,14 +91,6 @@ const OPENER_CATEGORIES: ReadonlyArray<OpenerCategory> = [
     title: "Threads",
     keywords: ["thread", "threads", "chat", "chats"],
     useItems: useThreadsOpenerItems,
-  },
-  {
-    // Stable id `open:category:agents` / `open:agents` kept for Workers;
-    // `agent`/`agents`/`chat`/`chats` stay as synonyms.
-    id: "agents",
-    title: "Workers",
-    keywords: ["worker", "workers", "agent", "agents", "chat", "chats"],
-    useItems: useAgentsOpenerItems,
   },
   {
     id: "files",
@@ -217,8 +207,8 @@ export const openSource: CommandSource = {
     // slot yet still shows, after the slotted ones.
     return orderOpenerRootItems([
       ...CATEGORY_ENTRY_BY_ID.values(),
-      commGraphOpenerItem(ctx),
       botsDepthOpenerItem(ctx),
+      commGraphOpenerItem(ctx),
     ]);
   },
 };
