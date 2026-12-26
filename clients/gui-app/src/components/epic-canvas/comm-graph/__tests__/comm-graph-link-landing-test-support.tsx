@@ -358,19 +358,20 @@ export function mountGraphCanvas() {
     await advanceLegendListTime(0);
   }
 
-  /** A live window of the chat holding `rows`, in that order. */
-  function deliverRows(
+  /** A live window of `ownerUserId`'s chat holding `rows`, in that order. */
+  function deliverOwnersRows(
+    ownerUserId: string,
     callbacks: ChatStreamCallbacks,
     rows: ReadonlyArray<{
       readonly messageId: string;
       readonly text: string;
     }>,
   ): void {
-    const frame = poolWindowSnapshot("u-1", "", OWNER_NODE.hostId);
+    const frame = poolWindowSnapshot(ownerUserId, "", OWNER_NODE.hostId);
     const messages = rows.map((row, index): OpenMessage => ({
       role: "user",
       messageId: row.messageId,
-      sender: { type: "user", userId: "u-1" },
+      sender: { type: "user", userId: ownerUserId },
       message: {
         kind: "user",
         content: {
@@ -400,6 +401,17 @@ export function mountGraphCanvas() {
       callbacks.onWindowedSnapshot(snapshot);
       callbacks.onSkeletonChunk(poolWindowSkeleton(snapshot));
     });
+  }
+
+  /** The same of the signed-in person's chat. */
+  function deliverRows(
+    callbacks: ChatStreamCallbacks,
+    rows: ReadonlyArray<{
+      readonly messageId: string;
+      readonly text: string;
+    }>,
+  ): void {
+    deliverOwnersRows("u-1", callbacks, rows);
   }
 
   function canvasState(): EpicCanvasState {
@@ -483,6 +495,7 @@ export function mountGraphCanvas() {
     canvas,
     AGENT,
     canvasState,
+    deliverOwnersRows,
     deliverRows,
     frontTab,
     frontTile,

@@ -32,6 +32,8 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -101,13 +103,26 @@ function placeOfTarget(
   }
 }
 
-/** The owner a live chat tab of the task names, or `null` when it names none. */
-function tabOwner(epicId: string, instanceId: string): string | null {
+/**
+ * The owner of a live chat tab of the task as far as it is known, or `null`:
+ * the one whose chat the tab shows, else the one it names, else the one its
+ * open waits for. What it shows comes first, since the task can put its own
+ * owner's name on a tab that shows another person's chat.
+ */
+function knownTabOwner(epicId: string, instanceId: string): string | null {
   const { canvasByTabId, resolveTabIdForEpic } = useEpicCanvasStore.getState();
   const tabId = resolveTabIdForEpic(epicId);
   if (tabId === null) return null;
   const tile = canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
-  return tile?.type === "chat" ? (tile.ownerUserId ?? null) : null;
+  if (tile?.type !== "chat") return null;
+  const { ownerUserId } = tile;
+  const address = { epicId, chatId: tile.id, hostId: tile.hostId };
+  return (
+    readChatTileSurfaceOwner({ ...address, instanceId, ownerUserId }) ??
+    ownerUserId ??
+    readChatOpenExpectation(address)?.expected.ownerUserId ??
+    null
+  );
 }
 
 export function useCommGraphJump(
@@ -158,11 +173,11 @@ export function useCommGraphJump(
       }
       // People's chats can share an id on one computer, and a chat that names
       // no owner opens on any tab there. Another person's tab is not moved.
-      const shownOwner = tabOwner(epicId, placement.instanceId);
+      const tabOwner = knownTabOwner(epicId, placement.instanceId);
       if (
-        shownOwner !== null &&
+        tabOwner !== null &&
         ownerUserId !== null &&
-        shownOwner !== ownerUserId
+        tabOwner !== ownerUserId
       ) {
         return;
       }

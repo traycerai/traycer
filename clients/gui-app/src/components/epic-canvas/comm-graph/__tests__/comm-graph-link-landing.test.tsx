@@ -14,7 +14,7 @@ import {
   tileOf,
   watchHighlights,
 } from "./comm-graph-link-landing-test-support";
-import { useGraph } from "./comm-graph-link-landing-graph";
+import { SENDER_ID, useGraph } from "./comm-graph-link-landing-graph";
 
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -22,14 +22,24 @@ import {
   advanceLegendListTime,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  __resetChatOpenExpectationsForTests,
+  chatPlacementAuthority,
+  installChatOpenExpectation,
+  placeChatOpenTile,
+  readChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
+import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { chatListRow } from "@/lib/registries/test-support/record-list-rows";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 
 describe("which tab a graph link moves", () => {
   const graph = mountGraphCanvas();
   const { canvas } = graph;
-  const { OWNER_NODE, TASK_ID } = canvas;
+  const { OWNER_NODE, TAB_ID, TASK_ID } = canvas;
 
   it.each(["agent", "pair"] as const)(
     "lands in the chat's tab from a row of the %s panel",
@@ -154,40 +164,40 @@ describe("which tab a graph link moves", () => {
     );
   });
 
+  const others = {
+    ...OWNER_NODE,
+    ownerUserId: "u-2",
+    instanceId: "others-tab",
+  };
+
+  /** The task holds the chat as its owner's, and its creation from `hostId`. */
+  function recordOwnersChat(hostId: string): void {
+    act(() => {
+      canvas.session.store.getState().applyChatRecords(
+        [
+          {
+            ...chatListRow(OWNER_NODE.id, OWNER_NODE.name, 1),
+            ownerUserId: "u-1",
+            originHostId: OWNER_NODE.hostId,
+          },
+        ],
+        null,
+      );
+    });
+    act(() => useGraph.setState({ events: [{ ...created(1), hostId }] }));
+  }
+
   describe.each([
     { created: "another computer", hostId: "host-origin" },
     { created: "the chat's computer", hostId: OWNER_NODE.hostId },
   ])("with the creation recorded on $created", ({ hostId }) => {
-    const others = {
-      ...OWNER_NODE,
-      ownerUserId: "u-2",
-      instanceId: "others-tab",
-    };
-
-    /** The task holds the chat as its owner's, and its creation from `hostId`. */
-    function recordOwnersChat(): void {
-      canvas.createCanvasAuthority("ready");
-      act(() => {
-        canvas.session.store.getState().applyChatRecords(
-          [
-            {
-              ...chatListRow(OWNER_NODE.id, OWNER_NODE.name, 1),
-              ownerUserId: "u-1",
-              originHostId: OWNER_NODE.hostId,
-            },
-          ],
-          null,
-        );
-      });
-      useGraph.setState({ events: [{ ...created(1), hostId }] });
-    }
-
     it("moves nothing in another owner's tab, the only one on the chat", async () => {
-      recordOwnersChat();
+      canvas.createCanvasAuthority("ready");
+      recordOwnersChat(hostId);
       canvas.openCanvasChat(others);
       await graph.renderTask();
       await canvas.waitForCanvasHandle(others, "owner");
-      graph.deliverRows(canvas.canvasStreamCallbacks[0], [
+      graph.deliverOwnersRows("u-2", canvas.canvasStreamCallbacks[0], [
         FIRST_ROW,
         SECOND_ROW,
       ]);
@@ -202,7 +212,8 @@ describe("which tab a graph link moves", () => {
     });
 
     it("lands in the owner's own tab beside another owner's", async () => {
-      recordOwnersChat();
+      canvas.createCanvasAuthority("ready");
+      recordOwnersChat(hostId);
       const own = { ...OWNER_NODE, ownerUserId: "u-1", instanceId: "own-tab" };
       graph.openSideBySide(own, others);
       await graph.renderTask();
@@ -218,6 +229,173 @@ describe("which tab a graph link moves", () => {
       expect(graph.frontTab()).toBe(own.instanceId);
       await expectHighlighted(own.instanceId, FIRST_ROW.text);
       expect(highlightedIn(others.instanceId)).toBeNull();
+    });
+  });
+
+  describe("with a tab at the chat's address that may be another owner's", () => {
+    const address = {
+      epicId: TASK_ID,
+      chatId: OWNER_NODE.id,
+      hostId: OWNER_NODE.hostId,
+    };
+    const unnamed = { ...others, ownerUserId: undefined };
+    /** A tab on another chat, in front until the link is pressed. */
+    const elsewhere = {
+      ...OWNER_NODE,
+      id: SENDER_ID,
+      instanceId: "elsewhere-tab",
+    };
+
+    function openPlainly(): EpicCanvasTileRef {
+      canvas.openCanvasChat(unnamed);
+      return graph.frontTile();
+    }
+
+    function openByName(): EpicCanvasTileRef {
+      canvas.openCanvasChat(others);
+      return graph.frontTile();
+    }
+
+    /**
+     * Opens the tab as a link to `u-2`'s agent does: their name is held for
+     * the address, and the tab placed for it names nobody.
+     */
+    function openByAddress(): EpicCanvasTileRef {
+      const expected = { ownerUserId: "u-2", publicId: null };
+      const filing = installChatOpenExpectation(address, expected, "Fork");
+      if (filing.kind !== "filed") throw new Error("expected a fresh filing");
+      onTestFinished(() => act(__resetChatOpenExpectationsForTests));
+      const store = useEpicCanvasStore.getState();
+      store.ensureEmptyPaneInTab(TAB_ID);
+      const paneId = graph.canvasState().activePaneId;
+      if (paneId === null) throw new Error("expected a pane in front");
+      placeChatOpenTile(filing, () =>
+        store.placeTileInPaneFromSource(TAB_ID, paneId, unnamed, {
+          mode: "permanent",
+          index: null,
+          source: "direct_ui",
+          authority: chatPlacementAuthority({
+            address,
+            token: filing.token,
+            ownerUserId: expected.ownerUserId,
+            focusOnly: false,
+            checkDestination: () => true,
+          }),
+        }),
+      );
+      return graph.frontTile();
+    }
+
+    async function showOthersRows(tab: EpicCanvasTileRef): Promise<void> {
+      await canvas.waitForCanvasHandle(tab, "owner");
+      for (const callbacks of canvas.canvasStreamCallbacks) {
+        graph.deliverOwnersRows("u-2", callbacks, [FIRST_ROW, SECOND_ROW]);
+      }
+      await shownIn(tab.instanceId, FIRST_ROW.text);
+    }
+
+    /** Whose tab it is, by each place that can say so. */
+    function ownersKnown(instanceId: string) {
+      const tile = graph.canvasState().tilesByInstanceId[instanceId];
+      if (tile?.type !== "chat") throw new Error("expected a chat tab");
+      return {
+        named: tile.ownerUserId ?? null,
+        shown: readChatTileSurfaceOwner({
+          ...address,
+          instanceId,
+          ownerUserId: tile.ownerUserId,
+        }),
+        awaited: readChatOpenExpectation(address)?.expected.ownerUserId ?? null,
+      };
+    }
+
+    it.each([
+      {
+        opened: "by its owner's address",
+        open: openByAddress,
+        known: { named: null, shown: "u-2", awaited: "u-2" },
+      },
+      {
+        // The task's record of the chat puts its own owner's name on the tab.
+        opened: "before the task named the chat's owner",
+        open: openPlainly,
+        known: { named: "u-1", shown: "u-2", awaited: null },
+      },
+    ])("moves nothing in the tab, opened $opened", async ({ open, known }) => {
+      canvas.createCanvasAuthority("ready");
+      const tab = open();
+      const paneId = graph.canvasState().activePaneId;
+      if (paneId === null) throw new Error("expected a pane in front");
+      useEpicCanvasStore
+        .getState()
+        .splitPaneWithNode(TAB_ID, paneId, "right", elsewhere);
+      await graph.renderTask();
+      await showOthersRows(tab);
+      recordOwnersChat("host-origin");
+      await advanceLegendListTime(0);
+      expect(ownersKnown(tab.instanceId)).toEqual(known);
+      expect(graph.frontTab()).toBe(elsewhere.instanceId);
+      const highlights = watchHighlights();
+
+      await follow(START_LINK);
+      await settleLegendList();
+
+      expect(graph.frontTab()).toBe(tab.instanceId);
+      expect(highlights).toEqual([]);
+    });
+
+    it.each([
+      {
+        opened: "by its owner's address",
+        open: openByAddress,
+        known: { named: null, shown: null, awaited: "u-2" },
+      },
+      {
+        opened: "under its owner's name",
+        open: openByName,
+        known: { named: "u-2", shown: null, awaited: null },
+      },
+    ])(
+      "moves nothing in the tab, opened $opened and not shown yet",
+      async ({ open, known }) => {
+        canvas.createCanvasAuthority("ready");
+        const tab = open();
+        canvas.openCanvasChat(elsewhere);
+        recordOwnersChat("host-origin");
+        await graph.renderTask();
+        expect(ownersKnown(tab.instanceId)).toEqual(known);
+        expect(graph.frontTab()).toBe(elsewhere.instanceId);
+        const highlights = watchHighlights();
+
+        await follow(START_LINK);
+        expect(graph.frontTab()).toBe(tab.instanceId);
+        await showOthersRows(tab);
+        await settleLegendList();
+
+        expect(highlights).toEqual([]);
+      },
+    );
+
+    it("lands in a tab under another owner's name that shows the owner's chat", async () => {
+      canvas.createCanvasAuthority("ready");
+      recordOwnersChat("host-origin");
+      const tab = openByName();
+      await graph.renderTask();
+      await canvas.waitForCanvasHandle(tab, "owner");
+      graph.deliverRows(canvas.canvasStreamCallbacks[0], [
+        FIRST_ROW,
+        SECOND_ROW,
+      ]);
+      await shownIn(tab.instanceId, FIRST_ROW.text);
+      expect(ownersKnown(tab.instanceId)).toEqual({
+        named: "u-2",
+        shown: "u-1",
+        awaited: null,
+      });
+
+      await follow(START_LINK);
+
+      await expectHighlighted(tab.instanceId, FIRST_ROW.text);
     });
   });
 
