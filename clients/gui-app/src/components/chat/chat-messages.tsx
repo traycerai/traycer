@@ -3795,22 +3795,36 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   const screenOwner =
     transcriptWindow?.screenScope ?? onVisibleOrdinalRangeChange;
+  const [movedReader, setMovedReader] = useState<{
+    token: object;
+    key: string;
+  } | null>(null);
+  const movingInPicture = useRef(false);
   const heldScreen = useMemo(
     () =>
       heldPresentation({
         owner: screenOwner,
+        movedReader,
         identity,
         window: transcriptWindow,
         rows: projectedRows,
         rendered: renderedMessages,
         height: window.innerHeight,
       }),
-    [screenOwner, identity, transcriptWindow, projectedRows, renderedMessages],
+    [
+      screenOwner,
+      identity,
+      transcriptWindow,
+      projectedRows,
+      renderedMessages,
+      movedReader,
+    ],
   );
   const chatRows = heldScreen?.rows ?? projectedRows;
   const heldScreenRef = useRef(heldScreen);
   useInsertionEffect(() => {
     heldScreenRef.current = heldScreen;
+    if (!heldScreen) movingInPicture.current = false;
   }, [heldScreen]);
   if (
     projectBotRows &&
@@ -3975,31 +3989,38 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (budget === null) return WHOLE_TRANSCRIPT_SLICE;
     const heightOf = (index: number): number =>
       estimatedTranscriptRowHeight(
-        chatRows[index],
+        projectedRows[index],
         rowSkeleton,
         rowHeightMemory,
       );
     if (opensOnFold) {
-      return seatTranscriptRowSliceAround(chatRows, 0, heightOf, budget);
+      return seatTranscriptRowSliceAround(projectedRows, 0, heightOf, budget);
     }
     const anchorIndex =
       restoredTabState.mode === "free-scrolling" &&
       restoredTabState.anchorMessageId !== null
-        ? chatRows.findIndex(
+        ? projectedRows.findIndex(
             (row) => row.key === restoredTabState.anchorMessageId,
           )
         : -1;
     return anchorIndex === -1
-      ? seatTranscriptRowSliceAtTail(chatRows, heightOf, budget)
-      : seatTranscriptRowSliceAround(chatRows, anchorIndex, heightOf, budget);
+      ? seatTranscriptRowSliceAtTail(projectedRows, heightOf, budget)
+      : seatTranscriptRowSliceAround(
+          projectedRows,
+          anchorIndex,
+          heightOf,
+          budget,
+        );
   });
   const resolvedRowSlice = useMemo(() => {
-    const slice = resolveTranscriptRowSlice(chatRows, rowSlice);
-    if (!heldScreen) return slice;
+    if (!heldScreen) return resolveTranscriptRowSlice(chatRows, rowSlice);
+    // The bounded picture already contains exactly the rows to render.
+    // The saved slice edges belong only to the full replacement.
     return {
-      ...slice,
-      touchesHead: slice.touchesHead && heldScreen.atStart,
-      touchesTail: slice.touchesTail && heldScreen.atEnd,
+      start: 0,
+      end: chatRows.length,
+      touchesHead: heldScreen.atStart,
+      touchesTail: heldScreen.atEnd,
     };
   }, [chatRows, rowSlice, heldScreen]);
   // The rows the list renders. Every list index below is an index into this.
@@ -4673,6 +4694,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // re-seat's navigation runs: it is the newer intent, and any superseded or
   // gesture-cancelled continuation runs its `onCancel` hook.
   const afterRowSliceCommitRef = useRef<{
+    readonly end?: "head" | "tail";
+    readonly targetRow?: string;
     readonly run: () => void;
     readonly onCancel: (() => void) | null;
   } | null>(null);
@@ -4737,6 +4760,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       then: () => void,
       onCancel: (() => void) | null,
     ): "revealing" | "blocked" | "unchanged" => {
+      if (
+        heldScreenRef.current &&
+        !chatRowsRef.current.some((row) => row.key === rowKey)
+      ) {
+        cancelPendingRowSliceCommit();
+        afterRowSliceCommitRef.current = {
+          targetRow: rowKey,
+          run: then,
+          onCancel,
+        };
+        return "revealing";
+      }
       const budget = readRowSliceBudget();
       if (budget === null) return "unchanged";
       const rows = chatRowsRef.current;
@@ -4766,7 +4801,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       reseatRowSlice(constrained, { run: then, onCancel });
       return "revealing";
     },
-    [readRowSliceBudget, readRowSliceHeights, reseatRowSlice],
+    [
+      readRowSliceBudget,
+      readRowSliceHeights,
+      reseatRowSlice,
+      cancelPendingRowSliceCommit,
+    ],
   );
   const placements = useMemo(
     () =>
@@ -4890,7 +4930,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       if (heldScreenRef.current) {
         cancelPendingRowSliceCommit();
-        afterRowSliceCommitRef.current = { run: then, onCancel };
+        afterRowSliceCommitRef.current = { end, run: then, onCancel };
         return "revealing";
       }
       const rows = chatRowsRef.current;
@@ -5271,6 +5311,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // estimate-driven bootstrap that clamps to an estimated end.
         if (viewportCanAnswer) {
           readerPositionGenerationRef.current += 1;
+          if (heldScreenRef.current) movingInPicture.current = true;
           navigationRestoreRecoveryRef.current = null;
           onReaderMovedRef.current?.();
           releaseParkedRow();
@@ -5758,9 +5799,33 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     afterRowSliceCommitRef.current = null;
     const recovery = restoreAfterRowSliceCommitRef.current;
     restoreAfterRowSliceCommitRef.current = null;
-    pending?.run();
+    if (pending?.end) {
+      // This was deferred before choosing a slice. Check the real edge and
+      // the current pins first, just as for a new request.
+      const placement = revealChatEnd(
+        pending.end,
+        pending.run,
+        pending.onCancel,
+      );
+      if (placement === "in-slice") pending.run();
+      if (placement === "blocked") pending.onCancel?.();
+    } else if (pending?.targetRow) {
+      const placement = revealRowInSlice(
+        pending.targetRow,
+        pending.run,
+        pending.onCancel,
+      );
+      if (placement === "unchanged") pending.run();
+      if (placement === "blocked") pending.onCancel?.();
+    } else pending?.run();
     if (recovery !== null) resumeRestoreAfterCancellation(recovery);
-  }, [resumeRestoreAfterCancellation, rowSlice, heldScreen]);
+  }, [
+    resumeRestoreAfterCancellation,
+    rowSlice,
+    heldScreen,
+    revealChatEnd,
+    revealRowInSlice,
+  ]);
 
   useLayoutEffect(() => {
     scrollRequestRef.current = scrollRequest;
@@ -9326,6 +9391,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     rememberDrawnScreen({
       owner: screenOwner,
+      pinned: fullscreenPinnedRowKeysRef.current,
       stream: transcriptWindow.screenStream,
       identity,
       rows: listRows,
@@ -9356,8 +9422,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const onChatTimelineVisibleRowsChange = useCallback(
     (fromIndex: number, toIndex: number): void => {
-      if (heldScreenRef.current) {
-        onVisibleOrdinalRangeChange(heldScreenRef.current.demand);
+      const picture = heldScreenRef.current;
+      if (picture) {
+        const key = picture.rows[fromIndex]?.key;
+        if (movingInPicture.current && key) {
+          setMovedReader((previous) =>
+            previous?.token === picture.token && previous.key === key
+              ? previous
+              : { token: picture.token, key },
+          );
+        }
+        onVisibleOrdinalRangeChange(picture.demand);
         return;
       }
       rememberScreenRef.current();

@@ -1,3 +1,4 @@
+import { retireDrawnRows } from "./drawn-screen";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -224,6 +225,7 @@ import {
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
   provenRangePart,
+  replacementOrdinal,
   rangeCoveredByPrefix,
   reuseCachedRows,
   firstGapWithoutCarry,
@@ -13680,6 +13682,14 @@ function buildChatSessionStore(
         >
       > | null,
     ): void => {
+      if (window.skeletonComplete && !window.invalidated) {
+        retireDrawnRows(
+          window.screenScope,
+          (id) =>
+            replacementOrdinal(skeletonOrdinalByRowId(window.skeleton), id) ===
+              undefined || window.unavailableRowIds.includes(id),
+        );
+      }
       const deferred = deferredWindowedSnapshot;
       if (deferred === null || window.invalidated || !isTailHydrated(window)) {
         publishWindowedTranscript(window, provenance);

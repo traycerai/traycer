@@ -10,6 +10,7 @@ interface Seat {
   readonly ordinal: number;
 }
 export interface DrawnScreen {
+  readonly token: object;
   readonly identity: ChatTabPersistenceIdentity;
   readonly seats: readonly Seat[];
   readonly atEnd: boolean;
@@ -67,6 +68,7 @@ export function displayedIds(
 }
 
 interface Capture {
+  pinned?: readonly string[];
   stream?: object | undefined;
   owner: object;
   identity: ChatTabPersistenceIdentity;
@@ -103,15 +105,15 @@ function captureBounds({ rows, first, last }: Capture) {
   return { begin, end };
 }
 
-function captureRows(
-  rows: readonly TranscriptListRow[],
-  begin: number,
-  end: number,
-) {
+function captureRows({ rows, pinned }: Capture, begin: number, end: number) {
   const picture: Extract<TranscriptListRow, { kind: "hydrated" }>[] = [];
   const seats: Seat[] = [];
-  for (let i = begin; i <= end; i++) {
+  // Keep fullscreen content and anchored drafts mounted without retaining
+  // all intervening rows. Pins are rare and can belong to another tile.
+  const pins = pinned?.length ? new Set(pinned) : null;
+  for (let i = pins ? 0 : begin; i <= (pins ? rows.length - 1 : end); i++) {
     const row = rows[i];
+    if ((i < begin || i > end) && !pins?.has(row.key)) continue;
     if (row.kind === "placeholder") return;
     if (row.kind !== "hydrated") continue;
     picture.push({ ...row, ordinal: null });
@@ -127,7 +129,7 @@ export function rememberDrawnScreen(input: Capture): void {
   if (!bounds) return;
   const { begin, end } = bounds;
   const { owner, identity, rows, first, last, epoch, atEnd, tail } = input;
-  const captured = captureRows(rows, begin, end);
+  const captured = captureRows(input, begin, end);
   if (!captured) return;
   const { picture, seats } = captured;
   const tailModel = tail ?? picture.at(-1)?.model;
@@ -138,6 +140,7 @@ export function rememberDrawnScreen(input: Capture): void {
   }
   const map = screens.get(owner) ?? new Map<string, DrawnScreen>();
   map.set(key, {
+    token: {},
     identity,
     stream: input.stream,
     rows: picture,
@@ -173,5 +176,35 @@ export function forgetChatScreens(epicId: string, chatId: string | null) {
             ).chatId))
     )
       forgetDrawnScreens([key]);
+  }
+}
+
+/**
+ * Apply confirmed removals to the fallback too, before another reset can
+ * arrive. An unreceived prefix proves nothing about the rows after it.
+ */
+export function retireDrawnRows(
+  scope: object | undefined,
+  removed: (id: string) => boolean,
+): void {
+  const active = scope && screens.get(scope);
+  if (!active) return;
+  for (const [key, screen] of active) {
+    const lost = new Set(
+      screen.seats.filter((seat) => removed(seat.id)).map((seat) => seat.id),
+    );
+    if (!lost.size) continue;
+    const rows = screen.rows.filter((row) => !lost.has(row.model.id));
+    if (!rows.length) {
+      forgetDrawnScreens([key]);
+      continue;
+    }
+    const seats = screen.seats.filter((seat) => !lost.has(seat.id));
+    active.set(key, {
+      ...screen,
+      rows,
+      seats,
+      ids: new Set(rows.map((row) => row.model.id)),
+    });
   }
 }

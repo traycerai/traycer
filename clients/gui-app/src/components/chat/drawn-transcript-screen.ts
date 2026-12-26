@@ -15,6 +15,7 @@ import { screenFor, type DrawnScreen } from "@/stores/chats/drawn-screen";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 export interface HeldPresentation {
+  readonly token: object;
   readonly rows: readonly TranscriptListRow[];
   readonly demand: OrdinalRange | null;
   readonly atEnd: boolean;
@@ -125,6 +126,26 @@ function sameStream(screen: DrawnScreen, window: TranscriptWindow): boolean {
   );
 }
 
+function replacementRowCount(screen: DrawnScreen, height: number | undefined) {
+  return Math.max(
+    screen.visibleCount,
+    // A single tall reply may now be a line. Allow for compact rows and
+    // both partially visible edges before giving the list back to the reader.
+    height ? Math.ceil(height / 32) + 3 : 0,
+  );
+}
+
+function confirmedDemand(
+  range: OrdinalRange | null,
+  complete: boolean,
+  window: TranscriptWindow,
+) {
+  return complete ||
+    (range && range.toOrdinal <= window.skeletonStreamCoveredThrough)
+    ? range
+    : null;
+}
+
 /** The held picture never supplies a reader, action or hydration ordinal. */
 export function heldPresentation({
   owner,
@@ -133,7 +154,9 @@ export function heldPresentation({
   rows,
   rendered,
   height,
+  movedReader,
 }: {
+  movedReader?: { token: object; key: string } | null;
   owner: object;
   identity: ChatTabPersistenceIdentity;
   window: TranscriptWindow | null;
@@ -146,11 +169,12 @@ export function heldPresentation({
   if (!screen || screen.foldEnd !== closedFoldEnd(rows)) return null;
   const complete = window.skeletonComplete && !window.invalidated;
   if (complete && sameStream(screen, window)) return null;
-  const count = Math.max(
-    screen.visibleCount,
-    height ? Math.min(EAGER_TAIL_ROW_COUNT, Math.ceil(height / 80) + 2) : 0,
-  );
-  const from = replacementStart(rows, screen, count);
+  const count = replacementRowCount(screen, height);
+  const reader =
+    movedReader?.token === screen.token
+      ? { ...screen, anchor: movedReader.key, atEnd: false }
+      : screen;
+  const from = replacementStart(rows, reader, count);
   const to = Math.min(rows.length, from + count);
   const missing = rows
     .slice(from, to)
@@ -159,14 +183,11 @@ export function heldPresentation({
   // During a restream the suffix may still contain inherited positions.
   // Only a position confirmed by this stream is eligible for a read.
   const range = visibleOrdinalRange(rows, from, to);
-  const demand =
-    complete ||
-    (range && range.toOrdinal <= window.skeletonStreamCoveredThrough)
-      ? range
-      : null;
+  const demand = confirmedDemand(range, complete, window);
   const picture = draw(screen, rendered, window);
   if (!picture.length) return null;
   return {
+    token: screen.token,
     rows: picture,
     demand,
     atEnd: screen.atEnd,

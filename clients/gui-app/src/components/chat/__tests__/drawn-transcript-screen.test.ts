@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  retireDrawnRows,
   forgetDrawnScreens,
   rememberDrawnScreen,
 } from "@/stores/chats/drawn-screen";
@@ -259,5 +260,121 @@ describe("the screen held during a replacement", () => {
         rendered,
       }),
     ).toBeNull();
+  });
+  it.each([true, false])(
+    "checks a screen of shorter replies after same-epoch replacement at end %s",
+    (atEnd) => {
+      const owner = {};
+      const first = atEnd ? 3 : 0;
+      rememberDrawnScreen({
+        owner,
+        identity,
+        rows: screen,
+        first,
+        last: first,
+        epoch: 1,
+        atEnd,
+        stream: {},
+      });
+      const incoming = { ...complete, screenStream: {}, staleSpans: [] };
+      const rows = screen.map((row, index) =>
+        index === first ? row : gaps[index],
+      );
+      const holding = heldPresentation({
+        owner,
+        identity,
+        window: incoming,
+        rows,
+        rendered,
+        height: 844,
+      });
+      expect(holding?.rows.map((row) => row.key)).toEqual(ids);
+      expect(holding?.demand).toEqual({ fromOrdinal: 0, toOrdinal: 4 });
+      expect(
+        heldPresentation({
+          owner,
+          identity,
+          window: incoming,
+          rows: screen,
+          rendered,
+          height: 844,
+        }),
+      ).toBeNull();
+    },
+  );
+
+  it("does not bring back a confirmed deletion or a cancelled pending message on a second reset", () => {
+    const owner = {};
+    const pending = { ...model("sending"), persistentMessageId: null };
+    const last = transcriptListRows({
+      window: null,
+      rendered: [pending],
+      oldHistory: null,
+      splitLongTurns: true,
+    });
+    rememberDrawnScreen({
+      owner,
+      identity,
+      rows: [...screen, ...last],
+      first: 0,
+      last: 4,
+      epoch: 1,
+      atEnd: true,
+    });
+    retireDrawnRows(owner, (id) => id === "b");
+    const held = heldPresentation({
+      owner,
+      identity,
+      window: rebuilding,
+      rows: gaps,
+      rendered: rendered.filter((m) => m.id !== "b"),
+    });
+    expect(held?.rows.map((row) => row.key)).toEqual(["a", "c", "d"]);
+  });
+
+  it("fills a 900 pixel viewport after one tall reply shrinks to a line", () => {
+    const owner = {};
+    const names = Array.from({ length: 36 }, (_, i) => "row-" + i);
+    const bodies = names.map(model);
+    const index = windowOf({
+      skeleton: names.map(skeletonEntry),
+      rowCount: names.length,
+      spans: [span(0, names)],
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const all = transcriptListRows({
+      window: index,
+      rendered: bodies,
+      oldHistory: null,
+      splitLongTurns: true,
+    });
+    rememberDrawnScreen({
+      owner,
+      identity,
+      rows: all,
+      first: 35,
+      last: 35,
+      epoch: index.epoch,
+      atEnd: true,
+      stream: {},
+    });
+    const incoming = { ...index, screenStream: {}, staleSpans: [] };
+    const holes = transcriptListRows({
+      window: { ...index, spans: [] },
+      rendered: [],
+      oldHistory: null,
+      splitLongTurns: true,
+    });
+    const holding = heldPresentation({
+      owner,
+      identity,
+      window: incoming,
+      rows: [...holes.slice(0, 22), ...all.slice(22)],
+      rendered: bodies,
+      height: 900,
+    });
+    expect(holding?.demand?.fromOrdinal).toBeLessThanOrEqual(13);
+    expect(holding?.demand?.toOrdinal).toBe(36);
   });
 });

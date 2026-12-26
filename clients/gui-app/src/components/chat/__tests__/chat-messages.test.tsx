@@ -1,3 +1,5 @@
+import { rememberDrawnScreen } from "@/stores/chats/drawn-screen";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import { appLogger } from "@/lib/logger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
@@ -17257,6 +17259,71 @@ describe("ChatMessages scroll policy", () => {
       },
     );
 
+    it.each([
+      ["Home", "message-0"],
+      ["End", "message-999"],
+    ])(
+      "keeps the middle picture whole and retries %s on the real list",
+      async (key, target) => {
+        platformMock.isMac = false;
+        setLegendListScrollContainerScrollHeightOverride(4000);
+        const messages = makeSlicedTranscript(1000);
+        const instanceId = "held-middle-" + key;
+        const identity = {
+          ...makeDefaultTestIdentity(instanceId),
+          hostId: null,
+        };
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: "message-490",
+          anchorIndex: 490,
+          offset: 0,
+        });
+        const { rerenderWith } = renderChatMessages({
+          instanceId,
+          messages,
+          heightCap: 16000,
+        });
+        await waitForNavigationSettle();
+        expect(currentSliceKeys()).toContain("message-490");
+        expect(currentSliceKeys()).not.toContain(target);
+        const owner = {};
+        const rows = transcriptListRows({
+          window: null,
+          rendered: messages,
+          splitLongTurns: true,
+          oldHistory: null,
+        });
+        rememberDrawnScreen({
+          owner,
+          identity,
+          rows,
+          first: 490,
+          last: 500,
+          epoch: 1,
+          atEnd: false,
+          tail: messages.at(-1),
+          pinned: ["message-475"],
+        });
+        const current = { ...completeWindow(messages), screenScope: owner };
+        rerenderWith({
+          transcriptWindow: {
+            ...current,
+            invalidated: true,
+            skeletonComplete: false,
+          },
+        });
+        expect(currentSliceKeys()).toEqual([
+          "message-475",
+          ...rows.slice(487, 504).map((row) => row.key),
+        ]);
+        act(() => dispatchKeyInScope(key));
+        expect(currentSliceKeys()).not.toContain(target);
+        rerenderWith({ transcriptWindow: null });
+        await waitFor(() => expect(currentSliceKeys()).toContain(target));
+      },
+    );
     it("refuses an out-of-budget End reveal while a row in this list is pinned, and allows it once released", () => {
       const messages = makeSlicedTranscript(40);
       const instanceId = "row-slice-pin-local";
