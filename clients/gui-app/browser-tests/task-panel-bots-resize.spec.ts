@@ -2436,3 +2436,42 @@ test("the same scrolled bot is under the pointer in every picture on return", as
     expect(picture.top).toBeCloseTo(box.y, 0);
   }
 });
+
+test("hiding after an idle read keeps the compensated window until its scroll event", async ({
+  page,
+}) => {
+  const port = await open(page);
+  const bot = await scrollToBot(page, port, 40);
+  await alignBotBelowSearch(page, port, bot);
+  const mounted = () =>
+    port
+      .getByTestId("task-panel-archived-bot-row")
+      .evaluateAll((rows) =>
+        rows.map((row) => row.getAttribute("data-chat-id")),
+      );
+  await page.clock.install();
+  const before = await mounted();
+  await port.evaluate((el) => {
+    // Start the idle timer. Model a compensation write and hold its native
+    // event so the idle reader is the first to report the new position.
+    el.dispatchEvent(new Event("scroll"));
+    el.addEventListener(
+      "scroll",
+      (event) => {
+        if (event.isTrusted) event.stopImmediatePropagation();
+      },
+      { capture: true, once: true },
+    );
+    el.scrollTop += 320;
+  });
+  await page.clock.fastForward(200);
+  await nextFrames(page, 2);
+  const compensated = await mounted();
+  expect(compensated).not.toEqual(before);
+  await port.evaluate((el) => {
+    el.style.display = "none";
+    el.dispatchEvent(new Event("scroll"));
+  });
+  await nextFrames(page, 2);
+  expect(await mounted()).toEqual(compensated);
+});

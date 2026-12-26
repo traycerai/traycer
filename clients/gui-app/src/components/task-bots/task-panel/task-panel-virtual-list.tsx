@@ -416,15 +416,13 @@ export function TaskPanelVirtualList(props: {
       callback: (offset: number, isScrolling: boolean) => void,
     ) => {
       const element = instance.scrollElement;
-      let previousScrollOffset = element?.scrollTop ?? null;
+      let previousScrollOffset = element?.scrollTop ?? 0;
+      let lastReportedOffset = previousScrollOffset;
       return observeElementOffset(instance, (offset, isScrolling) => {
-        // The last scroll's idle callback can run after the task was hidden.
-        if (
-          offset === 0 &&
-          previousScrollOffset &&
-          element?.getClientRects().length === 0
-        ) {
-          callback(previousScrollOffset, isScrolling);
+        // The last report, including an idle read, is the position to keep
+        // when the hidden scroller no longer has a box.
+        if (offset === 0 && element?.getClientRects().length === 0) {
+          callback(lastReportedOffset, isScrolling);
           return;
         }
         // The idle callback can read a compensated offset before its scroll
@@ -438,6 +436,7 @@ export function TaskPanelVirtualList(props: {
               ? { offset, height: element.clientHeight }
               : null;
         }
+        lastReportedOffset = offset;
         callback(offset, isScrolling);
       });
     },
