@@ -1806,18 +1806,16 @@ function failingFirstDial(
 
 /**
  * `host` behind a second dial that stays open until `open`, which takes the
- * request as a transport does, only while it may still be dispatched, and
- * answers what became of it.
+ * request as a transport does, only while it may still be dispatched.
  */
 function holdingSecondDial(host: MockHostMessenger<typeof hostRpcRegistry>) {
   const gate = Promise.withResolvers<void>();
-  const late = Promise.withResolvers<unknown>();
   let dials = 0;
   const messenger: IHostMessenger<typeof hostRpcRegistry> = {
     request: (method, params, options) => {
       dials += 1;
       if (dials !== 2) return host.request(method, params, options);
-      const taken = gate.promise.then(() => {
+      return gate.promise.then(() => {
         const { abortSignal } = options.authority;
         if (abortSignal.aborted || !hostDispatchIsCurrent(abortSignal)) {
           throw new HostRequestAbortedError({
@@ -1829,8 +1827,6 @@ function holdingSecondDial(host: MockHostMessenger<typeof hostRpcRegistry>) {
         }
         return host.request(method, params, options);
       });
-      void taken.then(late.resolve, late.resolve);
-      return taken;
     },
     requestWithResponseTimeout: (method, params, timeoutMs, options) =>
       host.requestWithResponseTimeout(method, params, timeoutMs, options),
@@ -1838,20 +1834,18 @@ function holdingSecondDial(host: MockHostMessenger<typeof hostRpcRegistry>) {
   return {
     messenger,
     dials: (): number => dials,
-    open: (): Promise<unknown> => {
-      gate.resolve();
-      return late.promise;
-    },
+    open: (): void => gate.resolve(),
   };
 }
 
 /**
- * `host` behind a record of every dial's key. With `failsRetries`, each dial
- * of the first key after its first fails before the request is taken.
+ * `host` behind a record of every dial's key. While `failsRetries` answers
+ * yes, a dial of the first key after its first fails before the request is
+ * taken.
  */
 function recordingDials(
   host: MockHostMessenger<typeof hostRpcRegistry>,
-  failsRetries: boolean,
+  failsRetries: () => boolean,
 ) {
   const dials: (string | null)[] = [];
   const messenger: IHostMessenger<typeof hostRpcRegistry> = {
@@ -1859,7 +1853,9 @@ function recordingDials(
       const key = options.idempotencyKey;
       const isRetry = dials.includes(key) && key === dials[0];
       dials.push(key);
-      if (failsRetries && isRetry) return Promise.reject(droppedSend(false));
+      if (isRetry && failsRetries()) {
+        return Promise.reject(droppedSend(false));
+      }
       return host.request(method, params, options);
     },
     requestWithResponseTimeout: (method, params, timeoutMs, options) =>
@@ -2003,7 +1999,7 @@ function openApplyingMessenger() {
   return { messenger, applied };
 }
 
-/** A write its deadline ended: nothing to retry, only to dismiss. */
+/** An expired write: nothing to retry, only to dismiss. */
 const ENDED_UNCONFIRMED = {
   statusLabel: "Outcome unknown",
   canRetry: false,
@@ -2012,7 +2008,7 @@ const ENDED_UNCONFIRMED = {
 
 /**
  * A rename that lost its first reply, its Retry pressed 29 s later and taken
- * by the host, which still owes the answer past that reply's deadline. Another
+ * by the host, which still owes the answer 30 s after that loss. Another
  * rename waits behind it.
  */
 async function takeRetryNearDeadline() {
@@ -2158,7 +2154,7 @@ describe("a write an attempt of which may have run", () => {
     expect(keysOf(write.calls)).toEqual([write.commandId]);
   });
 
-  it("is applied once when a Retry held past the first attempt's deadline goes out, and reads Outcome unknown until then", async () => {
+  it("is applied once when a Retry held for 40 s goes out, and reads Outcome unknown until then", async () => {
     installFakeClock();
     const records = openRecords([entryOf(ARTIFACT, { title: "base" })]);
     const host = openApplyingMessenger();
@@ -2299,36 +2295,14 @@ describe("a write an attempt of which may have run", () => {
   );
 
   it.each([
-    {
-      when: "after the first attempt's 30 s",
-      // Held retries go 4, 6, 10, 18 and 34 s after the host's refusal.
-      confirmAfterMs: 33_500,
-      pendingAtMs: null,
-      settledByMs: 35_000,
-    },
-    {
-      when: "inside the first attempt's 30 s",
-      confirmAfterMs: 9_000,
-      pendingAtMs: 29_000,
-      settledByMs: 31_000,
-    },
+    { when: "after", confirmAfterMs: 33_500, inside: false },
+    { when: "inside", confirmAfterMs: 9_000, inside: true },
   ])(
-    "settles as unconfirmed on the first attempt's 30 s when a held retry is refused $when",
-    async ({ confirmAfterMs, pendingAtMs, settledByMs }) => {
+    "gives 30 s with Retry from the refusal of a held retry $when the 30 s of the lost reply",
+    async ({ confirmAfterMs, inside }) => {
       installFakeClock();
       const write = await failFirstAttempt(lostReply(), "unknown-outcome");
       const lostAt = Date.now();
-      const labelsOf = collectLabels(write.store);
-      write.messenger.setHandlers({
-        "epic.renameArtifact": answeringFirst(cacheSaturated()),
-      });
-      write.retry();
-      await vi.waitFor(() =>
-        expect(write.command()).toMatchObject({
-          delivery: "queued",
-          attempts: 2,
-        }),
-      );
       const behind = await write.store
         .getState()
         .enqueueWriteCommand({ ...RENAME, artifactId: OTHER_ARTIFACT });
@@ -2336,38 +2310,48 @@ describe("a write an attempt of which may have run", () => {
 
       write.records.lane.setIndexConfirmed(false);
       write.records.settle();
+      write.retry();
       await vi.advanceTimersByTimeAsync(confirmAfterMs);
+      const refusal: { atMs: number | null } = { atMs: null };
+      disposals.push(
+        write.store.subscribe(() => {
+          if (write.command()?.delivery !== "unknown-outcome") return;
+          refusal.atMs ??= Date.now();
+        }),
+      );
       write.records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
       write.records.lane.setIndexConfirmed(true);
       write.records.settle();
-
-      if (pendingAtMs !== null) {
-        await vi.advanceTimersByTimeAsync(lostAt + pendingAtMs - Date.now());
-        expect(write.command()).toMatchObject({
-          state: "pending",
-          delivery: "unknown-outcome",
-        });
+      // A held retry asks again within 30 s.
+      for (let step = 0; step < 62 && refusal.atMs === null; step += 1) {
+        await vi.advanceTimersByTimeAsync(500);
       }
-      await vi.advanceTimersByTimeAsync(lostAt + settledByMs - Date.now());
+      const refusedAt = refusal.atMs;
+      if (refusedAt === null) throw new Error("the retry was not refused");
+      expect(refusedAt - lostAt < 30_000).toBe(inside);
+      expect(shownFor(write.command())).toEqual({
+        statusLabel: "Outcome unknown",
+        canRetry: true,
+        canDiscard: false,
+      });
+
+      await vi.advanceTimersByTimeAsync(refusedAt + 29_000 - Date.now());
+      expect(write.command()).toMatchObject({ state: "pending" });
+      expect(keysOf(write.calls)).toEqual([write.commandId]);
+      await vi.advanceTimersByTimeAsync(refusedAt + 31_000 - Date.now());
 
       expect(write.command()).toMatchObject({
         state: "superseded",
         resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
       });
-      const labels = labelsOf(write.commandId);
-      expect(labels).toEqual(["Outcome unknown"]);
       await expect(
         write.store.getState().waitForWriteCommand(behind),
       ).resolves.toMatchObject({ state: "committed" });
-      expect(keysOf(write.calls)).toEqual([
-        write.commandId,
-        write.commandId,
-        behind,
-      ]);
+      expect(keysOf(write.calls)).toEqual([write.commandId, behind]);
     },
   );
 
-  it("ends on its deadline while its retry is still dialling, lets the next write go, and is never sent afterwards", async () => {
+  it("waits on a retry that is still dialling, however long, then commits it and the next write", async () => {
     installFakeClock();
     const host = openFailingMessenger(lostReply());
     const dial = holdingSecondDial(host);
@@ -2385,23 +2369,61 @@ describe("a write an attempt of which may have run", () => {
     await vi.advanceTimersByTimeAsync(lostAt + 25_000 - Date.now());
     write.retry();
     await vi.waitFor(() => expect(dial.dials()).toBe(2));
-    await vi.advanceTimersByTimeAsync(lostAt + 29_000 - Date.now());
+    await vi.advanceTimersByTimeAsync(lostAt + 40_000 - Date.now());
     expect(write.command()).toMatchObject({
       state: "pending",
       delivery: "sending",
     });
-    await vi.advanceTimersByTimeAsync(lostAt + 31_000 - Date.now());
+    expect(shownFor(write.command())).toEqual(UNKNOWN_WHILE_RETRYING);
+    expect(keysOf(write.calls)).toEqual([write.commandId]);
+    dial.open();
 
-    expect(write.command()).toMatchObject({
-      state: "superseded",
-      resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
-    });
-    expect(shownFor(write.command())).toEqual(ENDED_UNCONFIRMED);
+    await expect(
+      write.store.getState().waitForWriteCommand(write.commandId),
+    ).resolves.toMatchObject({ state: "committed" });
     await expect(
       write.store.getState().waitForWriteCommand(behind),
     ).resolves.toMatchObject({ state: "committed" });
-    await expect(dial.open()).resolves.toBeInstanceOf(HostRequestAbortedError);
-    expect(keysOf(write.calls)).toEqual([write.commandId, behind]);
+    expect(keysOf(write.calls)).toEqual([
+      write.commandId,
+      write.commandId,
+      behind,
+    ]);
+  });
+
+  it("waits out an index that is away for two minutes, then replays a lost keyed send by itself and lets the next write go", async () => {
+    installFakeClock();
+    const write = await failFirstAttempt(droppedSend(true), "queued");
+    write.records.lane.setIndexConfirmed(false);
+    write.records.settle();
+    const behind = await write.store
+      .getState()
+      .enqueueWriteCommand({ ...RENAME, artifactId: OTHER_ARTIFACT });
+    if (behind === null) throw new Error("the queue refused the rename");
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(write.command()).toMatchObject({
+      state: "pending",
+      delivery: "queued",
+    });
+    expect(shownFor(write.command())).toEqual(UNKNOWN_WHILE_RETRYING);
+    expect(keysOf(write.calls)).toEqual([write.commandId]);
+    write.records.lane.setIndexConfirmed(true);
+    write.records.settle();
+    // A held write asks again within 30 s.
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    await expect(
+      write.store.getState().waitForWriteCommand(write.commandId),
+    ).resolves.toMatchObject({ state: "committed" });
+    await expect(
+      write.store.getState().waitForWriteCommand(behind),
+    ).resolves.toMatchObject({ state: "committed" });
+    expect(keysOf(write.calls)).toEqual([
+      write.commandId,
+      write.commandId,
+      behind,
+    ]);
   });
 
   it("commits when the host answers a retry it took before the deadline, and then lets the next write go", async () => {
@@ -2458,11 +2480,12 @@ describe("a write an attempt of which may have run", () => {
     { fails: "cannot dial", failsDials: true },
     { fails: "is answered that the replay cache is full", failsDials: false },
   ])(
-    "ends on its deadline and lets the next write go when its retry $fails",
+    "keeps asking under the same key while its retry $fails, then commits it and the next write",
     async ({ failsDials }) => {
       installFakeClock();
+      const outage = { over: false };
       const host = openFailingMessenger(lostReply());
-      const transport = recordingDials(host, failsDials);
+      const transport = recordingDials(host, () => failsDials && !outage.over);
       const write = await failFirstAttemptOver(
         host,
         transport.messenger,
@@ -2472,10 +2495,9 @@ describe("a write an attempt of which may have run", () => {
       const first = write.commandId;
       host.setHandlers({
         "epic.renameArtifact": () => {
-          if (host.calls.at(-1)?.idempotencyKey !== first) {
-            return { updated: true };
-          }
-          throw cacheSaturated();
+          const isFirst = host.calls.at(-1)?.idempotencyKey === first;
+          if (isFirst && !failsDials && !outage.over) throw cacheSaturated();
+          return { updated: true };
         },
       });
       const behind = await write.store
@@ -2485,28 +2507,31 @@ describe("a write an attempt of which may have run", () => {
 
       await vi.advanceTimersByTimeAsync(lostAt + 25_000 - Date.now());
       write.retry();
-      // The queue asks again 4 s after the retry fails.
-      await vi.advanceTimersByTimeAsync(lostAt + 29_500 - Date.now());
+      // It asks again 4, 8, 16 and then 30 s after each failure.
+      await vi.advanceTimersByTimeAsync(lostAt + 60_000 - Date.now());
       expect(write.command()).toMatchObject({
         state: "pending",
         delivery: "queued",
-        attempts: 3,
+        attempts: 5,
       });
-      await vi.advanceTimersByTimeAsync(lostAt + 31_000 - Date.now());
+      expect(shownFor(write.command())).toEqual(UNKNOWN_WHILE_RETRYING);
+      expect(transport.dials).toEqual([first, first, first, first, first]);
+      outage.over = true;
+      await vi.advanceTimersByTimeAsync(lostAt + 84_000 - Date.now());
 
-      expect(write.command()).toMatchObject({
-        state: "superseded",
-        resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
-      });
-      expect(shownFor(write.command())).toEqual(ENDED_UNCONFIRMED);
+      await expect(
+        write.store.getState().waitForWriteCommand(first),
+      ).resolves.toMatchObject({ state: "committed" });
       await expect(
         write.store.getState().waitForWriteCommand(behind),
       ).resolves.toMatchObject({ state: "committed" });
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(transport.dials).toEqual([first, first, first, behind]);
+      expect(transport.dials).toEqual([
+        ...[first, first, first, first, first, first],
+        behind,
+      ]);
       // A dial that fails reaches no host.
       expect(keysOf(host.calls)).toEqual(
-        failsDials ? [first, behind] : transport.dials,
+        failsDials ? [first, first, behind] : transport.dials,
       );
     },
   );
@@ -2534,10 +2559,10 @@ describe("a write an attempt of which may have run", () => {
 
     write.records.lane.upsert([entryOf(ARTIFACT, { title: "New" })]);
     write.records.settle();
-    write.retry();
 
-    await vi.waitFor(() =>
-      expect(write.command()).toMatchObject({ state: "committed" }),
+    await vi.waitFor(
+      () => expect(write.command()).toMatchObject({ state: "committed" }),
+      { timeout: 5_000 },
     );
     expect(keysOf(write.calls)).toEqual([write.commandId, write.commandId]);
   });
@@ -2584,7 +2609,7 @@ describe("a write whose attempt did not run", () => {
       "peer",
     ],
   ])(
-    "ends superseded, not sent again, when %s before the retry",
+    "ends superseded, not sent again, when %s before the replay",
     async (_, failure, title) => {
       const write = await failFirstAttempt(failure, "queued");
       expect(await write.send()).toMatchObject({
@@ -2596,10 +2621,10 @@ describe("a write whose attempt did not run", () => {
 
       write.records.lane.upsert([entryOf(ARTIFACT, { title })]);
       write.records.settle();
-      write.retry();
 
-      await vi.waitFor(() =>
-        expect(write.command()).toMatchObject({ state: "superseded" }),
+      await vi.waitFor(
+        () => expect(write.command()).toMatchObject({ state: "superseded" }),
+        { timeout: 5_000 },
       );
       expect(keysOf(write.calls)).toEqual([write.commandId]);
     },

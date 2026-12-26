@@ -101,6 +101,13 @@ async function waitingQueued(
   });
 }
 
+function pressRetry(rig: RecordsWorker, commandId: string): void {
+  rig.handle.command({
+    kind: "retry-write-command",
+    payload: { commandId },
+  });
+}
+
 /** Main numbers each answer it hears, in order. */
 let heardCount = 0;
 
@@ -661,10 +668,19 @@ describe("a lane write in the real runtime", () => {
         refusal: "the session moves to another authority",
         asked: 2,
         // The worker refuses it itself.
-        refuse: async ({ rig }: LaneSession) => {
+        refuse: async ({ rig, held }: LaneSession) => {
           await moveToAnotherAuthority(rig);
-          // Past the queue's next ask, well short of another 30 s.
-          await vi.advanceTimersByTimeAsync(20_000);
+          // The queue may ask at once or on its timer; stop when it has.
+          const { commandId } = held[0];
+          for (
+            let waitedMs = 0;
+            waitedMs < 20_000 &&
+            commandOf(rig, commandId).delivery !== "unknown-outcome";
+            waitedMs += 1_000
+          ) {
+            await vi.advanceTimersByTimeAsync(1_000);
+            await rig.settle();
+          }
         },
       },
       {
@@ -682,31 +698,8 @@ describe("a lane write in the real runtime", () => {
           });
         },
       },
-      {
-        refusal: "the next ask is taken and answered as not run",
-        asked: 3,
-        refuse: async ({ rig, held }: LaneSession) => {
-          await vi.advanceTimersByTimeAsync(20_000);
-          await vi.waitFor(() => {
-            expect(held).toHaveLength(3);
-          });
-          observe(
-            rig,
-            currentCycle(rig),
-            [],
-            [
-              {
-                commandId: held[0].commandId,
-                attempt: 3,
-                observedThrough: heardCount,
-              },
-            ],
-          );
-          held[2].answer(answeredUnrun(false, true, 30_000));
-        },
-      },
     ])(
-      "settles a retry held past the first 30 s as unconfirmed at once when $refusal",
+      "leaves a retry held past 30 s unknown for 30 s of its own when $refusal",
       async ({ asked, refuse }) => {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
         const { rig, held } = await openLane({ hostId: "worker-records-host" });
@@ -737,7 +730,12 @@ describe("a lane write in the real runtime", () => {
 
           await refuse({ rig, held });
 
-          // A fresh bound would outlast this wait by far.
+          await vi.waitFor(() => {
+            expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
+          });
+          await vi.advanceTimersByTimeAsync(27_000);
+          expect(commandOf(rig, sent).state).toBe("pending");
+          await vi.advanceTimersByTimeAsync(4_000);
           await vi.waitFor(() => {
             expect(commandOf(rig, sent)).toMatchObject({
               state: "superseded",
@@ -752,7 +750,7 @@ describe("a lane write in the real runtime", () => {
       },
     );
 
-    it("ends a write whose retry main has not answered or taken at 30 s, sends the next one, and ignores the late answer", async () => {
+    it("keeps a write pending while main has not answered its retry, and asks for the next only once it commits", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
@@ -762,34 +760,153 @@ describe("a lane write in the real runtime", () => {
           expect(commandOf(rig, head).delivery).toBe("unknown-outcome");
         });
         const tail = await enqueue(rig, renameIntent("other", "x", EPOCH));
-        rig.handle.command({
-          kind: "retry-write-command",
-          payload: { commandId: head },
-        });
+        pressRetry(rig, head);
         await vi.waitFor(() => {
           expect(held).toHaveLength(2);
         });
 
-        await vi.advanceTimersByTimeAsync(30_000);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await rig.settle();
+        expect(commandOf(rig, head)).toMatchObject({
+          state: "pending",
+          delivery: "sending",
+        });
+        expect(held).toHaveLength(2);
 
+        held[1]?.answer(COMMITTED);
         await vi.waitFor(() => {
           expect(held).toHaveLength(3);
         });
+        expect(commandOf(rig, head).state).toBe("committed");
         expect(held.map((write) => write.commandId)).toEqual([
           head,
           head,
           tail,
         ]);
-        held[1]?.answer(COMMITTED);
-        held[2]?.answer(COMMITTED);
+      } finally {
+        vi.useRealTimers();
+        rig.handle.dispose();
+      }
+    });
+
+    it("sends nothing more on a second Retry while the first one's ask is out", async () => {
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
+      try {
+        const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
+        held[0]?.answer(LOST);
         await vi.waitFor(() => {
-          expect(commandOf(rig, tail).state).toBe("committed");
+          expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
         });
-        expect(commandOf(rig, head)).toMatchObject({
+        pressRetry(rig, sent);
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(2);
+        });
+
+        pressRetry(rig, sent);
+        await rig.settle();
+        expect(commandOf(rig, sent)).toMatchObject({
+          delivery: "sending",
+          attempts: 2,
+        });
+
+        held[1]?.answer(COMMITTED);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, sent).state).toBe("committed");
+        });
+        expect(held).toHaveLength(2);
+      } finally {
+        rig.handle.dispose();
+      }
+    });
+
+    it("leaves a waiting write's backoff and replay window as they are on Retry", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
+      try {
+        const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
+        held[0]?.answer(answeredUnrun(true, false, 30_000));
+        await waitingQueued(rig, sent);
+
+        pressRetry(rig, sent);
+        await rig.settle();
+        await vi.advanceTimersByTimeAsync(29_000);
+        expect(held).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(2);
+        });
+        await vi.advanceTimersByTimeAsync(
+          COMMAND_AUTO_RETRY_WINDOW_MS - 61_000,
+        );
+        held[1]?.answer(answeredUnrun(true, false, 30_000));
+        await waitingQueued(rig, sent);
+        // The backoff that ends as the first failure's five minutes do.
+        await vi.advanceTimersByTimeAsync(31_000);
+
+        await vi.waitFor(() => {
+          expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
+        });
+        expect(held).toHaveLength(2);
+      } finally {
+        vi.useRealTimers();
+        rig.handle.dispose();
+      }
+    });
+
+    it("sends a Retry pressed just before the 30 s end, and does not end the write at 30 s", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
+      try {
+        const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
+        held[0]?.answer(LOST);
+        // No fake time passes until the 30 s are armed, so they start now.
+        await rig.settle();
+        await rig.settle();
+        await vi.advanceTimersByTimeAsync(0);
+        await rig.settle();
+        expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
+        await vi.advanceTimersByTimeAsync(29_999);
+
+        pressRetry(rig, sent);
+        await rig.settle();
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(2);
+        });
+        expect(commandOf(rig, sent)).toMatchObject({
+          state: "pending",
+          delivery: "sending",
+        });
+      } finally {
+        vi.useRealTimers();
+        rig.handle.dispose();
+      }
+    });
+
+    it("asks main for nothing on a Retry pressed after the 30 s end", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
+      try {
+        const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
+        held[0]?.answer(LOST);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
+        });
+        await vi.advanceTimersByTimeAsync(31_000);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, sent).state).toBe("superseded");
+        });
+
+        pressRetry(rig, sent);
+        await rig.settle();
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect(commandOf(rig, sent)).toMatchObject({
           state: "superseded",
           resolution: { via: "unconfirmed-write-expiry" },
         });
-        expect(held).toHaveLength(3);
+        expect(held).toHaveLength(1);
       } finally {
         vi.useRealTimers();
         rig.handle.dispose();
@@ -911,7 +1028,7 @@ describe("a lane write in the real runtime", () => {
       }
     });
 
-    it("abandons a write whose attempt never reached the host, unsent, when it is retried after the session moves to another authority", async () => {
+    it("abandons a write whose attempt never reached the host, unsent, when the session moves to another authority", async () => {
       const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
         const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
@@ -921,11 +1038,6 @@ describe("a lane write in the real runtime", () => {
         });
         expect(commandOf(rig, sent)).not.toHaveProperty("mayHaveRun");
         await moveToAnotherAuthority(rig);
-
-        rig.handle.command({
-          kind: "retry-write-command",
-          payload: { commandId: sent },
-        });
 
         await vi.waitFor(() => {
           expect(commandOf(rig, sent).state).toBe("abandoned");

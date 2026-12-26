@@ -27,17 +27,11 @@
  *   to the host it went to, under any record mode or none, whatever is
  *   queued behind it or heard since. A missing, older or mismatched mark
  *   shows nothing, and a retried attempt is shown afresh.
- * - **Expiry:** a write never shown settles as
- *   {@link UNCONFIRMED_WRITE_EXPIRY}, which is never success, 30 s after the
- *   last loss of a reply to it. Nothing else moves that deadline: no retry,
- *   however it waits or ends unsent, and no answer that one did not run. It
- *   ends the write whatever its retry waits for, and one still on its way to
- *   the transport is never sent: main refuses a write that has ended. Two
- *   things put the end off. A retry the transport took waits for its answer.
- *   The person's own Retry, held while the records are not current, waits
- *   until they are and it is taken or fails. A write of unknown outcome that
- *   lost no reply, its replay window over, settles 30 s after it became
- *   unknown.
+ * - **Expiry:** a write left unknown for 30 s, its attempt never shown,
+ *   settles as {@link UNCONFIRMED_WRITE_EXPIRY}, which is never success. Only
+ *   the time it waits for the person counts, never the time it is queued,
+ *   held, dialling or out. A retry stops those 30 s, and a write it leaves
+ *   unknown again, sent or not, has 30 s of its own.
  * - **Mode change:** evidence main sent under the mode this side held just
  *   before its current one, arriving before any sent under the current one,
  *   was in transit at the change: it may still show an attempt, which settles
@@ -148,20 +142,10 @@ export interface LaneWriteOutcomes {
    */
   authorityOf(command: CommandRecord<EpicWriteCommandIntent>): string | null;
   /**
-   * The command's current attempt may have run, and its reply is lost: taken
-   * before the queue lists the write as unknown or waiting.
+   * The command's current attempt is known not to have run: taken before the
+   * queue lists its wait. What was noted of that attempt is forgotten.
    */
-  replyLost(command: CommandRecord<EpicWriteCommandIntent>): void;
-  /**
-   * The command's current attempt is known not to have run, and the write
-   * waits to go again: taken before the queue lists it so. What was noted of
-   * that attempt is forgotten. One the transport never took was held until
-   * the records and the connection are current, unless `dialFailed`.
-   */
-  didNotRun(
-    command: CommandRecord<EpicWriteCommandIntent>,
-    dialFailed: boolean,
-  ): void;
+  didNotRun(command: CommandRecord<EpicWriteCommandIntent>): void;
   /**
    * The host applied the command's current attempt, and main's pin showed
    * `sighting` then: taken before the queue commits it.
@@ -253,9 +237,22 @@ function isWellFormed(command: AdmittedCommand): boolean {
   }
 }
 
-/** Whether the command is pending with an unknown outcome. */
-function isUnknown(command: CommandRecord<EpicWriteCommandIntent>): boolean {
-  return command.state === "pending" && command.delivery === "unknown-outcome";
+/** Whether the command is still pending on this attempt. */
+function isPendingAttempt(
+  command: CommandRecord<EpicWriteCommandIntent> | undefined,
+  attempt: number,
+): command is CommandRecord<EpicWriteCommandIntent> {
+  return command?.state === "pending" && command.attempts === attempt;
+}
+
+/** Whether this attempt of the command is pending with an unknown outcome. */
+function isUnknownAttempt(
+  command: CommandRecord<EpicWriteCommandIntent> | undefined,
+  attempt: number,
+): boolean {
+  return (
+    isPendingAttempt(command, attempt) && command.delivery === "unknown-outcome"
+  );
 }
 
 export function createLaneWriteOutcomes(
@@ -265,21 +262,11 @@ export function createLaneWriteOutcomes(
   let heardScope: LaneRecordScope | null = null;
   /** Each command's latest attempt main marked as taken by the transport. */
   const marks = new Map<string, LaneDispatchMark>();
-  /** When each pending write's deadline is: 30 s after its last lost reply. */
-  const deadlines = new Map<string, number>();
-  /** The end of each write that its deadline may end now, armed. */
+  /** The end of each write now unknown, armed, by the attempt it is on. */
   const expiries = new Map<
     string,
-    { readonly endsAtMs: number; readonly timer: RuntimeTimer }
+    { readonly attempt: number; readonly timer: RuntimeTimer }
   >();
-  /**
-   * The writes left to the person since their last lost reply. The queue sends
-   * one again only once they press Retry, so each attempt since is that Retry,
-   * also where the queue repeats one that did not run.
-   */
-  const leftToPerson = new Set<string>();
-  /** The writes whose Retry is held, until an attempt of it goes further. */
-  const heldRetries = new Set<string>();
   /** Each command's attempt an answer has shown. */
   const shown = new Map<string, number>();
   /**
@@ -304,7 +291,6 @@ export function createLaneWriteOutcomes(
   const unsubscribe = queue.subscribe(() => {
     // Taken as the queue publishes the end, before a dismissal can take the
     // write out of the list or the next one's turn comes; it settles nothing.
-    noteLeftToPerson();
     noteEnds();
     noteCommittedMoves();
     // The queue publishes inside its own transitions; settling there would
@@ -342,7 +328,7 @@ export function createLaneWriteOutcomes(
 
   /** An attempt of unknown outcome that an answer has shown. */
   function isShownUnknown(command: AdmittedCommand): boolean {
-    return isUnknown(command) && isShown(command);
+    return isUnknownAttempt(command, command.attempts) && isShown(command);
   }
 
   /** The writes that ended in the last 30 s and no answer has shown since. */
@@ -621,48 +607,18 @@ export function createLaneWriteOutcomes(
     }
   }
 
-  /** Notes each write that now waits for the person to decide on it. */
-  function noteLeftToPerson(): void {
-    for (const command of queue.pending()) {
-      if (!isAdmitted(command) || !isUnknown(command)) continue;
-      leftToPerson.add(command.commandId);
-      heldRetries.delete(command.commandId);
-    }
-  }
-
-  /** Whether the write's deadline ends it as it stands. */
-  function endsAtDeadline(
-    command: CommandRecord<EpicWriteCommandIntent>,
-  ): boolean {
-    const { commandId, state, delivery, attempts } = command;
-    if (isUnknown(command)) return true;
-    if (
-      state !== "pending" ||
-      !deadlines.has(commandId) ||
-      heldRetries.has(commandId)
-    ) {
-      return false;
-    }
-    const isTaken =
-      delivery === "sending" && marks.get(commandId)?.attempt === attempts;
-    return !isTaken;
-  }
-
-  function armExpiry(commandId: string): void {
+  function armExpiry(command: AdmittedCommand): void {
+    const { commandId, attempts } = command;
     const armed = expiries.get(commandId);
-    const now = environment.clock.now();
-    const endsAtMs =
-      deadlines.get(commandId) ?? armed?.endsAtMs ?? now + LANE_WRITE_SETTLE_MS;
-    if (armed?.endsAtMs === endsAtMs) return;
+    if (armed?.attempt === attempts) return;
     armed?.timer.cancel();
-    const leftMs = Math.max(0, endsAtMs - now);
-    const timer = environment.scheduler.schedule(leftMs, () => {
+    const timer = environment.scheduler.schedule(LANE_WRITE_SETTLE_MS, () => {
       if (disposed || expiries.get(commandId)?.timer !== timer) return;
       expiries.delete(commandId);
       const current = queue
         .list()
         .find((candidate) => candidate.commandId === commandId);
-      if (current === undefined || !endsAtDeadline(current)) return;
+      if (!isUnknownAttempt(current, attempts)) return;
       queue.resolveAll([
         {
           commandId,
@@ -674,10 +630,10 @@ export function createLaneWriteOutcomes(
         },
       ]);
     });
-    expiries.set(commandId, { endsAtMs, timer });
+    expiries.set(commandId, { attempt: attempts, timer });
   }
 
-  /** Forgets attempts, marks, deadlines and facts the queue has moved past. */
+  /** Forgets attempts, marks and facts the queue has moved past. */
   function forgetSettled(): void {
     const listed = new Map(
       queue.list().map((command) => [command.commandId, command]),
@@ -688,14 +644,9 @@ export function createLaneWriteOutcomes(
     for (const commandId of [
       ...marks.keys(),
       ...shown.keys(),
-      ...deadlines.keys(),
-      ...leftToPerson,
       ...facts.keys(),
     ]) {
       if (listed.get(commandId)?.state === "pending") continue;
-      deadlines.delete(commandId);
-      leftToPerson.delete(commandId);
-      heldRetries.delete(commandId);
       // An answer may still show a write that ended a moment ago, and one
       // begun meanwhile takes its values.
       if ((ended.get(commandId)?.timer ?? null) !== null) continue;
@@ -703,11 +654,11 @@ export function createLaneWriteOutcomes(
       shown.delete(commandId);
       facts.delete(commandId);
     }
-    for (const [commandId, { timer }] of [...expiries]) {
-      const command = listed.get(commandId);
-      if (command !== undefined && endsAtDeadline(command)) continue;
-      timer.cancel();
-      expiries.delete(commandId);
+    for (const [commandId, armed] of [...expiries]) {
+      if (!isUnknownAttempt(listed.get(commandId), armed.attempt)) {
+        armed.timer.cancel();
+        expiries.delete(commandId);
+      }
     }
     for (const commandId of [...ownAtReply.keys(), ...boundAuthority.keys()]) {
       if (listed.has(commandId) || ended.has(commandId)) continue;
@@ -716,12 +667,12 @@ export function createLaneWriteOutcomes(
     }
   }
 
-  /** Brings attempts and deadlines up to the queue. */
+  /** Brings attempts and expiries up to the queue. */
   function follow(): void {
     forgetSettled();
     for (const command of queue.list()) {
-      if (isAdmitted(command) && endsAtDeadline(command)) {
-        armExpiry(command.commandId);
+      if (isAdmitted(command) && isUnknownAttempt(command, command.attempts)) {
+        armExpiry(command);
       }
     }
     settleShown();
@@ -775,19 +726,8 @@ export function createLaneWriteOutcomes(
     },
     authorityOf: (command) =>
       isAdmitted(command) ? authorityOf(command) : null,
-    replyLost({ commandId }) {
-      leftToPerson.delete(commandId);
-      heldRetries.delete(commandId);
-      deadlines.set(commandId, environment.clock.now() + LANE_WRITE_SETTLE_MS);
-    },
-    didNotRun({ commandId, attempts }, dialFailed) {
-      const wasTaken = marks.get(commandId)?.attempt === attempts;
-      if (!wasTaken && !dialFailed && leftToPerson.has(commandId)) {
-        heldRetries.add(commandId);
-      } else {
-        heldRetries.delete(commandId);
-      }
-      if (!wasTaken) return;
+    didNotRun({ commandId, attempts }) {
+      if (marks.get(commandId)?.attempt !== attempts) return;
       marks.delete(commandId);
       if (shown.get(commandId) === attempts) shown.delete(commandId);
     },
@@ -817,7 +757,6 @@ export function createLaneWriteOutcomes(
       for (const { timer } of ended.values()) timer?.cancel();
       moveVetoes.dispose();
       expiries.clear();
-      deadlines.clear();
       ended.clear();
       marks.clear();
     },

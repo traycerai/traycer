@@ -166,14 +166,6 @@ export const REFUSED_RETRY_IN_DOUBT = {
   reason: "The write is not sent again, and may have run",
 } satisfies CommandSendFailure;
 
-/** Known by its reason: the bridge carries a copy of the failure. */
-export function isRefusedRetryInDoubt(failure: CommandSendFailure): boolean {
-  return (
-    failure.kind === "unknown-outcome" &&
-    failure.reason === REFUSED_RETRY_IN_DOUBT.reason
-  );
-}
-
 /** What a write main stops before any of it left ends as. */
 export function stoppedUnsentAs(
   standing: "refuse" | "superseded",
