@@ -90,20 +90,35 @@ export function PersonalArtifactShareControls(props: {
         </div>
         <InviteCard {...inviteCardProps} />
         {share.invites.length === 0 ? null : (
-          <ul
-            aria-label="Invited people"
-            className="flex flex-col divide-y divide-border/50"
-          >
-            {share.invites.map(({ email }) => (
-              <InvitedRow
-                key={email}
-                email={email}
-                locked={locked}
-                removing={pending?.removeInvites?.includes(email) === true}
-                onRemove={() => void onChange({ removeInvites: [email] })}
-              />
-            ))}
-          </ul>
+          <>
+            <ul
+              aria-label="Invited people"
+              className="flex flex-col divide-y divide-border/50"
+            >
+              {share.invites.map(({ email }) => (
+                <InvitedRow
+                  key={email}
+                  email={email}
+                  locked={locked}
+                  removing={pending?.removeInvites?.includes(email) === true}
+                  onRemove={() => void onChange({ removeInvites: [email] })}
+                />
+              ))}
+            </ul>
+            {share.url === undefined ? null : (
+              <div className="flex flex-col items-start gap-2">
+                <CopyShareLinkButton
+                  url={share.url}
+                  label="Copy link for invited people"
+                  disabled={locked}
+                />
+                <p className="text-ui-xs text-muted-foreground">
+                  Only the people invited here can open this link. They sign in
+                  with the invited address.
+                </p>
+              </div>
+            )}
+          </>
         )}
       </section>
     </>
@@ -163,7 +178,12 @@ function PublicLinkControls(props: {
       </div>
       {url === null ? null : (
         <div className="flex flex-wrap items-center gap-2">
-          <CopyShareLinkButton key={url} url={url} disabled={locked} />
+          <CopyShareLinkButton
+            key={url}
+            url={url}
+            label="Copy public link"
+            disabled={locked}
+          />
           <Button
             type="button"
             variant="ghost"

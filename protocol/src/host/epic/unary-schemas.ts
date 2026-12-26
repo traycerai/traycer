@@ -2964,6 +2964,11 @@ const personalArtifactShareSchema = lazySchema(() =>
     publicLinkAvailable: z.boolean(),
     /** Null while the public link is off, or not available. */
     publicUrl: z.string().nullable(),
+    /**
+     * Where an invited person reads it, once signed in. It carries no token.
+     * Absent when the cloud does not say.
+     */
+    url: z.string().optional(),
     commentingEnabled: z.boolean(),
     invites: z.array(
       z.object({

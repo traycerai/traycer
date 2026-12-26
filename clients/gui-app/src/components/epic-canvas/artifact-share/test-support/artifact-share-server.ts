@@ -53,6 +53,7 @@ export function createArtifactShareServer(
     audience: "personal",
     publicLinkAvailable: true,
     publicUrl: null,
+    url: "https://example.com/shared/task/artifact",
     commentingEnabled: false,
     invites: [],
     ...initial,

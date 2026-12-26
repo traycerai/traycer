@@ -44,7 +44,7 @@ test("a public link is turned on from the row menu, copied and turned off", asyn
   await openShare(page, "", "button");
   const dialog = page.getByRole("dialog", { name: "Share artifact" });
   const publicLink = dialog.getByRole("switch", { name: "Public link" });
-  const copy = dialog.getByRole("button", { name: "Copy link" });
+  const copy = dialog.getByRole("button", { name: "Copy public link" });
   const replace = dialog.getByRole("button", { name: "Replace link" });
   const held = (): Promise<string | null | undefined> =>
     page.evaluate(() => window.__artifactShareProbe?.publicUrl());

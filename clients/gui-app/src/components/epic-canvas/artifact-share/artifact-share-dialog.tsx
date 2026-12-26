@@ -92,7 +92,11 @@ function ArtifactShareBody(props: ArtifactShareTarget): ReactNode {
       {current?.audience === "team" ? (
         <div className="flex flex-col items-start gap-3">
           <ShareNote>Only members of this team can open it.</ShareNote>
-          <CopyShareLinkButton url={current.url} disabled={false} />
+          <CopyShareLinkButton
+            url={current.url}
+            label="Copy link"
+            disabled={false}
+          />
         </div>
       ) : null}
       {current?.audience === "none" ? (

@@ -153,41 +153,41 @@ function listed(name: string): ReadonlyArray<string> {
     .map((item) => item.textContent);
 }
 
-async function copiedUrl(): Promise<void> {
-  fireEvent.click(button("Copy link"));
+async function copiedUrl(name: string): Promise<void> {
+  fireEvent.click(button(name));
   await screen.findByRole("button", { name: "Copied" });
 }
 
 describe("a personal task's public link", () => {
-  it("is switched on by one change, and Copy link copies the URL the host answered", async () => {
+  it("is switched on by one change, and Copy public link copies the URL the host answered", async () => {
     const host = openServedDialog({});
     const toggle = await publicLink();
     expect(screen.getByText(WARNING)).toBeTruthy();
-    expect(absentButton("Copy link")).toBeNull();
+    expect(absentButton("Copy public link")).toBeNull();
 
     fireEvent.click(toggle);
 
-    await screen.findByRole("button", { name: "Copy link" });
+    await screen.findByRole("button", { name: "Copy public link" });
     expect(host.updates).toEqual([change({ publicLink: "on" })]);
-    await copiedUrl();
+    await copiedUrl("Copy public link");
     expect(writeText).toHaveBeenCalledExactlyOnceWith(
       "https://example.com/s/1",
     );
   });
 
-  it("is switched off, taking Copy link and Replace link with it", async () => {
+  it("is switched off, taking Copy public link and Replace link with it", async () => {
     const host = openServedDialog({ publicUrl: "https://example.com/s/old" });
     const toggle = await publicLink();
     expect(button("Replace link")).toBeTruthy();
 
     fireEvent.click(toggle);
 
-    await waitFor(() => expect(absentButton("Copy link")).toBeNull());
+    await waitFor(() => expect(absentButton("Copy public link")).toBeNull());
     expect(absentButton("Replace link")).toBeNull();
     expect(host.updates).toEqual([change({ publicLink: "off" })]);
   });
 
-  it("is replaced only once confirmed, and Copy link then copies the new URL", async () => {
+  it("is replaced only once confirmed, and Copy public link then copies the new URL", async () => {
     const host = openServedDialog({ publicUrl: "https://example.com/s/old" });
     await publicLink();
 
@@ -196,14 +196,14 @@ describe("a personal task's public link", () => {
     expect(host.queryClient.isMutating()).toBe(0);
     expect(host.updates).toEqual([]);
 
-    await copiedUrl();
+    await copiedUrl("Copy public link");
     fireEvent.click(button("Replace link"));
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     // The new link's button is a fresh one, not the old one's "Copied".
-    await screen.findByRole("button", { name: "Copy link" });
+    await screen.findByRole("button", { name: "Copy public link" });
     expect(host.updates).toEqual([change({ publicLink: "rotate" })]);
-    await copiedUrl();
+    await copiedUrl("Copy public link");
     expect(writeText).toHaveBeenLastCalledWith("https://example.com/s/1");
   });
 
@@ -312,6 +312,47 @@ describe("invitations by email", () => {
   });
 });
 
+describe("the link for invited people", () => {
+  const NAME = "Copy link for invited people";
+  const NOTE =
+    "Only the people invited here can open this link. They sign in with the invited address.";
+
+  it.each([null, "https://example.com/s/old"])(
+    "appears once somebody is invited and copies the viewer address, the public URL being %s",
+    async (publicUrl) => {
+      openServedDialog({ publicUrl });
+      await publicLink();
+      expect(absentButton(NAME)).toBeNull();
+      expect(screen.queryByText(NOTE)).toBeNull();
+
+      queueInvite("ada@example.com");
+      fireEvent.click(button("Invite 1 person"));
+      await screen.findByRole("button", { name: NAME });
+      expect(screen.getByText(NOTE)).toBeTruthy();
+      await waitFor(() =>
+        expect(button(NAME)).toHaveProperty("disabled", false),
+      );
+      await copiedUrl(NAME);
+
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(
+        "https://example.com/shared/task/artifact",
+      );
+    },
+  );
+
+  it("is not offered when the answer has no viewer address", async () => {
+    openServedDialog({
+      url: undefined,
+      invites: [{ email: "ada@example.com", invitedAt: 1 }],
+    });
+    await publicLink();
+
+    expect(listed("Invited people")).toEqual(["ada@example.com"]);
+    expect(absentButton(NAME)).toBeNull();
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+});
+
 describe("a team task", () => {
   it("offers only a link for the team to copy", async () => {
     openDialog({
@@ -323,7 +364,7 @@ describe("a team task", () => {
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByText(WARNING)).toBeNull();
-    await copiedUrl();
+    await copiedUrl("Copy link");
     expect(writeText).toHaveBeenCalledExactlyOnceWith(
       "https://example.com/team/1",
     );
@@ -464,12 +505,12 @@ describe("a reply that arrives late", () => {
     host.server.release("update");
     fireEvent.click(await publicLink());
 
-    await screen.findByRole("button", { name: "Copy link" });
+    await screen.findByRole("button", { name: "Copy public link" });
     await waitFor(() =>
-      expect(button("Copy link")).toHaveProperty("disabled", false),
+      expect(button("Copy public link")).toHaveProperty("disabled", false),
     );
     expect(await publicLink()).toHaveProperty("ariaChecked", "true");
-    await copiedUrl();
+    await copiedUrl("Copy public link");
     expect(writeText).toHaveBeenLastCalledWith(host.server.current().publicUrl);
   });
 
@@ -483,11 +524,11 @@ describe("a reply that arrives late", () => {
 
     host.server.release("update");
 
-    await screen.findByRole("button", { name: "Copy link" });
+    await screen.findByRole("button", { name: "Copy public link" });
     await waitFor(() =>
-      expect(button("Copy link")).toHaveProperty("disabled", false),
+      expect(button("Copy public link")).toHaveProperty("disabled", false),
     );
-    await copiedUrl();
+    await copiedUrl("Copy public link");
     expect(writeText).toHaveBeenCalledExactlyOnceWith(
       "https://example.com/s/2",
     );
@@ -511,10 +552,10 @@ describe("a dialog opened on sharing already read", () => {
 
     expect(screen.getByTestId("artifact-share-loading")).toBeTruthy();
     expect(screen.queryByRole("switch")).toBeNull();
-    expect(absentButton("Copy link")).toBeNull();
+    expect(absentButton("Copy public link")).toBeNull();
     host.server.release("read");
     expect(await publicLink()).toHaveProperty("ariaChecked", "false");
-    expect(absentButton("Copy link")).toBeNull();
+    expect(absentButton("Copy public link")).toBeNull();
   });
 
   it("offers only Try again when reading it again fails", async () => {
@@ -530,7 +571,7 @@ describe("a dialog opened on sharing already read", () => {
       "Couldn't load how this artifact is shared.",
     );
     expect(screen.queryByRole("switch")).toBeNull();
-    expect(absentButton("Copy link")).toBeNull();
+    expect(absentButton("Copy public link")).toBeNull();
     fireEvent.click(button("Try again"));
     expect(await publicLink()).toBeTruthy();
   });
@@ -562,13 +603,14 @@ describe("while the sharing is being read or changed", () => {
       fireEvent.change(emailInput(), {
         target: { value: "grace@example.com" },
       });
-      await copiedUrl();
+      await copiedUrl("Copy public link");
       // The change can end with no link, and with it no Copy or Replace.
       const disabled = (): ReadonlyArray<boolean> =>
         [
           toggle,
-          screen.queryByRole("button", { name: "Copy link" }),
+          screen.queryByRole("button", { name: "Copy public link" }),
           screen.queryByRole("button", { name: "Replace link" }),
+          button("Copy link for invited people"),
           button("Remove ada@example.com"),
           button("Add"),
         ].flatMap((control) =>
@@ -583,7 +625,7 @@ describe("while the sharing is being read or changed", () => {
       }
 
       await waitFor(() =>
-        expect(disabled()).toEqual([true, true, true, true, true]),
+        expect(disabled()).toEqual([true, true, true, true, true, true]),
       );
       expect(absentButton("Copied")).toBeNull();
       host.server.release("update");
