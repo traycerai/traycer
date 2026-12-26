@@ -209,81 +209,86 @@ function AppliesToPanel(props: {
       : consequenceLine(props.appliesNow, choice, environment.name);
   return (
     <>
-      <PopoverTitle className="ms-2">{WHO_GETS_IT}</PopoverTitle>
-      <RadioGroup
-        aria-label={WHO_GETS_IT}
-        value={kind}
-        onValueChange={(value) => {
-          if (
-            value === "environment" ||
-            value === "all_users" ||
-            value === "only"
-          )
-            setKind(value);
-        }}
-      >
-        <div className="flex flex-col gap-px">
-          <Choice
-            kind="environment"
-            label={reachWords([{ kind: "environment" }], environment.name).text}
-            who={`Every agent in ${environment.name}.`}
-          />
-          {environment.personal ? null : (
+      {/* Scrolls in a window too low for all of it, up to the edges of the
+          panel, and leaves the line and the buttons in view. */}
+      <div className="-mx-2.5 -mt-2.5 flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain px-2.5 pt-2.5">
+        <PopoverTitle className="ms-2">{WHO_GETS_IT}</PopoverTitle>
+        <RadioGroup
+          aria-label={WHO_GETS_IT}
+          value={kind}
+          onValueChange={(value) => {
+            if (
+              value === "environment" ||
+              value === "all_users" ||
+              value === "only"
+            )
+              setKind(value);
+          }}
+        >
+          <div className="flex flex-col gap-px">
             <Choice
-              kind="all_users"
-              label={reachWords([{ kind: "all_users" }], environment.name).text}
-              who="Also every agent in each member's own Personal."
+              kind="environment"
+              label={
+                reachWords([{ kind: "environment" }], environment.name).text
+              }
+              who={`Every agent in ${environment.name}.`}
             />
-          )}
-          <Choice
-            kind="only"
-            label="Only some tasks and bots"
-            who="Pick a whole task, or single bots."
+            {environment.personal ? null : (
+              <Choice
+                kind="all_users"
+                label={
+                  reachWords([{ kind: "all_users" }], environment.name).text
+                }
+                who="Also every agent in each member's own Personal."
+              />
+            )}
+            <Choice
+              kind="only"
+              label="Only some tasks and bots"
+              who="Pick a whole task, or single bots."
+            />
+          </div>
+        </RadioGroup>
+        {kind === "only" ? (
+          <TasksAndBots
+            environment={environment}
+            start={start}
+            picked={picked}
+            onPress={(place) =>
+              setPicked((current) => pickedAfterPress(current, place))
+            }
           />
-        </div>
-      </RadioGroup>
-      {kind === "only" ? (
-        <TasksAndBots
-          environment={environment}
-          start={start}
-          picked={picked}
-          onPress={(place) =>
-            setPicked((current) => pickedAfterPress(current, place))
-          }
-        />
-      ) : null}
-      {/* In view in a low window too, where the rest scrolls behind it. */}
-      <div className="sticky -bottom-2.5 -mb-2.5 flex flex-col gap-2.5 bg-popover pb-2.5">
-        {line === null ? null : (
-          <p className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs text-warning-foreground">
-            {line}
-          </p>
-        )}
-        <div className="flex items-center justify-end gap-2">
-          {kind === "only" ? (
-            <span className="me-auto ps-2 text-ui-xs text-muted-foreground tabular-nums">
-              {picked.length} chosen
-            </span>
-          ) : null}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={props.onCancel}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={choice === null}
-            onClick={() => {
-              if (choice !== null) props.onApply(choice);
-            }}
-          >
-            Apply
-          </Button>
-        </div>
+        ) : null}
+      </div>
+      {line === null ? null : (
+        <p className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs text-warning-foreground">
+          {line}
+        </p>
+      )}
+      <div className="flex items-center justify-end gap-2">
+        {kind === "only" ? (
+          <span className="me-auto ps-2 text-ui-xs text-muted-foreground tabular-nums">
+            {picked.length} chosen
+          </span>
+        ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={props.onCancel}
+        >
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          disabled={choice === null}
+          onClick={() => {
+            if (choice !== null) props.onApply(choice);
+          }}
+        >
+          Apply
+        </Button>
       </div>
     </>
   );
@@ -433,7 +438,7 @@ function TaskAndBotBoxes(props: {
           if (left <= NEXT_PAGE_MARGIN_PX)
             void list.fetchNextPage({ cancelRefetch: false });
         }}
-        className="flex max-h-56 min-h-24 flex-col gap-px overflow-y-auto overscroll-contain"
+        className="flex max-h-56 min-h-24 flex-col gap-px overflow-y-auto"
       >
         {tasks.map(({ under, places }) => (
           <ul
