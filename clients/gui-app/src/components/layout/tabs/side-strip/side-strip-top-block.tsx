@@ -67,11 +67,12 @@ export interface SideStripTopBlockProps {
 /**
  * What leads the task list.
  *
- * Expanded: one row of back, forward, the notifications bell, History and the
- * collapse toggle last, at the row's end. On macOS with the strip at the left
- * the row is the title bar: a fixed-height drag row that reserves the traffic
- * lights, whose empty start is where the window is dragged. Home's and Tracy's
- * fixed rows, while they are on, are under that row, above the list.
+ * Expanded: one row, back and forward at its start, then the notifications
+ * bell, History and the collapse toggle last, at its end. On macOS with the
+ * strip at the left the row is the title bar: a fixed-height drag row that
+ * reserves the traffic lights, whose empty middle is where the window is
+ * dragged. Home's and Tracy's fixed rows, while they are on, are under that
+ * row, above the list.
  *
  * Collapsed, one centred column: the expand toggle, the bell and History,
  * then a divider and the tiles of Home and Tracy while they are on. Task titles are not drawn
@@ -157,7 +158,7 @@ function TaskListControls(props: {
       data-testid="side-strip-list-controls"
       className={cn(SIDE_STRIP_INSET_CLASS, "flex items-center pt-2")}
     >
-      <ListEndControls toggle={props.toggle} />
+      <ListControls toggle={props.toggle} />
     </div>
   );
 }
@@ -304,23 +305,19 @@ function sideFixedRows(
 }
 
 /**
- * Back, forward, the bell, History and the collapse toggle, last, at the row's
- * end. Where the row is too narrow for all five (a large interface size in
- * the narrowest list), the arrows keep a line of their own above the rest, so
- * nothing passes the list's edge and the toggle stays last.
+ * Back and forward at the row's start, then the bell, History and the collapse
+ * toggle, last, at its end. Where the row is too narrow for all five (a large
+ * interface size in the narrowest list), the arrows keep a line of their own
+ * above the rest, so nothing passes the list's edge and the toggle stays last.
  */
-function ListEndControls({
-  toggle,
-}: {
-  readonly toggle: ReactNode;
-}): ReactNode {
+function ListControls({ toggle }: { readonly toggle: ReactNode }): ReactNode {
   return (
-    <div
-      data-testid="side-strip-list-controls-end"
-      className="ml-auto flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1 [-webkit-app-region:no-drag]"
-    >
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 [-webkit-app-region:no-drag]">
       <HistoryNavButtons />
-      <div className="flex shrink-0 items-center gap-1">
+      <div
+        data-testid="side-strip-list-controls-end"
+        className="ml-auto flex shrink-0 items-center gap-1"
+      >
         <BellAndHistory />
         {toggle}
       </div>
@@ -343,9 +340,9 @@ function BellAndHistory(): ReactNode {
 }
 
 /**
- * The list's controls in the title band, which keeps its height: the gap the
- * window is dragged by, then back, forward, the bell, History and the toggle
- * at the end.
+ * The list's controls in the title band, which keeps its height: back and
+ * forward after the traffic lights, the gap the window is dragged by, then the
+ * bell, History and the toggle at the end.
  */
 function TitleBandListControls({
   toggle,
@@ -357,14 +354,14 @@ function TitleBandListControls({
       data-testid="side-strip-title-band-controls"
       className="flex min-w-0 flex-1 items-center gap-1"
     >
+      <div className="flex shrink-0">
+        <HistoryNavButtons />
+      </div>
       <div
         aria-hidden
         data-testid="side-strip-title-band-gap"
         className="min-w-0 flex-1"
       />
-      <div className="flex shrink-0">
-        <HistoryNavButtons />
-      </div>
       <div className="flex shrink-0">
         <BellAndHistory />
       </div>
