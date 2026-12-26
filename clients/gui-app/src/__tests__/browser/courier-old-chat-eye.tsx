@@ -1,3 +1,4 @@
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { createResetHost } from "./chat-tile-reindex-host";
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -25,6 +26,7 @@ import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip"
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
@@ -88,7 +90,7 @@ import { createPageQueryClient } from "./page-query-client";
  * the person was reading when they last left the chat.
  *
  * `window.__eyeProbe` is the driver: `hostRecordsSend` is the host after her
- * first message since the migration (the chat folds and the message and a reply
+ * first message or card answer (`?card`) since the migration (the chat folds and the message and a reply
  * join the transcript); `chooseView` is a stored view choice on this device.
  * `browser-tests/courier-old-chat-eye.spec.ts` drives it.
  */
@@ -172,7 +174,8 @@ const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
 /** When the new message was accepted: after every old exchange. */
 const NEW_AT = Date.UTC(2026, 11, 12, 9, 0);
-const NEW_MESSAGE_ID = "message-new";
+const CARD = PARAMS.has("card");
+const NEW_MESSAGE_ID = CARD ? "request-answer:database" : "message-new";
 
 function oldHistoryValueFor(state: HistoryParam): ChatOldHistory | null {
   if (state === "none") return null;
@@ -205,7 +208,17 @@ function userMessage(
   return {
     role: "user",
     messageId,
-    sender: { type: "user", userId: OWNER_ID },
+    sender:
+      CARD && messageId === NEW_MESSAGE_ID
+        ? {
+            type: "agent",
+            harnessId: "claude",
+            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+            displayName: "Traycer",
+            reply: { expectsReply: false },
+            inReplyTo: null,
+          }
+        : { type: "user", userId: OWNER_ID },
     message: {
       kind: "user",
       content: {
@@ -351,7 +364,11 @@ function oldMessages(): Chat["messages"] {
 
 function sendRows(text: string): Chat["messages"] {
   return [
-    userMessage(NEW_MESSAGE_ID, text, NEW_AT),
+    userMessage(
+      NEW_MESSAGE_ID,
+      CARD ? `Asked "Which database?", the person picked: "${text}".` : text,
+      NEW_AT,
+    ),
     bubbleReply("message-new-reply", `Noted: ${text}`, NEW_AT + 1),
   ];
 }
@@ -906,6 +923,11 @@ const rootRoute = createRootRoute({
                         </MobileHeaderChatContext>
                         {MENU ? (
                           <DropdownMenu open>
+                            {/* Anchor the open drawer menu inside the viewport for pointer input. */}
+                            <DropdownMenuTrigger
+                              className="fixed bottom-4 left-4"
+                              aria-label="Chat menu"
+                            />
                             <DropdownMenuContent>
                               <DetailedViewMenuItem
                                 chat={{
