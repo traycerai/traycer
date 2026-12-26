@@ -15,6 +15,8 @@ declare global {
   interface Window {
     readonly __resetTile: {
       start(): void;
+      startRunning(): void;
+      publishRunning(revision: 1 | 2 | 3 | 4): void;
       finish(delivery: Delivery): Promise<void>;
       retains(rowId: string): boolean;
       reset(): void;
@@ -553,3 +555,50 @@ for (const view of views) {
     checkStationary(frames, "running while reading", false);
   });
 }
+
+test("warm Focused chat keeps its visible rows through a bodyless running tail", async ({
+  page,
+}, info) => {
+  await page.goto(
+    fixture("courier-old-chat-eye") + "?held=1&history=new&resetRows=94",
+  );
+  await page.waitForFunction(() => "__resetTile" in window);
+  await page.evaluate(() => window.__resetTile.startRunning());
+  await ready(page, "focused");
+  async function publish(revision: 1 | 2 | 3 | 4) {
+    await page.evaluate(
+      (rev) => window.__resetTile.publishRunning(rev),
+      revision,
+    );
+    await nextFrames(page, 4);
+  }
+  // Start with one hydrated span crossing the later bodyless tail cut.
+  await publish(1);
+  await publish(2);
+  await page.evaluate(() => window.__resetTile.remount());
+  await ready(page, "focused");
+  const editor = page.locator('[contenteditable="true"]').first();
+  await editor.fill("Warm follow-up");
+  await nextFrames(page, 5);
+  const track = await record(page);
+  await nextFrames(page, 3);
+  // Leave range answers pending through both same-epoch updates.
+  await publish(3);
+  await publish(4);
+  await finish(page, "burst");
+  await nextFrames(page, 5);
+  const frames = await stop(track, info, "warm");
+  expect([...new Set(frames.map((f) => f.index[4]))]).toEqual([2, 3, 4]);
+  const replies = ["row-90", "assistant:row-91-turn", "row-92"];
+  for (const frame of frames) {
+    expect(frame.index.slice(0, 4)).toEqual([0, 94, false, true]);
+    expect(
+      frame.ordinals,
+      "placeholders at revision " + String(frame.index[4]),
+    ).toEqual([]);
+    expect(frame.visible.map((r) => r.id)).toEqual(
+      expect.arrayContaining(replies),
+    );
+  }
+  await expect(editor).toHaveText("Warm follow-up");
+});
