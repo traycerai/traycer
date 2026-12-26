@@ -780,6 +780,21 @@ function headOf(hostId: string) {
   };
 }
 
+/** Makes the moved chat's computer a sandbox listed in `state`. */
+function listSandbox(state: "awake" | "suspended"): void {
+  hostDirectory.entries.set(AGENT_HOST_ID, {
+    ...remoteEntry(AGENT_HOST_ID, sandboxFacts(null)),
+    // Nothing to dial, so only the copy could be read.
+    websocketUrl: null,
+  });
+  onTestFinished(() => forgetListedSandboxStates());
+  act(() => {
+    useListedSandboxStatesStore.setState({
+      byHostId: { [AGENT_HOST_ID]: state },
+    });
+  });
+}
+
 /** The moved chat's row, its record held by the task, on `hostId`. */
 function renderRecordedRow(hostId: string) {
   const store = renderRow({ ...MOVED_LISTED, hostId }, WAYS[1].event);
@@ -843,28 +858,32 @@ describe("a link follows the route with nothing else moving", () => {
 
   it("comes when the owner's sandbox is listed asleep, and goes when it is awake", () => {
     reachPool();
-    hostDirectory.entries.set(AGENT_HOST_ID, {
-      ...remoteEntry(AGENT_HOST_ID, sandboxFacts(null)),
-      // Nothing to dial, so only the copy could be read.
-      websocketUrl: null,
-    });
-    const listed = (state: "awake" | "suspended"): void => {
-      act(() => {
-        useListedSandboxStatesStore.setState({
-          byHostId: { [AGENT_HOST_ID]: state },
-        });
-      });
-    };
-    onTestFinished(() => forgetListedSandboxStates());
-    listed("awake");
+    listSandbox("awake");
     renderRow(MOVED_CARD, WAYS[1].event);
     expect(scrollLink()).toBe(null);
 
-    listed("suspended");
+    listSandbox("suspended");
     expect(scrollLink()).not.toBe(null);
 
-    listed("awake");
+    listSandbox("awake");
     expect(scrollLink()).toBe(null);
+  });
+
+  it("goes when its sandbox wakes, first looked at while another chat there had been seen awake", () => {
+    reachPool();
+    listSandbox("awake");
+    const { result } = renderJumpOver([
+      MOVED_CARD,
+      { ...LISTED_AGENT, hostId: AGENT_HOST_ID },
+    ]);
+    const other = fromMessageHost({ senderAgentId: LISTED_AGENT.id });
+    expect(result.current.canJumpToSender(other)).toBe(false);
+
+    listSandbox("suspended");
+    expect(result.current.canJump(WAYS[1].event)).toBe(true);
+
+    listSandbox("awake");
+    expect(result.current.canJump(WAYS[1].event)).toBe(false);
   });
 
   it("goes while the owner's computer refuses the task's store, and comes back", () => {
@@ -1008,5 +1027,74 @@ describe("what looking at the links costs", () => {
 
     expect(result.current.canJump).toBe(canJump);
     expect(result.current.canOpenAgentForEvent).toBe(canOpenAgentForEvent);
+  });
+
+  describe("over many agents whose links were looked at", () => {
+    /** Twenty chats the task holds a record of on each of the two computers. */
+    const MANY = [MESSAGE_HOST_ID, AGENT_HOST_ID].flatMap((hostId) =>
+      Array.from({ length: 20 }, (_unused, index) => ({
+        ...agent(`${hostId}-chat-${index}`, "Planner"),
+        hostId,
+      })),
+    );
+    const RECORDS = MANY.map(({ id, hostId }) => recordOf(id, hostId));
+
+    function lookAtMany() {
+      const { store, wrapper } = taskSession();
+      act(() => store.getState().applyChatRecords(RECORDS, null));
+      const { result } = renderHook(() => useCommGraphJump("epic-1", MANY), {
+        wrapper,
+      });
+      for (const { id } of MANY) {
+        result.current.canJump(
+          fromMessageHost({
+            receiverAgentId: id,
+            originKind: "gui_message",
+            originChatId: id,
+            originRefId: "message-1",
+          }),
+        );
+      }
+      expect(chatOpenPlace).toHaveBeenCalled();
+      vi.mocked(chatOpenPlace).mockClear();
+      return store;
+    }
+
+    it("decides none again for a chat it was not asked of", () => {
+      reachPool();
+      const store = lookAtMany();
+
+      const unrelated = recordOf(MOVED_ID, AGENT_HOST_ID);
+      act(() => {
+        store.getState().applyChatRecords([...RECORDS, unrelated], null);
+      });
+      act(() => store.setState({ chatRecordHeads: headOf(AGENT_HOST_ID) }));
+      act(() => store.setState({ evictedChatIds: new Set([MOVED_ID]) }));
+
+      expect(chatOpenPlace).not.toHaveBeenCalled();
+    });
+
+    it("decides only the one whose record changed", () => {
+      const store = lookAtMany();
+
+      const [first, ...others] = RECORDS;
+      const renamed = { ...first, title: "Renamed", revision: 2 };
+      act(() => store.getState().applyChatRecords([renamed, ...others], null));
+
+      expect(chatOpenPlace).toHaveBeenCalledTimes(1);
+    });
+
+    it("decides only the agents of the computer whose state changed", () => {
+      reachPool();
+      listSandbox("awake");
+      lookAtMany();
+
+      listSandbox("suspended");
+
+      const decided = vi
+        .mocked(chatOpenPlace)
+        .mock.calls.map(([input]) => input.ownerHostId);
+      expect(decided).toEqual(Array.from({ length: 20 }, () => AGENT_HOST_ID));
+    });
   });
 });

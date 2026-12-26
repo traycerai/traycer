@@ -5,6 +5,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { v4 as uuidv4 } from "uuid";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { chatRow } from "@/components/task-bots/chat-rows";
 import {
   readHostRefusesEpicStore,
   subscribeHostRefusesEpicStore,
@@ -30,7 +31,10 @@ import {
   type EpicArtifactRef,
   type PublishedChatTileRef,
 } from "@/stores/epics/canvas/types";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 
 /** What opening an agent reads outside the graph. */
 export interface CommGraphRouteTask {
@@ -57,10 +61,12 @@ function chatOwnerOf(
     };
   }
   const records = task.session?.store.getState();
-  if (records === undefined || !Object.hasOwn(records.chats.byId, agent.id)) {
+  const row =
+    records === undefined ? null : chatRow(records.chats.byId, agent.id);
+  if (records === undefined || row === null) {
     return { ownerUserId: null, ownerPoolState: "legacy" };
   }
-  const { userId } = records.chats.byId[agent.id];
+  const { userId } = row;
   const copyOwner = publishedChatOwner(records, task.sessionHostId, {
     chatId: agent.id,
     hostId,
@@ -145,24 +151,58 @@ interface ReadingHostWatch {
   readonly current: () => ReadingHostOf;
 }
 
+/** Whether the task's records say something else of an agent's chat now. */
+function recordMoved(
+  agent: CommGraphAgentNode,
+  sessionHostId: string,
+  states: { readonly now: OpenEpicState; readonly before: OpenEpicState },
+): boolean {
+  const { now, before } = states;
+  const row = chatRow(now.chats.byId, agent.id);
+  if (row !== chatRow(before.chats.byId, agent.id)) return true;
+  if (
+    row === null ||
+    (now.chatRecordHeads === before.chatRecordHeads &&
+      now.evictedChatIds === before.evictedChatIds)
+  ) {
+    return false;
+  }
+  const chat = { chatId: agent.id, hostId: agent.hostId, userId: row.userId };
+  return (
+    publishedChatOwner(now, sessionHostId, chat) !==
+    publishedChatOwner(before, sessionHostId, chat)
+  );
+}
+
 /**
  * {@link readingHostIdOf} for the agents a reader asks of, each decided once
  * until one of those answers changes. A change gives a new function, so whoever
- * holds the old one asks again.
+ * holds the old one asks again. A change to one chat or computer decides only
+ * its own agents again: a reader may have asked of very many.
  */
 function watchReadingHosts(
   hostIds: ReadonlyArray<string>,
   task: CommGraphRouteTask,
 ): ReadingHostWatch {
   let answers = new Map<CommGraphAgentNode, string | null>();
+  /** What the answers' own computers were when they were last looked at. */
+  let poolStates = new Map<string, ChatOwnerPoolState>();
+  const poolStateOf = (hostId: string): ChatOwnerPoolState =>
+    readChatOwnerPoolState(hostId, task.directory);
   const startOver = (): ReadingHostOf => {
     const answered = new Map<CommGraphAgentNode, string | null>();
+    const states = new Map<string, ChatOwnerPoolState>();
     answers = answered;
+    poolStates = states;
     return (agent) => {
       const known = answered.get(agent);
       if (known !== undefined) return known;
       const answer = readingHostIdOf(agent, task);
       answered.set(agent, answer);
+      const { hostId } = agent;
+      if (hostId !== null && !states.has(hostId)) {
+        states.set(hostId, poolStateOf(hostId));
+      }
       return answer;
     };
   };
@@ -170,33 +210,52 @@ function watchReadingHosts(
   return {
     current: () => readingHostOf,
     subscribe: (listener) => {
-      const check = (): void => {
-        const stands = Array.from(answers).every(
-          ([agent, answer]) => readingHostIdOf(agent, task) === answer,
-        );
-        if (stands) return;
-        readingHostOf = startOver();
-        listener();
+      const checkWhere = (
+        mayHaveMoved: (agent: CommGraphAgentNode) => boolean,
+      ): void => {
+        for (const [agent, answer] of answers) {
+          if (!mayHaveMoved(agent)) continue;
+          if (readingHostIdOf(agent, task) === answer) continue;
+          readingHostOf = startOver();
+          listener();
+          return;
+        }
+      };
+      const checkPoolStates = (): void => {
+        const moved = new Set<string>();
+        for (const [hostId, before] of poolStates) {
+          const now = poolStateOf(hostId);
+          if (now === before) continue;
+          poolStates.set(hostId, now);
+          moved.add(hostId);
+        }
+        if (moved.size === 0) return;
+        checkWhere(({ hostId }) => hostId !== null && moved.has(hostId));
       };
       const stops = hostIds.map((hostId) =>
-        subscribeHostRefusesEpicStore(hostId, task.epicId, check),
+        subscribeHostRefusesEpicStore(hostId, task.epicId, () => {
+          checkWhere((agent) => agent.hostId === hostId);
+        }),
       );
-      stops.push(subscribeChatOwnerPoolState(task.directory, check));
+      stops.push(subscribeChatOwnerPoolState(task.directory, checkPoolStates));
       if (task.session !== null) {
         stops.push(
-          task.session.store.subscribe((state, previous) => {
+          task.session.store.subscribe((now, before) => {
             if (
-              state.chats !== previous.chats ||
-              state.chatRecordHeads !== previous.chatRecordHeads ||
-              state.evictedChatIds !== previous.evictedChatIds
+              now.chats !== before.chats ||
+              now.chatRecordHeads !== before.chatRecordHeads ||
+              now.evictedChatIds !== before.evictedChatIds
             ) {
-              check();
+              checkWhere((agent) =>
+                recordMoved(agent, task.sessionHostId, { now, before }),
+              );
             }
           }),
         );
       }
       // The answers may be older than the subscriptions.
-      check();
+      checkPoolStates();
+      checkWhere(() => true);
       return () => {
         for (const stop of stops) stop();
       };
