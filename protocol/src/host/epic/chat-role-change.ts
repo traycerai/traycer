@@ -163,7 +163,10 @@ export const previewChatRoleChangeResponseSchema = lazySchema(() =>
           z.object({
             chatId: z.string().min(1),
             status: z.literal("can-change"),
-            /** Workers under it at any depth, which go along. */
+            /**
+             * Workers under it at any depth that are not archived, as the list
+             * counts them. Archived ones go along uncounted.
+             */
             workers: z.number().int().nonnegative(),
             /**
              * Threads right under a bot that stops being one, archived ones
