@@ -7,6 +7,11 @@ import {
   MarkdownLinkContext,
   type MarkdownFileLink,
 } from "../links/markdown-link-context";
+import {
+  UnfinishedArtifactTailContext,
+  formatUnfinishedArtifactTail,
+  type TrailingArtifactPathKind,
+} from "../unfinished-artifact-tail";
 import { artifactReferenceLabel } from "./artifact-reference-label";
 import { TraycerReferenceChip } from "./traycer-reference-chip";
 import { extractText } from "./extract-react-node-text";
@@ -14,6 +19,35 @@ import { spriteSheetDraftOf } from "@/lib/task-bots/sprite-sheet-draft";
 import { SpriteSheetDraftReference } from "./sprite-sheet-draft-reference";
 
 export function ArtifactPathReference(props: Record<string, unknown>) {
+  const trailing = props["data-trailing-path"];
+  if (trailing === "bare" || trailing === "code") {
+    return (
+      <TrailingArtifactPathReference props={props} trailingKind={trailing} />
+    );
+  }
+  return <ResolvedArtifactPathReference {...props} />;
+}
+
+function TrailingArtifactPathReference({
+  props,
+  trailingKind,
+}: {
+  readonly props: Record<string, unknown>;
+  readonly trailingKind: TrailingArtifactPathKind;
+}) {
+  const unfinishedTail = use(UnfinishedArtifactTailContext);
+  const children = props.children as ReactNode;
+  const written = extractText(children);
+  if (
+    unfinishedTail !== null &&
+    unfinishedTail === formatUnfinishedArtifactTail(trailingKind, written)
+  ) {
+    return trailingKind === "code" ? <code>{children}</code> : <>{children}</>;
+  }
+  return <ResolvedArtifactPathReference {...props} />;
+}
+
+function ResolvedArtifactPathReference(props: Record<string, unknown>) {
   const policy = use(MarkdownLinkContext);
   const path = props["data-artifact-path"];
   const children = props.children as ReactNode;

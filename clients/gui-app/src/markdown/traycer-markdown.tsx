@@ -35,6 +35,10 @@ import {
   markdownSanitizeSchema,
   type MarkdownImageRendering,
 } from "./plugins/rehype-sanitize-schema";
+import {
+  UnfinishedArtifactTailContext,
+  unfinishedArtifactTailOf,
+} from "./unfinished-artifact-tail";
 // Product custom tags (mermaid + traycer references) are not on react-markdown's
 // `Components` keyof surface; cast after building the map so StreamingMarkdown
 // still receives a single stable components object.
@@ -113,6 +117,11 @@ export function TraycerMarkdown({
     () => markdownRehypePlugins(rehypePlugins),
     [rehypePlugins],
   );
+  const markdownText = String(children || "");
+  const unfinishedArtifactTail = unfinishedArtifactTailOf(
+    markdownText,
+    isStreaming,
+  );
 
   return (
     <div
@@ -123,20 +132,22 @@ export function TraycerMarkdown({
         className,
       )}
     >
-      <StreamingMarkdown
-        isStreaming={isStreaming}
-        sanitizeSchema={markdownSanitizeSchema(imageRendering)}
-        urlTransform={
-          imageRendering === "assistant"
-            ? assistantMarkdownUrlTransform
-            : markdownUrlTransform
-        }
-        remarkPlugins={effectiveRemarkPlugins}
-        rehypePlugins={effectiveRehypePlugins}
-        components={mergedComponents}
-      >
-        {String(children || "")}
-      </StreamingMarkdown>
+      <UnfinishedArtifactTailContext value={unfinishedArtifactTail}>
+        <StreamingMarkdown
+          isStreaming={isStreaming}
+          sanitizeSchema={markdownSanitizeSchema(imageRendering)}
+          urlTransform={
+            imageRendering === "assistant"
+              ? assistantMarkdownUrlTransform
+              : markdownUrlTransform
+          }
+          remarkPlugins={effectiveRemarkPlugins}
+          rehypePlugins={effectiveRehypePlugins}
+          components={mergedComponents}
+        >
+          {markdownText}
+        </StreamingMarkdown>
+      </UnfinishedArtifactTailContext>
     </div>
   );
 }
