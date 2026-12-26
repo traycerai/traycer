@@ -131,6 +131,13 @@ function rowsIn(panel: HTMLElement): readonly string[] {
     });
 }
 
+/** What scrolls in the panel: the element around its lists. */
+function paneOf(panel: HTMLElement): HTMLElement {
+  const pane = within(panel).getAllByRole("list")[0].parentElement;
+  if (pane === null) throw new Error("the list scrolls in nothing");
+  return pane;
+}
+
 function skillAppliedTo(places: readonly Place[]): ListedSkill {
   return teamSkill({
     skillId: "notes",
@@ -184,8 +191,7 @@ describe("what a skill applies to now, in the panel", () => {
     await within(panel).findByRole("checkbox", { name: "Journal" });
     expect(rowsIn(panel)).toEqual([...onTop, "[ ] Journal"]);
 
-    const pane = within(panel).getAllByRole("list")[0].parentElement;
-    if (pane === null) throw new Error("the list scrolls in nothing");
+    const pane = paneOf(panel);
     fireEvent.scroll(pane);
     await waitFor(() => {
       expect(shell.callsTo("places")).toHaveLength(2);
@@ -648,5 +654,152 @@ describe("Applies to in an opened skill", () => {
     expect(await tooltipOf(trigger)).toBe(UNAVAILABLE_WHILE_WAITING);
     await user.click(trigger);
     expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+  });
+});
+
+/** Searches the panel for `words`, and waits until that search has been sent. */
+async function sendSearch(
+  shell: SkillStoreShell,
+  panel: HTMLElement,
+  words: string,
+): Promise<void> {
+  fireEvent.change(within(panel).getByRole("searchbox"), {
+    target: { value: words },
+  });
+  await vi.advanceTimersByTimeAsync(TYPING_PAUSE_MS);
+  await waitFor(() => {
+    expect(shell.callsTo("places").at(-1)?.body.query).toBe(words);
+  });
+}
+
+/** Each search the panel has sent: what was searched, and the page asked for. */
+function searchesSent(shell: SkillStoreShell): readonly unknown[] {
+  return shell.callsTo("places").map(({ body }) => [body.query, body.cursor]);
+}
+
+describe("the panel's list while a search is on its way", () => {
+  const EVERY_ROW = ["[ ] Roadmap", "[ ] Release bot", "[ ] Review bot"];
+
+  /** The panel of a skill all of Acme has, so no task or bot stands on top. */
+  async function openPanelWithNothingOnTop(
+    shell: SkillStoreShell,
+  ): Promise<{ readonly user: UserEvent; readonly panel: HTMLElement }> {
+    mountSkillsPage(shell, "team", "admin");
+    const user = setupUser();
+    const panel = await openSkillAndPanel(user, "notes", "All of Acme");
+    return { user, panel };
+  }
+
+  it("says Loading… until the first answer of an opening, and shows no rows of the opening before", async () => {
+    const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
+    shell.placesPageSize = 3;
+    const answerFirst = shell.hold("places");
+    const { user, panel } = await openPanelWithNothingOnTop(shell);
+    expect(rowsIn(panel)).toEqual([]);
+    expect(within(panel).getByText("Loading…")).toBeTruthy();
+
+    answerFirst();
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+    expect(within(panel).queryByText("Loading…")).toBeNull();
+
+    // Closed with the next page on its way: an unfinished read is what could
+    // outlive the panel with rows in it.
+    shell.hold("places");
+    fireEvent.scroll(paneOf(panel));
+    await waitFor(() => {
+      expect(searchesSent(shell)).toEqual([
+        ["", null],
+        ["", "3"],
+      ]);
+    });
+    await user.click(within(panel).getByRole("button", { name: "Cancel" }));
+    const dialog = screen.getByRole("dialog", { name: "notes" });
+    await user.click(appliesToButton(dialog, "All of Acme"));
+    const again = await screen.findByRole("dialog", { name: "Applies to" });
+
+    expect(rowsIn(again)).toEqual([]);
+    expect(within(again).getByText("Loading…")).toBeTruthy();
+  });
+
+  it("keeps the rows of the search before, in a new scrolling list that asks for no next page, until the answer", async () => {
+    const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
+    shell.placesPageSize = 3;
+    const { panel } = await openPanelWithNothingOnTop(shell);
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+    const before = paneOf(panel);
+    const answer = shell.hold("places");
+
+    await sendSearch(shell, panel, "review");
+
+    expect(rowsIn(panel)).toEqual(["[ ] Roadmap", "[ ] Release bot"]);
+    expect(within(panel).queryByText("Loading…")).toBeNull();
+    // A new element starts at its top, however far the one before was scrolled.
+    const pane = paneOf(panel);
+    expect(pane).not.toBe(before);
+    fireEvent.scroll(pane);
+    expect(searchesSent(shell)).toEqual([
+      ["", null],
+      ["review", null],
+    ]);
+
+    answer();
+    await waitFor(() => {
+      expect(rowsIn(panel)).toEqual(["[ ] Review bot"]);
+    });
+  });
+
+  it("keeps saying No matches until the search after an empty one answers", async () => {
+    const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
+    const { panel } = await openPanelWithNothingOnTop(shell);
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+    await sendSearch(shell, panel, "releasex");
+    await within(panel).findByText("No matches");
+    const answer = shell.hold("places");
+
+    await sendSearch(shell, panel, "release");
+
+    expect(within(panel).getByText("No matches")).toBeTruthy();
+    expect(within(panel).queryByText("Loading…")).toBeNull();
+
+    answer();
+    await within(panel).findByRole("checkbox", { name: "Release bot" });
+    expect(within(panel).queryByText("No matches")).toBeNull();
+  });
+
+  it("says Loading… and then shows the list when a search that found nothing is cleared with nothing on top", async () => {
+    const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
+    const { panel } = await openPanelWithNothingOnTop(shell);
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+    await sendSearch(shell, panel, "releasex");
+    await within(panel).findByText("No matches");
+    const answer = shell.hold("places");
+
+    await sendSearch(shell, panel, "");
+
+    expect(within(panel).getByText("Loading…")).toBeTruthy();
+    expect(within(panel).queryByText("No matches")).toBeNull();
+    expect(rowsIn(panel)).toEqual([]);
+
+    answer();
+    await waitFor(() => {
+      expect(rowsIn(panel)).toEqual(EVERY_ROW);
+    });
+    expect(within(panel).queryByText("Loading…")).toBeNull();
+  });
+
+  it("drops the rows of the search before when the next one fails, and offers Retry", async () => {
+    const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
+    const { panel } = await openPanelWithNothingOnTop(shell);
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+    const answer = shell.hold("places");
+    await sendSearch(shell, panel, "release");
+    expect(rowsIn(panel)).toEqual(EVERY_ROW);
+
+    shell.failing.set("places", { kind: "no_response" });
+    answer();
+
+    await within(panel).findByText("Couldn't load.");
+    expect(within(panel).getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(rowsIn(panel)).toEqual([]);
   });
 });
