@@ -1,13 +1,5 @@
-import {
-  createContext,
-  use,
-  useCallback,
-  useMemo,
-  useSyncExternalStore,
-} from "react";
+import { createContext, use, useMemo } from "react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { useHostBinding } from "@/lib/host";
-import { subscribeToHostDirectory } from "@/lib/host/host-directory-subscription";
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
 
 /**
@@ -19,40 +11,6 @@ import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-
 export interface HostDirectoryReading {
   readonly entries: readonly HostDirectoryEntry[] | undefined;
   readonly loading: boolean;
-}
-
-interface SharedHostDirectoryReading extends HostDirectoryReading {
-  /** null until the first listing. The query may still be showing older rows. */
-  readonly listedHostIds: ReadonlySet<string> | null;
-}
-
-/** The directory caches its snapshot until the rows change. A first
- * successful empty listing must also publish, even with identical rows. */
-export function useSharedHostDirectoryReading(
-  reading: HostDirectoryReading,
-): SharedHostDirectoryReading {
-  const directory = useHostBinding()?.directory ?? null;
-  const subscribe = useCallback(
-    (notify: () => void) => {
-      if (directory === null) return () => undefined;
-      const subscription = subscribeToHostDirectory(directory, notify);
-      return () => subscription.dispose();
-    },
-    [directory],
-  );
-  const read = useCallback(() => {
-    if (directory === null) return undefined;
-    return directory.awaitsFirstListing() ? null : directory.snapshot();
-  }, [directory]);
-  const rows = useSyncExternalStore(subscribe, read, read);
-  const listedHostIds = useMemo(
-    () => (rows === null ? null : new Set(rows?.map((entry) => entry.hostId))),
-    [rows],
-  );
-  return useMemo(
-    () => ({ ...reading, listedHostIds }),
-    [reading, listedHostIds],
-  );
 }
 
 /**
@@ -68,7 +26,7 @@ export function useSharedHostDirectoryReading(
  * their own, and the provider's single subscription is what keeps them live.
  */
 export const HostDirectoryReadingContext =
-  createContext<SharedHostDirectoryReading | null>(null);
+  createContext<HostDirectoryReading | null>(null);
 
 /**
  * The provided reading when a panel above holds one, else this consumer's

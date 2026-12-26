@@ -35,7 +35,6 @@ import {
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { computer } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
-import { listedComputerReading } from "@/lib/host/test-support/listed-computer-entries";
 import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
@@ -168,7 +167,7 @@ function drawCards(server: Server, lines: Lines): (next: Lines) => void {
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext value={server.client}>
         <HostDirectoryReadingContext
-          value={listedComputerReading([computer("host-1", "Old Mac")])}
+          value={{ entries: [computer("host-1", "Old Mac")], loading: false }}
         >
           <TriggerProposalContext value={{ ...SESSION, bot: BOT }}>
             <ProposalEditContext value>

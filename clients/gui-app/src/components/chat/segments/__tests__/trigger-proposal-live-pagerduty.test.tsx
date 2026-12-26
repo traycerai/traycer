@@ -35,7 +35,6 @@ import {
 import { PAGERDUTY_DESCRIPTOR } from "@/components/task-bots/bot-triggers/__tests__/pagerduty-proposal-fixtures";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { computer } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
-import { listedComputerReading } from "@/lib/host/test-support/listed-computer-entries";
 import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
@@ -266,7 +265,7 @@ function drawIn(
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext value={server.client}>
         <HostDirectoryReadingContext
-          value={listedComputerReading([computer("host-1", "Old Mac")])}
+          value={{ entries: [computer("host-1", "Old Mac")], loading: false }}
         >
           <TriggerProposalProvider
             bot={BOT}

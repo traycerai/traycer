@@ -124,14 +124,7 @@ function renderTile(
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <HostDirectoryReadingContext
-        value={{
-          ...directory,
-          listedHostIds: directory.loading
-            ? null
-            : new Set(directory.entries?.map((entry) => entry.hostId)),
-        }}
-      >
+      <HostDirectoryReadingContext value={directory}>
         <TabHostProvider hostId={tabHostId}>
           <TileFindScope
             node={node}

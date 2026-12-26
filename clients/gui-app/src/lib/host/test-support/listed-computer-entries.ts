@@ -67,11 +67,3 @@ export function stoppingSandboxEntry(
 ): HostDirectoryEntry {
   return sandboxEntryIn(entry, "stopping");
 }
-
-export function listedComputerReading(entries: readonly HostDirectoryEntry[]) {
-  return {
-    entries,
-    loading: false,
-    listedHostIds: new Set(entries.map((entry) => entry.hostId)),
-  };
-}

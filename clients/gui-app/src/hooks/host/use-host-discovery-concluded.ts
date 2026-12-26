@@ -82,20 +82,14 @@ export function useAwaitsFirstListing(): boolean {
  * is still awaited, or the directory lists the computer and the rows, which
  * reach a caller through a query, are a beat behind it.
  */
-export function useHostListingUnsettled(
-  hostId: string,
-  subscribed: boolean,
-): boolean {
+export function useHostListingUnsettled(hostId: string): boolean {
   const binding = useHostBinding();
   const read = useCallback(
     (directory: HostDirectoryService) =>
       directory.awaitsFirstListing() || directory.findById(hostId) !== null,
     [hostId],
   );
-  return useDirectoryFlag(
-    subscribed ? (binding?.directory ?? null) : null,
-    read,
-  );
+  return useDirectoryFlag(binding?.directory ?? null, read);
 }
 
 /**

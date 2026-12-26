@@ -97,7 +97,6 @@ import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import {
   HostDirectoryReadingContext,
-  useSharedHostDirectoryReading,
   useHostDirectoryReading,
 } from "@/hooks/host/use-host-directory-reading";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
@@ -482,7 +481,7 @@ function WorkerHostDirectoryScope(props: {
 function LiveHostDirectoryScope(props: {
   readonly children: ReactNode;
 }): ReactNode {
-  const reading = useSharedHostDirectoryReading(useHostDirectoryReading(true));
+  const reading = useHostDirectoryReading(true);
   return (
     <HostDirectoryReadingContext value={reading}>
       {props.children}

@@ -8,7 +8,13 @@
  * "unreachable" while both halves stayed green in isolation.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type {
@@ -76,7 +82,6 @@ function fireReadinessChanged(): void {
 import {
   HostDirectoryReadingContext,
   useHostDirectoryReading,
-  useSharedHostDirectoryReading,
 } from "@/hooks/host/use-host-directory-reading";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 
@@ -138,16 +143,24 @@ function makeDirectory(entries: readonly HostDirectoryEntry[]) {
     listenerCount: () => listeners.size,
     directory: {
       awaitsFirstListing: () => waiting,
-      snapshot: () => snapshot,
       findById: (hostId: string) =>
         snapshot.find((entry) => entry.hostId === hostId) ?? null,
-      list: () => Promise.resolve(entries),
+      list: vi.fn(() => Promise.resolve(entries)),
       onChange: (listener: DirectoryListener) => {
         listeners.add(listener);
         return { dispose: () => listeners.delete(listener) };
       },
     },
   };
+}
+
+function Panel({ children }: { readonly children: ReactNode }) {
+  const reading = useHostDirectoryReading(true);
+  return (
+    <HostDirectoryReadingContext value={reading}>
+      {children}
+    </HostDirectoryReadingContext>
+  );
 }
 
 function wrapper(queryClient: QueryClient) {
@@ -172,22 +185,46 @@ afterEach(() => {
 });
 
 describe("useHostReachability — composed against real hostListItemToDirectoryEntry output", () => {
+  it("redraws each of 21 shared rows once when a computer is renamed", async () => {
+    const entry = directoryEntry("computer", "connectable", STALE_LAST_SEEN);
+    const source = makeDirectory([entry]);
+    directoryRef.value = source.directory;
+    const rows = Array.from({ length: 21 }, (_, id) => ({
+      id,
+      draws: vi.fn(),
+    }));
+    function Row({ draws }: { readonly draws: (label: string) => void }) {
+      const { hostLabel } = useHostReachability(entry.hostId);
+      draws(hostLabel);
+      return <span>{hostLabel}</span>;
+    }
+    const view = render(
+      <Panel>
+        {rows.map(({ id, draws }) => (
+          <Row key={id} draws={draws} />
+        ))}
+      </Panel>,
+      { wrapper: wrapper(makeQueryClient()) },
+    );
+    await view.findAllByText(entry.label);
+    for (const row of rows) row.draws.mockClear();
+    const renamed = [{ ...entry, label: "Renamed computer" }];
+    source.directory.list.mockResolvedValue(renamed);
+    act(() => source.publish(false, renamed));
+    expect(await view.findAllByText("Renamed computer")).toHaveLength(
+      rows.length,
+    );
+    expect(rows.map((row) => row.draws.mock.calls.length)).toEqual(
+      rows.map(() => 1),
+    );
+  });
+
   it("shares listing changes with rows even when the query still returns the same computers", async () => {
     const entries = [directoryEntry("other", "connectable", STALE_LAST_SEEN)];
     const source = makeDirectory(entries);
     directoryRef.value = source.directory;
     source.publish(true, entries);
     const client = makeQueryClient();
-    function Panel({ children }: { readonly children: ReactNode }) {
-      const reading = useSharedHostDirectoryReading(
-        useHostDirectoryReading(true),
-      );
-      return (
-        <HostDirectoryReadingContext value={reading}>
-          {children}
-        </HostDirectoryReadingContext>
-      );
-    }
     const { result, unmount } = renderHook(
       () => ({
         listed: useHostReachability("other").status,

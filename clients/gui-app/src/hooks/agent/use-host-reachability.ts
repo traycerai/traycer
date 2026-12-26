@@ -1,4 +1,4 @@
-import { use, useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   hasReadyRemoteSession,
   poolSessionPresence,
@@ -9,10 +9,7 @@ import {
   POOL_HOST_ID,
   type HostKind,
 } from "@traycer-clients/shared/host-client/host-directory";
-import {
-  HostDirectoryReadingContext,
-  useHostDirectoryReading,
-} from "@/hooks/host/use-host-directory-reading";
+import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useHostListingUnsettled } from "@/hooks/host/use-host-discovery-concluded";
@@ -158,12 +155,7 @@ export function useHostReachability(hostId: string): HostReachability {
     useHostDirectoryReading(true);
   const hasReadySession = useRemoteSessionPollReadiness(hostId);
   const poolRestartExpected = usePoolRestartExpected(hostId);
-  const shared = use(HostDirectoryReadingContext);
-  const ownUnsettled = useHostListingUnsettled(hostId, shared === null);
-  const listingUnsettled =
-    shared === null
-      ? ownUnsettled
-      : shared.listedHostIds === null || shared.listedHostIds.has(hostId);
+  const listingUnsettled = useHostListingUnsettled(hostId);
   const directoryVerdict = useMemo(
     () =>
       hostDirectoryVerdict({
