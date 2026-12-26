@@ -1021,8 +1021,8 @@ export class DesktopTouchFrames implements WindowTouchTab {
       const told = this.embedScroll.tell(type, held, seconds, density);
       return [
         ...landing,
-        ...(passed === null ? [] : this.movesTo(passed, mayScroll)),
-        ...this.movesTo(told, mayScroll),
+        ...(passed === null ? [] : this.movesTo(passed, mayScroll, false)),
+        ...this.movesTo(told, mayScroll, true),
       ];
     }
     const due = type === "touchEnd" ? this.embedScroll.dueBeforeLift() : null;
@@ -1055,8 +1055,8 @@ export class DesktopTouchFrames implements WindowTouchTab {
       this.noteLanding(this.fingers.lastPage(), step.touchPoints);
     // The app's own move is no way that a finger went. At the lift's time, a
     // moment after the last true one, Chromium can reckon a huge speed from it.
-    // On an embedded page that speed still carries the flick at the lift.
-    const beforeAt = this.pinned?.kind === "oopif" ? told.seconds : since;
+    // A move owed to the embedded page has just gone out at the lift's time.
+    const beforeAt = returned === null ? since : told.seconds;
     return [
       ...(returned === null ? [] : [stampedAt(returned, told.seconds)]),
       ...(before === null ? [] : [stampedAt(before, beforeAt)]),
@@ -1064,10 +1064,14 @@ export class DesktopTouchFrames implements WindowTouchTab {
     ];
   }
 
-  /** The moves that take two fingers to where they are told next, at even speed. */
+  /**
+   * The first move past Chromium's slop picks the scroll axis. Keep it
+   * together even on a slow link and cut only the following moves by time.
+   */
   private movesTo(
     { points, seconds }: ToldStep,
     mayScroll: boolean,
+    isCutByTime: boolean,
   ): readonly DesktopTouchStep[] {
     const since = this.toldAt ?? seconds;
     this.toldAt = seconds;
@@ -1075,7 +1079,9 @@ export class DesktopTouchFrames implements WindowTouchTab {
       points,
       this.pinned?.kind === "oopif" ? this.pinnedPageScale : null,
       mayScroll,
-      seconds === null || since === null ? null : (seconds - since) * 1000,
+      !isCutByTime || seconds === null || since === null
+        ? null
+        : (seconds - since) * 1000,
     );
     if (seconds === null || since === null)
       return parts.map(({ step }) => step);

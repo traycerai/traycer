@@ -306,9 +306,9 @@ export class TouchFingers {
    * place at the new time, and glides too far if that finger lifts last. The
    * `points` of such a page are divided by the tab's zoom (`embedZoom`, null on
    * the tab's own page). A page that Chromium doesn't scroll for two fingers
-   * (`mayScroll`) hears where they are. On the tab's own page a slow link's
-   * steps are cut by time too. `spanMs` is the time since the step before,
-   * null when unknown.
+   * (`mayScroll`) hears where they are. A slow link's steps are cut
+   * by time too. `spanMs` is the time since the previous step, or null
+   * when only distance counts.
    *
    * Once the tab's own page scrolls, it takes the embedded one along with each
    * step, and another step for the same move would be placed from before that.
@@ -349,6 +349,10 @@ export class TouchFingers {
     mayScroll: boolean,
     spanMs: number | null,
   ): readonly number[] {
+    const fewest =
+      mayScroll && longest > 0 && spanMs !== null && spanMs <= PAIR_REST_MS
+        ? Math.ceil(spanMs / PAIR_STEP_MS)
+        : 1;
     if (embedZoom !== null) {
       if (!mayScroll || longest === 0 || this.hasStepped) return [1];
       const apart = farthestFromMiddle(ways) * embedZoom;
@@ -359,7 +363,10 @@ export class TouchFingers {
           ? 0
           : Math.min(PAIR_STEP_PX, most, longest);
       const rest = longest - first;
-      const count = Math.ceil(rest / Math.min(EMBED_PAIR_STEP_PX, most));
+      const count = Math.max(
+        Math.ceil(rest / Math.min(EMBED_PAIR_STEP_PX, most)),
+        Math.ceil((fewest * rest) / longest),
+      );
       const others = Array.from({ length: count }, (_, index) =>
         index === count - 1
           ? 1
@@ -371,10 +378,6 @@ export class TouchFingers {
       this.farthest >= SCROLL_STARTS_PX
         ? PAIR_STEP_PX
         : Math.min(PAIR_STEP_PX, MAX_MISPLACED_PX / Math.abs(1 - this.scale));
-    const fewest =
-      mayScroll && longest > 0 && spanMs !== null && spanMs <= PAIR_REST_MS
-        ? Math.ceil(spanMs / PAIR_STEP_MS)
-        : 1;
     const count = Math.max(1, fewest, Math.ceil(longest / most));
     return Array.from({ length: count }, (_, index) => (index + 1) / count);
   }
