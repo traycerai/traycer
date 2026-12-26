@@ -727,6 +727,7 @@ export class BrowserViewManager {
       },
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       observeNavigation: (entry, event) => {
+        this.viewport.abandonReadingPlace(entry);
         this.nativeCapture.observeNavigation(entry, event);
         if (event === "commit") this.viewport.noteDocumentReplaced(entry);
       },
@@ -1397,6 +1398,8 @@ export class BrowserViewManager {
       };
     }
     const command = input.command;
+    if (isBrowserCdpInputCommand(command))
+      this.viewport.abandonReadingPlace(entry);
     const debugSession = this.debugSessions.ensure(entry);
     // Read before the first wait: an input still waiting when the host resets
     // the tab's input is not sent after the reset.
