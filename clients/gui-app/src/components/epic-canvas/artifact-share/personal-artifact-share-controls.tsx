@@ -38,9 +38,7 @@ export function PersonalArtifactShareControls(props: {
   ) => Promise<UpdateArtifactShareResponse | null>;
 }) {
   const { epicId, artifactId, share, pending, onChange } = props;
-  // Nobody can comment on a file such as a spreadsheet, whatever is set here.
-  const commentable =
-    useArtifactCommentTarget(artifactId, "file")?.commentable !== false;
+  const target = useArtifactCommentTarget(artifactId, "file");
   // A moving task's sharing is read-only until the move ends.
   const moving = useTaskMoveFreeze(epicId) !== null;
   const locked = moving || props.locked;
@@ -126,17 +124,22 @@ export function PersonalArtifactShareControls(props: {
           </>
         )}
       </section>
-      {commentable ? (
+      {/* Nobody can comment on a file such as a spreadsheet, whatever is set. */}
+      {target?.commentable === false ? null : (
         <ShareSwitch
           label="Comments"
-          hint="Anyone signed in who opens the link can comment. Their comments reach this task's agents."
+          hint={
+            target?.kind === "file"
+              ? "Anyone signed in who opens the link can comment."
+              : "Anyone signed in who opens the link can comment. Their comments reach this task's agents."
+          }
           checked={share.commentingEnabled}
           locked={locked}
           pending={typeof pending?.commentingEnabled === "boolean"}
           pendingTestId="artifact-share-comments-pending"
           onChange={(commentingEnabled) => void onChange({ commentingEnabled })}
         />
-      ) : null}
+      )}
     </>
   );
 }

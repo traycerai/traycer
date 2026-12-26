@@ -15,6 +15,7 @@ import {
   activateTile,
   leaveEveryTile,
 } from "@/stores/tile-find/test-support/activate-tile";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { PdfComments } from "../pdf-comments";
 
 vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
@@ -24,12 +25,14 @@ const feed = vi.hoisted(() => ({
   threads: [] as {
     threadId: string;
     resolved: boolean;
-    data: {
-      anchorKind: "element";
-      artboard: string;
-      elementId: string;
-      label: string;
-    };
+    data:
+      | {
+          anchorKind: "element";
+          artboard: string;
+          elementId: string;
+          label: string;
+        }
+      | { quotedText: string };
   }[],
 }));
 vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
@@ -105,6 +108,7 @@ afterEach(() => {
   useCommentThreadsStore.getState().setActiveThread(scope.epicId, null);
   document.getSelection()?.removeAllRanges();
   useAnchoredDraftStore.getState().clearDrafts();
+  useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
   leaveEveryTile();
 });
 
@@ -207,6 +211,41 @@ const savedThread = {
     label: "Page 1 · Forecast",
   },
 };
+
+const readerThread = {
+  threadId: "from-a-reader",
+  resolved: false,
+  data: { quotedText: "" },
+};
+
+it.each([
+  {
+    what: "an open thread with no place on the file",
+    threads: [savedThread, readerThread],
+    shown: true,
+  },
+  {
+    what: "only threads placed on it",
+    threads: [savedThread],
+    shown: false,
+  },
+  {
+    what: "its one unplaced thread resolved",
+    threads: [savedThread, { ...readerThread, resolved: true }],
+    shown: false,
+  },
+])(
+  "opens the Comments panel when Comments is pressed with $what: $shown",
+  ({ threads, shown }) => {
+    feed.threads = threads;
+
+    openComments();
+
+    expect(
+      useLeftPanelStore.getState().commentsActiveByTabId[scope.viewTabId],
+    ).toBe(shown);
+  },
+);
 
 it("opens a saved pin and reveals it from the sidebar only on its revision", () => {
   feed.threads = [

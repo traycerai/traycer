@@ -72,6 +72,23 @@ import {
   orderAttention,
   type AttentionItem,
 } from "@/components/task-bots/task-panel/task-attention";
+import {
+  epicCommentThreadRecordSchema,
+  type EpicCommentThreadRecord,
+} from "@traycer/protocol/host/epic/state-subscribe";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  createLaneSessionDriver,
+  laneTask,
+  NO_LANE_STATE_CHANGES,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const BROWSERS_SIMULATORS_STACK_ID = railStackId([
   "railBrowsers",
@@ -87,7 +104,16 @@ interface TestState {
   droppableInputs: CapturedDroppableInput[];
   draggableInputs: CapturedDroppableInput[];
   activeArtifactId: string | null;
-  activeArtifact: { readonly kind: "spec" } | null;
+  activeArtifact:
+    | { readonly kind: "spec" }
+    | { readonly kind: "spec"; readonly title: string }
+    | {
+        readonly kind: "file";
+        readonly title: string;
+        readonly relativePath: string;
+        readonly object: { readonly mediaType: string };
+      }
+    | null;
 }
 
 const testState = vi.hoisted<TestState>(() => ({
@@ -198,6 +224,12 @@ vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree", () => ({
   EmptyArtifacts: () => null,
 }));
 
+// The list has suites of its own; here it only has to be the panel showing.
+vi.mock("@/components/comments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/comments")>()),
+  CommentSidebarPanel: () => <div data-testid="epic-test-comments-body" />,
+}));
+
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicArtifact: () => testState.activeArtifact,
   useChatById: () => null,
@@ -207,6 +239,7 @@ vi.mock("@/lib/epic-selectors", () => ({
   useRootIds: () => [],
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
+  useEpicShown: () => true,
 }));
 
 // The rail and panel hosts read PR presence under the CANVAS host - the Epic
@@ -2581,4 +2614,147 @@ describe("the horizontal rail's reported natural width (bug #1)", () => {
 
     expect(reportedWidth()).toBe(300 + RAIL_PADDING_PX);
   });
+});
+
+function commentThread(
+  resolved: boolean,
+  revision: number,
+): EpicCommentThreadRecord {
+  return epicCommentThreadRecordSchema.parse({
+    threadId: "thread-1",
+    artifactId: "artifact-1",
+    resolved,
+    createdAt: 1,
+    comments: [],
+    data: { createdByUserId: "user-1", quotedText: "quoted" },
+    revision,
+  });
+}
+
+describe("Comments for an artifact with an open thread, never opened here", () => {
+  let handle: OpenedStoreForTest | null = null;
+
+  beforeEach(() => {
+    useLayoutEditorStore.getState().endSession();
+    resetLeftPanelStore();
+    resetTestState();
+  });
+
+  afterEach(() => {
+    cleanup();
+    handle?.store.getState().dispose();
+    handle = null;
+    resetLeftPanelStore();
+    resetTestState();
+  });
+
+  /** A task read over the lanes, holding `threads` on the active artifact. */
+  function openTask(
+    artifact: NonNullable<TestState["activeArtifact"]>,
+    threads: readonly EpicCommentThreadRecord[],
+  ): LaneSessionDriver {
+    testState.activeArtifactId = "artifact-1";
+    testState.activeArtifact = artifact;
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    handle = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: null,
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    lanes.serve(laneTask({ commentThreads: threads }));
+    return lanes;
+  }
+
+  const spec = { kind: "spec", title: "Design doc" } as const;
+  const pdf = {
+    kind: "file",
+    title: "report.pdf",
+    relativePath: "report.pdf",
+    object: { mediaType: "application/pdf" },
+  } as const;
+
+  it.each(
+    [
+      { what: "a Markdown artifact", artifact: spec },
+      { what: "a PDF", artifact: pdf },
+    ].flatMap((subject) => [
+      { ...subject, threads: [], state: "no thread", shown: false },
+      {
+        ...subject,
+        threads: [commentThread(true, 1)],
+        state: "only a resolved thread",
+        shown: false,
+      },
+      {
+        ...subject,
+        threads: [commentThread(false, 1)],
+        state: "an open thread",
+        shown: true,
+      },
+    ]),
+  )(
+    "puts its icon on the rail of $what with $state: $shown",
+    ({ artifact, threads, shown }) => {
+      openTask(artifact, threads);
+
+      render(
+        <EpicSessionContext.Provider value={handle}>
+          <EpicLeftPanelRail
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            orientation="vertical"
+          />
+        </EpicSessionContext.Provider>,
+      );
+
+      expect(screen.queryByTestId("epic-rail-comments") !== null).toBe(shown);
+    },
+  );
+
+  it.each([
+    { what: "a Markdown artifact", artifact: spec },
+    { what: "a PDF", artifact: pdf },
+  ])(
+    "keeps the panel opened from that icon, and the icon, after the last thread of $what is resolved",
+    ({ artifact }) => {
+      const lanes = openTask(artifact, [commentThread(false, 1)]);
+      // The default panel, Bots, draws only inside a task's whole column.
+      useLeftPanelStore.getState().setActivePanelId(TAB_ID, "git-diff");
+      render(
+        <QueryClientProvider client={testQueryClient}>
+          <EpicSessionContext.Provider value={handle}>
+            <SnapshotLoadingProvider
+              value={{ snapshotLoaded: true, snapshotFetchError: null }}
+            >
+              <SidebarProvider>
+                <EpicLeftPanelRail
+                  epicId={EPIC_ID}
+                  tabId={TAB_ID}
+                  orientation="vertical"
+                />
+                <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+              </SidebarProvider>
+            </SnapshotLoadingProvider>
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>,
+      );
+      fireEvent.click(screen.getByTestId("epic-rail-comments"));
+
+      act(() => {
+        lanes.deliverStateDelta({
+          ...NO_LANE_STATE_CHANGES,
+          commentThreadUpserts: [commentThread(true, 2)],
+        });
+      });
+
+      expect(
+        screen.getByTestId("epic-sidebar").getAttribute("data-left-panel-id"),
+      ).toBe("comments");
+      expect(screen.getByTestId("epic-rail-comments")).not.toBeNull();
+    },
+  );
 });

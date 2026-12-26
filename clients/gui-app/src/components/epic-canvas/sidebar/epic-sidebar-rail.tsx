@@ -1,5 +1,4 @@
 import { AttentionDot } from "@/components/task-bots/task-panel/attention-dot";
-import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { railContentWidthPx } from "@/lib/layout/rail-content-width";
 import {
   Fragment,
@@ -88,6 +87,7 @@ import {
   LEFT_PANEL_RAIL_TILE_CLASS,
   railGroupLabel,
 } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
+import { useHasOpenCommentThread } from "@/hooks/comments/use-lane-comment-threads";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import {
   ColumnEdgeContext,
@@ -120,6 +120,7 @@ interface EpicLeftPanelRailContentProps {
   readonly tabId: string;
   readonly orientation: RailOrientation;
   readonly hasActiveCommentableArtifact: boolean;
+  readonly hasOpenCommentThread: boolean;
 }
 
 /**
@@ -194,11 +195,13 @@ function railItemPanels(
 export function EpicLeftPanelRail(props: EpicLeftPanelRailProps) {
   const { epicId, tabId, orientation } = props;
   const activeArtifactRef = useActiveEpicArtifactRef(tabId);
-  const hasActiveCommentableArtifact = isMarkdownArtifactKind(
+  const hasActiveCommentableArtifact =
     useArtifactCommentTarget(
       activeArtifactRef?.id ?? null,
       activeArtifactRef?.type ?? null,
-    )?.kind,
+    )?.commentable === true;
+  const hasOpenCommentThread = useHasOpenCommentThread(
+    activeArtifactRef?.id ?? null,
   );
 
   return (
@@ -207,6 +210,7 @@ export function EpicLeftPanelRail(props: EpicLeftPanelRailProps) {
       tabId={tabId}
       orientation={orientation}
       hasActiveCommentableArtifact={hasActiveCommentableArtifact}
+      hasOpenCommentThread={hasOpenCommentThread}
     />
   );
 }
@@ -218,12 +222,19 @@ export function EpicLeftPanelStaticRail(props: EpicLeftPanelStaticRailProps) {
       tabId={props.tabId}
       orientation={props.orientation}
       hasActiveCommentableArtifact={false}
+      hasOpenCommentThread={false}
     />
   );
 }
 
 function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
-  const { epicId, tabId, orientation, hasActiveCommentableArtifact } = props;
+  const {
+    epicId,
+    tabId,
+    orientation,
+    hasActiveCommentableArtifact,
+    hasOpenCommentThread,
+  } = props;
   const activePanelId = useActiveLeftPanelId(tabId);
   const collapsed = useMainPanelCollapsed(tabId);
   const rail = useLayoutRail();
@@ -255,6 +266,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
         assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact,
+        hasOpenCommentThread,
         hasPullRequests,
         localHostRunsSimulators,
         hasSimulatorRecords,
@@ -266,6 +278,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
       assistantTask,
       commentsPanelRevealed,
       hasActiveCommentableArtifact,
+      hasOpenCommentThread,
       hasPullRequests,
       localHostRunsSimulators,
       hasSimulatorRecords,

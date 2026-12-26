@@ -185,6 +185,7 @@ import {
   describeTreeDeleteDisclosure,
   selectionDescendantCounts,
 } from "@/lib/epic-tree-cascade";
+import { useHasOpenCommentThread } from "@/hooks/comments/use-lane-comment-threads";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
@@ -818,6 +819,9 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
       activeArtifactRef?.id ?? null,
       activeArtifactRef?.type ?? null,
     )?.commentable === true;
+  const hasOpenCommentThread = useHasOpenCommentThread(
+    activeArtifactRef?.id ?? null,
+  );
   // The PR panel records presence under the canvas host.
   const canvasHostId = useCanvasHostId();
   const hasPullRequests = usePrPresenceStore(
@@ -833,6 +837,7 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
         assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact,
+        hasOpenCommentThread,
         hasPullRequests,
         localHostRunsSimulators,
         hasSimulatorRecords,
@@ -844,6 +849,7 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
       assistantTask,
       commentsPanelRevealed,
       hasActiveCommentableArtifact,
+      hasOpenCommentThread,
       hasPullRequests,
       localHostRunsSimulators,
       hasSimulatorRecords,
@@ -902,6 +908,7 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
         assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact: false,
+        hasOpenCommentThread: false,
         hasPullRequests,
         localHostRunsSimulators,
         hasSimulatorRecords,

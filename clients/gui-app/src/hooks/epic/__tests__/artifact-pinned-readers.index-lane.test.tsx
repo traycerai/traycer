@@ -203,22 +203,21 @@ function TargetProbe(props: { id: string; nodeType: string }): ReactElement {
 }
 
 describe("the comments target read through the index lane", () => {
-  it("makes a .pptx file commentable by its name", async () => {
-    indexLaneWith([
-      entryOf("deck", {
-        kind: "file",
-        title: "deck",
-        relativePath: "slides/deck.pptx",
-      }),
-    ]);
-    render(
-      <InIndexLaneTask>
-        <TargetProbe id="deck" nodeType="file" />
-      </InIndexLaneTask>,
-    );
+  it.each(["slides/deck.pptx", "slides/deck.pdf"])(
+    "makes %s commentable by its name",
+    async (relativePath) => {
+      indexLaneWith([
+        entryOf("deck", { kind: "file", title: "deck", relativePath }),
+      ]);
+      render(
+        <InIndexLaneTask>
+          <TargetProbe id="deck" nodeType="file" />
+        </InIndexLaneTask>,
+      );
 
-    await waitFor(() => expect(shownTitle()).toBe("file:deck:true"));
-  });
+      await waitFor(() => expect(shownTitle()).toBe("file:deck:true"));
+    },
+  );
 
   it("keeps a presentation commentable by its object's media type after its content answer is gone", async () => {
     const deck = (content: FakeIndexEntry["content"]): FakeIndexEntry => ({
