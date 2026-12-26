@@ -263,6 +263,7 @@ import {
   Fragment,
   use,
   useEffect,
+  useLayoutEffect,
   useSyncExternalStore,
   useMemo,
   useState,
@@ -2281,6 +2282,12 @@ export function TreePanelActions(props: TreePanelActionsProps) {
   const setPanelHeaderMenuOpen = usePanelHeaderMenuStore(
     (state) => state.setMenuOpen,
   );
+  const drawnIndexSession = index?.session;
+  useLayoutEffect(() => {
+    if (drawnIndexSession === undefined) return;
+    return () =>
+      setPanelHeaderMenuOpen(props.tabId, props.panelId, "create", false);
+  }, [drawnIndexSession, props.panelId, props.tabId, setPanelHeaderMenuOpen]);
   const addIsPending =
     localRootPending !== null ||
     acknowledgedRootPending !== null ||

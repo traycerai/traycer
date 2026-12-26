@@ -289,3 +289,35 @@ describe("adding an artifact while a paged task does not stand", () => {
     },
   );
 });
+
+it("retires the old root Add menu when the index authority changes", async () => {
+  renderDesktop();
+  const trigger = "epic-sidebar-add-artifact-root";
+  const item = "epic-sidebar-add-artifact-root-spec";
+  fireEvent.pointerDown(await screen.findByTestId(trigger), { button: 0 });
+  expect(isDisabled(await screen.findByTestId(item))).toBe(false);
+
+  act(() => {
+    rig.lane.setIndexConfirmed(false);
+    rig.lane.changeAuthorityEpoch("epoch-2");
+  });
+  await waitFor(() => expect(screen.queryByTestId(trigger)).toBeNull());
+  expect(screen.queryByTestId(item)).toBeNull();
+  expect(usePanelHeaderMenuStore.getState().openBySurfaceKey).toEqual({});
+
+  act(() => {
+    rig.serveCurrentEpoch();
+    rig.lane.setIndexConfirmed(true);
+  });
+  await waitFor(() => expect(indexStands()).toBe(true));
+  const nextTrigger = await screen.findByTestId(trigger);
+  expect(isDisabled(nextTrigger)).toBe(false);
+  expect(screen.queryByTestId(item)).toBeNull();
+  expect(lanes.creates).toEqual([]);
+
+  fireEvent.pointerDown(nextTrigger, { button: 0 });
+  fireEvent.click(await screen.findByTestId(item));
+  expect(lanes.creates).toEqual([
+    expect.objectContaining({ parentId: null, artifactType: "spec" }),
+  ]);
+});
