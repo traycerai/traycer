@@ -2768,6 +2768,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     viewPicker,
   } = props;
 
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [runtime] = useState(() => createOfficeRuntime(view));
@@ -4259,12 +4260,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
 
   // A native listener, because a passive React `onWheel` cannot call
   // `preventDefault` - and without it the epic canvas scrolls under the floor.
-  // On the CONTAINER rather than the canvas: the hover trigger is a sibling
-  // element over a character, and a wheel that lands on it is still a wheel
-  // over the floor.
+  // On the FRAME rather than the canvas: the hover trigger is a sibling element
+  // over a character, the notice can lie on the floor or above it, and a wheel
+  // that lands on either is still a wheel over the floor.
   useEffect(() => {
+    const frame = frameRef.current;
     const container = containerRef.current;
-    if (container === null) return;
+    if (frame === null || container === null) return;
     const onWheel = (event: WheelEvent): void => {
       event.preventDefault();
       runtime.takeManualControl();
@@ -4301,9 +4303,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       const factor = Math.exp(-dy / 300);
       zoomAbout(factor, event.clientX - rect.left, event.clientY - rect.top);
     };
-    container.addEventListener("wheel", onWheel, { passive: false });
+    frame.addEventListener("wheel", onWheel, { passive: false });
     return () => {
-      container.removeEventListener("wheel", onWheel);
+      frame.removeEventListener("wheel", onWheel);
     };
   }, [panBy, runtime, zoomAbout]);
 
@@ -4484,15 +4486,18 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0">
-      <CommGraphNoticeFrame notice={notice}>
+      <CommGraphNoticeFrame
+        ref={frameRef}
+        notice={notice}
+        // The wheel (pan/zoom) listener is on this frame, and the controls and
+        // the notice are in it: a wheel over any of them is a wheel over the
+        // floor, never a history swipe.
+        data-history-gesture-owner=""
+      >
         <div
           ref={containerRef}
           className="relative h-full min-h-0 w-full min-w-0 flex-1 overflow-hidden"
           data-testid="comm-graph-office-canvas"
-          // The wheel (pan/zoom) listener is on this container, and overlay
-          // controls are its children: a wheel over any of them is a wheel over
-          // the floor, never a history swipe.
-          data-history-gesture-owner=""
           onPointerMove={trackHoverPointer}
         >
           <canvas

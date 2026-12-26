@@ -3,7 +3,7 @@
  * are loading, or cannot be loaded. What is drawn meanwhile is the last complete
  * picture, which nothing else here says.
  */
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { commGraphIsShown } from "@/lib/comm-graph/comm-graph-transport";
@@ -22,14 +22,19 @@ import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
  * Its distances are in rem and at least what they are at a 16px text size: the
  * office's controls grow with the text, and the graph's are 41px whatever it is.
  */
-export function CommGraphNoticeFrame(props: {
-  readonly notice: ReactNode;
-  readonly children: ReactNode;
-}) {
+export function CommGraphNoticeFrame(
+  props: Omit<ComponentProps<"div">, "className"> & {
+    readonly notice: ReactNode;
+  },
+) {
+  const { children, notice, ...frame } = props;
   return (
-    <div className="@container relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col">
-      {props.notice}
-      {props.children}
+    <div
+      {...frame}
+      className="@container relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col"
+    >
+      {notice}
+      {children}
     </div>
   );
 }

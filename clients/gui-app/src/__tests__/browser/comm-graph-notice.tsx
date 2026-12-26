@@ -5,6 +5,7 @@ import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-
 import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeViewPicker } from "@/components/epic-canvas/comm-graph/office/office-view-picker";
+import { readDesktopHorizontalWheelOwnership } from "@/components/layout/shell/desktop-history-gesture-ownership";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -17,6 +18,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { DEFAULT_COMM_GRAPH_VIEW } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
+import type { CommGraphTileCamera } from "@/stores/epics/canvas/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -34,6 +36,9 @@ import "@/index.css";
  * feed that failed, on the real office or, with `?mode=graph`, the real graph.
  * `?width=` sets the width of the canvas in pixels, and `?font=` the interface
  * font size.
+ *
+ * It also shows the camera the canvas last asked to keep, and which directions
+ * the desktop shell would leave to the content at the last wheel.
  */
 
 const EPIC_ID = "comm-graph-notice-epic";
@@ -99,6 +104,8 @@ const noop = (): void => undefined;
 
 function NoticeOnCanvas(): ReactNode {
   const [retries, setRetries] = useState(0);
+  const [camera, setCamera] = useState<CommGraphTileCamera | null>(null);
+  const [swipe, setSwipe] = useState("");
   const canvasProps = {
     epicId: EPIC_ID,
     tileInstanceId: "comm-graph-notice-tile",
@@ -131,7 +138,7 @@ function NoticeOnCanvas(): ReactNode {
       />
     ),
     view: { ...DEFAULT_COMM_GRAPH_VIEW, mode },
-    onCameraChange: noop,
+    onCameraChange: setCamera,
     canOpenAgentForEvent: () => true,
     canJump: () => false,
     onJump: noop,
@@ -143,7 +150,17 @@ function NoticeOnCanvas(): ReactNode {
   } as const;
   return (
     <>
-      <div data-testid="tile" className="h-96" style={{ width }}>
+      <div
+        data-testid="tile"
+        className="h-96"
+        style={{ width }}
+        // What the desktop shell reads of a swipe where it starts.
+        onWheelCapture={(event) =>
+          setSwipe(
+            JSON.stringify(readDesktopHorizontalWheelOwnership(event.target)),
+          )
+        }
+      >
         {mode === "graph" ? (
           <CommGraphCanvas {...canvasProps} />
         ) : (
@@ -157,6 +174,8 @@ function NoticeOnCanvas(): ReactNode {
         )}
       </div>
       <output aria-label="Retries">{retries}</output>
+      <output aria-label="Camera">{JSON.stringify(camera)}</output>
+      <output aria-label="Swipe ownership">{swipe}</output>
     </>
   );
 }
