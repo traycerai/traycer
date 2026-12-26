@@ -491,7 +491,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             agentId: agent.id,
             kind: agent.kind,
             name: agent.name,
-            isCardWorker: agent.cardKind === "agent",
+            isCardWorker: agent.card?.kind === "agent",
             archived: officeArchivedAsOf(agent.archivedAt, positionMs),
             hostStatus: nodeHostStatus(agent.hostId, hostStatusById),
             activityTier: activityTiers.get(agent.id) ?? null,

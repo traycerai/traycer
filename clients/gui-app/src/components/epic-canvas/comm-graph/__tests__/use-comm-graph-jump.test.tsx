@@ -3,9 +3,16 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -13,7 +20,10 @@ import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import {
@@ -40,6 +50,8 @@ const hostDirectory = vi.hoisted(() => {
       listeners.add(listener);
       return { dispose: () => listeners.delete(listener) };
     },
+    hasConcludedDiscovery: () => true,
+    hasFailedDiscovery: () => false,
     emit: () => {
       for (const listener of [...listeners]) listener();
     },
@@ -66,6 +78,23 @@ const tileNavigation = vi.hoisted(() => ({
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigation,
 }));
+
+/** Whether the build has Traycer cloud's server pool. */
+const build = vi.hoisted(() => ({ pool: false }));
+
+vi.mock(
+  import("@traycer-clients/shared/host-client/host-rpc-routing"),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+      ...actual,
+      readProcessHostRpcTierPlan: () =>
+        build.pool
+          ? actual.createHostRpcTierPlan(poolEntry)
+          : actual.NO_POOL_HOST_RPC_TIER_PLAN,
+    };
+  },
+);
 
 function localHost(
   transportDialability: HostDirectoryEntry["transportDialability"],
@@ -226,5 +255,190 @@ describe("useCommGraphJump", () => {
     expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
     expect(tileNavigation.openTile.mock.results[0]?.value).toBeNull();
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual(tabsBefore);
+  });
+});
+
+const SESSION_HOST_ID = "host-session";
+const CARD_HOST_ID = "host-card";
+
+/** An agent the chat list does not hold, on a computer of its own. */
+const CARD_AGENT: CommGraphAgentNode = {
+  ...agent("card-chat", "Fixer"),
+  hostId: CARD_HOST_ID,
+  card: { kind: "agent", ownerUserId: "user-2" },
+};
+
+/** An agent of the chat list on that computer. */
+const LISTED_AGENT: CommGraphAgentNode = {
+  ...agent("listed-chat", "Planner"),
+  hostId: CARD_HOST_ID,
+};
+
+const FROM_CARD_AGENT: CommGraphEvent = {
+  ...EVENTS[0],
+  senderAgentId: CARD_AGENT.id,
+  receiverAgentId: "a",
+};
+
+describe("what opening an agent opens", () => {
+  beforeEach(() => {
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: hostDirectory.findById,
+        onDirectoryChanged: hostDirectory.onChange,
+      },
+      leases: null,
+    });
+    hostDirectory.entries.set("host-a", localHost("dialable"));
+  });
+
+  afterEach(() => {
+    build.pool = false;
+    resetHostConnectionRegistryForTest();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  /** The graph's jumps in a task whose session is on a computer of its own. */
+  function renderJump() {
+    newEmptyEpicSessionForUser("epic-1", SESSION_HOST_ID, "user-1");
+    const session = __getOpenEpicRegistryForTests().peek("epic-1");
+    return renderHook(
+      () =>
+        useCommGraphJump(
+          "epic-1",
+          [...AGENTS, CARD_AGENT, LISTED_AGENT],
+          [FROM_CARD_AGENT],
+        ),
+      {
+        wrapper: (props: { readonly children: ReactNode }) => (
+          <EpicSessionContext.Provider value={session}>
+            {props.children}
+          </EpicSessionContext.Provider>
+        ),
+      },
+    );
+  }
+
+  function openedNode() {
+    expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
+    return tileNavigation.openTile.mock.calls[0][0].node;
+  }
+
+  function cardHostIsReachable(): void {
+    hostDirectory.entries.set(CARD_HOST_ID, {
+      ...localHost("dialable"),
+      hostId: CARD_HOST_ID,
+    });
+  }
+
+  it("opens a card agent's chat, with its owner, while its computer is off in a build with a pool", () => {
+    build.pool = true;
+    const { result } = renderJump();
+
+    act(() => result.current.openAgent(CARD_AGENT));
+
+    expect(openedNode()).toMatchObject({
+      type: "chat",
+      id: CARD_AGENT.id,
+      hostId: CARD_HOST_ID,
+      ownerUserId: "user-2",
+    });
+  });
+
+  it("opens a card agent's copy while its computer is off in a build without a pool", () => {
+    const { result } = renderJump();
+
+    act(() => result.current.openAgent(CARD_AGENT));
+
+    expect(openedNode()).toMatchObject({
+      type: "published-chat",
+      chatId: CARD_AGENT.id,
+      ownerUserId: "user-2",
+      ownerHostId: CARD_HOST_ID,
+      hostId: SESSION_HOST_ID,
+    });
+  });
+
+  it.each([
+    { build: "with", pool: true },
+    { build: "without", pool: false },
+  ])(
+    "opens a card agent's chat on its reachable computer in a build $build a pool",
+    ({ pool }) => {
+      build.pool = pool;
+      cardHostIsReachable();
+      const { result } = renderJump();
+
+      act(() => result.current.openAgent(CARD_AGENT));
+
+      expect(openedNode()).toMatchObject({
+        type: "chat",
+        id: CARD_AGENT.id,
+        hostId: CARD_HOST_ID,
+      });
+    },
+  );
+
+  it.each([
+    { build: "with", pool: true },
+    { build: "without", pool: false },
+  ])(
+    "opens a listed agent's chat naming no owner while its computer is off, in a build $build a pool",
+    ({ pool }) => {
+      build.pool = pool;
+      const { result } = renderJump();
+
+      act(() => result.current.openAgent(LISTED_AGENT));
+
+      const node = openedNode();
+      expect(node).toMatchObject({
+        type: "chat",
+        id: LISTED_AGENT.id,
+        hostId: CARD_HOST_ID,
+      });
+      expect(node).not.toHaveProperty("ownerUserId");
+    },
+  );
+
+  it("reuses the tab that was opened for that chat without an owner", () => {
+    build.pool = true;
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-1", "Epic");
+    tileNavigation.openTile.mockImplementation((intent, provenance) =>
+      openTileWithNavigation(intent, (_epicId, _tabId, prepare) => prepare(), {
+        ...MANUAL_TILE_OPEN,
+        provenance,
+      }),
+    );
+    const { result } = renderJump();
+    const tiles = () =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      );
+    // The same chat as the list's agent: its tab names no owner.
+    act(() => result.current.openAgent({ ...CARD_AGENT, card: undefined }));
+    expect(tiles()).toHaveLength(1);
+
+    act(() => result.current.openAgent(CARD_AGENT));
+
+    expect(tiles()).toHaveLength(1);
+    expect(tiles()[0]).toMatchObject({
+      id: CARD_AGENT.id,
+      ownerUserId: "user-2",
+    });
+  });
+
+  it("opens the same tile from a message row's link to a card agent that sent it", () => {
+    build.pool = true;
+    const { result } = renderJump();
+
+    act(() => result.current.jumpToSender(FROM_CARD_AGENT));
+
+    expect(openedNode()).toMatchObject({
+      type: "chat",
+      id: CARD_AGENT.id,
+      hostId: CARD_HOST_ID,
+      ownerUserId: "user-2",
+    });
   });
 });

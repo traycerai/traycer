@@ -98,7 +98,7 @@ function agentOfCard(
     archived: card.archived,
     archivedAt: card.archivedAt,
     createdAt: card.createdAt,
-    cardKind: card.kind,
+    card: { kind: card.kind, ownerUserId: card.ownerUserId },
   };
 }
 

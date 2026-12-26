@@ -67,10 +67,16 @@ export interface CommGraphAgentNode {
   readonly archivedAt: number | null;
   readonly createdAt: number;
   /**
-   * What its card says it is, `null` when the card does not say. Absent on an
-   * agent the app holds a record of: the record says it, wherever it is drawn.
+   * What only its card says of it. Absent on an agent the app holds a record
+   * of: the record says it, wherever it is drawn or opened.
    */
-  readonly cardKind?: ChatKind | null;
+  readonly card?: CommGraphAgentCard;
+}
+
+export interface CommGraphAgentCard {
+  /** `null` when the card does not say. */
+  readonly kind: ChatKind | null;
+  readonly ownerUserId: string;
 }
 
 /**

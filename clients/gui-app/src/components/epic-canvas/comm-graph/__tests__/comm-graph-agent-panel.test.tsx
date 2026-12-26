@@ -263,7 +263,7 @@ describe("an agent known only by its card", () => {
   it("is opened and marked as a worker when its card says it is one", () => {
     const { root } = renderPanel({
       ...EMPTY_PANEL,
-      agent: { ...CARD_AGENT, cardKind: "agent" },
+      agent: { ...CARD_AGENT, card: { kind: "agent", ownerUserId: "user-1" } },
     });
 
     expect(screen.getByRole("button", { name: "Open worker" })).toBeDefined();
@@ -273,7 +273,7 @@ describe("an agent known only by its card", () => {
   it("is an agent with no worker mark when its card does not say", () => {
     const { root } = renderPanel({
       ...EMPTY_PANEL,
-      agent: { ...CARD_AGENT, cardKind: null },
+      agent: { ...CARD_AGENT, card: { kind: null, ownerUserId: "user-1" } },
     });
 
     expect(screen.getByRole("button", { name: "Open agent" })).toBeDefined();
