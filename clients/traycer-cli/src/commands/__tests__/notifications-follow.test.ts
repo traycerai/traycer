@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
@@ -10,6 +10,7 @@ import {
   notificationRow,
   TITLES,
 } from "../../internal/__tests__/notification-row-test-support";
+import { disposeAndRemoveCredentialsDirectory } from "../../internal/__tests__/credentials-reserve-test-support";
 import { CLI_ERROR_CODES as CODES, cliError } from "../../runner/errors";
 import { createOutput } from "../../runner/output";
 import type { CommandContext } from "../../runner/runner";
@@ -257,8 +258,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  await rm(fake.home, { recursive: true, force: true });
+  const dir = fake.home;
   fake.home = "";
+  await disposeAndRemoveCredentialsDirectory(dir, []);
 });
 
 describe("notifications follow", () => {
