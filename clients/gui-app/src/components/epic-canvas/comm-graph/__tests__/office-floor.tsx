@@ -43,7 +43,6 @@ export function OfficeFloor(props: {
       onRegisterFlush={ignore}
       viewPicker={null}
       onCameraChange={ignore}
-      canOpenAgentForEvent={() => true}
       canJump={() => false}
       onJump={ignore}
       canJumpToSender={() => false}

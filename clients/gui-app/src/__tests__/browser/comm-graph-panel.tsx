@@ -117,7 +117,6 @@ export function CommGraphPanelFixture(): ReactNode {
             foreignEndOf={FOREIGN_END_OF}
             held={HELD}
             initialHistoryCaughtUp
-            canOpenAgentForEvent={() => true}
             canJump={() => false}
             onJump={() => undefined}
             canJumpToSender={() => false}

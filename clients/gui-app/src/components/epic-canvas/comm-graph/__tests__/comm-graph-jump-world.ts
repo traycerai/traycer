@@ -1,6 +1,6 @@
 /**
- * What `useCommGraphJump` reads outside its task, for the suites that open an
- * agent for real: the host directory, the tile navigation and the build's
+ * What opening an agent reads outside its task, for the suites that open one
+ * for real: the host directory, the tile navigation and the build's
  * server pool. A suite mocks `useHostDirectory`, `useEpicTileNavigation` and
  * `readProcessHostRpcTierPlan` with these, importing this module inside each
  * `vi.mock` factory.

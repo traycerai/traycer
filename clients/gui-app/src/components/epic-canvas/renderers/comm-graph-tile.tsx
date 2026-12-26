@@ -331,7 +331,6 @@ export function CommGraphTile(props: CommGraphTileProps) {
   // The detail panels jump to source exactly like the timeline rows do - same
   // resolver, same degrade for `origin: null`.
   const {
-    canOpenAgentForEvent,
     canJump,
     jump,
     canJumpToSender,
@@ -617,7 +616,6 @@ export function CommGraphTile(props: CommGraphTileProps) {
     // before the canvas is built from it, never after.
     view: viewForCanvas,
     onCameraChange: handleCameraChange,
-    canOpenAgentForEvent,
     canJump,
     onJump: jump,
     canJumpToSender,

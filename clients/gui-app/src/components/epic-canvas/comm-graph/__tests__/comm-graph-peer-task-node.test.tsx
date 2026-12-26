@@ -197,7 +197,6 @@ function canvasElement(
           position={position}
           view={DEFAULT_COMM_GRAPH_VIEW}
           onCameraChange={vi.fn()}
-          canOpenAgentForEvent={() => true}
           canJump={() => false}
           onJump={vi.fn()}
           canJumpToSender={() => false}

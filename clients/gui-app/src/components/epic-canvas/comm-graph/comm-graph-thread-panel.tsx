@@ -21,7 +21,6 @@ import type {
 } from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
-import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphThreadPanelProps {
   readonly pair: CommGraphPairRows;
@@ -32,7 +31,6 @@ export interface CommGraphThreadPanelProps {
   readonly foreignEndOf: CommGraphForeignEndOf;
   readonly held: CommGraphShownFeed;
   readonly initialHistoryCaughtUp: boolean;
-  readonly canOpenAgentForEvent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -49,7 +47,6 @@ export interface CommGraphThreadPanelProps {
 export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
   const {
     agentNames,
-    canOpenAgentForEvent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
@@ -85,7 +82,6 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
       held={held}
       emptyLabel="No messages on this pair yet."
       olderNote={null}
-      canOpenAgentForEvent={canOpenAgentForEvent}
       canJump={canJump}
       onJump={onJump}
       canJumpToSender={canJumpToSender}

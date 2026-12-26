@@ -98,13 +98,11 @@ interface PanelHandles {
 
 /** Which per-kind jump capabilities the rendered panel advertises. */
 interface PanelCapabilities {
-  readonly plainOpen: boolean;
   readonly senderJump: boolean;
   readonly createdJump: boolean;
 }
 
 const NO_EXTRA_JUMPS: PanelCapabilities = {
-  plainOpen: true,
   senderJump: false,
   createdJump: false,
 };
@@ -160,7 +158,6 @@ function renderPanelWithCapabilities(
         foreignEndOf={FOREIGN_END_OF}
         held={HELD}
         initialHistoryCaughtUp
-        canOpenAgentForEvent={() => capabilities.plainOpen}
         canJump={() => canJump}
         onJump={onJump}
         canJumpToSender={(event) =>
@@ -201,7 +198,6 @@ function renderPanel(events: ReadonlyArray<CommGraphEvent>): () => void {
         foreignEndOf={FOREIGN_END_OF}
         held={HELD}
         initialHistoryCaughtUp
-        canOpenAgentForEvent={() => true}
         canJump={() => false}
         onJump={() => undefined}
         canJumpToSender={() => false}
@@ -280,7 +276,6 @@ describe("CommGraphThreadPanel", () => {
           foreignEndOf={FOREIGN_END_OF}
           held={HELD}
           initialHistoryCaughtUp={caughtUp}
-          canOpenAgentForEvent={() => true}
           canJump={() => false}
           onJump={() => undefined}
           canJumpToSender={() => false}
@@ -663,19 +658,6 @@ describe("CommGraphThreadPanel heading links", () => {
     expect(handles.onJump).not.toHaveBeenCalled();
   });
 
-  it("does not render host-local endpoints when plain opening is unavailable", async () => {
-    const handles = renderPanelWithCapabilities(
-      [event({ id: 1, timestamp: 100 })],
-      false,
-      { ...NO_EXTRA_JUMPS, plainOpen: false },
-    );
-
-    await screen.findByTestId("comm-graph-detail-row-host-a-1");
-    expect(screen.queryByTestId(`${ROW}-sender`)).toBeNull();
-    expect(screen.queryByTestId(`${ROW}-receiver`)).toBeNull();
-    expect(handles.onOpenAgentId).not.toHaveBeenCalled();
-  });
-
   it("names both endpoints accessibly, and says which one scrolls", async () => {
     renderPanelWithHandles(
       [event({ id: 1, timestamp: 100, ...ANCHORED })],
@@ -861,7 +843,6 @@ function LongPanel(props: LongPanelProps) {
         foreignEndOf={FOREIGN_END_OF}
         held={held}
         initialHistoryCaughtUp={initialHistoryCaughtUp}
-        canOpenAgentForEvent={() => true}
         canJump={() => false}
         onJump={() => undefined}
         canJumpToSender={() => false}

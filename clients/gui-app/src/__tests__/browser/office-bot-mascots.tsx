@@ -356,7 +356,6 @@ export function OfficeBotMascotsFixture(): ReactNode {
                       onRegisterFlush={noop}
                       viewPicker={null}
                       onCameraChange={noop}
-                      canOpenAgentForEvent={() => true}
                       canJump={() => false}
                       onJump={noop}
                       canJumpToSender={() => false}

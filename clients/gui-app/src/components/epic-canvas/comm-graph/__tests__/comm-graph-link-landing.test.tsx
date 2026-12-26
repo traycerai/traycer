@@ -307,12 +307,6 @@ describe("where a graph link lands", () => {
     return front;
   }
 
-  function openedChatTab(): EpicCanvasTileRef {
-    const node = canvasChatNode(OWNER_NODE.id);
-    if (node === null) throw new Error("expected the chat's tab");
-    return node;
-  }
-
   /** The owner's stream closes for good, and its copy takes over the tab. */
   async function refuseLiveStream(node: EpicCanvasTileRef): Promise<void> {
     // The tile records the refusal, which would keep later cases off the owner.
@@ -405,33 +399,41 @@ describe("where a graph link lands", () => {
     await expectHighlighted(opened, COPY_ROW.text);
   });
 
-  it("lands in the copy a chat's own tab is showing", async () => {
+  it("brings the chat's own tab forward and scrolls nothing while the tab shows its copy", async () => {
     readTaskElsewhere();
     openCanvasChat(OWNER_NODE);
     graph.events = [received(1, COPY_ROW.messageId)];
     await renderTask();
     await refuseLiveStream(OWNER_NODE);
+    const highlights = watchHighlights();
 
     await follow(1);
+    await settleLegendList();
 
     expect(frontTab()).toBe(OWNER_NODE.instanceId);
     expect(canvasChatNode(OWNER_NODE.id)?.type).toBe("chat");
-    await expectHighlighted(OWNER_NODE.instanceId, COPY_ROW.text);
+    expect(highlights).toEqual([]);
   });
 
-  it("lands in the copy once the tab the link opened shows it", async () => {
+  it("lands in the published tab of a recorded chat whose computer is known to refuse the task", async () => {
     readTaskElsewhere();
     refuseOwnerStore();
     graph.events = [received(1, COPY_ROW.messageId)];
     await renderTask();
 
     await follow(1);
-    const node = openedChatTab();
-    // The copy is still being read: the link has nowhere to land yet.
-    expect(screen.queryByText(COPY_ROW.text)).toBeNull();
-    await screen.findByText(COPY_ROW.text);
 
-    await expectHighlighted(node.instanceId, COPY_ROW.text);
+    const opened = frontTab();
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.tilesByInstanceId[
+        opened
+      ],
+    ).toMatchObject({
+      type: "published-chat",
+      ownerHostId: OWNER_NODE.hostId,
+      ownerUserId: "u-1",
+    });
+    await expectHighlighted(opened, COPY_ROW.text);
   });
 
   it("leaves nothing to jump when no tab opens, and lands once one does", async () => {

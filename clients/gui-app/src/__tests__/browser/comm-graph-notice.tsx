@@ -134,7 +134,6 @@ function NoticeOnCanvas(): ReactNode {
     notice: <CommGraphNotice epicId={EPIC_ID} held={held} />,
     view: { ...DEFAULT_COMM_GRAPH_VIEW, mode },
     onCameraChange: noop,
-    canOpenAgentForEvent: () => true,
     canJump: () => false,
     onJump: noop,
     canJumpToSender: () => false,

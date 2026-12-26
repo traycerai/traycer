@@ -133,7 +133,6 @@ function renderPanel(input: PanelInput): {
 } {
   const handle = warmMarkTask(EPIC_ID, MARK_HOST_ID);
   const none = (): boolean => false;
-  const all = (): boolean => true;
   const nothing = (): void => undefined;
   const names: ReadonlyMap<string, string> = new Map([
     ["a", "Orchestrator"],
@@ -164,7 +163,6 @@ function renderPanel(input: PanelInput): {
         })}
         events={current.events}
         initialHistoryCaughtUp
-        canOpenAgentForEvent={all}
         canJump={none}
         onJump={nothing}
         canJumpToSender={none}

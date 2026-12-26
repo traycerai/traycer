@@ -687,7 +687,6 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
       modeToggle: null,
       notice: null,
       onCameraChange: () => undefined,
-      canOpenAgentForEvent: () => true,
       canJump: () => false,
       onJump: () => undefined,
       canJumpToSender: () => false,
@@ -1325,7 +1324,6 @@ describe("an older page of a long feed", () => {
           notice={null}
           view={DEFAULT_COMM_GRAPH_VIEW}
           onCameraChange={() => undefined}
-          canOpenAgentForEvent={() => true}
           canJump={() => false}
           onJump={() => undefined}
           canJumpToSender={() => false}

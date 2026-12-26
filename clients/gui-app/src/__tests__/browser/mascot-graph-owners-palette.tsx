@@ -303,7 +303,6 @@ function DetailPanel(props: { readonly agent: CommGraphAgentNode }): ReactNode {
         held={heldFeedOf({})}
         events={[]}
         initialHistoryCaughtUp
-        canOpenAgentForEvent={never}
         canJump={never}
         onJump={nothing}
         canJumpToSender={never}

@@ -79,21 +79,8 @@ function staysOnItsHost(ownerHostId: string | null): boolean {
   );
 }
 
-/** The hosts of a chat that opens. */
-export interface ChatOpenPlace {
-  /** The host its tile is bound to. */
-  readonly hostId: string;
-  /** The host the open tile reads the chat from. */
-  readonly readingHostId: string;
-  /** Whose published copy the tile shows, or `null` for the chat's own tile. */
-  readonly copyOf: {
-    readonly ownerHostId: string;
-    readonly ownerUserId: string;
-  } | null;
-}
-
 /**
- * Where a chat opens now.
+ * Chooses a chat tile once, at open time.
  *
  * Live chat tiles bind to their persisted owner for the tile's lifetime. A
  * tile with a complete cloud identity can read the pool's windows while its
@@ -102,10 +89,10 @@ export interface ChatOpenPlace {
  * the Epic session host. Legacy or optimistic rows without an owner keep the
  * session-host live fallback.
  */
-export function chatOpenPlace(
-  input: Omit<ChatOpenTileInput, "taskId" | "chatId" | "name">,
-): ChatOpenPlace {
-  const { ownerHostId, ownerPoolState, ownerUserId, sessionHostId } = input;
+export function makeChatOpenTileRef(
+  input: ChatOpenTileInput,
+): EpicArtifactRef | PublishedChatTileRef {
+  const { ownerPoolState = "legacy" } = input;
   const opensInPool =
     ownerPoolState === "offline" || ownerPoolState === "connecting";
   if (
@@ -114,38 +101,18 @@ export function chatOpenPlace(
       ...input,
       isChat: true,
       ownerIsUnreachable:
-        input.ownerIsUnreachable && !staysOnItsHost(ownerHostId),
+        input.ownerIsUnreachable && !staysOnItsHost(input.ownerHostId),
     }) &&
-    ownerHostId !== null &&
-    ownerUserId !== null
+    input.ownerHostId !== null &&
+    input.ownerUserId !== null
   ) {
-    return {
-      hostId: sessionHostId,
-      readingHostId: sessionHostId,
-      copyOf: { ownerHostId, ownerUserId },
-    };
-  }
-  const hostId = ownerHostId ?? sessionHostId;
-  return {
-    hostId,
-    readingHostId: opensInPool ? POOL_HOST_ID : hostId,
-    copyOf: null,
-  };
-}
-
-/** Makes a chat's tile once, at open time, for where {@link chatOpenPlace} says. */
-export function makeChatOpenTileRef(
-  input: ChatOpenTileInput,
-): EpicArtifactRef | PublishedChatTileRef {
-  const { ownerPoolState = "legacy" } = input;
-  const { copyOf, hostId } = chatOpenPlace(input);
-  if (copyOf !== null) {
     return makePublishedChatTileRef({
       taskId: input.taskId,
       chatId: input.chatId,
+      ownerUserId: input.ownerUserId,
+      ownerHostId: input.ownerHostId,
       name: input.name,
-      hostId,
-      ...copyOf,
+      hostId: input.sessionHostId,
     });
   }
 
@@ -154,7 +121,7 @@ export function makeChatOpenTileRef(
     instanceId: uuidv4(),
     type: "chat",
     name: input.name,
-    hostId,
+    hostId: input.ownerHostId ?? input.sessionHostId,
     ...(input.ownerHostId !== null &&
     input.ownerUserId !== null &&
     ownerPoolState !== "legacy"

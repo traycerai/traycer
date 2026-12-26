@@ -76,7 +76,6 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-timeline", () => ({
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-jump", () => ({
   useCommGraphJump: () => ({
-    canOpenAgentForEvent: () => false,
     canJump: false,
     jump: vi.fn(),
     canJumpToSender: false,

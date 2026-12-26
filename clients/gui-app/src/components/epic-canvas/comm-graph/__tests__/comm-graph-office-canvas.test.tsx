@@ -361,7 +361,6 @@ function officeElement(
       onRegisterFlush={vi.fn()}
       viewPicker={null}
       onCameraChange={vi.fn()}
-      canOpenAgentForEvent={() => true}
       canJump={() => false}
       onJump={vi.fn()}
       canJumpToSender={() => false}
@@ -5010,7 +5009,6 @@ function officeElementWithView(
       onRegisterFlush={vi.fn()}
       viewPicker={null}
       onCameraChange={vi.fn()}
-      canOpenAgentForEvent={() => true}
       canJump={() => false}
       onJump={vi.fn()}
       canJumpToSender={() => false}

@@ -153,7 +153,6 @@ function graphCanvas(
       notice={null}
       view={view}
       onCameraChange={vi.fn()}
-      canOpenAgentForEvent={() => true}
       canJump={() => false}
       onJump={vi.fn()}
       canJumpToSender={() => false}
@@ -837,7 +836,6 @@ describe("CommGraphCanvas panels past the picture", () => {
             notice={null}
             view={GRAPH_DEFAULT_VIEW}
             onCameraChange={vi.fn()}
-            canOpenAgentForEvent={() => true}
             canJump={() => false}
             onJump={vi.fn()}
             canJumpToSender={() => false}

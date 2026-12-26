@@ -62,7 +62,6 @@ import {
   CommGraphDirectionLabel,
   type CommGraphEndpointAction,
 } from "@/components/epic-canvas/comm-graph/comm-graph-direction-label";
-import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import {
   commGraphAgentAt,
   commGraphDirectionEnds,
@@ -89,7 +88,6 @@ export interface CommGraphEventRowProps {
   readonly foreignEnd: CommGraphEnd | null;
   /** Prefix for this surface's row test ids. */
   readonly testIdPrefix: string;
-  readonly canOpenAgent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -189,7 +187,6 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
 ) {
   const {
     agentNames,
-    canOpenAgent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
@@ -211,7 +208,6 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
       kind={rowKind(event)}
       rowId={commGraphEventRowId(event)}
       testIdPrefix={testIdPrefix}
-      canOpenAgent={canOpenAgent}
       canJump={canJump}
       onJump={onJump}
       canJumpToSender={canJumpToSender}
@@ -235,7 +231,6 @@ function CommGraphRowHeader(props: {
   readonly testIdPrefix: string;
   readonly rowId: string;
   readonly trailing: ReactNode;
-  readonly canOpenAgent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   readonly canJumpToSender: boolean;
@@ -246,7 +241,6 @@ function CommGraphRowHeader(props: {
 }) {
   const {
     agentNames,
-    canOpenAgent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
@@ -269,7 +263,6 @@ function CommGraphRowHeader(props: {
           event={event}
           agentNames={agentNames}
           foreignEnd={foreignEnd}
-          canOpenAgent={canOpenAgent}
           canJump={canJump}
           onJump={onJump}
           canJumpToSender={canJumpToSender}
@@ -373,7 +366,6 @@ function CommGraphSubject(props: {
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly foreignEnd: CommGraphEnd | null;
-  readonly canOpenAgent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   readonly canJumpToSender: boolean;
@@ -385,7 +377,6 @@ function CommGraphSubject(props: {
 }) {
   const {
     agentNames,
-    canOpenAgent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
@@ -433,12 +424,7 @@ function CommGraphSubject(props: {
   };
   const endpointAction = (end: CommGraphEnd): CommGraphEndpointAction => {
     const agentId = commGraphAgentAt(event, end);
-    if (
-      agentId === null ||
-      end === foreignEnd ||
-      !agentNames.has(agentId) ||
-      !canOpenAgent(event, end)
-    ) {
+    if (agentId === null || end === foreignEnd || !agentNames.has(agentId)) {
       return { onOpen: null, scrollSuffix: null };
     }
     const claim = SCROLL_CLAIMS.find(
@@ -494,7 +480,6 @@ function CommGraphSectionedRow(props: {
   readonly kind: CommGraphRowKind;
   readonly rowId: string;
   readonly testIdPrefix: string;
-  readonly canOpenAgent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   readonly canJumpToSender: boolean;
@@ -505,7 +490,6 @@ function CommGraphSectionedRow(props: {
 }) {
   const {
     agentNames,
-    canOpenAgent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
@@ -554,7 +538,6 @@ function CommGraphSectionedRow(props: {
       testIdPrefix={testIdPrefix}
       rowId={rowId}
       trailing={trailing}
-      canOpenAgent={canOpenAgent}
       canJump={canJump}
       onJump={onJump}
       canJumpToSender={canJumpToSender}

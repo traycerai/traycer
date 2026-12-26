@@ -232,7 +232,6 @@ function panelElement(subject: CommGraphAgentNode): ReactElement {
       held={heldFeedOf({})}
       events={[]}
       initialHistoryCaughtUp
-      canOpenAgentForEvent={none}
       canJump={none}
       onJump={nothing}
       canJumpToSender={none}

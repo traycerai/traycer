@@ -284,7 +284,6 @@ function Graph(props: {
     notice: null,
     view: DEFAULT_COMM_GRAPH_VIEW,
     onCameraChange: noop,
-    canOpenAgentForEvent: jump.canOpenAgentForEvent,
     canJump: jump.canJump,
     onJump: jump.jump,
     canJumpToSender: jump.canJumpToSender,
