@@ -1,3 +1,7 @@
+import {
+  isReplyBubble,
+  isUnreadReply,
+} from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
@@ -8,6 +12,7 @@ import {
   courierLineOpensRun,
   courierLocalDay,
   courierRowTime,
+  courierSegmentTime,
   laterTime,
   type CourierDayWalk,
 } from "@/components/courier/courier-transcript-projection";
@@ -79,8 +84,8 @@ export interface CourierThreadMarks {
    *  loaded. */
   readonly unreadCount: number;
   /**
-   * Rows that are not loaded stand after everything known to be seen, so
-   * they may hold more that is new: `unreadCount` is then a floor.
+   * An unloaded row may hold a later send even when a row below it is
+   * already seen. The loaded count then gives only a lower bound.
    */
   readonly unreadMore: boolean;
 }
@@ -237,11 +242,6 @@ function isRequestItem(segment: MessageSegment): boolean {
     default:
       return false;
   }
-}
-
-/** The text blocks a bot's turn draws as bubbles. */
-function isBubble(segment: MessageSegment): boolean {
-  return segment.kind === "text" && segment.browserSession === undefined;
 }
 
 /**
@@ -471,36 +471,23 @@ function walkTurn(
     const at = courierItemTime(segment, floor);
     floor = at;
     run.time = at;
-    run.endsOnBubble = isBubble(segment);
+    run.endsOnBubble = isReplyBubble(segment);
     run.endsOnRequest = isRequestItem(segment);
-    if (isBubble(segment)) {
+    if (isReplyBubble(segment)) {
       placeTime(
         marks.botBubbleTime,
         courierSegmentKey(message.id, segment.id),
         at,
       );
-      if (isUnseen(walk.unseen, at)) {
+      if (isUnreadReply(walk.unseen, courierSegmentTime(segment) ?? at)) {
         marks.unreadFrom ??= rowKey;
         marks.unreadCount += 1;
-      } else if (isSeen(walk.unseen, at)) {
-        marks.unreadMore = false;
       }
     }
   }
   run.messageId = message.id;
   run.running = message.runState !== null;
   run.anchor = rowKey;
-}
-
-/** Whether a bubble sent at `at` is one the person had not seen. */
-function isUnseen(unseen: CourierUnseen | null, at: number): boolean {
-  return unseen !== null && at > unseen.after && at <= unseen.upTo;
-}
-
-/** Sent by the time the person last saw the conversation: so was everything
- *  before it. */
-function isSeen(unseen: CourierUnseen | null, at: number): boolean {
-  return unseen !== null && at <= unseen.after;
 }
 
 /**
@@ -641,7 +628,6 @@ export function courierThreadMarks(
       marks.runEnd.add(row.key);
       continue;
     }
-    if (isSeen(walk.unseen, at)) marks.unreadMore = false;
     const side = marks.group ? personSide(message, authorship) : "you";
     walkPersonRow(
       walk,

@@ -77,6 +77,24 @@ const context = {
 };
 
 describe("courierThreadMarks exchange lines", () => {
+  it("counts each send by its own time while keeping the displayed clock in order", () => {
+    const turn = {
+      ...makeMessageAt(1, "assistant", AT),
+      completedAt: AT + 20,
+      segments: [
+        { ...send(COURIER_PERSON_RECIPIENT, AT), id: "seen" },
+        { ...send(COURIER_PERSON_RECIPIENT, AT + 11), id: "later" },
+        { ...send(COURIER_PERSON_RECIPIENT, AT + 10), id: "reply" },
+      ],
+    };
+    const marks = courierThreadMarks(rows([turn], new Map()), context);
+    expect(marks.unreadCount).toBe(1);
+    expect(marks.unreadFrom).toBe("message-1");
+    expect(
+      marks.botBubbleTime.get(courierSegmentKey(turn.id, "reply"))?.at,
+    ).toBe(AT + 11);
+  });
+
   it("opens no run and marks no unseen line-only turn", () => {
     const turn = {
       ...makeMessageAt(1, "assistant", AT),
