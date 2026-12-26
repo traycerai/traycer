@@ -1,3 +1,8 @@
+import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { holdRegisteredArtifactPin } from "@/lib/registries/registered-artifact-pin";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   EditCommentVariables,
@@ -6,7 +11,18 @@ import type {
 } from "@/hooks/comments/use-comment-thread-mutations";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { commentOriginOf, commentOriginStands } from "./comment-write-origin";
+import {
+  bindCommentOrigin,
+  captureCommentOrigin,
+  commentOriginOf,
+  commentOriginStands,
+  type CommentWriteOrigin,
+} from "./comment-write-origin";
+import {
+  consumeThreadWriteHold,
+  rememberThreadWriteStanding,
+  threadWriteHeld,
+} from "./thread-comment-standing";
 import {
   readPendingThreadChanges,
   usePendingThreadChangeStore,
@@ -236,36 +252,109 @@ export function discardPendingThreadChange(change: PendingThreadChange): void {
 
 /** The last send of each thread's replies, which the next one waits for. */
 const replyTurns = new Map<string, Promise<void>>();
+const repliesWithUnknownOutcome = new WeakSet<object>();
+
+function waitForThreadStanding(change: PendingThreadChange): Promise<void> {
+  const { variables } = change;
+  const { epicId, artifactId } = variables;
+  return new Promise((resolve) => {
+    const ready = (): void => {
+      if (isPending(change) && threadWriteHeld(variables)) return;
+      for (const stop of stops) stop();
+      resolve();
+    };
+    const stops = [
+      holdRegisteredArtifactPin(epicId, artifactId, ready),
+      subscribeToRegisteredEpics(getOpenEpicRegistry(), [epicId], ready),
+      getEpicSessionController().subscribe(ready),
+      usePendingThreadChangeStore.subscribe(ready),
+    ];
+    ready();
+  });
+}
+
+const rpcMethods = {
+  reply: "epic.replyToCommentThread",
+  edit: "epic.editComment",
+  resolve: "epic.setCommentThreadResolved",
+} as const;
+
+/** Returns true when the queue should try this same request after a hold. */
+function handleThreadWriteFailure(
+  change: PendingThreadChange,
+  origin: CommentWriteOrigin,
+  error: unknown,
+): boolean {
+  const { kind, variables } = change;
+  const outcome = hostWriteFailureOutcome(
+    toHostRpcError(error, rpcMethods[kind]),
+    origin.handle?.hostId ?? null,
+  );
+  const interruptedByHold = consumeThreadWriteHold(variables);
+  const ended = !commentOriginStands(origin);
+  if (outcome === "not-sent" && interruptedByHold && !ended) return true;
+  if (kind === "reply" && outcome === "unknown")
+    repliesWithUnknownOutcome.add(variables);
+  // A reply's text is returned only when no attempt can have saved it.
+  if (kind === "resolve" || (ended && kind === "edit"))
+    discardPendingThreadChange(change);
+  else
+    setStatus(
+      change,
+      "failed",
+      ended &&
+        outcome === "not-sent" &&
+        !repliesWithUnknownOutcome.has(variables),
+    );
+  return false;
+}
 
 function send(change: PendingThreadChange, save: SaveThreadChange): void {
+  const { variables } = change;
+  const origin = pressedIn(variables);
+  const controller = getEpicSessionController();
+  const stopWatchingOrigin = controller.subscribe(() => {
+    commentOriginStands(origin);
+  });
+  const stopOnRemoval = usePendingThreadChangeStore.subscribe(() => {
+    if (!isPending(change)) stopWatching();
+  });
+  function stopWatching(): void {
+    stopWatchingOrigin();
+    stopOnRemoval();
+  }
   const attempt = async (): Promise<void> => {
-    // Discarded while it waited for the reply before it.
-    if (!isPending(change)) return;
     try {
-      await save(change);
-    } catch {
-      // The mutation hook has told the person why. A resolve has no text to
-      // keep, so the thread just shows what the list says again. An edit whose
-      // session has ended goes the same way, and a reply's text goes back to
-      // its box.
-      const ended = !commentOriginStands(pressedIn(change.variables));
-      if (change.kind === "resolve" || (ended && change.kind === "edit"))
-        discardPendingThreadChange(change);
-      else setStatus(change, "failed", ended);
-      return;
+      while (isPending(change)) {
+        if (threadWriteHeld(variables)) {
+          await waitForThreadStanding(change);
+          if (!isPending(change)) return;
+        }
+        try {
+          await save(change);
+        } catch (error) {
+          if (!isPending(change)) return;
+          if (handleThreadWriteFailure(change, origin, error)) continue;
+          return;
+        }
+        if (!isPending(change)) return;
+        setStatus(change, "saved", false);
+        // A later write can replace the change before the list shows it.
+        window.setTimeout(
+          () => discardPendingThreadChange(change),
+          LAST_LIST_REFRESH_AT_MS,
+        );
+        return;
+      }
+    } finally {
+      stopWatching();
     }
-    setStatus(change, "saved", false);
-    // A list that never shows the change has one a later write replaced.
-    window.setTimeout(
-      () => discardPendingThreadChange(change),
-      LAST_LIST_REFRESH_AT_MS,
-    );
   };
   if (change.kind !== "reply") {
     void attempt();
     return;
   }
-  const { threadId } = change.variables;
+  const { threadId } = variables;
   const turn = (replyTurns.get(threadId) ?? Promise.resolve()).then(attempt);
   replyTurns.set(threadId, turn);
   void turn.then(() => {
@@ -283,6 +372,7 @@ function savePendingThreadChange(
 ): void {
   // Bound here, at the press, and not when a queued send takes its turn.
   pressedIn(change.variables);
+  rememberThreadWriteStanding(change.variables);
   usePendingThreadChangeStore.getState().add(change);
   send(change, save);
 }
@@ -385,7 +475,17 @@ export function retryPendingThreadChange(
   listed: readonly ThreadComment[],
   save: SaveThreadChange,
 ): void {
+  if (!isPending(change)) return;
   discardPendingThreadChange(change);
+  if (
+    change.kind === "reply" &&
+    repliesWithUnknownOutcome.has(change.variables) &&
+    !commentOriginStands(pressedIn(change.variables))
+  ) {
+    const { epicId } = change.variables;
+    const handle = getOpenEpicRegistry().peek(epicId);
+    bindCommentOrigin(change.variables, captureCommentOrigin(handle, epicId));
+  }
   savePendingThreadChange(
     change.kind === "reply"
       ? {

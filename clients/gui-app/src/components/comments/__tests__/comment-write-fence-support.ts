@@ -23,6 +23,7 @@ export interface CommentHost {
   readonly sent: SentWrite[];
   /** While set, replies stay unanswered; answer them through `replies`. */
   holdReplies: boolean;
+  readonly replyKeys: readonly (string | null)[];
   readonly replies: Deferred<ReplyToCommentThreadResponse>[];
   /** While set, element edits stay unanswered; answer them through `edits`. */
   holdEdits: boolean;
@@ -100,6 +101,11 @@ export function createCommentHost(): CommentHost {
     sent,
     replies,
     holdReplies: false,
+    get replyKeys() {
+      return messenger.calls
+        .filter(({ method }) => method === "epic.replyToCommentThread")
+        .map(({ idempotencyKey }) => idempotencyKey);
+    },
     edits,
     holdEdits: false,
   };

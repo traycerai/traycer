@@ -30,6 +30,10 @@ import { useHostMutation } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
+import {
+  markThreadWriteHeldAtDispatch,
+  threadWriteWasHeldAtDispatch,
+} from "@/lib/comments/thread-comment-standing";
 import { writeKeyForVariables } from "@/lib/host/write-retry-keys";
 import {
   commentThreadsBindingKey,
@@ -225,8 +229,10 @@ function useCommentWriteLifecycle(
       const origin = originOf(variables);
       return handleOf(variables) === null && origin.handle === null
         ? undefined
-        : guardHostDispatch(new AbortController().signal, () =>
-            maySend(variables),
+        : guardHostDispatch(
+            new AbortController().signal,
+            () =>
+              !markThreadWriteHeldAtDispatch(variables) && maySend(variables),
           );
     },
     onMutate: (variables: CommentWriteTarget): MutationContext => {
@@ -270,11 +276,15 @@ function useCommentWriteLifecycle(
         toast.error(UNVERIFIED_COMMENT_TOAST);
       } else if (
         error instanceof HostRequestAbortedError &&
-        !maySend(variables)
+        (!maySend(variables) || threadWriteWasHeldAtDispatch(variables))
       ) {
         // An abort is otherwise silent, as it follows something the person did.
         if (error.mayHaveDispatched) toastIndeterminateHostWrite();
-        else toast.error(fallback);
+        else if (
+          !threadWriteWasHeldAtDispatch(variables) ||
+          !commentOriginStands(originOf(variables))
+        )
+          toast.error(fallback);
       } else {
         toastFromHostError(error, fallback);
       }

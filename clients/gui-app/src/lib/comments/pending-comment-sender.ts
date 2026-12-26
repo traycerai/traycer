@@ -36,6 +36,7 @@ import {
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { holdRegisteredArtifactPin } from "@/lib/registries/registered-artifact-pin";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -55,6 +56,10 @@ import {
   type CommentWriteOrigin,
 } from "./comment-write-origin";
 import { editPendingComment } from "./edit-pending-comment";
+import {
+  commentDraftOwner,
+  subscribeToCommentEditors,
+} from "./comment-editor-registry";
 import type {
   ElementStamp,
   ElementStamper,
@@ -132,6 +137,7 @@ interface Delivery extends CommentWriteTarget {
   connected: boolean;
   /** A send may have landed. Only {@link PROOF_OF_NO_SAVE} says it did not. */
   mayBeSaved: boolean;
+  returnDraft: boolean;
   /** Saved a while ago, and the server is not asked yet if it was deleted. */
   deletionCheckOwed: boolean;
   resends: number;
@@ -382,6 +388,7 @@ export async function savePendingComment(
     waiting: false,
     connected: true,
     mayBeSaved: false,
+    returnDraft: false,
     deletionCheckOwed: false,
     resends: 0,
     resendTimer: undefined,
@@ -556,6 +563,16 @@ function watch(delivery: Delivery): () => void {
       if (readPendingComment(epicId, threadId) === null) stop(delivery);
     }),
     subscribeNegotiatedManifests(onConnectionChange),
+    subscribeToCommentEditors(() => returnUnsentDraft(delivery)),
+    getEpicSessionController().subscribe(() => {
+      if (
+        !commentOriginStands(delivery.origin) &&
+        !delivery.sending &&
+        isUnsettled(delivery)
+      ) {
+        withdraw(delivery);
+      }
+    }),
     holdRegisteredArtifactPin(epicId, artifactId, onConnectionChange),
     subscribeToRegisteredEpics(getOpenEpicRegistry(), [epicId], () => {
       if (readStatus(delivery)?.state === "saved" && isInPushedList(delivery))
@@ -853,12 +870,24 @@ function withdraw(delivery: Delivery): void {
     usePendingCommentStore.getState().remove(epicId, threadId);
     return;
   }
-  const uncertain = delivery.mayBeSaved;
+  delivery.returnDraft = !delivery.mayBeSaved;
   fail(delivery, "unsent");
   toast.error("Couldn't post comment.");
-  if (uncertain) return;
-  if (useAnchoredDraftStore.getState().byEpicId[epicId] !== undefined) return;
-  editPendingComment(epicId, threadId);
+  returnUnsentDraft(delivery);
+}
+
+function returnUnsentDraft(delivery: Delivery): void {
+  const { epicId, artifactId, threadId } = delivery;
+  if (!delivery.returnDraft) return;
+  const entry = readPendingComment(epicId, threadId);
+  if (
+    entry === null ||
+    commentDraftOwner(epicId, artifactId, entry.draft) === null
+  )
+    return;
+  delivery.returnDraft = false;
+  if (useAnchoredDraftStore.getState().byEpicId[epicId] === undefined)
+    editPendingComment(epicId, threadId);
 }
 
 function waitForConnection(delivery: Delivery): void {

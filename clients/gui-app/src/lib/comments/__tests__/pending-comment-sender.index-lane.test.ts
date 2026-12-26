@@ -19,7 +19,10 @@ import {
 } from "@/components/comments/__tests__/comment-write-fence-support";
 import { toast } from "sonner";
 import { useCommentTargetStands } from "@/hooks/comments/use-comment-target-stands";
-import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  registerCommentEditor,
+} from "@/lib/comments/comment-editor-registry";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import {
   announcePagedTask,
@@ -152,6 +155,7 @@ afterEach(() => {
   cleanup();
   act(() => usePendingCommentStore.getState().clear());
   disposeIndexLaneRig();
+  clearCommentEditorRegistryForTests();
   resetNegotiatedManifests();
   useAnchoredDraftStore.getState().clearDrafts();
   vi.restoreAllMocks();
@@ -279,6 +283,18 @@ describe("a background comment across a hold of the task's index", () => {
   });
 });
 
+/** A surface that can show the artifact's draft box. */
+function showsDraftBox(): () => void {
+  return registerCommentEditor({
+    epicId: EPIC_ID,
+    artifactId: "doc",
+    tileId: "tile-1",
+    draftOwner: { tileId: "tile-1" },
+    isActive: true,
+    reveal: () => true,
+  });
+}
+
 describe("a background comment whose task session ends before it leaves", () => {
   const NEWER = pendingDraft({
     draftId: "newer",
@@ -287,26 +303,14 @@ describe("a background comment whose task session ends before it leaves", () => 
     anchor: { kind: "artifact" },
   });
 
-  /** A surface that can show the artifact's draft box. */
-  function showsDraftBox(): () => void {
-    return registerCommentEditor({
-      epicId: EPIC_ID,
-      artifactId: "doc",
-      tileId: "tile-1",
-      draftOwner: { tileId: "tile-1" },
-      isActive: true,
-      reveal: () => true,
-    });
-  }
-
   /** A press that the index is withdrawn from in the same turn. */
   async function pressIntoHold(): Promise<string> {
     await openTask(null);
-    return pressAndHold();
+    return pressAndHold(true);
   }
 
-  async function pressAndHold(): Promise<string> {
-    showsDraftBox();
+  async function pressAndHold(showBox: boolean): Promise<string> {
+    if (showBox) showsDraftBox();
     const pressed: Promise<Saved>[] = [];
     act(() => {
       pressed.push(
@@ -415,7 +419,7 @@ describe("a background comment whose task session ends before it leaves", () => 
       return opened;
     };
     await openTask(() => servePagedTask(task(), "epoch-1"));
-    const threadId = await pressAndHold();
+    const threadId = await pressAndHold(true);
     const handle = getOpenEpicRegistry().peek(EPIC_ID);
     if (handle === null) throw new Error("the task is not open");
 
@@ -439,6 +443,47 @@ describe("a background comment whose task session ends before it leaves", () => 
     expect(draft()?.content).toEqual(CONTENT);
     paged.restore();
   });
+
+  it.each([
+    { composer: "empty", newerDraft: false },
+    { composer: "holding a newer draft", newerDraft: true },
+  ])(
+    "returns to a remounted draft owner when the composer is $composer",
+    async ({ newerDraft }) => {
+      await openTask(null);
+      const threadId = await pressAndHold(false);
+
+      await replaceAuthority();
+
+      await waitFor(() =>
+        expect(readPendingComment(EPIC_ID, threadId)?.status.state).toBe(
+          "failed",
+        ),
+      );
+      expect(draft()).toBeUndefined();
+      if (newerDraft)
+        act(() => useAnchoredDraftStore.getState().setDraft(EPIC_ID, NEWER));
+
+      let release: () => void = () => undefined;
+      act(() => {
+        release = showsDraftBox();
+      });
+      try {
+        if (newerDraft) {
+          expect(draft()?.draftId).toBe(NEWER.draftId);
+          expect(readPendingComment(EPIC_ID, threadId)?.status.state).toBe(
+            "failed",
+          );
+        } else {
+          await waitFor(() => expect(draft()?.content).toEqual(CONTENT));
+          expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+        }
+        expect(host.sent).toEqual([]);
+      } finally {
+        act(() => release());
+      }
+    },
+  );
 
   it("stays on screen, failed, where a newer draft is open", async () => {
     const threadId = await pressIntoHold();
@@ -545,6 +590,7 @@ describe("a background comment queued on a task that lists all its artifacts", (
   /** Presses a comment on an open task, which waits. */
   async function pressWaiting() {
     const session = await openTaskLanes();
+    showsDraftBox();
 
     // The comment waits for the change to its board's file.
     const file = Promise.withResolvers<StampInsertion | StampFailure>();

@@ -15,6 +15,7 @@ export interface CommentWriteOrigin {
   readonly handle: OpenEpicStoreHandle | null;
   readonly recordsEpoch: string | null;
   readonly indexEpoch: string | null;
+  readonly paged: boolean;
   /** The authority status had confirmed at the press. */
   readonly statusEpoch: string | null;
   /** Latched: nothing that happens later brings a lost session back. */
@@ -61,18 +62,19 @@ export function captureCommentOrigin(
   handle: OpenEpicStoreHandle | null,
   epicId: string,
 ): CommentWriteOrigin {
-  const drawn = recordsEpochOf(handle);
+  const drawn = handle?.store.getState().artifactRecordDisplayMode ?? null;
   if (handle !== null) watchStatusAuthority(handle);
   const status = handle?.store.getState().statusAuthorityEpoch ?? null;
   return {
     epicId,
     userId: useAuthStore.getState().contextMetadata?.userId ?? null,
     handle,
-    recordsEpoch: drawn,
+    recordsEpoch: drawn?.authorityEpoch ?? null,
     indexEpoch: indexEpochOf(epicId),
+    paged: drawn?.pair === "state2Index1",
     statusEpoch: status,
     // Rows drawn under an authority status has not confirmed take no write.
-    lost: drawn !== null && status !== drawn,
+    lost: drawn !== null && status !== drawn.authorityEpoch,
   };
 }
 
@@ -92,6 +94,11 @@ function hasLeft(origin: CommentWriteOrigin): boolean {
     state.accessLost ||
     state.epicDeleted !== null ||
     state.poolTaskStatus === "replace"
+  )
+    return true;
+  if (
+    origin.paged &&
+    getEpicSessionController().readMovedAwayFrom(epicId) === handle.hostId
   )
     return true;
   if (replaced(origin.statusEpoch, watchStatusAuthority(handle).epoch))

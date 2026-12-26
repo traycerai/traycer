@@ -16,6 +16,7 @@ import type { ReactNode } from "react";
 import type { Editor } from "@tiptap/core";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { artifactProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
@@ -471,8 +472,20 @@ describe("the comments panel while the task's index is held", () => {
         await settle();
 
         expect(sent()).toEqual([]);
-        expect(toasts).toEqual([write.toast]);
-        write.refused();
+        const queued =
+          order === "the press first" &&
+          ["reply", "edit", "resolve"].includes(write.method);
+        if (queued) {
+          expect(toasts).toEqual([]);
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+          act(() => rig.lane.setIndexConfirmed(true));
+          await waitFor(() => expect(sent()).toEqual([write.method]));
+          await settle();
+          expect(sent()).toEqual([write.method]);
+        } else {
+          expect(toasts).toEqual([write.toast]);
+          write.refused();
+        }
       },
     );
 
@@ -545,18 +558,16 @@ describe("the comments panel while the task's index is held", () => {
     await settle();
   }
 
-  it("keeps a reply waiting its turn when the hold comes first, and Retry sends it once after", async () => {
+  it("sends a reply that reached its turn during a hold once standing returns", async () => {
     await replyBehindAnother();
     holdAndRender();
 
     await answerFirstReply();
 
     expect(sent()).toEqual(["reply"]);
-    retryOffered("reply B")();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     host.holdReplies = false;
     act(() => rig.lane.setIndexConfirmed(true));
-    await waitFor(() => expect(button("Retry").disabled).toBe(false));
-    fireEvent.click(button("Retry"));
     await waitFor(() => expect(sent()).toEqual(["reply", "reply"]));
     await settle();
     expect(sent()).toHaveLength(2);
@@ -591,6 +602,68 @@ describe("the comments panel while the task's index is held", () => {
     expect(toasts).toContain("Couldn't post reply.");
   });
 
+  it("keeps a reply whose answer was lost after a reset and retries it under the same key", async () => {
+    await openThread();
+    host.holdReplies = true;
+    typeIntoEditor(replyEditor(), "possibly saved");
+    modEnter(replyEditor());
+    await waitFor(() => expect(sent()).toEqual(["reply"]));
+    const firstKey = host.replyKeys[0];
+    expect(typeof firstKey).toBe("string");
+
+    await replaceAuthority();
+    await act(async () => {
+      host.replies[0].reject(
+        new HostRequestAbortedError({
+          method: "epic.replyToCommentThread",
+          requestId: "reply-with-lost-answer",
+          message: "The reply did not come back",
+          mayHaveDispatched: true,
+        }),
+      );
+      await host.replies[0].promise.catch(() => undefined);
+    });
+
+    await waitFor(() => retryOffered("possibly saved")());
+    expect(replyText()).toBe("");
+    expect(sent()).toEqual(["reply"]);
+    host.holdReplies = false;
+    fireEvent.click(button("Retry"));
+    await waitFor(() => expect(sent()).toEqual(["reply", "reply"]));
+    expect(host.replyKeys).toEqual([firstKey, firstKey]);
+  });
+
+  it("gives an unsent paged reply back as soon as the controller follows a task move", async () => {
+    await replyBehindAnother();
+    const controller = getEpicSessionController();
+    const outgoing = getOpenEpicRegistry().peek(EPIC_ID);
+    if (outgoing === null) throw new Error("the task is not open");
+    const previous = getEpicRuntimeWorkerFactoryOverride();
+    restoreWorker = () => __setEpicRuntimeWorkerFactoryForTests(previous);
+    // Leave the candidate's lanes unanswered so the controller keeps the
+    // outgoing session installed for the entire press.
+    const candidate = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: () => undefined,
+    });
+    __setEpicRuntimeWorkerFactoryForTests(() =>
+      createInProcessEpicRuntimeWorker(candidate.factories).createWorker(),
+    );
+
+    act(() => {
+      expect(controller.followMovedTask(EPIC_ID, outgoing.hostId)).toBe(true);
+    });
+    expect(controller.readMovedAwayFrom(EPIC_ID)).toBe(outgoing.hostId);
+    expect(getOpenEpicRegistry().peek(EPIC_ID)).toBe(outgoing);
+    expect(controller.readArtifactIndexSession(EPIC_ID)).not.toBeNull();
+
+    await answerFirstReply();
+
+    expect(getOpenEpicRegistry().peek(EPIC_ID)).toBe(outgoing);
+    expect(sent()).toEqual(["reply"]);
+    await waitFor(() => expect(replyText()).toBe("reply B"));
+  });
+
   it("keeps a newer reply in the box, and offers no send of the old one to the new authority", async () => {
     await replyBehindAnother();
     holdAndRender();
@@ -606,23 +679,24 @@ describe("the comments panel while the task's index is held", () => {
     expect(sent()).toEqual(["reply"]);
   });
 
-  it("drops a failed edit on Retry once the authority is replaced, and sends nothing", async () => {
+  it("drops an unsent edit once the authority is replaced, and sends nothing", async () => {
     await openThread();
     await openEdit(" kept edit");
     act(() => {
       fireEvent.click(button(/^Save/));
       hold();
     });
-    await waitFor(() => retryOffered("kept edit")());
-    await replaceAuthority();
-    await waitFor(() => expect(button("Retry").disabled).toBe(false));
+    await settle();
+    expect(toasts).toEqual([]);
+    expect(sent()).toEqual([]);
 
-    fireEvent.click(button("Retry"));
+    await replaceAuthority();
 
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),
+      expect(screen.queryByText("kept edit", { exact: false })).toBeNull(),
     );
-    expect(screen.queryByText("kept edit", { exact: false })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(toasts).toContain("Couldn't update comment.");
     expect(sent()).toEqual([]);
   });
 
