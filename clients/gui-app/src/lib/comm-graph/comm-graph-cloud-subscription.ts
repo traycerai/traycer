@@ -16,8 +16,6 @@ import {
 } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { commGraphEventKey } from "@/lib/comm-graph/comm-graph-timeline";
 
-export { RECONNECTING_RELAY_FAILOVER_MS } from "@/lib/comm-graph/comm-graph-cloud-relay";
-
 export type CommGraphCloudAvailability =
   | "pending"
   | "available"
@@ -331,6 +329,12 @@ export class CommGraphCloudSubscriptionManager {
       ingestVersion: event.ingestVersion,
       eventId: event.eventId,
     };
+    // Rows come in order, so whatever is older than this one has come. More
+    // rows of its own version may still follow.
+    this.settledVersion = Math.max(
+      this.settledVersion,
+      event.ingestVersion - 1,
+    );
     return true;
   }
 

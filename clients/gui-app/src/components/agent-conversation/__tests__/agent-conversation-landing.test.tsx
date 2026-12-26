@@ -63,19 +63,6 @@ const graph = vi.hoisted(() => ({
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
   useCommGraphAgents: () => ({ hostIds: ["host-a"] }),
 }));
-vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-read-relay", () => {
-  const relay = {
-    attempt: {
-      hostId: "host-a",
-      fail: () => undefined,
-      served: () => undefined,
-    },
-    missing: false,
-    failed: false,
-    hasOther: false,
-  };
-  return { useCommGraphReadRelay: () => relay };
-});
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
   // The cloud's side of the read: it answers for the chats it was asked about.
   const client = {
@@ -124,7 +111,14 @@ vi.mock(
       return () => graph.feedListeners.delete(listener);
     };
     const held: ReadonlyArray<never> = [];
+    const relayHosts = {
+      relayHostIds: ["host-a"],
+      relayReadinessKeys: new Map<string, string>(),
+      directory: [],
+    };
     return {
+      UNDELIVERABLE_STATUSES: new Set<string>(),
+      useCommGraphRelayHostIds: () => relayHosts,
       useHeldCommGraphEvents: () => held,
       useCommGraphComposition: () => {
         graph.fed = true;

@@ -10,7 +10,6 @@
  * redial through an unmounted component's stale transport dependencies.
  */
 import {
-  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -28,8 +27,8 @@ import {
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
 import {
   acquireCommGraphCloudSubscription,
+  commGraphCloudFeedWatch,
   getCommGraphCloudSubscriptionManager,
-  heldCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
@@ -75,18 +74,19 @@ export function useCommGraphSnapshot(
 export type CommGraphHistoryState = "loading" | "complete" | "unavailable";
 
 /** Relay statuses under which the feed delivers nothing until it recovers. */
-const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set([
-  "reconnecting",
-  "unreachable",
-  "failed",
-  "unsupported",
-]);
+export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
+  ["reconnecting", "unreachable", "failed", "unsupported"],
+);
 
 /**
  * The hosts that can relay the task's cloud graph feed, in the order the feed
  * tries them: the task session's host first, then every other dialable host,
- * the pool ahead of all when the session is the pool's. Every relay serves
- * the same cloud history, so a reader of one page of it asks the first.
+ * the pool ahead of all when the session is the pool's.
+ *
+ * They do not all serve the same history. A person's computer and the pool
+ * relay the person's own feed, a team's computer its environment's, and each
+ * feed numbers its rows for itself. A cursor is good only with the host that
+ * gave it.
  */
 export function useCommGraphRelayHostIds(
   hostIds: ReadonlyArray<string>,
@@ -105,7 +105,7 @@ export function useCommGraphRelayHostIds(
   // Any signed-in host may relay the cloud feed. Origin hosts can all be
   // offline (or absent for legacy agents), but the cloud view remains
   // available through another host in the user's directory. Relay choice
-  // never becomes row identity or changes the source of history.
+  // never becomes row identity.
   // Relay dialability depends on the pull-only session cache, so the
   // directory query alone cannot see a session dying or appearing under an
   // `offline` entry. This subscription re-renders on a readiness
@@ -120,9 +120,8 @@ export function useCommGraphRelayHostIds(
   );
   // The TAB's host relays the feed, then everyone else in ID order as failover.
   //
-  // Every dialable host relays the same rows, so the choice decides only which
-  // link the epic's whole cloud feed rides - and the epic tab is already riding
-  // one. Sorting by ID alone handed the feed to whichever host ID sorted first,
+  // The choice decides which link the epic's whole cloud feed rides - and the
+  // epic tab is already riding one. Sorting by ID alone handed the feed to whichever host ID sorted first,
   // which on an account with several hosts is an unrelated machine. Preferring
   // the LOCAL host was rejected for the same reason in reverse: on mobile there
   // is no local host at all, and the feed has to work through the remote host
@@ -355,26 +354,18 @@ export function useCommGraphComposition(
 
 /**
  * The rows the task's shared feed already holds, for a reader that cannot read
- * for itself: it opens nothing. None while not `wanted`.
+ * for itself: it opens nothing (`commGraphCloudFeedWatch`).
  */
 export function useHeldCommGraphEvents(
   epicId: string,
-  wanted: boolean,
 ): ReadonlyArray<CommGraphEvent> {
-  const manager = wanted ? heldCommGraphCloudSubscriptionManager(epicId) : null;
-  const subscribe = useCallback(
-    (listener: () => void) => manager?.subscribe(listener) ?? noSubscription,
-    [manager],
-  );
-  const snapshot = useSyncExternalStore(
-    subscribe,
-    () => manager?.getSnapshot() ?? EMPTY_COMM_GRAPH_SNAPSHOT,
+  const watch = useMemo(() => commGraphCloudFeedWatch(epicId), [epicId]);
+  return useSyncExternalStore(
+    watch.subscribe,
+    watch.getSnapshot,
     () => EMPTY_COMM_GRAPH_SNAPSHOT,
-  );
-  return snapshot.events;
+  ).events;
 }
-
-function noSubscription(): void {}
 
 /**
  * A feed that cannot deliver says so even over history it already holds: its

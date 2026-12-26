@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+} from "react";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -28,7 +35,16 @@ import {
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
-import { usePairConversation } from "@/components/agent-conversation/use-pair-conversation";
+import {
+  usePairConversation,
+  type PairReaders,
+} from "@/components/agent-conversation/use-pair-conversation";
+import {
+  conversationSource,
+  openedConversation,
+  type ConversationAction,
+  type PairState,
+} from "@/components/agent-conversation/conversation-source";
 import "@/lib/theme-applier";
 import "@/index.css";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -340,26 +356,52 @@ function fixtureContent(): ReactNode {
 }
 
 /** One turn for the life of the page: a new object would be a new turn. */
-const PAIR_RELAY = {
+const PAIR_TURN = {
   hostId: HOST_ID,
-  fail: () => undefined,
-  served: () => undefined,
+  isCurrent: () => true,
+  report: () => undefined,
 };
 const PAIR_FEED = () => ({ close: () => undefined });
-const ignoreDenial = () => undefined;
+const SIDES_KEY = "browser-sides";
 
 function PairConversationBrowserFixture(): ReactNode {
+  const [source, dispatch] = useReducer(conversationSource, null, () =>
+    openedConversation(SIDES, SIDES_KEY),
+  );
+  if (source.kind !== "pair") return null;
+  return <PairBrowserBody read={source.read} dispatch={dispatch} />;
+}
+
+function pairReaders(dispatch: Dispatch<ConversationAction>): PairReaders {
+  return {
+    onStep: (step) => {
+      dispatch({ type: "read", key: SIDES_KEY, step });
+    },
+    onUnserved: () => {
+      dispatch({ type: "leave", key: SIDES_KEY });
+    },
+    onDenied: () => {
+      dispatch({ type: "denied" });
+    },
+  };
+}
+
+function PairBrowserBody(props: {
+  readonly read: PairState;
+  readonly dispatch: Dispatch<ConversationAction>;
+}): ReactNode {
+  const { read, dispatch } = props;
   const [selected, setSelected] = useState(true);
+  const [readers] = useState(() => pairReaders(dispatch));
   const pair = usePairConversation({
     epicId: EPIC_ID,
     sides: SIDES,
-    relay: PAIR_RELAY,
-    hasOtherRelay: false,
+    read,
+    turn: PAIR_TURN,
     client: pairBrowserClient,
     opener: PAIR_FEED,
     visible: selected,
-    denied: false,
-    onDenied: ignoreDenial,
+    readers,
   });
   const conversation = agentConversation(pair.events, SIDES, null);
   const loadOlderRef = useRef(pair.loadOlder);
@@ -391,7 +433,7 @@ function PairConversationBrowserFixture(): ReactNode {
           active={selected}
           visible={selected}
           conversation={conversation}
-          history={pair.status === "ready" ? "complete" : "loading"}
+          history={read.from !== null ? "complete" : "loading"}
           landing={LANDING}
           older={{
             loading: pair.loadingOlder,

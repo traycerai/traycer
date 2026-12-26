@@ -611,6 +611,27 @@ describe("CommGraphCloudSubscriptionManager", () => {
     }
   });
 
+  it("settles to just below its newest row's version, and never lower", () => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+    );
+    manager.setRelayHostIds(["relay-a"]);
+    manager.attach();
+    const { handlers } = recorded.requests[0];
+
+    handlers.onSnapshot([cloudEvent({ ingestVersion: 9 })], 9, null);
+    expect(manager.getSettledVersion()).toBe(8);
+    handlers.onEvent(cloudEvent({ eventId: "event-2", ingestVersion: 14 }));
+    expect(manager.getSettledVersion()).toBe(13);
+
+    handlers.onCaughtUp(null, 14);
+    handlers.onEvent(cloudEvent({ eventId: "event-3", ingestVersion: 14 }));
+    expect(manager.getSettledVersion()).toBe(14);
+  });
+
   it("keeps duplicate cloud origin sequences independently addressable in playback", () => {
     const recorded = recordedOpener();
     const manager = synchronousManager(

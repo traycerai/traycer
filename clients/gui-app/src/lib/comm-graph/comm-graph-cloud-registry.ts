@@ -2,6 +2,10 @@ import {
   CommGraphCloudSubscriptionManager,
   type CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import {
+  EMPTY_COMM_GRAPH_SNAPSHOT,
+  type CommGraphSnapshot,
+} from "@/lib/comm-graph/comm-graph-events";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { dropCommGraphRowOpenKeys } from "@/stores/epics/comm-graph-row-open-store";
 import { reconcilePrunedCommGraphTimelineRows } from "@/stores/epics/comm-graph-timeline-store";
@@ -23,6 +27,11 @@ interface CloudRegistryEntry {
 const entriesByEpicId = new Map<string, CloudRegistryEntry>();
 const detachedEpicIds: string[] = [];
 const pendingEvictionsByEpicId = new Map<string, object>();
+/** Whom to tell when a task's manager is made - `commGraphCloudFeedWatch`. */
+const watchersByEpicId = new Map<
+  string,
+  Set<(made: CommGraphCloudSubscriptionManager) => void>
+>();
 
 function newestLiveClaim(
   epicId: string,
@@ -67,15 +76,52 @@ export function getCommGraphCloudSubscriptionManager(
     observers: new Set(),
   };
   entriesByEpicId.set(epicId, entry);
+  for (const onMade of watchersByEpicId.get(epicId) ?? []) {
+    onMade(entry.manager);
+  }
   return entry.manager;
 }
 
-/** The task's manager while one is held. Asking makes none. */
-export function heldCommGraphCloudSubscriptionManager(
-  epicId: string,
-): CommGraphCloudSubscriptionManager | null {
-  return entriesByEpicId.get(epicId)?.manager ?? null;
+/** What the task's shared feed holds, for `useSyncExternalStore`. */
+export interface CommGraphCloudFeedWatch {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly getSnapshot: () => CommGraphSnapshot;
 }
+
+/**
+ * Follows the task's manager without being a reason for there to be one: it
+ * makes none, claims none and keeps none alive. One made later is followed from
+ * then on, and what the last one held can still be read once that is gone.
+ */
+export function commGraphCloudFeedWatch(
+  epicId: string,
+): CommGraphCloudFeedWatch {
+  let manager = entriesByEpicId.get(epicId)?.manager ?? null;
+  return {
+    subscribe: (listener) => {
+      // One can be made between the render that made this watch and here.
+      manager = entriesByEpicId.get(epicId)?.manager ?? manager;
+      let unfollow = manager?.subscribe(listener) ?? noFollow;
+      // Told while a surface renders, so nothing is drawn from here: a manager
+      // just made holds no rows, and says so itself once it does.
+      const onMade = (made: CommGraphCloudSubscriptionManager): void => {
+        unfollow();
+        manager = made;
+        unfollow = made.subscribe(listener);
+      };
+      const watchers = watchersByEpicId.get(epicId) ?? new Set();
+      watchersByEpicId.set(epicId, watchers.add(onMade));
+      return () => {
+        unfollow();
+        watchers.delete(onMade);
+        if (watchers.size === 0) watchersByEpicId.delete(epicId);
+      };
+    },
+    getSnapshot: () => manager?.getSnapshot() ?? EMPTY_COMM_GRAPH_SNAPSHOT,
+  };
+}
+
+function noFollow(): void {}
 
 /** Registers a claim-free reader. See the local registry's equivalent. */
 export function observeCommGraphCloudSubscription(

@@ -32,6 +32,12 @@ describe("classifyCloudStreamClose", () => {
     ).toBe("unreachable");
   });
 
+  it("keeps a close that is no fatal error unreachable", () => {
+    expect(classifyCloudStreamClose("unknown", { kind: "caller" })).toBe(
+      "unreachable",
+    );
+  });
+
   it.each([
     { from: "the cloud", doorReason: undefined, status: "denied" },
     {

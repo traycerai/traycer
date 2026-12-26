@@ -7,7 +7,7 @@ import type { CommGraphCloudSubscriptionHandle } from "@/lib/comm-graph/comm-gra
 import type { CommGraphHostStatus } from "@/lib/comm-graph/comm-graph-events";
 import { appLogger } from "@/lib/logger";
 
-export const RECONNECTING_RELAY_FAILOVER_MS = 15_000;
+const RECONNECTING_RELAY_FAILOVER_MS = 15_000;
 
 /** The two halves of one directory update, installed together. */
 export interface CommGraphRelayReconciliation {
