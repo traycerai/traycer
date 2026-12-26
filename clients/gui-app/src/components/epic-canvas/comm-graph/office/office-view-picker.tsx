@@ -30,8 +30,9 @@ export function OfficeViewPicker(props: OfficeViewPickerProps) {
           variant="ghost"
           aria-label="Office view"
           data-testid="comm-graph-office-view-picker"
+          className="min-w-0 shrink"
         >
-          {OFFICE_VIEWS[choice].label}
+          <span className="truncate">{OFFICE_VIEWS[choice].label}</span>
           <ChevronDown data-icon="inline-end" aria-hidden />
         </Button>
       </DropdownMenuTrigger>

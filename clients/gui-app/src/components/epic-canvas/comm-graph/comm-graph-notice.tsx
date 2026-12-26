@@ -4,6 +4,11 @@
  * picture, which nothing else here says.
  */
 import type { ComponentProps, ReactNode } from "react";
+import { RotateCwIcon } from "lucide-react";
+import {
+  OverflowButtonTooltip,
+  TruncatedTextWithTooltip,
+} from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { commGraphIsShown } from "@/lib/comm-graph/comm-graph-transport";
@@ -16,11 +21,9 @@ import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
 
 /**
  * A canvas (`children`) with the notice on it. The notice lies between the
- * corners both canvases keep their controls in, and in a canvas too narrow for
- * that it is a row of its own above it.
- *
- * Its distances are in rem and at least what they are at a 16px text size: the
- * office's controls grow with the text, and the graph's are 41px whatever it is.
+ * corners both canvases keep their controls in. In a canvas too narrow for that
+ * it is a row of its own above it, and in one that is too short as well, one
+ * line (`styles/comm-graph.css`).
  */
 export function CommGraphNoticeFrame(
   props: Omit<ComponentProps<"div">, "className"> & {
@@ -31,7 +34,7 @@ export function CommGraphNoticeFrame(
   return (
     <div
       {...frame}
-      className="@container relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col"
+      className="relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col [container:comm-graph-canvas/size]"
     >
       {notice}
       {children}
@@ -54,25 +57,36 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
     // The region stays mounted, so a screen reader hears the line change.
     <div
       role="status"
-      className="pointer-events-none z-10 shrink-0 @min-[max(13rem,208px)]:absolute @min-[max(13rem,208px)]:inset-x-2 @min-[max(13rem,208px)]:bottom-2"
+      className="pointer-events-none z-10 shrink-0 comm-graph-roomy:absolute comm-graph-roomy:inset-x-2 comm-graph-roomy:bottom-2"
     >
       {text === null ? null : (
-        <div className="flex justify-center p-1 @min-[max(13rem,208px)]:px-[max(2.5rem,40px)] @min-[max(13rem,208px)]:py-0">
+        <div className="flex justify-center p-1 comm-graph-roomy:px-[max(2.5rem,40px)] comm-graph-roomy:py-0 comm-graph-short:p-0">
           <div
             data-testid="comm-graph-notice"
-            className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover px-2 py-1 text-ui-xs text-popover-foreground shadow-xs"
+            className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover px-2 py-1 text-ui-xs text-popover-foreground shadow-xs comm-graph-short:h-7 comm-graph-short:w-full comm-graph-short:flex-nowrap comm-graph-short:rounded-none comm-graph-short:border-x-0 comm-graph-short:border-t-0 comm-graph-short:py-0 comm-graph-short:shadow-none"
           >
-            <span className="min-w-0 wrap-break-word">{text}</span>
+            <TruncatedTextWithTooltip
+              text={text}
+              className="min-w-0 wrap-break-word comm-graph-short:pointer-events-auto comm-graph-short:flex-1 comm-graph-short:truncate comm-graph-short:text-center"
+            />
             {held.state !== "failed" ? null : (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                className="pointer-events-auto shrink-0"
-                onClick={held.retry}
-              >
-                Try again
-              </Button>
+              <OverflowButtonTooltip label={RETRY_LABEL}>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="pointer-events-auto shrink-0"
+                  onClick={held.retry}
+                >
+                  <RotateCwIcon
+                    aria-hidden
+                    className="hidden comm-graph-short:block"
+                  />
+                  <span className="truncate comm-graph-short:sr-only">
+                    {RETRY_LABEL}
+                  </span>
+                </Button>
+              </OverflowButtonTooltip>
             )}
           </div>
         </div>
@@ -80,6 +94,8 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
     </div>
   );
 }
+
+const RETRY_LABEL = "Try again";
 
 function noticeText(
   state: CommGraphHeldState,

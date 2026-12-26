@@ -1,0 +1,23 @@
+/* The communication graph's forms by the size of its canvas, which is the
+   container `comm-graph-canvas` (`CommGraphNoticeFrame`).
+
+   Every limit is what the canvas's own controls take, measured in Chrome with
+   the longest view name. In rem, as they grow with the text, and at least what
+   that is at 16px, as React Flow's controls do not.
+
+   From top to bottom, with 0.5rem to each edge and 0.25rem between:
+   - the view picker and the mode toggle: 1.9rem in one row, which takes 17.5rem
+     of width, or 4rem in two
+   - the zoom buttons in a column: 5.9rem
+   - in a canvas under 13rem wide, the notice above it in up to five lines:
+     5.25rem
+
+   So the full forms need 9.25rem of height, 11.25rem where the first row is two,
+   and 16.5rem where the notice is above the canvas too. */
+
+/* Too short for the full forms: the notice in one line above the canvas, the
+   zoom buttons in a row, the mode toggle with its icons alone. */
+@custom-variant comm-graph-short (@container comm-graph-canvas (height < max(9.25rem, 148px)) or ((width < max(17.5rem, 280px)) and (height < max(11.25rem, 180px))) or ((width < max(13rem, 208px)) and (height < max(16.5rem, 264px))));
+
+/* Room for the full notice on the canvas, between the controls in its corners. */
+@custom-variant comm-graph-roomy (@container comm-graph-canvas ((width >= max(17.5rem, 280px)) and (height >= max(9.25rem, 148px))) or ((width >= max(13rem, 208px)) and (height >= max(11.25rem, 180px))));

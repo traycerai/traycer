@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
+import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
 import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeViewPicker } from "@/components/epic-canvas/comm-graph/office/office-view-picker";
@@ -10,6 +11,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import { numberedMessages } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import {
@@ -34,8 +36,9 @@ import "@/index.css";
 /**
  * THE NOTICE ON BOTH CANVASES, in real Chrome: the real `CommGraphNotice` of a
  * feed that failed, on the real office or, with `?mode=graph`, the real graph.
- * `?width=` sets the width of the canvas in pixels, and `?font=` the interface
- * font size.
+ * `?width=` and `?height=` set the size of the tile in pixels, `?font=` the
+ * interface font size, and `?bar` adds the transport bar below the canvas.
+ * `?view=mission-control` puts the office in that view.
  *
  * It also shows the camera the canvas last asked to keep, and which directions
  * the desktop shell would leave to the content at the last wheel.
@@ -91,6 +94,10 @@ const AGENT_IDS: ReadonlySet<string> = new Set(AGENTS.map(({ id }) => id));
 const query = new URLSearchParams(window.location.search);
 const mode = query.get("mode") === "graph" ? "graph" : "office";
 const width = Number(query.get("width") ?? "800");
+const height = Number(query.get("height") ?? "384");
+const hasBar = query.has("bar");
+const view =
+  query.get("view") === "mission-control" ? "mission-control" : "floor";
 const font = query.get("font");
 if (font !== null) useSettingsStore.getState().setUiFontSize(Number(font));
 
@@ -106,6 +113,13 @@ function NoticeOnCanvas(): ReactNode {
   const [retries, setRetries] = useState(0);
   const [camera, setCamera] = useState<CommGraphTileCamera | null>(null);
   const [swipe, setSwipe] = useState("");
+  const held = heldFeedOf({
+    events: numberedMessages(1, 8),
+    older: "more",
+    newer: "more",
+    state: "failed",
+    retry: () => setRetries((count) => count + 1),
+  });
   const canvasProps = {
     epicId: EPIC_ID,
     tileInstanceId: "comm-graph-notice-tile",
@@ -128,15 +142,7 @@ function NoticeOnCanvas(): ReactNode {
         className={mode === "office" ? "static" : undefined}
       />
     ),
-    notice: (
-      <CommGraphNotice
-        epicId={EPIC_ID}
-        held={heldFeedOf({
-          state: "failed",
-          retry: () => setRetries((count) => count + 1),
-        })}
-      />
-    ),
+    notice: <CommGraphNotice epicId={EPIC_ID} held={held} />,
     view: { ...DEFAULT_COMM_GRAPH_VIEW, mode },
     onCameraChange: setCamera,
     canOpenAgentForEvent: () => true,
@@ -152,8 +158,8 @@ function NoticeOnCanvas(): ReactNode {
     <>
       <div
         data-testid="tile"
-        className="h-96"
-        style={{ width }}
+        className="flex flex-col"
+        style={{ height, width }}
         // What the desktop shell reads of a swipe where it starts.
         onWheelCapture={(event) =>
           setSwipe(
@@ -161,17 +167,20 @@ function NoticeOnCanvas(): ReactNode {
           )
         }
       >
-        {mode === "graph" ? (
-          <CommGraphCanvas {...canvasProps} />
-        ) : (
-          <CommGraphOfficeCanvas
-            {...canvasProps}
-            officeView={OFFICE_VIEWS.floor}
-            ready
-            onRegisterFlush={noop}
-            viewPicker={<OfficeViewPicker choice="floor" onChoose={noop} />}
-          />
-        )}
+        <div className="min-h-0 min-w-0 flex-1">
+          {mode === "graph" ? (
+            <CommGraphCanvas {...canvasProps} />
+          ) : (
+            <CommGraphOfficeCanvas
+              {...canvasProps}
+              officeView={OFFICE_VIEWS[view]}
+              ready
+              onRegisterFlush={noop}
+              viewPicker={<OfficeViewPicker choice={view} onChoose={noop} />}
+            />
+          )}
+        </div>
+        {hasBar ? <CommGraphTransportBar epicId={EPIC_ID} held={held} /> : null}
       </div>
       <output aria-label="Retries">{retries}</output>
       <output aria-label="Camera">{JSON.stringify(camera)}</output>

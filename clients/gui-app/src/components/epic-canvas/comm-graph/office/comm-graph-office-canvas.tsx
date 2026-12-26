@@ -2683,11 +2683,12 @@ function OfficeChromeRow(props: {
     // drops the mode buttons to a second line instead of clipping; `justify-end`
     // keeps them hugging the right. The frame is `pointer-events-none` (each
     // control re-enables its own) so the full-width transparent frame does not
-    // swallow a pan.
-    <div className="pointer-events-none absolute inset-x-2 top-2 z-10 flex flex-wrap items-center justify-end gap-1">
+    // swallow a pan. A short canvas has no height for that second line: there
+    // the toggle is its icons, and the view's name gives way to them.
+    <div className="pointer-events-none absolute inset-x-2 top-2 z-10 flex flex-wrap items-center justify-end gap-1 comm-graph-short:flex-nowrap">
       <div
         className={cn(
-          "pointer-events-auto flex items-center gap-0.5 rounded-md",
+          "pointer-events-auto flex min-w-0 items-center gap-0.5 rounded-md",
           "border border-border bg-popover p-0.5 shadow-xs",
         )}
       >
@@ -4593,7 +4594,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         */}
           <div
             className={cn(
-              "absolute bottom-2 left-2 z-10 flex flex-col gap-0.5",
+              "absolute bottom-2 left-2 z-10 flex flex-col gap-0.5 comm-graph-short:flex-row",
               "rounded-md border border-border bg-popover p-0.5 shadow-xs",
             )}
           >

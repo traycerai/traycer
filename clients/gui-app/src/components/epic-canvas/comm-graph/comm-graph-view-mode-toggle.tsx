@@ -8,6 +8,7 @@
  * way back has to be visible from wherever you are.
  */
 import { Building2, Waypoints } from "lucide-react";
+import { OverflowButtonTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { CommGraphTileViewState } from "@/stores/epics/canvas/types";
@@ -65,21 +66,24 @@ export function CommGraphViewModeToggle(props: CommGraphViewModeToggleProps) {
       {MODE_OPTIONS.map((option) => {
         const active = option.mode === mode;
         return (
-          <Button
-            key={option.mode}
-            type="button"
-            size="xs"
-            variant="ghost"
-            // `aria-pressed` rather than a radio group: each button is a toggle
-            // whose pressed state is the whole state, and assistive tech reads
-            // the pair correctly without a group label to invent.
-            aria-pressed={active}
-            data-testid={option.testId}
-            onClick={() => onModeChange(option.mode)}
-          >
-            <option.Icon data-icon="inline-start" aria-hidden />
-            {option.label}
-          </Button>
+          <OverflowButtonTooltip key={option.mode} label={option.label}>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              // `aria-pressed` rather than a radio group: each button is a toggle
+              // whose pressed state is the whole state, and assistive tech reads
+              // the pair correctly without a group label to invent.
+              aria-pressed={active}
+              data-testid={option.testId}
+              onClick={() => onModeChange(option.mode)}
+            >
+              <option.Icon data-icon="inline-start" aria-hidden />
+              <span className="truncate comm-graph-short:sr-only">
+                {option.label}
+              </span>
+            </Button>
+          </OverflowButtonTooltip>
         );
       })}
     </div>

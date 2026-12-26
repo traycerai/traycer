@@ -776,7 +776,12 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             aria-label="Communication graph"
           >
             <Background />
-            <Controls showInteractive={false} />
+            <Controls
+              showInteractive={false}
+              // A row on a short canvas, as `orientation="horizontal"` draws it.
+              // Important, as React Flow's own styles are in no layer.
+              className="comm-graph-short:flex-row! comm-graph-short:[&>button]:border-b-0! comm-graph-short:[&>button:not(:last-child)]:border-r! comm-graph-short:[&>button]:border-border!"
+            />
           </ReactFlow>
           {modeToggle}
         </div>
