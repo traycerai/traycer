@@ -208,7 +208,7 @@ describe("coming back from GitHub", () => {
     },
   );
 
-  it("reads the accounts, settings and repositories on every return, and nothing before the press", async () => {
+  it("refreshes shared mentions on return and reads accounts and repositories only after the press", async () => {
     const without = [{ key: "repo:3", label: "acme/web" }];
     const server = githubServer([ACME], {
       mentions: [
@@ -226,31 +226,43 @@ describe("coming back from GitHub", () => {
       ],
       options: without,
     });
-    const reads = () => [
-      world.accountReads(),
-      opsOf(server, "mentions.list").length,
-      opsOf(server, "options.list").length,
-    ];
+    const reads = () => ({
+      accounts: world.accountReads(),
+      mentions: opsOf(server, "mentions.list").length,
+      repositories: opsOf(server, "options.list").length,
+    });
     const user = userEvent.setup();
     world.mount(server, {});
     const row = await rowSaying("acme/docs isn’t connected");
-    const untouched = reads();
+    const initial = reads();
     await comeBack();
+    const beforePress = reads();
+    expect(beforePress).toEqual({
+      accounts: initial.accounts,
+      mentions: initial.mentions + 1,
+      repositories: initial.repositories,
+    });
 
     await user.click(
       within(row).getByRole("button", { name: "Change repositories" }),
     );
-
     await waitFor(() => expect(world.opened()).toEqual([ACME.manageUrl]));
-    expect(reads()).toEqual(untouched);
+    expect(reads()).toEqual(beforePress);
+
+    async function checkReturn(line: string): Promise<void> {
+      const before = reads();
+      await comeBack();
+      await rowSaying(line);
+      const after = reads();
+      expect(after.accounts).toBeGreaterThan(before.accounts);
+      expect(after.mentions).toBeGreaterThan(before.mentions);
+      expect(after.repositories).toBeGreaterThan(before.repositories);
+    }
+
     server.state.options = [{ key: "repo:2", label: "acme/docs" }, ...without];
-    await comeBack();
-    await rowSaying(`${ADDRESS} · only in acme/docs`);
-    for (const [index, count] of reads().entries())
-      expect(count).toBeGreaterThan(untouched[index]);
+    await checkReturn(`${ADDRESS} · only in acme/docs`);
     server.state.options = without;
-    await comeBack();
-    await rowSaying("acme/docs isn’t connected");
+    await checkReturn("acme/docs isn’t connected");
   });
 });
 
