@@ -105,6 +105,26 @@ describe("the button of a row that needs a person", () => {
     expect(screen.queryByText("GitHub didn’t answer")).toBeNull();
   });
 
+  it("offers its button on a Personal computer once Try again has read the environments", async () => {
+    const ENVIRONMENTS = "GET /api/environments";
+    world.state.environmentKind = "personal";
+    world.state.accounts = [SUSPENDED];
+    world.state.cloudResponses.set(ENVIRONMENTS, () => ({
+      status: 500,
+      text: "{}",
+    }));
+    const user = userEvent.setup();
+    world.mount(githubServer([ACME], {}), {});
+    const row = await rowSaying("GitHub didn’t answer");
+    world.state.cloudResponses.delete(ENVIRONMENTS);
+
+    await user.click(within(row).getByRole("button", { name: "Try again" }));
+
+    await within(await rowSaying(SUSPENDED_LINE)).findByRole("button", {
+      name: "Unsuspend on GitHub",
+    });
+  });
+
   it.each([
     { who: TEAM_VIEWER, line: SUSPENDED_LINE, account: SUSPENDED },
     { who: TEAM_VIEWER, line: WAITING_LINE, account: WAITING },

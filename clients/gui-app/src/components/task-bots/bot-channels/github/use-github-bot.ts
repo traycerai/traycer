@@ -178,6 +178,8 @@ export function useGithubInEnvironment(
     services,
     retry: () => {
       placement.retry();
+      // On a Personal computer the placement is a read of its own.
+      if (list.isError) void list.refetch({ cancelRefetch: false });
       void services.refetch();
     },
   };

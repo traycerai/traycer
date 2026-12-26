@@ -118,6 +118,7 @@ export function settingsEnvironmentListKey(
 
 /** On, and read again on every mount, also within the pause after a failure. */
 type AtOnce = "at-once";
+type PersonalAtOnce = "personal-at-once";
 
 /**
  * Keep the authority-bearing team list separate from the directory. A Personal
@@ -128,10 +129,10 @@ export function useEnvironmentListQuery(
   enabled: boolean | "history" | AtOnce,
 ): UseQueryResult<SettingsList, HostRpcError>;
 export function useEnvironmentListQuery(
-  enabled: boolean | "personal",
+  enabled: boolean | "personal" | AtOnce | PersonalAtOnce,
 ): UseQueryResult<PlacementList, HostRpcError>;
 export function useEnvironmentListQuery(
-  enabled: boolean | "personal" | "history" | AtOnce,
+  enabled: boolean | "personal" | "history" | AtOnce | PersonalAtOnce,
 ) {
   const client = useQueryClient();
   const auth = useHostBinding()?.auth ?? null;
@@ -147,8 +148,10 @@ export function useEnvironmentListQuery(
     cloud !== null &&
     viewerId.length > 0 &&
     authorized;
+  const onlyDirectory =
+    enabled === "personal" || enabled === "personal-at-once";
   const mountPause =
-    enabled === "at-once"
+    enabled === "at-once" || enabled === "personal-at-once"
       ? {}
       : {
           retryOnMount: shouldRetryEnvironmentListOnMount,
@@ -188,8 +191,8 @@ export function useEnvironmentListQuery(
   // the requested view, keeping false as a passive reader of the full list.
   const personal = useQuery({
     ...directoryOptions,
-    enabled: active && enabled === "personal",
-    subscribed: enabled === "personal",
+    enabled: active && onlyDirectory,
+    subscribed: onlyDirectory,
     select: onlyPersonal,
   });
   const list = useQuery(
@@ -215,14 +218,14 @@ export function useEnvironmentListQuery(
           requireCurrentViewer(operation);
           return { environments };
         }),
-      enabled: active && enabled !== "personal",
+      enabled: active && !onlyDirectory,
       ...mountPause,
       ...(enabled === "history"
         ? { retry: false, refetchOnMount: false, refetchOnReconnect: false }
         : {}),
-      subscribed: enabled !== "personal",
+      subscribed: !onlyDirectory,
       refetchOnWindowFocus: false,
     }),
   );
-  return enabled === "personal" ? personal : list;
+  return onlyDirectory ? personal : list;
 }
