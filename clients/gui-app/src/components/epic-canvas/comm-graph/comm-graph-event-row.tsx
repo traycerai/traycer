@@ -448,6 +448,9 @@ function CommGraphSubject(props: {
  * saying which message they are in. The panel's own header is a sibling OUTSIDE
  * the scroll container, so it stays above these without a z-index fight, and
  * successive headers displace each other in the ordinary way.
+ * Only where the names share their line with the time, though: in a low or a
+ * narrow panel a heading takes so many lines that it would leave none to read
+ * in, and there it scrolls with its message.
  *
  * The sticky header is deliberately OPAQUE (`bg-background`) rather than
  * carrying the notice row's amber wash: a translucent sticky element lets the
@@ -580,7 +583,7 @@ function CommGraphSectionedRow(props: {
       >
         <div
           className={cn(
-            "sticky top-0 z-10 flex min-w-0 items-stretch bg-background comm-graph-panel-short:static",
+            "sticky top-0 z-10 flex min-w-0 items-stretch bg-background comm-graph-names-alone:static",
             // Elevated only when a preview sits under it - a bodyless notice
             // row has nothing to separate itself from.
             hasBody && "border-b border-border/30 shadow-sm",
@@ -605,7 +608,7 @@ function CommGraphSectionedRow(props: {
     >
       <div
         className={cn(
-          "sticky top-0 z-10 flex min-w-0 items-stretch bg-background comm-graph-panel-short:static",
+          "sticky top-0 z-10 flex min-w-0 items-stretch bg-background comm-graph-names-alone:static",
           open && "border-b border-border/30 shadow-sm",
         )}
       >

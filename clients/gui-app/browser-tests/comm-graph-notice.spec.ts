@@ -969,16 +969,26 @@ test.describe("a low detail panel", () => {
     });
   }
 
-  // Without the bar, the panel is the tile less the notice's line, 28px.
-  for (const { height, form } of [
-    { height: 167, form: "low" },
-    { height: 169, form: "full" },
+  // Without the bar, a panel that covers the canvas is the tile less the
+  // notice's line, 28px, and one beside it is the tile. The newest message's
+  // heading stays over its text only in a panel that is not low, beside the
+  // canvas.
+  for (const { width, height, lies, form } of [
+    { width: 240, height: 167, lies: "covers", form: "low" },
+    { width: 240, height: 169, lies: "covers", form: "full" },
+    { width: 800, height: 139, lies: "beside", form: "low" },
+    { width: 800, height: 141, lies: "beside", form: "full" },
   ] as const) {
-    test(`a panel ${String(height - 28)}px high has the ${form} form`, async ({
+    const panelHeight = lies === "covers" ? height - 28 : height;
+    test(`a panel ${String(panelHeight)}px high that ${lies === "covers" ? "covers the canvas" : "lies beside the canvas"} has the ${form} form`, async ({
       page,
     }) => {
-      await openMessages(page, { height, font: 16 }, "");
-      expect((await boxOf(panel(page))).height).toBe(height - 28);
+      await openPage(
+        page,
+        `width=${String(width)}&height=${String(height)}&font=16&messages`,
+      );
+      await openPanel(page, "office");
+      expect((await boxOf(panel(page))).height).toBe(panelHeight);
       await newestToggle(page).click();
       await expect(list(page).getByText("Line 12 of")).toBeAttached();
       await scrollToEnd(page, list(page));
@@ -986,12 +996,11 @@ test.describe("a low detail panel", () => {
 
       await expect(headerTitle(page)).toBeVisible({ visible: full });
       await expect(listNote(page)).toHaveCount(full ? 0 : 1);
-      // The newest message's heading stays over its text in the full form alone.
       const [heading, scrolled] = [
         await boxOf(newestToggle(page)),
         await boxOf(list(page)),
       ];
-      expect(heading.y >= scrolled.y - 0.5).toBe(full);
+      expect(heading.y >= scrolled.y - 0.5).toBe(full && lies === "beside");
     });
   }
 
