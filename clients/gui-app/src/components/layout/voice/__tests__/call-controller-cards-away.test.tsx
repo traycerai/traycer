@@ -19,6 +19,12 @@ import {
   untilQuiet,
   voiceSays,
   world,
+  engines,
+  events,
+  nextSessionExpiresIn,
+  remoteSpeaking,
+  sessionNow,
+  speak,
 } from "./call-controller-harness";
 import {
   answer,
@@ -34,6 +40,10 @@ import {
   raise,
   routes,
   soon,
+  MIGRATION,
+  MIGRATION_READING,
+  MIGRATION_READ_BACK,
+  raiseApproval,
 } from "./call-controller-cards-support";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type {
@@ -45,7 +55,10 @@ import {
   CALL_AWAY_LIMIT_MS,
   CALL_HOLD_LINE,
   callUnreachableLine,
+  REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS,
+  REMINT_BEFORE_EXPIRY_MS,
 } from "@/lib/voice/call";
+import { act } from "@testing-library/react";
 import { NOT_SENT_LINE } from "@/lib/voice/spoken-card";
 
 beforeEach(setUpCall);
@@ -53,6 +66,7 @@ afterEach(tearDownCall);
 
 const SENT_NOTHING: ReadonlyArray<never> = [];
 const OTHER = { outcome: "other" } as const;
+const ALLOW = { outcome: "decision", decision: "allow" } as const;
 const OPTION_TWO = picked(["2"], null, true);
 
 /** The next words' route answers only when the test says so. */
@@ -246,4 +260,170 @@ describe("a card settled on screen while the route thinks", () => {
 
     expect(sentTexts(bot())).toEqual(["option two"]);
   });
+});
+
+/** How long after it is minted a call's first session is due to be replaced. */
+const DUE_MS = 200_000;
+
+describe.each([
+  {
+    session: "a lost one",
+    replaced: async () => {
+      act(() => events().onClosed("connection"));
+      await settle();
+    },
+  },
+  {
+    session: "a planned one",
+    replaced: () => advance(DUE_MS - sessionNow()),
+  },
+])("a card on a session that replaced $session", ({ replaced }) => {
+  beforeEach(() => {
+    nextSessionExpiresIn(REMINT_BEFORE_EXPIRY_MS + DUE_MS);
+  });
+
+  async function replace(): Promise<void> {
+    await replaced();
+    expect(engines).toHaveLength(2);
+    await soon();
+  }
+
+  /** The migration allowed in words, and its read-back heard. */
+  async function readBackHeard(): Promise<void> {
+    await raiseApproval(MIGRATION);
+    await hear();
+    await answer("let it run", ALLOW);
+    await hear();
+  }
+
+  it("takes nothing for a yes whose start the old one heard", async () => {
+    await readBackHeard();
+    speak("I never said ");
+
+    await replace();
+    // The words are one utterance, and the route takes it for a yes.
+    routes({ outcome: "confirm", yes: true });
+    await say("yes");
+    await soon();
+
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+  });
+
+  it("is read back again, and takes a yes to that once", async () => {
+    await readBackHeard();
+
+    await replace();
+    expect(appendedTexts()).toEqual([MIGRATION_READ_BACK]);
+    await hear();
+    await say("yes");
+
+    expect(cardActions(bot())).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      card: "a question",
+      raised: () => raise([question("r1")]),
+      whole: questionReading("r1"),
+      words: "number one",
+      outcome: picked(["1"], null, true),
+      readBack: "Option A. Is that right?",
+    },
+    {
+      card: "a permission",
+      raised: () => raiseApproval(MIGRATION),
+      whole: MIGRATION_READING,
+      words: "let it run",
+      outcome: ALLOW,
+      readBack: MIGRATION_READ_BACK,
+    },
+  ])(
+    "reads $card heard before whole again, and reads back an answer begun before that",
+    async ({ raised, whole, words, outcome, readBack }) => {
+      await raised();
+      await hear();
+
+      await replace();
+      expect(appendedTexts()).toEqual([whole]);
+      await answer(words, outcome);
+
+      expect(cardActions(bot())).toEqual(SENT_NOTHING);
+      expect(await hear()).toBe(readBack);
+    },
+  );
+
+  it("reads the whole card again for a no to its read-back", async () => {
+    await raise([question("r1")]);
+    await hear();
+    await answer("the other one", picked(["2"], null, false));
+    await hear();
+
+    await replace();
+    await hear();
+    await say("no");
+    await soon();
+
+    expect(appendedTexts().at(-1)).toBe(questionReading("r1"));
+  });
+
+  it("asks nothing again of an answer already sent", async () => {
+    await raise([question("r1")]);
+    await hear();
+    await answer("number one", picked(["1"], null, true));
+
+    await replace();
+    await quiet();
+
+    expect(appendedTexts()).not.toContain(questionReading("r1"));
+    expect(cardActions(bot())).toHaveLength(1);
+  });
+
+  it("gives the read-back again, saying so, for words the route makes nothing of", async () => {
+    await readBackHeard();
+    await replace();
+    world().answer.mockResolvedValueOnce({ kind: "unavailable" });
+
+    await say("hmm, the other thing");
+
+    expect(await hear()).toBe(`I didn't get that. ${MIGRATION_READ_BACK}`);
+  });
+});
+
+describe("a reading still being said when its session is replaced", () => {
+  it.each([
+    {
+      session: "lost",
+      replaced: async () => {
+        act(() => events().onClosed("connection"));
+        await settle();
+      },
+    },
+    {
+      session: "due",
+      replaced: () =>
+        advance(
+          DUE_MS +
+            REMINT_BEFORE_EXPIRY_MS -
+            REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS -
+            sessionNow(),
+        ),
+    },
+  ])(
+    "is said once on the new one, and answered, the old one $session",
+    async ({ replaced }) => {
+      nextSessionExpiresIn(REMINT_BEFORE_EXPIRY_MS + DUE_MS);
+      await raise([question("r1")]);
+      await soon();
+      remoteSpeaking(true);
+      voiceSays(questionReading("r1").slice(0, 12));
+
+      await replaced();
+      expect(engines).toHaveLength(2);
+      await hear();
+      expect(appendedTexts()).toEqual([questionReading("r1")]);
+      await answer("number one", picked(["1"], null, true));
+
+      expect(cardActions(bot())).toHaveLength(1);
+    },
+  );
 });

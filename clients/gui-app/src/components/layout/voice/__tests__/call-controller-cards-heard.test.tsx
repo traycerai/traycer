@@ -69,34 +69,46 @@ async function awaitingOptionB(): Promise<void> {
 }
 
 describe("a read-back that did not sound for long enough", () => {
-  const READ_BACK = "Your answer is Production. Is that right?";
+  const SHORT = "Your answer is Production";
+  // 121 letters with "Is that right?": 53 ms each is more than 6,040.
+  const LONG =
+    "Deploy the release candidate to the staging cluster, then promote it to production once every one of the smoke tests has passed";
 
   // A detector reports the end of a sound half a second late.
   it.each([
-    { sounded: 1_200, sends: 0, given: 2 },
-    { sounded: 2_200, sends: 1, given: 1 },
+    { label: SHORT, said: SHORT, sounded: 1_200, sends: 0, given: 2 },
+    { label: SHORT, said: SHORT, sounded: 2_200, sends: 1, given: 1 },
+    { label: LONG, said: LONG, sounded: 6_040, sends: 0, given: 2 },
+    // The sound of the line in front, and no more.
+    { label: "B", said: "One moment. B", sounded: 900, sends: 0, given: 2 },
+    {
+      label: "Set gain=-5",
+      said: "Set gain equals five",
+      sounded: 2_200,
+      sends: 0,
+      given: 2,
+    },
   ])(
-    "takes a yes to one that sounded for $sounded ms: $sends",
-    async ({ sounded, sends, given }) => {
-      await raise([
-        fieldCard("Where", ["Your answer is Production", "Staging"]),
-      ]);
+    "takes a yes to $label heard as $said with $sounded ms of sound: $sends",
+    async ({ label, said, sounded, sends, given }) => {
+      const readBack = `${label}. Is that right?`;
+      await raise([fieldCard("Where", [label, "Staging"])]);
       hearVoiceWithLevelDetection();
       await hear();
       await answer("the first", picked(["1"], null, false));
       await soon();
-      expect(appendedTexts().at(-1)).toBe(READ_BACK);
+      expect(appendedTexts().at(-1)).toBe(readBack);
 
       remoteSpeaking(true);
-      voiceSays(READ_BACK);
+      voiceSays(`${said}. Is that right?`);
       await advance(sounded + 500);
       remoteSpeaking(false);
-      await advance(1_000);
+      await advance(2_000);
       await answer("yes", YES);
       await soon();
 
       expect(cardActions(bot())).toHaveLength(sends);
-      expect(appendedTexts().filter((line) => line === READ_BACK)).toHaveLength(
+      expect(appendedTexts().filter((line) => line === readBack)).toHaveLength(
         given,
       );
     },

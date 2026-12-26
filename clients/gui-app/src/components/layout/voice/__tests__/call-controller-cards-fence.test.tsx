@@ -5,6 +5,7 @@ import {
   events,
   remoteSpeaking,
   say,
+  sessionNow,
   sentTexts,
   settle,
   setUpCall,
@@ -28,6 +29,7 @@ import {
   speakAt,
   voiceSaysAt,
 } from "./call-controller-cards-support";
+import { SPEAKING_HANGOVER_MS } from "@/lib/voice/audio-level";
 import { estimateSpeechMs } from "@/lib/voice/scheduler";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -52,9 +54,10 @@ async function awaitingReadBack(): Promise<void> {
 
 /** The voice's last line, heard to its end at 9000 on the session's clock. */
 async function heardAt9000(line: string): Promise<void> {
+  const takes = estimateSpeechMs(line);
   remoteSpeaking(true);
-  voiceSaysAt(line, 9_000);
-  await advance(estimateSpeechMs(line));
+  voiceSaysAt(line, 9_000 + SPEAKING_HANGOVER_MS - takes);
+  await advance(takes);
   remoteSpeaking(false);
   await advance(3_000);
 }
@@ -129,6 +132,89 @@ describe("words are after a hearing only by the time on them", () => {
       MIGRATION_READ_BACK,
       MIGRATION_READ_BACK,
     ]);
+  });
+});
+
+/**
+ * The voice's last line is said, its words arriving as its sound ends, each
+ * stamped as it arrives. Returns the stamp on the last of them.
+ */
+async function saidWithWordsAtTheEnd(closing: string): Promise<number> {
+  const line = appendedTexts().at(-1) ?? "";
+  remoteSpeaking(true);
+  await advance(estimateSpeechMs(line));
+  voiceSays(line.slice(0, -closing.length));
+  await advance(300);
+  voiceSays(closing);
+  const stamped = sessionNow();
+  await advance(SPEAKING_HANGOVER_MS);
+  remoteSpeaking(false);
+  await advance(3_000);
+  return stamped;
+}
+
+describe("the latest stamp on a reading's words holds the fence", () => {
+  const PERMISSION = {
+    card: "a permission read back",
+    reading: awaitingReadBack,
+    closing: "Is that right?",
+    words: "yes",
+    outcome: YES,
+  };
+  const QUESTION = {
+    card: "a question",
+    reading: async () => {
+      await raise([question("r1")]);
+      await soon();
+    },
+    closing: "Which one?",
+    words: "number one",
+    outcome: picked(["1"], null, true),
+  };
+  const A_SKIP = { ...QUESTION, words: "skip it", outcome: SKIP };
+
+  it.each([
+    { ...PERMISSION, after: 1_510, sent: 0 },
+    { ...PERMISSION, after: 1_999, sent: 0 },
+    { ...PERMISSION, after: 2_000, sent: 1 },
+    { ...QUESTION, after: 1_700, sent: 0 },
+    { ...QUESTION, after: 1_999, sent: 0 },
+    { ...QUESTION, after: 2_000, sent: 1 },
+    { ...A_SKIP, after: 1_700, sent: 0 },
+    { ...A_SKIP, after: 2_000, sent: 1 },
+  ])(
+    "$card takes $words stamped $after ms after its last word: $sent",
+    async ({ reading, closing, words, outcome, after, sent }) => {
+      await reading();
+      const stamped = await saidWithWordsAtTheEnd(closing);
+
+      routes(outcome);
+      speakAt(words, stamped + after);
+      voiceSays("Okay.");
+      await settle();
+
+      expect(cardActions(bot())).toHaveLength(sent);
+    },
+  );
+
+  it("does not hold back the answer to the next reading, stamped far ahead", async () => {
+    await raise([question("r1")]);
+    await soon();
+    remoteSpeaking(true);
+    voiceSaysAt(questionReading("r1"), sessionNow() + 600_000);
+    await advance(estimateSpeechMs(questionReading("r1")));
+    remoteSpeaking(false);
+    await quiet();
+    await say("say that again");
+    await soon();
+    const stamped = await saidWithWordsAtTheEnd("Which one?");
+
+    routes(picked(["1"], null, true));
+    speakAt("number one", stamped + 2_000);
+    voiceSays("Okay.");
+    await settle();
+
+    expect(cardActions(bot())).toHaveLength(1);
   });
 });
 

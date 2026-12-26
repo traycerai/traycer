@@ -119,6 +119,11 @@ interface Attempt {
   /** The account the call was started under: its mint and end go under it or not at all. */
   readonly authority: VoiceCallAuthority;
   /**
+   * What its voice plays through, until its engine has closed. One that was
+   * silenced stays so: the next session's voice is heard through its own.
+   */
+  player: HTMLAudioElement | null;
+  /**
    * The acknowledgement lines the mint named, as `acknowledgementForms`: the
    * voice's own, which close an utterance.
    */
@@ -169,6 +174,11 @@ function refusalFor(failure: AttemptFailure | null): VoiceRefusal {
     case null:
       return "unavailable";
   }
+}
+
+function stopPlayer(player: HTMLAudioElement): void {
+  player.pause();
+  player.srcObject = null;
 }
 
 /** The account signed in now; `null` signed out. */
@@ -263,8 +273,10 @@ export function CallController(): ReactNode {
         }
       },
       setAudible: (audible) => {
-        if (audioRef.current !== null) audioRef.current.muted = !audible;
+        const player = attemptRef.current?.player ?? null;
+        if (player !== null) player.muted = !audible;
       },
+      acknowledgements: () => attemptRef.current?.acknowledgements ?? [],
       now: Date.now,
       setTimer: (fn, ms) => window.setTimeout(fn, ms),
       clearTimer: (handle) => {
@@ -351,7 +363,7 @@ export function CallController(): ReactNode {
   /** Whether a wait goes on, as the hold line was last told. */
   const isWaitingRef = useRef(false);
   const holdTimerRef = useRef<number | null>(null);
-  /** The hold line given to the voice for the wait going on, if any. */
+  /** The last hold line given to the voice, if any. */
   const holdItemRef = useRef<string | null>(null);
   /**
    * One hold line once a wait has run past the delay, taken back if it is not
@@ -371,7 +383,6 @@ export function CallController(): ReactNode {
     }
     if (holdItemRef.current !== null) {
       speechRef.current?.withdraw(holdItemRef.current);
-      holdItemRef.current = null;
     }
     if (!waiting) return;
     holdTimerRef.current = window.setTimeout(() => {
@@ -564,6 +575,11 @@ export function CallController(): ReactNode {
       },
       toBot: sendToBot,
       onCardOpen: followCardOpen,
+      onSettledElsewhere: () => {
+        if (holdItemRef.current !== null) {
+          ensureSpeech().cutShort(holdItemRef.current);
+        }
+      },
     });
     cardsRef.current = openedCards;
     setCards(openedCards);
@@ -639,8 +655,7 @@ export function CallController(): ReactNode {
     levelWatchRef.current = null;
     const audio = audioRef.current;
     if (audio !== null) {
-      audio.pause();
-      audio.srcObject = null;
+      stopPlayer(audio);
       audioRef.current = null;
     }
     const stream = micStreamRef.current;
@@ -696,8 +711,8 @@ export function CallController(): ReactNode {
 
   /**
    * The vendor side of an attempt that is no longer the controller's: the
-   * peer's close and then the server's end route, for every attempt that was
-   * minted.
+   * peer's close, which ends its player's sound, and then the server's end
+   * route, for every attempt that was minted.
    */
   const settleAttempt = useCallback(
     async (attempt: Attempt): Promise<void> => {
@@ -708,6 +723,7 @@ export function CallController(): ReactNode {
           error: describeLogError(error),
         });
       }
+      if (attempt.player !== null) stopPlayer(attempt.player);
       if (attempt.sessionId === null) return;
       await endRoute(attempt.sessionId, attempt.authority);
     },
@@ -913,6 +929,7 @@ export function CallController(): ReactNode {
         failure: null,
         cancelled: false,
         authority,
+        player: null,
         acknowledgements: [],
         sentence: NO_OUTPUT_SENTENCE,
       };
@@ -1053,7 +1070,8 @@ export function CallController(): ReactNode {
           onRemoteAudio: (remote) => {
             if (!owns()) return;
             levelWatchRef.current?.stop();
-            const audio = audioRef.current ?? new Audio();
+            const audio = attempt.player ?? new Audio();
+            attempt.player = audio;
             audioRef.current = audio;
             audio.autoplay = true;
             audio.srcObject = remote;

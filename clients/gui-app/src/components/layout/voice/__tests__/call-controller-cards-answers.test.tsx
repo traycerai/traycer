@@ -5,7 +5,6 @@ import {
   advance,
   appendedTexts,
   dialLive,
-  events,
   hearVoiceWithLevelDetection,
   phase,
   publish,
@@ -19,6 +18,8 @@ import {
   voiceReads,
   voiceSays,
   world,
+  okMint,
+  LINES,
 } from "./call-controller-harness";
 import {
   MIGRATION,
@@ -37,11 +38,8 @@ import {
   raise,
   routes,
   soon,
-  speakAt,
-  voiceSaysAt,
 } from "./call-controller-cards-support";
 import { estimateSpeechMs, READING_PAUSE_MS } from "@/lib/voice/scheduler";
-import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { VoiceAnswerOutcome } from "@traycer-clients/shared/host-client/voice-sessions";
 import {
@@ -350,46 +348,45 @@ describe("only words begun after a whole hearing settle a card", () => {
     },
   );
 
-  // The session's clock puts the person's words 1.5 s after they were said.
+  it("sends nothing for a yes to one the voice put Don't in front of", async () => {
+    await awaitingReadBack();
+    const said = `Don't allow${MIGRATION_READ_BACK.slice("Allow".length)}`;
+    remoteSpeaking(true);
+    voiceSays(said);
+    await advance(estimateSpeechMs(said));
+    remoteSpeaking(false);
+    await soon();
+
+    await answer("yes", YES);
+    await soon();
+
+    expect(cardActions(bot())).toEqual(SENT_NOTHING);
+  });
+
   it.each([
-    { stamped: 10_400, sends: SENT_NOTHING },
-    { stamped: 10_600, sends: [APPROVED] },
+    { mint: "the usual lines", more: [], sends: 0 },
+    { mint: "that line too", more: ["Sure."], sends: 1 },
   ])(
-    "takes a yes stamped $stamped to a read-back that ended at 9000 only if it was said after it",
-    async ({ stamped, sends }) => {
+    "takes a yes to one with Sure. in front, the mint naming $mint: $sends",
+    async ({ more, sends }) => {
+      const minted = okMint("vs-lines");
+      if (minted.kind !== "ok") throw new Error("the mint was refused");
+      world().mint.mockResolvedValueOnce({
+        ...minted,
+        session: {
+          ...minted.session,
+          acknowledgementLines: [...LINES, ...more],
+        },
+      });
       await awaitingReadBack();
-      remoteSpeaking(true);
-      voiceSaysAt(MIGRATION_READ_BACK, 9_000);
-      await advance(estimateSpeechMs(MIGRATION_READ_BACK));
-      remoteSpeaking(false);
-      await advance(3_000);
+      await voiceReads(`Sure. ${MIGRATION_READ_BACK}`);
+      await soon();
 
-      routes(YES);
-      speakAt("yes", stamped);
-      voiceSaysAt("Okay.", 12_000);
-      await settle();
+      await answer("yes", YES);
 
-      expect(cardActions(bot())).toMatchObject(sends);
-      expect(cardActions(bot())).toHaveLength(sends.length);
+      expect(cardActions(bot())).toHaveLength(sends);
     },
   );
-
-  it("takes a yes on a replaced session, whose clock starts over", async () => {
-    await awaitingReadBack();
-    remoteSpeaking(true);
-    voiceSaysAt(MIGRATION_READ_BACK, 20_000);
-    await advance(estimateSpeechMs(MIGRATION_READ_BACK));
-    remoteSpeaking(false);
-    await quiet();
-
-    act(() => events().onClosed("connection"));
-    await settle();
-    speakAt("yes", 500);
-    voiceSaysAt("Okay.", 900);
-    await settle();
-
-    expect(cardActions(bot())).toMatchObject([APPROVED]);
-  });
 
   it("counts no yes when only the closing was said, and reads it back again", async () => {
     await awaitingReadBack();

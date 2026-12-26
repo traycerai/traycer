@@ -73,6 +73,8 @@ export interface CallCardsDeps {
   readonly toBot: (said: string) => void;
   /** Whether the bot has a card open that waits on the person. */
   readonly onCardOpen: (open: boolean) => void;
+  /** The card being read or answered was settled on screen, or by someone else. */
+  readonly onSettledElsewhere: () => void;
 }
 
 /**
@@ -85,7 +87,8 @@ export interface CallCards {
   readonly attach: (store: ChatStore) => void;
   /**
    * A voice session of the call is live, its first or one in place of another:
-   * a card already open is read now.
+   * a card already open is read now, and what one was asked with before is
+   * asked again.
    */
   readonly begin: () => void;
   /** The person's words so far now hold more, and the session's clock puts their start there. */
@@ -129,9 +132,10 @@ interface Heard {
   at: number;
   /**
    * When it had said all but its closing, on its session's clock: whoever
-   * answers over "Is that right?" has heard what they answer.
+   * answers over "Is that right?" has heard what they answer. No earlier than
+   * the time on any of its words, which are not heard before that.
    */
-  endedAt: number;
+  readonly endedAt: number;
 }
 
 /** What was read back, and the hearing of it that a yes can be to. */
@@ -162,6 +166,8 @@ interface ActiveCard<Card extends SpokenCard> {
   readonly from: number;
   /** What the voice has been given to say of it, until that is over. */
   speechId: string | null;
+  /** That is what asks for the answer, not a line about the card. */
+  isAsking: boolean;
   fieldIndex: number;
   readonly values: ChatRequestFieldValue[];
   /** The answers taken without a read-back, which the voice names once sent. */
@@ -195,6 +201,11 @@ function isAnswerable(active: AnyActive): active is Answerable {
   return active.card.kind !== "onScreen";
 }
 
+/** Whether what asks for the answer is still to be said, or to be heard whole. */
+function isBeingAsked({ speechId, isAsking }: AnyActive): boolean {
+  return speechId !== null && isAsking;
+}
+
 function activeOf<Card extends SpokenCard>(
   card: Card,
   from: number,
@@ -203,6 +214,7 @@ function activeOf<Card extends SpokenCard>(
     card,
     from,
     speechId: null,
+    isAsking: false,
     fieldIndex: 0,
     values: [],
     unread: [],
@@ -234,10 +246,17 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   /** A store action is being called, and its write is looked at after it. */
   let sending = false;
   /**
-   * When the voice had said its latest words, on its session's clock. Of words
-   * with no time on them, nothing is known to be after.
+   * The latest time on the voice's words since it was last given something to
+   * say of a card, on its session's clock. Of words with no time on them,
+   * nothing is known to be after.
    */
   let outputEndedAt = Infinity;
+  /** How far that clock is ahead of this one, at the least, by those words. */
+  let clockAhead = -Infinity;
+  const forgetOutput = (): void => {
+    outputEndedAt = Infinity;
+    clockAhead = -Infinity;
+  };
 
   // ---- Speech ----------------------------------------------------------- //
   /**
@@ -254,13 +273,15 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     },
   ): void => {
     hush(held);
+    forgetOutput();
     speechSerial += 1;
     const id = `card:${speechSerial}`;
     held.speechId = id;
-    const whileSaying = (then: () => void) => (): void => {
-      if (held.speechId !== id) return;
+    held.isAsking = closing !== null;
+    const isOver = (): boolean => {
+      if (held.speechId !== id) return false;
       held.speechId = null;
-      then();
+      return true;
     };
     deps.speech().enqueue({
       id,
@@ -274,14 +295,21 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
         text,
       }),
       closing,
-      onDelivered: whileSaying(() =>
+      onDelivered: (soundEndedAt) => {
+        if (!isOver()) return;
+        const closingAt =
+          soundEndedAt === null
+            ? Infinity
+            : soundEndedAt + clockAhead - leastSoundMs(closing ?? "");
         over.onHeard({
           speechId: id,
           at: deps.inputHeard(),
-          endedAt: outputEndedAt - leastSoundMs(closing ?? ""),
-        }),
-      ),
-      onGivenUp: whileSaying(over.onGivenUp),
+          endedAt: Math.max(outputEndedAt, closingAt),
+        });
+      },
+      onGivenUp: () => {
+        if (isOver()) over.onGivenUp();
+      },
     });
   };
 
@@ -351,6 +379,19 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   const askAnew = (held: Answerable, lead: string): void => {
     const lineOf = held.wasRead ? cardChoices : cardReading;
     askField(held, lineOf(held.card, held.fieldIndex), lead);
+  };
+
+  /**
+   * The voice session is another one. What it hears is to nothing the one
+   * before it read, not even words begun back then, whose start it can have
+   * lost: so what asks for the answer is said again, whole.
+   */
+  const askOnNewSession = (held: AnyActive): void => {
+    if (!isAnswerable(held) || held.sent !== null) return;
+    held.wasRead = false;
+    if (isBeingAsked(held)) return;
+    if (held.candidate === null) askAnew(held, "");
+    else readBack(held, held.candidate, "");
   };
 
   /** Reads a choice back. Only a yes after this reading of it settles it. */
@@ -455,9 +496,10 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     }
     const now = chat.open.find(({ key }) => key === held.card.key);
     if (now === undefined) {
-      // Settled on screen, or by someone else: no more of it is heard.
+      // No more of it is heard.
       if (held.speechId !== null) deps.speech().cutShort(held.speechId);
       held.speechId = null;
+      deps.onSettledElsewhere();
       leave();
     } else if (JSON.stringify(now) !== JSON.stringify(held.card)) {
       // It no longer says what the person heard: nothing said so far is an
@@ -582,11 +624,9 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     if (outcome === null) {
       // Said in place of a reading that is not over yet, the line would be all
       // the person hears of it.
-      if (held.candidate === null && held.heard === null) {
-        askAnew(held, ASK_AGAIN_LINE);
-      } else {
-        tell(held, NOT_CAUGHT_LINE);
-      }
+      if (!isBeingAsked(held)) tell(held, NOT_CAUGHT_LINE);
+      else if (held.candidate === null) askAnew(held, ASK_AGAIN_LINE);
+      else readBack(held, held.candidate, ASK_AGAIN_LINE);
       return;
     }
     switch (outcome.outcome) {
@@ -750,9 +790,9 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       look();
     },
     begin: () => {
-      // A session's clock starts over, and all it hears was said after what the
-      // one before it read.
-      for (const heard of hearings()) heard.endedAt = -Infinity;
+      // Every session has a clock of its own.
+      forgetOutput();
+      if (phase === "live" && active !== null) askOnNewSession(active);
       if (phase !== "dialling") return;
       phase = "live";
       look();
@@ -767,7 +807,14 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       }
     },
     noteOutput: (endedAt) => {
-      outputEndedAt = endedAt ?? Infinity;
+      if (endedAt === null) {
+        outputEndedAt = Infinity;
+        return;
+      }
+      const isTimed = outputEndedAt !== Infinity;
+      outputEndedAt = isTimed ? Math.max(outputEndedAt, endedAt) : endedAt;
+      // Words come once they were said, never before.
+      clockAhead = Math.max(clockAhead, endedAt - Date.now());
     },
     hear: (utterance) => {
       unheard = [...unheard, utterance];

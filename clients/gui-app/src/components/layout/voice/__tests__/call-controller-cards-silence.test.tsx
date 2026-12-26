@@ -16,6 +16,12 @@ import {
   tearDownCall,
   voiceIsAudible,
   voiceSays,
+  acceptSend,
+  audios,
+  botSays,
+  sentMessages,
+  startTurn,
+  world,
 } from "./call-controller-harness";
 import {
   MIGRATION,
@@ -35,6 +41,7 @@ import {
   soon,
   WORDLESS_APPROVAL,
 } from "./call-controller-cards-support";
+import { CALL_HOLD_DELAY_MS, CALL_HOLD_LINE } from "@/lib/voice/call";
 import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -220,6 +227,100 @@ describe("a card settled elsewhere while the voice speaks of it", () => {
     await settle();
 
     expect(cardActions(bot())).toMatchObject([{ kind: "requestAnswer" }]);
+    expect(voiceIsAudible()).toBe(true);
+  });
+});
+
+describe("the player of a session that was lost", () => {
+  it("stays muted until its session has closed, the next one heard through another", async () => {
+    await reading(question("r1"));
+    holdRequests([]);
+    let closed: () => void = () => undefined;
+    engine().close.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          closed = resolve;
+        }),
+    );
+
+    act(() => events().onClosed("connection"));
+    await settle();
+    expect(audios).toMatchObject([{ muted: true, paused: false }]);
+
+    closed();
+    await settle();
+    hearVoiceWithLevelDetection();
+
+    expect(audios).toMatchObject([
+      { muted: true, paused: true, srcObject: null },
+      { muted: false, paused: false },
+    ]);
+  });
+});
+
+describe("a hold line being said when a card is settled on screen", () => {
+  /** The voice goes on with the hold line, and ends it. */
+  async function ends(): Promise<void> {
+    voiceSays(" working on it.");
+    await advance(2_000);
+    remoteSpeaking(false);
+    await soon();
+  }
+
+  /** A turn of the bot's runs on words said on the call, past the delay. */
+  async function heldForTheTurn(): Promise<void> {
+    await dialLive(CALL);
+    hearVoiceWithLevelDetection();
+    await say("run the tests");
+    const [frame] = sentMessages(bot());
+    acceptSend(bot(), frame);
+    startTurn(bot(), "turn-1", frame);
+    await advance(CALL_HOLD_DELAY_MS);
+  }
+
+  it.each([
+    {
+      said: "while an answer was being routed",
+      held: async () => {
+        await raise([question("r1")]);
+        await hear();
+        world().answer.mockReturnValueOnce(new Promise(() => undefined));
+        await say("the other one");
+        await advance(CALL_HOLD_DELAY_MS);
+      },
+      settled: () => holdRequests([]),
+    },
+    {
+      said: "just before the card came up",
+      held: heldForTheTurn,
+      settled: () => {
+        holdRequests([question("r1")]);
+        holdRequests([]);
+      },
+    },
+  ])(
+    "is silent until the line handed over $said is over",
+    async ({ held, settled }) => {
+      await held();
+      expect(appendedTexts().at(-1)).toBe(CALL_HOLD_LINE);
+      begins("Still");
+
+      settled();
+      await settle();
+
+      expect(voiceIsAudible()).toBe(false);
+      await ends();
+      expect(voiceIsAudible()).toBe(true);
+    },
+  );
+
+  it("is heard out when a reply arrives while it is said", async () => {
+    await heldForTheTurn();
+    begins("Still");
+
+    botSays(bot(), "quick", "Green");
+    await settle();
+
     expect(voiceIsAudible()).toBe(true);
   });
 });

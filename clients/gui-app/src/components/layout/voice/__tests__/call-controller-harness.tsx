@@ -57,9 +57,7 @@ import type { GptLivePeer } from "@/lib/voice/gpt-live-engine";
 import {
   OUTPUT_HANGOVER_WITHOUT_LEVEL_MS,
   estimateSpeechMs,
-  leastSoundMs,
 } from "@/lib/voice/scheduler";
-import { SPEAKING_HANGOVER_MS } from "@/lib/voice/audio-level";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -124,7 +122,11 @@ const fake = vi.hoisted(() => {
     stream,
     engines: [] as FakeEngine[],
     /** The elements the voice's sound was played through, oldest first. */
-    audios: [] as Array<{ muted: boolean }>,
+    audios: [] as Array<{
+      muted: boolean;
+      paused: boolean;
+      srcObject: unknown;
+    }>,
     /** Set for a case that runs the real engine, over this peer. */
     peer: null as GptLivePeer | null,
     /** Whether a chat first served from now on is served the Focused view. */
@@ -215,6 +217,7 @@ export const track = fake.track;
 export const stream = fake.stream;
 export const engines = fake.engines;
 export const order = fake.order;
+export const audios = fake.audios;
 
 /** Every dial from here to the case's end runs the real engine over `peer`. */
 export function runRealEngine(peer: GptLivePeer): void {
@@ -976,12 +979,18 @@ export async function setUpCall(): Promise<void> {
     class {
       autoplay = false;
       muted = false;
+      paused = false;
       srcObject: unknown = null;
       constructor() {
         fake.audios.push(this);
       }
-      play = () => Promise.resolve();
-      pause = () => undefined;
+      play = () => {
+        this.paused = false;
+        return Promise.resolve();
+      };
+      pause = () => {
+        this.paused = true;
+      };
     },
   );
   Object.defineProperty(navigator, "mediaDevices", {
@@ -1117,10 +1126,15 @@ export async function dialLiveExpiringIn(
   target: CallTarget,
   ms: number,
 ): Promise<void> {
+  nextSessionExpiresIn(ms);
+  await dialLive(target);
+}
+
+/** The session minted next expires `ms` after it is minted. */
+export function nextSessionExpiresIn(ms: number): void {
   world().mint.mockImplementationOnce(() =>
     Promise.resolve(mintExpiringIn("vs-expiring", ms)),
   );
-  await dialLive(target);
 }
 
 export async function endCall(): Promise<void> {
@@ -1205,18 +1219,13 @@ export function remoteSpeaking(speaking: boolean): void {
 
 /**
  * The voice says `line` aloud to its end: it sounds for as long as a line of
- * that length takes, and its words end where the sound does.
+ * that length takes, and its words come as the sound begins.
  */
 export async function voiceReads(line: string): Promise<void> {
   hearVoiceWithLevelDetection();
-  // A line of few and long words needs longer than its words are held to take.
-  const takes = Math.max(
-    estimateSpeechMs(line),
-    leastSoundMs(line) + SPEAKING_HANGOVER_MS,
-  );
   remoteSpeaking(true);
-  act(() => events().onOutputTranscriptDelta(line, sessionNow() + takes));
-  await advance(takes);
+  act(() => events().onOutputTranscriptDelta(line, sessionNow()));
+  await advance(estimateSpeechMs(line));
   remoteSpeaking(false);
 }
 

@@ -8,7 +8,10 @@ import {
 /** What the voice may say for a sign. */
 const SIGN_NAMES: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   ["&", ["ampersand", "and"]],
-  ["*", ["asterisk", "star"]],
+  ["*", ["asterisk", "star", "times"]],
+  ["×", ["times", "by"]],
+  ["÷", ["dividedby"]],
+  ["^", ["caret", "tothepowerof"]],
   ["@", ["at"]],
   ["\\", ["backslash"]],
   [":", ["colon"]],
@@ -21,22 +24,35 @@ const SIGN_NAMES: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   ["|", ["pipe"]],
   ["+", ["plus"]],
   [";", ["semicolon"]],
-  ["/", ["slash"]],
-  ["~", ["tilde"]],
+  ["/", ["slash", "over", "outof"]],
+  ["~", ["tilde", "about", "approximately", "around", "roughly"]],
+  ["≈", ["about", "approximately", "around", "roughly"]],
+  ["±", ["plusorminus", "plusminus"]],
+  ["<", ["lessthan", "fewerthan", "under", "below"]],
+  [">", ["greaterthan", "morethan", "over", "above"]],
+  ["≤", ["lessthanorequalto", "atmost", "upto"]],
+  ["≥", ["greaterthanorequalto", "atleast"]],
+  ["≠", ["notequalto", "doesnotequal", "isnot"]],
   ["_", ["underscore"]],
 ]);
+
+/** Before a number, a "-" that joins no word to it is never called a dash. */
+function namesOf(sign: string, isOfNumber: boolean): ReadonlyArray<string> {
+  if (sign === "-" && isOfNumber) return ["minus", "negative"];
+  return SIGN_NAMES.get(sign) ?? [];
+}
 
 /** One letter, one whole run of digits, or one sign of a text. Spaces are none. */
 interface Atom {
   readonly kind: "letter" | "digits" | "sign";
   readonly value: string;
+  /** Where it stands in the text, as {@link plainOf} has it. */
+  readonly index: number;
   /** Not in the middle of a word or a number. */
   readonly opens: boolean;
-  /** Nothing stands right before it but a space. */
-  readonly isApart: boolean;
   /**
-   * For a sign that makes the number beside it another one: "-5", "3.5", "40%".
-   * It is never left out.
+   * For a sign without which the number beside it is another one, or no bound:
+   * "-5", "=-5", "3.5", ".5", "1/2", "40%", "<5". It is never left out.
    */
   readonly inNumber: boolean;
   /** For a sign that only marks how words belong together, and says nothing. */
@@ -48,7 +64,7 @@ interface Atom {
 }
 
 const ATOM_RE =
-  /(?<inNumber>(?<=^|[\s("'“‘[])-(?=\d)|(?<=\d)[.,](?=\d)|(?<=\d\s?)%)|(?<digits>\d+)|(?<letter>[\p{L}\p{M}\p{N}])|(?<sign>\S)/gu;
+  /(?<inNumber>-(?=\d)|(?<![\p{L}\p{M}\p{N}.])\.(?=\d)|[<>≤≥≠≈±~](?=\s?\d)|(?<=\d\s?)[/*^×÷+](?=\s?\d)|(?<=\d)[.,](?=\d)|(?<=\d\s?)%)|(?<digits>\d+)|(?<letter>[\p{L}\p{M}\p{N}])|(?<sign>\S)/gu;
 /** A mark with nothing right after it: it ends a phrase and has no sound. */
 const PHRASE_END_RE = /^[.,:;](?:\s|$)/u;
 const IN_WORD_RE = /[\p{L}\p{M}\p{N}]$/u;
@@ -57,44 +73,50 @@ const PUNCTUATION_RE = /^(?![#%&*/@\\_])\p{P}/u;
 /** A dash that ends a word, as in "B-": that is a minus. */
 const MINUS_RE = /[\p{L}\p{M}\p{N}]-(?![\p{L}\p{M}\p{N}])/u;
 
-function atomsOf(text: string): ReadonlyArray<Atom> {
-  const plain = text
+/** A text in one spelling of what can be written in several. */
+function plainOf(text: string): string {
+  return text
     .normalize("NFKC")
     .toLowerCase()
     .replace(/\u200d|\ufe0f/gu, "")
-    .replace(/[\u2010-\u2015\u2212]/gu, "-")
+    .replace(/[\u2014\u2015]/gu, " - ")
+    .replace(/[\u2010-\u2013\u2212]/gu, "-")
+    .replaceAll("<=", "≤")
+    .replaceAll(">=", "≥")
+    .replaceAll("!=", "≠")
     .replace(/(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d)/gu, (grouped) =>
       grouped.replaceAll(",", ""),
     );
+}
+
+function atomsOf(text: string): ReadonlyArray<Atom> {
+  const plain = plainOf(text);
   let before: string | undefined;
   return Array.from(plain.matchAll(ATOM_RE), ({ index, groups, 0: value }) => {
     const isDigits = groups?.digits !== undefined;
     const isSign = !isDigits && groups?.letter === undefined;
+    const inNumber = groups?.inNumber !== undefined;
     const signOrLetter = isSign ? "sign" : "letter";
-    const ahead = plain.slice(Math.max(0, index - 2), index);
+    const isJoined = IN_WORD_RE.test(
+      plain.slice(Math.max(0, index - 2), index),
+    );
     const around = plain.slice(Math.max(0, index - 1), index + 2);
     const atom: Atom = {
       kind: isDigits ? "digits" : signOrLetter,
       value,
-      opens: isSign || !IN_WORD_RE.test(ahead),
-      isApart: /^$|\s$/.test(ahead),
-      inNumber: groups?.inNumber !== undefined,
-      isMark:
-        groups?.inNumber === undefined &&
-        PUNCTUATION_RE.test(value) &&
-        !MINUS_RE.test(around),
+      index,
+      opens: isSign || !isJoined,
+      inNumber,
+      isMark: !inNumber && PUNCTUATION_RE.test(value) && !MINUS_RE.test(around),
       isFraction: isDigits && before === ".",
       names: PHRASE_END_RE.test(plain.slice(index, index + 2))
         ? []
-        : (SIGN_NAMES.get(value) ?? []),
+        : namesOf(value, inNumber && !isJoined),
     };
     before = groups?.inNumber;
     return atom;
   });
 }
-
-/** Signs that make one word of what stands on both sides of them. */
-const JOINER_RE = /^[-/'’_&@\\+]$/u;
 
 interface Word {
   readonly text: string;
@@ -208,59 +230,100 @@ function placesAfter(
   return places;
 }
 
-/** Whether a text can begin there: at a word, and not in the middle of a number. */
-function canBegin(atoms: ReadonlyArray<Atom>, at: number): boolean {
-  const { kind, opens, isApart } = atoms[at];
-  if (at === 0) return true;
-  const before = atoms[at - 1];
-  if (!opens || before.inNumber) return false;
-  if (!isApart && (kind === "sign" || JOINER_RE.test(before.value))) {
-    return false;
-  }
-  return !beginsNumber(atoms, at) || !endsInNumber(atoms.slice(0, at));
-}
-
-function beginsNumber(atoms: ReadonlyArray<Atom>, at: number): boolean {
-  return atoms[at].kind === "digits" || numberWords(atoms, at).length > 0;
-}
-
-/** Whether what was said before a number can be the start of it: "twenty", "minus". */
-function endsInNumber(atoms: ReadonlyArray<Atom>): boolean {
-  const last = atoms.findLastIndex(({ value }) => !/^[-,]$/.test(value));
-  const start = atoms.findLastIndex(
-    ({ kind, opens }, at) => at <= last && (kind !== "letter" || opens),
-  );
-  const word = atoms
-    .slice(start, last + 1)
-    .map(({ value }) => value)
-    .join("");
-  return (
-    atoms.at(start)?.kind === "digits" ||
-    canBeInNumber(word) ||
-    ["minus", "negative", "point"].includes(word)
-  );
-}
-
-function isSaidFrom(
+/**
+ * Where what was said from `from` on has gone through the rest of the text, at
+ * a place that `canEnd`; `null` for nowhere.
+ */
+function endOfSaid(
   text: ReadonlyArray<Atom>,
   said: ReadonlyArray<Atom>,
-  start: number,
-): boolean {
+  from: Place,
+  canEnd: (saidAt: number) => boolean,
+): number | null {
   const seen = new Set<number>();
-  const open: Place[] = [[0, start]];
+  const open: Place[] = [from];
   for (let place = open.pop(); place !== undefined; place = open.pop()) {
     const [textAt, saidAt] = place;
     const key = textAt * (said.length + 1) + saidAt;
     if (seen.has(key)) continue;
     seen.add(key);
     if (textAt < text.length) open.push(...placesAfter(text, said, place));
-    else if (said.at(saidAt)?.opens !== false) return true;
+    else if (canEnd(saidAt)) return saidAt;
   }
-  return false;
+  return null;
 }
 
-export function isSaidWhole(transcript: string, text: string): boolean {
+/** Whether `said` is the text from `textAt` on, and nothing else. */
+function isAllOf(
+  text: ReadonlyArray<Atom>,
+  textAt: number,
+  said: ReadonlyArray<Atom>,
+): boolean {
+  const end = endOfSaid(text, said, [textAt, 0], (saidAt) =>
+    said.slice(saidAt).every(({ isMark }) => isMark),
+  );
+  return end !== null;
+}
+
+/** What the voice may say before a text it was handed, and still have said that. */
+export interface MayPrecede {
+  /** The lines it acknowledges with. */
+  readonly lines: ReadonlyArray<string>;
+  /** The text it was handed before: it may still be saying the end of it. */
+  readonly text: string;
+}
+
+const SENTENCE_END_RE = /(?<=[.!?。])/u;
+
+/** Whether `front` is whole sentences, all of them what may precede a text. */
+function canPrecede(front: string, { lines, text }: MayPrecede): boolean {
+  const sentences = front.trimEnd().split(SENTENCE_END_RE);
+  if (!/[.!?。]$/u.test(sentences.at(-1) ?? "")) return false;
+  const ofLines = lines.map(atomsOf);
+  const said = atomsOf(
+    sentences
+      .filter((sentence) => {
+        const atoms = atomsOf(sentence);
+        return !ofLines.some((line) => isAllOf(line, 0, atoms));
+      })
+      .join(""),
+  );
+  if (said.every(({ isMark }) => isMark)) return true;
+  const before = atomsOf(text);
+  return before.some(({ opens }, at) => opens && isAllOf(before, at, said));
+}
+
+/** What was said around a text. */
+interface Around {
+  readonly front: string;
+  readonly after: string;
+}
+
+/**
+ * What else the voice had said, where it has said `text` whole; `null` where it
+ * has not, or where anything stands in front that may not precede it.
+ */
+export function aroundWhole(
+  transcript: string,
+  text: string,
+  mayPrecede: MayPrecede,
+): Around | null {
   const due = atomsOf(text);
   const said = atomsOf(transcript);
-  return said.some((_, at) => canBegin(said, at) && isSaidFrom(due, said, at));
+  const plain = plainOf(transcript);
+  for (const [at, { index }] of said.entries()) {
+    const end = endOfSaid(
+      due,
+      said,
+      [0, at],
+      (saidAt) => said.at(saidAt)?.opens !== false,
+    );
+    if (end === null) continue;
+    const front = plain.slice(0, index);
+    const isPartOfOne = at > 0 && said[at - 1].inNumber;
+    if (isPartOfOne || (at > 0 && !canPrecede(front, mayPrecede))) continue;
+    const after = end < said.length ? plain.slice(said[end].index) : "";
+    return { front, after };
+  }
+  return null;
 }
