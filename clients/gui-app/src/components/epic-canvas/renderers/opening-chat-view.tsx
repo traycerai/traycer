@@ -156,7 +156,9 @@ function OpeningMessage(props: {
         chat={chat}
         opening={rows}
         liveDrawn={false}
-        top={<SandboxReadyLineRoom>{status}</SandboxReadyLineRoom>}
+        firstMessageHeader={
+          <SandboxReadyLineRoom>{status}</SandboxReadyLineRoom>
+        }
         dock={owner?.dock ?? null}
         dockRows={null}
       />

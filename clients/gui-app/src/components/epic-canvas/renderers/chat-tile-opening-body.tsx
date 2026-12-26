@@ -87,7 +87,7 @@ export function OpeningChatTranscript(props: {
   return (
     <OpeningTranscript
       {...props}
-      top={waitedForSandbox ? <SandboxReadyLineRoom /> : null}
+      firstMessageHeader={waitedForSandbox ? <SandboxReadyLineRoom /> : null}
       opening={opening?.rows ?? null}
       dock={owner?.dock ?? null}
       dockRows={owner?.dockRows ?? null}
@@ -110,14 +110,14 @@ export function OpeningTranscript(props: {
   /** What to draw of the chat, or `null` to draw nothing. */
   readonly opening: OpeningRows | null;
   readonly liveDrawn: boolean;
-  /** What stands above the messages, at the top of the tile. */
-  readonly top: ReactNode;
+  readonly firstMessageHeader?: ReactNode;
   /** The box's dock, whose height the list keeps clear under its last row. */
   readonly dock: HTMLDivElement | null;
   /** Where in the dock the working line stands on the box. */
   readonly dockRows: HTMLDivElement | null;
 }): ReactNode {
-  const { chat, opening, liveDrawn, top, dock, dockRows } = props;
+  const { chat, opening, liveDrawn, firstMessageHeader, dock, dockRows } =
+    props;
   const courierSkin = useCourierChatSkin(chat.chatId);
   // The follow-ups the chat's queue lists are drawn in the dock, not here.
   const queued = useMemo(
@@ -181,23 +181,15 @@ export function OpeningTranscript(props: {
   const [railDrawsTurns, setRailDrawsTurns] = useState(false);
   if (rows.length === 0) return null;
   const timeline = (
-    <SeededChatTimeline rows={rows} contentInsetEndAdjustment={dockHeight} />
+    <SeededChatTimeline
+      rows={rows}
+      firstMessageHeader={firstMessageHeader}
+      contentInsetEndAdjustment={dockHeight}
+    />
   );
   return (
     <div className="absolute inset-0 flex min-h-0 flex-col">
       <div className="flex h-full min-h-0 flex-col">
-        {top === null ? null : (
-          // The dock overlays the transcript. Leave the editor and part of
-          // the message in view even with a long failure in a short pane.
-          <div
-            className="shrink-0 overflow-y-auto overscroll-contain"
-            style={{
-              maxHeight: `min(50%, max(2rem, 100% - ${dockHeight}px - 2rem))`,
-            }}
-          >
-            {top}
-          </div>
-        )}
         <div
           data-chat-pane=""
           className="relative flex min-h-0 flex-1 flex-col [anchor-name:--restored-chat-pane] [container-type:size]"

@@ -2271,7 +2271,6 @@ function LiveChatTile(props: ChatTileProps) {
         chatId={node.id}
         tabId={viewTabId}
       />
-      <SandboxReadyLineForChat chatId={node.id} />
       <TileRemovedProfiles hostId={tabHostId}>
         <ChatSandboxLineContext value={sandbox.line !== null}>
           <ChatSandboxFooterBlocksComposerContext
@@ -9212,6 +9211,10 @@ function ContextUsageChipForChat(props: {
 export function ChatSessionMessagesSurface(
   props: ChatSessionMessagesSurfaceProps,
 ): ReactNode {
+  const sandboxHeader = useMemo(
+    () => <SandboxReadyLineForChat chatId={props.node.id} />,
+    [props.node.id],
+  );
   const reader = props.readerSession?.store;
   const instanceId = props.node.instanceId;
   const visible = useTileBodyVisible();
@@ -9275,6 +9278,7 @@ export function ChatSessionMessagesSurface(
           // The conversation and the full transcript list different rows, so a
           // switch between them starts a fresh list rather than reconciling one.
           key={courierSkin ? "courier" : "transcript"}
+          firstMessageHeader={sandboxHeader}
           taskTitle={props.taskTitle}
           taskId={props.node.id}
           epicId={props.epicId}

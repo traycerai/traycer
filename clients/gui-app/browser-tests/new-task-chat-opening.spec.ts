@@ -316,6 +316,22 @@ test("the box keeps its node, text and caret when the task's session arrives aft
   expect(caret).toEqual({ collapsed: true, offset: 2 });
 });
 
+test("the sandbox ready line scrolls away with the conversation and returns at the start", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("courier-first-send")}?start=full&sandbox=1`);
+  const list = page.getByTestId("chat-messages-scroll");
+  const line = page.getByTestId("sandbox-ready-line");
+  await expect(page.getByText("Answer 18: item 18 is ready.")).toBeVisible();
+  await expect(line).toBeAttached();
+  await expect(line).not.toBeInViewport();
+  await list.evaluate((e) => (e.scrollTop = 0));
+  await expect(line).toBeInViewport();
+  await expect(page.getByText("Question 1: check item 1.")).toBeInViewport();
+  await list.evaluate((e) => (e.scrollTop = e.scrollHeight));
+  await expect(line).not.toBeInViewport();
+});
+
 for (const width of [820, 375]) {
   test.describe(`Focused view at ${String(width)}px`, () => {
     test.use({ viewport: { width, height: 700 }, hasTouch: width === 375 });
@@ -323,7 +339,21 @@ for (const width of [820, 375]) {
     test("the first bubble keeps its width and line breaks when the bot arrives", async ({
       page,
     }) => {
-      await openAtPress(page, "&prompt=long&view=focused");
+      await openAtPress(page, "&prompt=long&view=focused&sandbox=1");
+      const line = page.getByTestId("sandbox-ready-line-room");
+      const list = page
+        .locator("[data-chat-transcript] [data-layout-passive]")
+        .first();
+      await page.setViewportSize({ width, height: 320 });
+      await expect(line).toBeAttached();
+      await expect(line).not.toBeInViewport();
+      await list.evaluate((e) => (e.scrollTop = 0));
+      await expect(line).toBeInViewport();
+      await list.evaluate((e) => (e.scrollTop = e.scrollHeight));
+      await expect(line).not.toBeInViewport();
+      await page.setViewportSize({ width, height: 1100 });
+      await list.evaluate((e) => (e.scrollTop = 0));
+      await expect(line).toBeInViewport();
       const message = page.locator(BUBBLE);
       const bubble = message.locator("[data-courier-bubble-box]");
       await expect(bubble).toContainText("weekly-build-status");
@@ -337,17 +367,23 @@ for (const width of [820, 375]) {
           const range = document.createRange();
           range.selectNodeContents(content);
           return {
+            top: frame.getBoundingClientRect().top,
             width: frame.getBoundingClientRect().width,
             fragments: Array.from(range.getClientRects(), (rect) => rect.width),
           };
         });
 
       const opening = await measure();
+      const setup = await line.boundingBox();
       await expect(message.locator("button[aria-label]")).toHaveCount(0);
       await openTask(page);
       await deliverFirstSnapshot(page);
       await page.evaluate("window.__firstSendProbe.listBot()");
       await nextFrames(page, 5);
+      await expect(page.getByTestId("sandbox-ready-line")).toBeInViewport();
+      expect(
+        await page.getByTestId("sandbox-ready-line").boundingBox(),
+      ).toEqual(setup);
       expect(await measure()).toEqual(opening);
     });
   });

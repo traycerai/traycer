@@ -1,4 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { SandboxDeliveringLine } from "@/components/composer/sandbox-setup-line";
+import { OpeningChatView } from "@/components/epic-canvas/renderers/opening-chat-view";
+import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -94,6 +98,7 @@ import { createPageQueryClient } from "./page-query-client";
  * - `&handle=early` (with `surface=1`): the slot has the task's session from
  *   its first frame; the chat's own session still waits for the create's
  *   acknowledgement.
+ * - `?sandbox=1`: the first message waits for a sandbox until the task opens.
  * - `?call=1`: the server offers voice, and a driver that only moves the voice
  *   store stands in for the call; `dropCall()` ends one as unreachable.
  * - `?botName=…`: the bot's name (default `Release bot`).
@@ -161,6 +166,7 @@ const HANDOFF = PARAMS.get("handoff") === "1";
 // session handle reaches the slot only when the page calls `deliverEpicHandle`.
 const SURFACE = PARAMS.get("surface") === "1";
 const HANDLE_EARLY = PARAMS.get("handle") === "early";
+const SANDBOX = PARAMS.has("sandbox");
 const CALL = PARAMS.get("call") === "1";
 const WORKER = PARAMS.get("chat") === "worker";
 const BOT_NAME = PARAMS.get("botName") ?? "Release bot";
@@ -676,28 +682,77 @@ if (SURFACE) {
 
 let deliverEpicHandle: () => void = () => undefined;
 
+function recordSandboxDelivery(): void {
+  usePendingSandboxSendStore.getState().add(
+    pendingSend({
+      userId: OWNER_ID,
+      epicId: EPIC_ID,
+      content: docOf(PROMPT_TEXT),
+      delivery: {
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+        sandboxId: "sandbox-first",
+        readySeconds: 36,
+      },
+    }),
+  );
+}
+
+if (SANDBOX && !SURFACE) recordSandboxDelivery();
+
 function SurfaceChat(): ReactNode {
   const [handle, setHandle] = useState<typeof SESSION | null>(
     HANDLE_EARLY ? SESSION : null,
   );
   useEffect(() => {
     deliverEpicHandle = () => {
+      if (SANDBOX) recordSandboxDelivery();
       setHandle(SESSION);
     };
   }, []);
   return (
     <div className="relative h-safe-dvh w-full bg-canvas text-foreground">
-      <EpicSessionContext value={handle}>
-        <TileSurfaceSlot
-          node={CHAT_TILE}
-          epicId={EPIC_ID}
-          paneId={SURFACE_PANE_ID}
+      {SANDBOX && handle === null ? (
+        <OpeningChatView
+          chat={{ ...HANDOFF_SCOPE, chatId: CHAT_ID }}
           viewTabId={VIEW_TAB_ID}
-          tabSelected
-          canvasPaneActive
+          instanceId={TILE_INSTANCE_ID}
+          isActive
+          message={{
+            messageId: PROMPT_ID,
+            content: docOf(PROMPT_TEXT),
+            annotations: [],
+            settings: RUN_SETTINGS,
+            createdAt: BASE_AT,
+          }}
+          status={<SandboxDeliveringLine />}
+          notices={null}
+          computer={null}
+          nextMessage={{
+            read: () => null,
+            hold: () => {},
+            holdSelection: () => {},
+          }}
+          stillGoesOut
+          testId="chat-opening-tile"
         />
-      </EpicSessionContext>
-      <StableTileSurfaceHost renderRecordBody={renderHostedChatSurfaceBody} />
+      ) : (
+        <>
+          <EpicSessionContext value={handle}>
+            <TileSurfaceSlot
+              node={CHAT_TILE}
+              epicId={EPIC_ID}
+              paneId={SURFACE_PANE_ID}
+              viewTabId={VIEW_TAB_ID}
+              tabSelected
+              canvasPaneActive
+            />
+          </EpicSessionContext>
+          <StableTileSurfaceHost
+            renderRecordBody={renderHostedChatSurfaceBody}
+          />
+        </>
+      )}
     </div>
   );
 }
