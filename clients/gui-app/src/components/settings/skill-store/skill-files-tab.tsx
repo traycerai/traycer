@@ -221,7 +221,7 @@ function ReadFileText(props: {
  * matter as written above its body, because a skill's name, description and
  * other metadata live there and can change like the rest of it.
  */
-function SkillFilePreview(props: {
+export function SkillFilePreview(props: {
   readonly path: string;
   readonly text: string | null;
 }): ReactNode {

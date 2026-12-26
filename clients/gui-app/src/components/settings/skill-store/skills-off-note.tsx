@@ -12,7 +12,7 @@ export function SkillsOffNote(props: {
   const { environmentId } = props;
   const list = useSkillListQuery(environmentId).data ?? null;
   const turn = useSkillsSwitch(environmentId);
-  if (list === null || list.skillsOn) return null;
+  if (list === null || list.agentsChangeSkills) return null;
   return (
     <div
       role="status"

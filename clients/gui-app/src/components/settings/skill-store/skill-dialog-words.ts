@@ -148,12 +148,6 @@ const FOLLOWED_PROPOSING = option(
   "An agent's change becomes a pull request.",
 );
 
-/** What a skill that a followed repository adds can start on. */
-export const NEW_FOLLOWED_SKILL_OPTIONS = [
-  FOLLOWED_AUTO_UPDATE,
-  FOLLOWED_PROPOSING,
-];
-
 /**
  * The same with what waits on the skill. Self-evolving puts a change that
  * waits alone in use, and leaves a repository's update waiting. It is off

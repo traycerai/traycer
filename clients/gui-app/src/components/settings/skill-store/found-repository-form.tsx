@@ -1,45 +1,50 @@
 import { useId, useState, type ReactNode } from "react";
 import { GitBranch } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   ChoiceTile,
   ChoiceTileDescription,
   ChoiceTileTitle,
 } from "@/components/ui/choice-tile";
+import { DialogFooter } from "@/components/ui/dialog";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   newSkillAppliesTo,
   type AppliesTo,
 } from "@/lib/skill-store/skill-applies-to";
-import {
-  WHO_GETS_IT,
-  type BotPlace,
-} from "@/lib/skill-store/skill-store-words";
-import {
-  skillSettingFields,
-  type NewSkillsMode,
-  type ScannedRepositorySkill,
-  type SkillMode,
-  type SkillRepositoryEmpty,
-  type SkillRepositoryFound,
-  type SkillRepositorySource,
-  type SkillSetting,
-  type SkillSource,
-  type UnreadableSkill,
+import type {
+  SkillMode,
+  SkillRepository,
+  SkillRepositoryEmpty,
+  SkillRepositoryFound,
+  SkillRepositorySource,
+  UnreadableSkill,
 } from "@/lib/skill-store/skill-store-answers";
+import type { FollowedSkillsStart } from "@/lib/skill-store/skill-store-call";
+import type { BotPlace } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
-import { AddSkillFooter, GivenLine } from "./add-skill-parts";
-import { NewSkillAppliesTo } from "./applies-to-panel";
-import { headerCheckboxState } from "./header-checkbox-state";
 import {
-  followedSkillOptions,
-  skillModeOptions,
-  type SkillSettingOption,
-} from "./skill-dialog-words";
-import { SkillModeSelect } from "./skill-mode-select";
+  AddSkillFooter,
+  AppliesToField,
+  Field,
+  Fields,
+  GivenLine,
+  ModeField,
+} from "./add-skill-parts";
+import { ChoiceSelect } from "./choice-select";
+import { headerCheckboxState } from "./header-checkbox-state";
+import { skillCount } from "./skill-count";
+import { skillModeOptions } from "./skill-dialog-words";
+import { repositoryName, skillsHereFrom } from "./skill-repository";
+import {
+  followedStarts,
+  LATER_SKILLS_ON_OR_OFF,
+  type FollowedStart,
+} from "./skill-starts";
 
 /** The most skills one import takes. */
 const MAX_IMPORT_SELECTION = 64;
@@ -52,40 +57,42 @@ export interface AddRefusal {
   readonly follow: boolean;
 }
 
-export interface FollowChoice {
+export interface FollowChoice extends FollowedSkillsStart {
   readonly appliesTo: AppliesTo;
-  readonly setting: SkillSetting;
-  /** New skills made in the environment become pull requests in the repository. */
-  readonly newSkillsHere: boolean;
 }
 
 interface ImportChoice {
   readonly appliesTo: AppliesTo;
-  readonly mode: SkillMode;
+  /** Null for a member, who picks none: the store starts it as new skills here start. */
+  readonly mode: SkillMode | null;
   readonly skillNames: readonly string[];
 }
 
-/** How skills start in the environment, for a setting nobody picked. */
-interface StartSettings {
-  readonly newSkillsMode: NewSkillsMode;
-  /** For the skills a followed repository adds: agents propose changes to them. */
-  readonly followedSkillsPropose: boolean;
+/**
+ * A skill of the repository found. `whyNot`: it came from there already, the
+ * environment has another one of its name, or only Traycer's may have the name.
+ */
+interface FoundSkill {
+  readonly name: string;
+  readonly description: string;
+  readonly whyNot: "Already here" | "Name in use" | "Reserved name" | null;
 }
 
 /**
  * Add skill once a repository is found: whether to follow it or import from
- * it, which of its skills come, who gets them, and the one setting they start
- * on. Following brings every skill, so only an import has boxes to tick.
+ * it, which of its skills come in on or are picked, and who gets them on which
+ * mode. One without skills yet can only be followed, for those it gets later.
  */
 export function FoundRepositoryForm(props: {
-  readonly found: SkillRepositoryFound;
+  readonly found: SkillRepositoryFound | SkillRepositoryEmpty;
   readonly environment: SkillsPickEnvironment;
+  /** The environment's repositories, which say what of this one is here. */
+  readonly repositories: readonly SkillRepository[];
   /** The bot whose table Add skill was opened from; null from anywhere else. */
   readonly bot: BotPlace | null;
   readonly reviewer: boolean;
-  readonly starts: StartSettings;
-  /** The environment follows this branch and folder already. */
-  readonly followedAlready: boolean;
+  /** What this person adds for `appliesTo` waits for an admin. */
+  readonly waits: (appliesTo: AppliesTo) => boolean;
   readonly pending: boolean;
   readonly refusal: AddRefusal | null;
   readonly onForgetRefusal: () => void;
@@ -94,40 +101,24 @@ export function FoundRepositoryForm(props: {
   readonly onFollow: (choice: FollowChoice) => void;
   readonly onImport: (choice: ImportChoice) => void;
 }): ReactNode {
-  const { found, environment, reviewer, followedAlready, pending } = props;
-  const { source, skills, mayPropose } = found;
-  const [pickedHow, setPickedHow] = useState<HowTaken>(
-    mayPropose ? "follow" : "import",
-  );
-  // What the person set; null while it is what `startsOn` and `appliesAtFirst` say.
-  const [pickedSetting, setPickedSetting] = useState<SkillSetting | null>(null);
-  const [pickedPlaces, setPickedPlaces] = useState<AppliesTo | null>(null);
-  const [ticked, setTicked] = useState(() => tickedAtFirst(skills));
-  const [newSkillsHere, setNewSkillsHere] = useState(false);
-
-  const choosesHow = source.refKind === "branch";
-  const mayFollow = choosesHow && reviewer && !followedAlready;
+  const { found, environment, reviewer, pending } = props;
+  const { source, unreadable } = found;
+  const skills = foundSkills(found, props.repositories);
+  const cannotFollow = whyNotFollow(skills, reviewer);
+  const mayFollow = source.refKind === "branch" && cannotFollow === null;
+  const [pickedHow, setPickedHow] = useState<HowTaken>("follow");
   const follows = mayFollow && pickedHow === "follow";
+  // Null until the person picks: it differs for the two ways.
+  const [pickedPlaces, setPickedPlaces] = useState<AppliesTo | null>(null);
   const appliesTo = pickedPlaces ?? appliesAtFirst(follows, props.bot);
-  const count = follows ? skills.filter(comes).length : ticked.size;
-  const setting =
-    pickedSetting ?? startsOn(found, follows, reviewer, props.starts);
-
-  const submit = (): void => {
-    if (follows)
-      props.onFollow({
-        appliesTo,
-        setting,
-        newSkillsHere: mayPropose && newSkillsHere,
-      });
-    else
-      props.onImport({
-        appliesTo,
-        mode: skillSettingFields(setting).mode,
-        skillNames: [...ticked],
-      });
-  };
-
+  const [toFollow, setToFollow] = useState(FOLLOW_AT_FIRST);
+  const [toImport, setToImport] = useState<ToImport>({
+    names: new Set(),
+    // One taken at a commit or tag has no update to wait for.
+    mode: source.refKind === "pinned" ? "frozen" : "supervised",
+  });
+  const waits = !follows && props.waits(appliesTo);
+  const shared = { skills, disabled: pending };
   return (
     <>
       <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
@@ -139,192 +130,282 @@ export function FoundRepositoryForm(props: {
           />
           <RepositoryNotes
             found={found}
-            follows={follows}
-            followedAlready={followedAlready}
-            importIsFull={!follows && importIsFull(skills, ticked)}
+            importIsFull={!follows && importIsFull(skills, toImport.names)}
           />
         </div>
-        {choosesHow ? (
-          <FollowOrImport
-            value={follows ? "follow" : "import"}
-            mayFollow={mayFollow}
-            reviewer={reviewer}
-            disabled={pending}
-            onChange={(how) => {
-              setPickedHow(how);
-              setPickedSetting(null);
-              props.onForgetRefusal();
-            }}
-          />
-        ) : null}
-        <SkillsFound
-          skills={skills}
-          unreadable={found.unreadable}
-          ticked={follows ? null : ticked}
+        <FollowOrImport
+          found={found}
+          value={follows ? "follow" : "import"}
+          cannotFollow={cannotFollow}
           disabled={pending}
-          onTicked={setTicked}
+          onChange={(how) => {
+            setPickedHow(how);
+            props.onForgetRefusal();
+          }}
         />
-        <AppliesToLine
-          environment={environment}
-          appliesTo={appliesTo}
-          disabled={pending}
-          onApply={setPickedPlaces}
-        >
-          <SkillModeSelect<SkillSetting>
-            look="boxed"
-            value={setting}
-            options={settingOptions(found, follows, environment.personal)}
+        <SkillsList skills={skills} unreadable={unreadable}>
+          {follows ? (
+            <SkillsToFollow
+              {...shared}
+              off={toFollow.off}
+              onOff={(off) => setToFollow({ ...toFollow, off })}
+            />
+          ) : (
+            <SkillsToImport
+              {...shared}
+              picked={toImport.names}
+              onPicked={(names) => setToImport({ ...toImport, names })}
+            />
+          )}
+        </SkillsList>
+        <Fields>
+          <AppliesToField
+            label="Who gets them"
+            environment={environment}
+            appliesTo={appliesTo}
             disabled={pending}
-            memberReadOnly={!reviewer}
-            pending={false}
-            ariaLabel="Skill setting"
-            onChange={setPickedSetting}
+            onApply={setPickedPlaces}
           />
-        </AppliesToLine>
-        {follows && mayPropose ? (
-          <NewSkillsHereTick
-            isPublic={found.isPublic === true}
-            checked={newSkillsHere}
+          {follows ? (
+            <FollowModeField
+              found={found}
+              start={toFollow.start}
+              disabled={pending}
+              onStart={(start) => setToFollow({ ...toFollow, start })}
+            />
+          ) : null}
+          {!follows && reviewer ? (
+            <ModeField
+              mode={toImport.mode}
+              options={skillModeOptions(
+                source.refKind === "pinned"
+                  ? null
+                  : { kind: "repo", label: source.label },
+                environment.personal,
+              )}
+              disabled={pending}
+              onMode={(mode) => setToImport({ ...toImport, mode })}
+            />
+          ) : null}
+          <LaterField
+            mayFollow={mayFollow}
+            follows={follows}
+            later={toFollow.later}
             disabled={pending}
-            onChange={setNewSkillsHere}
+            onLater={(later) => setToFollow({ ...toFollow, later })}
           />
+        </Fields>
+        {waits ? (
+          <p className="text-ui-sm text-muted-foreground">
+            Agents use them once an admin approves them.
+          </p>
         ) : null}
       </div>
-      <AddSkillFooter
-        refusal={refusalBeside(props.refusal, follows, reviewer)}
-        label={count === 1 ? "Add 1 skill" : `Add ${String(count)} skills`}
-        ready={count > 0}
-        pending={pending}
-        onCancel={props.onCancel}
-        onSubmit={submit}
-      />
+      {follows ? (
+        <AddSkillFooter
+          refusal={refusalBeside(props.refusal, true, reviewer)}
+          label="Follow"
+          ready={found.outcome === "empty" || skills.some(comes)}
+          pending={pending}
+          onCancel={props.onCancel}
+          onSubmit={() =>
+            props.onFollow({
+              appliesTo,
+              agentsPropose: toFollow.start === "auto_update_proposing",
+              startsOff: [...toFollow.off],
+              laterOn: toFollow.later === "on",
+            })
+          }
+        />
+      ) : (
+        <AddSkillFooter
+          refusal={refusalBeside(props.refusal, false, reviewer)}
+          label={importWords(waits, toImport.names.size)}
+          ready={toImport.names.size > 0}
+          pending={pending}
+          onCancel={props.onCancel}
+          onSubmit={() =>
+            props.onImport({
+              appliesTo,
+              mode: reviewer ? toImport.mode : null,
+              skillNames: [...toImport.names],
+            })
+          }
+        />
+      )}
     </>
   );
 }
 
-/**
- * Add skill once a repository is found that has no skills yet. There is nothing
- * to import, so it can only be followed, for the skills it gets later.
- */
-export function EmptyRepositoryForm(props: {
-  readonly found: SkillRepositoryEmpty;
-  readonly environment: SkillsPickEnvironment;
-  readonly starts: StartSettings;
-  /** The environment's new skills go to a repository already, or nobody knows yet whether they do. */
-  readonly newSkillsGoElsewhere: boolean;
-  /** The environment follows this branch and folder already. */
-  readonly followedAlready: boolean;
-  readonly pending: boolean;
-  readonly refusal: AddRefusal | null;
-  readonly onChangeSource: () => void;
-  readonly onCancel: () => void;
-  readonly onFollow: (choice: FollowChoice) => void;
+/** What is picked for following. */
+interface ToFollow {
+  /** The names of the skills that come in off. */
+  readonly off: ReadonlySet<string>;
+  readonly start: FollowedStart;
+  readonly later: "on" | "off";
+}
+
+const FOLLOW_AT_FIRST: ToFollow = {
+  off: new Set(),
+  start: "auto_update",
+  later: "on",
+};
+
+/** What is picked for an import. */
+interface ToImport {
+  readonly names: ReadonlySet<string>;
+  readonly mode: SkillMode;
+}
+
+function FollowModeField(props: {
+  readonly found: SkillRepositoryFound | SkillRepositoryEmpty;
+  readonly start: FollowedStart;
+  readonly disabled: boolean;
+  readonly onStart: (start: FollowedStart) => void;
 }): ReactNode {
-  const { found, followedAlready, pending } = props;
-  const { source, mayPropose, isPublic, unreadable } = found;
-  const [appliesTo, setAppliesTo] = useState<AppliesTo>({
-    kind: "environment",
-  });
-  // What the person set. Until then it is ticked, since following brings nothing
-  // to see without it, but not where a box left as it is would do what nobody
-  // asked for: take new skills from the repository they go to now, or publish
-  // them.
-  const [pickedNewSkillsHere, setPickedNewSkillsHere] = useState<
-    boolean | null
-  >(null);
-  const newSkillsHere =
-    pickedNewSkillsHere ?? (isPublic === false && !props.newSkillsGoElsewhere);
+  const { source, mayPropose } = props.found;
+  return (
+    <Field label="Mode" hidden={null}>
+      <ChoiceSelect
+        look="field"
+        label="Mode"
+        value={props.start}
+        choices={followedStarts(repositoryName(source), mayPropose, {
+          auto_update: "Always as on GitHub. Agents can't edit it.",
+          auto_update_proposing:
+            "Always as on GitHub. Agents can suggest changes as pull requests.",
+        })}
+        locked={null}
+        disabled={props.disabled}
+        onPick={props.onStart}
+      />
+    </Field>
+  );
+}
+
+/**
+ * Whether a skill that the repository adds later comes in on. Import has no
+ * later ones. Where the fields stand under each other its place stays free
+ * then, so the window keeps its size.
+ */
+function LaterField(props: {
+  readonly mayFollow: boolean;
+  readonly follows: boolean;
+  readonly later: "on" | "off";
+  readonly disabled: boolean;
+  readonly onLater: (later: "on" | "off") => void;
+}): ReactNode {
+  if (!props.mayFollow) return null;
+  return (
+    <Field
+      label="Skills added later"
+      hidden={props.follows ? null : "invisible @md:hidden"}
+    >
+      <ChoiceSelect
+        look="field"
+        label="Skills added later"
+        value={props.later}
+        choices={LATER_SKILLS_ON_OR_OFF}
+        locked={null}
+        disabled={props.disabled}
+        onPick={props.onLater}
+      />
+    </Field>
+  );
+}
+
+/** Add skill once a repository is found that is followed already: its skills, and nothing to do. */
+export function FollowedRepositoryView(props: {
+  readonly found: SkillRepositoryFound | SkillRepositoryEmpty;
+  readonly environment: SkillsPickEnvironment;
+  /** The same as the environment follows it. */
+  readonly followed: SkillRepository;
+  readonly onChangeSource: () => void;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { found, environment, followed } = props;
+  const described = new Map(
+    foundSkills(found, []).map(({ name, description }) => [name, description]),
+  );
   return (
     <>
       <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <FoundLine
-            source={source}
-            disabled={pending}
-            onChange={props.onChangeSource}
-          />
-          <p className="text-ui-xs text-muted-foreground wrap-anywhere">
-            {followedAlready
-              ? followedAlreadyWords(source)
-              : "No skills here yet. They come by themselves once the repository has some."}
-          </p>
-        </div>
-        {unreadable.length === 0 ? null : (
-          <div className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto rounded-md border border-border/60">
-            <UnreadableSkills unreadable={unreadable} />
-          </div>
-        )}
-        {followedAlready ? null : (
-          <AppliesToLine
-            environment={props.environment}
-            appliesTo={appliesTo}
-            disabled={pending}
-            onApply={setAppliesTo}
-          >
-            {null}
-          </AppliesToLine>
-        )}
-        {followedAlready || !mayPropose ? null : (
-          <NewSkillsHereTick
-            isPublic={isPublic === true}
-            checked={newSkillsHere}
-            disabled={pending}
-            onChange={setPickedNewSkillsHere}
-          />
-        )}
+        <FoundLine
+          source={found.source}
+          disabled={false}
+          onChange={props.onChangeSource}
+        />
+        <p className="text-ui-sm text-muted-foreground wrap-anywhere">
+          {environment.personal
+            ? "You already follow"
+            : `${environment.name} already follows`}{" "}
+          {repositoryName(found.source)}. Turn its skills on or off in Shared.
+        </p>
+        <SkillsList skills={followed.skills} unreadable={found.unreadable}>
+          <ul className={ROWS}>
+            {followed.skills.map(({ skillId, name, on }) => (
+              <li key={skillId} className={ROW}>
+                <SkillWords
+                  name={name}
+                  description={described.get(name) ?? ""}
+                  dim={!on}
+                />
+                <Note>{on ? "On" : "Off"}</Note>
+              </li>
+            ))}
+          </ul>
+        </SkillsList>
       </div>
-      <AddSkillFooter
-        refusal={props.refusal?.words ?? null}
-        label="Follow"
-        ready={!followedAlready}
-        pending={pending}
-        onCancel={props.onCancel}
-        onSubmit={() => {
-          // Followed, new skills go here, which would take the tick off again.
-          setPickedNewSkillsHere(newSkillsHere);
-          props.onFollow({
-            appliesTo,
-            setting: startsOn(found, true, true, props.starts),
-            newSkillsHere: mayPropose && newSkillsHere,
-          });
-        }}
-      />
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          size="default-touch"
+          onClick={props.onClose}
+        >
+          Close
+        </Button>
+      </DialogFooter>
     </>
   );
 }
 
-/** Who gets the skills, with what else is chosen for them beside it. */
-function AppliesToLine(props: {
-  readonly environment: SkillsPickEnvironment;
-  readonly appliesTo: AppliesTo;
-  readonly disabled: boolean;
-  readonly onApply: (appliesTo: AppliesTo) => void;
-  readonly children: ReactNode;
-}): ReactNode {
-  const labelId = useId();
-  return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4">
-      <dt id={labelId} className="text-muted-foreground">
-        {WHO_GETS_IT}
-      </dt>
-      <dd className="flex min-w-0 flex-wrap items-center gap-2">
-        <NewSkillAppliesTo
-          environment={props.environment}
-          labelledBy={labelId}
-          appliesTo={props.appliesTo}
-          disabled={props.disabled}
-          onApply={props.onApply}
-        />
-        {props.children}
-      </dd>
-    </dl>
-  );
+function foundSkills(
+  found: SkillRepositoryFound | SkillRepositoryEmpty,
+  repositories: readonly SkillRepository[],
+): readonly FoundSkill[] {
+  if (found.outcome === "empty") return [];
+  const here = skillsHereFrom(found.source, repositories);
+  return found.skills.map(({ name, description, alreadyHere, reserved }) => {
+    let whyNot: FoundSkill["whyNot"] = null;
+    if (alreadyHere) whyNot = here.has(name) ? "Already here" : "Name in use";
+    else if (reserved) whyNot = "Reserved name";
+    return { name, description, whyNot };
+  });
+}
+
+function comes({ whyNot }: FoundSkill): boolean {
+  return whyNot === null;
+}
+
+function whyNotFollow(
+  skills: readonly FoundSkill[],
+  reviewer: boolean,
+): string | null {
+  if (!reviewer) return "Only an admin can follow a repository.";
+  return skills.some(({ whyNot }) => whyNot === "Already here")
+    ? "Some of its skills are imported. Delete those to follow it."
+    : null;
+}
+
+function importWords(waits: boolean, picked: number): string {
+  const words = waits ? "Ask to add" : "Import";
+  return picked === 0 ? words : `${words} ${String(picked)}`;
 }
 
 /**
- * A refusal, shown while the form is on what was refused. A Follow whose answer
- * was lost turns to Import by itself once the repository is followed. Whoever
- * is no longer an admin is turned to Import too, and then it is all that says why.
+ * A refusal, shown while the form is on what was refused. Whoever is no longer
+ * an admin is turned to Import, and then it is all that says why.
  */
 function refusalBeside(
   refusal: AddRefusal | null,
@@ -335,59 +416,24 @@ function refusalBeside(
   return refusal.follow === follows || !reviewer ? refusal.words : null;
 }
 
-/** The skill can come: the environment has none of its name, and the name is not Traycer's. */
-function comes(skill: ScannedRepositorySkill): boolean {
-  return !skill.alreadyHere && !skill.reserved;
-}
-
-function tickedAtFirst(
-  skills: readonly ScannedRepositorySkill[],
-): ReadonlySet<string> {
-  return new Set(
-    skills
-      .filter(comes)
-      .slice(0, MAX_IMPORT_SELECTION)
-      .map((skill) => skill.name),
-  );
-}
-
-function toggled(
-  ticked: ReadonlySet<string>,
-  name: string,
-): ReadonlySet<string> {
-  const next = new Set(ticked);
-  if (!next.delete(name)) next.add(name);
-  return next;
-}
-
-/** More skills could come than one import takes, and as many are ticked. */
+/** More skills could come than one import takes, and as many are picked. */
 function importIsFull(
-  skills: readonly ScannedRepositorySkill[],
-  ticked: ReadonlySet<string>,
+  skills: readonly FoundSkill[],
+  picked: ReadonlySet<string>,
 ): boolean {
   return (
-    ticked.size >= MAX_IMPORT_SELECTION &&
+    picked.size >= MAX_IMPORT_SELECTION &&
     skills.filter(comes).length > MAX_IMPORT_SELECTION
   );
 }
 
-/**
- * The setting skills from the repository start on until a reviewer picks
- * another. A member's import starts as the store starts it, whatever is sent:
- * as new skills do here. One taken at a commit or tag has no update to take,
- * so it starts Frozen.
- */
-function startsOn(
-  { source, mayPropose }: Pick<SkillRepositoryFound, "source" | "mayPropose">,
-  follows: boolean,
-  reviewer: boolean,
-  { newSkillsMode, followedSkillsPropose }: StartSettings,
-): SkillSetting {
-  if (source.refKind === "pinned") return "frozen";
-  if (!reviewer) return newSkillsMode;
-  return follows && mayPropose && followedSkillsPropose
-    ? "auto_update_proposing"
-    : "auto_update";
+function toggled(
+  names: ReadonlySet<string>,
+  name: string,
+): ReadonlySet<string> {
+  const next = new Set(names);
+  if (!next.delete(name)) next.add(name);
+  return next;
 }
 
 /**
@@ -396,20 +442,6 @@ function startsOn(
  */
 function appliesAtFirst(follows: boolean, bot: BotPlace | null): AppliesTo {
   return newSkillAppliesTo(follows ? null : bot);
-}
-
-/** One taken at a commit or tag has no repository to update from. */
-function settingOptions(
-  { source, mayPropose }: SkillRepositoryFound,
-  follows: boolean,
-  personal: boolean,
-): readonly SkillSettingOption<SkillSetting>[] {
-  const updatesFrom: SkillSource = { kind: "repo", label: source.label };
-  if (follows) return followedSkillOptions(updatesFrom, mayPropose);
-  return skillModeOptions(
-    source.refKind === "pinned" ? null : updatesFrom,
-    personal,
-  );
 }
 
 function shortSha(source: SkillRepositorySource): string {
@@ -443,60 +475,29 @@ function FoundLine(props: {
 }
 
 function RepositoryNotes(props: {
-  readonly found: SkillRepositoryFound;
-  readonly follows: boolean;
-  readonly followedAlready: boolean;
+  readonly found: SkillRepositoryFound | SkillRepositoryEmpty;
   readonly importIsFull: boolean;
 }): ReactNode {
-  const { source, skills, truncated } = props.found;
-  // A repository followed already has its own line for why nothing is left to add.
-  const noneComes = !props.followedAlready && !truncated && !skills.some(comes);
-  return (
-    <>
-      {source.refKind === "pinned" ? (
-        <p className="text-ui-xs text-muted-foreground">
-          Taken at commit {shortSha(source)}. It will not update.
-        </p>
-      ) : null}
-      {props.followedAlready ? (
-        <p className="text-ui-xs text-muted-foreground wrap-anywhere">
-          {followedAlreadyWords(source)}
-        </p>
-      ) : null}
-      {noneComes ? (
-        <p className="text-ui-xs text-muted-foreground">
-          {whyNoneComes(skills, props.follows)}
-        </p>
-      ) : null}
-      {truncated ? (
-        <p className="text-ui-xs text-muted-foreground">
-          Showing the first 500 folders. Paste a folder link if a skill is
-          missing.
-        </p>
-      ) : null}
-      {props.importIsFull ? (
-        <p className="text-ui-xs text-muted-foreground">
-          Up to {MAX_IMPORT_SELECTION} skills can be imported at once. Deselect
-          one to choose another.
-        </p>
-      ) : null}
-    </>
-  );
-}
-
-function followedAlreadyWords({ label }: SkillRepositorySource): string {
-  return `${label} is followed already. Its new skills come by themselves.`;
-}
-
-function whyNoneComes(
-  skills: readonly ScannedRepositorySkill[],
-  follows: boolean,
-): string {
-  if (!skills.every(({ alreadyHere }) => alreadyHere))
-    return "None of its skills can be added.";
-  return follows
-    ? "All its skills are here already. Delete them first to follow it."
-    : "All its skills are here already.";
+  const { found } = props;
+  const notes = [
+    found.outcome === "empty"
+      ? "No skills yet. They arrive by themselves once the repository has some."
+      : null,
+    found.source.refKind === "pinned"
+      ? `Taken at commit ${shortSha(found.source)}. It will not update.`
+      : null,
+    found.outcome === "ok" && found.truncated
+      ? "Showing the first 500 folders. Paste a folder link if a skill is missing."
+      : null,
+    props.importIsFull
+      ? `Up to ${String(MAX_IMPORT_SELECTION)} skills can be imported at once. Deselect one to choose another.`
+      : null,
+  ].filter((note) => note !== null);
+  return notes.map((note) => (
+    <p key={note} className="text-ui-xs text-muted-foreground">
+      {note}
+    </p>
+  ));
 }
 
 const HOW_TAKEN: readonly {
@@ -507,23 +508,30 @@ const HOW_TAKEN: readonly {
   {
     how: "follow",
     title: "Follow",
-    description: "Git stays the home. Skills update from the repository.",
+    description:
+      "GitHub stays the source. Updates and new skills arrive by themselves.",
   },
   {
     how: "import",
     title: "Import",
-    description: "Traycer keeps its own copy.",
+    description:
+      "Traycer becomes the source. You get copies to change here, and can still take GitHub's updates.",
   },
 ];
 
+/** The two ways, where there are two: a commit or a tag never changes, and a repository without skills has none to copy. */
 function FollowOrImport(props: {
+  readonly found: SkillRepositoryFound | SkillRepositoryEmpty;
   readonly value: HowTaken;
-  readonly mayFollow: boolean;
-  readonly reviewer: boolean;
+  /** Why it can't be followed; null when it can. */
+  readonly cannotFollow: string | null;
   readonly disabled: boolean;
   readonly onChange: (how: HowTaken) => void;
 }): ReactNode {
+  const { found } = props;
   const baseId = useId();
+  if (found.source.refKind === "pinned" || found.outcome === "empty")
+    return null;
   return (
     <div className="@container">
       <RadioGroup
@@ -537,17 +545,14 @@ function FollowOrImport(props: {
         }}
       >
         {HOW_TAKEN.map(({ how, title, description }) => {
-          const off = how === "follow" && !props.mayFollow;
+          const whyOff = how === "follow" ? props.cannotFollow : null;
+          const off = whyOff !== null;
           const titleId = `${baseId}-${how}-title`;
           const descriptionId = `${baseId}-${how}-description`;
           return (
             <TooltipWrapper
               key={how}
-              label={
-                off && !props.reviewer
-                  ? "Only an admin can follow a repository."
-                  : null
-              }
+              label={whyOff}
               side="bottom"
               sideOffset={undefined}
               align="start"
@@ -579,211 +584,217 @@ function FollowOrImport(props: {
   );
 }
 
-function NewSkillsHereTick(props: {
-  readonly isPublic: boolean;
-  readonly checked: boolean;
-  readonly disabled: boolean;
-  readonly onChange: (checked: boolean) => void;
+const HEADING =
+  "flex min-h-8 items-center gap-2.5 bg-foreground/3 px-3 py-1 text-ui-xs text-muted-foreground";
+const ROWS =
+  "flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto";
+const ROW = "flex min-w-0 items-center gap-2.5 px-3 py-1.5 text-ui-sm";
+
+/** The box around the repository's skills, and under them why each that can't be read can't. */
+function SkillsList(props: {
+  readonly skills: readonly object[];
+  readonly unreadable: readonly UnreadableSkill[];
+  /** The skills' own list, left out where there are none. */
+  readonly children: ReactNode;
 }): ReactNode {
-  const id = useId();
-  const publicId = `${id}-public`;
+  const none = props.skills.length === 0;
+  if (none && props.unreadable.length === 0) return null;
   return (
-    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-0.5">
-      <Checkbox
-        id={id}
-        aria-describedby={props.isPublic ? publicId : undefined}
-        checked={props.checked}
-        disabled={props.disabled}
-        onCheckedChange={(value) => props.onChange(value === true)}
-      />
-      <label htmlFor={id} className="cursor-pointer">
-        New skills become pull requests here
-      </label>
-      {props.isPublic ? (
-        <p
-          id={publicId}
-          className="col-start-2 text-ui-xs text-muted-foreground"
-        >
-          This repository is public.
-        </p>
-      ) : null}
+    <div className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-lg border border-border/60">
+      {none ? null : props.children}
+      {props.unreadable.length === 0 ? null : (
+        <ul className="max-h-[15dvh] overflow-y-auto">
+          {props.unreadable.map(({ file, message }) => (
+            <li
+              key={file}
+              className="px-3 py-1.5 text-ui-xs text-muted-foreground wrap-anywhere"
+            >
+              {message}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
 
-/**
- * The skills found, each with a box to tick and one for all of them; `ticked`
- * null lists them without, when all of them come.
- */
-function SkillsFound(props: {
-  readonly skills: readonly ScannedRepositorySkill[];
-  readonly unreadable: readonly UnreadableSkill[];
-  readonly ticked: ReadonlySet<string> | null;
+/** Every skill comes, each with the switch it also has in Shared, and one press for all of them. */
+function SkillsToFollow(props: {
+  readonly skills: readonly FoundSkill[];
+  /** The names of those that come in off. */
+  readonly off: ReadonlySet<string>;
   readonly disabled: boolean;
-  readonly onTicked: (ticked: ReadonlySet<string>) => void;
+  readonly onOff: (off: ReadonlySet<string>) => void;
 }): ReactNode {
-  const { skills, ticked, onTicked } = props;
-  const baseId = useId();
-  const headingId = `${baseId}-heading`;
-  const coming = skills.filter(comes).length;
-  const full = ticked !== null && importIsFull(skills, ticked);
-  const unread = props.unreadable.length;
+  const { skills, off, disabled, onOff } = props;
+  const coming = skills.filter(comes);
   return (
-    <div
-      role="group"
-      aria-labelledby={headingId}
-      className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-md border border-border/60"
-    >
-      <div className="flex items-center gap-2.5 px-3 py-2">
-        {ticked === null ? null : (
-          <SelectAll
-            tickedCount={ticked.size}
-            tickableCount={Math.min(coming, MAX_IMPORT_SELECTION)}
-            allHere={skills.every(({ alreadyHere }) => alreadyHere)}
-            disabled={props.disabled}
-            onChange={(all) =>
-              onTicked(all ? tickedAtFirst(skills) : new Set())
+    <>
+      {coming.length === 0 ? (
+        <p className={HEADING}>
+          These names are in use. Delete those skills to follow it.
+        </p>
+      ) : (
+        <div className={cn(HEADING, "justify-between")}>
+          <span role="status">
+            {skillCount(coming.length)},{" "}
+            {off.size === 0 ? "all" : coming.length - off.size} on
+          </span>
+          <Button
+            type="button"
+            variant="underlined"
+            size="inline-xs"
+            disabled={disabled}
+            onClick={() =>
+              onOff(new Set(off.size === 0 ? coming.map((s) => s.name) : []))
             }
-          />
-        )}
-        <span id={headingId} className="text-ui-sm font-semibold">
-          Skills found
-        </span>
-        <span className="ms-auto flex gap-3 text-ui-xs text-muted-foreground tabular-nums">
-          {/* Which and why stands at the end of the list, out of sight in a long one. */}
-          {unread === 0 ? null : (
-            <span>
-              {unread === 1
-                ? "1 skill can't be read"
-                : `${String(unread)} skills can't be read`}
-            </span>
-          )}
-          {coming === 0 ? null : (
-            <span>
-              {ticked === null
-                ? coming
-                : `${String(ticked.size)} of ${String(coming)}`}
-            </span>
-          )}
-        </span>
-      </div>
-      <div className="flex max-h-[30dvh] flex-col divide-y divide-border/60 overflow-y-auto">
+          >
+            {off.size === 0 ? "Turn all off" : "Turn all on"}
+          </Button>
+        </div>
+      )}
+      <ul className={ROWS}>
         {skills.map((skill) => {
-          if (ticked === null)
-            return (
-              <div
-                key={skill.name}
-                className={cn("px-3 py-2.5", !comes(skill) && "opacity-65")}
-              >
-                <FoundSkillWords skill={skill} />
-              </div>
-            );
-          // One that is here is ticked and stays so: it is not among the
-          // `ticked`, which are what the import adds.
-          const checked = skill.alreadyHere || ticked.has(skill.name);
-          const disabled =
-            !comes(skill) || props.disabled || (full && !checked);
-          const checkboxId = `${baseId}-${skill.name}`;
+          const { name, description, whyNot } = skill;
+          const on = comes(skill) && !off.has(name);
           return (
-            <label
-              key={skill.name}
-              htmlFor={checkboxId}
-              className={cn(
-                "flex items-start gap-2.5 px-3 py-2.5 text-left",
-                disabled
-                  ? "cursor-default"
-                  : "cursor-pointer hover:bg-foreground/3",
-                disabled && !skill.alreadyHere && "opacity-65",
-              )}
-            >
-              <Checkbox
-                id={checkboxId}
-                checked={checked}
-                disabled={disabled}
-                className="mt-0.5 shrink-0"
-                aria-label={skill.name}
-                onCheckedChange={() => onTicked(toggled(ticked, skill.name))}
-              />
-              <FoundSkillWords skill={skill} />
-            </label>
+            <li key={name}>
+              <PressableRow pressable={comes(skill) && !disabled}>
+                <SkillWords name={name} description={description} dim={!on} />
+                {whyNot === null ? (
+                  <Switch
+                    aria-label={name}
+                    checked={on}
+                    disabled={disabled}
+                    onCheckedChange={() => onOff(toggled(off, name))}
+                  />
+                ) : (
+                  <Note>{whyNot}</Note>
+                )}
+              </PressableRow>
+            </li>
           );
         })}
-        <UnreadableSkills unreadable={props.unreadable} />
-      </div>
-    </div>
+      </ul>
+    </>
   );
 }
 
-/** Why each skill that can't be read can't, a line each. */
-function UnreadableSkills(props: {
-  readonly unreadable: readonly UnreadableSkill[];
-}): ReactNode {
-  return props.unreadable.map(({ file, message }) => (
-    <p
-      key={file}
-      className="px-3 py-2.5 text-ui-xs text-muted-foreground wrap-anywhere"
-    >
-      {message}
-    </p>
-  ));
-}
-
-/** Ticks as many skills as one import takes, or none once some are. */
-function SelectAll(props: {
-  readonly tickedCount: number;
-  readonly tickableCount: number;
-  /** Each of them is in the environment, so all are ticked and none can be. */
-  readonly allHere: boolean;
+/** A tick for each skill, which copies it. */
+function SkillsToImport(props: {
+  readonly skills: readonly FoundSkill[];
+  readonly picked: ReadonlySet<string>;
   readonly disabled: boolean;
-  readonly onChange: (all: boolean) => void;
+  readonly onPicked: (picked: ReadonlySet<string>) => void;
 }): ReactNode {
-  const { tickedCount, tickableCount } = props;
-  const anyTicked = tickedCount > 0;
-  const label = anyTicked ? "Clear selection" : "Select all";
+  const { skills, picked, onPicked } = props;
+  const coming = skills.filter(comes);
+  const full = importIsFull(skills, picked);
+  const all = coming.slice(0, MAX_IMPORT_SELECTION);
   return (
-    <TooltipWrapper
-      label={label}
-      side="top"
-      sideOffset={undefined}
-      align="start"
-    >
-      {/* The tooltip's own state would take the place of the box's, which draws its fill. */}
-      <span className="flex shrink-0">
+    <>
+      <label className={cn(HEADING, "cursor-pointer")}>
         <Checkbox
+          aria-label="Pick all"
           checked={
-            props.allHere || headerCheckboxState(tickableCount, tickedCount)
+            coming.length === 0 || headerCheckboxState(all.length, picked.size)
           }
-          disabled={props.disabled || tickableCount === 0}
-          aria-label={label}
-          onCheckedChange={() => props.onChange(!anyTicked)}
+          disabled={props.disabled || coming.length === 0}
+          onCheckedChange={() =>
+            onPicked(
+              new Set(
+                picked.size === all.length ? [] : all.map(({ name }) => name),
+              ),
+            )
+          }
         />
-      </span>
-    </TooltipWrapper>
+        <span role="status">{pickedWords(skills, picked.size)}</span>
+      </label>
+      <ul className={ROWS}>
+        {skills.map((skill) => {
+          const { name, description, whyNot } = skill;
+          const ticked = picked.has(name);
+          const locked = !comes(skill) || (full && !ticked);
+          return (
+            <li key={name}>
+              <PressableRow pressable={!locked && !props.disabled}>
+                <Checkbox
+                  aria-label={name}
+                  checked={ticked || whyNot === "Already here"}
+                  disabled={locked || props.disabled}
+                  onCheckedChange={() => onPicked(toggled(picked, name))}
+                />
+                <SkillWords name={name} description={description} dim={false} />
+                {whyNot === null ? null : <Note>{whyNot}</Note>}
+              </PressableRow>
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
-function FoundSkillWords(props: {
-  readonly skill: ScannedRepositorySkill;
+/** How many are picked, and before that how many there are to pick from. */
+function pickedWords(skills: readonly FoundSkill[], picked: number): string {
+  const coming = skills.filter(comes).length;
+  const here = skills.filter(({ whyNot }) => whyNot === "Already here").length;
+  if (here === skills.length) return "All its skills are here";
+  if (coming === 0) return "None of its skills can be added";
+  const words = [
+    here === 0 ? null : `${String(here)} of ${String(skills.length)} here`,
+    picked === 0 ? null : `${String(picked)} picked`,
+  ].filter((part) => part !== null);
+  return words.length === 0
+    ? `Pick from ${skillCount(coming)}`
+    : words.join(" · ");
+}
+
+/** A skill's line, on which a press anywhere is one on its control. */
+function PressableRow(props: {
+  readonly pressable: boolean;
+  readonly children: ReactNode;
 }): ReactNode {
-  const { skill } = props;
-  let whyNot: string | null = null;
-  if (skill.alreadyHere) whyNot = "Already here";
-  else if (skill.reserved) whyNot = "Reserved name";
   return (
-    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-      <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <span className="font-mono text-ui-sm font-medium wrap-anywhere">
-          {skill.name}
-        </span>
-        {whyNot === null ? null : (
-          <Badge variant="muted" size="xs">
-            {whyNot}
-          </Badge>
+    // The control inside has the skill's name.
+    // eslint-disable-next-line jsx-a11y/label-has-associated-control
+    <label
+      className={cn(
+        ROW,
+        props.pressable && "cursor-pointer hover:bg-foreground/5",
+      )}
+    >
+      {props.children}
+    </label>
+  );
+}
+
+function SkillWords(props: {
+  readonly name: string;
+  readonly description: string;
+  readonly dim: boolean;
+}): ReactNode {
+  return (
+    <span className="flex min-w-0 flex-1 flex-col">
+      <span
+        className={cn(
+          "truncate font-medium",
+          props.dim && "text-muted-foreground",
         )}
+      >
+        {props.name}
       </span>
-      <span className="line-clamp-2 text-ui-xs text-muted-foreground wrap-anywhere">
-        {skill.description}
+      <span className="truncate text-ui-xs text-muted-foreground">
+        {props.description}
       </span>
+    </span>
+  );
+}
+
+function Note(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <span className="shrink-0 text-ui-xs text-muted-foreground">
+      {props.children}
     </span>
   );
 }

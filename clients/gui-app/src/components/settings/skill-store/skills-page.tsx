@@ -300,6 +300,8 @@ export function SkillsPage(props: {
               onShowSkills={(sources) =>
                 showList({ ...NO_TICKS, source: new Set(sources) })
               }
+              canAdd={canAdd}
+              onAdd={() => addSkill.openAddSkill(null)}
             />
           </TabsContent>
           <TabsContent value="installed">

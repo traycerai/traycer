@@ -166,13 +166,13 @@ export function sourceValue(
     : { key, label: row.source.label, mark: { kind: "repository" } };
 }
 
-const MADE_HERE: ColumnValue = {
+export const MADE_HERE: ColumnValue = {
   key: "here",
   label: "Made here",
   mark: { kind: "made_here" },
 };
 
-const TRAYCER: ColumnValue = {
+export const TRAYCER: ColumnValue = {
   key: TRAYCER_SOURCE,
   label: "Traycer",
   mark: { kind: "traycer" },

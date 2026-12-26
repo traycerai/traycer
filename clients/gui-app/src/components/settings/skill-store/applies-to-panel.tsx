@@ -17,6 +17,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { SelectTrigger } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
@@ -45,6 +46,7 @@ import {
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
+import { WORD_BOX } from "./choice-select";
 import { placeValue } from "./skill-table-model";
 import { SkillValueMark } from "./skill-value-mark";
 import { unavailableAria } from "./unavailable-aria";
@@ -57,8 +59,8 @@ const NEXT_PAGE_MARGIN_PX = 36;
 
 /**
  * "Who gets it" as a button with its words, opening the panel that changes
- * it: in an opened skill's header, after "Who gets it" in muted words, and as
- * a field of Add skill, named by the field's label. The caller holds whether
+ * it: in an opened skill's header, after "Who gets it" in muted words, and for
+ * skills not here yet as a field or a word of a sentence, named by its label. The caller holds whether
  * it is open. The panel starts from `appliesTo`. `appliesNow` is where the
  * skill applies now, from which the panel says who loses it; null for a
  * skill not added yet, which nobody has. `trigger` names the button, where a
@@ -75,7 +77,13 @@ export function AppliesToPopover({
   readonly environment: SkillsPickEnvironment;
   readonly appliesTo: AppliesTo;
   readonly appliesNow: AppliesTo | null;
-  readonly place: "header" | { readonly labelledBy: string };
+  readonly place:
+    | "header"
+    | {
+        readonly labelledBy: string;
+        /** A `field` of a form, or a `word` of running text. */
+        readonly look: "field" | "word";
+      };
   readonly trigger: RefObject<HTMLButtonElement | null> | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -88,13 +96,35 @@ export function AppliesToPopover({
   const { place } = props;
   const places = placesOf(props.appliesTo);
   const words = reachWords(places, props.environment.name);
-  const off = props.disabled || props.unavailable !== null;
+  const isOff = props.disabled || props.unavailable !== null;
+  const off = {
+    "aria-disabled": isOff || undefined,
+    ...unavailableAria(props.unavailable),
+  };
+  const picked = (
+    <>
+      {places[0].kind === "bot" ? (
+        <PlaceMark environment={props.environment} place={places[0]} />
+      ) : null}
+      <span id={wordsId} className="min-w-0 truncate">
+        {words.text}
+      </span>
+    </>
+  );
   return (
-    <span className="flex max-w-full min-w-0 items-center gap-1.5">
+    <span
+      className={cn(
+        "max-w-full min-w-0 items-center gap-1.5",
+        place !== "header" && place.look === "word"
+          ? cn("inline-flex", WORD_BOX)
+          : "flex",
+        place !== "header" && place.look === "field" && "w-full",
+      )}
+    >
       <Popover
         open={props.unavailable === null && props.open}
         onOpenChange={(open) => {
-          if (!open || !off) props.onOpenChange(open);
+          if (!open || !isOff) props.onOpenChange(open);
         }}
       >
         <TooltipWrapper
@@ -103,39 +133,41 @@ export function AppliesToPopover({
           sideOffset={undefined}
           align="start"
         >
-          <PopoverTrigger asChild>
-            <Button
-              ref={trigger}
-              type="button"
-              variant="outline"
-              size={place === "header" ? "xs" : "sm"}
-              aria-disabled={off || undefined}
-              {...unavailableAria(props.unavailable)}
-              aria-labelledby={
-                place === "header"
-                  ? undefined
-                  : `${place.labelledBy} ${wordsId}`
-              }
-              className="max-w-full min-w-0 shrink aria-disabled:opacity-50"
-            >
-              {place === "header" ? (
+          {place === "header" ? (
+            <PopoverTrigger asChild>
+              <Button
+                ref={trigger}
+                type="button"
+                variant="outline"
+                size="xs"
+                {...off}
+                className="max-w-full min-w-0 shrink aria-disabled:opacity-50"
+              >
                 <span className="font-normal text-muted-foreground">
                   {WHO_GETS_IT}
                 </span>
-              ) : null}
-              {places[0].kind === "bot" ? (
-                <PlaceMark environment={props.environment} place={places[0]} />
-              ) : null}
-              <span id={wordsId} className="min-w-0 truncate">
-                {words.text}
+                {picked}
+                <ChevronDown
+                  aria-hidden
+                  data-icon="inline-end"
+                  className="text-muted-foreground"
+                />
+              </Button>
+            </PopoverTrigger>
+          ) : (
+            <SelectTrigger
+              ref={trigger}
+              popup="dialog"
+              size="sm"
+              variant={place.look}
+              aria-labelledby={`${place.labelledBy} ${wordsId}`}
+              {...off}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {picked}
               </span>
-              <ChevronDown
-                aria-hidden
-                data-icon="inline-end"
-                className="text-muted-foreground"
-              />
-            </Button>
-          </PopoverTrigger>
+            </SelectTrigger>
+          )}
         </TooltipWrapper>
         <PopoverContent
           align="start"
@@ -156,12 +188,16 @@ export function AppliesToPopover({
   );
 }
 
-/** "Who gets it" of a skill not added yet, in Add skill, beside its name `labelledBy`. */
+/** "Who gets it" of skills not here yet: in Add skill, and in Sources for those a repository adds later. */
 export function NewSkillAppliesTo(props: {
   readonly environment: SkillsPickEnvironment;
+  readonly look: "field" | "word";
+  /** The id of its name. */
   readonly labelledBy: string;
   readonly appliesTo: AppliesTo;
   readonly disabled: boolean;
+  /** Why this person may not change it; null for one who may. */
+  readonly unavailable: string | null;
   readonly onApply: (appliesTo: AppliesTo) => void;
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -170,12 +206,12 @@ export function NewSkillAppliesTo(props: {
       environment={props.environment}
       appliesTo={props.appliesTo}
       appliesNow={null}
-      place={{ labelledBy: props.labelledBy }}
+      place={{ labelledBy: props.labelledBy, look: props.look }}
       trigger={null}
       open={open}
       onOpenChange={setOpen}
       disabled={props.disabled}
-      unavailable={null}
+      unavailable={props.unavailable}
       pending={false}
       onApply={(appliesTo) => {
         setOpen(false);
