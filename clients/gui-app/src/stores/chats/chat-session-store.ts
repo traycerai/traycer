@@ -5265,6 +5265,10 @@ function buildChatSessionStore(
   // event itself: a wobble that reconnects cancels nothing by itself.
   let connectionEpoch = 0;
   const poolSessionId = options.poolRead === undefined ? null : uuidv4();
+  // A checked window can change under an open connection. Count accepted
+  // index changes, including hidden-only ones. A reindex can reuse revision
+  // zero, while range hydration and silent same-head rebuilds change nothing.
+  let poolWindowGeneration = 0;
   const expectedPoolOwner = options.poolRead?.expectedOwnerUserId ?? null;
   /**
    * Whether {@link store} has been ASSIGNED - false for the whole of the
@@ -12531,7 +12535,9 @@ function buildChatSessionStore(
       provenance: Partial<
         Pick<
           ChatSessionState,
-          "transcriptHydrationSequence" | "transcriptDerived"
+          | "transcriptHydrationSequence"
+          | "transcriptDerived"
+          | "poolSnapshotSubscriptionId"
         >
       > | null,
     ): void => {
@@ -13556,7 +13562,12 @@ function buildChatSessionStore(
      */
     const publishPlacedRows = (
       window: TranscriptWindow,
-      provenance: Pick<ChatSessionState, "transcriptDerived"> | null,
+      provenance: Partial<
+        Pick<
+          ChatSessionState,
+          "transcriptDerived" | "poolSnapshotSubscriptionId"
+        >
+      > | null,
     ): void => {
       const deferred = deferredWindowedSnapshot;
       if (deferred === null || window.invalidated || !isTailHydrated(window)) {
@@ -15157,6 +15168,26 @@ function buildChatSessionStore(
       return false;
     }
 
+    function advancePoolWindow(
+      before: TranscriptWindow,
+      after: TranscriptWindow,
+    ): boolean {
+      if (
+        poolSessionId === null ||
+        get().poolSnapshotSubscriptionId === null ||
+        (before.epoch === after.epoch &&
+          before.indexRevision === after.indexRevision &&
+          before.invalidated === after.invalidated)
+      )
+        return false;
+      poolWindowGeneration += 1;
+      return true;
+    }
+
+    function poolWindowId(): string {
+      return `${poolSessionId}:${connectionEpoch}:${poolWindowGeneration}`;
+    }
+
     function acceptedWindowedSnapshotState(
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
       accepted: boolean,
@@ -15166,7 +15197,7 @@ function buildChatSessionStore(
         codexGoal: snapshot.codexGoal ?? null,
         ...(poolSessionId !== null
           ? {
-              poolSnapshotSubscriptionId: `${poolSessionId}:${connectionEpoch}`,
+              poolSnapshotSubscriptionId: poolWindowId(),
             }
           : {}),
       };
@@ -15445,6 +15476,7 @@ function buildChatSessionStore(
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
         const snapshotAccepted = seated !== windowBeforeSnapshot;
+        if (snapshotAccepted) advancePoolWindow(windowBeforeSnapshot, seated);
         const proof = noteAcceptedWindowedSnapshot(
           frame.snapshot,
           snapshotAccepted,
@@ -15800,10 +15832,13 @@ function buildChatSessionStore(
         }
         setObservedInterviewEpoch(window.epoch);
         const derived = window === beforeFold ? undefined : frame.derived;
-        publishPlacedRows(
-          window,
-          derived === undefined ? null : { transcriptDerived: derived },
-        );
+        const changedPoolWindow = advancePoolWindow(beforeFold, window);
+        publishPlacedRows(window, {
+          ...(derived === undefined ? {} : { transcriptDerived: derived }),
+          ...(changedPoolWindow
+            ? { poolSnapshotSubscriptionId: poolWindowId() }
+            : {}),
+        });
         seatHeldAnswers();
         // Covers the `reindexed` case too: `requestPlannedHydration` sends a
         // `resnapshot` rather than a range when the window is invalidated.

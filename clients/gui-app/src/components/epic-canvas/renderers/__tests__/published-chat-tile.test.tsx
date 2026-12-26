@@ -2044,10 +2044,11 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
   });
 
-  it("shows no host banner for a sandbox that is awake but cannot be reached; its footer says so", () => {
+  it("shows no host banner for a sandbox that is awake but cannot be reached; its footer says so, under a box that waits for it", () => {
     sandboxSurface.state = {
       kind: "unreachable",
       sandbox: ROW,
+      configuration: { kind: "personal" },
       lastSeenAt: null,
     };
     signInAsOwner();
@@ -2055,6 +2056,10 @@ describe("PublishedChatTile - the sandbox's own state", () => {
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
     expect(screen.getByText(/running, but Traycer can’t connect/)).toBeTruthy();
+    expect(chatTileSessionViewCalls.at(-1)?.restingSandbox).toMatchObject({
+      kind: "waiting",
+      until: "connected",
+    });
   });
 });
 
@@ -2237,10 +2242,16 @@ describe("PublishedChatTile - a sandbox chat's state, by precedence", () => {
   });
 
   it.each([
-    ["suspended", "e2e-sbx-p1 is suspended"],
-    ["stopped", "e2e-sbx-p1 is stopped"],
+    [
+      "suspended",
+      "e2e-sbx-p1 is suspended. Checking whose credits it uses before it can resume.",
+    ],
+    [
+      "stopped",
+      "e2e-sbx-p1 is stopped. Checking whose credits it uses before it can start.",
+    ],
   ] as const)(
-    "says a listed %s team sandbox's state alone, read-only with no wake, before its configuration resolves",
+    "says a listed %s team sandbox's state and what its wake waits for, with no box, before its configuration resolves",
     (state, line) => {
       sandboxSurface.sources = {
         taskHosts: { kind: "none" },

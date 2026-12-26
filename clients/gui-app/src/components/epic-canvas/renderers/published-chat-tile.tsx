@@ -93,7 +93,7 @@ import {
 import {
   ChatDeadTileBannerContainer,
   ChatTileSessionView,
-  SandboxEndActions,
+  SandboxLineActions,
 } from "./chat-tile";
 import { chatSandboxStateLine } from "./chat-sandbox-state-line";
 import {
@@ -427,7 +427,7 @@ function copyReadOnlyNotice(
   return copyNotice;
 }
 
-/** The copy's sandbox state line, with an ended or failed sandbox's actions. */
+/** The copy's sandbox state line, with the chat's own actions. */
 function PublishedSandboxStateLine(props: {
   readonly node: PublishedChatTileRef;
   readonly epicId: string;
@@ -438,7 +438,7 @@ function PublishedSandboxStateLine(props: {
 }): ReactNode {
   const line = chatSandboxStateLine(
     props.owner.sandbox.line,
-    <SandboxEndActions
+    <SandboxLineActions
       chat={{
         epicId: props.epicId,
         tabId: props.tabId,

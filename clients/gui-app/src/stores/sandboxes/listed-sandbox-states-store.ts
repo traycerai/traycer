@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 
 type SandboxState = SandboxSummary["state"];
@@ -41,3 +42,35 @@ export function forgetListedSandboxStates(): void {
 }
 
 clearOnAccountChange(forgetListedSandboxStates);
+
+interface EndedSandboxes {
+  readonly hostIds: ReadonlySet<string>;
+}
+
+/**
+ * The sandboxes a task's hosts say are destroyed, by host id. The end is
+ * permanent, and the sandbox list drops them.
+ */
+export const useEndedSandboxesStore = create<EndedSandboxes>(() => ({
+  hostIds: new Set(),
+}));
+
+/** Takes in the ends a task's hosts answer with. */
+export function recordEndedSandboxes(
+  hosts: readonly Pick<TaskHostRow, "hostId" | "sandboxEnd">[],
+): void {
+  const { hostIds } = useEndedSandboxesStore.getState();
+  const ended = hosts
+    .filter((host) => host.sandboxEnd !== null && !hostIds.has(host.hostId))
+    .map((host) => host.hostId);
+  if (ended.length === 0) return;
+  useEndedSandboxesStore.setState({
+    hostIds: new Set([...hostIds, ...ended]),
+  });
+}
+
+export function forgetEndedSandboxes(): void {
+  useEndedSandboxesStore.setState({ hostIds: new Set() });
+}
+
+clearOnAccountChange(forgetEndedSandboxes);

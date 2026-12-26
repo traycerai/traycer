@@ -63,6 +63,7 @@ function renderRow(folders: ReadonlyArray<LiveChatFolder>): HTMLElement {
         <LastKnownWorkspace
           hostId={mockLocalHostEntry.hostId}
           folders={folders}
+          hostPicker={null}
         />
       </TooltipProvider>
     </QueryClientProvider>,

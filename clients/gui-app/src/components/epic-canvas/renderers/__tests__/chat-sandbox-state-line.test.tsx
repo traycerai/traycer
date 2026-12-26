@@ -21,7 +21,10 @@ import {
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
-import { resolveChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import {
+  resolveChatSandbox,
+  type ChatSandboxState,
+} from "@/lib/sandboxes/chat-sandbox-state";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -203,6 +206,56 @@ async function openDestroyDialog(
     name: `Destroy ${summary.displayName}?`,
   });
 }
+
+describe("the chat's own actions beside a sandbox line", () => {
+  const VIEWER = {
+    reachable: false,
+    ownedByViewer: true,
+    environmentOwned: false,
+    startAsked: false,
+  } as const;
+  const lineOf = (state: ChatSandboxState) =>
+    chatSandboxStateLine(
+      resolveChatSandbox(state, VIEWER).line,
+      <button type="button">Change host</button>,
+    );
+
+  it.each([
+    ["suspended", "Checking whose credits it uses before it can resume."],
+    ["stopped", "Checking whose credits it uses before it can start."],
+  ] as const)(
+    "rides with a %s sandbox whose payer is not known yet, which says what it waits for",
+    (state, waitsFor) => {
+      const line = lineOf({
+        kind: "resting",
+        sandbox: sandboxSummaryFixture({ displayName: "build-box", state }),
+        configuration: null,
+      });
+
+      expect(line?.line).toBe(`build-box is ${state}. ${waitsFor}`);
+      render(<>{line?.actions}</>);
+      expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
+    },
+  );
+
+  it("rides with a sandbox whose state is not known", () => {
+    render(<>{lineOf({ kind: "pending", name: "build-box" })?.actions}</>);
+
+    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
+  });
+
+  it("stays out while the sandbox moves by itself", () => {
+    const line = lineOf({
+      kind: "moving",
+      sandbox: sandboxSummaryFixture({ state: "resuming" }),
+      state: "resuming",
+      configuration: null,
+    });
+
+    expect(line).not.toBeNull();
+    expect(line?.actions).toBeNull();
+  });
+});
 
 describe("a failed sandbox's chat actions", () => {
   it("allows a personal environment id only after the environment list identifies it as Personal", async () => {
