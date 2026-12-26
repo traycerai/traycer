@@ -13,6 +13,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_ARTIFACT,
@@ -31,6 +32,8 @@ import {
 } from "./chat-tile-evicted-send-pane-visibility-state";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { HeaderCallControl } from "@/components/layout/voice/header-call-control";
+import { LayoutFormHostContext } from "@/components/layout-editor/inspector/layout-form-host";
+import { SurfaceSection } from "@/components/layout-editor/inspector/surface-section";
 import { captureScreenSnapshot } from "@/components/layout/shell/screen-snapshot";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
@@ -40,8 +43,10 @@ import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutSnapshot,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import {
@@ -235,10 +240,42 @@ function reconnectChat(): void {
   emitChatSnapshot(callbacks, "owner", []);
 }
 
-function setCallShown(shown: "shown" | "hidden"): void {
+function ComposerRows(): ReactNode {
+  const snapshot = useLayoutSnapshot();
+  return (
+    <LayoutFormHostContext value="inspector">
+      <SurfaceSection
+        surface="composer"
+        snapshot={snapshot}
+        openRows={[]}
+        onToggleRow={() => {}}
+        onSelectRow={null}
+        selectedRow={null}
+      />
+    </LayoutFormHostContext>
+  );
+}
+
+/** The layout editor's Composer rows, in a session, beside the mounted tile. */
+function openEditor(): void {
   act(() => {
-    useLayoutStore.getState().setRegionValues("call", { shown });
+    useLayoutEditorStore.getState().beginSession({
+      entry: "keyboard",
+      source: "direct_ui",
+      startedAt: 0,
+      origin: { kind: "tab" },
+    });
   });
+  render(
+    <TooltipProvider>
+      <ComposerRows />
+    </TooltipProvider>,
+  );
+}
+
+function pressCallDisplay(label: "Shown" | "Hidden"): void {
+  const control = screen.getByRole("radiogroup", { name: "Call display" });
+  fireEvent.click(within(control).getByRole("radio", { name: label }));
 }
 
 /** The button the person reaches just before Send. */
@@ -264,6 +301,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  act(() => useLayoutEditorStore.getState().endSession());
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   cleanUpQueueEditTileTest();
   taskRecords.teardown();
@@ -345,16 +383,17 @@ describe("Call beside Send", () => {
     { layoutName: "a desktop", phone: false },
     { layoutName: "a phone", phone: true },
   ])(
-    "leaves a bot's box on $layoutName while hidden, and returns directly before Send",
+    "leaves a bot's box on $layoutName when the editor hides it, and returns directly before Send",
     async ({ phone }) => {
       layout.phone = phone;
       await openTile("bot");
       await waitFor(() => expect(callButton()).not.toBeNull());
+      openEditor();
 
-      setCallShown("hidden");
+      pressCallDisplay("Hidden");
       expect(callButton()).toBeNull();
 
-      setCallShown("shown");
+      pressCallDisplay("Shown");
       expect(callButton()).not.toBeNull();
       expect(buttonBeforeSend()).toBe(callButton());
       // The phone's row is in a fixed order and wraps no item.
@@ -412,7 +451,8 @@ describe("The call bar", () => {
     dial(TARGET);
     connect();
 
-    setCallShown("hidden");
+    openEditor();
+    pressCallDisplay("Hidden");
     expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
     fireEvent.click(screen.getByTestId("composer-call-end"));
 
