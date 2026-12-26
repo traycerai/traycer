@@ -520,6 +520,7 @@ interface PlacementTarget {
 }
 
 export interface BodyReplayBlocks {
+  readonly keepAuthoredRanges?: boolean;
   readonly protectRetype?: boolean;
   readonly previous: BodyBlockTargets;
   readonly translated: Map<string, BodyBlockTarget>;
@@ -1335,11 +1336,11 @@ export class OwedBodyWork {
   holdPlaced(arrived: ArrivedEdits): void {
     for (const { writes } of this.bindings.values())
       for (const { placedIn, proof } of writes)
-        arrived.hold({ sourceDocGuid: placedIn }, () => proof);
+        arrived.holdPlacing(placedIn, () => proof);
     const noted = [...this.notedEarlier()];
     for (const { held, places } of noted)
       for (const place of places)
-        arrived.hold({ sourceDocGuid: place.docGuid }, () =>
+        arrived.holdPlacing(place.docGuid, () =>
           readBodyBatchProof(placedBytes(place, held.update)),
         );
     this.own.holdPlacedHolds(arrived);

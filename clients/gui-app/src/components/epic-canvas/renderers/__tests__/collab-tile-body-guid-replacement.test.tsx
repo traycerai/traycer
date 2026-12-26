@@ -343,7 +343,9 @@ function createGuidReplacementRig(): GuidReplacementRig {
     bodyCallbacks = callbacks;
     bodyCallbackHistory.push(callbacks);
     return {
-      applyUpdate: (docGuid, update) => bodyWrites.push({ docGuid, update }),
+      applyUpdate: (docGuid, update) => {
+        bodyWrites.push({ docGuid, update });
+      },
       awareness: () => undefined,
       close: () => undefined,
     };
