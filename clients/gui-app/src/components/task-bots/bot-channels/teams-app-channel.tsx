@@ -35,8 +35,6 @@ interface TeamsAppChannelProps {
   readonly menu: ChannelRowMenu | null;
   /** The bot's app may be changed or taken away. */
   readonly canEdit: boolean;
-  /** The bot's computer is gone, so its app can only be taken away. */
-  readonly removalsOnly: boolean;
   /** The editor is saving. */
   readonly disabled: boolean;
 }
@@ -263,7 +261,7 @@ function TeamsMenu(
       disabled: false,
       onSelect: () => copy(handle),
     },
-    ...(props.removalsOnly || teams.appStays
+    ...(teams.removalsOnly || teams.appStays
       ? []
       : [
           {
@@ -275,7 +273,7 @@ function TeamsMenu(
             onSelect: () => teams.openPanel("change"),
           },
         ]),
-    ...(props.removalsOnly || app.access === "full" || addUrl === null
+    ...(teams.removalsOnly || app.access === "full" || addUrl === null
       ? []
       : [
           {

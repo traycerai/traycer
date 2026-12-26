@@ -96,7 +96,7 @@ import type { GithubInChannels } from "./github/use-github-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
 import { useAskedSlackAdd } from "./use-asked-slack-add";
 import type { SlackRow } from "./use-slack-row";
-import { teamsRowShown, useTeamsRow } from "./use-teams-row";
+import { teamsRowShown, useTeamsAppReach, useTeamsRow } from "./use-teams-row";
 import {
   settleBotTeamsList,
   useBotSettingsDialogStore,
@@ -829,6 +829,7 @@ function beforeMenuPress(
 
 /** One service's listening panel is open at a time. */
 function useChatListening(args: {
+  readonly makerMissing: boolean;
   readonly form: BotChannelsForm;
   readonly mentions: BotMentionsForm;
   readonly disabled: boolean;
@@ -859,7 +860,9 @@ function useChatListening(args: {
     installKey: null,
     mentionsOnly: false,
     first: true,
-    connected: teamsAppInTeams(teamsApp, form.teamsApp.pending),
+    // Listing channels needs a bot token, which the missing maker cannot issue.
+    connected:
+      !args.makerMissing && teamsAppInTeams(teamsApp, form.teamsApp.pending),
     teams: teamsApp?.state === "connected" ? addedTeams(teamsApp).length : null,
     disabled,
     locked,
@@ -968,7 +971,9 @@ function ChannelList(props: ChannelListProps): ReactNode {
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
+  const reach = useTeamsAppReach(form.teamsApp);
   const chatListening = useChatListening({
+    makerMissing: reach.makerMissing,
     form,
     mentions,
     disabled: props.disabled,
@@ -981,6 +986,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     if (listsTeams) settleBotTeamsList();
   }, [listsTeams]);
   const teams = useTeamsRow({
+    reach,
     teamsApp: form.teamsApp,
     bot: form.bot,
     named: form.named,
@@ -1314,7 +1320,6 @@ function ChannelList(props: ChannelListProps): ReactNode {
             teams.closePanel();
           })}
           canEdit={form.canEdit}
-          removalsOnly={sandboxRemoved}
           disabled={props.disabled}
         />
       ),
