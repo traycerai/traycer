@@ -6,7 +6,6 @@ import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
   baseMove,
-  INPUTS,
   MOVE_ID,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -14,8 +13,6 @@ import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-stor
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
-  loading: false,
-  personalAvailable: true,
   declineGate: null as Promise<void> | null,
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -47,18 +44,6 @@ vi.mock("@/hooks/environment/use-environment-list-query", () => ({
           effectiveRole: "admin",
           label: "Acme Platform",
         },
-        ...(harness.personalAvailable
-          ? [
-              {
-                environmentId: "env-personal",
-                ownerKind: "user",
-                kind: "personal",
-                ownerId: "user-me",
-                effectiveRole: "owner",
-                label: "Personal",
-              },
-            ]
-          : []),
       ],
     },
   }),
@@ -86,22 +71,6 @@ vi.mock("@/hooks/environment/use-environment-members-list", () => ({
     ],
   }),
 }));
-vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
-  useTaskMoveReads: () => ({
-    inputs: {
-      ...INPUTS,
-      direction: "team-to-person",
-      environmentId: "env-personal",
-      preview: harness.loading ? null : INPUTS.preview,
-    },
-    loading: harness.loading,
-    recheckingSources: false,
-    failed: false,
-    outsideOwner: false,
-    refreshDestinationSetup: vi.fn(),
-  }),
-}));
-
 const { TaskMoveDialogHost } = await import("../task-move-dialog");
 function request(): TaskMove {
   return baseMove({
@@ -131,8 +100,6 @@ function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
     .filter((call) => call.op === op);
 }
 beforeEach(() => {
-  harness.loading = false;
-  harness.personalAvailable = true;
   harness.declineGate = null;
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
@@ -147,8 +114,6 @@ beforeEach(() => {
         move: request(),
         startsAllowed: true,
       });
-    if (call.op === "preview")
-      return Promise.resolve({ kind: "preview", preview: INPUTS.preview });
     if (call.op === "decline" && harness.declineGate !== null)
       return harness.declineGate.then(() => ({
         kind: "move",
@@ -178,7 +143,6 @@ describe("legacy task move requests", () => {
   });
 
   it("declines an outstanding request without waiting for a computer", async () => {
-    harness.loading = true;
     const user = userEvent.setup();
     mountAccept();
     const decline = await screen.findByRole("button", { name: "Decline" });

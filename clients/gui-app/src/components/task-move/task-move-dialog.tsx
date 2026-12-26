@@ -405,7 +405,7 @@ function TaskMoveOverviewDialog(props: {
   );
   const [moveId] = useState(() => crypto.randomUUID());
 
-  const reads = useTaskMoveReads(target, false);
+  const reads = useTaskMoveReads(target);
   const baseInputs = reads.inputs;
   const draftPlan = buildMoveOverview(baseInputs, choices).draftPlan;
   const previewQuery = useTaskMovePreviewQuery(target.taskId, draftPlan);
