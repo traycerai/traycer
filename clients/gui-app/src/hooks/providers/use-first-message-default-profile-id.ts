@@ -2,6 +2,10 @@ import type { RefetchOptions } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { negotiatedVersionMeetsRequirement } from "@traycer-clients/shared/host-transport/host-messenger";
 import { providersListV1023 } from "@traycer/protocol/host/registry";
+import {
+  removedProfilesForProvider,
+  resolvedProfileRow,
+} from "@/components/providers/provider-profile-model";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
@@ -17,20 +21,11 @@ const ONLY_PROVIDER_REQUIREMENT = {
   version: providersListV1023.schemaVersion,
 };
 
-/**
- * Ask alongside the catalog at handoff. Only the account decision can use
- * this answer. The caller still decides when launch is ready to start the
- * message's wait, using the full list and the catalog as before.
- */
-export function useFirstMessageDefaultProfileId(
-  input: DeferredDefaultProfileInput & {
-    readonly client: HostClient<HostRpcRegistry> | null;
-  },
-): DeferredDefaultProfileResult & {
-  readonly refetchScopedProvider:
-    | ((options: RefetchOptions) => Promise<unknown>)
-    | null;
-} {
+interface FirstMessageAccountInput extends DeferredDefaultProfileInput {
+  readonly client: HostClient<HostRpcRegistry> | null;
+}
+
+function useScopedProvider(input: FirstMessageAccountInput) {
   const { client, hostId, requestId, harnessId, providers } = input;
   const version = useHostMethodSchemaVersion(hostId, "providers.list");
   const onlyProvider =
@@ -63,17 +58,45 @@ export function useFirstMessageDefaultProfileId(
     },
   });
   // A missing row in a partial answer says nothing about the carried account.
-  const matched =
-    scoped.isEnabled &&
-    scoped.data?.providers.some((row) => row.providerId === onlyProvider);
+  const provider = scoped.isEnabled
+    ? scoped.data?.providers.find((row) => row.providerId === onlyProvider)
+    : undefined;
+  return { provider, scoped };
+}
+
+/**
+ * Ask alongside the catalog at handoff. Only the account decision can use
+ * this answer. The caller still decides when launch is ready to start the
+ * message's wait, using the full list and the catalog as before.
+ */
+export function useFirstMessageDefaultProfileId(
+  input: FirstMessageAccountInput,
+): DeferredDefaultProfileResult & {
+  readonly refetchScopedProvider:
+    | ((options: RefetchOptions) => Promise<unknown>)
+    | null;
+} {
+  const { provider, scoped } = useScopedProvider(input);
   const account = useDeferredDefaultProfileId({
     ...input,
-    providers: matched ? scoped.data : providers,
-    providerUpdatedAt: matched ? scoped.dataUpdatedAt : input.providerUpdatedAt,
+    providers: provider === undefined ? input.providers : scoped.data,
+    providerUpdatedAt:
+      provider === undefined ? input.providerUpdatedAt : scoped.dataUpdatedAt,
   });
+  // The composer's eligibility gate observes the full list. Until it arrives,
+  // a scoped answer must not release a disabled login, even after the timeout.
+  const disabled =
+    input.active &&
+    provider !== undefined &&
+    resolvedProfileRow(
+      provider.profiles,
+      removedProfilesForProvider(scoped.data, provider.providerId),
+      account.profileId,
+    )?.enabled === false;
+  const waiting = account.waiting || disabled;
   return {
-    ...account,
-    refetchScopedProvider:
-      account.waiting && scoped.isEnabled ? scoped.refetch : null,
+    profileId: account.profileId,
+    waiting,
+    refetchScopedProvider: waiting && scoped.isEnabled ? scoped.refetch : null,
   };
 }
