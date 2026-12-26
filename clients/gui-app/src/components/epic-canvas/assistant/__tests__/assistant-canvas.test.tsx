@@ -29,6 +29,7 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -179,12 +180,29 @@ function FakeBody(props: {
   );
 }
 
-import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
+import {
+  RestoredCanvasGeometry,
+  TileCanvas,
+} from "@/components/epic-canvas/canvas/tile-canvas";
 
 const ONE_CHAT: EpicCanvasState = {
   root: pane("p-chat", [BOT_CHAT.instanceId]),
   activePaneId: "p-chat",
   tilesByInstanceId: { [BOT_CHAT.instanceId]: BOT_CHAT },
+  sizesByGroupId: {},
+};
+
+/** A saved pane for bots with a worker's chat in front of the bot's. */
+const WORKER_IN_FRONT: EpicCanvasState = {
+  root: {
+    ...pane("p-bots", [WORKER_CHAT.instanceId, BOT_CHAT.instanceId]),
+    role: "bots",
+  },
+  activePaneId: "p-bots",
+  tilesByInstanceId: {
+    [WORKER_CHAT.instanceId]: WORKER_CHAT,
+    [BOT_CHAT.instanceId]: BOT_CHAT,
+  },
   sizesByGroupId: {},
 };
 
@@ -209,18 +227,22 @@ function renderCanvas(epicId: string, canvas: EpicCanvasState): void {
   });
 }
 
-/** The canvas of a task whose records list `chats`. */
-function renderCanvasWithChats(
-  epicId: string,
-  canvas: EpicCanvasState,
-  chats: OpenEpicState["chats"],
-): void {
+function seedTask(epicId: string, canvas: EpicCanvasState): void {
   useEpicCanvasStore
     .getState()
     .seedEpic(epicId, { tabId: TAB_ID, name: "Task" }, []);
   useEpicCanvasStore.setState((state) => ({
     canvasByTabId: { ...state.canvasByTabId, [TAB_ID]: canvas },
   }));
+}
+
+/** The canvas of a task whose records list `chats`. */
+function renderCanvasWithChats(
+  epicId: string,
+  canvas: EpicCanvasState,
+  chats: OpenEpicState["chats"],
+): void {
+  seedTask(epicId, canvas);
   const opened = newEmptyEpicSessionForUser(epicId, TEST_HOST_ID, USER_ID);
   session = opened;
   opened.handle.store.setState({ chats });
@@ -348,45 +370,15 @@ describe("the assistant's canvas", () => {
     );
   });
 
-  it("draws the chat where the task keeps its bots, while its records name no bot", () => {
-    renderCanvasWithChats(
-      ASSISTANT_ID,
-      {
-        root: group("g-split", "horizontal", [
-          { ...pane("p-bots", [BOT_CHAT.instanceId]), role: "bots" },
-          pane("p-threads", [WORKER_CHAT.instanceId]),
-        ]),
-        activePaneId: "p-threads",
-        tilesByInstanceId: {
-          [BOT_CHAT.instanceId]: BOT_CHAT,
-          [WORKER_CHAT.instanceId]: WORKER_CHAT,
-        },
-        sizesByGroupId: {},
-      },
-      { allIds: [], byId: {} },
-    );
-
-    expect(screen.getByTestId(`body-${BOT_CHAT.id}`)).toBeTruthy();
-    expect(screen.queryByTestId(`body-${WORKER_CHAT.id}`)).toBeNull();
-  });
-
-  it("draws no chat of a layout without a pane for bots, until its records name the bot, then the bot's", () => {
-    renderCanvasWithChats(
-      ASSISTANT_ID,
-      {
-        root: pane("p-chat", [WORKER_CHAT.instanceId, BOT_CHAT.instanceId]),
-        activePaneId: "p-chat",
-        tilesByInstanceId: {
-          [WORKER_CHAT.instanceId]: WORKER_CHAT,
-          [BOT_CHAT.instanceId]: BOT_CHAT,
-        },
-        sizesByGroupId: {},
-      },
-      { allIds: [], byId: {} },
-    );
+  it("draws the skeleton, not the worker's chat in front, until its records name the bot, then the bot's chat", () => {
+    renderCanvasWithChats(ASSISTANT_ID, WORKER_IN_FRONT, {
+      allIds: [],
+      byId: {},
+    });
 
     expect(screen.queryByTestId(`body-${WORKER_CHAT.id}`)).toBeNull();
     expect(screen.queryByTestId(`body-${BOT_CHAT.id}`)).toBeNull();
+    expect(screen.getByTestId("canvas-skeleton")).toBeTruthy();
 
     act(() => {
       session?.handle.store.setState({
@@ -411,7 +403,52 @@ describe("the assistant's canvas", () => {
 
     expect(screen.getByTestId(`body-${BOT_CHAT.id}`)).toBeTruthy();
     expect(screen.queryByTestId(`body-${WORKER_CHAT.id}`)).toBeNull();
+    expect(screen.queryByTestId("canvas-skeleton")).toBeNull();
   });
+
+  it.each([
+    {
+      surface: "no chat surface",
+      task: "the assistant's task",
+      epicId: ASSISTANT_ID,
+      placed: [],
+    },
+    {
+      surface: "the worker's chat surface",
+      task: "an ordinary task",
+      epicId: ORDINARY_ID,
+      placed: [WORKER_CHAT.instanceId],
+    },
+  ])(
+    "places $surface for a worker's restored draft in $task, while its session is being established",
+    ({ epicId, placed }) => {
+      seedTask(epicId, WORKER_IN_FRONT);
+      render(
+        <SelectedRestoredChatDraftContext
+          value={{
+            tile: {
+              epicId,
+              chatId: WORKER_CHAT.id,
+              viewTabId: TAB_ID,
+              tileInstanceId: WORKER_CHAT.instanceId,
+            },
+            hostId: TEST_HOST_ID,
+            canRetain: () => true,
+            mayConfirm: () => true,
+            mayEdit: () => true,
+          }}
+        >
+          <RestoredCanvasGeometry epicId={epicId} tabId={TAB_ID} />
+        </SelectedRestoredChatDraftContext>,
+      );
+
+      expect(
+        screen
+          .queryAllByTestId("tile-surface-slot")
+          .map((slot) => slot.getAttribute("data-tile-instance-id")),
+      ).toEqual(placed);
+    },
+  );
 
   it("draws the bot's chat, not a terminal of the same id a saved layout holds before it", () => {
     const terminal: EpicCanvasTileRef = {

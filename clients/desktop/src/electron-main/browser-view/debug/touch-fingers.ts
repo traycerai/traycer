@@ -248,12 +248,14 @@ export class TouchFingers {
       points.some(({ id }) => id === kept)
     )
       this.stale = new Map(this.stale).set(this.page, kept);
-    // Without names, Chromium lifts them where it was told that they are.
+    // Without names, Chromium lifts them where it was told that they are; with
+    // two or more, it places higher ones by the lowest unless told nearer.
     const isMisplaced =
       type === "touchEnd" &&
       points.length === 0 &&
       scale !== 1 &&
-      fingers.some(({ place, told }) => !isNear(place, told));
+      (fingers.length > 1 ||
+        fingers.some(({ place, told }) => !isNear(place, told)));
     const places = fingers.map(({ place }) => place);
     let lifted = isMisplaced ? places : points;
     // Chromium places those that stay by the finger that leaves, as far from it as
@@ -399,12 +401,25 @@ export class TouchFingers {
       return points.map((point) => before.get(point.id)?.told ?? point);
     }
     const places = [...next.values()].map(({ place }) => place);
-    const lowest = lowestOf(places);
-    const touchPoints = nearer(places, scale).map((point) =>
-      point.id === lowest.id
-        ? this.beside(lowest, before.get(lowest.id)?.told)
-        : point,
+    // A page that keeps its touches may throw by a finger's last move. One that
+    // stays is told as before, so that Chromium leaves it out, and only those
+    // that move are placed: a move too small to see would read as a stop. A
+    // scroll keeps all told by the lowest number, as its lift needs (`take`).
+    const placedAnew = this.canJump()
+      ? places
+      : places.filter((point) => !isNear(before.get(point.id)?.place, point));
+    const placed = new Map(
+      nearer(placedAnew, scale).map((point) => [
+        point.id,
+        this.beside(point, before.get(point.id)?.told),
+      ]),
     );
+    const touchPoints = places.map(
+      (point) => placed.get(point.id) ?? before.get(point.id)?.told ?? point,
+    );
+    for (const [id, finger] of before) {
+      if (!placed.has(id)) next.set(id, finger);
+    }
     this.noteMoved(before, touchPoints);
     return this.tell(touchPoints);
   }

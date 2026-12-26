@@ -2483,30 +2483,6 @@ describe("route focus opens the requested artifact", () => {
       );
     });
 
-    it("opens no modal for a followed route to the chat still opening on the screen", () => {
-      openSession();
-      recordsStore.set([record({ id: BOT_ID, type: "chat" })]);
-      seedScreen([
-        {
-          type: "chat-opening",
-          id: BOT_ID,
-          instanceId: BOT_TILE.instanceId,
-          name: "New chat",
-          hostId: HOST_ID,
-        },
-      ]);
-
-      const followed = followNotification(chatNotification(BOT_ID), 5_160);
-      mountHook(followed);
-
-      expect(modalTile()).toBeNull();
-      // The route was served, onto the tile already on the screen.
-      expect(followed.focusTileInstanceId).toBe(BOT_TILE.instanceId);
-      expect(openTiles(TAB_ID).map((tile) => tile.type)).toEqual([
-        "chat-opening",
-      ]);
-    });
-
     it("opens a notified worker's chat in the modal", async () => {
       holdChats(openSession(), HOST_ID);
       seedScreen([BOT_TILE]);

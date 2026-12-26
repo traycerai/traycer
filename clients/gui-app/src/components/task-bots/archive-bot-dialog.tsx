@@ -17,8 +17,13 @@ import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
+import { useHostBinding } from "@/lib/host";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { displayTitle } from "@/lib/display-title";
+import {
+  toastArchiveNotices,
+  type ArchiveNotices,
+} from "@/lib/epics/record-write-outcome-toast";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { isTaskSandboxEnded } from "@/lib/sandboxes/sandbox-host-away";
 import {
@@ -98,6 +103,7 @@ export function ArchiveBotDialog(props: {
   const handle = useOpenEpicHandle();
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
+  const binding = useHostBinding();
   // Stops what is working, then archives the workers, the threads and the
   // bot, each step only once the one before it succeeded.
   const archiveBotAndGroup = async (): Promise<ArchiveBotResult> => {
@@ -126,6 +132,10 @@ export function ArchiveBotDialog(props: {
       [self, ...threads, ...agents].filter(mayRun).map((entry) => entry.id),
     );
     const archived = new Set<GroupEntry>();
+    const notices: ArchiveNotices = {
+      requestedOwnerHostIds: [],
+      refreshFailed: false,
+    };
     const archiveStep = async (
       entries: ReadonlyArray<GroupEntry>,
     ): Promise<number> => {
@@ -133,6 +143,7 @@ export function ArchiveBotDialog(props: {
       const results = await archiveChats.mutateAsync({
         epicId,
         archived: true,
+        notices,
         chats: entries.map((entry) => ({
           chatId: entry.id,
           hostId: hostOf(entry),
@@ -147,24 +158,36 @@ export function ArchiveBotDialog(props: {
       }
       return failures;
     };
+    // The failed write has its toast, so a failed refresh is told in here.
+    const stoppedAt = (what: string): ArchiveBotResult =>
+      failed(
+        notices.refreshFailed
+          ? `${what} Couldn't refresh the status of the agents that were archived.`
+          : what,
+        botName,
+      );
     try {
       const agentFailures = await archiveStep(agents);
       if (agentFailures > 0) {
-        return failed(
+        return stoppedAt(
           `Couldn't archive ${String(agentFailures)} of its workers.`,
-          botName,
         );
       }
       const threadFailures = await archiveStep(threads);
       if (threadFailures > 0) {
-        return failed(
+        return stoppedAt(
           `Couldn't archive ${String(threadFailures)} of its threads.`,
-          botName,
         );
       }
       if ((await archiveStep([self])) > 0) {
-        return failed(`Couldn't archive ${botName}.`, botName);
+        return stoppedAt(`Couldn't archive ${botName}.`);
       }
+      toastArchiveNotices({
+        name: botName,
+        gestureKey: bot.id,
+        notices,
+        binding,
+      });
       return { kind: "archived" };
     } finally {
       closeChatTiles(
