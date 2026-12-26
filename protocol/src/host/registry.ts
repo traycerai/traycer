@@ -7,6 +7,7 @@ import {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -81,6 +82,7 @@ import {
   chatSubscribeV170,
   chatSubscribeV171,
   chatSubscribeV172,
+  chatSubscribeV173,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1338,6 +1340,8 @@ import {
   browserScreencastV212,
   browserScreencastV213,
   browserScreencastV214,
+  browserScreencastV215,
+  browserScreencastV216,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1634,10 +1638,12 @@ import {
 } from "@traycer/protocol/host/providers-changed-stream";
 import { cloudRecoveredV10 } from "@traycer/protocol/host/cloud-recovered-stream";
 import {
+  environmentCommunicationGraphReadPageV10,
   epicCommunicationGraphSubscribeV10,
   epicCommunicationGraphSubscribeV11,
   hostCommunicationGraphCloudFeedSubscribeV10,
   hostCommunicationGraphCloudFeedSubscribeV11,
+  hostCommunicationGraphReadPageV10,
   hostCommunicationGraphReadPairPageV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
@@ -11582,6 +11588,35 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // One page of a task's cloud feed, before or after a position. Optional
+  // (non-floor), with nothing read in its place on a peer without it.
+  "host.communicationGraph.readPage": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostCommunicationGraphReadPageV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // The same page of a team environment's feed. Only the pool serves it.
+  "environment.communicationGraph.readPage": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentCommunicationGraphReadPageV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "epic.resolveCloudChatHead": {
     1: {
       latestMinor: 3,
@@ -17754,7 +17789,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 14,
+      latestMinor: 16,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17785,6 +17820,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         12: { contract: browserScreencastV212 },
         13: { contract: browserScreencastV213 },
         14: { contract: browserScreencastV214 },
+        15: { contract: browserScreencastV215 },
+        16: { contract: browserScreencastV216 },
       },
     },
   },
@@ -18443,7 +18480,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18756,6 +18793,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.72: Focused view's own index (`focused` on the open, `snapshot.focusedIndex`, entries' `focusedClass`; stripped below).
         [CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR]: {
           contract: chatSubscribeV172,
+        },
+        [CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR]: {
+          contract: chatSubscribeV173,
         },
       },
     },

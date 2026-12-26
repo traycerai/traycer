@@ -1,3 +1,4 @@
+import { parseLaunchPanel } from "../../ipc-contracts/launch-panel";
 import { showOpenDialog } from "../app/open-dialog";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import type { LandingDraftTransfer } from "../windows/per-window-state";
@@ -139,10 +140,36 @@ export function registerWindowsIpc(bridge: RunnerIpcBridge): void {
     }
     return windowId;
   });
-  bridge.handleSync(RunnerHostSync.initialRoute, (event) => {
+  bridge.handleInvoke(
+    RunnerHostInvoke.windowsReportLaunchPanel,
+    (event, admission, raw) => {
+      const id = bridge.resolveSenderWindowId(event);
+      if (
+        id === null ||
+        event.senderFrame !== event.sender.mainFrame ||
+        typeof admission !== "number" ||
+        !Number.isSafeInteger(admission)
+      )
+        return;
+      const panel = parseLaunchPanel(raw);
+      if (raw !== null && !panel) return;
+      bridge.perWindowState.reportLaunchPanel?.(id, admission, panel);
+    },
+  );
+
+  bridge.handleSync(RunnerHostSync.initialRoute, (event, withPanel) => {
     const windowId = bridge.resolveSenderWindowId(event);
     if (windowId === null) return null;
-    return bridge.windowRegistry.getRecordById(windowId)?.initialRoute ?? null;
+    const route =
+      bridge.windowRegistry.getRecordById(windowId)?.initialRoute ?? null;
+    if (withPanel !== true) return route;
+    return {
+      route,
+      panel:
+        route === null
+          ? null
+          : (bridge.perWindowState.launchPanel?.(windowId) ?? null),
+    };
   });
   bridge.handleSync(
     RunnerHostSync.sentryRendererDsn,

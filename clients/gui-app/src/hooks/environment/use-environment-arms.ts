@@ -48,15 +48,18 @@ export interface EnvironmentArmScope {
   readonly supported: ReadonlySet<EnvironmentArmMethod>;
 }
 
+// A supported directory request can still produce the first team lane.
+// Other pending states keep data unsettled without blocking the first view.
+type ChatDiscovery = boolean | "directory";
 let publishedArmState: {
   readonly scope: EnvironmentArmScope | null;
-  readonly chatsPending: boolean;
+  readonly chatsPending: ChatDiscovery;
 } = { scope: null, chatsPending: false };
 const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
   scope: EnvironmentArmScope | null,
-  chatsPending: boolean,
+  chatsPending: ChatDiscovery,
 ): void {
   if (
     publishedArmState.scope === scope &&
@@ -196,6 +199,7 @@ export function reopenEnvironmentArms(teamId: string, taskId: string): void {
 
 type ChatsFrame = readonly CloudChatSummary[];
 interface ChatsState {
+  readonly interrupted?: boolean;
   /** The arm has answered: a snapshot arrived, or the arm ended. */
   readonly settled: boolean;
   readonly chats: readonly CloudChatSummary[];
@@ -247,6 +251,7 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
               poolHostId: scope.poolHostId,
               client: scope.client,
               initial: NO_CHATS,
+              interrupted: { ...NO_CHATS, interrupted: true },
               ended: ENDED_CHATS,
               reopenedFromEnd: ENDED_CHATS,
               open: (client) =>
@@ -280,6 +285,9 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
         taskId.length === 0 ||
         (!chatsPending && states.every((state) => state.settled)),
       chats: states.flatMap((state) => state.chats),
+      interrupted:
+        (chatsPending === true && states.length === 0) ||
+        states.some((state) => state.interrupted),
     }),
     [chatsPending, states, taskId],
   );

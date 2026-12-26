@@ -1,3 +1,4 @@
+import type { FrozenTouch } from "./displayed-picture";
 import type {
   ClipboardEvent as ReactClipboardEvent,
   CompositionEvent as ReactCompositionEvent,
@@ -921,6 +922,10 @@ const FRAMES_PER_LETTER = 4;
  * bursts sent a second apart, the later may travel faster than the first.
  */
 const FRAME_WINDOW_MS = 1_250;
+// The host charges at most 120 non-motion, non-field frames per second.
+// Account once per wire sequence, even when two transports carry it.
+const LIVE_FRAME_LIMIT = 120;
+const LIVE_WINDOW_MS = 1_000;
 
 type PointerPress = Omit<PointerClickCount, "count">;
 
@@ -1092,6 +1097,8 @@ type PendingTextFocusTap = {
  * (`nativeContactIsPress`).
  */
 interface NativeContact {
+  picture?: FrozenTouch;
+  sentStart?: { armEpoch: number; seq: number };
   secondFinger: boolean;
   /** A finger travelled past the tap slop. */
   travelled: boolean;
@@ -1432,8 +1439,8 @@ interface LetterKey {
 }
 
 /**
- * A letter sent while earlier field operations were unanswered. Its frames
- * carry its read's `editSeq`, so the host drops them behind a refusal.
+ * A plain press awaiting its read. The character always carries the read's
+ * number so the viewer can tell when the host refused it.
  */
 interface LetterAhead {
   readonly key: LetterKey;
@@ -1459,6 +1466,14 @@ export function createScreencastController(options: {
   readonly readHostIsMac: () => boolean | null;
   readonly refs: ScreencastSessionRefs;
   readonly sendFrame: (frame: BrowserScreencastClientFrame) => void;
+  readonly clearPictures?: () => void;
+  readonly freezeStart?: (
+    touchId: number,
+    y: number,
+    displayHeight: number,
+    valid: (arm: number) => boolean,
+  ) => FrozenTouch | null;
+  readonly changingVideoEpoch?: () => number | null;
   readonly listeners: ScreencastControllerListeners;
   /**
    * Whether the video plane has DECODED a frame - not merely attached a
@@ -1661,7 +1676,12 @@ export function createScreencastController(options: {
     readonly focusVersion: number;
   } | null = null;
   let heldFieldActions: HeldFieldAction[] = [];
-  /** When each frame the host counts left, within the last second. */
+  // A short wait for live typing shares the field queue, but does not
+  // turn the live run into a backlog from a stalled connection.
+  const pacedDowns = new WeakSet<ScreencastKeyboardInput>();
+  const chargedFrames: number[] = [];
+  let liveTypingTimer: number | null = null;
+  /** The conservative budget for replaying held input includes reads. */
   let countedFrames: number[] = [];
   let heldTypingTimer: number | null = null;
   let restampResumedKeys = false;
@@ -1908,8 +1928,19 @@ export function createScreencastController(options: {
    * to navigation, navigation goes too, and so does a wheel that names no
    * surface: it scrolls nothing and only takes control, as navigation does.
    */
+  const clearPictures = options.clearPictures ?? (() => {});
+  const changingEpoch = (): number | null =>
+    captureMode === "video" && !geometryBlocked && inputAccess !== "none"
+      ? (options.changingVideoEpoch?.() ?? null)
+      : null;
+  const canStartPointer = (pointerType: string) =>
+    inputAccess === "all" ||
+    (pointerType === "touch" && readNativeTouch?.() === true && canAimTouch());
+  const canAimTouch = (): boolean =>
+    inputAccess === "all" || changingEpoch() !== null;
   const accessAdmits = (input: ControllerInput): boolean =>
     inputAccess === "all" ||
+    (input.kind === "touch" && changingEpoch() !== null) ||
     maySendWhileHeld(wireFrame(input)) ||
     (inputAccess === "navigation" &&
       (isNavigationFrame(input) ||
@@ -2075,7 +2106,18 @@ export function createScreencastController(options: {
     if (frame.kind === "insertText") engageControl();
     noteTouchMenuActionLeaving(input, { armEpoch, seq: inputSequence });
     if (input.kind !== "touch" || input.partner === null) {
+      const seq = inputSequence;
       sendWireFrame(frame, armEpoch, channel);
+      if (
+        input.kind === "touch" &&
+        input.frame.type === "touchStart" &&
+        !input.contact.secondFinger &&
+        options.freezeStart
+      ) {
+        if (input.contact.picture) {
+          input.contact.picture.admit(armEpoch, seq);
+        } else input.contact.sentStart = { armEpoch, seq };
+      }
       return;
     }
     sendWireFrame(
@@ -2096,6 +2138,14 @@ export function createScreencastController(options: {
     const now = performance.now();
     countedFrames = countedFrames.filter((at) => now - at < FRAME_WINDOW_MS);
     countedFrames.push(now);
+    if (
+      frame.kind !== "textRead" &&
+      frame.kind !== "textEdit" &&
+      frame.kind !== "textSelect"
+    ) {
+      if (chargedFrames.length === LIVE_FRAME_LIMIT) chargedFrames.shift();
+      chargedFrames.push(now);
+    }
   };
 
   /**
@@ -2120,6 +2170,25 @@ export function createScreencastController(options: {
       },
       Math.ceil(makesRoom + FRAME_WINDOW_MS - now),
     );
+    return true;
+  };
+
+  // Leave room for the down and character together and one release per
+  // distinct key still down. A repeat owes no second release.
+  const liveLetterWaits = (identity: string): boolean => {
+    // sendUnheld flushes this wheel ahead of the down. Charge it first.
+    wheelInput.flush();
+    const releases = sentKeyDowns.size + (sentKeyDowns.has(identity) ? 0 : 1);
+    const excess = chargedFrames.length + 2 + releases - LIVE_FRAME_LIMIT;
+    if (excess <= 0) return false;
+    const oldest = chargedFrames.at(excess - 1);
+    if (oldest === undefined) return false;
+    const delay = oldest + LIVE_WINDOW_MS - performance.now();
+    if (delay <= 0) return false;
+    liveTypingTimer ??= window.setTimeout(() => {
+      liveTypingTimer = null;
+      settleTyping({ kind: "release" });
+    }, Math.ceil(delay));
     return true;
   };
 
@@ -2731,7 +2800,7 @@ export function createScreencastController(options: {
     !transportHeld() &&
     activeArmEpoch !== null &&
     mirrorReadyToSend &&
-    fieldOutputBlocked();
+    (fieldOutputBlocked() || liveTypingTimer !== null);
 
   const resumedStampOwed = (): boolean =>
     restampResumedKeys &&
@@ -3502,9 +3571,77 @@ export function createScreencastController(options: {
     pendingBySequence: ReadonlyMap<number, TextFieldOperation>,
   ): boolean => {
     const action = held.at(index);
-    return action?.kind === "wait"
-      ? pendingBySequence.has(action.seq)
-      : startsLetter(held, index) && heldLetterWaits();
+    if (action?.kind === "wait") return pendingBySequence.has(action.seq);
+    if (!startsLetter(held, index)) return false;
+    if (
+      action?.kind === "input" &&
+      action.input.kind === "key" &&
+      pacedDowns.has(action.input.frame)
+    )
+      return liveLetterWaits(action.input.identity);
+    return heldLetterWaits();
+  };
+
+  const numberHeldCharacter = (
+    input: ResolvedKey,
+    held: readonly HeldFieldAction[],
+    index: number,
+    pendingBySequence: ReadonlyMap<number, TextFieldOperation>,
+  ): ResolvedKey => {
+    const down = held.at(index - 1);
+    const edit = held.at(index + 1);
+    if (
+      index > 0 &&
+      down?.kind === "input" &&
+      down.input.kind === "key" &&
+      down.input.frame.type === "rawKeyDown" &&
+      down.input.identity === input.identity &&
+      edit?.kind === "edit" &&
+      edit.seq === lastSentEditSeq + 1 &&
+      pendingBySequence.get(edit.seq)?.kind === "textRead" &&
+      fieldMirror.plainInsertion(edit.seq)
+    ) {
+      const key = {
+        identity: input.identity,
+        down: down.input.frame,
+        char: input.frame,
+      };
+      lettersAhead.push({ key, editSeq: edit.seq, release: null });
+      return { ...input, frame: { ...input.frame, editSeq: edit.seq } };
+    }
+
+    return input;
+  };
+
+  const heldInputToSend = (
+    original: ControllerInput,
+    held: readonly HeldFieldAction[],
+    index: number,
+    pendingBySequence: ReadonlyMap<number, TextFieldOperation>,
+  ): ControllerInput | null => {
+    let input = original;
+    if (needsResumedStamp(input)) {
+      const sequence = presentedCastSequence();
+      if (captureMode === "jpeg" && sequence === null) {
+        return null;
+      }
+      input = {
+        ...input,
+        frame: {
+          ...input.frame,
+          castSequence: captureMode === "video" ? undefined : sequence,
+        },
+      };
+    }
+    if (
+      input.kind === "key" &&
+      input.frame.type === "char" &&
+      readNumberedKeys() &&
+      isMirroring()
+    ) {
+      return numberHeldCharacter(input, held, index, pendingBySequence);
+    }
+    return input;
   };
 
   const flushHeldFieldActions = (
@@ -3527,21 +3664,17 @@ export function createScreencastController(options: {
         return false;
       }
       if (action.kind === "input") {
-        let input = action.input;
-        if (needsResumedStamp(input)) {
-          const sequence = presentedCastSequence();
-          if (captureMode === "jpeg" && sequence === null) {
-            heldFieldActions.push(...held.slice(index));
-            return false;
-          }
-          input = {
-            ...input,
-            frame: {
-              ...input.frame,
-              castSequence: captureMode === "video" ? undefined : sequence,
-            },
-          };
+        const input = heldInputToSend(
+          action.input,
+          held,
+          index,
+          pendingBySequence,
+        );
+        if (input === null) {
+          heldFieldActions.push(...held.slice(index));
+          return false;
         }
+        if (action.input.kind === "key") pacedDowns.delete(action.input.frame);
         sendInput(input);
       } else if (action.kind === "edit") {
         const edit = pendingBySequence.get(action.seq);
@@ -3581,6 +3714,12 @@ export function createScreencastController(options: {
     }
   };
 
+  const canNumberLetter = (): boolean =>
+    readNumberedKeys() &&
+    isMirroring() &&
+    !fieldTransportBlocked() &&
+    !resumedStampOwed();
+
   /**
    * Whether a plain letter may leave while operations before it are
    * unanswered: all of those are plain insertions, after which the page's
@@ -3589,13 +3728,7 @@ export function createScreencastController(options: {
    * answer, since it was made against a caret the page has not confirmed.
    */
   const letterMayGoAhead = (): boolean => {
-    if (
-      !readNumberedKeys() ||
-      !isMirroring() ||
-      fieldTransportBlocked() ||
-      resumedStampOwed()
-    )
-      return false;
+    if (!canNumberLetter()) return false;
     const unanswered = fieldMirror
       .unacknowledged()
       .filter((operation) => operation.editSeq <= lastSentEditSeq);
@@ -3609,10 +3742,21 @@ export function createScreencastController(options: {
     );
   };
 
-  const sendLetterAhead = (key: LetterKey, read: TextFieldRead): void => {
+  const sendLetter = (
+    key: LetterKey,
+    read: TextFieldRead,
+    ahead: boolean,
+  ): void => {
     const { identity } = key;
     const { editSeq } = read;
-    sendUnheld({ kind: "key", identity, frame: { ...key.down, editSeq } });
+    // A first down may be refused just before the charge window rolls
+    // over. Its character can still arrive. Only a dependent down needs
+    // the number that prevents it passing an earlier refusal.
+    sendUnheld({
+      kind: "key",
+      identity,
+      frame: ahead ? { ...key.down, editSeq } : key.down,
+    });
     sendUnheld({ kind: "key", identity, frame: { ...key.char, editSeq } });
     sendWireInput(read, inputChannel(read));
     lastSentEditSeq = editSeq;
@@ -3670,9 +3814,17 @@ export function createScreencastController(options: {
   const sendHeldLettersAhead = (): void => {
     while (letterMayGoAhead()) {
       const letter = firstHeldLetter();
-      if (letter === null || heldLetterWaits()) return;
+      if (letter === null) return;
+      if (
+        pacedDowns.has(letter.key.down)
+          ? liveLetterWaits(letter.key.identity)
+          : heldLetterWaits()
+      )
+        return;
       heldFieldActions = heldFieldActions.slice(letter.actions);
-      sendLetterAhead(letter.key, letter.read);
+      // A later recovery of this key uses the held budget.
+      pacedDowns.delete(letter.key.down);
+      sendLetter(letter.key, letter.read, true);
       const release = heldFieldActions.at(0);
       if (release?.kind === "input" && isOwedRelease(release.input)) {
         heldFieldActions = heldFieldActions.slice(1);
@@ -4294,7 +4446,7 @@ export function createScreencastController(options: {
       if (read === null) break;
       const { key, release } = letter;
       if (waiting.length === 0 && !heldLetterWaits()) {
-        sendLetterAhead(key, read);
+        sendLetter(key, read, true);
         if (release !== null) sendUnheld(release);
       } else {
         const { identity } = key;
@@ -4551,6 +4703,8 @@ export function createScreencastController(options: {
     setPendingKey(null);
     forwardedKeyDowns.clear();
     sentKeyDowns.clear();
+    if (liveTypingTimer !== null) window.clearTimeout(liveTypingTimer);
+    liveTypingTimer = null;
     claimedLocalCodes.clear();
     suppressedPointers.clear();
     retiredTouches.clear();
@@ -4655,6 +4809,7 @@ export function createScreencastController(options: {
     const heldKeys = preserveFieldOnLoss
       ? [...forwardedKeyDowns].filter(([identity]) => queuedKeys.has(identity))
       : [];
+    clearPictures();
     desiredArmEpoch = null;
     activeArmEpoch = null;
     sentTouches.clear();
@@ -5121,6 +5276,7 @@ export function createScreencastController(options: {
     for (const sent of sentTouches.values()) {
       if (sent.contact !== entry.contact) continue;
       sent.contact.cancelled = true;
+      sent.contact.picture?.cancel();
       sendInput({
         ...sent,
         frame: {
@@ -7039,6 +7195,7 @@ export function createScreencastController(options: {
     const first = nativeTouches.values().next().value;
     if (first === undefined) return;
     first.contact.cancelled = true;
+    first.contact.picture?.cancel();
     sendNativeTouch(
       first.contact,
       { ...first.last.frame, type: "touchCancel", clientTimeMs: at },
@@ -7286,7 +7443,12 @@ export function createScreencastController(options: {
       ? null
       : {
           ...mapped,
-          frame: { ...mapped.frame, touchId, clientTimeMs: event.timeStamp },
+          frame: {
+            ...mapped.frame,
+            viewportEpoch: changingEpoch() ?? mapped.frame.viewportEpoch,
+            touchId,
+            clientTimeMs: event.timeStamp,
+          },
         };
   };
 
@@ -7462,7 +7624,10 @@ export function createScreencastController(options: {
     }
     nextNativeTouchId = (touchId + 1) % NATIVE_TOUCH_ID_SLOTS;
     retiredTouches.delete(event.pointerId);
-    if (first !== undefined) first.contact.secondFinger = true;
+    if (first !== undefined) {
+      first.contact.secondFinger = true;
+      first.contact.picture?.cancel();
+    }
     const contact = first?.contact ?? landedContact();
     nativeTouches.set(event.pointerId, {
       capture: capturePointer(event),
@@ -7487,6 +7652,38 @@ export function createScreencastController(options: {
     });
     armForGesture();
     sendNativeTouch(contact, start.frame, null);
+    // An armed press has already left. For a locally held press freeze in
+    // this event too, then attach the original sequence at admission.
+    if (first === undefined)
+      freezeContact(
+        contact,
+        touchId,
+        start.frame.normalizedY,
+        start.painted.height,
+      );
+  };
+  const freezeContact = (
+    contact: NativeContact,
+    touchId: number,
+    y: number,
+    height: number,
+  ): void => {
+    if (!contact.cancelled && options.freezeStart) {
+      const frozen = options.freezeStart(
+        touchId,
+        y,
+        height,
+        (arm) =>
+          !contact.cancelled &&
+          !contact.secondFinger &&
+          (activeArmEpoch ?? desiredArmEpoch) === arm,
+      );
+      if (frozen) {
+        contact.picture = frozen;
+        if (contact.sentStart)
+          frozen.admit(contact.sentStart.armEpoch, contact.sentStart.seq);
+      }
+    }
   };
 
   // Only refine an independently established drag. A pinch shares a
@@ -7516,7 +7713,7 @@ export function createScreencastController(options: {
       if (
         nativeTouches.get(event.pointerId) !== touch ||
         !inputEnabled ||
-        inputAccess !== "all"
+        !canAimTouch()
       )
         return false;
     }
@@ -7576,7 +7773,7 @@ export function createScreencastController(options: {
     // The host ignores lift coordinates. Only a finger with no move yet
     // supplies a final sample, so a flick never steps back over its last move.
     return (
-      inputAccess === "all" &&
+      canAimTouch() &&
       !absorbed &&
       touch.last.frame.type === "touchStart" &&
       (event.clientX !== touch.lastX || event.clientY !== touch.lastY)
@@ -7602,7 +7799,7 @@ export function createScreencastController(options: {
     // Decide at lift, before a queued gesture can outlive the restriction.
     // A cancel ends both fingers, so keep independent lifts for a pinch.
     const singleDrag = touch.contact.travelled && !touch.contact.secondFinger;
-    if (singleDrag && inputAccess !== "all") {
+    if (singleDrag && !canAimTouch()) {
       cancelNativeTouch(event.timeStamp);
       return;
     }
@@ -7824,22 +8021,35 @@ export function createScreencastController(options: {
     sendUnheld({ kind: "key", identity: key.identity, frame: key.char });
   };
 
+  const plainLetterPlace = (): "paced" | "ahead" | "head" | null => {
+    if (!canNumberLetter()) return null;
+    const head = heldFieldActions.at(0);
+    if (head !== undefined)
+      return head.kind === "input" &&
+        head.input.kind === "key" &&
+        pacedDowns.has(head.input.frame)
+        ? "paced"
+        : null;
+    if (fieldMirror.unacknowledged().length === 0) return "head";
+    return letterMayGoAhead() ? "ahead" : null;
+  };
+
   /**
-   * Sends a letter typed behind unanswered ones at once. Answers whether it
-   * did: a key that did more than insert its text waits in `flushPendingKey`.
+   * Takes plain presses with a matching read, including the first in a run.
+   * A key that did more than insert its text waits in `flushPendingKey`.
    */
-  const typeLetterAhead = (key: PendingKey): boolean => {
+  const typePlainLetter = (key: PendingKey): boolean => {
     const input = keyInput();
     const before = beforeMirrorInput ?? mirrorValue;
     if (
       key.char === null ||
       input === null ||
       before === null ||
-      before.composingStart !== null ||
-      heldFieldActions.length !== 0 ||
-      !letterMayGoAhead()
+      before.composingStart !== null
     )
       return false;
+    const place = plainLetterPlace();
+    if (place === null) return false;
     const after = readMirrorControl(input);
     if (insertedAtCaret(before, after) === null) return false;
     const read = fieldMirror.read(before, after, mirrorWindowStart);
@@ -7847,10 +8057,25 @@ export function createScreencastController(options: {
     beforeMirrorInput = null;
     if (fieldEditConflict) publishField(false, false);
     forwardedKeyDowns.set(key.identity, key.down);
-    sendLetterAhead(
-      { identity: key.identity, down: key.down.frame, char: key.char },
-      read,
-    );
+    const letter = {
+      identity: key.identity,
+      down: key.down.frame,
+      char: key.char,
+    };
+    if (place === "paced" || liveLetterWaits(key.identity)) {
+      pacedDowns.add(letter.down);
+      heldFieldActions.push(
+        {
+          kind: "input",
+          input: { kind: "key", identity: key.identity, frame: letter.down },
+        },
+        {
+          kind: "input",
+          input: { kind: "key", identity: key.identity, frame: letter.char },
+        },
+        { kind: "edit", seq: read.editSeq },
+      );
+    } else sendLetter(letter, read, place === "ahead");
     mirrorValue = after;
     settleTyping({ kind: "release" });
     return true;
@@ -7864,7 +8089,7 @@ export function createScreencastController(options: {
       flushKeyNamingNoField(key);
       return;
     }
-    if (typeLetterAhead(key)) return;
+    if (typePlainLetter(key)) return;
     if (
       isMirroring() &&
       fieldMirror
@@ -8449,7 +8674,9 @@ export function createScreencastController(options: {
         ? "navigation"
         : requestedAccess;
     if (inputAccess === access) return;
-    noteTouchAccess(access);
+    noteTouchAccess(
+      access === "navigation" && changingEpoch() !== null ? "all" : access,
+    );
     inputAccess = access;
     if (access !== "all") endMomentum();
     if (
@@ -8664,6 +8891,7 @@ export function createScreencastController(options: {
       if (geometryBlocked === blocked) return;
       geometryBlocked = blocked;
       if (blocked) {
+        clearPictures();
         moveInput.cancel();
         wheelInput.cancel();
         // Do not replay a press from a picture we can no longer trust.
@@ -9008,7 +9236,7 @@ export function createScreencastController(options: {
         // A contact joining a refused gesture is refused with it, whatever
         // the gate says by then.
         if (
-          inputAccess !== "all" ||
+          !canStartPointer(event.pointerType) ||
           (contact && (opening || refusedTouches.size > 0))
         ) {
           if (contact) refuseTouch(event);
@@ -9029,7 +9257,8 @@ export function createScreencastController(options: {
         if (
           refusedTouches.has(event.pointerId) ||
           !inputEnabled ||
-          inputAccess !== "all"
+          (inputAccess !== "all" &&
+            !(nativeTouches.has(event.pointerId) && canAimTouch()))
         ) {
           noteUnsentTravel(event);
           return;

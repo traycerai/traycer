@@ -37,8 +37,16 @@ const REACTIONS = binding("b3", "channel:C1", [
   { kind: "reaction", parameters: { emoji: "bug" } },
 ]);
 
+// A missing audience route keeps the unrelated "Who can message" picker
+// out of channel-only edits. Audience and access checks use the full server.
+function createChannelServer(init: Parameters<typeof createServer>[0]): Server {
+  return createServer({ audienceFailure: { kind: "not_found" }, ...init });
+}
+
+// Skip hover and paste complete values during setup. Keep individual
+// keystrokes where the case checks focus or editing in place.
 function setupUser(): UserEvent {
-  return userEvent.setup({ delay: null });
+  return userEvent.setup({ delay: null, skipHover: true });
 }
 
 function saveResult(): string {
@@ -98,6 +106,18 @@ async function openSlackService(user: UserEvent): Promise<HTMLElement> {
   return screen.findByRole("dialog", { name: "Slack" }, FAST_WAIT);
 }
 
+// The list cases only need the enabled row. Open its editor for rule checks.
+function findSlackRuleButton(
+  service: HTMLElement,
+  channel: string,
+): Promise<HTMLElement> {
+  return within(service).findByRole(
+    "button",
+    { name: new RegExp(`Starts on for #${channel}:`) },
+    FAST_WAIT,
+  );
+}
+
 async function openSlackRule(
   user: UserEvent,
   channel: string,
@@ -110,15 +130,7 @@ async function openSlackRule(
     await user.keyboard("{Escape}");
   }
   const service = await openSlackService(user);
-  await user.click(
-    await within(service).findByRole(
-      "button",
-      {
-        name: new RegExp(`Starts on for #${channel}:`),
-      },
-      FAST_WAIT,
-    ),
-  );
+  await user.click(await findSlackRuleButton(service, channel));
   return screen.findByRole(
     "group",
     { name: `Starts on for #${channel}` },
@@ -167,7 +179,7 @@ afterEach(() => {
 
 describe("a binding's stored triggers", () => {
   it("keeps every stored reaction, and its parameters, when another trigger is added", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [REACTIONS],
     });
@@ -197,7 +209,7 @@ describe("a binding's stored triggers", () => {
   });
 
   it("renames only the first reaction when the Emoji field changes", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [REACTIONS],
     });
@@ -208,7 +220,7 @@ describe("a binding's stored triggers", () => {
     const emoji = ruleTextbox(rule, "Emoji");
     expect(emoji.value).toBe("eyes");
     await user.clear(emoji);
-    await user.type(emoji, ":tada:");
+    await user.paste(":tada:");
     await user.click(buttonNamed("Save"));
 
     await waitFor(() => {
@@ -230,9 +242,14 @@ describe("a binding's stored triggers", () => {
 });
 
 describe("the bound-channel list's read", () => {
+  async function expectGeneralRow(service: HTMLElement): Promise<void> {
+    const row = await findSlackRuleButton(service, "general");
+    expect(buttonOf(row).disabled).toBe(false);
+  }
+
   it("draws no rows and no Add channel while the stored rows are unknown", async () => {
     const gate = Promise.withResolvers<void>();
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
       bindingsGate: gate.promise,
@@ -253,10 +270,10 @@ describe("the bound-channel list's read", () => {
     ).toBeNull();
     expect(pendingFields()).toBe("");
     gate.resolve();
-    await openSlackRule(user, "general");
+    await expectGeneralRow(service);
     expect(
       buttonOf(
-        within(await openSlackService(user)).getByRole("button", {
+        within(service).getByRole("button", {
           name: "Add channel",
         }),
       ).disabled,
@@ -264,7 +281,7 @@ describe("the bound-channel list's read", () => {
   });
 
   it("says an outage under Channels and reads the rows again on Retry", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
       bindingsFailure: { kind: "unavailable" },
@@ -282,13 +299,13 @@ describe("the bound-channel list's read", () => {
     server.state.bindingsFailure = null;
     await user.click(within(service).getByRole("button", { name: "Retry" }));
 
-    await openSlackRule(user, "general");
+    await expectGeneralRow(service);
     expect(opsOf(server, "bindings.list")).toHaveLength(4);
     expect(within(service).queryByText("Couldn't load Channels.")).toBeNull();
   });
 
   it("shows the list's spinner in place of Retry while a first read is asked again", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
       bindingsFailure: { kind: "unavailable" },
@@ -307,12 +324,12 @@ describe("the bound-channel list's read", () => {
     expect(within(service).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(within(service).queryByText("Couldn't load Channels.")).toBeNull();
     gate.resolve();
-    await openSlackRule(user, "general");
+    await expectGeneralRow(service);
     expect(within(service).queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("holds Retry while rows it already had are read again after a failure", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
     });
@@ -342,7 +359,7 @@ describe("the bound-channel list's read", () => {
     gate.resolve();
     await screen.findByText("list ready", {}, FAST_WAIT);
     expect(within(service).queryByRole("button", { name: "Retry" })).toBeNull();
-    await openSlackRule(user, "general");
+    await expectGeneralRow(service);
   });
 
   it.each([
@@ -351,7 +368,7 @@ describe("the bound-channel list's read", () => {
   ] as const)(
     "draws no channel list when the person's bindings are refused as %s, and Save still renames the handle",
     async (_name, failure) => {
-      const server = createServer({
+      const server = createChannelServer({
         channels: [ENABLED_SLACK],
         bindings: [MENTION_ONLY],
         bindingsFailure: failure,
@@ -368,7 +385,7 @@ describe("the bound-channel list's read", () => {
       expect(within(service).queryByText("Couldn't load Channels.")).toBeNull();
       const handle = await openHandleEditor(user);
       await user.clear(handle);
-      await user.type(handle, "other-name");
+      await user.paste("other-name");
       expect(pendingFields()).toBe("Handle");
     },
   );
@@ -378,17 +395,17 @@ describe("a draft belongs to its bot and viewer", () => {
   const enabled = { channels: [ENABLED_SLACK], bindings: [MENTION_ONLY] };
 
   async function draftEdits(user: UserEvent): Promise<void> {
-    await openSlackRule(user, "general");
+    await screen.findByText("list ready", {}, FAST_WAIT);
     const handle = await openHandleEditor(user);
     await user.clear(handle);
-    await user.type(handle, "renamed");
+    await user.paste("renamed");
     await addChannelNamed(user, /random/);
     await chooseAudience(user, "Everyone in the environment");
     expect(pendingFields()).toBe("Handle,Channels,Who can message");
   }
 
   async function expectNoDraft(user: UserEvent): Promise<void> {
-    await openSlackRule(user, "general");
+    await screen.findByText("list ready", {}, FAST_WAIT);
     await waitFor(() => {
       expect(
         screen.getByRole("combobox", { name: "Who can message" }).textContent,
@@ -437,8 +454,8 @@ describe("a draft belongs to its bot and viewer", () => {
   });
 
   it("reads each client's answers apart, even for the same bot and account", async () => {
-    const first = createServer({ channels: [DISABLED_SLACK] });
-    const second = createServer({
+    const first = createChannelServer({ channels: [DISABLED_SLACK] });
+    const second = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
     });
@@ -472,17 +489,16 @@ describe("a draft belongs to its bot and viewer", () => {
 
 describe("a taken handle", () => {
   it("is marked on a rename Save sent, while the field shows that handle, and clears once the person types another", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       channelUpdateFailure: { kind: "channel_refused", code: "handle_taken" },
     });
     const user = setupUser();
     mount(server, EDITABLE);
 
-    await loadedSection();
     let handle = await openHandleEditor(user);
     await user.clear(handle);
-    await user.type(handle, "taken-name");
+    await user.paste("taken-name");
     await user.click(buttonNamed("Save"));
 
     await waitFor(() => expect(saveResult()).toBe("Handle:false"), FAST_WAIT);
@@ -497,13 +513,12 @@ describe("a taken handle", () => {
   });
 
   it("replaces a stored refusal with validation on edit, then switches Slack on for a valid handle", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
     });
     const user = setupUser();
     mount(server, EDITABLE);
 
-    await loadedSection();
     let handle = await openHandleEditor(user);
     const service = await openSlackService(user);
 
@@ -541,7 +556,7 @@ describe("a taken handle", () => {
   });
 
   it("shows why Slack refused the handle when Slack is switched on", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
     });
     const user = setupUser();
@@ -556,7 +571,7 @@ describe("a taken handle", () => {
   });
 
   it("keeps the open Slack submenu when Slack is switched on beside it", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
     });
     const user = setupUser();
@@ -570,7 +585,7 @@ describe("a taken handle", () => {
   });
 
   it("keeps an invalid handle draft editable when its Slack submenu is reopened", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [{ ...DISABLED_SLACK, refusal: "handle_taken" }],
     });
     const user = setupUser();
@@ -610,7 +625,7 @@ describe("a taken handle", () => {
 
 describe("a channel submenu whose service disappears", () => {
   it("retires a Slack submenu on disconnect and does not reopen when Slack returns", async () => {
-    const server = createServer({ channels: [ENABLED_SLACK] });
+    const server = createChannelServer({ channels: [ENABLED_SLACK] });
     const user = setupUser();
     const view = mount(server, EDITABLE);
     const region = await loadedSection();
@@ -625,7 +640,7 @@ describe("a channel submenu whose service disappears", () => {
     );
     const handle = await openHandleEditor(user);
     await user.clear(handle);
-    await user.type(handle, "invalid handle");
+    await user.paste("invalid handle");
 
     server.state.channels = [NOT_CONNECTED_SLACK];
     await refetch(view.queryClient, "channels");
@@ -644,7 +659,7 @@ describe("a channel submenu whose service disappears", () => {
   });
 
   it("retires a Slack submenu on a failed channels read, keeps edits, and stays closed after Retry", async () => {
-    const server = createServer({ channels: [ENABLED_SLACK] });
+    const server = createChannelServer({ channels: [ENABLED_SLACK] });
     const user = setupUser();
     const view = mount(server, EDITABLE);
     const region = await loadedSection();
@@ -659,7 +674,7 @@ describe("a channel submenu whose service disappears", () => {
     );
     const handle = await openHandleEditor(user);
     await user.clear(handle);
-    await user.type(handle, "invalid handle");
+    await user.paste("invalid handle");
 
     server.state.channelsFailure = { kind: "unavailable" };
     await refetch(view.queryClient, "channels");
@@ -687,7 +702,7 @@ describe("a channel submenu whose service disappears", () => {
 
 describe("a write that lost to a newer one", () => {
   it("keeps the person's picks on the row read again, drops the edit of a row another writer removed, and sends the fresh version on the next Save", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY, BUSY],
       bindingUpdateFailure: { kind: "stale" },
@@ -799,7 +814,7 @@ describe("a write that lost to a newer one", () => {
 describe("Save order", () => {
   it("frees a removed channel before it is bound again", async () => {
     const gate = Promise.withResolvers<void>();
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
       removeGate: gate.promise,
@@ -807,7 +822,6 @@ describe("Save order", () => {
     const user = setupUser();
     mount(server, EDITABLE);
 
-    await openSlackRule(user, "general");
     const service = await openSlackService(user);
     await user.click(
       await within(service).findByRole(
@@ -853,7 +867,7 @@ describe("an edit held while its read is down", () => {
   const enabled = { channels: [ENABLED_SLACK], bindings: [MENTION_ONLY] };
 
   it("holds Save through a bindings outage, and sends the edit once Retry brings the rows back", async () => {
-    const server = createServer(enabled);
+    const server = createChannelServer(enabled);
     const user = setupUser();
     const view = mount(server, EDITABLE);
 
@@ -897,7 +911,7 @@ describe("an edit held while its read is down", () => {
   });
 
   it("holds Save while the rows are read afresh, and the edit is still there when they answer", async () => {
-    const server = createServer(enabled);
+    const server = createChannelServer(enabled);
     const user = setupUser();
     const view = mount(server, EDITABLE);
 
@@ -923,14 +937,13 @@ describe("an edit held while its read is down", () => {
   });
 
   it("holds Save through a channels outage, and sends the typed handle once Retry answers", async () => {
-    const server = createServer({ channels: [ENABLED_SLACK] });
+    const server = createChannelServer({ channels: [ENABLED_SLACK] });
     const user = setupUser();
     const view = mount(server, EDITABLE);
 
-    await loadedSection();
     let handle = await openHandleEditor(user);
     await user.clear(handle);
-    await user.type(handle, "night-watch");
+    await user.paste("night-watch");
     expect(pendingFields()).toBe("Handle");
     server.state.channelsFailure = { kind: "unavailable" };
     await refetch(view.queryClient, "channels");
@@ -999,7 +1012,7 @@ describe("an edit held while its read is down", () => {
   });
 
   it("does not hold a handle edit for a bindings outage it does not rest on", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       ...enabled,
       bindingsFailure: { kind: "unavailable" },
     });
@@ -1009,7 +1022,7 @@ describe("an edit held while its read is down", () => {
     await screen.findByText("list outage", {}, FAST_WAIT);
     const handle = await openHandleEditor(user);
     await user.clear(handle);
-    await user.type(handle, "night-watch");
+    await user.paste("night-watch");
 
     expect(pendingFields()).toBe("Handle");
     expect(buttonNamed("Save").disabled).toBe(false);
@@ -1018,7 +1031,7 @@ describe("an edit held while its read is down", () => {
 
 describe("a channels read in error", () => {
   it("holds Save while it is refused, and the edit is still pending when it answers again", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
     });
@@ -1061,7 +1074,7 @@ function writeRequests(
 describe("a Save and the sign-in it was made under", () => {
   it("stops sending once another account is signed in, and answers the channels field failed", async () => {
     const gate = Promise.withResolvers<void>();
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY, BUSY],
       removeGate: gate.promise,
@@ -1069,7 +1082,6 @@ describe("a Save and the sign-in it was made under", () => {
     const user = setupUser();
     mount(server, EDITABLE);
 
-    await openSlackRule(user, "C9");
     const service = await openSlackService(user);
     await user.click(
       await within(service).findByRole(
@@ -1096,7 +1108,7 @@ describe("a Save and the sign-in it was made under", () => {
   });
 
   it("does not send a draft from before the same person signed out and in again", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
     });
@@ -1121,7 +1133,7 @@ describe("a Save and the sign-in it was made under", () => {
   });
 
   it("starts clean under a replacement client for the same account and server", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
     });
@@ -1141,7 +1153,7 @@ describe("a Save and the sign-in it was made under", () => {
 
 describe("what a lost write leaves held", () => {
   it("does not send a toggle that was undone, so it cannot override another writer's newer value", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
       bindingUpdateFailure: { kind: "stale" },
@@ -1196,7 +1208,7 @@ describe("what a lost write leaves held", () => {
   });
 
   it("does not create a channel again that already landed, even after another writer removed it", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
       bindingUpdateFailure: { kind: "stale" },
@@ -1289,7 +1301,7 @@ describe("what a lost write leaves held", () => {
 describe("an answer from a session that has moved on", () => {
   it("never shows a read the old session asked for once the same person signed in again", async () => {
     const gate = Promise.withResolvers<void>();
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
     });
@@ -1327,7 +1339,7 @@ describe("an answer from a session that has moved on", () => {
 
   it("does not let a Connect answered after the session moved replace the new session's channel", async () => {
     const gate = Promise.withResolvers<void>();
-    const server = createServer({
+    const server = createChannelServer({
       channels: [DISABLED_SLACK],
       channelUpdateGate: gate.promise,
     });
@@ -1430,7 +1442,10 @@ describe("the channel options read", () => {
 
   it("does not ask for its next page once the client's account moved ahead of the page it was reading", async () => {
     const gate = Promise.withResolvers<void>();
-    const server = createServer({ ...twoPages, optionsGate: gate.promise });
+    const server = createChannelServer({
+      ...twoPages,
+      optionsGate: gate.promise,
+    });
     const view = mount(server, EDITABLE);
 
     await loadedSection();
@@ -1450,7 +1465,10 @@ describe("the channel options read", () => {
 
   it("leaves the next page to the new session's own read when the same person signed in again", async () => {
     const gate = Promise.withResolvers<void>();
-    const server = createServer({ ...twoPages, optionsGate: gate.promise });
+    const server = createChannelServer({
+      ...twoPages,
+      optionsGate: gate.promise,
+    });
     const view = mount(server, EDITABLE);
 
     await loadedSection();
@@ -1476,7 +1494,7 @@ describe("the channel options read", () => {
 
 describe("a sign-in that moves without the store showing it", () => {
   it("drops the draft and reads again when the same person signs out and in within one batch", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
     });
@@ -1507,7 +1525,7 @@ describe("a sign-in that moves without the store showing it", () => {
 
 describe("the install a channel setting belongs to", () => {
   it("holds a setting while its install is disconnected, and gives it back when the same install reconnects", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
     });
@@ -1549,7 +1567,7 @@ describe("the install a channel setting belongs to", () => {
   });
 
   it("reads a different install like one never configured, never removes the old settings, and creates under the new install", async () => {
-    const server = createServer({
+    const server = createChannelServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
     });

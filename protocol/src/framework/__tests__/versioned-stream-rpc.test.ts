@@ -160,10 +160,11 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.69 the delivery's sender, @1.70 a secret request answered by the app's save;
     // @1.71 a send's `spoken`, and the same mark on a queued prompt;
     // @1.72 Focused view's own index.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(72);
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(73);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
+    expect(hostStreamRpcRegistry["browser.screencast"][2].latestMinor).toBe(16);
     // @1.1 carries the resume cursor that lets a reconnect skip the catch-up.
     expect(hostStreamRpcRegistry["worktree.changed"][1].latestMinor).toBe(1);
     // @1.10 adds the bot's description and @1.11 the external conversation

@@ -3,6 +3,7 @@ import {
   imageResolutionEntriesEqual,
   type ImageWitnessStore,
 } from "@/stores/chats/image-witness-store";
+import type { OpenChatWindowedSnapshot } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatIndexChange,
   OpenChatRangeResponse,
@@ -3486,12 +3487,12 @@ export function windowInIndex(
  * re-broadcast (a queue change, an approval) cheap - it must not throw away a
  * scrollback the reader is looking at.
  *
- * A CHANGED epoch is the opposite case and drops everything: ordinals under
- * the new epoch name different rows, so every held body is unaddressable and
- * every skeleton entry is stale.
+ * A changed epoch discards positional authority unless the host proves
+ * a prefix against this subscription's complete index. That suffix snapshot
+ * also completes the replacement index. No final chunk follows it.
  */
 export function applyWindowedSnapshot(
-  window: TranscriptWindow,
+  previous: TranscriptWindow,
   input: {
     readonly epoch: number;
     readonly rowCount: number;
@@ -3501,6 +3502,7 @@ export function applyWindowedSnapshot(
      * compare. See the field's doc on the wire schema.
      */
     readonly indexRevision: number | null;
+    readonly indexSuffix?: OpenChatWindowedSnapshot["indexSuffix"];
     readonly tail: OpenChatTranscriptWindow;
     readonly interviewAuthority?: SnapshotInterviewSeatAuthority | undefined;
   },
@@ -3520,9 +3522,91 @@ export function applyWindowedSnapshot(
    */
   witnesses: ImageWitnessStore | null,
 ): TranscriptWindow {
-  if (isStaleSnapshotEpoch(window.epoch, input.epoch, input.indexRevision)) {
-    return window;
+  const suffix = input.indexSuffix;
+  if (isStaleSnapshotEpoch(previous.epoch, input.epoch, input.indexRevision)) {
+    return previous;
   }
+  if (suffix !== undefined && suffix.base !== null) {
+    // Check the pre-snapshot coordinate. In particular the first revision
+    // after an unnumbered restream cannot vouch for an untouched prefix.
+    if (input.epoch <= previous.epoch) return previous;
+    if (rejectsIndexSuffix(previous, input, suffix)) {
+      return voidedTranscriptWindow(previous, {
+        epoch: input.epoch,
+        rowCount: input.rowCount,
+        indexRevision: input.indexRevision ?? 0,
+      });
+    }
+    // A live acceptance the old index placed is history. Make that
+    // decision before replacing the only evidence that it had a seat.
+    const carried = carryIndexedSends(previous);
+    const window = replaceIndexSuffix(carried, suffix, input.epoch);
+    const seated = seatWindowSnapshot(window, input, activeTurnId, witnesses);
+    // There is no final skeleton chunk, even when the tail was omitted.
+    return retireUnnamedStaleSpans(finishIndexedBodySeats(seated, true));
+  }
+  return seatWindowSnapshot(previous, input, activeTurnId, witnesses);
+}
+
+type SnapshotInput = Parameters<typeof applyWindowedSnapshot>[1];
+type IndexSuffix = NonNullable<OpenChatWindowedSnapshot["indexSuffix"]>;
+
+function rejectsIndexSuffix(
+  previous: TranscriptWindow,
+  input: SnapshotInput,
+  suffix: IndexSuffix,
+): boolean {
+  return (
+    suffix.base === null ||
+    previous.invalidated ||
+    !previous.skeletonComplete ||
+    previous.skeletonStreamCoveredThrough !== previous.rowCount ||
+    previous.indexRevisionRebuilding ||
+    previous.epoch !== suffix.base.epoch ||
+    previous.indexRevision !== suffix.base.indexRevision ||
+    suffix.fromOrdinal > previous.rowCount ||
+    suffix.fromOrdinal + suffix.entries.length !== input.rowCount ||
+    input.indexRevision !== suffix.indexRevision ||
+    !validPrefixUpdates(previous, suffix)
+  );
+}
+
+function validPrefixUpdates(
+  window: TranscriptWindow,
+  suffix: IndexSuffix,
+): boolean {
+  const seen = new Set<number>();
+  for (const { ordinal, entry } of suffix.updated ?? []) {
+    if (
+      ordinal >= suffix.fromOrdinal ||
+      seen.has(ordinal) ||
+      window.skeleton[ordinal]?.rowId !== entry.rowId
+    )
+      return false;
+    seen.add(ordinal);
+  }
+  return true;
+}
+
+/** Shared by retained spans and requests still waiting for their answers. */
+export function changedPrefixBodies(
+  window: TranscriptWindow,
+  suffix: IndexSuffix,
+): readonly number[] {
+  const changed = (suffix.updated ?? [])
+    .filter(
+      ({ ordinal, entry }) => !classedOnly(window.skeleton[ordinal], entry),
+    )
+    .map(({ ordinal }) => ordinal);
+  return recordSharingOrdinals(window, changed);
+}
+
+function seatWindowSnapshot(
+  window: TranscriptWindow,
+  input: SnapshotInput,
+  activeTurnId: string | null,
+  witnesses: ImageWitnessStore | null,
+): TranscriptWindow {
   const rebased = input.epoch !== window.epoch;
   const clock = window.clock + 1;
   // A same-epoch snapshot whose revision RAN AHEAD of this client's is proof
@@ -3799,9 +3883,12 @@ export function applyWindowedSnapshot(
   // necessarily fires. Bound the retained coordinate data now: otherwise old
   // ordinals beyond the new end make final-skeleton completeness impossible,
   // and a deleted transient can survive every rebuild.
-  const boundedBase = beginRetainedBodyRestream(
-    boundWindowToRowCount(snapshotBase, input.rowCount),
-    input.indexRevision,
+  const boundedBase = primeIndexTail(
+    input,
+    beginRetainedBodyRestream(
+      boundWindowToRowCount(snapshotBase, input.rowCount),
+      input.indexRevision,
+    ),
   );
   const tailRowIds = tailRowIdsFor(boundedBase, input);
   if (tailRowIds === null) {
@@ -3856,6 +3943,98 @@ export function applyWindowedSnapshot(
       input.indexRevision !== null && boundedBase.skeletonComplete,
     interviewAuthority: input.interviewAuthority,
   });
+}
+
+function primeIndexTail(
+  input: SnapshotInput,
+  boundedBase: TranscriptWindow,
+): TranscriptWindow {
+  const suffix = input.indexSuffix;
+  if (
+    suffix?.base === null &&
+    input.indexRevision === null &&
+    suffix.fromOrdinal + suffix.entries.length === input.rowCount
+  ) {
+    // The stream still has to prove every position, starting at zero.
+    // Never write over the skeleton used to prove a resume claim.
+    const display = boundedBase.carriedSkeleton.slice(0, input.rowCount);
+    for (const [i, entry] of suffix.entries.entries())
+      display[suffix.fromOrdinal + i] = entry;
+    return {
+      ...boundedBase,
+      carriedSkeleton: display,
+      indexRevision: suffix.indexRevision,
+      indexRevisionRebuilding: false,
+    };
+  }
+  return boundedBase;
+}
+
+/** A fence follows its row across a move. A deleted row has no fence. */
+function suffixBodyFences(
+  window: TranscriptWindow,
+  suffix: IndexSuffix,
+): ReadonlyMap<number, string> {
+  if (window.passiveFollowBodyFences.size === 0)
+    return window.passiveFollowBodyFences;
+  const fences = new Map<number, string>();
+  const moved = new Set<string>();
+  for (const [ordinal, rowId] of window.passiveFollowBodyFences) {
+    if (ordinal < suffix.fromOrdinal) fences.set(ordinal, rowId);
+    else moved.add(rowId);
+  }
+  for (const [offset, entry] of suffix.entries.entries()) {
+    if (moved.has(entry.rowId))
+      fences.set(suffix.fromOrdinal + offset, entry.rowId);
+  }
+  return fences;
+}
+
+/** Keep the exact prefix, including the front of a span crossing the cut. */
+function replaceIndexSuffix(
+  window: TranscriptWindow,
+  suffix: NonNullable<OpenChatWindowedSnapshot["indexSuffix"]>,
+  epoch: number,
+): TranscriptWindow {
+  const tiers: { kept: HydratedSpan[]; dropped: HydratedSpan[] } = {
+    kept: [],
+    dropped: [],
+  };
+  const changed = new Set(changedPrefixBodies(window, suffix));
+  for (const span of window.spans) {
+    partitionSpanRows(
+      window,
+      span,
+      (i) =>
+        span.fromOrdinal + i >= suffix.fromOrdinal ||
+        changed.has(span.fromOrdinal + i),
+      tiers,
+    );
+  }
+  const skeleton = window.skeleton.slice(0, suffix.fromOrdinal);
+  for (const { ordinal, entry } of suffix.updated ?? [])
+    skeleton[ordinal] = entry;
+  for (const entry of suffix.entries) skeleton.push(entry);
+  return {
+    ...demoteHydratedSpans(window, tiers.kept, tiers.dropped),
+    epoch,
+    epochStartedAfter: window.clock,
+    passiveFollowBodyFences: suffixBodyFences(window, suffix),
+    rowCount: skeleton.length,
+    skeleton,
+    indexRevision: suffix.indexRevision,
+    skeletonStreamCoveredThrough: skeleton.length,
+    skeletonRevision: window.skeletonRevision + 1,
+    positionalIndexUpdates: undefined,
+    retainedBodyRestream: null,
+    interruptedSendOrdinals: null,
+    carriedSkeleton: [],
+    visibleOrdinals:
+      window.visibleOrdinals &&
+      window.visibleOrdinals.toOrdinal <= suffix.fromOrdinal
+        ? window.visibleOrdinals
+        : null,
+  };
 }
 
 /** Keep the old prefix drawable while new positional rows await their IDs. */
