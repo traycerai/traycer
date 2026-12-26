@@ -100,7 +100,11 @@ async function scrollToNewLine(
           line.bottom <= line.viewHeight / 2
         )
           return true;
-        await page.mouse.wheel(0, toward === "below" ? 300 : -300);
+        const blind = toward === "below" ? 300 : -300;
+        await page.mouse.wheel(
+          0,
+          line === null ? blind : line.top - line.viewHeight / 4,
+        );
         await settle(page, 2);
         return false;
       },
@@ -119,6 +123,19 @@ function isRowLoaded(page: Page, rowKey: string): Promise<boolean> {
       (span) => at >= span.fromOrdinal && at < span.toOrdinal,
     );
   }, rowKey);
+}
+
+/** With ranges held, loads the page around one row without moving the view. */
+async function loadRowsAround(page: Page, rowKey: string): Promise<void> {
+  await page.evaluate((key) => {
+    const probe = window.__chatScrollProbe;
+    probe.holdOrdinal(probe.ordinalOf(key));
+    probe.releaseRanges();
+    probe.holdRanges();
+    probe.holdOrdinal(null);
+  }, rowKey);
+  await expect.poll(() => isRowLoaded(page, rowKey)).toBe(true);
+  await settle(page, 12);
 }
 
 async function goToEnd(page: Page): Promise<void> {
@@ -420,7 +437,8 @@ test("seeing only the work above an unread reply keeps its chip after a view swi
 
 for (const { seenAt, work } of [
   { seenAt: "with", work: 2 },
-  { seenAt: "after", work: 30 },
+  { seenAt: "after", work: 8 },
+  { seenAt: "before", work: 8 },
 ]) {
   test(`an unread reply seen ${seenAt} the line over its work keeps the chip gone once the count arrives`, async ({
     page,
@@ -429,23 +447,29 @@ for (const { seenAt, work } of [
       `${fixture("chat-scroll-model")}?line=windowed&view=detailed&turns=1&exactUnread=1&holdUnread=1&botSends=3&botSendLines=12&botWork=${String(work)}&unseenSends=2&tailBytes=400000`,
     );
     await expect(chip(page)).toHaveText(/^2\+? new$/);
-    await page.keyboard.press("Home");
-    await settle(page, 12);
-    expect(await scrollToNewLine(page, "below")).toBe(
-      "assistant:turn-bot-send-1",
-    );
     const reply = page.getByText("Update 1, line 1.", { exact: true });
-    if (seenAt === "after") {
-      await expect(reply).not.toBeInViewport();
-      await expect(chip(page)).toHaveCount(0);
-      await expect(async () => {
-        await page.mouse.wheel(0, 300);
+    const scrollToReply = (step: number): Promise<void> =>
+      expect(async () => {
+        await page.mouse.wheel(0, step);
         await settle(page, 2);
         await expect(reply).toBeInViewport({ timeout: 1 });
       }).toPass({ intervals: [0], timeout: 15_000 });
-      expect((await readNewLine(page))?.bottom ?? 0).toBeLessThanOrEqual(0);
+    if (seenAt === "before") {
+      await scrollToReply(-300);
+      // Read, but the line over its work is still above.
+      await goToEnd(page);
+      await expect(chip(page)).toHaveText(/^2\+? new$/);
+    } else {
+      await page.keyboard.press("Home");
+      await settle(page, 12);
     }
-    await expect(reply).toBeInViewport();
+    expect(
+      await scrollToNewLine(page, seenAt === "before" ? "above" : "below"),
+    ).toBe("assistant:turn-bot-send-1");
+    if (seenAt === "with") await expect(reply).toBeInViewport();
+    else await expect(reply).not.toBeInViewport();
+    await expect(chip(page)).toHaveCount(0);
+    if (seenAt === "after") await scrollToReply(300);
 
     await goToEnd(page);
     await answerUnread(page);
@@ -456,26 +480,59 @@ for (const { seenAt, work } of [
   });
 }
 
-test("an earlier reply loaded above the seen one brings the chip back when both were sent at one time", async ({
+test("a subagent's reply seen before the count arrives keeps the chip gone", async ({
   page,
 }) => {
-  await open(page, `${LONG_CHAT}&sameSendTime=1`);
-  await page.waitForFunction(
-    () =>
-      "__chatScrollProbe" in window &&
-      window.__chatScrollProbe.windowState()?.skeletonComplete,
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=detailed&turns=20&exactUnread=1&holdUnread=1&botSends=30&nestedSends=1&unseenSends=25&tailBytes=400000`,
   );
-  await page.evaluate(() => {
-    window.__chatScrollProbe.holdRanges();
-    window.__chatScrollProbe.mountNow();
-  });
-  expect((await settle(page, 12)).mode).toBe("following-end");
-  await chip(page).click();
-  await expectLandedOnNewLine(page);
+  await expect(chip(page)).toHaveText(/^25\+? new$/);
+  expect(await scrollToNewLine(page, "above")).toBe(
+    "assistant:turn-bot-send-5",
+  );
   await expect(chip(page)).toHaveCount(0);
-  await loadEarlierReplies(page, 1);
-  await expect(chip(page)).toBeVisible();
+
+  await goToEnd(page);
+  await answerUnread(page);
+  await expect(chip(page)).toHaveCount(0);
 });
+
+for (const unloaded of [false, true]) {
+  test(`an earlier reply sent at the same time as the seen one brings the chip back when it loads${unloaded ? " after the seen one is unloaded" : ""}`, async ({
+    page,
+  }) => {
+    await open(page, `${LONG_CHAT}&sameSendTime=1`);
+    await page.waitForFunction(
+      () =>
+        "__chatScrollProbe" in window &&
+        window.__chatScrollProbe.windowState()?.skeletonComplete,
+    );
+    await page.evaluate(() => {
+      window.__chatScrollProbe.holdRanges();
+      window.__chatScrollProbe.mountNow();
+    });
+    expect((await settle(page, 12)).mode).toBe("following-end");
+    // Far enough from the end to be unloaded there.
+    if (unloaded) await loadRowsAround(page, "assistant:turn-bot-send-200");
+    await chip(page).click();
+    await expectLandedOnNewLine(page);
+    await expect(chip(page)).toHaveCount(0);
+    if (unloaded) {
+      const seen = await unreadDividerRowKey(page);
+      const place = Number(
+        /^assistant:turn-bot-send-(\d+)$/.exec(seen ?? "")?.[1],
+      );
+      expect(place).toBeGreaterThan(50);
+      await leaveForTheEnd(page, `assistant:turn-bot-send-${String(place)}`);
+      await expect(chip(page)).toHaveCount(0);
+      await loadRowsAround(
+        page,
+        `assistant:turn-bot-send-${String(place - 1)}`,
+      );
+    } else await loadEarlierReplies(page, 1);
+    await expect(chip(page)).toBeVisible();
+  });
+}
 
 test("a reply seen before the count arrives stays seen when its row is unloaded", async ({
   page,

@@ -923,6 +923,8 @@ interface SeenUnreadReply {
   readonly blockId: string | null;
   /** `null` once the host named it: no unread reply is before it. */
   readonly at: number | null;
+  /** Its row's place in the transcript. */
+  readonly ordinal: number | null;
 }
 
 /** By the showing: Focused and Detailed each mount their own list over it, and
@@ -932,21 +934,52 @@ const seenUnreadReplies = new WeakMap<
   SeenUnreadReply
 >();
 
-/** Whether the reader has had the reply this line stands at in view. */
-function isUnreadLineSeen(line: CourierUnreadLine): boolean {
+function unreadLineOrdinal(
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+): number | null {
+  return rows.find((row) => row.key === line.rowKey)?.ordinal ?? null;
+}
+
+/**
+ * Whether the reader has had the reply this line stands at in view, or a later
+ * line stands in for it while its row is unloaded. The transcript's order
+ * decides which is later: replies can share a send time, and a computer's
+ * clock can be set back.
+ */
+function isUnreadLineSeen(
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+): boolean {
   const seen = seenUnreadReplies.get(line.showing);
   if (seen === undefined) return false;
   if (line.target !== null) return line.target.firstBlockId === seen.blockId;
   if (seen.at === null) return true;
-  return line.loadedReply !== null && line.loadedReply.at >= seen.at;
+  if (line.loadedReply === null) return false;
+  if (line.loadedReply.blockId === seen.blockId) return true;
+  const ordinal = unreadLineOrdinal(line, rows);
+  if (ordinal !== null && seen.ordinal !== null && ordinal !== seen.ordinal)
+    return ordinal > seen.ordinal;
+  return line.loadedReply.at > seen.at;
 }
 
-function markUnreadLineSeen(line: CourierUnreadLine): void {
+function markUnreadLineSeen(
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+): void {
   const reply =
     line.target === null
       ? line.loadedReply
       : { blockId: line.target.firstBlockId, at: null };
-  if (reply !== null) seenUnreadReplies.set(line.showing, reply);
+  if (reply !== null)
+    seenUnreadReplies.set(line.showing, {
+      ...reply,
+      ordinal: unreadLineOrdinal(line, rows),
+    });
+}
+
+function loadedReplyBlockId(line: CourierUnreadLine): string | null {
+  return line.loadedReply?.blockId ?? null;
 }
 
 /**
@@ -957,9 +990,9 @@ function loadedUnreadReplyRowKey(
   line: CourierUnreadLine,
   rows: readonly TranscriptListRow[],
 ): string | null {
-  const blockId = line.loadedReply?.blockId;
+  const blockId = loadedReplyBlockId(line);
   const from = rows.findIndex((row) => row.key === line.rowKey);
-  if (blockId === undefined || from === -1) return null;
+  if (blockId === null || from === -1) return null;
   const first = rows[from];
   if (first.kind !== "hydrated") return null;
   const fold = first.outsideFold?.head ?? null;
@@ -971,8 +1004,8 @@ function loadedUnreadReplyRowKey(
     const row = rows[at];
     if (row.kind !== "hydrated" || row.model.id !== first.model.id) return null;
     if (
-      assistantTurnPartSegments(row.model.segments, row.part).some(
-        (segment) => segment.id === blockId,
+      assistantTurnPartSegments(row.model.segments, row.part).some((segment) =>
+        segmentContainsBlockId(segment, blockId),
       )
     )
       return row.key;
@@ -980,46 +1013,20 @@ function loadedUnreadReplyRowKey(
   return null;
 }
 
-/** Whether the line stands at its reply, not over work that opens the turn. */
+/**
+ * Whether seeing the line is seeing its reply: it stands at the reply, or over
+ * work that opens the turn of a reply already in view (`passedBlockId`).
+ */
 function lineStandsAtReply(
   line: CourierUnreadLine,
   rows: readonly TranscriptListRow[],
+  passedBlockId: string | null,
 ): boolean {
   return (
-    line.target !== null || loadedUnreadReplyRowKey(line, rows) === line.rowKey
+    line.target !== null ||
+    (passedBlockId !== null && loadedReplyBlockId(line) === passedBlockId) ||
+    loadedUnreadReplyRowKey(line, rows) === line.rowKey
   );
-}
-
-function movedToEarlierRow(
-  previous: CourierUnreadLine,
-  line: CourierUnreadLine,
-  rows: readonly TranscriptListRow[],
-): boolean {
-  if (previous.rowKey === line.rowKey) return false;
-  const was = rows.findIndex((row) => row.key === previous.rowKey);
-  const now = rows.findIndex((row) => row.key === line.rowKey);
-  return now >= 0 && (was < 0 || now < was);
-}
-
-/**
- * A reply loaded above the seen one was not seen. Send times alone cannot
- * tell: two replies can share one, and a computer's clock can be set back.
- */
-function forgetSeenReplyBelow(
-  previous: CourierUnreadLine,
-  line: CourierUnreadLine,
-  rows: readonly TranscriptListRow[],
-): void {
-  const seen = seenUnreadReplies.get(line.showing);
-  if (
-    line.target === null &&
-    seen !== undefined &&
-    seen.at !== null &&
-    seen.blockId === previous.loadedReply?.blockId &&
-    seen.blockId !== line.loadedReply?.blockId &&
-    movedToEarlierRow(previous, line, rows)
-  )
-    seenUnreadReplies.delete(line.showing);
 }
 
 /** Whether a line that moved within its showing may bring the chip back. */
@@ -1033,7 +1040,10 @@ function unreadLineRearmsChip(
   // Only the line has been in view, not the reply the host now names.
   if (line.target !== null)
     return previous.target?.firstBlockId !== line.target.firstBlockId;
-  return movedToEarlierRow(previous, line, rows);
+  if (previous.rowKey === line.rowKey) return false;
+  const was = rows.findIndex((row) => row.key === previous.rowKey);
+  const now = rows.findIndex((row) => row.key === line.rowKey);
+  return now >= 0 && (was < 0 || now < was);
 }
 
 // A held screen contains only the bubbles still on screen. Compare the
@@ -5463,11 +5473,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // The chip is owed until the reader has had the New line in view, and again
   // only when the line moves to a reply they have not.
   const unreadChipArmedRef = useRef(false);
-  // The line has been in view over work that opens the reply's turn, and the
-  // reply itself not yet.
-  const unreadReplyOwedRef = useRef(false);
+  // The reply whose line has been in view over work that opens its turn, and
+  // that has not been in view itself.
+  const unreadReplyOwedRef = useRef<string | null>(null);
+  // The other way round: a reply in view before its line was.
+  const unreadReplyPassedRef = useRef<string | null>(null);
   const isUnreadReplyWatched = useCallback(
-    (): boolean => unreadChipArmedRef.current || unreadReplyOwedRef.current,
+    (): boolean =>
+      unreadChipArmedRef.current || unreadReplyOwedRef.current !== null,
     [],
   );
   // The arrow's jump to the latest message can pass the line on the way down,
@@ -6587,13 +6600,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [],
   );
-  // A reply below its line's row is seen once the top of its own row is.
-  const markUnreadReplyInView = useCallback((): void => {
+  // Notes a provisional line's reply that is in view in a row below the line.
+  const noteUnreadReplyInView = useCallback((): void => {
     if (!isUnreadReplyWatched() || unreadChipHeldRef.current) return;
     const list = chatTimelineRef.current;
     const line = unreadLineRef.current;
     if (list === null || line === null || line.target !== null) return;
-    if (isUnreadLineSeen(line)) return;
+    if (isUnreadLineSeen(line, chatRowsRef.current)) return;
     const rowKey = loadedUnreadReplyRowKey(line, chatRowsRef.current);
     if (rowKey === null || rowKey === line.rowKey) return;
     const scrollNode = list.getScrollableNode();
@@ -6603,15 +6616,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const { top } = row.getBoundingClientRect();
     if (top < view.top || top >= view.bottom - committedEndInsetRef.current)
       return;
-    markUnreadLineSeen(line);
-    unreadReplyOwedRef.current = false;
+    const blockId = loadedReplyBlockId(line);
+    unreadReplyPassedRef.current = blockId;
+    if (unreadReplyOwedRef.current !== blockId) return;
+    markUnreadLineSeen(line, chatRowsRef.current);
+    unreadReplyOwedRef.current = null;
   }, [isUnreadReplyWatched]);
   const syncUnreadChip = useCallback((): void => {
-    markUnreadReplyInView();
+    noteUnreadReplyInView();
     const line = unreadLineRef.current;
-    if (line !== null && unreadChipArmedRef.current && isUnreadLineSeen(line)) {
+    const rows = chatRowsRef.current;
+    if (
+      line !== null &&
+      unreadChipArmedRef.current &&
+      isUnreadLineSeen(line, rows)
+    ) {
       unreadChipArmedRef.current = false;
-      if (line.target !== null) markUnreadLineSeen(line);
+      if (line.target !== null) markUnreadLineSeen(line, rows);
     }
     if (line === null || !unreadChipArmedRef.current) {
       setUnreadChipSide(null);
@@ -6624,16 +6645,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         : null);
     if (placement === "in-view" && !unreadChipHeldRef.current) {
       // A row still loading shows the line but not the reply.
-      const row = chatRowsRef.current.find(({ key }) => key === line.rowKey);
+      const row = rows.find(({ key }) => key === line.rowKey);
       if (row?.kind === "hydrated") {
         unreadChipArmedRef.current = false;
-        if (lineStandsAtReply(line, chatRowsRef.current))
-          markUnreadLineSeen(line);
-        else unreadReplyOwedRef.current = true;
+        if (lineStandsAtReply(line, rows, unreadReplyPassedRef.current))
+          markUnreadLineSeen(line, rows);
+        else unreadReplyOwedRef.current = loadedReplyBlockId(line);
       }
     }
     setUnreadChipSide(placement === "in-view" ? null : placement);
-  }, [markUnreadReplyInView, unreadLinePlacement]);
+  }, [noteUnreadReplyInView, unreadLinePlacement]);
   const scheduleUnreadChipSync = useAnimationFrameThrottle(
     useCallback(
       (_: undefined): void => {
@@ -8763,7 +8784,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         );
       }
 
-      forgetSeenReplyBelow(previous, unreadLine, chatRowsRef.current);
       // A newly discovered earlier reply may put the divider above the
       // reader. Only a press on the chip ever navigates to it.
       if (
@@ -8774,7 +8794,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       syncUnreadChip();
       return;
     }
-    unreadReplyOwedRef.current = false;
+    unreadReplyOwedRef.current = null;
+    unreadReplyPassedRef.current = null;
     unreadChipHeldRef.current = false;
     unreadChipRetiredRef.current = false;
     // A recycled row can stand inside the viewport before the list takes

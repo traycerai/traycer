@@ -562,6 +562,9 @@ const UNSEEN_SENDS = params.has("unseenSends")
 
 /** `?botWork=N`: N paragraphs of the bot's own work before each of its sends. */
 const BOT_WORK = Number(params.get("botWork") ?? 0);
+/** `?nestedSends=1`: each send is made by a subagent of the bot's, inside its
+ * card. */
+const NESTED_SENDS = params.get("nestedSends") === "1";
 /** `?botTurnSends=N`: N such sends in each of the bot's turns, for one. */
 const BOT_TURN_SENDS = Number(params.get("botTurnSends") ?? 1);
 
@@ -614,6 +617,35 @@ const BOT_SEND_READING =
           ) + 5,
       };
 
+function sendBlocks(
+  sendId: string,
+  timestamp: number,
+  text: string,
+): AssistantRecord["blocks"] {
+  const blocks = toolBlocks(sendId, timestamp, text);
+  if (!NESTED_SENDS) return blocks;
+  const cardId = `${sendId}:subagent`;
+  return [
+    {
+      type: "subagent",
+      agentType: null,
+      blockId: cardId,
+      name: "worker",
+      task: "Send the update.",
+      progressUpdates: [],
+      result: null,
+      status: "completed",
+      timestamp,
+      startedAt: timestamp,
+      spawnToolCallId: null,
+      stopped: false,
+      workflowMeta: null,
+      parentBlockId: null,
+    },
+    ...blocks.map((block) => ({ ...block, parentBlockId: cardId })),
+  ];
+}
+
 function botSendBlocks(
   sendId: string,
   name: string,
@@ -650,7 +682,7 @@ function botSendBlocks(
       ...replyFor(part, timestamp).blocks[0],
       blockId: `${sendId}-work-${String(part)}`,
     })),
-    ...toolBlocks(sendId, timestamp, text),
+    ...sendBlocks(sendId, timestamp, text),
   ];
 }
 
