@@ -287,7 +287,6 @@ function activeTabBody(): ReactNode {
           tabId="view-tab-1"
           selected
           globallyActive
-          hosted
         />
       </RunnerHostProvider>
     </QueryClientProvider>

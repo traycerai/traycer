@@ -33,12 +33,18 @@ const EMPTY_SANDBOX_GATE: StagedWorkspaceGate = {
 export function useStagedWorkspaceGate(
   surfaceKey: string | null,
   availability: WorkspaceComposerAvailability,
+  ownerId: string | null,
 ): StagedWorkspaceGate {
   const stage = useStagedSandboxStore((s) =>
     surfaceKey === null ? undefined : s.bySurface[surfaceKey],
   );
   if (stage !== undefined) {
-    if (preparingDraft(stage) && stage.phase !== "staged")
+    if (
+      preparingDraft(stage) &&
+      (stage.phase === "handoff" ||
+        stage.failure !== null ||
+        (stage.ownerId !== null && stage.ownerId !== ownerId))
+    )
       return {
         canStart: false,
         stagedAhead: true,

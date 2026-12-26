@@ -1545,6 +1545,7 @@ function TaskBotRow(props: {
       );
   const { epicId, bot, revealed } = props;
   const startsThreads = useBotStartsThreads(
+    epicId,
     bot.chat.hostId,
     props.sessionHostId,
   );
@@ -2400,8 +2401,7 @@ function TaskBotRowLine(props: {
       // The marks are laid out above the name's overlay, which covers the
       // row; they let every press and hover through to it, so a press on
       // the state opens the bot and the row's own tooltip says what it asks.
-      // The chip fits in the row's bottom padding without changing its height.
-      className={cn("pointer-events-none", bot.state.failed && "h-5 -mb-1")}
+      className="pointer-events-none"
     />
   );
 }

@@ -2702,6 +2702,28 @@ describe("the carried skeleton through a void", () => {
     ).toEqual([unplacedRowKey(0), unplacedRowKey(1)]);
   });
 
+  it("does not put a second slot beside a reply moved up by the replacement prefix", () => {
+    const window = windowOf({
+      rowCount: 4,
+      spans: [],
+      staleSpans: [span(2, ["held", "next"])],
+      skeleton: [skeletonEntry("first"), skeletonEntry("held")],
+      carriedSkeleton: ["removed", "first", "held", "next", "last"].map((id) =>
+        skeletonEntry(id),
+      ),
+      skeletonComplete: false,
+      invalidated: false,
+    });
+    const rows = transcriptListRows({
+      window,
+      rendered: [model("held"), model("next")],
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(keys(rows)).toEqual(["first", "held", "next"]);
+    expect(kinds(rows)).toEqual(["P:0", "H:held", "H:next"]);
+  });
+
   it("keeps a hole in the carry an unplaced key", () => {
     const rows = transcriptListRows({
       splitLongTurns: true,

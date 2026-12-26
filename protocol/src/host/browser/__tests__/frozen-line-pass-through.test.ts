@@ -10,6 +10,7 @@ import type {
   BrowserSessionsClientFrameV28,
   BrowserSessionsClientFrameV29,
   BrowserSessionsClientFrameV212,
+  BrowserSessionsClientFrameV214,
   BrowserSessionsServerFrame,
   BrowserSessionsServerFrameV21,
   BrowserSessionsServerFrameV23,
@@ -32,9 +33,14 @@ import type { LiveOnlyKeyPathsOfFrames } from "@traycer/protocol/host/browser/fr
 type KeysPassedToAFrozenLineThatItLacks =
   | LiveOnlyKeyPathsOfFrames<
       BrowserSessionsClientFrame,
+      BrowserSessionsClientFrameV214,
+      BrowserSessionsClientFrameV214["kind"]
+    >
+  | LiveOnlyKeyPathsOfFrames<
+      BrowserSessionsClientFrameV214,
       BrowserSessionsClientFrameV212,
       Exclude<
-        BrowserSessionsClientFrame["kind"],
+        BrowserSessionsClientFrameV214["kind"],
         | "electronTabState"
         | "primaryProfileDelta"
         | "remotePartitionCookiesDelta"

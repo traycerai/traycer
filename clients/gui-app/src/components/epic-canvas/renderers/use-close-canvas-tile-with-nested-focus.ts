@@ -2,7 +2,6 @@ import { useCallback } from "react";
 import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tabTile } from "@/stores/epics/canvas/tile-modal";
 
 /**
  * Closes the tile, taking who asked at the moment of the CALL.
@@ -32,7 +31,8 @@ export function useCloseCanvasTileWithNestedFocus(
     (provenance: NestedFocusProvenance) => {
       const state = useEpicCanvasStore.getState();
       const epicId = state.tabsById[viewTabId]?.epicId ?? null;
-      const tile = tabTile(state, viewTabId, tileInstanceId);
+      const tile =
+        state.canvasByTabId[viewTabId]?.tilesByInstanceId[tileInstanceId];
       // Only a live inventory confirming absence automatically closes a
       // resolved browser tile. A manual close can still be reopened.
       const browserTabGone =
