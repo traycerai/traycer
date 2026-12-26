@@ -247,7 +247,8 @@ export function useStripTaskGroup(
       const count = rowId === null ? undefined : held.get(rowId);
       if (rowId === null || count === undefined) continue;
       held.set(rowId, count + 1);
-      waiting.add(needsYouItemChatId(item) ?? item.row.feedId);
+      // Counted as the task's count is: a bot or thread and its workers once.
+      waiting.add(chatRow ?? item.row.feedId);
     }
     for (const r of shown) {
       if (r.agent.marks.needsYou !== null && held.get(r.agent.id) === 0) {

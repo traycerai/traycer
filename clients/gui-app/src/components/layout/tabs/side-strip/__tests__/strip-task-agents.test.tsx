@@ -524,4 +524,23 @@ describe("useStripTaskGroup", () => {
     ).toEqual([{ id: "bot", needsYou: "approval" }]);
     expect(result.current?.says.needsYou).toBe(1);
   });
+
+  it("counts a bot's own prompt and its worker's as one conversation", () => {
+    warmEpic("epic-bot-and-worker-prompts", [
+      chatProjection("bot", { title: "Builder" }),
+      chatProjection("worker", { parentId: "bot" }),
+    ]);
+
+    const { result } = renderGroup(
+      "epic-bot-and-worker-prompts",
+      [
+        approvalRow("epic-bot-and-worker-prompts", "bot", 1_000),
+        approvalRow("epic-bot-and-worker-prompts", "worker", 2_000),
+      ],
+      {},
+    );
+
+    expect(result.current?.rows.map(({ agent }) => agent.id)).toEqual(["bot"]);
+    expect(result.current?.says.needsYou).toBe(1);
+  });
 });
