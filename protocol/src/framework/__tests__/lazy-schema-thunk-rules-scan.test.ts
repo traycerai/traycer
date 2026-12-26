@@ -280,6 +280,14 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
+    "param-method known.some (protocol/src/environment/connector-bindings.ts)",
+    {
+      count: 3,
+      reason:
+        "The bot channels reader passes BOT_CHANNEL_PROVIDERS. The chat services and trigger descriptors readers pass CONNECTOR_PROVIDER_IDS. Both are readonly tuples of strings. In the failedServicesReader transform, Array.some only compares each provider with the parsed ID at parse time.",
+    },
+  ],
+  [
     "method-on-non-schema CONNECTOR_PROVIDER_IDS.findIndex (protocol/src/environment/connector-bindings.ts)",
     {
       count: 1,
