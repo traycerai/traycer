@@ -243,7 +243,10 @@ describe("a bot's chat opened before the app knows which view it shows", () => {
     const beside = streams.at(1);
     if (beside !== undefined) {
       connect(beside);
-      answerOpen(beside, chatIn("full"), "new");
+      const full = chatIn("full");
+      answerOpen(beside, full, "new");
+      expect(loadingState()).not.toBeNull();
+      answerWhileLoading(beside, full);
       await settleLegendList();
     }
 
@@ -337,24 +340,26 @@ describe("a bot's chat opened before the app knows which view it shows", () => {
     expect(openedIndexes()).toEqual(["focused", "full"]);
     const beside = streams[1];
     connect(beside);
-    const chat = chatIn("full");
-    answerOpen(beside, chat, "new");
-    answerWhileLoading(beside, chat);
+    const full = chatIn("full");
+    answerOpen(beside, full, "new");
+    expect(loadingState()).not.toBeNull();
+    answerWhileLoading(beside, full);
     await settleLegendList();
 
     expect(mountedRow(`full-${String(NEWEST)}`)).not.toBeNull();
     expect(openedIndexes()).toEqual(["focused", "full"]);
   });
 
-  it("draws an older host's full index after its rows arrive, with no second stream", async () => {
+  it("waits for the older host's missing full rows on the same stream", async () => {
     const session = await openTile("bot", false);
     connect(session);
 
-    const chat = chatIn("full");
-    answerOpen(session, chat, "pending");
-    answerWhileLoading(session, chat);
-    await settleLegendList();
+    const full = chatIn("full");
+    answerOpen(session, full, "pending");
 
+    expect(loadingState()).not.toBeNull();
+    answerWhileLoading(session, full);
+    await settleLegendList();
     expect(mountedRow(`full-${String(NEWEST)}`)).not.toBeNull();
     expect(streams).toHaveLength(1);
   });
@@ -364,11 +369,12 @@ describe("a bot's chat opened before the app knows which view it shows", () => {
     const session = await openTile("bot", true);
     connect(session);
 
-    const chat = chatIn("full");
-    answerOpen(session, chat, null);
-    answerWhileLoading(session, chat);
-    await settleLegendList();
+    const full = chatIn("full");
+    answerOpen(session, full, null);
 
+    expect(loadingState()).not.toBeNull();
+    answerWhileLoading(session, full);
+    await settleLegendList();
     expect(mountedRow(`full-${String(NEWEST)}`)).not.toBeNull();
     expect(openedIndexes()).toEqual(["full"]);
   });
@@ -377,11 +383,12 @@ describe("a bot's chat opened before the app knows which view it shows", () => {
     const session = await openTile("agent", true);
     connect(session);
 
-    const chat = chatIn("full");
-    answerOpen(session, chat, null);
-    answerWhileLoading(session, chat);
-    await settleLegendList();
+    const full = chatIn("full");
+    answerOpen(session, full, null);
 
+    expect(loadingState()).not.toBeNull();
+    answerWhileLoading(session, full);
+    await settleLegendList();
     expect(mountedRow(`full-${String(NEWEST)}`)).not.toBeNull();
     expect(openedIndexes()).toEqual(["full"]);
   });
