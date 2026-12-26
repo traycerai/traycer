@@ -68,6 +68,9 @@ beforeEach(() => {
     onOriginSignIn: () => true,
     transport: (request) => {
       cloudSent.push(request);
+      // A 404 means Teams is unavailable. A failed read says nothing about it.
+      if (request.method === "GET" && request.url.endsWith("/teams/connection"))
+        return Promise.resolve({ status: 503, text: "{}" });
       return Promise.resolve({ status: 404, text: "{}" });
     },
   };

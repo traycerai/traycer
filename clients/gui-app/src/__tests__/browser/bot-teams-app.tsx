@@ -200,6 +200,7 @@ function useTeamsControl(onOpenPanel: () => void): TeamsRowControl {
     openPanel,
     closePanel: () => setPanel(null),
     choices,
+    removalsOnly: false,
     appStays: STATE.app.state === "connected" && STATE.app.access === "each",
   };
 }
@@ -272,7 +273,6 @@ function Editor(props: { readonly title: ReactNode }): ReactNode {
               botName={BOT.name}
               menu={listeningMenu}
               canEdit={CAN_EDIT}
-              removalsOnly={false}
               disabled={false}
             />
             <OtherService provider="github" />
