@@ -262,6 +262,10 @@ export class BrowserSessionsStreamClient {
     return this.supportsV2Minor(BROWSER_SESSIONS_PHONE_DENSITY_MINOR);
   }
 
+  supportsNativePictures(): boolean {
+    return this.servesV2Minor(16);
+  }
+
   supportsDesktopTouch(): boolean {
     return this.supportsV2Minor(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR);
   }
@@ -358,7 +362,12 @@ export class BrowserSessionsStreamClient {
         });
       return;
     }
-    if (frame.kind === "nativePictureResult" && !this.servesV2Minor(16)) return;
+    if (
+      (frame.kind === "nativePictureResult" ||
+        frame.kind === "resizedEmbeds") &&
+      !this.supportsNativePictures()
+    )
+      return;
     const wire = this.servesV2Minor(BROWSER_SESSIONS_TYPED_ADDRESS_LOGINS_MINOR)
       ? frame
       : this.servesV2Minor(BROWSER_SESSIONS_PERSON_USE_MINOR)

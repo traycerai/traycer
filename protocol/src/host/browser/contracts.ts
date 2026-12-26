@@ -2689,6 +2689,7 @@ export const browserSessionsServerFrameSchema = lazySchema(() =>
             .object({
               kind: z.literal("touch"),
               bytes: z.string().min(4).max(53336),
+              resizeRevision: z.number().int().nonnegative().optional(),
               stripBytes: z.number().int().positive().max(40000),
               x: z.number().min(0).max(1),
               y: z.number().min(0).max(1),
@@ -2887,6 +2888,30 @@ export const browserSessionsClientFrameV215Schema = lazySchema(() =>
     ...browserSessionsClientFrameV214Schema.options,
   ]),
 );
+const resizedEmbedsSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("resizedEmbeds"),
+      hasBinaryPayload: z.literal(false),
+      revision: z.number().int().nonnegative(),
+      regions: z
+        .array(
+          z
+            .object({
+              left: z.number().min(0).max(1),
+              top: z.number().min(0).max(1),
+              right: z.number().min(0).max(1),
+              bottom: z.number().min(0).max(1),
+              ready: z.boolean(),
+            })
+            .strict(),
+        )
+        .max(32),
+    })
+    .strict(),
+);
+export type BrowserResizedEmbeds = z.infer<typeof resizedEmbedsSchema>;
+
 export const browserSessionsClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z
@@ -2896,6 +2921,10 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
         matched: z.boolean(),
       })
       .strict(),
+    resizedEmbedsSchema.extend({
+      tabId: z.string(),
+      registrationId: z.string(),
+    }),
     ...browserSessionsClientFrameV215Schema.options,
   ]),
 );
@@ -3121,7 +3150,8 @@ function projectSessionToV28(
 export function projectBrowserSessionsClientFrameToV214(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV214 | null {
-  return frame.kind === "nativePictureResult" ||
+  return frame.kind === "resizedEmbeds" ||
+    frame.kind === "nativePictureResult" ||
     frame.kind === "electronTabSeedRequest"
     ? null
     : frame;
@@ -4739,6 +4769,7 @@ const typingPictureIdentity = {
 export const browserScreencastServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     videoEpoch.extend({ typingPictures: z.literal("video").optional() }),
+    resizedEmbedsSchema,
     ...withoutArms(browserScreencastServerFrameV216Schema.options, [
       videoEpoch,
     ]),
@@ -5405,7 +5436,17 @@ export type BrowserTypingPicture = z.infer<typeof browserTypingPictureSchema>;
 export const browserScreencastClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserTypingPictureSchema,
+    browserScreencastGroupedTouchPointerSchema.safeExtend({
+      resize: z
+        .object({
+          revision: z.number().int().nonnegative(),
+          elapsedMs: z.number().nonnegative(),
+        })
+        .strict()
+        .optional(),
+    }),
     ...withoutArms(browserScreencastClientFrameV216Schema.options, [
+      browserScreencastGroupedTouchPointerSchema,
       browserScreencastNumberedKeyboardSchema,
     ]),
 
@@ -5694,6 +5735,7 @@ export const browserScreencastV216 = defineStreamRpcContract({
 
 /** A host can report a character it refused before dispatch to the page. */
 export const BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR = 17;
+export const BROWSER_SCREENCAST_RESIZED_EMBEDS_MINOR = 17;
 export const browserScreencastV217 = defineStreamRpcContract({
   method: "browser.screencast",
   schemaVersion: {

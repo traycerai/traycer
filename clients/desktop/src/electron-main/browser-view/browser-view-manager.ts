@@ -7,11 +7,13 @@ import {
   compareNativePicture,
   type NativePictureCheck,
 } from "./manager/native-picture";
+import { observeEmbedResize, resizeTarget } from "./manager/resized-embeds";
 import { config } from "../../config";
 import { createHash } from "node:crypto";
 import { inheritInputDeadline } from "./manager/browser-input-turn";
 import type { BrowserWindowConstructorOptions, Point } from "electron";
 import type {
+  BrowserResizedEmbeds,
   BrowserCdpCommand,
   BrowserCdpResult,
   BrowserStorageState,
@@ -1095,13 +1097,21 @@ export class BrowserViewManager {
   }
 
   applyElectronTabViewport(
-    input: BrowserViewElectronViewport,
+    input: BrowserViewElectronViewport & {
+      readonly reportResize?: (notice: BrowserResizedEmbeds) => void;
+    },
   ): Promise<BrowserViewportGeometry> {
     const entry = this.findExactNativeEntry(input);
     if (entry === null)
       return Promise.reject(new Error("The browser tab is unavailable."));
+    const landed = observeEmbedResize(
+      entry,
+      input.revision,
+      input.reportResize,
+    );
     return this.userActivation.whileDriven(entry, "viewport", () =>
-      this.viewport.apply(entry, input).then((applied) => {
+      this.viewport.apply(entry, input).then(async (applied) => {
+        if (landed) await landed().catch(() => {});
         this.emitStatus(entry);
         return applied;
       }),
@@ -1366,6 +1376,10 @@ export class BrowserViewManager {
     const debug = entry.debugSession;
     const reset = debug?.inputResetCount();
     const childRevision = entry.pictureChildRevision;
+    const target =
+      proof.kind === "touch" && proof.resizeRevision !== undefined
+        ? resizeTarget(entry, proof.resizeRevision, proof.x, proof.y)
+        : null;
     const documentToken = proof.kind === "typing" ? proof.documentToken : null;
     const targetToken = proof.kind === "typing" ? proof.targetToken : null;
     const current = (): boolean => {
@@ -1376,6 +1390,7 @@ export class BrowserViewManager {
         root.detached ||
         guest.mainFrame !== root ||
         entry.pictureChildRevision !== childRevision ||
+        (target !== null && !target()) ||
         this.viewport.isRescaling(entry) ||
         this.viewport.effectiveSurfaceScale(entry) !== scale ||
         this.viewport.landedSize(entry) !== size ||

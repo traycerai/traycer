@@ -4,6 +4,7 @@ import {
   browserScreencastV215,
   browserScreencastV216,
   BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
+  BROWSER_SCREENCAST_RESIZED_EMBEDS_MINOR,
   BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
   browserScreencastServerFrameV25Schema,
   browserScreencastServerFrameV26Schema,
@@ -84,6 +85,15 @@ export class BrowserScreencastStreamClient {
       this.live = status === "open";
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
     });
+  }
+
+  servesResizedEmbeds(): boolean {
+    const v = this.session.getNegotiatedSchemaVersion();
+    return (
+      v !== null &&
+      v.major === 2 &&
+      v.minor >= BROWSER_SCREENCAST_RESIZED_EMBEDS_MINOR
+    );
   }
 
   servesTypingPictures(): boolean {

@@ -6,6 +6,7 @@ import {
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
   NATIVE_POINTER_VIEW_CHANGED_MESSAGE,
   type BrowserCdpResult,
+  type BrowserResizedEmbeds,
   type BrowserSessionsClientFrame,
   type BrowserSessionsServerFrame,
   type BrowserStorageState,
@@ -120,7 +121,9 @@ export interface BrowserSessionsTabPort {
     input: BrowserViewElectronTabCdpDispatch,
   ): Promise<BrowserCdpResult>;
   applyElectronTabViewport(
-    input: BrowserViewElectronViewport,
+    input: BrowserViewElectronViewport & {
+      readonly reportResize?: (notice: BrowserResizedEmbeds) => void;
+    },
   ): Promise<BrowserViewportGeometry>;
   isElectronTabTouchConfirmed?(input: BrowserViewNativeTabCapability): boolean;
   onNativeTabStatusChange(
@@ -198,6 +201,7 @@ export interface ElectronTabsOptions {
    */
   readonly connectionId: () => string | null;
   /** Read as each command arrives: another host can answer the next stream. */
+  readonly supportsNativePictures?: () => boolean;
   readonly sendsFingerPairs: () => boolean;
   /** Whether the home answers `electronTabSeedRequest` on the live connection. */
   readonly answersTypedAddresses: () => boolean;
@@ -1288,8 +1292,31 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           remoteHolder: frame.remoteHolder,
           phoneDensity: frame.phoneDensity,
         };
-        const applied =
-          await options.tabs.applyElectronTabViewport(viewportInput);
+        const reports = options.supportsNativePictures?.() === true;
+        let reported = false;
+        const reportResize = (notice: BrowserResizedEmbeds) => {
+          reported = true;
+          if (isCurrentConnection(generation))
+            options.sendFrame({
+              ...notice,
+              tabId: frame.tabId,
+              registrationId: frame.registrationId,
+            });
+        };
+        const applied = await options.tabs.applyElectronTabViewport(
+          reports && frame.remoteHolder && frame.touch
+            ? { ...viewportInput, reportResize }
+            : viewportInput,
+        );
+        // Even an empty landing replaces the old hit regions before its
+        // acknowledgement lets the viewer start a new gesture.
+        if (reports && !reported)
+          reportResize({
+            kind: "resizedEmbeds",
+            hasBinaryPayload: false,
+            revision: frame.revision,
+            regions: [],
+          });
         const touch =
           frame.touch &&
           (options.tabs.isElectronTabTouchConfirmed?.(viewportInput) ??

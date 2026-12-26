@@ -1467,6 +1467,10 @@ export function createScreencastController(options: {
   readonly readHostIsMac: () => boolean | null;
   readonly refs: ScreencastSessionRefs;
   readonly sendFrame: (frame: BrowserScreencastClientFrame) => void;
+  readonly resizeAt?: (
+    x: number,
+    y: number,
+  ) => ScreencastPointerInput["resize"];
   readonly freezeTyping?: (
     armEpoch: number,
   ) => { segment: number; negotiationId: number } | null;
@@ -1476,6 +1480,12 @@ export function createScreencastController(options: {
     touchId: number,
     y: number,
     displayHeight: number,
+    valid: (arm: number) => boolean,
+  ) => FrozenTouch | null;
+  readonly freezeResize?: (
+    touchId: number,
+    start: MappedPointerFrame,
+    revision: number,
     valid: (arm: number) => boolean,
   ) => FrozenTouch | null;
   readonly changingVideoEpoch?: () => number | null;
@@ -7461,12 +7471,17 @@ export function createScreencastController(options: {
       deltaX: 0,
       deltaY: 0,
     });
+    const resize =
+      type === "touchStart" && !nativeTouches.size && mapped
+        ? options.resizeAt?.(mapped.frame.normalizedX, mapped.frame.normalizedY)
+        : undefined;
     return mapped === null
       ? null
       : {
           ...mapped,
           frame: {
             ...mapped.frame,
+            ...(resize ? { resize } : {}),
             viewportEpoch: changingEpoch() ?? mapped.frame.viewportEpoch,
             touchId,
             clientTimeMs: event.timeStamp,
@@ -7676,30 +7691,31 @@ export function createScreencastController(options: {
     sendNativeTouch(contact, start.frame, null);
     // An armed press has already left. For a locally held press freeze in
     // this event too, then attach the original sequence at admission.
-    if (first === undefined)
-      freezeContact(
-        contact,
-        touchId,
-        start.frame.normalizedY,
-        start.painted.height,
-      );
+    if (first === undefined) freezeContact(contact, touchId, start);
   };
   const freezeContact = (
     contact: NativeContact,
     touchId: number,
-    y: number,
-    height: number,
+    start: MappedPointerFrame,
   ): void => {
     if (!contact.cancelled && options.freezeStart) {
-      const frozen = options.freezeStart(
-        touchId,
-        y,
-        height,
-        (arm) =>
-          !contact.cancelled &&
-          !contact.secondFinger &&
-          (activeArmEpoch ?? desiredArmEpoch) === arm,
-      );
+      const valid = (arm: number) =>
+        !contact.cancelled &&
+        !contact.secondFinger &&
+        (activeArmEpoch ?? desiredArmEpoch) === arm;
+      const frozen = start.frame.resize
+        ? options.freezeResize?.(
+            touchId,
+            start,
+            start.frame.resize.revision,
+            valid,
+          )
+        : options.freezeStart(
+            touchId,
+            start.frame.normalizedY,
+            start.painted.height,
+            valid,
+          );
       if (frozen) {
         contact.picture = frozen;
         if (contact.sentStart)
