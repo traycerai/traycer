@@ -512,7 +512,7 @@ describe("republishSupervisorRecords after giving records up", () => {
   });
 
   it("keeps the owed mark a supervisor writes on its way out while the tick is judging it", async () => {
-    const other = 4242;
+    const other = process.pid + 1;
     const exit = { mark: async (): Promise<void> => undefined };
     vi.doMock("../../store/process-identity", async (importOriginal) => ({
       ...(await importOriginal<

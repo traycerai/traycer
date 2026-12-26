@@ -591,7 +591,9 @@ function OtherResultRow(
       {...props}
       lead={placed ? mark : null}
       title={titleOf(subject)}
-      kindLabel={KIND_LABEL[subject.titleKind]}
+      kindLabel={
+        subject.unstatedNested ? KIND_LABEL.chat : KIND_LABEL[subject.titleKind]
+      }
       line={null}
       lineNamesKind={false}
       openable
@@ -684,6 +686,11 @@ const KIND_LABEL: Readonly<Record<ChatTitleKind, string>> = {
   chat: "Chat",
 };
 
+/** The search model infers an agent from nesting alone, even for chats a person started. */
+function nestedKindLabel(chat: TaskChatRow): string {
+  return chat.chatKind === null ? KIND_LABEL.chat : KIND_LABEL.agent;
+}
+
 /** A thread's or an agent's kind and bot, as its second line shows them. */
 function ownKindLine(
   subject: Extract<
@@ -697,7 +704,7 @@ function ownKindLine(
     case "thread":
       return `Thread · ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
-      return `Worker · ${displayTitle(subject.bot.title, "bot")}`;
+      return `${nestedKindLabel(subject.chat)} · ${displayTitle(subject.bot.title, "bot")}`;
   }
 }
 
@@ -713,7 +720,7 @@ function ownKindLabel(
     case "thread":
       return `Thread of ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
-      return `Worker of ${displayTitle(subject.bot.title, "bot")}`;
+      return `${nestedKindLabel(subject.chat)} of ${displayTitle(subject.bot.title, "bot")}`;
   }
 }
 
