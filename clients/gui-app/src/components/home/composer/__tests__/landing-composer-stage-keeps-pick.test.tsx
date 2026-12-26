@@ -113,6 +113,7 @@ const host = vi.hoisted(() => ({
   /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   submittedHost: vi.fn<(hostId: string | null) => void>(),
+  readBalance: vi.fn<() => Promise<{ data: null; isError: boolean }>>(),
   startTask: vi.fn<(args: LandingStagedSandboxTaskArgs) => null>(),
   submit:
     vi.fn<
@@ -572,7 +573,7 @@ vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({
     data: null,
-    refetch: () => Promise.resolve({ data: null, isError: false }),
+    refetch: host.readBalance,
   }),
 }));
 vi.mock(
@@ -919,6 +920,9 @@ beforeEach(() => {
   host.placementClient = null;
   host.placementAdmits = true;
   queryClient.removeQueries({ queryKey: PROVIDERS_LIST_KEY, exact: true });
+  host.readBalance
+    .mockReset()
+    .mockResolvedValue({ data: null, isError: false });
   host.startTask.mockReset();
   host.startTask.mockImplementation(
     (args: LandingStagedSandboxTaskArgs): null => {
@@ -1398,6 +1402,56 @@ describe("a landing composer with a sandbox staged", () => {
       await waitFor(() => expect(host.startTask).toHaveBeenCalledTimes(1));
       expect(screen.queryByRole("alert")).toBeNull();
     });
+
+    it.each(["progresses", "is replaced"])(
+      "keeps the press bound to the draft start while it %s during the balance check",
+      async (change) => {
+        const { draftId } = await stageAndPressSend(["trc-a"], false);
+        act(() => {
+          useLandingDraftStore
+            .getState()
+            .setDraftContent(draftId, TYPED, { from: 1, to: 1 });
+        });
+        expect(draftById(draftId)?.content).toEqual(TYPED);
+        const stages = useStagedSandboxStore.getState();
+        act(() => {
+          stages.report(SURFACE, {
+            ownerId: draftId,
+            draftStart: true,
+            phase: "creating",
+            clientRequestId: "early",
+          });
+        });
+        const balance = Promise.withResolvers<{
+          data: null;
+          isError: boolean;
+        }>();
+        host.readBalance.mockReturnValueOnce(balance.promise);
+        await send();
+        await waitFor(() => expect(host.readBalance).toHaveBeenCalledTimes(1));
+        await act(async () => {
+          if (change === "progresses")
+            stages.report(SURFACE, {
+              createdHostId: "sandbox-host",
+              createdSandboxId: "sandbox",
+              step: "booting",
+            });
+          else stages.stage(SURFACE, NEW_STAGE);
+          balance.resolve({ data: null, isError: false });
+          await balance.promise;
+        });
+        if (change === "progresses") {
+          await waitFor(() => expect(host.startTask).toHaveBeenCalledTimes(1));
+          expect(readStagedSandbox(SURFACE)).toBeNull();
+        } else {
+          expect(
+            await screen.findByText("Message not sent. Try again."),
+          ).toBeTruthy();
+          expect(host.startTask).not.toHaveBeenCalled();
+          expect(draftById(draftId)?.content).toEqual(TYPED);
+        }
+      },
+    );
 
     it("holds Send behind the checking notice while the sandbox's list loads, and refuses nothing", async () => {
       await stageAndPressSend(undefined, true);

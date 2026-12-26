@@ -207,6 +207,7 @@ import {
 import {
   handoffOwnerLive,
   preparingDraft,
+  captureStagedSend,
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   stagedSandboxLineage,
@@ -1516,6 +1517,7 @@ function ComputerLandingComposer(
   const workspaceGate = useStagedWorkspaceGate(
     composerSurfaceKey,
     workspaceAvailability,
+    stagedOwnerId,
   );
   // A staged send uses the sandbox's sign-in, so this host owes no sign-in banner.
   const reauthGate = useLandingProviderReauthGate(
@@ -2126,11 +2128,12 @@ function ComputerLandingComposer(
         editorRef.current?.getJSON() ?? EMPTY_DRAFT_RUNTIME_CONTENT,
         pickerStore.getState().knownSlashCommands,
       );
+      const stageCurrent = captureStagedSend(composerSurfaceKey, staged);
       const stillCurrent = (): boolean =>
         stagedSubmitAttempt.current === attempt &&
         current() &&
         !writePressEnded(press) &&
-        readStagedSandbox(composerSurfaceKey) === staged &&
+        stageCurrent() &&
         signedInUserId() === account &&
         JSON.stringify(toolbarStore.getState().values) === settingsKey &&
         generation.stillCurrent() &&
@@ -2353,7 +2356,7 @@ function ComputerLandingComposer(
                 landingMode: stagedDesktop ? "desktop" : "browser",
                 desktopSource,
                 fromSurfaceKey: composerSurfaceKey,
-                expectedStage: staged,
+                expectedStage: readStagedSandbox(composerSurfaceKey) ?? staged,
                 stageCurrent: () => stillCurrent() && issueCurrent(),
                 unwindCurrent: () =>
                   scope !== null &&
@@ -2899,24 +2902,45 @@ function ComputerLandingComposer(
         });
       }
     }
-    return stage !== null && stage.phase !== "handoff"
-      ? admitThenSend(
-          () => {
-            const current = readStagedSandbox(composerSurfaceKey);
-            return current === null || current.phase === "handoff"
-              ? sendWithDeadline(null, true, authority)
-              : submitDraft({
-                  capturedToolbar: null,
-                  settled: null,
-                  current: authority.current,
-                  scope: authority,
-                });
-          },
-          null,
-          authority.current,
+    if (stage === null || stage.phase === "handoff")
+      return sendWithDeadline(null, true, authority);
+    const early = preparingDraft(stage)
+      ? captureStagedSend(composerSurfaceKey, stage)
+      : null;
+    const pressed = () => authority.current() && (early === null || early());
+    const result = admitThenSend(
+      () => {
+        const current = readStagedSandbox(composerSurfaceKey);
+        return current === null || current.phase === "handoff"
+          ? sendWithDeadline(null, true, authority)
+          : submitDraft({
+              capturedToolbar: null,
+              settled: null,
+              current: pressed,
+              scope: authority,
+            });
+      },
+      null,
+      pressed,
+    );
+    if (early === null) return result;
+    return Promise.resolve(result).then((accepted) => {
+      if (
+        !accepted &&
+        !early() &&
+        authority.draftCurrent?.() === true &&
+        signedInUserId() === authority.accountId &&
+        !capturedChatSendPending(
+          readStagedSandbox(composerSurfaceKey),
+          stagedOwnerId,
         )
-      : sendWithDeadline(null, true, authority);
+      )
+        raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+      return accepted;
+    });
   }, [
+    raiseHostNotice,
+    stagedOwnerId,
     actions,
     admitThenSend,
     canSubmit,

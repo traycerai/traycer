@@ -1,3 +1,4 @@
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
   applyAccountWrite,
@@ -1222,7 +1223,14 @@ async function startStagedRun(
   deps: StagedSandboxRunDeps,
 ): Promise<StartedSandbox | null> {
   const made = sandboxAlreadyMade(stage, fresh, run.resume);
-  if (made === null) return startTarget(run, stage.target, deps);
+  if (made === null) {
+    // Replay the original task, including no task, whenever we keep a key.
+    const original =
+      !fresh && stage.createTaskId !== undefined
+        ? { ...run, taskId: stage.createTaskId }
+        : run;
+    return startTarget(original, stage.target, deps);
+  }
   if (
     stage.target.kind === "new" &&
     !recordPendingSandboxStageCreated(run.surfaceKey, made.sandboxId)
@@ -1347,6 +1355,51 @@ async function environmentIdFor(
     : undefined;
 }
 
+// The composer and the held send have independent lifetimes. Keep the
+// dispatched answer across the handoff, even if it beats the pending driver.
+// A reload has only the persisted key and replays the original request.
+const draftCreates = new Map<
+  string,
+  {
+    readonly session: SandboxSession;
+    readonly request: SandboxCreateRequest;
+    readonly answer: Promise<SandboxCreateFetchResult>;
+  }
+>();
+
+function rememberDraftCreate(
+  run: StagedRun,
+  request: SandboxCreateRequest,
+  answer: Promise<SandboxCreateFetchResult>,
+): void {
+  const { clientRequestId, session, surfaceKey } = run;
+  const entry = { session, request, answer };
+  draftCreates.set(clientRequestId, entry);
+  let owner = surfaceKey;
+  const unsubscribe = useStagedSandboxStore.subscribe(({ bySurface }) => {
+    if (bySurface[owner] === undefined) {
+      const next = Object.keys(bySurface).find(
+        (key) =>
+          (key === surfaceKey || key.startsWith(PENDING_SEND_SURFACE_PREFIX)) &&
+          bySurface[key]?.clientRequestId === clientRequestId,
+      );
+      if (next !== undefined) owner = next;
+    }
+    const live = bySurface[owner];
+    if (
+      live?.clientRequestId === clientRequestId &&
+      live.createdSandboxId === null &&
+      live.failure === null &&
+      live.phase === "creating" &&
+      draftCreates.get(clientRequestId) === entry
+    )
+      return;
+    unsubscribe();
+    if (draftCreates.get(clientRequestId) === entry)
+      draftCreates.delete(clientRequestId);
+  });
+}
+
 /**
  * The create, as the app's create mutation runs it (`useSandboxCreate`):
  * keyed, and refreshing the directory and the lists once it settles, a
@@ -1380,15 +1433,29 @@ function createSandbox(
         let result: SandboxCreateFetchResult;
         const pendingId = pendingSendIdOfSurfaceKey(run.surfaceKey);
         markSandboxCreate(pendingId, "issued");
-        if (
-          !isComposerPickSurface(run.surfaceKey) ||
-          readStagedSandbox(run.surfaceKey)?.keptCreateRequestId ===
-            run.clientRequestId
-        ) {
-          result = await auth.createSandbox(request);
-        } else {
-          result = await retainCreateForCleanup(run, request, deps);
-        }
+        const draft =
+          pendingId === null
+            ? undefined
+            : draftCreates.get(run.clientRequestId);
+        if (draft !== undefined) {
+          if (
+            !sandboxSessionCurrent(draft.session, auth) ||
+            !jsonValuesEqual(draft.request, request)
+          )
+            return { kind: "network-error", detail: "draft start changed" };
+          result = await draft.answer;
+        } else if (isComposerPickSurface(run.surfaceKey)) {
+          const stage = readStagedSandbox(run.surfaceKey);
+          // A returned key may already be in use. Its answer can be shared
+          // with Send, but cancellation cannot claim it for cleanup.
+          const answer =
+            stage?.keptCreateRequestId === run.clientRequestId
+              ? auth.createSandbox(request)
+              : retainCreateForCleanup(run, request, deps);
+          if (stage !== null && preparingDraft(stage))
+            rememberDraftCreate(run, request, answer);
+          result = await answer;
+        } else result = await auth.createSandbox(request);
         if (result.kind === "ok") missingRowAfter = sandboxListReadBoundary();
         return result;
       },
@@ -1423,12 +1490,14 @@ function createSandbox(
     .finally(unsubscribe);
 }
 
-/** Only a reply already observed at retirement can authorize a Stop. */
+/** Only a never-used draft can authorize a Stop before the answer arrives. */
 function retainCreateForCleanup(
   { surfaceKey, clientRequestId, session }: StagedRun,
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
 ): Promise<SandboxCreateFetchResult> {
+  const stage = readStagedSandbox(surfaceKey);
+  const early = stage !== null && preparingDraft(stage);
   const cleanupOwner =
     deps.auth.getStagedCreateCleanupOwner?.(session.userId) ?? null;
   const currentForCleanup = (signingOut: boolean): boolean =>
@@ -1456,6 +1525,10 @@ function retainCreateForCleanup(
         const row = cached?.sandboxes.find((item) => item.id === sandboxId);
         if ((row?.state ?? state) !== "awake") return;
       }
+      if (early && !signingOut) {
+        const budget = stage.createAttempt?.budgetMs ?? STAGED_CREATE_BUDGET_MS;
+        return () => stopUnusedDraft(created, deps, orphaned, budget);
+      }
       return () => stopOrphan(sandboxId, deps, orphaned, signingOut);
     },
   );
@@ -1468,6 +1541,40 @@ function retainCreateForCleanup(
     }
     return answer;
   });
+}
+
+/** Stop is admitted only while awake. Never follow a subsequent wake. */
+async function stopUnusedDraft(
+  {
+    sandboxId,
+    hostId,
+  }: { readonly sandboxId: string; readonly hostId: string },
+  deps: StagedSandboxRunDeps,
+  unused: () => boolean,
+  budgetMs: number,
+): Promise<void> {
+  const until = deps.now() + budgetMs;
+  while (unused() && deps.now() < until) {
+    const answer = await deps.queryClient
+      .fetchQuery({
+        ...sandboxRowQueryOptions(deps.auth, deps.userId, sandboxId, true),
+        staleTime: 0,
+      })
+      .catch(() => null);
+    const row = answer?.row;
+    if (row !== undefined && row !== null) {
+      if (
+        row.hostId !== hostId ||
+        row.id !== sandboxId ||
+        row.wakeOperationId !== undefined
+      )
+        return;
+      if (row.state === "awake")
+        return stopOrphan(sandboxId, deps, unused, false);
+      if (row.state !== "creating") return;
+    }
+    await deps.sleep(POLL_INTERVAL_MS);
+  }
 }
 
 function isComposerPickSurface(surfaceKey: string): boolean {
@@ -2001,7 +2108,6 @@ function handOff(
   const pending = readStagedSandbox(surfaceKey);
   if (pending !== null && preparingDraft(pending)) {
     // A background create must not replace the computer of a newer draft.
-    // Retain its request key so this draft can explicitly resume it.
     const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
     const active = useLandingDraftStore.getState().activeDraftId;
     if (
