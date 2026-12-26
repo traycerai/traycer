@@ -697,6 +697,7 @@ describe("what it can't read", () => {
   it.each([
     {
       read: "the places",
+      op: "places.list" as const,
       fail: (server: Server, failing: boolean): void => {
         server.state.placesFailure = failing ? { kind: "unavailable" } : null;
       },
@@ -706,6 +707,7 @@ describe("what it can't read", () => {
     },
     {
       read: "the triggers",
+      op: "bindings.list" as const,
       fail: (server: Server, failing: boolean): void => {
         server.state.bindingsFailure = failing ? { kind: "unavailable" } : null;
       },
@@ -715,7 +717,7 @@ describe("what it can't read", () => {
     },
   ])(
     "says so when $read fail, and reads them again on Retry",
-    async ({ fail, hold }) => {
+    async ({ fail, hold, op }) => {
       const server = ownAppServer(EVERYWHERE);
       fail(server, true);
       const user = userEvent.setup();
@@ -723,15 +725,19 @@ describe("what it can't read", () => {
 
       await within(panel).findByText(UNHEARD);
       expect(within(panel).queryByText("Issues where it’s called")).toBeNull();
+      const firstReadCount = opsOf(server, op).length;
 
       fail(server, false);
       const again = held();
       hold(server, again.gate);
       await user.click(within(panel).getByRole("button", { name: "Retry" }));
-      // A read on its way has not failed.
+      await waitFor(() =>
+        expect(opsOf(server, op)).toHaveLength(firstReadCount + 1),
+      );
       await waitFor(() =>
         expect(within(panel).queryByText(UNHEARD)).toBeNull(),
       );
+      expect(within(panel).queryByText("Issues where it’s called")).toBeNull();
       again.release();
 
       await waitFor(() => expect(heard(panel)).toEqual([CLOSING]));

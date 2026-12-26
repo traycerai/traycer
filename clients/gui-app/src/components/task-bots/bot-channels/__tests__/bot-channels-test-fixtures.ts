@@ -1942,12 +1942,8 @@ function otherGate(
   request: BotConnectorSettingsRequest,
 ): Promise<void> | null {
   switch (request.op) {
-    case "bindings.create":
-      return state.bindingCreateGate;
     case "bindings.state":
       return state.bindingStateGate;
-    case "chat-services.list":
-      return state.chatServicesGate;
     case "gitlab.add":
     case "gitlab.rename":
     case "gitlab.mentions":
@@ -1970,6 +1966,8 @@ function gateFor(
       return state.optionsGate;
     case "bindings.create":
       return state.bindingCreateGate;
+    case "chat-services.list":
+      return state.chatServicesGate;
     case "channels.update":
       return state.channelUpdateGate;
     case "service-audience.update":
