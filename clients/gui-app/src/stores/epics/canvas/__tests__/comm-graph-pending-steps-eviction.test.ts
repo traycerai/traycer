@@ -12,11 +12,17 @@ import { SPEC_A } from "./canvas-test-fixtures";
 const EPIC = "epic-graph-steps";
 const CURSOR = { timestamp: 1_000, hostId: "host-a", id: 1 };
 
-/** Opens `tile` in a new tab of the task, and returns how to close it. */
-function openInNewTab(tile: EpicCanvasTileRef): () => void {
+/**
+ * Opens `tile` in a new tab of the task, and returns the tab and how to close
+ * the tile in it.
+ */
+function openInNewTab(tile: EpicCanvasTileRef): {
+  readonly tabId: string;
+  readonly closeTile: () => void;
+} {
   const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC, "Graph");
   useEpicCanvasStore.getState().openTileInTab(tabId, tile);
-  return () => {
+  const closeTile = (): void => {
     const paneId =
       useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
     if (paneId === undefined || paneId === null) throw new Error("no pane");
@@ -24,6 +30,7 @@ function openInNewTab(tile: EpicCanvasTileRef): () => void {
       .getState()
       .closeCanvasTab(tabId, paneId, tile.instanceId);
   };
+  return { tabId, closeTile };
 }
 
 const pendingSteps = () => readCommGraphTimelineEpicState(EPIC).pendingSteps;
@@ -38,9 +45,9 @@ describe("steps that wait in a communication graph, on a tile close", () => {
   });
 
   it("are dropped with the task's only graph, and the cursor stays", () => {
-    const closeGraph = openInNewTab(makeCommGraphTileRef(EPIC));
+    const graph = openInNewTab(makeCommGraphTileRef(EPIC));
 
-    closeGraph();
+    graph.closeTile();
 
     expect(pendingSteps()).toEqual([]);
     expect(readCommGraphTimelineEpicState(EPIC).cursor).toEqual(CURSOR);
@@ -48,18 +55,50 @@ describe("steps that wait in a communication graph, on a tile close", () => {
 
   it("stay when another tile is closed", () => {
     openInNewTab(makeCommGraphTileRef(EPIC));
-    const closeSpec = openInNewTab(SPEC_A);
+    const spec = openInNewTab(SPEC_A);
 
-    closeSpec();
+    spec.closeTile();
 
     expect(pendingSteps()).toEqual([-2]);
   });
 
   it("stay while another graph of the task is open", () => {
     openInNewTab(makeCommGraphTileRef(EPIC));
-    const closeGraph = openInNewTab(makeCommGraphTileRef(EPIC));
+    const graph = openInNewTab(makeCommGraphTileRef(EPIC));
 
-    closeGraph();
+    graph.closeTile();
+
+    expect(pendingSteps()).toEqual([-2]);
+  });
+
+  it("are dropped with the tab that holds the graph, which keeps its canvas", () => {
+    const graph = openInNewTab(makeCommGraphTileRef(EPIC));
+
+    useEpicCanvasStore.getState().closeTab(graph.tabId);
+
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[graph.tabId],
+    ).toBeDefined();
+    expect(pendingSteps()).toEqual([]);
+  });
+
+  it("are dropped with the last graph on screen, whatever a closed tab keeps", () => {
+    const hidden = openInNewTab(makeCommGraphTileRef(EPIC));
+    const graph = openInNewTab(makeCommGraphTileRef(EPIC));
+    useEpicCanvasStore.getState().closeTab(hidden.tabId);
+    expect(pendingSteps()).toEqual([-2]);
+
+    graph.closeTile();
+
+    expect(pendingSteps()).toEqual([]);
+  });
+
+  it("stay through a switch between two open tabs", () => {
+    const graph = openInNewTab(makeCommGraphTileRef(EPIC));
+    const spec = openInNewTab(SPEC_A);
+
+    useEpicCanvasStore.getState().setActiveTab(graph.tabId);
+    useEpicCanvasStore.getState().setActiveTab(spec.tabId);
 
     expect(pendingSteps()).toEqual([-2]);
   });
