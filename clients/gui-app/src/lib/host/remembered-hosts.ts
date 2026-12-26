@@ -15,8 +15,10 @@ const rememberedHostsSchema = z.array(hostListItemSchema);
  * an open chat runs on.
  *
  * A remembered row is a place to start dialing, never evidence that a
- * computer is away: a stored `offline` is read back as `unknown`. Sandboxes
- * are left out: whether one may be dialed or must be woken is only true now.
+ * computer is away. One listed offline is left out: kept as anything else, it
+ * would be dialed at launch along with every other retired computer of the
+ * account. Sandboxes are left out too: whether one may be dialed or must be
+ * woken is only true now.
  */
 export function rememberHosts(
   identity: string,
@@ -28,7 +30,15 @@ export function rememberHosts(
     // `lastSeenAt` moves on every read of a computer that is up. Left out, a
     // poll that changes nothing else writes nothing.
     const next = JSON.stringify(
-      hosts.filter((host) => host.kind !== "sandbox").map(rememberedRow),
+      hosts
+        .filter(
+          (host) =>
+            host.kind !== "sandbox" && host.status.connectivity !== "offline",
+        )
+        .map((host) => ({
+          ...host,
+          status: { ...host.status, lastSeenAt: null },
+        })),
     );
     if (window.localStorage.getItem(key) === next) return;
     // Removed first, so a write that fails leaves no older list to come back.
@@ -56,15 +66,4 @@ export function readRememberedHosts(
     });
     return null;
   }
-}
-
-function rememberedRow(host: HostListItem): HostListItem {
-  const connectivity =
-    host.status.connectivity === "offline"
-      ? "unknown"
-      : host.status.connectivity;
-  return {
-    ...host,
-    status: { ...host.status, connectivity, lastSeenAt: null },
-  };
 }

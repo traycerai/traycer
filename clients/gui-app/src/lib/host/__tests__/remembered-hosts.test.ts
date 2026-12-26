@@ -36,17 +36,22 @@ afterEach(() => {
 });
 
 describe("remembered host rows", () => {
-  it("scopes rows by account, drops sandboxes, and downgrades an offline physical row", () => {
+  it("scopes rows by account and keeps only computers that were not listed offline", () => {
     rememberHosts("user-a", [
-      host("personal", "personal", "offline"),
-      host("sandbox", "sandbox", "offline"),
+      host("online", "personal", "connectable"),
+      host("unsure", "personal", "unknown"),
+      host("retired", "personal", "offline"),
+      host("sandbox", "sandbox", "connectable"),
     ]);
 
     expect(
-      readRememberedHosts("user-a")?.map((row) => row.status.connectivity),
-    ).toEqual(["unknown"]);
-    expect(readRememberedHosts("user-a")?.map((row) => row.hostId)).toEqual([
-      "personal",
+      readRememberedHosts("user-a")?.map((row) => [
+        row.hostId,
+        row.status.connectivity,
+      ]),
+    ).toEqual([
+      ["online", "connectable"],
+      ["unsure", "unknown"],
     ]);
     expect(readRememberedHosts("user-b")).toBeNull();
   });
