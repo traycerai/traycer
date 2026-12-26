@@ -2711,6 +2711,16 @@ function continuesComposerLine(
   );
 }
 
+function editBaseAfterSync(
+  current: DraftState,
+  sameLine: boolean,
+  revision: number,
+  savedContent: JsonContent | undefined,
+) {
+  if (sameLine && current.hostRevision > revision) return current[EDIT_BASE];
+  return savedContent ?? current[EDIT_BASE];
+}
+
 function draftsWithSync(
   drafts: Partial<Record<string, DraftState>>,
   {
@@ -2749,7 +2759,9 @@ function draftsWithSync(
   const sameLine = continuesComposerLine(current, { numberedBy, ownerHostId });
   return withRowAt(drafts, found, {
     ...current,
-    [EDIT_BASE]: clearDirty ? undefined : (savedContent ?? current[EDIT_BASE]),
+    [EDIT_BASE]: clearDirty
+      ? undefined
+      : editBaseAfterSync(current, sameLine, hostRevision, savedContent),
     origin: syncedOrigin(
       current,
       hostRevision,
@@ -3056,6 +3068,7 @@ function draftsWithHostDocument(
       drafts: withRowAt(drafts, key, {
         ...current,
         draftId: document.draftId,
+        [EDIT_BASE]: document.portable.content,
         hostRevision: document.revision,
         numberedBy: document.numberedBy,
         ownerHostId: document.ownerHostId,

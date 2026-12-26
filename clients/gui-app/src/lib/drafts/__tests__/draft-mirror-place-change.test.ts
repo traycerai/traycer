@@ -22,6 +22,7 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import {
   acquireDraftMirrorSession,
+  subscribeDraftMirrorSessions,
   bindComposerDraftHost,
   draftMirrorSessionCountForTests,
   releaseDraftMirrorSession,
@@ -714,6 +715,186 @@ describe("an open composer while its draft is being listed", () => {
     ]);
   });
 
+  it("converges the same personal-host correction without saving, then keeps B's addition beside A's keystroke", async () => {
+    const draftId = "draft-edit-race";
+    negotiateDraftDeleteVersions(COMPUTER, SUPPORTED_DELETE_VERSIONS);
+    computer.rows = [COMPOSER.document(draftId, 1, "fix teh bug")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insertText("the", 5, 8));
+    });
+    computer.rows = [COMPOSER.document(draftId, 2, "fix the bug")];
+    await act(async () => {
+      await session.refresh();
+    });
+    expect(editor.state.doc.textContent).toBe("fix the bug");
+    expect(computer.upserts).toEqual([]);
+    expect(COMPOSER.held()).toMatchObject({
+      text: "fix the bug",
+      unsaved: false,
+    });
+
+    expect(session.listedDeleteWitness(draftId, 2)).not.toBeNull();
+    computer.rows = [COMPOSER.document(draftId, 3, "fix the bug tomorrow")];
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("fix the bug tomorrow!");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "fix the bug tomorrow!",
+    ]);
+  });
+
+  it("does not resurrect a cancelled composition when the cloud removed its row", async () => {
+    const { editor, session } = await openEditor();
+    editor.view.dom.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    );
+    cloud.remove("draft-edit-race");
+    await act(async () => {
+      await session.refresh();
+    });
+    expect(cloud.saves).toEqual([]);
+
+    await act(async () => {
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true }),
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("");
+    expect(cloud.saves).toEqual([]);
+  });
+
+  it("installs revision 3 after a cancelled composition instead of resaving revision 2", async () => {
+    const { editor, session } = await openEditor();
+    typeAtEnd(editor, "!");
+    editor.view.dom.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    );
+    cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
+    await act(async () => {
+      await session.refresh();
+    });
+    cloud.put(COMPOSER.document("draft-edit-race", 3, "one newer two three"));
+    await act(async () => {
+      await session.refresh();
+    });
+    expect(editor.state.doc.textContent).toBe("one two three!");
+    expect(cloud.saves).toHaveLength(0);
+    await act(async () => {
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true }),
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("one newer two three!");
+    expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual([
+      "one newer two three!",
+    ]);
+  });
+
+  it.each([
+    {
+      base: "fix teh bug",
+      local: "fix the bug",
+      saved: "fix the bug",
+      visible: "fix the bug",
+      block: null,
+    },
+    {
+      base: "see you Monday",
+      local: "see you Tuesday",
+      saved: null,
+      visible: "Tuesday",
+      block: null,
+    },
+    {
+      base: "fix server",
+      local: "fix worker",
+      saved: null,
+      visible: "worker",
+      block: null,
+    },
+    {
+      base: "cat middle end",
+      local: "cat middle ending",
+      saved: "dog middle end",
+      visible: "dog middle ending",
+      block: null,
+    },
+    {
+      base: "sent code",
+      local: "unsent paragraph",
+      saved: null,
+      visible: "unsent paragraph",
+      block: "codeBlock",
+    },
+    {
+      base: "sent list",
+      local: "also tests",
+      saved: null,
+      visible: "also tests",
+      block: "bulletList",
+    },
+  ])(
+    "shows $visible when $base became $local here and $saved elsewhere",
+    async ({ base, local, saved, visible, block }) => {
+      const id = "draft-edit-race";
+      const document = COMPOSER.document(id, 1, base);
+      if (document.kind !== "chat-composer")
+        throw new Error("expected a chat draft");
+      const rich =
+        block === "codeBlock"
+          ? {
+              type: "codeBlock",
+              attrs: { language: null },
+              content: [{ type: "text", text: base }],
+            }
+          : {
+              type: "bulletList",
+              content: [{ type: "listItem", content: typed(base).content }],
+            };
+      const content = block
+        ? { type: "doc", content: [rich, { type: "paragraph" }] }
+        : typed(base);
+      cloud.put({ ...document, portable: { ...document.portable, content } });
+      const session = await openInCloud();
+      const editor = await mountComposer();
+      expect(editor.state.doc.textContent).toBe(base);
+      act(() => {
+        if (block)
+          editor.commands.insertContentAt(
+            editor.state.doc.content.size - 1,
+            local,
+          );
+        else
+          editor.view.dispatch(
+            editor.state.tr.insertText(
+              local,
+              1,
+              editor.state.doc.content.size - 1,
+            ),
+          );
+        editor.commands.setTextSelection(1);
+      });
+      if (saved === null) cloud.remove(id);
+      else cloud.put(COMPOSER.document(id, 2, saved));
+      await act(async () => {
+        await session.refresh();
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(editor.state.doc.textContent).toBe(visible);
+      if (saved !== null) expect(editor.state.selection.from).toBe(1);
+      expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual(
+        saved === visible ? [] : [visible],
+      );
+    },
+  );
+
   it("checks again when typing resumes without reopening the chat", async () => {
     computer.rows = [COMPOSER.document("draft-edit-race", 1, "one two three")];
     const session = await openOnComputer();
@@ -737,6 +918,34 @@ describe("an open composer while its draft is being listed", () => {
     ]);
   });
 
+  it("uses the acknowledged edit as the base when the next listing arrived first", async () => {
+    const id = "draft-edit-race";
+    computer.rows = [COMPOSER.document(id, 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    const reply = Promise.withResolvers<void>();
+    computer.answersAfter = reply.promise;
+    typeAtEnd(editor, "!");
+    const saving = session.flush([id]);
+    await vi.waitFor(() => expect(computer.upserts).toHaveLength(1));
+    typeAtEnd(editor, "?");
+    computer.rows = [COMPOSER.document(id, 3, "one two three.")];
+    await act(async () => {
+      const listed = Promise.withResolvers<void>();
+      const stop = subscribeDraftMirrorSessions(listed.resolve);
+      const refresh = session.refresh();
+      await listed.promise;
+      stop();
+      reply.resolve();
+      await Promise.all([saving, refresh]);
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(editor.state.doc.textContent).toBe("one two three.?");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one two three!",
+      "one two three.?",
+    ]);
+  });
   it("removes the acknowledged text but keeps typing done during the save", async () => {
     const { editor, session } = await openEditor();
     const sent = Promise.withResolvers<void>();

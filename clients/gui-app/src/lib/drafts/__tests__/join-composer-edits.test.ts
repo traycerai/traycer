@@ -118,4 +118,75 @@ describe("joinComposerEdits", () => {
     expect(plainText(joined.content)).toBe("!");
     expect(joined.selection).toEqual(caret(2));
   });
+  it.each([
+    ["see you Monday", "see you Tuesday", "Tuesday"],
+    ["hello one", "hello two", "two"],
+    ["fix server", "fix worker", "worker"],
+  ])(
+    "keeps a local word replacement after the saved draft is deleted: %s",
+    (before, after, expected) => {
+      const joined = joinComposerEdits(
+        doc(text(before, undefined)),
+        doc(text(after, undefined)),
+        caret(1),
+        doc(),
+      );
+      expect(plainText(joined.content)).toBe(expected);
+    },
+  );
+
+  it("keeps the caret at the start when the other device replaces the first word", () => {
+    const joined = joinComposerEdits(
+      doc(text("cat middle end", undefined)),
+      doc(text("cat middle ending", undefined)),
+      caret(1),
+      doc(text("dog middle end", undefined)),
+    );
+    expect(plainText(joined.content)).toBe("dog middle ending");
+    expect(joined.selection).toEqual(caret(1));
+  });
+
+  it("keeps only the unsent paragraph after deleting a draft with a code block, once across a later revision", () => {
+    const base: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "codeBlock", content: [text("const count = 1;", undefined)] },
+        paragraph(text("sent paragraph", undefined)),
+      ],
+    };
+    const local: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "codeBlock", content: [text("const count = 1;", undefined)] },
+        paragraph(text("sent paragraph", undefined)),
+        paragraph(text("unsent paragraph", undefined)),
+      ],
+    };
+    const first = joinComposerEdits(base, local, caret(48), doc());
+    expect(first.content.content).toEqual([
+      paragraph(text("unsent paragraph", undefined)),
+    ]);
+
+    const newer = {
+      type: "doc",
+      content: [{ type: "codeBlock", content: [text("new code", undefined)] }],
+    };
+    const latest = {
+      type: "doc",
+      content: [
+        { type: "codeBlock", content: [text("latest code", undefined)] },
+      ],
+    };
+    const added = joinComposerEdits(base, local, caret(48), newer);
+    const updated = joinComposerEdits(
+      newer,
+      added.content,
+      added.selection,
+      latest,
+    );
+    expect(updated.content.content).toEqual([
+      ...latest.content,
+      paragraph(text("unsent paragraph", undefined)),
+    ]);
+  });
 });

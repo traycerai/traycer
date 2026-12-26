@@ -866,7 +866,12 @@ function composingDraft(draftId: string): boolean {
 }
 
 const sink: DraftMirrorSink = {
-  async reconcileComposer(draftId, document, hostId, stillCurrent) {
+  async reconcileComposer(
+    draftId,
+    document,
+    hostId,
+    { stillCurrent, settled },
+  ) {
     const address = findComposerDraftAddressByDraftId(draftId);
     if (!address || composerBoundHostId(address) !== hostId) return;
     if (
@@ -886,6 +891,9 @@ const sink: DraftMirrorSink = {
     const holder = document && holdDocumentBlobs(document);
     const release = () => {
       if (holder !== null) releasePendingIngestImageHashes(holder);
+      // Finishing a refresh need not wait for a keyboard, but only now
+      // can the session decide whether a newer revision needs another pass.
+      settled();
     };
     let deferred = false;
     try {

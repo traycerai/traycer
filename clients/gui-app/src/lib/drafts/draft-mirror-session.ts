@@ -173,7 +173,10 @@ export interface DraftMirrorSink {
     draftId: string,
     document: DraftDocument | null,
     hostId: string,
-    stillCurrent: () => boolean,
+    install: {
+      readonly stillCurrent: () => boolean;
+      readonly settled: () => void;
+    },
   ): Promise<void>;
   heldDraftIds(): ReadonlySet<string>;
   /** The drafts held for `hostId`. */
@@ -1893,7 +1896,6 @@ export class DraftMirrorSession {
   ): void {
     this.flushEditBeforeDelete(draftId);
     this.forgetDraftRevisionState(draftId);
-    this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
     // A delete already applied to a clean row does not describe an edit
     // begun later in another chat that happens to hold the same id.
     if (this.sink.isDirty(draftId)) {
@@ -1901,6 +1903,7 @@ export class DraftMirrorSession {
       this.keepComposer({ draftId, revision });
       return;
     }
+    this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
     this.sink.applyDelete(draftId, revision, this.hostId);
     this.sink.rememberSynced(draftId, revision, Number.POSITIVE_INFINITY, null);
   }
@@ -2134,10 +2137,32 @@ export class DraftMirrorSession {
       draftId,
       "kind" in waiting ? waiting : null,
       this.hostId,
-      () => current() && this.waitingComposers.get(draftId) === waiting,
+      {
+        stillCurrent: () =>
+          current() && this.waitingComposers.get(draftId) === waiting,
+        settled: () => {
+          if (!current()) return;
+          if (this.waitingComposers.get(draftId) !== waiting) {
+            if (this.sink.isDirty(draftId)) this.noteDirty(draftId);
+            return;
+          }
+          if (this.sink.isDirty(draftId)) return;
+          // Identical edits converge without an upsert acknowledgement.
+          // The next edit needs a fresh read just as it would after a save.
+          this.checkedComposers.delete(draftId);
+          this.waitingComposers.delete(draftId);
+          if (
+            "kind" in waiting &&
+            this.revisionOfHeld(draftId) <= waiting.revision
+          ) {
+            const held = this.holdRow(waiting, this.snapshotSeq);
+            if (this.listedStoreId) held.unlistedStoreId = this.listedStoreId;
+            this.rememberInstalledRevision(draftId, waiting.revision);
+            this.onListed?.();
+          }
+        },
+      },
     );
-    if (current() && this.waitingComposers.get(draftId) !== waiting)
-      this.noteDirty(draftId);
   }
 
   private async prepareAndSend(entry: CollectedWrite, signal: AbortSignal) {
@@ -2376,12 +2401,11 @@ export class DraftMirrorSession {
       case "spent": {
         this.clearTimer(draftId);
         if (entry.composerGeneration) {
-          await this.sink.reconcileComposer?.(
-            draftId,
-            null,
-            this.hostId,
-            () => this.isCurrentWrite(signal) && !this.writeIsRetired(draftId),
-          );
+          await this.sink.reconcileComposer?.(draftId, null, this.hostId, {
+            stillCurrent: () =>
+              this.isCurrentWrite(signal) && !this.writeIsRetired(draftId),
+            settled: () => this.checkedComposers.delete(draftId),
+          });
           return;
         }
         const copy = this.sink.copySpentDraft(draftId);
@@ -2501,8 +2525,6 @@ export class DraftMirrorSession {
     const held = this.held.get(draftId);
 
     if (
-      held?.kind === "row" &&
-      held.revision === document.revision &&
       document.kind === "chat-composer" &&
       document.origin === "own" &&
       document.ownerHostId === this.hostId &&
@@ -2510,7 +2532,9 @@ export class DraftMirrorSession {
       document.revision > 0 &&
       this.sink.rememberOwnComposer
     ) {
-      if (storeId && storeId === this.listedStoreId)
+      const matches =
+        held?.kind === "row" && held.revision === document.revision;
+      if (matches && storeId && storeId === this.listedStoreId)
         held.unlistedStoreId = storeId;
       this.sink.rememberOwnComposer({
         draftId,
@@ -2519,7 +2543,7 @@ export class DraftMirrorSession {
         ownerHostId: document.ownerHostId,
         collectedGeneration: ready.generation,
       });
-      if (held.unlistedStoreId) this.onListed?.();
+      if (matches && held.unlistedStoreId) this.onListed?.();
     } else
       this.sink.rememberSynced(
         document.draftId,
