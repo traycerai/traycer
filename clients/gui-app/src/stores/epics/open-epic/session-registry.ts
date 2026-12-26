@@ -39,9 +39,11 @@ import type {
   AdoptedCommand,
   CommandRecord,
 } from "@traycer-clients/shared/replica-runtime";
-import type { EpicWriteCommandIntent } from "./runtime/epic-write-command";
 import {
-  commandOwesWork,
+  epicWriteCommandOwesWork,
+  type EpicWriteCommandIntent,
+} from "./runtime/epic-write-command";
+import {
   createSessionRegistry,
   type SessionRegistry,
   type SessionDisposeCause,
@@ -488,9 +490,9 @@ function eligibilityKeyFor(
  * transport branch runs and clears only when the host's state vector covers
  * the local watermark, so it covers edits queued while offline AND edits sent
  * but never acknowledged; of `writeCommands` it counts only those that still
- * owe something (`commandOwesWork`: pending, rejected or superseded), since a
- * committed or abandoned command stays listed until the person dismisses it
- * and loses nothing; `unsyncedQueueSize` is redundant with `isDirty` but is the
+ * owe something: pending, rejected, superseded or a paged move refused
+ * before it reached the host. A refusal remains owed until dismissal.
+ * `unsyncedQueueSize` is redundant with `isDirty` but is the
  * field the access coordinator's `holdsUnsyncedWork` reads, and the two
  * "holds unsynced work" readers must agree.
  *
@@ -511,7 +513,7 @@ function eligibilityKeyFor(
 export function holdsNothingToLose(state: OpenEpicState): boolean {
   return (
     !liveHandleHasUnsyncedEdits(state) &&
-    !state.writeCommands.some(commandOwesWork) &&
+    !state.writeCommands.some(epicWriteCommandOwesWork) &&
     state.unsyncedQueueSize === 0
   );
 }
@@ -674,7 +676,8 @@ function epicCapExemptionReason(
   }
   const state = session.handle.store.getState();
   if (liveHandleHasUnsyncedEdits(state)) return "unsynced-edits";
-  if (state.writeCommands.some(commandOwesWork)) return "unflushed-writes";
+  if (state.writeCommands.some(epicWriteCommandOwesWork))
+    return "unflushed-writes";
   if (state.unsyncedQueueSize > 0) return "unsynced-queue";
   return blocker === "active-work" ? "eligible-after-walk" : "not-evictable";
 }
@@ -2421,7 +2424,7 @@ export class OpenEpicSessionRegistry {
     const canRelease = () => {
       const state = handle.store.getState();
       return graceExpired
-        ? !state.writeCommands.some(commandOwesWork)
+        ? !state.writeCommands.some(epicWriteCommandOwesWork)
         : holdsNothingToLose(state);
     };
     const finish = () => {
@@ -3752,7 +3755,7 @@ export class OpenEpicSessionRegistry {
       const state = handle.store.getState();
       return (
         !state.dirtyWatermarkStateVectorBase64 &&
-        !state.writeCommands.some(commandOwesWork) &&
+        !state.writeCommands.some(epicWriteCommandOwesWork) &&
         handle.hasUnattributedWork?.() === false &&
         state.locallyDivergentRoomIds?.every((id) => {
           const cuts = handle.readOwedBodyCuts?.(id);

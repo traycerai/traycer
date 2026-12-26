@@ -55,6 +55,7 @@ import type {
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { EpicWriteCommandRow } from "@/lib/epic-write-command-copy";
+import { isRefusedPagedMove } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -594,12 +595,7 @@ const selectWriteCommandSummary = createSelector(
   (s: OpenEpicState) => s.writeCommands,
   (writeCommands): EpicWriteCommandSummary => {
     const summary = summarizeEpicWriteCommands(writeCommands);
-    const refusedMoves = writeCommands.filter(
-      ({ state, intent }) =>
-        state === "abandoned" &&
-        intent.kind === "reparent-artifact" &&
-        intent.lane !== undefined,
-    );
+    const refusedMoves = writeCommands.filter(isRefusedPagedMove);
     return refusedMoves.length === 0
       ? summary
       : {

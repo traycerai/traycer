@@ -42,7 +42,6 @@ import type {
 } from "@traycer-clients/shared/replica-runtime";
 import {
   authorityEpochTransition,
-  commandOwesWork,
   createCommandQueue,
   createTransactionalProjectionSink,
 } from "@traycer-clients/shared/replica-runtime";
@@ -125,6 +124,7 @@ import type {
 import {
   carriedLaneAdmission,
   classifyEpicWriteCommandFailure,
+  epicWriteCommandOwesWork,
   isLaneWriteIntent,
   laneWriteTarget,
   laneWriteTouches,
@@ -2890,7 +2890,7 @@ export function createEpicReplicaRuntime(
           manifest.complete &&
           root.dirtyWatermarkStateVectorBase64 === null &&
           root.unsyncedQueueSize === 0 &&
-          !root.writeCommands.some(commandOwesWork),
+          !root.writeCommands.some(epicWriteCommandOwesWork),
       };
     },
     readArtifactBodyReplaySource: (docKey, sourceDocGuid, targetDocGuid) =>

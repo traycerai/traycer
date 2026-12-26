@@ -1,7 +1,9 @@
 import type {
+  CommandRecord,
   CommandResolution,
   CommandSendFailure,
 } from "@traycer-clients/shared/replica-runtime";
+import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import type {
   LaneArtifactIdentity,
   LaneReplySighting,
@@ -184,6 +186,24 @@ export type EpicWriteCommandIntent =
       readonly title: string;
       readonly updatedAt: number;
     };
+
+export function isRefusedPagedMove({
+  state,
+  intent,
+}: CommandRecord<EpicWriteCommandIntent>): boolean {
+  return (
+    state === "abandoned" &&
+    intent.kind === "reparent-artifact" &&
+    intent.lane !== undefined
+  );
+}
+
+/** A move refused before dispatch stays owed until the person dismisses it. */
+export function epicWriteCommandOwesWork(
+  command: CommandRecord<EpicWriteCommandIntent>,
+): boolean {
+  return commandOwesWork(command) || isRefusedPagedMove(command);
+}
 
 /** The writes that can be admitted on the index lane. */
 export type LaneWriteIntent = Extract<
