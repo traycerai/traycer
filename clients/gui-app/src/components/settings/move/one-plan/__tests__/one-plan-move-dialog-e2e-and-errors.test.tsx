@@ -399,6 +399,7 @@ function handleE2eMoveAcceptance(
 }
 
 function mountE2eDialog(input: {
+  readonly strictMode?: boolean;
   readonly initialSnapshot: HostEffectiveSettingsSnapshot;
   readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
   readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
@@ -607,7 +608,9 @@ function mountE2eDialog(input: {
       </QueryClientProvider>
     </RunnerHostProvider>
   );
-  const { rerender } = render(view());
+  const { rerender } = render(view(), {
+    reactStrictMode: input.strictMode === true,
+  });
 
   return {
     disconnect: () => {
@@ -836,6 +839,86 @@ afterEach(() => {
 });
 
 describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and legacy fallback", () => {
+  async function openWithPendingSnapshot(strictMode: boolean) {
+    const snapshot = localMoveSnapshot();
+    const gate = Promise.withResolvers<HostEffectiveSettingsSnapshot>();
+    const started = Promise.withResolvers<void>();
+    const read = vi.fn(() => {
+      started.resolve();
+      return gate.promise;
+    });
+    const harness = mountE2eDialog({
+      initialSnapshot: snapshot,
+      strictMode,
+      destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(0)],
+      registeredOwner: undefined,
+      manifest: fullHostManifest(),
+      acceptanceResponder: () => null,
+      executeResponder: null,
+      extraHostHandlers: { "host.effectiveSettings.read": read },
+    });
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "local",
+      to: { kind: "personal" },
+    });
+    await started.promise;
+    return {
+      harness,
+      read,
+      finish: () =>
+        act(async () => {
+          gate.resolve(snapshot);
+          await gate.promise;
+        }),
+    };
+  }
+
+  it("reaches Move to Personal confirmation in StrictMode", async () => {
+    const { harness, finish } = await openWithPendingSnapshot(true);
+    await finish();
+    await screen.findByTestId("one-plan-move-confirm");
+    expect(harness.planCalls).toHaveLength(1);
+  });
+
+  it("offers Try again if the host snapshot alone is cancelled", async () => {
+    const { harness, read, finish } = await openWithPendingSnapshot(false);
+    await act(() =>
+      harness.queryClient.cancelQueries({
+        queryKey: hostQueryKeys.methodScope(
+          TEST_HOST_ID,
+          "host.effectiveSettings.read",
+        ),
+      }),
+    );
+    await finish();
+    await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByTestId("one-plan-move-plan-error").textContent).toBe(
+      "Could not read what this move changes.",
+    );
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(harness.planCalls).toEqual([]);
+  });
+
+  it("closes quietly while the host snapshot is pending", async () => {
+    const { harness, finish } = await openWithPendingSnapshot(false);
+    const errors: unknown[] = [];
+    const unsubscribe = harness.queryClient
+      .getQueryCache()
+      .subscribe((event) => {
+        if (event.type === "updated" && event.action.type === "error")
+          errors.push(event.action.error);
+      });
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    await finish();
+    unsubscribe();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(errors).toEqual([]);
+    expect(harness.planCalls).toEqual([]);
+  });
+
   it("One-Plan Invariant E2E: renders only server plan rows, sends planHash (no operations) to accept+execute, and post-move snapshot matches every after row with zero drift", async () => {
     const customPath = "/usr/local/bin/codex-custom";
     const initialSnapshot = makeEffectiveSnapshot({

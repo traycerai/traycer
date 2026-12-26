@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import {
+  CancelledError,
   queryOptions,
   useQuery,
   useQueryClient,
@@ -220,12 +221,23 @@ export function useOnePlanMovePlanQuery(args: {
     queryOptions<OnePlanMoveReading>({
       queryKey,
       meta: signInReadMeta(viewerId, null),
-      queryFn: async () => {
+      queryFn: async (context) => {
         if (cloud === null) throw new Error("Sign in to move this computer.");
         const operation = cloud();
         let sourceSnapshot: OnePlanMoveTarget["sourceSnapshot"] = null;
         if (source === "live") {
-          const snapshot = await readSnapshot({ throwOnError: true });
+          // The plan must cancel with its snapshot when the dialog leaves.
+          // A cancellation of just the snapshot is a failed plan read: Query
+          // would otherwise leave the still-observed plan fetching forever.
+          const { signal } = context;
+          const snapshot = await readSnapshot({ throwOnError: true }).catch(
+            (error: unknown) => {
+              if (!signal.aborted && error instanceof CancelledError)
+                throw new Error("Could not read what this move changes.");
+              throw error;
+            },
+          );
+          signal.throwIfAborted();
           if (!snapshot.isSuccess) throw new OnePlanMovePlanStaleError();
           sourceSnapshot = snapshot.data;
         }
