@@ -268,6 +268,8 @@ export function useCommGraphKnownAgents(
     useMemo(() => new Set(chats.map((chat) => chat.id)), [chats]),
     sameIds,
   );
+  // Of every held message, at most 3,000, and not of the picture's alone: the
+  // panels list the older ones too, and would show raw ids for their workers.
   const unlistedIds = useStableValue(
     useMemo(
       () =>

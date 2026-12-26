@@ -489,17 +489,31 @@ describe("the graph with nobody to draw", () => {
       receiverAgentId: "another-stranger",
     });
 
-  it("keeps the transport and leaves the text out while older messages exist", async () => {
-    mountTile({ events: [strangers(1)], older: "more" });
+  it.each<{
+    readonly what: string;
+    readonly parts: Partial<CommGraphHeldFeed>;
+  }>([
+    { what: "messages are held", parts: { events: [strangers(1)] } },
+    { what: "older ones exist", parts: { events: [], older: "more" } },
+    { what: "newer ones exist", parts: { events: [], newer: "more" } },
+  ])(
+    "says nobody is there at this point, over the transport, while $what",
+    async ({ parts }) => {
+      mountTile(parts);
 
-    expect(await screen.findByTestId("comm-graph-transport")).toBeDefined();
-    expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
-  });
+      expect((await screen.findByTestId("comm-graph-empty")).textContent).toBe(
+        "No agents to show at this point.",
+      );
+      expect(screen.getByTestId("comm-graph-transport")).toBeDefined();
+    },
+  );
 
-  it("says there are no agents, with no transport, when there is no message either", async () => {
+  it("says the task has no agents, with no transport, when there is no message either", async () => {
     mountTile({ events: [] });
 
-    expect(await screen.findByTestId("comm-graph-empty")).toBeDefined();
+    expect(
+      (await screen.findByTestId("comm-graph-empty")).textContent,
+    ).toContain("No agents in this task yet.");
     expect(screen.queryByTestId("comm-graph-transport")).toBeNull();
   });
 
@@ -514,6 +528,7 @@ describe("the graph with nobody to draw", () => {
     );
     const tile = mountTile({ events: drawn, older: "more" });
     await screen.findByTestId(`comm-graph-node-${WORKER_ID}`);
+    expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
     const bar = screen.getByTestId("comm-graph-transport");
     fireEvent.click(screen.getByTestId("comm-graph-transport-play"));
     expect(

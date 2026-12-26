@@ -282,12 +282,11 @@ function EmptyCommGraph(props: {
 
   return (
     <div className="relative flex h-full w-full items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
-      {props.hasMessages ? null : (
-        <p data-testid="comm-graph-empty">
-          No agents in this task yet. The communication graph fills in as agents
-          are created and start talking to each other.
-        </p>
-      )}
+      <p data-testid="comm-graph-empty">
+        {props.hasMessages
+          ? "No agents to show at this point."
+          : "No agents in this task yet. The communication graph fills in as agents are created and start talking to each other."}
+      </p>
       {props.notice}
     </div>
   );
