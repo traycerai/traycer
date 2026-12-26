@@ -1,4 +1,4 @@
-import { TouchPictures, TypingPictures } from "./displayed-picture";
+import { TouchPictures } from "./displayed-picture";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   useCallback,
@@ -476,8 +476,6 @@ export function useScreencastSession(
   } | null>(null);
   const pictureSupportRef = useRef(false);
   const [pictures] = useState(() => new TouchPictures());
-  const [typingPictures] = useState(() => new TypingPictures());
-  const typingSupportRef = useRef(false);
   const videoPlaneRef = useRef<VideoPlaneSession | null>(null);
   /** How this subscription's host names the current page's first picture. */
   const pageMarksRef = useRef<VideoPageMarks | null>(null);
@@ -655,32 +653,7 @@ export function useScreencastSession(
           return undefined;
         return { revision: state.notice.revision, elapsedMs: now - state.at };
       },
-      clearPictures: () => {
-        pictures.clear();
-        typingPictures.clear();
-      },
-      clearTyping: () => typingPictures.clear(),
-      freezeTyping: (armEpoch) => {
-        const source = videoRef.current;
-        const negotiationId = activeRoundRef.current();
-        if (
-          !typingSupportRef.current ||
-          !streamRef.current?.servesTypingPictures() ||
-          !source?.srcObject ||
-          negotiationId === null ||
-          fitPendingRef.current ||
-          !signalingOpenRef.current ||
-          !videoActiveRef.current ||
-          !videoDecodedRef.current ||
-          document.visibilityState !== "visible" ||
-          getComputedStyle(source).opacity === "0"
-        ) {
-          typingPictures.clear();
-          return null;
-        }
-        const segment = typingPictures.freeze(source, armEpoch, negotiationId);
-        return segment === null ? null : { segment, negotiationId };
-      },
+      clearPictures: () => pictures.clear(),
       freezeResize: (touchId, start, revision, valid) => {
         const stream = streamRef.current;
         const round = activeRoundRef.current();
@@ -1103,7 +1076,6 @@ export function useScreencastSession(
       onChange: (next) => {
         if (!next.active) {
           pictures.clear();
-          typingPictures.clear();
           waitingPageRef.current = null;
           captureVideo();
           if (videoDecodedRef.current && next.media === null) {
@@ -1149,7 +1121,6 @@ export function useScreencastSession(
     const onDocumentVisibility = (): void => {
       if (document.visibilityState !== "visible") {
         pictures.clear();
-        typingPictures.clear();
         relay.cancel(true);
       }
       geometryRef.current?.visibilityChanged();
@@ -1176,7 +1147,6 @@ export function useScreencastSession(
     // or document. Retire its run too, so a late load cannot revive it.
     const invalidatePicture = (reason: "layout" | "stream"): void => {
       pictures.clear();
-      typingPictures.clear();
       waitingPageRef.current = null;
       controller.retirePresentedFrame();
       videoDecodedRef.current = false;
@@ -1203,7 +1173,6 @@ export function useScreencastSession(
       signalingOpenRef.current = status === "open";
       if (status !== "open") {
         pictures.clear();
-        typingPictures.clear();
         captureVideo();
         freshJpegReceipts.current = null;
       }
@@ -1211,7 +1180,6 @@ export function useScreencastSession(
         relay.reset();
         videoPlane.resetAttachment();
         resizedRef.current = null;
-        typingSupportRef.current = false;
         pictureSupportRef.current = false;
         logicalViewportRef.current = undefined;
         videoGeometryRef.current = null;
@@ -1294,7 +1262,6 @@ export function useScreencastSession(
       const previousMode = controller.captureMode();
       if (mode === "jpeg") {
         pictures.clear();
-        typingPictures.clear();
         waitingPageRef.current = null;
         if (previousMode !== mode) {
           captureVideo();
@@ -1323,41 +1290,9 @@ export function useScreencastSession(
       frame: BrowserScreencastServerFrame,
     ): boolean => {
       switch (frame.kind) {
-        case "typingPictureRequest": {
-          const live = streamRef.current;
-          const { armEpoch, negotiationId, segment, seq } = frame;
-          if (
-            live &&
-            typingSupportRef.current &&
-            activeRoundRef.current() === negotiationId
-          ) {
-            void typingPictures
-              .answer(armEpoch, negotiationId, segment)
-              .then((bytes) => {
-                if (
-                  live === streamRef.current &&
-                  activeRoundRef.current() === negotiationId &&
-                  typingSupportRef.current &&
-                  document.visibilityState === "visible"
-                )
-                  live.sendTypingPicture(
-                    {
-                      kind: "typingPicture",
-                      hasBinaryPayload: true,
-                      armEpoch,
-                      seq,
-                      segment,
-                      negotiationId,
-                    },
-                    bytes ?? new Uint8Array(0),
-                  );
-              })
-              .catch(() => {
-                typingPictures.clear();
-              });
-          }
+        case "typingPictureRequest":
+          // A 2.17 peer can still ask. This viewer never offers a typing picture.
           return true;
-        }
         case "typingRefused":
           controller.noteTypingRefused(frame.armEpoch, frame.seq);
           return true;
@@ -1417,9 +1352,6 @@ export function useScreencastSession(
         stream?.servesTouchPictures()
       )
         return;
-      typingSupportRef.current =
-        frame.typingPictures === "video" &&
-        stream?.servesTypingPictures() === true;
       pictureSupportRef.current =
         frame.touchPictures === "video" &&
         stream?.servesTouchPictures() === true;
@@ -1640,7 +1572,6 @@ export function useScreencastSession(
       relay.reset();
       setRelaySurfaces({ active: 0, prepare: null });
       resizedRef.current = null;
-      typingSupportRef.current = false;
       pictureSupportRef.current = false;
       activeRoundRef.current = () => null;
       waitingPageRef.current = null;
@@ -1665,7 +1596,6 @@ export function useScreencastSession(
     captureVideo,
     holdUnsafeVideo,
     pictures,
-    typingPictures,
     handoffTokenGeneration,
     hostId,
     hostUpdateRetries,
@@ -1808,7 +1738,6 @@ export function useScreencastSession(
     return () => {
       attached = false;
       pictures.clear();
-      typingPictures.clear();
       // Snapshot before anything else touches the element: `srcObject`
       // clearing below (and, on a real unmount, DOM removal right after
       // this cleanup returns) is the deadline - the element still has its
@@ -1834,7 +1763,6 @@ export function useScreencastSession(
     holdUnsafeVideo,
     patchStreamState,
     pictures,
-    typingPictures,
     videoView.media,
   ]);
 
@@ -1998,7 +1926,6 @@ export function useScreencastSession(
     fitPendingRef.current = presentation.awaitingOwnSize;
     if (presentation.awaitingOwnSize) {
       pictures.clear();
-      typingPictures.clear();
     }
     controller.setOpening(presentation.presentation === "opening");
     inputHeldRef.current = presentation.pageInputAccess !== "all";
