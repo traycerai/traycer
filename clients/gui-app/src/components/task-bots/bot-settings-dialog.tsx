@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotPrivacyField } from "@/components/task-bots/bot-privacy";
 import {
@@ -500,6 +501,7 @@ function BotLeaveConfirm(props: {
 
 /** One presented surface owns one independent hold through its focus return. */
 function BotSettingsSurface(props: {
+  readonly choosingTab: boolean;
   readonly sheet: boolean;
   readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
@@ -524,11 +526,18 @@ function BotSettingsSurface(props: {
   const onOpenChange = (open: boolean): void => {
     if (!open) props.onClose();
   };
+  // Focus on the first tab would select it before the service reads finish.
+  const onOpenAutoFocus = (event: Event): void => {
+    if (!props.choosingTab) return;
+    event.preventDefault();
+    surface.current?.focus({ preventScroll: true });
+  };
   if (props.sheet) {
     return (
       <Sheet open onOpenChange={onOpenChange}>
         <SheetContent
           ref={markPresented}
+          onOpenAutoFocus={onOpenAutoFocus}
           onFocusReturnComplete={completeFocusReturn}
           returnFocusTo={props.opener}
           side="bottom"
@@ -544,6 +553,7 @@ function BotSettingsSurface(props: {
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent
         ref={markPresented}
+        onOpenAutoFocus={onOpenAutoFocus}
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
         data-bot-editor=""
@@ -662,10 +672,12 @@ function webhookTyping(connectors: BotConnectorForms | null): WebhookTyping {
   return { held: draft !== null, asking: question !== null, leave };
 }
 
-/** Whether the bot can be messaged through an app of its own. */
-function ownAppInService({ slackApp, teamsApp }: BotChannelsForm): boolean {
+/** These connections prove membership even before the channel list arrives. */
+function hasChatApp({ channels, discord }: BotConnectorForms): boolean {
+  const { slackApp, teamsApp } = channels;
   const teams = teamsApp.query.data?.teamsApp;
   return (
+    discord.data?.servers.some((server) => server.bots.length > 0) === true ||
     (slackApp.own && slackApp.query.data?.state === "connected") ||
     // Connected in no team yet, nobody there can reach the bot.
     (teams?.state === "connected" && teams.teams.length > 0)
@@ -681,32 +693,28 @@ function openingTab(
 ): "profile" | "channels" | null {
   const { discord, mentions, sandboxRemoved } = connectors;
   const { channels, slackApp, teamsApp } = connectors.channels;
-  const inDiscord =
-    discord.data?.servers.some((server) => server.bots.length > 0) === true;
   const reads = [
     channels,
+    discord,
     ...(slackApp.own ? [slackApp.query, slackApp.status] : []),
     ...(teamsApp.own ? [teamsApp.query] : []),
   ];
-  if (sandboxRemoved || mentions.failed || reads.some((read) => read.isError))
-    return "profile";
   if (
-    !channels.isSuccess ||
-    // The first mentions read can name Teams even with no descriptors.
-    [mentions.canEditUnread, mentions.pending].some(Boolean) ||
-    discord.isLoading ||
-    reads.some((read) => read.isLoading)
+    !channels.isEnabled ||
+    sandboxRemoved ||
+    mentions.failed ||
+    reads.some((read) => read.isError)
   )
-    return null;
+    return "profile";
+  // A refresh keeps the last answer usable. Only the initial read is missing.
+  if (hasChatApp(connectors)) return "profile";
+  if (!channels.isSuccess || mentions.canEditUnread) return null;
   if (chatMembershipUnread(connectors.channels, mentions)) return "profile";
+  if (inChatService(channels.data.channels, mentions)) return "profile";
+  if (reads.some((read) => read.isLoading)) return null;
   const offered =
     slackApp.own || teamsApp.own || channels.data.channels.length > 0;
-  const inChats = [
-    ownAppInService(connectors.channels),
-    inDiscord,
-    inChatService(channels.data.channels, mentions),
-  ];
-  return !offered || inChats.includes(true) ? "profile" : "channels";
+  return offered ? "channels" : "profile";
 }
 
 const ConnectorSettingsVisit = lazy(
@@ -1620,7 +1628,15 @@ function useWindowTab(
   // Settled once: by the first answer, or by the person before it came.
   const settled = picked ?? opening();
   if (settled !== picked) setPicked(settled);
-  return { tab: settled ?? "profile", setTab: setPicked };
+  useEffect(() => {
+    if (settled !== null) return;
+    const timer = window.setTimeout(() => {
+      setPicked((current) => current ?? "profile");
+    }, 1_500);
+    return () => window.clearTimeout(timer);
+  }, [settled]);
+  // An empty controlled value keeps all panels hidden and the tabs usable.
+  return { tab: settled ?? "", setTab: setPicked };
 }
 
 /**
@@ -1846,11 +1862,14 @@ function WindowTabs(props: {
   readonly unsaved: boolean;
 }): ReactNode {
   const list = useRef<HTMLDivElement>(null);
-  // Keeps focus on the selected tab when the window picks it: coming back to
-  // the app focuses the tab again, which selects it.
+  // During the first read focus rests on the dialog. Move it to the chosen
+  // tab once it exists, unless the person has already moved to another control.
   useLayoutEffect(() => {
-    if (!list.current?.contains(document.activeElement)) return;
-    list.current.querySelector<HTMLElement>("[data-state=active]")?.focus();
+    const tabs = list.current;
+    if (!tabs || props.tab === "") return;
+    const focused = document.activeElement;
+    if (tabs.contains(focused) || tabs.closest('[role="dialog"]') === focused)
+      tabs.querySelector<HTMLElement>("[data-state=active]")?.focus();
   }, [props.tab]);
   return (
     <TabsList
@@ -2022,12 +2041,15 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       <Tabs value={tab} onValueChange={showTab} className="min-h-0 min-w-0">
         {connectors !== null ? <WindowTabs tab={tab} unsaved={dirty} /> : null}
         <div className={props.boxes.fields}>
-          <TabsContent
-            value="profile"
-            className="min-w-0"
-            // Someone already in the fields keeps them when the reads answer.
-            onFocusCapture={() => setTab("profile")}
-          >
+          {tab === "" ? (
+            <div
+              aria-busy="true"
+              className="flex flex-1 items-center justify-center py-6"
+            >
+              <MutedAgentSpinner />
+            </div>
+          ) : null}
+          <TabsContent value="profile" className="min-w-0">
             <ProfileFields
               form={props}
               profile={profile}
@@ -2095,6 +2117,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   );
   const surface = (rows: ServiceRows | null): ReactNode => (
     <BotSettingsSurface
+      choosingTab={tab === ""}
       key={sheet ? "sheet" : "dialog"}
       sheet={sheet}
       opener={props.opener}

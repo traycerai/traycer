@@ -45,6 +45,8 @@ import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-stor
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { OwnTeamsAppState } from "@/components/task-bots/bot-channels/teams-row";
 import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
+import type { BotChannelsRead } from "@/hooks/bot-connectors/use-bot-channels-query";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 
 function cancelButton(): HTMLButtonElement {
   return buttonOf(screen.getByRole("button", { name: "Cancel" }));
@@ -258,11 +260,48 @@ describe("the tab the window opens on", () => {
       descriptorsGate: reads.promise,
     });
     openWindow(server, OWNER_ID);
-    expect(selected("Profile")).toBe(true);
+    for (const name of ["Profile", "Channels", "Triggers"] as const) {
+      expect(selected(name)).toBe(false);
+    }
+    expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Slack" })).toBeNull();
+    expect(windowDialog().contains(document.activeElement)).toBe(true);
 
     reads.resolve();
 
     await waitFor(() => expect(selected("Channels")).toBe(true));
+  });
+
+  it("uses a cached channel answer while its refresh is still pending", async () => {
+    const refresh = deferred();
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      channelsGate: refresh.promise,
+    });
+    const signIn = server.client.signIn();
+    if (signIn === null) throw new Error("Connector fixture is signed out");
+    const scope = {
+      client: server.client,
+      signIn,
+    };
+    dialogState.queryClient.setQueryData<BotChannelsRead>(
+      botConnectorQueryKeys.channels(scope, KEY),
+      { channels: [DISABLED_SLACK], mayChange: true },
+    );
+
+    openWindow(server, OWNER_ID);
+
+    await waitFor(() => {
+      expect(opsOf(server, "channels.list")).toHaveLength(1);
+      expect(dialogState.queryClient.isFetching()).toBe(1);
+    });
+    await waitFor(() => expect(selected("Channels")).toBe(true));
+    expect(windowDialog().contains(document.activeElement)).toBe(true);
+
+    refresh.resolve();
+    await readsAnswered(server);
+
+    expect(selected("Channels")).toBe(true);
   });
 
   it("is Channels for a bot whose own Teams app is in no team yet", async () => {
@@ -330,10 +369,10 @@ describe("the tab the window opens on", () => {
     openWindow(server, OWNER_ID);
     await readsAnswered(server);
 
-    expect(selected("Profile")).toBe(true);
+    await waitFor(() => expect(selected("Profile")).toBe(true));
   });
 
-  it("stays on Profile until the Teams app read answers", async () => {
+  it("keeps tabs and Profile fields quiet until the Teams app read answers", async () => {
     const read = deferred();
     const server = createServer({
       channels: [DISABLED_SLACK],
@@ -347,12 +386,17 @@ describe("the tab the window opens on", () => {
       // The held read is the only one still out.
       expect(dialogState.queryClient.isFetching()).toBe(1);
     });
-    expect(selected("Profile")).toBe(true);
+    for (const name of ["Profile", "Channels", "Triggers"] as const) {
+      expect(selected(name)).toBe(false);
+    }
+    expect(screen.queryByRole("textbox", { name: "Name" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Slack" })).toBeNull();
+    expect(windowDialog().contains(document.activeElement)).toBe(true);
 
     read.resolve();
     await readsAnswered(server);
 
-    expect(selected("Profile")).toBe(true);
+    await waitFor(() => expect(selected("Profile")).toBe(true));
   });
 
   it("is Profile for a person who cannot edit the bot", async () => {
@@ -387,6 +431,7 @@ describe("the tab the window opens on", () => {
     });
     const user = setupConnectorUser();
     openWindow(server, OWNER_ID);
+    await user.click(tab("Profile"));
     await user.click(nameField());
 
     reads.resolve();
