@@ -2751,6 +2751,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     events,
     initialHistoryCaughtUp,
     modeToggle,
+    notice,
     officeView,
     onJump,
     onJumpToCreated,
@@ -4526,6 +4527,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           row to sit in.
         */}
         <OfficeChromeRow viewPicker={viewPicker} modeToggle={modeToggle} />
+        {notice}
         {hoverCard === null || hoveredAgent === null ? null : (
           <OfficeAgentHover
             epicId={epicId}

@@ -309,6 +309,7 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
             pulse={null}
             pulseKey={null}
             modeToggle={null}
+            notice={null}
             position={null}
             view={OFFICE_VIEW}
             officeView={OFFICE_VIEWS.floor}

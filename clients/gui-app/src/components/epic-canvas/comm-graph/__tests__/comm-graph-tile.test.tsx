@@ -1090,6 +1090,34 @@ describe("CommGraphTile", () => {
     });
   });
 
+  it.each([
+    { drawing: "graph", renderDrawing: renderTile },
+    {
+      drawing: "office",
+      renderDrawing: () => renderSeededOffice(DEFAULT_COMM_GRAPH_VIEW),
+    },
+  ])(
+    "says over the $drawing that messages are loading until the history arrives",
+    async ({ renderDrawing }) => {
+      await renderDrawing();
+      await waitFor(() => {
+        expect(Array.from(openedByHost.keys()).sort()).toEqual([
+          HOST_A,
+          HOST_B,
+        ]);
+      });
+      expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+        "Loading messages",
+      );
+
+      caughtUp();
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("comm-graph-notice")).toBeNull();
+      });
+    },
+  );
+
   it("opens one relay subscription covering every host the epic's agents reference", async () => {
     await renderTile();
 

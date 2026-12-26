@@ -12,7 +12,14 @@
  * The cursor itself is per-epic shared state, so closing and reopening the tile
  * does not rewind the epic's playback position.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   DEFAULT_COMM_GRAPH_VIEW,
@@ -38,6 +45,7 @@ import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-co
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
+import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import {
   createCommGraphFindAdapter,
   type CommGraphFindRenderer,
@@ -249,7 +257,10 @@ const EMPTY_COMM_GRAPH_FIND_RENDERER: CommGraphFindRenderer = {
   clear: () => undefined,
 };
 
-function EmptyCommGraph(props: { readonly tileInstanceId: string }) {
+function EmptyCommGraph(props: {
+  readonly tileInstanceId: string;
+  readonly notice: ReactNode;
+}) {
   const findAdapter = useMemo(
     () =>
       createCommGraphFindAdapter({
@@ -261,11 +272,12 @@ function EmptyCommGraph(props: { readonly tileInstanceId: string }) {
   useRegisterTileFindAdapter(findAdapter);
 
   return (
-    <div className="flex h-full w-full items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
+    <div className="relative flex h-full w-full items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
       <p data-testid="comm-graph-empty">
         No agents in this task yet. The communication graph fills in as agents
         are created and start talking to each other.
       </p>
+      {props.notice}
     </div>
   );
 }
@@ -538,8 +550,9 @@ export function CommGraphTile(props: CommGraphTileProps) {
     [node.id, node.view, resolvedViewId, updateView, viewTabId],
   );
 
+  const notice = <CommGraphNotice epicId={node.epicId} held={held} />;
   if (agents.length === 0) {
-    return <EmptyCommGraph tileInstanceId={node.instanceId} />;
+    return <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />;
   }
 
   // ONE props object for both renderings: they are two drawings of the same
@@ -575,6 +588,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
         className={node.view.mode === "office" ? "static" : undefined}
       />
     ),
+    notice,
     // NOT `node.view`: a camera framed under another office is neutralised
     // before the canvas is built from it, never after.
     view: viewForCanvas,

@@ -168,6 +168,7 @@ function renderCanvasOf(
           pulse={null}
           pulseKey={null}
           modeToggle={null}
+          notice={null}
           view={DEFAULT_COMM_GRAPH_VIEW}
           onCameraChange={vi.fn()}
           canOpenAgentForEvent={() => true}

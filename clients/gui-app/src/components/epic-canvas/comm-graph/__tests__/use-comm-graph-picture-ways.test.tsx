@@ -490,6 +490,7 @@ function openTile(feed: Feed): Tile {
         pulse={projection.pulse}
         pulseKey={projection.pulseEventKey}
         modeToggle={null}
+        notice={null}
         view={view}
         onCameraChange={() => undefined}
         canOpenAgentForEvent={() => true}

@@ -348,6 +348,7 @@ function officeElement(
       pulse={options.pulse}
       pulseKey={options.pulseKey}
       modeToggle={null}
+      notice={null}
       position={null}
       view={OFFICE_VIEW}
       officeView={OFFICE_VIEWS.floor}
@@ -4850,6 +4851,7 @@ function officeElementWithView(
       pulse={null}
       pulseKey={null}
       modeToggle={null}
+      notice={null}
       position={null}
       view={FIXED_CAMERA_VIEW}
       officeView={officeView}

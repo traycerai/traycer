@@ -189,6 +189,11 @@ export interface CommGraphCanvasProps {
    * whenever one is open.
    */
   readonly modeToggle: ReactNode;
+  /**
+   * What keeps the asked position from being drawn, over the canvas area for the
+   * same reason the toggle is.
+   */
+  readonly notice: ReactNode;
   readonly view: CommGraphTileViewState;
   /**
    * Persist the camera, and only the camera.
@@ -305,6 +310,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     hosts,
     initialHistoryCaughtUp,
     modeToggle,
+    notice,
     onJump,
     onJumpToCreated,
     onJumpToSender,
@@ -764,6 +770,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
           <Controls showInteractive={false} />
         </ReactFlow>
         {modeToggle}
+        {notice}
       </div>
       {selectedPair === null ? null : (
         <CommGraphThreadPanel
