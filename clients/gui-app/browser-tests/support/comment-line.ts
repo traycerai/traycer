@@ -27,6 +27,9 @@ const NOTICE = /^(Out of view|On another page|Page changed|Not found) ·$/;
 
 export async function lineSays(box: Locator): Promise<LineSays> {
   const line = box.locator(":scope > button").first();
+  // A box that is not there shows no notice and no arrow, which would read as
+  // one in view.
+  await line.waitFor();
   const arrow = line.locator(".lucide-arrow-up");
   const shown = await line
     .getByText(NOTICE)

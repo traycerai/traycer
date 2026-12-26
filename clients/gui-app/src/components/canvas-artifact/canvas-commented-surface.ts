@@ -29,6 +29,7 @@ import {
 import type { CanvasFlowNode } from "./canvas-node-context";
 import type { CanvasSeenViewport } from "./canvas-seen-viewport";
 import type { CanvasSelection } from "./canvas-selection-store";
+import { wheelUnit } from "./canvas-wheel";
 import type { CommentedInPage } from "./commented-in-page";
 
 function controlsOver(view: Element | null): Element | null {
@@ -196,12 +197,11 @@ export function useCanvasCommentedSurface({
     const locate: CommentedSurface["locate"] = (draft) => {
       const on = onCanvas(draft);
       if (on === null) return "not-found";
-      if (on.page !== page) return "another-page";
-      if (
-        fullscreenBoard !== null &&
-        draft.selection?.boardPath !== fullscreenBoard
-      )
-        return "not-shown";
+      // Full view goes through the boards of every page.
+      if (draft.selection?.boardPath !== fullscreenBoard) {
+        if (on.page !== page) return "another-page";
+        if (fullscreenBoard !== null) return "not-shown";
+      }
       if (typeof on.at === "string") return on.at;
       const { x, y, zoom } = seen.current();
       // Only a board in full view is scrolled; the canvas itself pans.
@@ -273,8 +273,13 @@ export function useCanvasCommentedSurface({
       takeWheel: (event) => {
         const stage = stageRef.current;
         // The canvas takes it as its own; a board in full view scrolls.
-        if (stage?.dispatchEvent(new WheelEvent("wheel", event)) === true)
-          stage.scrollBy({ left: event.deltaX, top: event.deltaY });
+        if (stage?.dispatchEvent(new WheelEvent("wheel", event)) !== true)
+          return;
+        const unit = wheelUnit(event.deltaMode, stage.clientHeight);
+        stage.scrollBy({
+          left: event.deltaX * unit,
+          top: event.deltaY * unit,
+        });
       },
     };
   }, [

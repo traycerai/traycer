@@ -55,15 +55,17 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const hasOwnBox = (element: Element): boolean =>
     getComputedStyle(element).display !== "contents";
   // An element with no box of its own is where what it contains is.
-  const rectOf = (element: Element): DOMRect => {
-    if (hasOwnBox(element)) return element.getBoundingClientRect();
+  const placeOf = (element: Element): Element | Range => {
+    if (hasOwnBox(element)) return element;
     const contents = document.createRange();
     contents.selectNodeContents(element);
-    return contents.getBoundingClientRect();
+    return contents;
   };
+  const rectOf = (element: Element): DOMRect =>
+    placeOf(element).getBoundingClientRect();
   const isDrawn = (element: Element): boolean => {
-    const { width, height } = rectOf(element);
-    if (width === 0 && height === 0) return false;
+    // Not by its size: one of no size can hold what is drawn outside it.
+    if (placeOf(element).getClientRects().length === 0) return false;
     // Inherited, so what an element with no box contains goes by its own.
     if (getComputedStyle(element).visibility !== "visible") return false;
     // What a closed fold holds keeps a rectangle, with nothing drawn there.

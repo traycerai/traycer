@@ -373,10 +373,15 @@ const rowTitle = query.has("rowTitle");
 if (rowTitle)
   document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
 
+// `?twoPages` puts board B on a second page.
+const twoPages = query.has("twoPages");
 const canvasLayout: CanvasLayoutSnapshot = {
   v: 1,
   title: "Play",
-  pages: [{ id: "page", name: "Page", pos: "0" }],
+  pages: [
+    { id: "page", name: "Page", pos: "0" },
+    ...(twoPages ? [{ id: "page-2", name: "Page 2", pos: "1" }] : []),
+  ],
   boards: {
     [BOARD_A_PATH]: {
       x: 0,
@@ -393,7 +398,7 @@ const canvasLayout: CanvasLayoutSnapshot = {
       w: 640,
       h: 420,
       title: BOARD_B_TITLE,
-      page: "page",
+      page: twoPages ? "page-2" : "page",
       pos: "1",
     },
   },
