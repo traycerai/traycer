@@ -7,6 +7,7 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
   setCourierDetailedView,
@@ -1333,6 +1334,11 @@ export function installPublishedChatTileHooks(
 
   afterEach(() => {
     cleanup();
+    // Some cases leave a jump waiting on purpose.
+    useChatTranscriptJumpStore.setState(
+      useChatTranscriptJumpStore.getInitialState(),
+      true,
+    );
     __getChatSessionRegistryForTests().disposeAll();
     fixtureState.queryClient.clear();
     runtime.client?.dispose();

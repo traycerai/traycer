@@ -33,10 +33,7 @@ import {
   readCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   choiceField,
   fileEditPermissionRequest,
@@ -114,7 +111,10 @@ const NO_PICK = inputRequest(
 let session: RequestSession;
 
 function resetStores(): void {
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState(
+    useChatTranscriptJumpStore.getInitialState(),
+    true,
+  );
   useChatDockOpenStore.setState({
     openByChat: new Map(),
     queueCollapsedByHostChat: new Map(),
@@ -199,9 +199,7 @@ function renderLine(tileInstanceId: string | null, mounted: boolean) {
 }
 
 function jumpRequest() {
-  return useChatTranscriptJumpStore.getState().requestsByChatId[
-    chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
-  ];
+  return useChatTranscriptJumpStore.getState().requestsByTab["tile-1"];
 }
 
 describe("OpenRequestsReader", () => {
@@ -241,13 +239,11 @@ describe("OpenRequestsReader", () => {
     fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: WITH_PICK.blockId },
-      tileInstanceId: "tile-1",
     });
 
     fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: NO_PICK.blockId },
-      tileInstanceId: "tile-1",
     });
 
     fireEvent.click(
@@ -255,13 +251,11 @@ describe("OpenRequestsReader", () => {
     );
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: WITH_PICK.blockId },
-      tileInstanceId: "tile-1",
     });
 
     fireEvent.click(within(list).getByRole("button", { name: /Account/ }));
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: NO_PICK.blockId },
-      tileInstanceId: "tile-1",
     });
   });
 
@@ -360,7 +354,6 @@ describe("OpenRequestsReader", () => {
     );
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: WITH_PICK.blockId },
-      tileInstanceId: "tile-1",
     });
   });
 
@@ -383,7 +376,6 @@ describe("OpenRequestsReader", () => {
     expect(screen.queryByTestId("open-requests-sheet")).toBeNull();
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: WITH_PICK.blockId },
-      tileInstanceId: "tile-1",
     });
   });
 
@@ -464,7 +456,6 @@ describe("OpenRequestsReader", () => {
     ).toBe("true");
     expect(jumpRequest()).toMatchObject({
       target: { kind: "block", blockId: NO_PICK.blockId },
-      tileInstanceId: "tile-1",
     });
   });
 

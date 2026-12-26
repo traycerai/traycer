@@ -89,5 +89,8 @@ export function resetJumpWorld(): void {
   tileNavigation.openTileReportingPlacement.mockReset();
   resetHostConnectionRegistryForTest();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState(
+    useChatTranscriptJumpStore.getInitialState(),
+    true,
+  );
 }

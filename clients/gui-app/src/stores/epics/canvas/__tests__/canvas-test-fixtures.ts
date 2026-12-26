@@ -13,6 +13,7 @@ import {
 import { makeSnapshotCumulativeBundleDiffTile } from "@/lib/chat/snapshot-diff-tile";
 import type {
   EpicCanvasState,
+  EpicCanvasTileRef,
   EpicNodeRef,
   GitDiffTileRef,
   SnapshotDiffTileRef,
@@ -25,6 +26,7 @@ import type {
 } from "@/stores/epics/canvas/tile-tree";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 export const TEST_HOST_ID = "test-host";
 
@@ -231,4 +233,27 @@ export function expectCanvasInvariants(state: EpicCanvasState): void {
       expect(state.tilesByInstanceId[instanceId]?.instanceId).toBe(instanceId);
     }
   }
+}
+
+/** Opens `tile` in a new tab of the task, and returns how to close the tile. */
+export function openInNewTab(
+  epicId: string,
+  tile: EpicCanvasTileRef,
+): { readonly tabId: string; readonly closeTile: () => void } {
+  const tabId = useEpicCanvasStore.getState().openEpicTab(epicId, "Task");
+  useEpicCanvasStore.getState().openTileInTab(tabId, tile);
+  return {
+    tabId,
+    closeTile: () => {
+      closeTileInTab(tabId, tile.instanceId);
+    },
+  };
+}
+
+/** Closes the tile `instanceId` of the tab's active pane. */
+export function closeTileInTab(tabId: string, instanceId: string): void {
+  const paneId =
+    useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
+  if (paneId === undefined || paneId === null) throw new Error("no pane");
+  useEpicCanvasStore.getState().closeCanvasTab(tabId, paneId, instanceId);
 }

@@ -47,16 +47,7 @@ import {
  * and reads the host's answer only where its own reads have nothing.
  */
 
-/**
- * How long a parked cross-tile transcript jump waits for its target row to
- * stream in before it is dropped. Generous enough to cover a cold tile pulling
- * a large transcript, short enough that a stale request cannot fire minutes
- * later and yank the reader somewhere they no longer expect.
- *
- * Also the bound on a chat find index read waiting for its row's ordinal: the
- * same wait on the same host, with the same cost of waiting forever.
- */
-export const TRANSCRIPT_JUMP_TTL_MS = 30_000;
+export { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-transcript-jump-store";
 
 /**
  * How long a jump that could land on a held row waits for the host to name a

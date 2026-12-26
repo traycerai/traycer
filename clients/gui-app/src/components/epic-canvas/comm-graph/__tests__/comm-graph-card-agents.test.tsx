@@ -197,7 +197,10 @@ afterEach(() => {
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
   hovered.clear();
   tileNavigation.openTileReportingPlacement.mockReset();
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState(
+    useChatTranscriptJumpStore.getInitialState(),
+    true,
+  );
 });
 
 interface MountedTile {
@@ -429,14 +432,11 @@ describe("the graph's agents known only by what the messages bring", () => {
     expect(
       tileNavigation.openTileReportingPlacement.mock.calls[0][0].node.id,
     ).toBe(SECOND_LISTED_ID);
-    expect(
-      Object.values(useChatTranscriptJumpStore.getState().requestsByChatId),
-    ).toMatchObject([
-      {
-        tileInstanceId: "opened-tab",
+    expect(useChatTranscriptJumpStore.getState().requestsByTab).toMatchObject({
+      "opened-tab": {
         target: { kind: "message", messageId: "agent-msg-1" },
       },
-    ]);
+    });
   });
 
   it("does not link a sender to the origin of a message to another task's chat with its id", async () => {

@@ -335,7 +335,7 @@ export function useCommGraphJump(
       ) {
         return;
       }
-      requestTileJump(node.hostId, agent.id, placement.instanceId, place);
+      requestTileJump(placement.instanceId, place);
     },
     [canScrollTabOf, epicId, openTileReportingPlacement, requestTileJump, task],
   );

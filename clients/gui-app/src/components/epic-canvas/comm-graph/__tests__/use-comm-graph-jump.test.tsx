@@ -17,11 +17,7 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
-import {
-  chatTranscriptJumpForTile,
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
@@ -162,8 +158,9 @@ function taskSession() {
   };
 }
 
+/** The jumps waiting for one tile each, by the tile's instance id. */
 function parked() {
-  return useChatTranscriptJumpStore.getState().requestsByChatId;
+  return useChatTranscriptJumpStore.getState().requestsByTab;
 }
 
 /** The tiles the canvas holds, over every tab. */
@@ -505,13 +502,8 @@ function renderRow(moved: CommGraphAgentNode, event: CommGraphEvent) {
 /** The one request parked is for the one tile the canvas holds, to `place`. */
 function expectParkedForOpenedTab(place: string): void {
   const tile = onlyTile();
-  const chatId = tile.type === "published-chat" ? tile.chatId : tile.id;
-  const key = chatTranscriptJumpKey(tile.hostId, chatId);
-  expect(Object.keys(parked())).toEqual([key]);
-  expect(parked()[key]).toMatchObject({
-    tileInstanceId: tile.instanceId,
-    target: { kind: place },
-  });
+  expect(Object.keys(parked())).toEqual([tile.instanceId]);
+  expect(parked()[tile.instanceId]).toMatchObject({ target: { kind: place } });
 }
 
 /** Any link to the moved chat, whatever it says it does. */
@@ -650,60 +642,64 @@ describe("a chat and its fork on one computer", () => {
     followDirectoryInRegistry();
   });
 
-  it("gives each jump to the tile it opened", () => {
-    reach(SESSION_HOST_ID, "dialable");
-    const live: CommGraphAgentNode = {
-      ...MOVED_CARD,
-      hostId: SESSION_HOST_ID,
-    };
-    // Another owner's chat of the same id, on a computer that is off.
-    const fork: CommGraphAgentNode = {
-      ...MOVED_CARD,
-      hostId: AGENT_HOST_ID,
-      card: { kind: "agent", ownerUserId: "user-3" },
-    };
-    const surface = (moved: CommGraphAgentNode) => (
-      <JumpSurface
-        agents={[...AGENTS, moved]}
-        events={[WAYS[1].event]}
-        agentId={MOVED_ID}
-      />
-    );
-    const link = "Open Moved and scroll to this message";
-    const view = render(surface(live), { wrapper: taskSession().wrapper });
-    click(link);
-    view.rerender(surface(fork));
-    click(link);
-    const tiles = canvasTiles();
-    const liveTile = tiles.find((tile) => tile.type === "chat");
-    const copyTile = tiles.find((tile) => tile.type === "published-chat");
-    if (liveTile === undefined || copyTile === undefined) {
-      throw new Error("expected a live tile and a copy");
-    }
-    expect([liveTile.hostId, copyTile.hostId]).toEqual([
-      SESSION_HOST_ID,
-      SESSION_HOST_ID,
-    ]);
-    const request = () =>
-      parked()[chatTranscriptJumpKey(SESSION_HOST_ID, MOVED_ID)];
+  it.each([
+    { order: "the chat first", first: "live" },
+    { order: "the fork first", first: "fork" },
+  ] as const)(
+    "keeps a jump for each tile it opened, clicked $order",
+    ({ first }) => {
+      reach(SESSION_HOST_ID, "dialable");
+      const chats = {
+        live: {
+          moved: { ...MOVED_CARD, hostId: SESSION_HOST_ID },
+          event: WAYS[1].event,
+        },
+        // Another owner's chat of the same id, on a computer that is off.
+        fork: {
+          moved: {
+            ...MOVED_CARD,
+            hostId: AGENT_HOST_ID,
+            card: { kind: "agent", ownerUserId: "user-3" },
+          } satisfies CommGraphAgentNode,
+          event: WAYS[0].event,
+        },
+      };
+      const surface = (chat: (typeof chats)["live" | "fork"]) => (
+        <JumpSurface
+          agents={[...AGENTS, chat.moved]}
+          events={[chat.event]}
+          agentId={MOVED_ID}
+        />
+      );
+      const link = "Open Moved and scroll to this message";
+      const second = first === "live" ? "fork" : "live";
 
-    view.rerender(surface(live));
-    click(link);
-    expect(
-      chatTranscriptJumpForTile(request(), liveTile.instanceId),
-    ).toBeDefined();
-    expect(
-      chatTranscriptJumpForTile(request(), copyTile.instanceId),
-    ).toBeUndefined();
+      const view = render(surface(chats[first]), {
+        wrapper: taskSession().wrapper,
+      });
+      click(link);
+      view.rerender(surface(chats[second]));
+      click(link);
 
-    view.rerender(surface(fork));
-    click(link);
-    expect(
-      chatTranscriptJumpForTile(request(), copyTile.instanceId),
-    ).toBeDefined();
-    expect(
-      chatTranscriptJumpForTile(request(), liveTile.instanceId),
-    ).toBeUndefined();
-    expect(canvasTiles()).toHaveLength(2);
-  });
+      const tiles = canvasTiles();
+      const liveTile = tiles.find((tile) => tile.type === "chat");
+      const copyTile = tiles.find((tile) => tile.type === "published-chat");
+      if (liveTile === undefined || copyTile === undefined) {
+        throw new Error("expected a live tile and a copy");
+      }
+      expect([liveTile.hostId, copyTile.hostId]).toEqual([
+        SESSION_HOST_ID,
+        SESSION_HOST_ID,
+      ]);
+      expect(Object.keys(parked())).toHaveLength(2);
+      expect(parked()[liveTile.instanceId]?.target).toEqual({
+        kind: "message",
+        messageId: "message-1",
+      });
+      expect(parked()[copyTile.instanceId]?.target).toEqual({
+        kind: "block",
+        blockId: "block-1",
+      });
+    },
+  );
 });

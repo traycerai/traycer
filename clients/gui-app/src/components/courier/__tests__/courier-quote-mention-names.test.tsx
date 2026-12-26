@@ -16,10 +16,7 @@ import {
   chatProjection,
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   clearCourierReply,
   setCourierReply,
@@ -54,7 +51,7 @@ function renderStrip(session: OpenEpicStoreHandle, text: string): void {
         jump={(target) => {
           useChatTranscriptJumpStore
             .getState()
-            .requestTileJump(HOST_ID, BOT_CHAT_ID, TILE_ID, target);
+            .requestTileJump(TILE_ID, target);
         }}
         messages={[{ ...makeMessage(0, "user"), id: MESSAGE_ID }]}
         transcriptWindow={null}
@@ -79,7 +76,10 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   clearCourierReply({ hostId: HOST_ID, chatId: BOT_CHAT_ID });
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState(
+    useChatTranscriptJumpStore.getInitialState(),
+    true,
+  );
 });
 
 describe("a mention in a reply's quote", () => {
@@ -96,13 +96,8 @@ describe("a mention in a reply's quote", () => {
 
     await userEvent.click(screen.getByRole("button"));
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, BOT_CHAT_ID)
-      ],
-    ).toMatchObject({
-      target: { kind: "message", messageId: MESSAGE_ID },
-      tileInstanceId: TILE_ID,
-    });
+      useChatTranscriptJumpStore.getState().requestsByTab[TILE_ID],
+    ).toMatchObject({ target: { kind: "message", messageId: MESSAGE_ID } });
   });
 
   it("reads an untitled bot, thread and spec by their own untitled names", () => {

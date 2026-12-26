@@ -17,10 +17,7 @@ import type {
   ChatNameJump,
   EpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import {
   __getOpenEpicRegistryForTests,
@@ -270,7 +267,10 @@ afterAll(() => __getOpenEpicRegistryForTests().disposeAll());
 
 beforeEach(() => {
   refusal.refuses = false;
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState(
+    useChatTranscriptJumpStore.getInitialState(),
+    true,
+  );
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   openTaskSession().store.setState((state) => ({
     chats: { ...state.chats, byId: { ...state.chats.byId, [CHAT_ID]: CHAT } },
@@ -673,11 +673,9 @@ const UNTITLED_AGENT: ChatProjection = {
   parentId: CHAT_ID,
 };
 
-/** The jump waiting for a tile of the chat, if any. */
-function jumpFor(chatId: string) {
-  return useChatTranscriptJumpStore.getState().requestsByChatId[
-    chatTranscriptJumpKey(HOST_ID, chatId)
-  ];
+/** The jumps waiting for one tile each, by the tile's instance id. */
+function tabJumps() {
+  return useChatTranscriptJumpStore.getState().requestsByTab;
 }
 
 const DROP_PLACES = ["the canvas", "the header strip"] as const;
@@ -774,7 +772,7 @@ describe.each(DROP_PLACES)("dropping a chat's name on %s", (place) => {
     );
 
     expect(drop).toEqual({ opened: false, refs: [] });
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(tabJumps()).toEqual({});
   });
 
   it("opens the published copy when the chat's computer refuses the task's store", () => {
@@ -792,10 +790,8 @@ describe.each(DROP_PLACES)("dropping a chat's name on %s", (place) => {
 
     const drop = dropOn(place, tabId, nameSource(tabId, CHAT_ID, AT_A_MESSAGE));
 
-    expect(jumpFor(CHAT_ID)).toMatchObject({
-      target: AT_A_MESSAGE,
-      tileInstanceId: drop.refs[0].instanceId,
-    });
+    expect(Object.keys(tabJumps())).toEqual([drop.refs[0].instanceId]);
+    expect(tabJumps()[drop.refs[0].instanceId]?.target).toEqual(AT_A_MESSAGE);
   });
 
   it("asks for no message in the published copy, which takes no jump", () => {
@@ -805,7 +801,7 @@ describe.each(DROP_PLACES)("dropping a chat's name on %s", (place) => {
     const drop = dropOn(place, tabId, nameSource(tabId, CHAT_ID, AT_A_MESSAGE));
 
     expect(drop.refs.every(isPublishedChatTileRef)).toBe(true);
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(tabJumps()).toEqual({});
   });
 
   it("asks for no place when the name's click goes to none", () => {
@@ -814,7 +810,7 @@ describe.each(DROP_PLACES)("dropping a chat's name on %s", (place) => {
     const drop = dropOn(place, tabId, nameSource(tabId, CHAT_ID, undefined));
 
     expect(drop.opened).toBe(true);
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(tabJumps()).toEqual({});
   });
 
   it("goes nowhere when a chat being moved refuses the drop", () => {
@@ -823,7 +819,7 @@ describe.each(DROP_PLACES)("dropping a chat's name on %s", (place) => {
 
     dropOn(place, tabId, nameSource(tabId, CHAT_ID, AT_A_MESSAGE));
 
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(tabJumps()).toEqual({});
   });
 });
 
@@ -848,7 +844,7 @@ it("parks the jump for the new header tab alone when the chat is open in another
 
   const opened = drop.refs[0].instanceId;
   expect(opened).not.toBe(alreadyOpen.instanceId);
-  expect(jumpFor(CHAT_ID)?.tileInstanceId).toBe(opened);
+  expect(Object.keys(tabJumps())).toEqual([opened]);
 });
 
 it("asks for no place when the pane a chat's name is dropped on has closed", () => {
@@ -873,5 +869,5 @@ it("asks for no place when the pane a chat's name is dropped on has closed", () 
   );
 
   expect(tilesOf(tabId).map((ref) => ref.id)).toEqual(["anchor"]);
-  expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+  expect(tabJumps()).toEqual({});
 });

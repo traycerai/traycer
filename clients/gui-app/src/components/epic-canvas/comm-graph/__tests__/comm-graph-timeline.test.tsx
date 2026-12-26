@@ -133,10 +133,7 @@ import type {
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { uiQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import type { CommGraphTileRef } from "@/stores/epics/canvas/types";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
@@ -497,7 +494,10 @@ beforeEach(() => {
   useCommGraphTimelineStore.setState({ stateByEpicId: {} });
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
   tileNavigationMocks.openTileReportingPlacement.mockClear();
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState(
+    useChatTranscriptJumpStore.getInitialState(),
+    true,
+  );
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -795,11 +795,8 @@ describe("CommGraphTile projection", () => {
       "user",
     );
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ],
+      useChatTranscriptJumpStore.getState().requestsByTab["opened-tab"],
     ).toMatchObject({
-      tileInstanceId: "opened-tab",
       target: { kind: "block", blockId: "block-9" },
     });
   });
@@ -823,11 +820,8 @@ describe("CommGraphTile projection", () => {
     await openAgentDetailJump(1);
 
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ],
+      useChatTranscriptJumpStore.getState().requestsByTab["opened-tab"],
     ).toMatchObject({
-      tileInstanceId: "opened-tab",
       target: { kind: "message", messageId: "message-3" },
     });
   });
@@ -865,11 +859,8 @@ describe("CommGraphTile projection", () => {
       "user",
     );
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ],
+      useChatTranscriptJumpStore.getState().requestsByTab["opened-tab"],
     ).toMatchObject({
-      tileInstanceId: "opened-tab",
       target: {
         kind: "sent-message",
         receiverAgentId: TUI_ID,
@@ -918,11 +909,8 @@ describe("CommGraphTile projection", () => {
       "user",
     );
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ],
+      useChatTranscriptJumpStore.getState().requestsByTab["opened-tab"],
     ).toMatchObject({
-      tileInstanceId: "opened-tab",
       target: { kind: "first-message" },
     });
   });
@@ -968,11 +956,7 @@ describe("CommGraphTile projection", () => {
       }),
       "user",
     );
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ],
-    ).toBeUndefined();
+    expect(useChatTranscriptJumpStore.getState().requestsByTab).toEqual({});
   });
 
   it("jumps an anchored notice to the WAITING SENDER's transcript", async () => {
@@ -1011,11 +995,8 @@ describe("CommGraphTile projection", () => {
       "user",
     );
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_A, CHAT_ID)
-      ],
+      useChatTranscriptJumpStore.getState().requestsByTab["opened-tab"],
     ).toMatchObject({
-      tileInstanceId: "opened-tab",
       target: { kind: "message", messageId: "agent-msg-notice-7" },
     });
   });
@@ -1048,7 +1029,7 @@ describe("CommGraphTile projection", () => {
       }),
       "user",
     );
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(useChatTranscriptJumpStore.getState().requestsByTab).toEqual({});
   });
 
   it("opens the owning agent with no scroll and no error when origin is null", async () => {
@@ -1080,7 +1061,7 @@ describe("CommGraphTile projection", () => {
       }),
       "user",
     );
-    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+    expect(useChatTranscriptJumpStore.getState().requestsByTab).toEqual({});
   });
 
   it("offers no jump for a row whose agent this epic does not project", async () => {

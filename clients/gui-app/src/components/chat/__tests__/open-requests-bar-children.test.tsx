@@ -183,7 +183,10 @@ beforeEach(() => {
   mocks.acquired.length = 0;
   mocks.handles.clear();
   mocks.phone = false;
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState(
+    useChatTranscriptJumpStore.getInitialState(),
+    true,
+  );
   resetDockStore();
 });
 

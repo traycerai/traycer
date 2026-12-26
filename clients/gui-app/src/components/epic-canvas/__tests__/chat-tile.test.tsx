@@ -1653,6 +1653,16 @@ import {
   ChatTile,
   ChatTileSessionView,
 } from "@/components/epic-canvas/renderers/chat-tile";
+import {
+  chatDockKey,
+  useChatDockOpenStore,
+} from "@/stores/chats/chat-dock-open-store";
+import {
+  COPY_TAB_ID,
+  expectTakenByCopysTab,
+  watchParkedTabs,
+} from "./copy-tab-jumps";
+import { SubstitutedChatOccurrenceContext } from "@/components/epic-canvas/renderers/use-chat-tile-load-wait";
 import { parseTileRef } from "@/stores/epics/canvas/tile-schema";
 import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import * as sessionConnectivity from "@/lib/host/session-connectivity";
@@ -4151,6 +4161,17 @@ function renderChatTileWithOptions(
   return { ...view, queryClient };
 }
 
+function renderChatTileInCopysTab(): void {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  render(
+    <SubstitutedChatOccurrenceContext value={COPY_TAB_ID}>
+      {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
+    </SubstitutedChatOccurrenceContext>,
+  );
+}
+
 function renderSwitchableChatTile() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -5355,7 +5376,10 @@ describe("<ChatTile />", () => {
     restoreLegendListTestClock();
     vi.restoreAllMocks();
     resetFocusedComposerControlsForTests();
-    useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+    useChatTranscriptJumpStore.setState(
+      useChatTranscriptJumpStore.getInitialState(),
+      true,
+    );
     harness.teardown();
     chatHarness.teardown();
     resetNegotiatedManifests();
@@ -19383,41 +19407,148 @@ describe("<ChatTile />", () => {
   it("leaves a jump addressed to another tile of the same chat to that tile", async () => {
     renderChatTile();
     await waitForChatTileLoaded();
-    const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
+    const parkedFor = (tabInstanceId: string) =>
+      useChatTranscriptJumpStore.getState().requestsByTab[tabInstanceId];
 
     // Parked by find in the chat's other tile.
     act(() => {
-      useChatTranscriptJumpStore.setState({
-        requestsByChatId: {
-          [key]: {
-            target: { kind: "end" },
-            requestId: 1_000,
-            tileInstanceId: "inst-chat-2",
-          },
-        },
-      });
+      useChatTranscriptJumpStore
+        .getState()
+        .requestTileJump("inst-chat-2", { kind: "end" });
     });
     await act(async () => {
       await Promise.resolve();
     });
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[key],
-    ).not.toBeUndefined();
+    expect(parkedFor("inst-chat-2")).not.toBeUndefined();
 
     // The same wait is enough for this tile to act on its own jump.
     act(() => {
       useChatTranscriptJumpStore
         .getState()
-        .requestTileJump(HOST_ID, CHAT_ARTIFACT.id, CHAT_ARTIFACT.instanceId, {
-          kind: "end",
-        });
+        .requestTileJump(CHAT_ARTIFACT.instanceId, { kind: "end" });
     });
     await act(async () => {
       await Promise.resolve();
     });
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[key],
-    ).toBeUndefined();
+    expect(parkedFor(CHAT_ARTIFACT.instanceId)).toBeUndefined();
+    expect(parkedFor("inst-chat-2")).not.toBeUndefined();
+  });
+
+  describe("two tabs of one chat", () => {
+    const FIRST_TAB: ChatTileTestNode = {
+      ...CHAT_ARTIFACT,
+      ownerUserId: "owner-1",
+    };
+    const SECOND_TAB: ChatTileTestNode = {
+      ...FIRST_TAB,
+      instanceId: "inst-chat-2",
+    };
+    const LATER_MESSAGE: Message = {
+      role: "user",
+      messageId: "message-later",
+      sender: { type: "user", userId: "owner-1" },
+      message: {
+        kind: "user",
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "A later question" }],
+            },
+          ],
+        },
+        browserAnnotations: [],
+      },
+      timestamp: 5,
+      sessionAnchor: null,
+    };
+
+    async function renderBothTabs(): Promise<void> {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      render(chatTileLocatePairTree(queryClient, [FIRST_TAB, SECOND_TAB]));
+      await waitFor(() =>
+        expect(chatHarness.streamCreations()).toBeGreaterThan(0),
+      );
+    }
+
+    function loadTranscript(): void {
+      act(() => {
+        for (let at = 0; at < chatHarness.streamCreations(); at += 1) {
+          emitChatSnapshotWithMessages({
+            callbacks: chatHarness.callbacksAt(at),
+            access: "owner",
+            queueItems: [],
+            settings: SESSION_SETTINGS,
+            messages: [hostUserMessage(), LATER_MESSAGE],
+            activeTurn: null,
+          });
+        }
+      });
+    }
+
+    function landedIn(node: ChatTileTestNode): string | null | undefined {
+      return screen
+        .getByTestId(`chat-tile-${node.instanceId}`)
+        .querySelector('[data-navigation-highlighted="true"]')?.textContent;
+    }
+
+    it.each([
+      ["the first tab", [FIRST_TAB, SECOND_TAB]],
+      ["the second tab", [SECOND_TAB, FIRST_TAB]],
+    ] as const)(
+      "lands each on its own message, %s asked first",
+      async (_asked, order) => {
+        const messageIdFor = new Map([
+          [FIRST_TAB.instanceId, "message-1"],
+          [SECOND_TAB.instanceId, LATER_MESSAGE.messageId],
+        ]);
+        await renderBothTabs();
+        act(() => {
+          for (const { instanceId } of order) {
+            const messageId = messageIdFor.get(instanceId);
+            if (messageId === undefined) throw new Error("expected a target");
+            useChatTranscriptJumpStore
+              .getState()
+              .requestTileJump(instanceId, { kind: "message", messageId });
+          }
+        });
+
+        loadTranscript();
+        await settleLegendList();
+
+        await waitFor(() => {
+          expect(landedIn(FIRST_TAB)).toContain("Host chat content");
+          expect(landedIn(SECOND_TAB)).toContain("A later question");
+        });
+        expect(useChatTranscriptJumpStore.getState().requestsByTab).toEqual({});
+      },
+    );
+
+    it("takes both to the message a jump for the whole chat names", async () => {
+      await renderBothTabs();
+      act(() => {
+        useChatTranscriptJumpStore
+          .getState()
+          .requestJump(HOST_ID, CHAT_ARTIFACT.id, {
+            kind: "message",
+            messageId: LATER_MESSAGE.messageId,
+          });
+      });
+
+      loadTranscript();
+      await settleLegendList();
+
+      await waitFor(() => {
+        expect(landedIn(FIRST_TAB)).toContain("A later question");
+        expect(landedIn(SECOND_TAB)).toContain("A later question");
+      });
+      expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual(
+        {},
+      );
+    });
   });
 
   it("resolves a durable assistant message id to its projected transcript row", async () => {
@@ -19880,12 +20011,7 @@ describe("<ChatTile />", () => {
     act(() => {
       useChatTranscriptJumpStore
         .getState()
-        .requestTileJump(
-          HOST_ID,
-          CHAT_ARTIFACT.id,
-          directNode.instanceId,
-          target,
-        );
+        .requestTileJump(directNode.instanceId, target);
     });
     await waitFor(() => expect(chatLocateTestState.requests).toHaveLength(1));
 
@@ -19912,13 +20038,10 @@ describe("<ChatTile />", () => {
       expect(handle?.store.getState().jumpTargetOrdinal).toBeNull(),
     );
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id)
+      useChatTranscriptJumpStore.getState().requestsByTab[
+        directNode.instanceId
       ],
-    ).toMatchObject({
-      target,
-      tileInstanceId: directNode.instanceId,
-    });
+    ).toMatchObject({ target });
     expect(
       document.querySelector('[data-navigation-highlighted="true"]'),
     ).toBeNull();
@@ -20043,12 +20166,7 @@ describe("<ChatTile />", () => {
       act(() => {
         useChatTranscriptJumpStore
           .getState()
-          .requestTileJump(
-            HOST_ID,
-            CHAT_ARTIFACT.id,
-            olderNode.instanceId,
-            target,
-          );
+          .requestTileJump(olderNode.instanceId, target);
       });
       await waitFor(() => {
         expect(chatLocateTestState.requests).toHaveLength(1);
@@ -20090,12 +20208,7 @@ describe("<ChatTile />", () => {
       act(() => {
         useChatTranscriptJumpStore
           .getState()
-          .requestTileJump(
-            HOST_ID,
-            CHAT_ARTIFACT.id,
-            newerNode.instanceId,
-            target,
-          );
+          .requestTileJump(newerNode.instanceId, target);
       });
 
       rendered.rerender(
@@ -23041,10 +23154,9 @@ describe("<ChatTile />", () => {
       loadReplyRows();
       await settleLegendList();
 
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
       const parked: ChatTranscriptJumpRequest[] = [];
       const unsubscribe = useChatTranscriptJumpStore.subscribe((state) => {
-        const request = state.requestsByChatId[key];
+        const request = state.requestsByTab[CHAT_ARTIFACT.instanceId];
         if (request !== undefined) parked.push(request);
       });
       onTestFinished(unsubscribe);
@@ -23058,8 +23170,84 @@ describe("<ChatTile />", () => {
       expect(parked).toHaveLength(1);
       expect(parked[0]).toMatchObject({
         target: { kind: "message", messageId: "msg-early" },
-        tileInstanceId: CHAT_ARTIFACT.instanceId,
         glide: "conversation",
+      });
+    });
+
+    it("lands a reply quote pressed in a tab that shows a copy", async () => {
+      const surface = vi.spyOn(chatMessagesModule, "ChatMessages");
+      onTestFinished(() => surface.mockRestore());
+      renderChatTileInCopysTab();
+      await waitForChatTileLoaded();
+      loadReplyRows();
+      await settleLegendList();
+      const parkedTabs = watchParkedTabs();
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Early question.*go to message/i,
+        }),
+      );
+
+      await expectTakenByCopysTab(parkedTabs);
+      await waitFor(() => {
+        expect(
+          surface.mock.calls.map(([props]) => props.scrollRequest),
+        ).toContainEqual(
+          expect.objectContaining({ kind: "message", messageId: "msg-early" }),
+        );
+      });
+    });
+
+    it("lands a request's row pressed in a tab that shows a copy", async () => {
+      // The tool call that asked is drawn in the Detailed view alone.
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      onTestFinished(() => {
+        useChatDockOpenStore
+          .getState()
+          .setRequestsList(chatDockKey(EPIC_ID, CHAT_ARTIFACT.id), false);
+      });
+      renderChatTileInCopysTab();
+      await waitForChatTileLoaded();
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage(), runningBashAssistantMessage()],
+          activeTurn: null,
+        });
+      });
+      act(() => {
+        liveHandle().store.setState({
+          pendingRequests: [
+            {
+              ...inputRequest(
+                "req-currency",
+                questionInput("Currency", [choiceField("c", {})]),
+                {},
+              ),
+              blockId: "bash-live",
+            },
+          ],
+        });
+      });
+      await settleLegendList();
+      const parkedTabs = watchParkedTabs();
+
+      fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+      fireEvent.click(
+        within(screen.getByTestId("open-requests-list")).getByRole("button", {
+          name: "Next request",
+        }),
+      );
+
+      await expectTakenByCopysTab(parkedTabs);
+      await waitFor(() => {
+        expect(
+          document.querySelector('[data-navigation-highlighted="true"]'),
+        ).not.toBeNull();
       });
     });
 
@@ -23075,7 +23263,6 @@ describe("<ChatTile />", () => {
       loadReplyRows();
       await settleLegendList();
 
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
       fireEvent.click(
         screen.getByRole("button", {
           name: /Early question.*go to message/i,
@@ -23083,7 +23270,9 @@ describe("<ChatTile />", () => {
       );
       await waitFor(() => {
         expect(
-          useChatTranscriptJumpStore.getState().requestsByChatId[key],
+          useChatTranscriptJumpStore.getState().requestsByTab[
+            CHAT_ARTIFACT.instanceId
+          ],
         ).toBeUndefined();
         const request = surface.mock.calls
           .map(([props]) => props.scrollRequest)
@@ -23106,24 +23295,19 @@ describe("<ChatTile />", () => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
       renderChatTile();
       await waitForChatTileLoaded();
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
-
       act(() => {
         useChatTranscriptJumpStore
           .getState()
-          .requestTileGlideJump(
-            HOST_ID,
-            CHAT_ARTIFACT.id,
-            CHAT_ARTIFACT.instanceId,
-            {
-              target: { kind: "message", messageId: "msg-not-loaded-yet" },
-              view: "detailed",
-            },
-          );
+          .requestTileGlideJump(CHAT_ARTIFACT.instanceId, {
+            target: { kind: "message", messageId: "msg-not-loaded-yet" },
+            view: "detailed",
+          });
       });
       await settleLegendList();
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        useChatTranscriptJumpStore.getState().requestsByTab[
+          CHAT_ARTIFACT.instanceId
+        ],
       ).toMatchObject({
         target: { kind: "message", messageId: "msg-not-loaded-yet" },
         glide: "detailed",
@@ -23134,7 +23318,9 @@ describe("<ChatTile />", () => {
       });
       await settleLegendList();
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        useChatTranscriptJumpStore.getState().requestsByTab[
+          CHAT_ARTIFACT.instanceId
+        ],
       ).toBeUndefined();
     });
 
@@ -23181,27 +23367,22 @@ describe("<ChatTile />", () => {
       renderChatTile();
       await waitForChatTileLoaded();
 
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
       act(() => {
         useChatTranscriptJumpStore
           .getState()
-          .requestTileGlideJump(
-            HOST_ID,
-            CHAT_ARTIFACT.id,
-            CHAT_ARTIFACT.instanceId,
-            {
-              target: { kind: "message", messageId: "msg-not-loaded-yet" },
-              view: "conversation",
-            },
-          );
+          .requestTileGlideJump(CHAT_ARTIFACT.instanceId, {
+            target: { kind: "message", messageId: "msg-not-loaded-yet" },
+            view: "conversation",
+          });
       });
       await settleLegendList();
 
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        useChatTranscriptJumpStore.getState().requestsByTab[
+          CHAT_ARTIFACT.instanceId
+        ],
       ).toMatchObject({
         target: { kind: "message", messageId: "msg-not-loaded-yet" },
-        tileInstanceId: CHAT_ARTIFACT.instanceId,
         glide: "conversation",
       });
 
@@ -23211,7 +23392,9 @@ describe("<ChatTile />", () => {
       await settleLegendList();
 
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[key],
+        useChatTranscriptJumpStore.getState().requestsByTab[
+          CHAT_ARTIFACT.instanceId
+        ],
       ).toBeUndefined();
     });
 
@@ -23222,23 +23405,19 @@ describe("<ChatTile />", () => {
       await waitForChatTileLoaded();
 
       const targetMessageId = "msg-arrives-after-quote";
-      const key = chatTranscriptJumpKey(HOST_ID, CHAT_ARTIFACT.id);
       act(() => {
         useChatTranscriptJumpStore
           .getState()
-          .requestTileGlideJump(
-            HOST_ID,
-            CHAT_ARTIFACT.id,
-            CHAT_ARTIFACT.instanceId,
-            {
-              target: { kind: "message", messageId: targetMessageId },
-              view: "conversation",
-            },
-          );
+          .requestTileGlideJump(CHAT_ARTIFACT.instanceId, {
+            target: { kind: "message", messageId: targetMessageId },
+            view: "conversation",
+          });
       });
       await waitFor(() => {
         expect(
-          useChatTranscriptJumpStore.getState().requestsByChatId[key],
+          useChatTranscriptJumpStore.getState().requestsByTab[
+            CHAT_ARTIFACT.instanceId
+          ],
         ).toMatchObject({
           target: { kind: "message", messageId: targetMessageId },
           glide: "conversation",

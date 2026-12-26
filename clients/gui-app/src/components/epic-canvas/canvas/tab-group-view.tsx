@@ -221,7 +221,6 @@ import {
   revealedPanelRowOf,
 } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
-import { useTabJumpFollowsCopy } from "@/components/epic-canvas/canvas/use-tab-jump-follows-copy";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { type RailPanelId } from "@/lib/left-panel-ids";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -3325,7 +3324,6 @@ function PublishedFallbackBody(props: {
     probePoolCopyOwner,
     retryUpgradedOwner,
   } = props;
-  useTabJumpFollowsCopy(activeTab, publishedFallbackRef);
   const recovery = (inBanner: boolean) => (
     <CopyOwnerRecovery
       node={publishedFallbackRef}

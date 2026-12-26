@@ -12,14 +12,11 @@ import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
 import type { MemberResolver } from "@/lib/identity/member-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
-const HOST_ID = "host-1";
-const CHAT_ID = "bot-chat-1";
 const TILE_ID = "tile-1";
 const VIEWER_ID = "user-viewer";
 
@@ -38,9 +35,7 @@ const ROWS: ReadonlyArray<ChatMessage> = [
 
 /** The tile's jump (`chat-tile.tsx`): a request parked for its own tile. */
 function parkTileJump(target: ChatTranscriptJumpTarget): void {
-  useChatTranscriptJumpStore
-    .getState()
-    .requestTileJump(HOST_ID, CHAT_ID, TILE_ID, target);
+  useChatTranscriptJumpStore.getState().requestTileJump(TILE_ID, target);
 }
 
 /** `chat: null` renders the quote outside a bot's chat. */
@@ -79,9 +74,7 @@ function renderQuote(input: {
 }
 
 function parkedJump() {
-  return useChatTranscriptJumpStore.getState().requestsByChatId[
-    chatTranscriptJumpKey(HOST_ID, CHAT_ID)
-  ];
+  return useChatTranscriptJumpStore.getState().requestsByTab[TILE_ID];
 }
 
 beforeEach(() => {
@@ -99,7 +92,10 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   useAuthStore.setState({ status: "signed-out", profile: null });
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState(
+    useChatTranscriptJumpStore.getInitialState(),
+    true,
+  );
 });
 
 describe("CourierBubbleQuote", () => {
@@ -185,7 +181,6 @@ describe("CourierBubbleQuote: a way to the message", () => {
 
     expect(parkedJump()).toMatchObject({
       target: { kind: "message", messageId: "person-message-1" },
-      tileInstanceId: TILE_ID,
     });
   });
 

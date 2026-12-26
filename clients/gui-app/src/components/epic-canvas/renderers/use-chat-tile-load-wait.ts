@@ -1,5 +1,6 @@
 import {
   createContext,
+  use,
   useCallback,
   useLayoutEffect,
   useState,
@@ -26,6 +27,11 @@ import type { ChatLoadWait } from "./chat-pre-content";
 export const SubstitutedChatOccurrenceContext = createContext<string | null>(
   null,
 );
+
+/** The tab a chat's reader stands in: its own, or the one it is a copy in. */
+export function useChatTabInstanceId(instanceId: string): string {
+  return use(SubstitutedChatOccurrenceContext) ?? instanceId;
+}
 
 function elapsedNow(): number {
   return performance.now();
