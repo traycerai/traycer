@@ -1520,6 +1520,8 @@ function connectorAppAnswer(
     // A server without the picture routes.
     case "picture.get":
       return { kind: "not_found" };
+    case "chat-services.list":
+      return { kind: "ok", answer: { op: request.op, services: null } };
     case "slack-app.get":
       return {
         kind: "ok",

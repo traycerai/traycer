@@ -10,7 +10,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const BOT_ID = "bot-row-idle";
 
-type MentionFixture = false | "linear" | "linear-taken" | "linear-update-taken";
+type MentionFixture =
+  | false
+  | "linear"
+  | "jira"
+  | "jira-taken"
+  | "jira-update-taken";
 
 type BotRowConnectorProbe = {
   readonly connectorOperations: () => ReadonlyArray<string>;
@@ -26,12 +31,13 @@ async function loadFixture(
   page: Page,
   settingsMentions: MentionFixture,
 ): Promise<Locator> {
+  const service = settingsMentions === "linear" ? "linear" : "jira";
   const mentionQuery =
-    settingsMentions === false ? "" : "&settings-mentions=linear";
+    settingsMentions === false ? "" : `&settings-mentions=${service}`;
   const takenQuery =
-    settingsMentions === "linear-taken" ? "&settings-name-taken=1" : "";
+    settingsMentions === "jira-taken" ? "&settings-name-taken=1" : "";
   const updateTakenQuery =
-    settingsMentions === "linear-update-taken"
+    settingsMentions === "jira-update-taken"
       ? "&settings-name-update-taken=1"
       : "";
   await page.goto(
@@ -220,16 +226,42 @@ for (const viewport of [
       await expectNoHorizontalOverflow(dialog);
     });
 
-    test("loads mention names only when editing from the Linear service submenu", async ({
+    test("Linear opens its listening settings and offers Copy under More", async ({
       page,
     }) => {
       const dialog = await openSettings(page, "linear");
+      const settings = dialog.getByRole("button", { name: "Linear settings" });
+      await settings.press("Enter");
+      const panel = page.getByRole("dialog", { name: "Linear", exact: true });
+      await expect(
+        panel.getByRole("button", { name: "Teams All teams" }),
+      ).toBeVisible();
+      await expectNoHorizontalOverflow(panel);
+      await page.keyboard.press("Escape");
+      await expect(panel).toBeHidden();
+      if (viewport.kind === "dialog") await expect(settings).toBeFocused();
+
+      await dialog.getByRole("button", { name: "More for Linear" }).click();
+      await expect(
+        page.getByRole(viewport.kind === "sheet" ? "button" : "menuitem", {
+          name: "Copy @traycerai Release helper 2",
+        }),
+      ).toBeVisible();
+      expect(await page.evaluate(connectorOperationsInPage)).not.toContain(
+        "mention-name.get",
+      );
+    });
+
+    test("loads mention names only when editing from the Jira service submenu", async ({
+      page,
+    }) => {
+      const dialog = await openSettings(page, "jira");
       await dialog.getByRole("tab", { name: "Channels" }).click();
-      const linear = dialog.getByRole("button", {
-        name: "Linear",
+      const jira = dialog.getByRole("button", {
+        name: "Jira",
         exact: true,
       });
-      await expect(linear).toBeVisible();
+      await expect(jira).toBeVisible();
       const mentionReads = () =>
         page
           .evaluate(connectorOperationsInPage)
@@ -239,8 +271,8 @@ for (const viewport of [
           );
       await expect.poll(mentionReads).toBe(0);
 
-      await linear.click();
-      const submenu = page.getByRole("dialog", { name: "Linear" });
+      await jira.click();
+      const submenu = page.getByRole("dialog", { name: "Jira" });
       await expect(submenu).toBeVisible();
       await expect(
         submenu.getByRole("button", {
@@ -261,9 +293,9 @@ for (const viewport of [
     test("checks and sends an edited mention name on Enter", async ({
       page,
     }) => {
-      const dialog = await openSettings(page, "linear");
-      await dialog.getByRole("button", { name: "Linear", exact: true }).click();
-      const submenu = page.getByRole("dialog", { name: "Linear" });
+      const dialog = await openSettings(page, "jira");
+      await dialog.getByRole("button", { name: "Jira", exact: true }).click();
+      const submenu = page.getByRole("dialog", { name: "Jira" });
       await submenu.getByRole("button", { name: "Edit mention name" }).click();
       const input = submenu.getByRole("textbox", { name: "Mention name" });
       await input.fill("Release helper 3");
@@ -283,14 +315,14 @@ for (const viewport of [
       test("keeps the submenu open when Enter checks a new name, and Escape returns to its row", async ({
         page,
       }) => {
-        const dialog = await openSettings(page, "linear");
+        const dialog = await openSettings(page, "jira");
         await dialog.getByRole("tab", { name: "Channels" }).click();
         const row = dialog.getByRole("button", {
-          name: "Linear",
+          name: "Jira",
           exact: true,
         });
         await row.click();
-        const submenu = page.getByRole("dialog", { name: "Linear" });
+        const submenu = page.getByRole("dialog", { name: "Jira" });
         await submenu
           .getByRole("button", { name: "Edit mention name" })
           .click();
@@ -313,17 +345,15 @@ for (const viewport of [
     }
 
     for (const { refused, fixtureName, updates } of [
-      { refused: "the check", fixtureName: "linear-taken", updates: 0 },
-      { refused: "the update", fixtureName: "linear-update-taken", updates: 1 },
+      { refused: "the check", fixtureName: "jira-taken", updates: 0 },
+      { refused: "the update", fixtureName: "jira-update-taken", updates: 1 },
     ] as const) {
       test(`keeps a mention name ${refused} finds taken in its own menu`, async ({
         page,
       }) => {
         const dialog = await openSettings(page, fixtureName);
-        await dialog
-          .getByRole("button", { name: "Linear", exact: true })
-          .click();
-        const submenu = page.getByRole("dialog", { name: "Linear" });
+        await dialog.getByRole("button", { name: "Jira", exact: true }).click();
+        const submenu = page.getByRole("dialog", { name: "Jira" });
         await submenu
           .getByRole("button", { name: "Edit mention name" })
           .click();
@@ -332,7 +362,7 @@ for (const viewport of [
         await input.press("Enter");
 
         await expect(
-          submenu.getByText("Taken in Linear · Traycer"),
+          submenu.getByText("Taken in Jira · Traycer"),
         ).toBeVisible();
         await expect(submenu).toBeVisible();
         const operations = await page.evaluate(connectorOperationsInPage);
@@ -449,11 +479,11 @@ for (const viewport of [
 test.describe("desktop Slack channel submenu", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
-  test("leaves a Linear name edit for the Slack row in one click after one check", async ({
+  test("leaves a Jira name edit for the Slack row in one click after one check", async ({
     page,
   }) => {
     await page.goto(
-      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack&settings-mentions=linear`,
+      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack&settings-mentions=jira`,
     );
     await page.waitForFunction("window.__botRowProbe?.ready === true");
     await page
@@ -465,17 +495,17 @@ test.describe("desktop Slack channel submenu", () => {
       has: page.getByRole("tablist", { name: "Edit bot" }),
     });
     await editor.getByRole("tab", { name: "Channels" }).click();
-    await editor.getByRole("button", { name: "Linear", exact: true }).click();
-    const linear = page.getByRole("dialog", { name: "Linear" });
-    await linear.getByRole("button", { name: "Edit mention name" }).click();
-    await linear
+    await editor.getByRole("button", { name: "Jira", exact: true }).click();
+    const jira = page.getByRole("dialog", { name: "Jira" });
+    await jira.getByRole("button", { name: "Edit mention name" }).click();
+    await jira
       .getByRole("textbox", { name: "Mention name" })
       .fill("Release helper 3");
 
     await editor.getByRole("button", { name: "Slack", exact: true }).click();
 
     await expect(page.getByRole("dialog", { name: "Slack" })).toBeVisible();
-    await expect(linear).toBeHidden();
+    await expect(jira).toBeHidden();
     const operations = await page.evaluate(connectorOperationsInPage);
     expect(operations.filter((op) => op === "mention-name.check")).toHaveLength(
       1,

@@ -168,20 +168,24 @@ for (const size of SIZES) {
 
     test("conn-after: connected with no bot yet", async ({ page }) => {
       await open(page, "adding");
-      await expect(status(page)).toHaveText("Connected · Acme");
+      await expect(status(page)).toHaveText("Connected · Acme · No bots yet");
       await expect(add(page)).toBeVisible();
-      // On the line of the row's ⋯, at a phone's width too.
-      const middle = async (target: Locator): Promise<number> => {
-        const box = await target.boundingBox();
-        if (box === null) throw new Error("not drawn");
-        return box.y + box.height / 2;
+      const box = async (target: Locator) => {
+        const bounds = await target.boundingBox();
+        if (bounds === null) throw new Error("not drawn");
+        return { ...bounds, middle: bounds.y + bounds.height / 2 };
       };
-      expect(
-        Math.abs((await middle(add(page))) - (await middle(more(page)))),
-      ).toBeLessThan(2);
-      expect(
-        Math.abs((await middle(add(page))) - (await middle(status(page)))),
-      ).toBeLessThan(24);
+      const button = await box(add(page));
+      const menu = await box(more(page));
+      const line = await box(status(page));
+      if (size.name === "phone") {
+        const name = await box(slack(page).locator("[data-connector-name]"));
+        expect(Math.abs(menu.middle - name.middle)).toBeLessThan(2);
+        expect(button.y).toBeGreaterThanOrEqual(line.y + line.height);
+      } else {
+        expect(Math.abs(button.middle - menu.middle)).toBeLessThan(2);
+        expect(Math.abs(button.middle - line.middle)).toBeLessThan(24);
+      }
       await expectFits(page);
       await picture(page, `conn-after-${size.name}`);
     });

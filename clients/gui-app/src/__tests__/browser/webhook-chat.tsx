@@ -14,6 +14,7 @@ import {
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
 import { WebhookCardLive } from "@/components/chat/segments/webhook/webhook-card-live";
+import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -613,14 +614,18 @@ export function Fixture(): ReactElement {
                       className="flex min-h-0 w-full flex-1 flex-col"
                     >
                       <Suspense fallback={null}>
-                        <WebhookConversation
-                          epicId={EPIC_ID}
-                          chatId={PARAMS.has("worker") ? WORKER_ID : BOT_ID}
-                          hostId={HOST_ID}
-                          bot={!PARAMS.has("worker")}
-                          messages={conversation}
-                          arrival={arrival}
-                        />
+                        <CourierTeamChatContext
+                          value={sceneName === "group-request"}
+                        >
+                          <WebhookConversation
+                            epicId={EPIC_ID}
+                            chatId={PARAMS.has("worker") ? WORKER_ID : BOT_ID}
+                            hostId={HOST_ID}
+                            bot={!PARAMS.has("worker")}
+                            messages={conversation}
+                            arrival={arrival}
+                          />
+                        </CourierTeamChatContext>
                       </Suspense>
                     </div>
                   )}
