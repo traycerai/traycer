@@ -128,6 +128,7 @@ vi.mock(
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
   useStagedSandboxSend: () => ({
     intercept: (_chatLaunch: StagedChatLaunch | null) => false,
+    preparation: null,
     line: null,
   }),
   useStagedSandboxHandoff: () => undefined,

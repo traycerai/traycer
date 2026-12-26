@@ -5,7 +5,6 @@ import {
   useChangeHostDialogStore,
 } from "@/stores/chats/change-host-dialog-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tabTiles } from "@/stores/epics/canvas/tile-modal";
 import {
   isPublishedChatTileRef,
   type EpicCanvasTileRef,
@@ -20,7 +19,9 @@ export function ChangeHostDialogMount(props: {
   const request = useChangeHostDialogStore((state) => state.byTabId[tabId]);
   const chatId = request?.chat.chatId ?? null;
   const chatOpen = useEpicCanvasStore((state) =>
-    tabTiles(state, tabId).some((tile) => isTileOfChat(tile, chatId)),
+    Object.values(state.canvasByTabId[tabId]?.tilesByInstanceId ?? {}).some(
+      (tile) => tile !== undefined && isTileOfChat(tile, chatId),
+    ),
   );
   const closed = request !== undefined && !chatOpen;
   useEffect(() => {
