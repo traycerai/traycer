@@ -4997,6 +4997,67 @@ describe("WsRpcClient", () => {
     expect(sockets[0].sent.map((frame) => frame.kind)).not.toContain("request");
   });
 
+  it.each([
+    {
+      method: "host.communicationGraph.readPage" as const,
+      scope: {},
+    },
+    {
+      method: "environment.communicationGraph.readPage" as const,
+      scope: { environmentId: "environment-1" },
+    },
+  ])(
+    "refuses $method on a peer that does not list it, without sending it",
+    async ({ method, scope }) => {
+      const { manifest: releasedFloorManifest } = splitConnectionManifest(
+        hostRpcRegistry,
+        RELEASED_FLOOR_METHOD_NAMES,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const { factory, sockets, nextSocket } = makeFactory();
+      const ctx = makeRequestContext("t");
+      const client = new BoundWsRpcClient(
+        new WsRpcClient<typeof hostRpcRegistry>({
+          clientIdentity: TEST_CLIENT_IDENTITY,
+          registry: hostRpcRegistry,
+          requestId: () => "req-feed-page",
+          webSocketFactory: factory,
+          dialTimeoutMs: 1000,
+          frameTimeoutMs: 1000,
+          hostAttestationWindowMs: 0,
+          evidence: NO_TRANSPORT_EVIDENCE,
+        }),
+        authorityForBearer(ctx.credentials),
+      );
+
+      const socketCreated = nextSocket();
+      const pending = client.request(method, {
+        ...scope,
+        epicId: "epic-1",
+        direction: "before",
+        cursor: null,
+        includeCursor: false,
+        maxRows: 100,
+        maxBytes: 4096,
+      });
+      await socketCreated;
+      const openSent = sockets[0].socket.nextSend();
+      sockets[0].socket.fireOpen();
+      await openSent;
+      sockets[0].socket.fireMessage({
+        kind: "openAck",
+        manifest: releasedFloorManifest,
+      });
+
+      await expect(pending).rejects.toMatchObject({
+        code: "E_HOST_UNSUPPORTED",
+      });
+      expect(sockets[0].sent.map((frame) => frame.kind)).not.toContain(
+        "request",
+      );
+    },
+  );
+
   describe("fallback degrade version anchoring", () => {
     const statusSkewV11 = defineRpcContract({
       method: "host.status",
