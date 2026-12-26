@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type {
@@ -32,6 +32,10 @@ import {
 } from "@traycer/protocol/config/credentials";
 import { hostSignInKey } from "../../../../shared/auth/host-token-source";
 import { createCliCredentialsStore } from "../../store/credentials-store";
+import {
+  disposeAndRemoveCredentialsDirectory,
+  waitForCredentialsDirectorySettled,
+} from "../../internal/__tests__/credentials-reserve-test-support";
 
 const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -366,10 +370,8 @@ afterEach(async () => {
     }
     await Promise.all([...pendingWorktreeCommands]);
   }
-  if (existsSync(lockPath)) {
-    await vi.waitFor(() => expect(existsSync(lockPath)).toBe(false), {
-      timeout: 10_000,
-    });
+  if (hoisted.state.home.path !== null) {
+    await waitForCredentialsDirectorySettled(hoisted.state.home.path);
   }
   console.info(
     `[timing] worktree-delete cleanup-at=${performance.now().toFixed(1)} elapsed=${(performance.now() - cleanupStartedAt).toFixed(1)}ms pending-at-entry=${pendingAtCleanup} fetches=${hoisted.state.fetch.mock.calls.length} sessions=${hoisted.state.sessions.length} lock-at-entry=${lockPresentAtCleanup}`,
@@ -378,7 +380,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   const home = hoisted.state.home.path;
   hoisted.state.home.path = null;
-  if (home !== null) await rm(home, { recursive: true, force: true });
+  if (home !== null) await disposeAndRemoveCredentialsDirectory(home, []);
 });
 
 // The readonly-surface refusal moved out of this command: `worktree delete` is
