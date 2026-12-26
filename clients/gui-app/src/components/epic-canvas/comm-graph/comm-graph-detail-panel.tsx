@@ -293,7 +293,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
           ref={titleRef}
           className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-ui-sm font-medium text-foreground/90 comm-graph-panel-short:hidden"
         >
-          {title}
+          {hasHeaderTitle ? title : null}
         </span>
         {/* One action cluster, tight, so the header reads as title-then-actions
             rather than three separately-floating controls. */}

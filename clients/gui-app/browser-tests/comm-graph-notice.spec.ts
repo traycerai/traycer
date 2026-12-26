@@ -1481,6 +1481,46 @@ test.describe("the focus on a notice as it changes", () => {
   });
 });
 
+test.describe("the title of a panel that crosses into its low form", () => {
+  // A panel is low under 8.75rem, 140px here: it is 132px high in a tile of
+  // the first height, and 162px in one of the second.
+  const LOW = 160;
+  const FULL = 190;
+  /** The agent's mark with its name beside it, shown or not. */
+  const titles = (page: Page) =>
+    panel(page).locator('span:has(> svg + span:text-is("Bot a"))');
+
+  for (const { messages, extra } of [
+    { messages: "no messages", extra: "" },
+    { messages: "messages", extra: "&messages" },
+  ]) {
+    for (const [first, second] of [
+      [LOW, FULL],
+      [FULL, LOW],
+    ]) {
+      test(`is mounted once with ${messages}, as its height goes from ${String(first)}px to ${String(second)}px and back`, async ({
+        page,
+      }) => {
+        await page.goto(
+          `${fixture("comm-graph-notice")}?width=240&height=${String(first)}&font=16${extra}`,
+        );
+        await openPanel(page, "office");
+
+        for (const height of [first, second, first]) {
+          await page.getByTestId("tile").evaluate((tile, next) => {
+            tile.style.height = `${String(next)}px`;
+          }, height);
+          // Where the title stands shows that the panel has taken its form.
+          await expect(
+            panel(page).locator("header").getByText("Bot a"),
+          ).toHaveCount(height === LOW ? 0 : 1);
+          await expect(titles(page)).toHaveCount(1);
+        }
+      });
+    }
+  }
+});
+
 test.describe("a message row in a narrow panel", () => {
   // The longest clock: "12:00:08 AM".
   test.use({ locale: "en-US", timezoneId: "UTC" });
