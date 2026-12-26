@@ -90,11 +90,11 @@ vi.mock(
   }),
 );
 
-// The record hooks are deliberately NOT mocked - they are the subject.
 vi.mock("@/components/epic-canvas/dialogs/epic-migration-modal", () => ({
   EpicMigrationModal: () => null,
 }));
 
+// The record hooks are deliberately NOT mocked - they are the subject.
 vi.mock("@/providers/epic-session-gate", () => ({
   EpicSessionGate: (props: { readonly children: ReactNode }) => props.children,
 }));
