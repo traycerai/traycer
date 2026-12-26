@@ -9,6 +9,7 @@ import {
   applySkeletonChunk,
   applyWindowedSnapshot,
   emptyTranscriptWindow,
+  skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
@@ -286,6 +287,81 @@ describe("applyWindowedSnapshot: the bootstrap suppression (indexRevision: null)
     // The signal `chunkedDeliveryIncomplete()` reads, so the watchdog fires and
     // the window does not sit incomplete forever.
     expect(rebuilt.skeletonComplete).toBe(false);
+  });
+});
+
+describe("retired skeleton ordinal reads", () => {
+  it("reuses one exact retired map through the turn and releases it after the microtask", async () => {
+    const window = windowAtRevision(5);
+    const previousSkeleton = window.skeleton;
+    const previousOrdinals = skeletonOrdinalByRowId(previousSkeleton);
+
+    const voided = applyIndexChange(window, {
+      activeTurnId: null,
+      epoch: 5,
+      rowCount: 0,
+      indexRevision: 6,
+      changes: [{ type: "reindexed" }],
+    });
+    const previousOrdinalsAfterRetirement =
+      skeletonOrdinalByRowId(previousSkeleton);
+
+    expect(voided.carriedSkeleton).toEqual([]);
+    const duringTurn = previousOrdinalsAfterRetirement;
+    expect(duringTurn).not.toBe(previousOrdinals);
+    expect(skeletonOrdinalByRowId(previousSkeleton)).toBe(duringTurn);
+    expect(duringTurn.get("row-4")).toBe(4);
+
+    await Promise.resolve();
+
+    const afterIdle = skeletonOrdinalByRowId(previousSkeleton);
+    expect(afterIdle).not.toBe(duringTurn);
+    expect(afterIdle.get("row-4")).toBe(4);
+  });
+
+  it("keeps the first ordinal when an id appears twice and replaces equal-digest metadata", () => {
+    const duplicate = [
+      skeletonEntry("duplicate", 0),
+      { ...skeletonEntry("duplicate", 1), createdAt: 9_000 },
+    ];
+    expect(skeletonOrdinalByRowId(duplicate).get("duplicate")).toBe(0);
+
+    const window = windowAtRevision(5);
+    const previousEntry = window.skeleton[0];
+    if (previousEntry === undefined) throw new Error("expected a skeleton row");
+    const equalUpdate = applyIndexChange(window, {
+      activeTurnId: null,
+      epoch: window.epoch,
+      rowCount: window.rowCount,
+      indexRevision: 6,
+      changes: [
+        {
+          type: "updated",
+          entries: [{ ordinal: 0, entry: { ...previousEntry } }],
+        },
+      ],
+    });
+    expect(equalUpdate.skeleton[0]).toBe(previousEntry);
+
+    const changedEntry = {
+      ...previousEntry,
+      createdAt: previousEntry.createdAt + 1,
+      byteLength: previousEntry.byteLength + 1,
+    };
+    expect(changedEntry.bodyDigest).toBe(previousEntry.bodyDigest);
+
+    const updated = applyIndexChange(window, {
+      activeTurnId: null,
+      epoch: window.epoch,
+      rowCount: window.rowCount,
+      indexRevision: 6,
+      changes: [
+        { type: "updated", entries: [{ ordinal: 0, entry: changedEntry }] },
+      ],
+    });
+
+    expect(updated.skeleton[0]).toBe(changedEntry);
+    expect(updated.skeleton[0]).not.toBe(previousEntry);
   });
 });
 

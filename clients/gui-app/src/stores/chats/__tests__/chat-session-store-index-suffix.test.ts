@@ -110,6 +110,7 @@ describe("a snapshot that replaces only the index's suffix", () => {
   it("uses the answer to a read of the unchanged prefix, asked once", () => {
     withOpened(({ harness, host, read, after }) => {
       harness.deliverSnapshot(bridge(after, 1));
+      harness.deliverSnapshot(bridge(after, 1));
       expect(windowOfStore(harness)).toMatchObject({
         epoch: 2,
         skeleton: after.entries,
@@ -135,6 +136,9 @@ describe("a snapshot that replaces only the index's suffix", () => {
       expect(harness.resnapshotCount()).toBe(1);
       expect(windowOfStore(harness).invalidated).toBe(true);
       expect(windowOfStore(harness).skeletonComplete).toBe(false);
+
+      harness.deliverSnapshot(bridge(after, 2));
+      expect(harness.resnapshotCount()).toBe(1);
     });
   });
 
