@@ -35,7 +35,7 @@ const READS: ReadonlySet<SkillsRoute> = new Set<SkillsRoute>([
   "version",
   "files",
   "traycer-files",
-  "activity",
+  "log",
   "places",
   "seen",
   "repository/list",

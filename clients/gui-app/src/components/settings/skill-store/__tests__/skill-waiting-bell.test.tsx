@@ -61,7 +61,7 @@ import {
   LINE_DOTS,
   holdSeenWrites,
   lineOf,
-} from "./skill-activity-bell-test-support";
+} from "./skill-log-bell-test-support";
 
 let hasFocus: MockInstance<typeof document.hasFocus> | null = null;
 

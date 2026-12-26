@@ -44,8 +44,8 @@ import {
   LINE_DOTS,
   holdSeenWrites,
   lineOf,
-} from "./skill-activity-bell-test-support";
-import { openRow, readRow, rowsOf } from "./skill-activity-test-support";
+} from "./skill-log-bell-test-support";
+import { openRow, readRow, rowsOf } from "./history-test-support";
 
 let hasFocus: MockInstance<typeof document.hasFocus> | null = null;
 

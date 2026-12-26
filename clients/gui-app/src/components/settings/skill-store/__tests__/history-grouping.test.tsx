@@ -4,36 +4,33 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SkillStoreShell,
-  activityChange,
-  activitySkill,
-  byBot,
   byPerson,
   bySource,
-  deletedSkill,
+  logEntry,
   mountSkillsPage,
-  pullRequestEvent,
-  skillDecision,
   unmountSkillsPage,
+  type Author,
+  type LogEntry,
 } from "./skill-store-test-support";
 import { box, chips, openFilter } from "./skill-store-list-test-support";
 import {
-  answerActivity,
   clock,
+  deletion,
   groupHistoryBy,
   openHistory,
   outlineOf,
   readRow,
   rowsOf,
-} from "./skill-activity-test-support";
+  skillLine,
+  textEdit,
+} from "./history-test-support";
 
 const HOUR = 60;
 const DAY = 24 * HOUR;
 
-// Noon in the first days of a year: a few days ago is another month, and
-// another year.
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date(2026, 0, 3, 12));
+  vi.setSystemTime(new Date(2026, 11, 20, 12));
 });
 
 afterEach(() => {
@@ -45,214 +42,157 @@ function table(): HTMLElement {
   return screen.getByRole("table", { name: "History" });
 }
 
-/** The skills of the rows, top to bottom. */
+/** Each row's name and what happened, top to bottom. */
+function toldIn(): string[][] {
+  return rowsOf(table())
+    .map(readRow)
+    .map(({ name, happened }) => [name, happened]);
+}
+
 function namesIn(): string[] {
   return rowsOf(table()).map((row) => readRow(row).name);
 }
 
-/**
- * One row of each kind, newest first: an update from a repository, a new skill,
- * a deleted one, an accepted deletion, a declined change, a pull request, and a
- * skill deleted before the 30 days.
- */
-async function openEachKind(): Promise<UserEvent> {
-  const shell = new SkillStoreShell();
-  const { readAt, at } = clock();
-  answerActivity(shell, {
-    readAt,
-    seenUpTo: readAt,
-    skills: [
-      activitySkill({
-        skillId: "synced",
-        changes: [activityChange({ at: at(5), by: bySource("acme/skills") })],
+function entry(
+  minutes: number,
+  by: Author,
+  lines: LogEntry["lines"],
+): LogEntry {
+  return logEntry({ at: clock().at(minutes), by, lines });
+}
+
+const dana = byPerson("Dana");
+const eli = byPerson("Eli");
+const ada = byPerson("Ada");
+
+/** An approval of two skills, one of them new, and of one by one, newest first. */
+function presses(): readonly LogEntry[] {
+  return [
+    entry(HOUR, ada, [
+      skillLine("ask-first", {
+        kind: "accepted",
+        asked: "new",
+        askedBy: eli,
+        version: "v1",
       }),
-      activitySkill({
-        skillId: "checks",
-        changes: [
-          activityChange({
-            at: at(10),
-            by: byPerson("Dana"),
-            kind: "created",
-            before: null,
-          }),
-        ],
+      skillLine("figma", {
+        kind: "accepted",
+        asked: "change",
+        askedBy: eli,
+        before: "v1",
+        version: "v2",
       }),
-      activitySkill({
-        skillId: "triage",
-        changes: [
-          activityChange({ at: at(20), by: byPerson("Eli"), kind: "removed" }),
-        ],
+    ]),
+    entry(2 * HOUR, eli, [skillLine("figma", textEdit("v0", "v1"))]),
+    entry(3 * HOUR, dana, [
+      skillLine(
+        "release",
+        deletion("v1", { state: "open", base: "b", version: "v1" }),
+      ),
+    ]),
+    entry(2 * DAY, bySource("acme/skills"), [
+      skillLine("synced", {
+        kind: "updated",
+        before: "v1",
+        version: "v2",
+        pullRequest: null,
       }),
-    ],
-    decisions: [
-      skillDecision({
-        at: at(30),
-        kind: "removal",
-        outcome: "accepted",
-        skillId: "deploy",
-      }),
-      skillDecision({
-        at: at(40),
-        kind: "change",
-        outcome: "declined",
-        skillId: "release",
-      }),
-    ],
-    pullRequests: [
-      pullRequestEvent({
-        at: at(50),
-        kind: "raised",
-        number: 7,
-        skillId: "synced",
-        name: "synced",
-        by: byBot("Scribe"),
-      }),
-    ],
-  });
-  shell.deleted = [
-    deletedSkill({
-      skillId: "legacy",
-      deleted: {
-        version: "legacy-gone",
-        by: byPerson("Dana"),
-        at: at(45 * DAY),
-      },
-    }),
+    ]),
+    entry(5 * DAY, dana, [
+      { about: "setting", change: { setting: "agents_change_skills", on: true } },
+    ]),
   ];
+}
+
+async function openPresses(): Promise<UserEvent> {
+  const shell = new SkillStoreShell();
+  shell.log = presses();
   mountSkillsPage(shell, "team", "admin");
   const user = userEvent.setup();
   await openHistory(user);
-  await waitFor(() => expect(namesIn()).toContain("legacy"));
   return user;
 }
 
-const EACH_KIND = [
-  "synced",
-  "checks",
-  "triage",
-  "deploy",
-  "release",
-  "synced",
-  "legacy",
-];
+const EACH_ROW = ["2 skills", "figma", "release", "synced", "Sources"];
 
 describe("how History groups its rows", () => {
-  async function openSpread(): Promise<UserEvent> {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    const changed = (minutes: number, person: string) =>
-      activityChange({ at: at(minutes), by: byPerson(person) });
-    answerActivity(shell, {
-      readAt,
-      seenUpTo: readAt,
-      skills: [
-        activitySkill({
-          skillId: "notes",
-          changes: [changed(HOUR, "Dana"), changed(13 * HOUR, "Eli")],
-        }),
-        activitySkill({
-          skillId: "checks",
-          changes: [changed(2 * HOUR, "Eli"), changed(5 * DAY, "Dana")],
-        }),
-        activitySkill({
-          skillId: "triage",
-          changes: [changed(2 * DAY, "Dana")],
-        }),
-      ],
-      pullRequests: [],
-    });
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await openHistory(user);
-    return user;
-  }
-
-  it("opens by day: Today, Yesterday, then the date, with the year of another one", async () => {
-    await openSpread();
-
-    expect(outlineOf(table())).toEqual([
-      "Today 2",
-      "notes",
-      "checks",
-      "Yesterday 1",
-      "notes",
-      "Jan 1 1",
-      "triage",
-      "Dec 29, 2025 1",
-      "checks",
-    ]);
-  });
-
-  it("groups by skill, by who did it, or not at all, what happened last first", async () => {
-    const user = await openSpread();
+  it("groups by skill, each with its own row for a press on several, by who did it, or not at all", async () => {
+    const user = await openPresses();
 
     await groupHistoryBy(user, "Skill");
     const bySkill = outlineOf(table());
+    const toldBySkill = toldIn();
     await groupHistoryBy(user, "Who");
     const byWho = outlineOf(table());
     await groupHistoryBy(user, "None");
 
     expect(bySkill).toEqual([
-      "notes 2",
-      "notes",
-      "notes",
-      "checks 2",
-      "checks",
-      "checks",
-      "triage 1",
-      "triage",
+      "ask-first 1",
+      "ask-first",
+      "figma 2",
+      "figma",
+      "figma",
+      "release 1",
+      "release",
+      "synced 1",
+      "synced",
+      "Sources 1",
+      "Sources",
+    ]);
+    // A skill's own row says what that press did to it.
+    expect(toldBySkill.slice(0, 2)).toEqual([
+      ["ask-first", "New skill from Eli approved"],
+      ["figma", "Change from Eli approved"],
     ]);
     expect(byWho).toEqual([
-      "Dana 3",
-      "notes",
-      "triage",
-      "checks",
-      "Eli 2",
-      "checks",
-      "notes",
+      "Ada 1",
+      "2 skills",
+      "Eli 1",
+      "figma",
+      "Dana 2",
+      "release",
+      "Sources",
+      "acme/skills 1",
+      "synced",
     ]);
-    expect(outlineOf(table())).toEqual([
-      "notes",
-      "checks",
-      "notes",
-      "triage",
-      "checks",
-    ]);
+    expect(outlineOf(table())).toEqual(EACH_ROW);
   });
 });
 
 describe("what History's filter and search leave", () => {
   it("lists what happened in one order, whichever is the newest", async () => {
-    const user = await openEachKind();
+    const user = await openPresses();
 
     const filter = await openFilter(user);
 
     expect(
       within(filter)
         .getAllByRole("checkbox")
-        .slice(0, 5)
+        .slice(0, 6)
         .map((value) => value.textContent),
     ).toEqual([
       "Added1",
-      "Changed1",
-      "Accepted and declined2",
-      "From and to GitHub2",
-      "Deleted3",
+      "Changed3",
+      "Approved and declined1",
+      "GitHub1",
+      "Deleted1",
+      "Sources1",
     ]);
   });
 
   it.each([
-    { ticked: "Added", left: ["checks"] },
-    { ticked: "Changed", left: ["synced"] },
-    { ticked: "Accepted and declined", left: ["deploy", "release"] },
-    { ticked: "From and to GitHub", left: ["synced", "synced"] },
-    // An accepted deletion is one too, and so is one from before the 30 days.
-    { ticked: "Deleted", left: ["triage", "deploy", "legacy"] },
-    { ticked: "Dana", left: ["checks", "legacy"] },
-    { ticked: "Ada", left: ["deploy", "release"] },
+    { ticked: "Added", left: ["2 skills"] },
+    { ticked: "Changed", left: ["2 skills", "figma", "synced"] },
+    { ticked: "Approved and declined", left: ["2 skills"] },
+    { ticked: "GitHub", left: ["synced"] },
+    { ticked: "Deleted", left: ["release"] },
+    { ticked: "Sources", left: ["Sources"] },
+    { ticked: "Dana", left: ["release", "Sources"] },
+    // An admin who decided, whoever asked.
+    { ticked: "Ada", left: ["2 skills"] },
   ])("$ticked leaves its rows", async ({ ticked, left }) => {
-    const user = await openEachKind();
-    expect(namesIn()).toEqual(EACH_KIND);
+    const user = await openPresses();
+    expect(namesIn()).toEqual(EACH_ROW);
 
     const filter = await openFilter(user);
     await user.click(box(filter, ticked));
@@ -262,50 +202,59 @@ describe("what History's filter and search leave", () => {
   });
 
   it("leaves a row that both columns' ticks name, and every row again once the chips are cleared", async () => {
-    const user = await openEachKind();
+    const user = await openPresses();
     const filter = await openFilter(user);
-    await user.click(box(filter, "Added"));
     await user.click(box(filter, "Deleted"));
+    await user.click(box(filter, "Sources"));
     await user.click(box(filter, "Dana"));
     await user.keyboard("{Escape}");
 
-    expect(namesIn()).toEqual(["checks", "legacy"]);
-    expect(screen.getByText("2 of 7")).toBeTruthy();
-    expect(chips()).toEqual(["Added", "Deleted", "Dana"]);
+    expect(namesIn()).toEqual(["release", "Sources"]);
+    expect(screen.getByText("2 of 5")).toBeTruthy();
+    expect(chips()).toEqual(["Deleted", "Sources", "Dana"]);
 
-    await user.click(screen.getByRole("button", { name: "Remove Deleted" }));
-    expect(namesIn()).toEqual(["checks"]);
+    await user.click(screen.getByRole("button", { name: "Remove Sources" }));
+    expect(namesIn()).toEqual(["release"]);
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
-    expect(namesIn()).toEqual(EACH_KIND);
-    expect(screen.getByText("7 entries")).toBeTruthy();
+    expect(namesIn()).toEqual(EACH_ROW);
+    expect(screen.getByText("5 entries")).toBeTruthy();
   });
 
-  it.each([
-    { looked: "a skill's name", typed: "legacy", left: ["legacy"] },
-    { looked: "what happened", typed: "declined", left: ["release"] },
-    { looked: "who did it", typed: "eli", left: ["triage"] },
-  ])("finds rows by $looked", async ({ typed, left }) => {
-    const user = await openEachKind();
+  it("finds a skill in a row about several and names it, by what happened and by who, and says where nothing matches", async () => {
+    const user = await openPresses();
+    const search = screen.getByRole("searchbox", { name: "Search history" });
+    const find = async (words: string, left: string[]) => {
+      await user.clear(search);
+      await user.type(search, words);
+      await waitFor(() => expect(namesIn()).toEqual(left));
+    };
 
-    await user.type(
-      screen.getByRole("searchbox", { name: "Search history" }),
-      typed,
-    );
+    await find("ask-first", ["ask-first and 1 more"]);
+    await find("figma", ["figma and 1 more", "figma"]);
+    await find("new skill", ["2 skills"]);
+    await find("eli", ["2 skills", "figma"]);
 
-    await waitFor(() => expect(namesIn()).toEqual(left));
-  });
-
-  it("says that nothing matches, and Clear brings the rows back", async () => {
-    const user = await openEachKind();
-
-    await user.type(
-      screen.getByRole("searchbox", { name: "Search history" }),
-      "no such thing",
-    );
+    await user.clear(search);
+    await user.type(search, "no such thing");
     await within(table()).findByText("Nothing matches.");
     await user.click(within(table()).getByRole("button", { name: "Clear" }));
+    await waitFor(() => expect(namesIn()).toEqual(EACH_ROW));
+  });
 
-    await waitFor(() => expect(namesIn()).toEqual(EACH_KIND));
+  it("goes by a skill's own row alone where it is grouped by skill", async () => {
+    const user = await openPresses();
+    await groupHistoryBy(user, "Skill");
+    const search = screen.getByRole("searchbox", { name: "Search history" });
+
+    await user.type(search, "ask-first");
+    await waitFor(() => expect(namesIn()).toEqual(["ask-first"]));
+    await user.clear(search);
+    await waitFor(() => expect(namesIn()).toHaveLength(6));
+
+    const filter = await openFilter(user);
+    // Only one of the two that the press approved was new.
+    await user.click(box(filter, "Added"));
+    expect(namesIn()).toEqual(["ask-first"]);
   });
 });

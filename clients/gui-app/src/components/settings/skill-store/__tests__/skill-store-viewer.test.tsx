@@ -36,7 +36,7 @@ import {
   PICKER_NAME,
   whoGetsItButtonName,
 } from "./skill-store-test-support";
-import { closeDialog, openRow } from "./skill-activity-test-support";
+import { closeDialog, openRow } from "./history-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {

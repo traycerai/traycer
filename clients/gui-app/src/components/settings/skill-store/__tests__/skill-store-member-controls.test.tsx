@@ -40,7 +40,7 @@ import {
   openNeedsApproval,
   whoGetsItButtonName,
 } from "./skill-store-test-support";
-import { openRow } from "./skill-activity-test-support";
+import { openRow } from "./history-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");

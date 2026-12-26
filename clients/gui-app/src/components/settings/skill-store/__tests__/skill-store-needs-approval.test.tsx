@@ -26,7 +26,7 @@ import {
   needsApprovalRowButtons,
   needsApprovalRowOf,
   openPageTab,
-  pullRequestEvent,
+  logEntry,
   rowAround,
   said,
   unmountSkillsPage,
@@ -331,21 +331,23 @@ describe("the Needs approval table", () => {
   it("does not list a pull request a bot raised, which shows in History and on the skill", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillOn(TEAM_OWNER, "deploys", [WHOLE_ENVIRONMENT])];
-    shell.activityAnswer = () => ({
-      readAt: Date.now(),
-      seenUpTo: null,
-      skills: [],
-      pullRequests: [
-        pullRequestEvent({
-          at: minutesAgo(5),
-          kind: "raised",
-          number: 7,
-          skillId: "deploys",
-          name: "deploys",
-          by: byBot("Scribe"),
-        }),
-      ],
-    });
+    shell.log = [
+      logEntry({
+        at: minutesAgo(5),
+        by: byBot("Scribe"),
+        lines: [
+          {
+            about: "pull_request",
+            skillId: "deploys",
+            name: "deploys",
+            did: "raised",
+            repository: "acme/skills",
+            number: 7,
+            url: "https://github.com/acme/skills/pull/7",
+          },
+        ],
+      }),
+    ];
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
 
     await openPageTab("Needs approval");
