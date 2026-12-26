@@ -1,24 +1,32 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { use, useCallback, useMemo, useSyncExternalStore } from "react";
+import { RememberedLandingFocusContext } from "../first-landing-state";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import { useEpicIndexFirstOpenable } from "@/hooks/epic/use-epic-index-first-openable-query";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { MARKDOWN_ARTIFACT_KINDS } from "@/lib/artifacts/node-display";
 import { displayTitle } from "@/lib/display-title";
 import type {
   AutoOpenFirstOpenable,
+  AutoOpenIndexLanding,
   AutoOpenTarget,
 } from "@/lib/epic-auto-open";
 import type { EpicTreeRecord } from "@/lib/epic-selectors";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   awaitingLandingIndex,
   useArtifactIndexRootTotal,
 } from "@/stores/epics/artifact-index/use-artifact-index-root-total";
-import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  readArtifactPin,
+  useArtifactPin,
+  type ArtifactPinView,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
 
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
 const NO_RECORDS: ReadonlyArray<EpicTreeRecord> = [];
@@ -35,11 +43,26 @@ export interface LandingIndexArtifacts {
   readonly records: ReadonlyArray<EpicTreeRecord>;
   /** The requested artifact's pin has not answered yet. */
   readonly requestedArtifactPending: boolean;
-  /** The remembered artifact's pin has not answered yet. */
-  readonly persistedFocusPending: boolean;
+  readonly persistedFocus: string | null;
+  readonly awaitingRootBeforeFallback: boolean;
+  readonly readForPlacement: (
+    question: LandingQuestionAnswer,
+  ) => LandingPlacementRecords;
+  readonly passRememberedFocus: () => void;
   /** Whether the task holds any artifact: its root level's total, once known. */
   readonly hasArtifacts: boolean;
   readonly awaitingIndex: boolean;
+}
+
+interface LandingQuestionAnswer {
+  readonly confirmation: string | null;
+  readonly answer: AutoOpenFirstOpenable | null;
+}
+
+interface LandingPlacementRecords {
+  readonly landingRecords: ReadonlyArray<EpicTreeRecord>;
+  readonly persistedFocus: string | null;
+  readonly index: AutoOpenIndexLanding | null;
 }
 
 /**
@@ -50,11 +73,24 @@ export interface LandingIndexArtifacts {
  */
 export function useLandingIndexArtifacts(args: {
   readonly requestedArtifactId: string | undefined;
+  readonly automatic: boolean;
   readonly persistedFocus: string | null;
   /** The task's records, which a pin does not repeat. */
   readonly records: ReadonlyArray<EpicTreeRecord>;
 }): LandingIndexArtifacts {
-  const { requestedArtifactId, persistedFocus, records } = args;
+  const { requestedArtifactId, automatic, records } = args;
+  const rememberedFocus = use(RememberedLandingFocusContext);
+  const readsPaged = useEpicStore(
+    ({ artifactRecordMode, artifactRecordDisplayMode }) =>
+      (artifactRecordMode ?? artifactRecordDisplayMode)?.pair ===
+      "state2Index1",
+  );
+  const remembered =
+    readsPaged &&
+    args.persistedFocus !== null &&
+    rememberedFocus?.passed.has(args.persistedFocus)
+      ? null
+      : args.persistedFocus;
   const session = useArtifactIndexSession();
   const hostId = useLandingHostId();
   const pinnable = (id: string | null | undefined): string | null =>
@@ -64,39 +100,121 @@ export function useLandingIndexArtifacts(args: {
     records.some((record) => record.id === id)
       ? null
       : id;
-  const requestPin = useArtifactPin(pinnable(requestedArtifactId), "row");
-  const persistedPin = useArtifactPin(pinnable(persistedFocus), "row");
-
+  const requestedPinId = pinnable(requestedArtifactId);
+  const requestPin = useArtifactPin(requestedPinId, "row");
+  const rememberedPinId = pinnable(remembered);
+  const liveRemembered = useConfirmedLandingPin(session, rememberedPinId);
   const rootTotal = useArtifactIndexRootTotal(session);
-
   const awaitingIndex = useSyncExternalStore(
     session === null ? NO_SUBSCRIPTION : session.store.subscribe,
-    () =>
-      session !== null &&
-      awaitingLandingIndex(
-        session.store.getState(),
-        persistedPin?.state === "pending" ? persistedFocus : null,
-      ),
+    () => session !== null && awaitingLandingIndex(session.store.getState()),
   );
-  const pinnedRecords = useMemo(() => {
-    const live = [requestPin, persistedPin].flatMap((pin) =>
-      pin?.state === "live" ? [landingRecord(pin.row.artifact, hostId)] : [],
-    );
-    if (live.length === 0) return NO_RECORDS;
-    return live.filter(
-      (record, index) =>
-        live.findIndex((other) => other.id === record.id) === index,
-    );
-  }, [requestPin, persistedPin, hostId]);
+  const pinnedRecords = useMemo(
+    () => pinnedLandingRecords(requestPin, liveRemembered, hostId),
+    [requestPin, liveRemembered, hostId],
+  );
+  const needsRememberedPin =
+    readsPaged &&
+    remembered !== null &&
+    !records.some(({ id }) => id === remembered);
+  const readRemembered = useCallback(
+    () => readConfirmedLandingPin(session, rememberedPinId),
+    [session, rememberedPinId],
+  );
+  const readForPlacement = useCallback(
+    (question: LandingQuestionAnswer): LandingPlacementRecords => {
+      const requested = readConfirmedLandingPin(session, requestedPinId);
+      const rememberedAnswer = readRemembered();
+      const pins = pinnedLandingRecords(requested, rememberedAnswer, hostId);
+      // A cached or adopted question answer is evidence only in the
+      // confirmation it answered. A render can precede a loss of standing.
+      const confirmation =
+        session === null ? null : epicIndexConfirmationOf(session);
+      const firstOpenable =
+        confirmation !== null && confirmation === question.confirmation
+          ? question.answer
+          : null;
+      return {
+        landingRecords: pins.length === 0 ? records : [...records, ...pins],
+        persistedFocus:
+          needsRememberedPin && rememberedAnswer === null ? null : remembered,
+        index: session === null ? null : { firstOpenable },
+      };
+    },
+    [
+      session,
+      requestedPinId,
+      readRemembered,
+      hostId,
+      records,
+      needsRememberedPin,
+      remembered,
+    ],
+  );
+  const pass = rememberedFocus?.pass;
+  const passRememberedFocus = useCallback(() => {
+    if (automatic && needsRememberedPin && readRemembered() === null)
+      pass?.(remembered);
+  }, [automatic, needsRememberedPin, readRemembered, pass, remembered]);
 
   return {
     readsIndex: session !== null,
     records: pinnedRecords,
     requestedArtifactPending: requestPin?.state === "pending",
-    persistedFocusPending: persistedPin?.state === "pending",
+    persistedFocus:
+      needsRememberedPin && liveRemembered === null ? null : remembered,
+    awaitingRootBeforeFallback:
+      automatic &&
+      needsRememberedPin &&
+      liveRemembered === null &&
+      awaitingIndex,
+    readForPlacement,
+    passRememberedFocus,
     awaitingIndex,
     hasArtifacts: rootTotal !== null && rootTotal > 0,
   };
+}
+
+function useConfirmedLandingPin(
+  session: ArtifactIndexSession | null,
+  artifactId: string | null,
+) {
+  const pin = useArtifactPin(artifactId, "row");
+  const confirmed = useSyncExternalStore(
+    session === null ? NO_SUBSCRIPTION : session.store.subscribe,
+    () =>
+      artifactId !== null && session?.pinAnswerConfirmed(artifactId) === true,
+  );
+  return confirmed && pin?.state === "live" ? pin : null;
+}
+
+/** Placement can run after a render's confirmed answer has lost standing. */
+function readConfirmedLandingPin(
+  session: ArtifactIndexSession | null,
+  artifactId: string | null,
+) {
+  if (
+    session === null ||
+    artifactId === null ||
+    !session.pinAnswerConfirmed(artifactId)
+  )
+    return null;
+  const pin = readArtifactPin(session, artifactId, "row");
+  return pin.state === "live" ? pin : null;
+}
+
+function pinnedLandingRecords(
+  request: ArtifactPinView | null,
+  remembered: ArtifactPinView | null,
+  hostId: string,
+): ReadonlyArray<EpicTreeRecord> {
+  const live = [request, remembered].flatMap((pin) =>
+    pin?.state === "live" ? [landingRecord(pin.row.artifact, hostId)] : [],
+  );
+  if (live.length === 0) return NO_RECORDS;
+  return live.filter(
+    (record, index) => live.findIndex(({ id }) => id === record.id) === index,
+  );
 }
 
 /** What a landing may first take of the first openable artifact. */

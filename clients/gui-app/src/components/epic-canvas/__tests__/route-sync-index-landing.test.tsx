@@ -1,3 +1,8 @@
+import {
+  canonicalIndexLevelKey,
+  indexLevelOf,
+  indexPinOf,
+} from "@/stores/epics/artifact-index/artifact-index-store";
 /**
  * Where a task read through the index lane lands, driven through the REAL
  * `useEpicRouteSynchronization`, `useLandingIndexArtifacts`, auto-open
@@ -10,15 +15,28 @@
  * router, the cloud chat list and the record selectors are stubbed at their
  * hook boundary.
  */
-import { FirstLandingContext } from "../first-landing-state";
+import { useLandingFirstOpenable } from "../hooks/use-landing-index-artifacts";
+import { FirstLandingContext, useFirstLanding } from "../first-landing-state";
+import { FirstLanding, FirstLandingWait } from "../first-landing";
+import { EpicRouteSessionBody } from "../epic-route-session-body";
+import { FirstChatScope } from "../first-chat-wait";
+import { useFirstChatPending } from "../first-chat-pending";
+import { useBotListPresentation } from "@/components/task-bots/task-panel/task-rail-context";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import {
   act,
   cleanup,
   render,
+  screen,
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Profiler, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Profiler,
+  useLayoutEffect,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   entryOf,
   markerOf,
@@ -30,9 +48,21 @@ import {
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
+  installPagedIndexLane,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
+import { EpicSessionProvider } from "@/providers/epic-session-provider";
+import { openTestEpicTab } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import {
+  laneStateSnapshot,
+  laneStatusSnapshot,
+  LIVE_TASK,
+  servePagedTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   emptyTabStripLayout,
@@ -41,7 +71,10 @@ import {
 } from "@/stores/tabs/layout";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  resolveTabEpicIdentity,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -54,6 +87,7 @@ import {
 
 const EPIC_ID = "epic-index-landing";
 const TAB_ID = "tab-index-landing";
+const OTHER_TAB = "tab-index-landing-elsewhere";
 
 interface TestRecord {
   readonly id: string;
@@ -81,9 +115,29 @@ const recordsStore = vi.hoisted(() => {
   };
 });
 const rememberedFocus = vi.hoisted(() => ({ id: null as string | null }));
+const useStoredFocus = vi.hoisted(() => ({ enabled: false }));
+const cloudListPending = vi.hoisted(() => ({ value: false }));
+const emptyCloudAnswer = vi.hoisted(() => ({ chats: [] }));
+const readRealSnapshot = vi.hoisted(() => ({ enabled: false }));
 const navigateMock = vi.hoisted(() =>
   vi.fn(() => Promise.resolve() as Promise<unknown>),
 );
+
+vi.mock("@/components/epic-canvas/epic-shell", () => ({
+  EpicShell: ({ tabId }: { readonly tabId: string }) =>
+    tabId === TAB_ID ? (
+      <FirstChatScope epicId={EPIC_ID} tabId={tabId} enabled>
+        <LandingPicture />
+        <SidebarLandingWait />
+      </FirstChatScope>
+    ) : null,
+}));
+vi.mock("@/hooks/chats/use-epic-chat-records", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-epic-chat-records")
+  >()),
+  useEpicSyncChatRecords: () => null,
+}));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -108,17 +162,22 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => "host-test",
   useDerivedEffectiveHostId: () => "host-test",
 }));
-vi.mock("@tanstack/react-router", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useNavigate: () => navigateMock,
-  useRouter: () => ({
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const router = {
     history: {},
     navigate: navigateMock,
     state: {
-      location: { pathname: `/epics/${EPIC_ID}/${TAB_ID}`, search: {} },
+      get location() {
+        return { pathname: `/epics/${EPIC_ID}/${TAB_ID}`, search: {} };
+      },
     },
-  }),
-}));
+  };
+  return {
+    ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+    useNavigate: () => navigateMock,
+    useRouter: () => router,
+  };
+});
 vi.mock("@/lib/persistent-history", () => ({
   getHistoryController: () => null,
 }));
@@ -130,12 +189,13 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
   useCloudChatList: () => ({
-    data: { chats: [] },
+    data: emptyCloudAnswer,
     isEnabled: true,
-    isSuccess: true,
+    isSuccess: !cloudListPending.value,
     isError: false,
-    isPending: false,
-    isFetching: false,
+    isPending: cloudListPending.value,
+    isFetching: cloudListPending.value,
+    failureCount: 0,
     error: null,
   }),
   useCloudChatHasCloudAuthorization: () => true,
@@ -146,20 +206,27 @@ vi.mock("@/hooks/environment/use-environment-arms", async (importOriginal) => ({
   >()),
   useEnvironmentArmChatState: () => ({ chats: [], settled: true }),
 }));
-vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
-  epicNodeRecency: () => ({}),
-  useEpicArtifactRecords: (): ReadonlyArray<never> =>
-    useSyncExternalStore(
-      recordsStore.subscribe,
-      recordsStore.get,
-    ) as ReadonlyArray<never>,
-  useEpicChatRecordListAuthoritative: () => true,
-  useEpicChatRecordListFailed: () => false,
-  useEpicLastFocusedArtifactId: () => rememberedFocus.id,
-  useEpicSnapshotLoaded: () => true,
-  useEpicShown: () => true,
-}));
+vi.mock("@/lib/epic-selectors", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
+  return {
+    ...actual,
+    epicNodeRecency: () => ({}),
+    useEpicArtifactRecords: (): ReadonlyArray<never> =>
+      useSyncExternalStore(
+        recordsStore.subscribe,
+        recordsStore.get,
+      ) as ReadonlyArray<never>,
+    useEpicChatRecordListAuthoritative: () => true,
+    useEpicChatRecordListFailed: () => false,
+    useEpicLastFocusedArtifactId: () => {
+      const stored = actual.useEpicLastFocusedArtifactId();
+      return useStoredFocus.enabled ? stored : rememberedFocus.id;
+    },
+    useEpicSnapshotLoaded: () =>
+      actual.useEpicSnapshotLoaded() || !readRealSnapshot.enabled,
+    useEpicShown: () => actual.useEpicShown() || !readRealSnapshot.enabled,
+  };
+});
 
 let rig: IndexLaneRig;
 
@@ -203,6 +270,69 @@ function WhenSessionOpen(props: {
     >
       <Landing intent={props.intent} />
     </Profiler>
+  );
+}
+
+function LandingPicture() {
+  return useFirstLanding() ? <FirstLandingWait /> : null;
+}
+
+function SidebarLandingWait() {
+  const artifactsWaiting = useFirstChatPending(EPIC_ID, TAB_ID);
+  const bots = useBotListPresentation({
+    epicId: EPIC_ID,
+    tabId: TAB_ID,
+    first: "chat-ready",
+    rowCount: 1,
+  });
+  return (
+    <>
+      <output aria-label="Bots landing wait">{String(bots.pending)}</output>
+      <output aria-label="Artifacts landing wait">
+        {String(artifactsWaiting)}
+      </output>
+    </>
+  );
+}
+
+function expectSidebarLandingWait(waiting: boolean) {
+  expect(screen.getByLabelText("Bots landing wait").textContent).toBe(
+    String(waiting),
+  );
+  expect(screen.getByLabelText("Artifacts landing wait").textContent).toBe(
+    String(waiting),
+  );
+}
+
+function mountFirstLanding() {
+  return render(
+    <EpicSurfaceActiveContext value>
+      <FirstLanding epicId={EPIC_ID} tabId={TAB_ID}>
+        <FirstChatScope epicId={EPIC_ID} tabId={TAB_ID} enabled>
+          <LandingPicture />
+          <SidebarLandingWait />
+          <WhenSessionOpen intent={intent({})} />
+        </FirstChatScope>
+      </FirstLanding>
+    </EpicSurfaceActiveContext>,
+    { wrapper: rig.Wrapper },
+  );
+}
+
+function landingSurfaces(active: boolean, second: boolean) {
+  return (
+    <>
+      <EpicSurfaceActiveContext value={active}>
+        <EpicRouteSessionBody epicId={EPIC_ID} tabId={TAB_ID} />
+      </EpicSurfaceActiveContext>
+      {second ? (
+        <EpicSessionProvider epicId={EPIC_ID} tabId={OTHER_TAB}>
+          <EpicSurfaceActiveContext value={!active}>
+            <EpicRouteSessionBody epicId={EPIC_ID} tabId={OTHER_TAB} />
+          </EpicSurfaceActiveContext>
+        </EpicSessionProvider>
+      ) : null}
+    </>
   );
 }
 
@@ -284,6 +414,19 @@ async function answerOldestQueuedFrame(): Promise<void> {
   });
 }
 
+async function answerQueuedPin(artifactId: string): Promise<void> {
+  const wire = rig.lane.session;
+  const index = wire.queued.findIndex(
+    (frame) =>
+      frame.kind === "pin" &&
+      frame.pins.some((pin) => pin.artifactId === artifactId),
+  );
+  if (index < 0) throw new Error("expected a queued pin");
+  const [frame] = wire.queued.splice(index, 1);
+  act(() => rig.lane.answer(wire, frame));
+  await settle(0);
+}
+
 function firstOpenableCount(): number {
   return rig.questions.requests("firstOpenable").length;
 }
@@ -304,6 +447,9 @@ describe("where a task read through the index lane lands", () => {
     seedActiveHeaderTab();
     recordsStore.set([]);
     rememberedFocus.id = null;
+    useStoredFocus.enabled = false;
+    cloudListPending.value = false;
+    readRealSnapshot.enabled = false;
     navigateMock.mockClear();
     resetNestedFocusNavigationIntentsForTests();
   });
@@ -417,44 +563,878 @@ describe("where a task read through the index lane lands", () => {
     expect(openIds()).toEqual(["chat-root"]);
   });
 
-  describe("a remembered artifact that is not among the task's records", () => {
-    it("holds the landing while its pin is pending, then opens it once the pin is live", async () => {
-      rig.lane.upsert([
-        entryOf("spec-remembered", { title: "Remembered" }),
-        entryOf("spec-other", { title: "Other" }),
-      ]);
-      rig.questions.answer("firstOpenable", {
-        kind: "answer",
-        artifact: entryOf("spec-other", { title: "Other" }).artifact,
+  describe.each(["initial", "replacement"] as const)(
+    "the first picture on the %s subscription",
+    (subscription) => {
+      it.each([
+        "silent",
+        "live before the decision",
+        "live after the decision",
+      ] as const)("settles a remembered pin that is %s", async (answer) => {
+        const remembered = "spec-remembered";
+        rememberedFocus.id = remembered;
+        rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+        rig.lane.mode = "queued";
+        mountFirstLanding();
+        await settle(0);
+        const wire = rig.lane.session;
+        if (subscription === "replacement") {
+          act(() => {
+            rig.lane.setIndexConfirmed(false);
+            wire.drop();
+            rig.lane.setIndexConfirmed(true);
+            wire.connect();
+          });
+          await settle(0);
+        }
+        expect(screen.getByText("Loading conversation…")).toBeDefined();
+        expect(openIds()).toEqual([]);
+        expect(wire.queued.map(({ kind }) => kind)).toEqual(["watch", "pin"]);
+        expect(wire.queued[1]).toMatchObject({
+          pins: [{ artifactId: remembered, grade: "row" }],
+        });
+
+        const answered = answer === "live before the decision";
+        if (answered) {
+          await act(async () => {
+            rig.lane.flush();
+            recordsStore.set([rootChat("chat-root")]);
+            await vi.advanceTimersByTimeAsync(0);
+          });
+        } else {
+          await act(async () => {
+            const watch = wire.queued.shift();
+            if (watch?.kind !== "watch")
+              throw new Error("expected the root watch");
+            rig.lane.answer(wire, watch);
+            recordsStore.set([rootChat("chat-root")]);
+            await vi.advanceTimersByTimeAsync(0);
+          });
+        }
+        const landed = [answered ? remembered : "chat-root"];
+        expect(openIds()).toEqual(landed);
+        expect(screen.queryByText("Loading conversation…")).toBeNull();
+        expect(firstOpenableCount()).toBe(0);
+
+        if (answer === "live after the decision") {
+          await act(async () => {
+            rig.lane.flush();
+            await vi.advanceTimersByTimeAsync(0);
+          });
+          expect(openIds()).toEqual(landed);
+          expect(screen.queryByText("Loading conversation…")).toBeNull();
+        }
       });
-      rememberedFocus.id = "spec-remembered";
+    },
+  );
+
+  it("keeps the remembered pin retired when the first picture had nothing to open", async () => {
+    rememberedFocus.id = "spec-remembered";
+    rig.lane.upsert([entryOf("spec-remembered", { title: "Remembered" })]);
+    rig.questions.answer("firstOpenable", { kind: "answer", artifact: null });
+    rig.lane.mode = "queued";
+    mountFirstLanding();
+    await settle(0);
+    expectSidebarLandingWait(true);
+    await answerOldestQueuedFrame();
+    await settle(0);
+
+    expect(firstOpenableCount()).toBe(1);
+    expect(openIds()).toEqual([]);
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+    expectSidebarLandingWait(false);
+
+    await act(async () => {
+      rig.lane.flush();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(openIds()).toEqual([]);
+
+    act(() => recordsStore.set([rootChat("chat-arrived")]));
+    await settle(0);
+    expect(openIds()).toEqual(["chat-arrived"]);
+  });
+
+  describe.each(["continued", "replaced"] as const)(
+    "when the first picture finishes during a hold and the subscription is %s",
+    (subscription) => {
+      it.each(["silent", "live"] as const)(
+        "lands the ready chat with a %s remembered pin on recovery",
+        async (reply) => {
+          const remembered = "spec-remembered";
+          rememberedFocus.id = remembered;
+          rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+          rig.lane.mode = "queued";
+          mountFirstLanding();
+          await settle(0);
+
+          const controller = getEpicSessionController();
+          const session = controller.readArtifactIndexSession(EPIC_ID);
+          if (session === null) throw new Error("expected a confirmed index");
+          const wire = rig.lane.session;
+          expect(wire.sentOfKind("pin")[0]?.pins).toEqual([
+            { artifactId: remembered, grade: "row" },
+          ]);
+          expect(screen.getByText("Loading conversation…")).toBeDefined();
+          expectSidebarLandingWait(true);
+
+          act(() => rig.lane.setIndexConfirmed(false));
+          await settle(0);
+          expect(controller.readArtifactIndexSession(EPIC_ID)).toBeNull();
+          expect(screen.queryByText("Loading conversation…")).toBeNull();
+          expectSidebarLandingWait(false);
+          expect(openIds()).toEqual([]);
+
+          // Keep a second holder so a live answer can still reach the store.
+          const release = session.acquirePin(remembered, "row");
+          try {
+            act(() => {
+              if (subscription === "replaced") wire.drop();
+              rig.lane.setIndexConfirmed(true);
+              if (subscription === "replaced") wire.connect();
+            });
+            await settle(0);
+            expect(controller.readArtifactIndexSession(EPIC_ID)).toBe(session);
+
+            if (reply === "live") {
+              await act(async () => {
+                rig.lane.flush();
+                await vi.advanceTimersByTimeAsync(0);
+              });
+              expect(session.pinAnswerConfirmed(remembered)).toBe(true);
+              expect(openIds()).toEqual([]);
+            } else {
+              await act(async () => {
+                for (const watch of wire.queued.filter(
+                  ({ kind }) => kind === "watch",
+                )) {
+                  rig.lane.answer(wire, watch);
+                }
+                await vi.advanceTimersByTimeAsync(0);
+              });
+              expect(session.pinAnswerConfirmed(remembered)).toBe(false);
+            }
+
+            act(() => recordsStore.set([rootChat("chat-ready")]));
+            await settle(0);
+            expect(openIds()).toEqual(["chat-ready"]);
+            expect(screen.queryByText("Loading conversation…")).toBeNull();
+            expectSidebarLandingWait(false);
+          } finally {
+            act(release);
+          }
+        },
+      );
+    },
+  );
+
+  it.each([
+    { reply: "silent", surface: "retained", expected: "chat-later" },
+    { reply: "live", surface: "retained", expected: "chat-later" },
+    { reply: "live", surface: "new", expected: "spec-remembered" },
+  ] as const)(
+    "returns to a $surface surface after a $reply remembered pin",
+    async ({ reply, surface, expected }) => {
+      const remembered = "spec-remembered";
+      rememberedFocus.id = remembered;
+      rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+      rig.questions.answer("firstOpenable", { kind: "answer", artifact: null });
       rig.lane.mode = "queued";
 
-      mount({});
+      const route = (active: boolean, key: string) => (
+        <EpicSurfaceActiveContext value={active}>
+          <EpicRouteSessionBody key={key} epicId={EPIC_ID} tabId={TAB_ID} />
+        </EpicSurfaceActiveContext>
+      );
+      const view = render(route(true, "original"), { wrapper: rig.Wrapper });
       await settle(0);
+      const controller = getEpicSessionController();
+      const session = controller.readArtifactIndexSession(EPIC_ID);
+      const handle = controller.readTabSnapshot(EPIC_ID, TAB_ID).handle;
+      if (session === null || handle === null)
+        throw new Error("expected the live task");
+      expect(screen.getByText("Loading conversation…")).toBeDefined();
+      expectSidebarLandingWait(true);
 
-      expect(openIds()).toEqual([]);
-      expect(firstOpenableCount()).toBe(0);
+      // The sidebar can keep these readers alive while the route effects unmount.
+      const releasePin = session.acquirePin(remembered, "row");
+      const rootHold = session.holdLevel({
+        position: { kind: "root" },
+        sort: { field: "updated", direction: "desc" },
+      });
 
-      // The task is known to hold artifacts, and the remembered one's pin is
-      // still unanswered: neither opens anything nor asks for another.
+      try {
+        await answerOldestQueuedFrame();
+        await settle(0);
+        expect(firstOpenableCount()).toBe(1);
+        expect(screen.queryByText("Loading conversation…")).toBeNull();
+        expectSidebarLandingWait(false);
+        expect(openIds()).toEqual([]);
+
+        view.rerender(route(false, "original"));
+        await settle(0);
+        if (reply === "live") {
+          await act(async () => {
+            rig.lane.flush();
+            await vi.advanceTimersByTimeAsync(0);
+          });
+        }
+        expect(session.pinAnswerConfirmed(remembered)).toBe(reply === "live");
+        act(() => recordsStore.set([rootChat("chat-later")]));
+        await settle(0);
+        expect(openIds()).toEqual([]);
+
+        view.rerender(route(true, surface === "new" ? "new" : "original"));
+        await settle(0);
+        expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).handle).toBe(handle);
+        expect(controller.readArtifactIndexSession(EPIC_ID)).toBe(session);
+        expect(openIds()).toEqual([expected]);
+        expect(screen.queryByText("Loading conversation…")).toBeNull();
+        expectSidebarLandingWait(false);
+      } finally {
+        act(() => {
+          releasePin();
+          rootHold.release();
+        });
+      }
+    },
+  );
+
+  it("places the ready chat when the surface lost activation before the root answered", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    rig.lane.mode = "queued";
+    const view = render(landingSurfaces(true, false), { wrapper: rig.Wrapper });
+    await settle(0);
+    const controller = getEpicSessionController();
+    const session = controller.readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected the live index");
+    expect(screen.getByText("Loading conversation…")).toBeDefined();
+    expectSidebarLandingWait(true);
+    expect(rig.lane.session.queued.map(({ kind }) => kind)).toEqual([
+      "watch",
+      "pin",
+    ]);
+    const releasePin = session.acquirePin(remembered, "row");
+    const rootHold = session.holdLevel({
+      position: { kind: "root" },
+      sort: { field: "updated", direction: "desc" },
+    });
+    try {
+      view.rerender(landingSurfaces(false, false));
+      await settle(0);
       await answerOldestQueuedFrame();
-      await settle(10_000);
-
-      expect(openIds()).toEqual([]);
+      act(() => recordsStore.set([rootChat("chat-later")]));
       expect(firstOpenableCount()).toBe(0);
+      expect(openIds()).toEqual([]);
+      view.rerender(landingSurfaces(true, false));
+      await settle(0);
+      expect(session.pinAnswerConfirmed(remembered)).toBe(false);
+      expect(openIds()).toEqual(["chat-later"]);
+      expect(screen.queryByText("Loading conversation…")).toBeNull();
+      expectSidebarLandingWait(false);
+    } finally {
+      act(() => {
+        releasePin();
+        rootHold.release();
+      });
+    }
+  });
 
+  it.each(["silent", "live"] as const)(
+    "places the ready record with a %s focus chosen in a second tab",
+    async (reply) => {
+      const remembered = "spec-remembered";
+      const other = "spec-chosen-elsewhere";
+      rememberedFocus.id = remembered;
+      rig.lane.upsert([
+        entryOf(remembered, { title: "Remembered" }),
+        entryOf(other, { title: "Chosen elsewhere" }),
+      ]);
+      rig.lane.mode = "queued";
+      rig.questions.answer("firstOpenable", { kind: "answer", artifact: null });
+      const view = render(landingSurfaces(true, false), {
+        wrapper: rig.Wrapper,
+      });
+      await settle(0);
+      const controller = getEpicSessionController();
+      const session = controller.readArtifactIndexSession(EPIC_ID);
+      const handle = controller.readTabSnapshot(EPIC_ID, TAB_ID).handle;
+      if (session === null || handle === null)
+        throw new Error("expected the live task");
+      act(() => handle.store.getState().setLastFocusedArtifactId(remembered));
+      const rootHold = session.holdLevel({
+        position: { kind: "root" },
+        sort: { field: "updated", direction: "desc" },
+      });
+      const releaseOther = session.acquirePin(other, "row");
+      try {
+        await answerOldestQueuedFrame();
+        await settle(100);
+        expect(firstOpenableCount()).toBe(1);
+        expect(screen.queryByText("Loading conversation…")).toBeNull();
+        expect(openIds()).toEqual([]);
+
+        view.rerender(landingSurfaces(false, false));
+        act(() => {
+          useStoredFocus.enabled = true;
+          openTestEpicTab(OTHER_TAB, EPIC_ID, "Second view");
+          const focus = useEpicCanvasStore
+            .getState()
+            .prepareOpenTileInTabFocusTarget(
+              OTHER_TAB,
+              makeOpenableNodeRef({
+                id: other,
+                instanceId: "other-focus",
+                name: "Chosen elsewhere",
+                type: "spec",
+                hostId: "host-test",
+              }),
+            );
+          expect(focus).not.toBeNull();
+        });
+        view.rerender(landingSurfaces(false, true));
+        await settle(0);
+        expect(controller.readTabSnapshot(EPIC_ID, OTHER_TAB).handle).toBe(
+          handle,
+        );
+        expect(handle.store.getState().lastFocusedArtifactId).toBe(other);
+        if (reply === "live") {
+          await act(async () => {
+            rig.lane.flush();
+            await vi.advanceTimersByTimeAsync(0);
+          });
+        }
+        expect(session.pinAnswerConfirmed(other)).toBe(reply === "live");
+
+        act(() => recordsStore.set([rootChat("chat-later")]));
+        view.rerender(landingSurfaces(true, true));
+        await settle(0);
+        const expected = [reply === "live" ? other : "chat-later"];
+        expect(openIds()).toEqual(expected);
+        expectSidebarLandingWait(false);
+        await act(async () => {
+          rig.lane.flush();
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(session.pinAnswerConfirmed(other)).toBe(true);
+        expect(openIds()).toEqual(expected);
+      } finally {
+        act(() => {
+          releaseOther();
+          rootHold.release();
+        });
+      }
+    },
+  );
+
+  it("keeps both passed-over pins out of an unplaced surface's next choice", async () => {
+    const first = "spec-first";
+    const second = "spec-second";
+    useStoredFocus.enabled = true;
+    rig.lane.upsert([entryOf(first, {}), entryOf(second, {})]);
+    rig.lane.mode = "queued";
+    rig.questions.answer("firstOpenable", { kind: "answer", artifact: null });
+    render(landingSurfaces(true, false), { wrapper: rig.Wrapper });
+    await settle(0);
+    const controller = getEpicSessionController();
+    const session = controller.readArtifactIndexSession(EPIC_ID);
+    const handle = controller.readTabSnapshot(EPIC_ID, TAB_ID).handle;
+    if (session === null || handle === null)
+      throw new Error("expected the live task");
+    const releaseFirst = session.acquirePin(first, "row");
+    const releaseSecond = session.acquirePin(second, "row");
+    const remember = (id: string) =>
+      act(() => handle.store.getState().setLastFocusedArtifactId(id));
+
+    try {
+      remember(first);
+      await answerOldestQueuedFrame();
+      await settle(100);
+      expect(firstOpenableCount()).toBe(1);
+      expect(screen.queryByText("Loading conversation…")).toBeNull();
+      expect(openIds()).toEqual([]);
+
+      remember(second);
+      await settle(0);
+      expect(session.pinAnswerConfirmed(first)).toBe(false);
+      expect(session.pinAnswerConfirmed(second)).toBe(false);
       await act(async () => {
         rig.lane.flush();
         await vi.advanceTimersByTimeAsync(0);
       });
+      expect(session.pinAnswerConfirmed(first)).toBe(true);
+      expect(session.pinAnswerConfirmed(second)).toBe(true);
+      expect(openIds()).toEqual([]);
+      remember(first);
       await settle(0);
+      expect(openIds()).toEqual([]);
 
-      expect(openIds()).toEqual(["spec-remembered"]);
-      expect(firstOpenableCount()).toBe(0);
-    });
+      act(() => recordsStore.set([rootChat("chat-later")]));
+      await settle(0);
+      expect(openIds()).toEqual(["chat-later"]);
+    } finally {
+      act(() => {
+        releaseFirst();
+        releaseSecond();
+      });
+    }
+  });
 
-    it("moves on to the first openable artifact once its pin is deleted", async () => {
+  it("places a remembered artifact when only its pin answers", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    cloudListPending.value = true;
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    rig.lane.mode = "queued";
+    mountFirstLanding();
+    await settle(0);
+    await answerOldestQueuedFrame();
+    expect(firstOpenableCount()).toBe(0);
+    expect(openIds()).toEqual([]);
+
+    await answerQueuedPin(remembered);
+    expect(openIds()).toEqual([remembered]);
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+    expect(firstOpenableCount()).toBe(0);
+  });
+
+  it("places the first openable artifact when only the question answers", async () => {
+    const first = entryOf("spec-first", { title: "First" });
+    rig.lane.upsert([first]);
+    const question = rig.questions.holdNext("firstOpenable");
+    mountFirstLanding();
+    await settle(0);
+    expect(firstOpenableCount()).toBe(1);
+    expect(openIds()).toEqual([]);
+
+    question.release({ kind: "answer", artifact: first.artifact });
+    await settle(0);
+    expect(openIds()).toEqual([first.artifact.id]);
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+    expect(firstOpenableCount()).toBe(1);
+  });
+
+  it("keeps the first picture until root, chats and the first-openable question settle", async () => {
+    cloudListPending.value = true;
+    rig.lane.upsert([entryOf("spec-first", { title: "First" })]);
+    rig.lane.mode = "queued";
+    const question = rig.questions.holdNext("firstOpenable");
+    const view = render(landingSurfaces(true, false), { wrapper: rig.Wrapper });
+    await settle(0);
+    expect(screen.getByText("Loading conversation…")).toBeDefined();
+    expect(firstOpenableCount()).toBe(0);
+    await answerOldestQueuedFrame();
+    expect(screen.getByText("Loading conversation…")).toBeDefined();
+    expect(firstOpenableCount()).toBe(0);
+
+    cloudListPending.value = false;
+    view.rerender(landingSurfaces(true, false));
+    await settle(0);
+    expect(firstOpenableCount()).toBe(1);
+    expect(screen.getByText("Loading conversation…")).toBeDefined();
+    expectSidebarLandingWait(true);
+    expect(openIds()).toEqual([]);
+
+    question.release({ kind: "answer", artifact: null });
+    await settle(0);
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+    expectSidebarLandingWait(false);
+  });
+
+  it.each(["withdrawn", "held"] as const)(
+    "chooses at placement with remembered standing %s after render",
+    async (standing) => {
+      const remembered = "spec-remembered";
+      rememberedFocus.id = remembered;
+      rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+      const view = render(<div />, { wrapper: rig.Wrapper });
+      await settle(0);
+      const controller = getEpicSessionController();
+      const session = controller.readArtifactIndexSession(EPIC_ID);
+      if (session === null) throw new Error("expected a confirmed index");
+      const release = session.acquirePin(remembered, "row");
+      try {
+        await settle(0);
+        expect(session.pinAnswerConfirmed(remembered)).toBe(true);
+        act(() => recordsStore.set([rootChat("chat-ready")]));
+
+        function WithdrawInLayout() {
+          useLayoutEffect(() => {
+            rig.lane.setIndexConfirmed(false);
+          }, []);
+          return null;
+        }
+        view.rerender(
+          <>
+            {landingSurfaces(true, false)}
+            {standing === "withdrawn" ? <WithdrawInLayout /> : null}
+          </>,
+        );
+        await settle(0);
+        const expected = [standing === "held" ? remembered : "chat-ready"];
+        expect(openIds()).toEqual(expected);
+        if (standing === "withdrawn") {
+          expect(session.pinAnswerConfirmed(remembered)).toBe(false);
+          act(() => {
+            rig.lane.remove([markerOf(remembered)]);
+            rig.lane.setIndexConfirmed(true);
+          });
+          await settle(0);
+          expect(openIds()).toEqual(expected);
+          const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+          if (canvas === undefined)
+            throw new Error("expected the placed canvas");
+          expect(
+            Object.values(canvas.tilesByInstanceId).flatMap((tile) =>
+              tile === undefined ? [] : [tile.id],
+            ),
+          ).toEqual(expected);
+        }
+      } finally {
+        act(release);
+      }
+    },
+  );
+
+  it.each(["withdrawn", "held"] as const)(
+    "chooses at placement with the first-openable confirmation %s after render",
+    async (standing) => {
+      const entry = entryOf("spec-fallback", { title: "First openable" });
+      const artifact = entry.artifact;
+      rig.lane.upsert([entry]);
+      const question = rig.questions.holdNext("firstOpenable");
+      const controller = getEpicSessionController();
+      const sawAnswer = { current: false };
+
+      function TimedLanding(props: { readonly observe: boolean }) {
+        useEpicRouteSynchronization(intent({}));
+        const { offered } = useLandingFirstOpenable({
+          epicId: EPIC_ID,
+          asking: props.observe,
+        });
+        useLayoutEffect(() => {
+          if (offered?.target?.id !== artifact.id || sawAnswer.current) return;
+          sawAnswer.current = true;
+          if (standing === "withdrawn") rig.lane.setIndexConfirmed(false);
+        }, [offered]);
+        return null;
+      }
+
+      function WhenReady(props: { readonly observe: boolean }) {
+        return useMaybeOpenEpicHandle() === null ? null : (
+          <TimedLanding {...props} />
+        );
+      }
+
+      function LandingRoute(props: { readonly observe: boolean }) {
+        return (
+          <EpicSurfaceActiveContext value>
+            <FirstLanding epicId={EPIC_ID} tabId={TAB_ID}>
+              <FirstChatScope epicId={EPIC_ID} tabId={TAB_ID} enabled>
+                <LandingPicture />
+                <WhenReady {...props} />
+              </FirstChatScope>
+            </FirstLanding>
+          </EpicSurfaceActiveContext>
+        );
+      }
+
+      const view = render(<LandingRoute observe={false} />, {
+        wrapper: rig.Wrapper,
+      });
+      await settle(0);
+      expect(firstOpenableCount()).toBe(1);
+      expect(openIds()).toEqual([]);
+      view.rerender(<LandingRoute observe />);
+      await settle(0);
+      question.release({ kind: "answer", artifact });
+      await settle(0);
+      expect(sawAnswer.current).toBe(true);
+      if (standing === "held") {
+        expect(openIds()).toEqual([artifact.id]);
+      } else {
+        expect(controller.readArtifactIndexSession(EPIC_ID)).toBeNull();
+        expect(openIds()).toEqual([]);
+        view.rerender(<LandingRoute observe={false} />);
+        act(() => {
+          rig.lane.remove([markerOf(artifact.id)]);
+          rig.lane.setIndexConfirmed(true);
+          recordsStore.set([rootChat("chat-ready")]);
+        });
+        await settle(0);
+        expect(openIds()).toEqual(["chat-ready"]);
+        const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+        if (canvas === undefined) throw new Error("expected the placed canvas");
+        expect(
+          Object.values(canvas.tilesByInstanceId).flatMap((tile) =>
+            tile === undefined ? [] : [tile.id],
+          ),
+        ).toEqual(["chat-ready"]);
+      }
+      expect(firstOpenableCount()).toBe(1);
+    },
+  );
+
+  it.each(["standing then pin", "pin then standing", "uninterrupted"] as const)(
+    "places an explicit route with standing and pin delivery %s",
+    async (delivery) => {
+      const requested = "spec-requested";
+      const entry = entryOf(requested, { title: "Requested" });
+      rig.lane.upsert([entry]);
+      const view = render(<div />, { wrapper: rig.Wrapper });
+      await settle(0);
+      const controller = getEpicSessionController();
+      const session = controller.readArtifactIndexSession(EPIC_ID);
+      if (session === null) throw new Error("expected a confirmed index");
+      const release = session.acquirePin(requested, "row");
+      try {
+        await settle(0);
+        expect(session.pinAnswerConfirmed(requested)).toBe(true);
+        act(() => recordsStore.set([rootChat("chat-ready")]));
+
+        function WithdrawInLayout() {
+          useLayoutEffect(() => {
+            rig.lane.mode = "queued";
+            rig.lane.setIndexConfirmed(false);
+          }, []);
+          return null;
+        }
+
+        view.rerender(
+          <>
+            <WhenSessionOpen intent={intent({ focusArtifactId: requested })} />
+            {delivery === "uninterrupted" ? null : <WithdrawInLayout />}
+          </>,
+        );
+        await settle(0);
+        if (delivery !== "uninterrupted") {
+          expect(controller.readArtifactIndexSession(EPIC_ID)).toBeNull();
+          expect(session.pinAnswerConfirmed(requested)).toBe(false);
+          expect(openIds()).toEqual([]);
+
+          if (delivery === "pin then standing") {
+            act(() =>
+              rig.lane.upsert([
+                entryOf(requested, { title: "Heard during hold" }),
+              ]),
+            );
+            await settle(0);
+            const answer = indexPinOf(
+              session.store.getState(),
+              requested,
+            )?.answer;
+            expect(answer?.state === "live" && answer.row.artifact.title).toBe(
+              "Heard during hold",
+            );
+            expect(session.pinAnswerConfirmed(requested)).toBe(false);
+            expect(openIds()).toEqual([]);
+          }
+
+          act(() => rig.lane.setIndexConfirmed(true));
+          await settle(0);
+          expect(controller.readArtifactIndexSession(EPIC_ID)).toBe(session);
+          expect(session.pinAnswerConfirmed(requested)).toBe(false);
+          expect(openIds()).toEqual([]);
+
+          await answerQueuedPin(requested);
+          expect(session.pinAnswerConfirmed(requested)).toBe(true);
+        }
+        expect(openIds()).toEqual([requested]);
+        expect(firstOpenableCount()).toBe(0);
+      } finally {
+        act(release);
+      }
+    },
+  );
+
+  it.each(["artifact", "thread"] as const)(
+    "honors an explicit %s route while the root reply is held",
+    async (kind) => {
+      const remembered = "spec-remembered";
+      const requested = "html-requested";
+      rememberedFocus.id = remembered;
+      rig.lane.upsert([
+        entryOf(remembered, { title: "Remembered" }),
+        entryOf(requested, { title: "Requested", kind: "html" }),
+      ]);
+      rig.lane.mode = "queued";
+      recordsStore.set([rootChat("chat-ready")]);
+      const threadId = kind === "thread" ? "thread-1" : undefined;
+      const active = vi
+        .spyOn(useCommentThreadsStore.getState(), "setActiveThread")
+        .mockClear();
+      mount({ focusArtifactId: requested, focusThreadId: threadId });
+      await settle(0);
+      const session =
+        getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+      if (session === null) throw new Error("expected a confirmed index");
+      const wire = rig.lane.session;
+      expect(session.pinAnswerConfirmed(requested)).toBe(false);
+      expect(openIds()).toEqual([]);
+      await answerQueuedPin(requested);
+      expect(session.pinAnswerConfirmed(requested)).toBe(true);
+      const root = canonicalIndexLevelKey({
+        position: { kind: "root" },
+        sort: { field: "updated", direction: "desc" },
+      });
+      expect(wire.queued[0]?.kind).toBe("watch");
+      expect(
+        indexLevelOf(session.store.getState(), root)?.total ?? null,
+      ).toBeNull();
+      expect(openIds()).toEqual([requested]);
+      if (threadId === undefined) expect(active).not.toHaveBeenCalled();
+      else expect(active).toHaveBeenCalledWith(EPIC_ID, threadId);
+    },
+  );
+
+  it("restores a thread-only entry while the root reply is held", async () => {
+    rememberedFocus.id = "spec-remembered";
+    rig.lane.upsert([entryOf("spec-remembered", { title: "Remembered" })]);
+    rig.lane.mode = "queued";
+    recordsStore.set([rootChat("chat-ready")]);
+    mount({ focusThreadId: "thread-1" });
+    await settle(0);
+    const handle = getEpicSessionController().readTabSnapshot(
+      EPIC_ID,
+      TAB_ID,
+    ).handle;
+    expect(rig.lane.session.queued[0]?.kind).toBe("watch");
+    expect(handle?.store.getState().lastFocusedThreadId).toBe("thread-1");
+    expect(openIds()).toEqual(["chat-ready"]);
+  });
+
+  it("clears the passed set when the mounted tab retargets to another task", async () => {
+    const remembered = "spec-remembered";
+    const nextEpic = "epic-after-phase-migration";
+    rememberedFocus.id = remembered;
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    rig.lane.mode = "queued";
+    rig.questions.answer("firstOpenable", { kind: "answer", artifact: null });
+    const controller = getEpicSessionController();
+
+    function RetargetedRoute(props: { readonly active: boolean }) {
+      const epicId = useEpicCanvasStore(
+        (state) => state.tabsById[TAB_ID]?.epicId ?? EPIC_ID,
+      );
+      return (
+        <QueryClientProvider client={rig.queryClient}>
+          <TestEpicSessionTab epicId={epicId} tabId={TAB_ID}>
+            <EpicSurfaceActiveContext value={props.active}>
+              <EpicRouteSessionBody epicId={epicId} tabId={TAB_ID} />
+            </EpicSurfaceActiveContext>
+          </TestEpicSessionTab>
+        </QueryClientProvider>
+      );
+    }
+
+    const view = render(<RetargetedRoute active />);
+    await settle(0);
+    const original = controller.readArtifactIndexSession(EPIC_ID);
+    if (original === null) throw new Error("expected the original index");
+    await answerOldestQueuedFrame();
+    await settle(100);
+    expect(firstOpenableCount()).toBe(1);
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+    expect(openIds()).toEqual([]);
+
+    view.rerender(<RetargetedRoute active={false} />);
+    rig.lane.mode = "sync";
+    act(() => resolveTabEpicIdentity(TAB_ID, EPIC_ID, nextEpic));
+    await settle(0);
+    const next = controller.readArtifactIndexSession(nextEpic);
+    if (next === null) throw new Error("expected the retargeted index");
+    expect(next).not.toBe(original);
+    expect(useEpicCanvasStore.getState().tabsById[TAB_ID]?.epicId).toBe(
+      nextEpic,
+    );
+    const release = next.acquirePin(remembered, "row");
+    try {
+      await settle(0);
+      expect(next.pinAnswerConfirmed(remembered)).toBe(true);
+      act(() => recordsStore.set([rootChat("chat-ready")]));
+      view.rerender(<RetargetedRoute active />);
+      await settle(0);
+      expect(openIds()).toEqual([remembered]);
+    } finally {
+      act(release);
+    }
+  });
+
+  it("uses the remembered record after the same handle selects a whole-list task at a new epoch", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    rig.lane.mode = "queued";
+    rig.questions.answer("firstOpenable", { kind: "answer", artifact: null });
+    readRealSnapshot.enabled = true;
+    const paged = installPagedIndexLane(rig.lane, "byHand");
+    try {
+      mountFirstLanding();
+      await settle(0);
+      const task = paged.tasks.at(-1);
+      if (task === undefined) throw new Error("expected the task streams");
+      act(() => servePagedTask(task, "epoch-1"));
+      await settle(0);
+      await answerOldestQueuedFrame();
+      await settle(0);
+      expect(firstOpenableCount()).toBe(1);
+      expect(screen.queryByText("Loading conversation…")).toBeNull();
+      expect(openIds()).toEqual([]);
+
+      const controller = getEpicSessionController();
+      const handle = controller.readTabSnapshot(EPIC_ID, TAB_ID).handle;
+      if (handle === null) throw new Error("expected a live task handle");
+      act(() => {
+        task.statusCallbacks().onSnapshot(
+          {
+            ...laneStatusSnapshot({
+              authorityEpoch: "epoch-2",
+              permissionRole: "editor",
+              deletion: LIVE_TASK,
+              chatMigrationGeneration: null,
+            }),
+            artifactPair: "state1",
+          },
+          true,
+        );
+      });
+      await settle(0);
+      act(() => {
+        task.stateCallbacks().onNegotiatedMajor?.(1);
+        task.stateCallbacks().onConnectionStatus("open", null, null, null);
+        task.stateCallbacks().onSnapshot(
+          laneStateSnapshot({
+            authorityEpoch: "epoch-2",
+            title: "Whole-list task",
+            basis: "cold",
+            position: 0,
+            artifactRecords: [],
+            deletedArtifacts: [],
+            commentThreads: [],
+          }),
+        );
+        recordsStore.set([
+          rootChat("chat-ready"),
+          { ...rootChat(remembered), type: "spec" },
+        ]);
+      });
+      await settle(0);
+      expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).handle).toBe(handle);
+      expect(handle.store.getState().artifactRecordMode).toMatchObject({
+        pair: "state1",
+        authorityEpoch: "epoch-2",
+      });
+      expect(controller.readArtifactIndexSession(EPIC_ID)).toBeNull();
+      expect(openIds()).toEqual([remembered]);
+    } finally {
+      paged.restore();
+    }
+  });
+
+  describe("a remembered artifact that is not among the task's records", () => {
+    it("moves on to the first openable artifact when the remembered pin is deleted", async () => {
       rig.lane.upsert([entryOf("spec-other", { title: "Other" })]);
       rig.lane.remove([markerOf("spec-remembered")]);
       rig.questions.answer("firstOpenable", {

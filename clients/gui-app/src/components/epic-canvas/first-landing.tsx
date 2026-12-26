@@ -1,4 +1,4 @@
-import { use, useCallback, useState, type ReactNode } from "react";
+import { use, useCallback, useMemo, useState, type ReactNode } from "react";
 import {
   EpicSurfaceArrivingContext,
   useEpicSurfaceActive,
@@ -11,9 +11,15 @@ import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { seededOpenerPaneId } from "@/stores/epics/canvas/tile-tree";
-import { FirstLandingContext, LandingInstance } from "./first-landing-state";
+import {
+  FirstLandingContext,
+  LandingInstance,
+  RememberedLandingFocusContext,
+} from "./first-landing-state";
 import { ChatWaitLine } from "./first-chat-wait";
 import { ScopeContext, usePanelWait } from "./first-chat-pending";
+
+const NO_PASSED_FOCUS: ReadonlySet<string> = new Set();
 
 export function FirstLanding(props: {
   readonly epicId: string;
@@ -27,6 +33,7 @@ export function FirstLanding(props: {
   const [firstHandle, remember] = useState(handle);
   if (!firstHandle && handle) remember(handle);
   const [done, setDone] = useState(false);
+  const rememberedFocus = useRememberedLandingFocus(props.epicId);
   const [instance, setInstance] = useState<string | null>(null);
   const finish = useCallback((id: string | undefined) => {
     if (id !== undefined) setInstance(id);
@@ -50,9 +57,24 @@ export function FirstLanding(props: {
     setDone(true);
   return (
     <FirstLandingContext value={done ? null : finish}>
-      <LandingInstance value={instance}>{props.children}</LandingInstance>
+      <RememberedLandingFocusContext value={rememberedFocus}>
+        <LandingInstance value={instance}>{props.children}</LandingInstance>
+      </RememberedLandingFocusContext>
     </FirstLandingContext>
   );
+}
+
+function useRememberedLandingFocus(epicId: string) {
+  const [focusTask, setFocusTask] = useState(epicId);
+  const [passed, setPassed] = useState(NO_PASSED_FOCUS);
+  if (focusTask !== epicId) {
+    setFocusTask(epicId);
+    setPassed(NO_PASSED_FOCUS);
+  }
+  const pass = useCallback((id: string) => {
+    setPassed((ids) => (ids.has(id) ? ids : new Set([...ids, id])));
+  }, []);
+  return useMemo(() => ({ passed, pass }), [passed, pass]);
 }
 
 // Reserve the same header space as the first chat, before we know its title.

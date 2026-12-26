@@ -1,3 +1,9 @@
+import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  canonicalIndexLevelKey,
+  indexLevelOf,
+  indexPinOf,
+} from "@/stores/epics/artifact-index/artifact-index-store";
 import { sentPlanSince } from "@/stores/epics/artifact-index/test-support/sent-plan";
 import { waitForPinFrame } from "@/stores/epics/artifact-index/test-support/pin-frame";
 import { useEffect, useRef, type ReactNode } from "react";
@@ -239,7 +245,10 @@ interface LandingRecord {
 }
 
 /** Whether the task's snapshot has loaded: the route places nothing until it has. */
-const snapshotState = vi.hoisted(() => ({ loaded: true }));
+const snapshotState = vi.hoisted(() => ({
+  loaded: true,
+  remembered: null as string | null,
+}));
 
 /** The task's artifact and chat records a landing chooses among: none unless a case lists some. */
 const recordsState = vi.hoisted(() => ({
@@ -252,7 +261,7 @@ vi.mock("@/lib/epic-selectors", () => ({
     recordsState.records,
   useEpicChatRecordListAuthoritative: () => true,
   useEpicChatRecordListFailed: () => false,
-  useEpicLastFocusedArtifactId: () => null,
+  useEpicLastFocusedArtifactId: () => snapshotState.remembered,
   useEpicSnapshotLoaded: () => snapshotState.loaded,
   useEpicShown: () => snapshotState.loaded,
 }));
@@ -755,6 +764,7 @@ beforeEach(() => {
   historyState.enabled = false;
   attemptState.state.held = false;
   snapshotState.loaded = true;
+  snapshotState.remembered = null;
   recordsState.records = NO_RECORDS;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, EPIC_ID, "Route");
@@ -801,6 +811,61 @@ afterEach(() => {
 });
 
 describe("a route that names an agent by its public id, on a task read through the index lane", () => {
+  it("opens an answered explicit public-id route before the root level", async () => {
+    const remembered = "remembered-spec";
+    snapshotState.remembered = remembered;
+    const lane = laneOf([entryOf(remembered, { title: "Old focus" })], "sync");
+    const task = openTask({ readsThroughLane: true, lane, arm: "lanes" }, true);
+    const session = task.session();
+    if (session === null) throw new Error("expected an index session");
+    const root = canonicalIndexLevelKey({
+      position: { kind: "root" },
+      sort: { field: "updated", direction: "desc" },
+    });
+    const authorityEpoch = session.store.getState().authorityEpoch;
+    if (authorityEpoch === null) throw new Error("expected an index epoch");
+    task.handle.store.setState({
+      artifactRecordMode: {
+        pair: "state2Index1",
+        authorityEpoch,
+        replicaGeneration: 1,
+        cycle: 1,
+      },
+    });
+    // A previous reader can have answered the exact-id collision pin before
+    // this new surface takes its first root hold.
+    const release = task.handle.holdArtifactRecord(CHAT_ID);
+    onTestFinished(release);
+    await untilRecordIs(task.handle, CHAT_ID, "unknown");
+    lane.mode = "queued";
+    answerNow();
+    const answered = Promise.withResolvers<void>();
+    whenAnswered.run = () => answered.resolve();
+    view = render(
+      <QueryClientProvider client={queryClient}>
+        <EpicSessionContext value={task.handle}>
+          <ArtifactIndexSessionContext value={session}>
+            <Route intent={INTENT} />
+          </ArtifactIndexSessionContext>
+        </EpicSessionContext>
+      </QueryClientProvider>,
+    );
+    const wire = lane.session;
+    await answered.promise;
+    expect(
+      task.handle.pinnedArtifactRecordIn(task.handle.store.getState(), CHAT_ID)
+        ?.state,
+    ).toBe("unknown");
+    expect(
+      indexPinOf(session.store.getState(), remembered)?.answer ?? null,
+    ).toBeNull();
+    expect(
+      indexLevelOf(session.store.getState(), root)?.total ?? null,
+    ).toBeNull();
+    expect(wire.queued[0]?.kind).toBe("watch");
+    expect(openTiles().map(({ id }) => id)).toEqual([CHAT_ID]);
+  });
+
   it("opens the tile on an unknownId answer, holding the record until the tile is placed and releasing it after", async () => {
     const task = mountOnLane({
       readsThroughLane: true,

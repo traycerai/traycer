@@ -816,8 +816,7 @@ describe("artifact index session: coverage", () => {
       r.session.holdLevel(
         levelKey({ kind: "root" }, { field: "updated", direction: "desc" }),
       );
-      const pending = () =>
-        awaitingLandingIndex(r.session.store.getState(), null);
+      const pending = () => awaitingLandingIndex(r.session.store.getState());
       expect(pending()).toBe(true);
       r.settle();
       expect(pending()).toBe(true);
@@ -828,7 +827,7 @@ describe("artifact index session: coverage", () => {
       expect(pending()).toBe(false);
     });
 
-    it("waits for a new remembered pin with the root known, only until its budget decision", () => {
+    it("keeps the root ready while a new pin reaches its budget decision", () => {
       const r = openRig(rootEntries(1));
       r.session.holdLevel(
         levelKey({ kind: "root" }, { field: "updated", direction: "desc" }),
@@ -836,17 +835,17 @@ describe("artifact index session: coverage", () => {
       for (let i = 0; i < EPIC_INDEX_MAX_PINS; i++)
         r.session.acquirePin("other-" + i, "row");
       r.settle();
-      expect(awaitingLandingIndex(r.session.store.getState(), null)).toBe(
-        false,
-      );
+      expect(awaitingLandingIndex(r.session.store.getState())).toBe(false);
       r.session.acquirePin("remembered", "row");
       expect(
-        awaitingLandingIndex(r.session.store.getState(), "remembered"),
+        indexPinOf(r.session.store.getState(), "remembered")?.acquiring,
       ).toBe(true);
+      expect(awaitingLandingIndex(r.session.store.getState())).toBe(false);
       r.settle();
       expect(
-        awaitingLandingIndex(r.session.store.getState(), "remembered"),
-      ).toBe(false);
+        indexPinOf(r.session.store.getState(), "remembered")?.acquiring,
+      ).toBeFalsy();
+      expect(awaitingLandingIndex(r.session.store.getState())).toBe(false);
     });
 
     it("is covered again once, and then waits", () => {
@@ -1732,21 +1731,13 @@ describe("artifact index session: the outbound plan during a hold", () => {
       const lane = r.lane.session;
       const before = [...lane.sentFrames];
       const pin = (id: string) => indexPinOf(r.session.store.getState(), id);
-      const pending = () => {
-        const row = artifactPinView(pin("a00000"), "row");
-        return awaitingLandingIndex(
-          r.session.store.getState(),
-          row.state === "pending" ? "a00000" : null,
-        );
-      };
-
       r.lane.setIndexConfirmed(false);
       r.session.acquirePin("a00000", "row");
       const release = r.session.acquirePin("a00001", "row");
       r.settle();
       expect(pin("a00000")).toMatchObject({ acquiring: true, grade: null });
       expect(pin("a00001")?.acquiring).toBe(true);
-      expect(pending()).toBe(true);
+      expect(artifactPinView(pin("a00000"), "row").state).toBe("pending");
       release();
       r.settle();
       expect(lane.sentFrames).toEqual(before);
@@ -1760,7 +1751,6 @@ describe("artifact index session: the outbound plan during a hold", () => {
       expect(pin("a00001")).toBeNull();
       expect(pin("a00000")?.acquiring).toBeFalsy();
       expect(artifactPinView(pin("a00000"), "row").state).toBe("live");
-      expect(pending()).toBe(false);
     },
   );
 
