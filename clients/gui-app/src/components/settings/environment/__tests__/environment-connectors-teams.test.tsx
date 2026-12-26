@@ -965,6 +965,18 @@ describe("a connection that can't be read", () => {
 });
 
 describe("the shared app with no connection for own apps", () => {
+  it("keeps the shared Teams row without a Retry notice when only the Teams read is refused", async () => {
+    const page = await mount({ service: SHARED_APP });
+    page.harness.cloudResponses.set(`GET ${CONNECTION_PATH}`, () =>
+      wireJson(404, { code: "environment_not_found" }),
+    );
+    await act(() => page.harness.queryClient.resetQueries());
+    await waitFor(() => expect(standingOf(row())).toBe("Connected · Acme"));
+    await settled(page.harness);
+    expect(offeredBy(row())).toEqual(["Add to a team", "Disconnect"]);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("is connected, and reconnects with the own-apps trip", async () => {
     const page = await ready({ service: SHARED_APP });
 

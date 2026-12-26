@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type {
   TeamsConnection,
@@ -93,7 +94,14 @@ export function useTeamsListing(args: {
 }): TeamsListingRead {
   const { environmentId, canEdit, onIssue } = args;
   const query = useTeamsConnectionQuery(environmentId);
-  useRereadOnChange(environmentId, query.data, args.refetchServices);
+  // Keep the shared row from the services list when this viewer cannot read
+  // the environment. A bot shared with them can still have its own app.
+  const connection: TeamsConnection | undefined =
+    query.error instanceof EnvironmentCloudError &&
+    query.error.kind === "not_readable"
+      ? { state: "unavailable" }
+      : query.data;
+  useRereadOnChange(environmentId, connection, args.refetchServices);
   const change = useTeamsConnectionChange(useLiveFlag(canEdit));
   const slot = useWriteSlot<TeamsConnectionAction["action"]>();
   const { edit } = useUsageBotLinks();
@@ -127,9 +135,9 @@ export function useTeamsListing(args: {
     if (askingForLess) openNext();
   }, [askingForLess]);
   const retry = () => void query.refetch();
-  if (environmentId === null || query.data?.state === "unavailable")
+  if (environmentId === null || connection?.state === "unavailable")
     return { connection: null, listing: null, failed: false, retry };
-  if (query.data === undefined)
+  if (connection === undefined)
     return {
       connection: "unread",
       listing: null,
@@ -137,11 +145,11 @@ export function useTeamsListing(args: {
       retry,
     };
   return {
-    connection: query.data,
+    connection,
     failed: false,
     retry,
     listing: {
-      connection: query.data,
+      connection,
       connect,
       changing: slot.holder !== null,
       change: (action) => {

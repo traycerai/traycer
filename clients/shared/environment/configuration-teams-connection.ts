@@ -6,6 +6,7 @@ import {
 import {
   EnvironmentCloudError,
   environmentPath,
+  errorBodyCode,
   parseSettings,
   sendSettings,
   SETTINGS_REFUSED_MESSAGE,
@@ -27,7 +28,12 @@ export async function readTeamsConnection(
     connectionPath(environmentId),
     null,
   );
-  if (answer.status === 404) return { state: "unavailable" };
+  if (answer.status === 404) {
+    // A task can be shared with someone outside the bot's environment.
+    if (errorBodyCode(answer.body) === "environment_not_found")
+      throw new EnvironmentCloudError("not_readable", SETTINGS_REFUSED_MESSAGE);
+    return { state: "unavailable" };
+  }
   return parseSettings(answer, teamsConnectionResponseReaderSchema).teams;
 }
 

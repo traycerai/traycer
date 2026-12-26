@@ -15,6 +15,7 @@ import {
   type CodeEntry,
 } from "@/components/task-bots/bot-channels/use-slack-row";
 import {
+  useTeamsAppReach,
   useTeamsRow,
   type TeamsRowControl,
 } from "@/components/task-bots/bot-channels/use-teams-row";
@@ -58,7 +59,9 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
     connectPicture: () =>
       sendBotPicture({ viewer, bot: key, saved, wanted: () => true }),
   });
+  const reach = useTeamsAppReach(teamsApp);
   const teams = useTeamsRow({
+    reach,
     teamsApp,
     bot: key,
     named: { name, description },
