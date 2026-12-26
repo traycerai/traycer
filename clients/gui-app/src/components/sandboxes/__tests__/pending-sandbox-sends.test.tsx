@@ -195,6 +195,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
@@ -202,6 +203,9 @@ import {
   useHostBinding,
   type HostRpcRegistry,
 } from "@/lib/host";
+import * as harnessCatalog from "@/hooks/harnesses/use-gui-harness-catalog";
+import * as providersListQuery from "@/hooks/providers/use-providers-list-query";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
@@ -233,6 +237,8 @@ import {
   type PendingSandboxSendDispatch,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
+import type { ListGuiHarnessesResponse } from "@traycer/protocol/host/index";
+import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 
 import {
   composerSurfaceKey,
@@ -288,6 +294,100 @@ import {
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { NO_FILES } from "@/lib/composer/message-files";
+
+async function mountWithCodexCatalog(
+  listHarnesses: () =>
+    | Promise<ListGuiHarnessesResponse>
+    | ListGuiHarnessesResponse,
+  listProviders: () => ProvidersListResponse,
+): Promise<void> {
+  seed(SEEDED);
+  answerHost(SANDBOX_HOST, CODEX_READY);
+  const invalidationClient = new QueryClient();
+  onTestFinished(() => invalidationClient.clear());
+  let requestId = 0;
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => {
+      requestId += 1;
+      return `held-read-${String(requestId)}`;
+    },
+    handlers: {
+      "agent.gui.listHarnesses": listHarnesses,
+      "providers.list": listProviders,
+    },
+  });
+  const endpoint = { ...mockLocalHostEntry, hostId: SANDBOX_HOST };
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    messenger,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: createHostQueryInvalidator(invalidationClient),
+    findHostById: (hostId) => (hostId === SANDBOX_HOST ? endpoint : null),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "synthetic",
+    }),
+  );
+  const client = spine.createRequester(endpoint);
+  const actual = await vi.importActual<typeof harnessCatalog>(
+    "@/hooks/harnesses/use-gui-harness-catalog",
+  );
+  const harnessQuery = vi
+    .spyOn(harnessCatalog, "useGuiHarnessesQueryForClient")
+    .mockImplementation(function useCatalog(original, activity) {
+      return actual.useGuiHarnessesQueryForClient(
+        original === null ? null : client,
+        activity,
+      );
+    });
+  onTestFinished(() => harnessQuery.mockRestore());
+  const actualProviders = await vi.importActual<typeof providersListQuery>(
+    "@/hooks/providers/use-providers-list-query",
+  );
+  const providerQuery = vi
+    .spyOn(providersListQuery, "useProvidersListForClient")
+    .mockImplementation(function useProviders(_original, activity) {
+      return actualProviders.useProvidersListForClient(client, activity);
+    });
+  onTestFinished(() => providerQuery.mockRestore());
+  mount();
+  await advanceReadinessClock(0);
+}
+
+async function advanceReadinessClock(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+function codexProviders(installed: boolean): ProvidersListResponse {
+  return {
+    providers: [
+      providerRow(
+        "codex",
+        installed
+          ? { status: "installed" }
+          : { status: "downloading", percent: 40 },
+      ),
+    ],
+    native: null,
+  };
+}
+
+function codexCatalog(ready: boolean): ListGuiHarnessesResponse {
+  return {
+    harnesses: [
+      harnessRow("codex", {
+        available: ready,
+        availabilityPending: !ready,
+      }),
+      harnessRow("claude", { available: true }),
+    ],
+  };
+}
 
 describe("the empty task canvas while its first sandbox send waits", () => {
   beforeEach(() => {
@@ -1071,6 +1171,96 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     });
 
     await waitForCreateChats(1);
+  });
+
+  it("keeps a slow pending Codex read alive across the two-second held-send poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const slowRead = deferred<ListGuiHarnessesResponse>();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        () => {
+          requestTimes.push(Date.now());
+          return requestTimes.length === 2
+            ? slowRead.promise
+            : codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+      await advanceReadinessClock(2_000);
+      expect(createChatCalls()).toEqual([]);
+      const refreshAt = requestTimes.at(1);
+      if (refreshAt === undefined)
+        throw new Error("expected a catalog refresh");
+      await advanceReadinessClock(refreshAt + 3_000 - Date.now());
+      await act(async () => {
+        slowRead.resolve(codexCatalog(true));
+        await slowRead.promise;
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { harnessId: "codex" } } },
+      ]);
+      expect(requestTimes).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks pending Codex after 250 ms when it became ready after 100 ms", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const requestTimes: number[] = [];
+      let ready = false;
+      await mountWithCodexCatalog(
+        () => {
+          requestTimes.push(Date.now() - start);
+          return codexCatalog(ready);
+        },
+        () => codexProviders(true),
+      );
+      await advanceReadinessClock(100);
+      ready = true;
+      await advanceReadinessClock(700);
+      expect(requestTimes).toEqual([0, 250]);
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { harnessId: "codex" } } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks only providers.list while the selected Codex pack is downloading", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const harnessTimes: number[] = [];
+      const providerTimes: number[] = [];
+      let installed = false;
+      await mountWithCodexCatalog(
+        () => {
+          harnessTimes.push(Date.now() - start);
+          return codexCatalog(true);
+        },
+        () => {
+          providerTimes.push(Date.now() - start);
+          return codexProviders(installed);
+        },
+      );
+      await advanceReadinessClock(100);
+      expect(createChatCalls()).toEqual([]);
+      installed = true;
+      await advanceReadinessClock(200);
+      expect(providerTimes).toEqual([0, 250]);
+      expect(harnessTimes).toEqual([0]);
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { harnessId: "codex" } } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
