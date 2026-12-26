@@ -14,11 +14,7 @@ export function LaunchRouter({ router }: { readonly router: AnyRouter }) {
   });
   return (
     <>
-      {starting ? (
-        <div className="pointer-events-none fixed inset-0">
-          <PendingLaunch target={null} fallback={null} />
-        </div>
-      ) : null}
+      {starting ? <PendingLaunch target={null} fallback={null} /> : null}
       <RouterProvider router={router} />
     </>
   );

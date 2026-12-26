@@ -84,6 +84,9 @@ export function launchGroundClass(): string {
  * The launch mark once the app is mounted: it keeps the whole window until the
  * first chat can be shown, while the task loads and lays out underneath. A
  * dialog still opens above it. Nothing covered can take focus or a click.
+ *
+ * It is centered on the window, never inside the chat area: the logo must not
+ * share the screen with the task's tabs and panels.
  */
 export function CarriedMark(props: {
   readonly point: LaunchPosition;
