@@ -113,7 +113,12 @@ function PoolEnvironmentArmScope(): null {
       // A cached directory can arrive before the pool binds the viewer.
       (teams.length > 0 && (client === null || chats !== "supported")))
   )
-    discovery = "pending";
+    discovery =
+      chats === "supported" &&
+      environments.isFetching &&
+      environments.failureCount === 0
+        ? "directory"
+        : "pending";
   useLayoutEffect(() => {
     publishEnvironmentArmScope(scope, discovery);
   }, [scope, discovery]);

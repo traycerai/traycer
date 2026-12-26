@@ -1,3 +1,4 @@
+import { useLandingHeaderHidden } from "../first-landing-state";
 import { createPortal } from "react-dom";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import type { ReactNode } from "react";
@@ -259,6 +260,7 @@ export function MobileTileActions(props: {
   const rail = useMobileHeaderStore((state) =>
     state.railSlot?.dataset.tabId === tabId ? state.railSlot : null,
   );
+  if (useLandingHeaderHidden(tile.instanceId)) return null;
   const actions = (
     <>
       <ContentMinimapButton tileInstanceId={tile.instanceId} />

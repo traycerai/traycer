@@ -48,7 +48,15 @@ async function watchColumn(page: Page) {
     return film;
   });
 }
-for (const mode of ["start", "open", "filled", "late", "cancel", "refuse"])
+for (const mode of [
+  "start",
+  "open",
+  "filled",
+  "landing",
+  "late",
+  "cancel",
+  "refuse",
+])
   test(
     "the first task picture includes the ready panel on " + mode,
     async ({ page }, info) => {
@@ -57,7 +65,8 @@ for (const mode of ["start", "open", "filled", "late", "cancel", "refuse"])
         fixture("chat-unlabelled-closed") +
           "?restore&holdReads&shell&panel&known&arm&overflow" +
           (mode === "start" ? "&typed" : "&firstOpen") +
-          (mode === "filled" ? "&filledTree" : ""),
+          (mode === "filled" || mode === "landing" ? "&filledTree" : "") +
+          (mode === "landing" ? "&landing" : ""),
       );
       await page.waitForFunction(() => window.__mountTask !== undefined);
       if (mode !== "start")
@@ -71,6 +80,10 @@ for (const mode of ["start", "open", "filled", "late", "cancel", "refuse"])
       await page.evaluate(() => window.__giveHandle?.());
       await nextFrames(page, 4);
       await page.evaluate(() => window.__taskReady?.());
+      if (mode === "landing") {
+        await nextFrames(page, 6);
+        await page.evaluate(() => window.__answerRecords?.(false));
+      }
       await page.waitForFunction(() => !!window.__restoreChat);
       if (mode !== "late") await page.evaluate(() => window.__botListReady?.());
       await nextFrames(page, 6);
@@ -94,7 +107,7 @@ for (const mode of ["start", "open", "filled", "late", "cancel", "refuse"])
       await frames.dispose();
       const body =
         mode === "cancel" || mode === "refuse" ? "waiting" : "message";
-      const result = mode === "filled" ? "plan" : "empty";
+      const result = mode === "filled" || mode === "landing" ? "plan" : "empty";
       expect(film.filter((frame, i) => frame !== film[i - 1])).toEqual([
         "waiting rows - tree",
         ...(mode === "late" ? ["message bot - empty"] : []),

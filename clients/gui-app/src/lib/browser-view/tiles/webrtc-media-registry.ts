@@ -356,8 +356,24 @@ interface ActiveRound {
   flushAnswer: (() => void) | null;
 }
 
+export interface RelayPeer {
+  readonly entry: BrowserMediaEntry;
+  readonly cancel: () => void;
+  readonly promote: (stream: MediaStream) => boolean;
+}
+
+export interface BrowserMediaLease {
+  readonly entry: BrowserMediaEntry;
+  readonly prepareRelay: (
+    port: WebrtcSignalPort,
+    replacesNegotiationId: number,
+  ) => RelayPeer | null;
+  readonly release: () => void;
+}
+
 interface RegistryRecord {
   readonly entry: BrowserMediaEntry;
+  readonly prepareRelay: BrowserMediaLease["prepareRelay"];
   readonly dispose: () => void;
   refCount: number;
   closeTimer: number | null;
@@ -404,7 +420,7 @@ export function browserMediaKeyId(key: BrowserViewNativeTabKey): string {
 export function acquireBrowserMediaEntry(input: {
   readonly key: BrowserViewNativeTabKey;
   readonly createPeer: MediaPeerFactory;
-}): { readonly entry: BrowserMediaEntry; readonly release: () => void } {
+}): BrowserMediaLease {
   const keyId = browserMediaKeyId(input.key);
   const existing = records.get(keyId);
   const record = existing ?? createRecord(input.createPeer);
@@ -419,6 +435,7 @@ export function acquireBrowserMediaEntry(input: {
   let released = false;
   return {
     entry: record.entry,
+    prepareRelay: record.prepareRelay,
     release: () => {
       if (released) return;
       released = true;
@@ -439,7 +456,92 @@ export function activeBrowserMediaKeyIds(): readonly string[] {
   return [...records.keys()];
 }
 
+/** Refcounts and subscribers belong to the tab. Each peer owns its signaling,
+ * timers and channels until the already playing replacement is published. */
 function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
+  const listeners = new Set<() => void>();
+  const notify = (): void => {
+    for (const listener of listeners) listener();
+  };
+  let current = createPlayback(createPeer);
+  let unsubscribe = current.entry.subscribe(notify);
+  let pending: Playback | null = null;
+  const cancel = (): void => {
+    const previous = pending;
+    pending = null;
+    previous?.dispose();
+  };
+  return {
+    refCount: 0,
+    closeTimer: null,
+    entry: {
+      getSnapshot: () => current.entry.getSnapshot(),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      acceptOffer: (offer) => current.entry.acceptOffer(offer),
+      acceptRemoteCandidate: (candidate) =>
+        current.entry.acceptRemoteCandidate(candidate),
+      reportFirstDecodedFrame: () => current.entry.reportFirstDecodedFrame(),
+      withdrawDecodedFrame: (port, source) =>
+        current.entry.withdrawDecodedFrame(port, source),
+      setSignalingHeld: (port, held) =>
+        current.entry.setSignalingHeld(port, held),
+      reportFailure: (reason) => current.entry.reportFailure(reason),
+      retireRound: (port, reason) => current.entry.retireRound(port, reason),
+      detachPort: (port) => current.entry.detachPort(port),
+      getStats: () => current.entry.getStats(),
+      sendInput: (label, payload) => current.entry.sendInput(label, payload),
+    },
+    prepareRelay: (port, replacesNegotiationId) => {
+      if (pending !== null || !current.owns(port, replacesNegotiationId))
+        return null;
+      const serving = current;
+      const next = createPlayback(createPeer);
+      pending = next;
+      return {
+        entry: next.entry,
+        cancel: () => {
+          if (pending === next) cancel();
+        },
+        promote: (stream) => {
+          if (
+            pending !== next ||
+            current !== serving ||
+            !serving.owns(port, replacesNegotiationId) ||
+            !next.presented(port, stream)
+          )
+            return false;
+          pending = null;
+          unsubscribe();
+          current = next;
+          unsubscribe = current.entry.subscribe(notify);
+          notify();
+          serving.dispose();
+          return true;
+        },
+      };
+    },
+    dispose: () => {
+      unsubscribe();
+      listeners.clear();
+      cancel();
+      current.dispose();
+    },
+  };
+}
+
+interface Playback {
+  readonly entry: BrowserMediaEntry;
+  readonly owns: (port: WebrtcSignalPort, id: number) => boolean;
+  readonly presented: (port: WebrtcSignalPort, stream: MediaStream) => boolean;
+  readonly dispose: () => void;
+}
+
+function createPlayback(createPeer: MediaPeerFactory): Playback {
   const listeners = new Set<() => void>();
   let snapshot: BrowserMediaSnapshot = {
     phase: "idle",
@@ -904,8 +1006,27 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
 
   return {
     entry,
-    refCount: 0,
-    closeTimer: null,
+    owns: (port, id) =>
+      negotiationPort === port &&
+      round?.negotiationId === id &&
+      round.reportedLive &&
+      !heldPorts.has(port),
+    presented: (port, stream) => {
+      if (
+        negotiationPort !== port ||
+        round === null ||
+        !round.answerSent ||
+        heldPorts.has(port) ||
+        snapshot.stream !== stream ||
+        !INPUT_CHANNEL_LABELS.every((label) =>
+          round?.channels.get(label)?.isOpen(),
+        )
+      )
+        return false;
+      round.decodedFrame = "decoded";
+      round.reportedLive = true;
+      return true;
+    },
     dispose: () => {
       closeChannels();
       if (round !== null) clearFlushTimer(round);

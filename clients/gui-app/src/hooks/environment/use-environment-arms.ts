@@ -48,7 +48,9 @@ export interface EnvironmentArmScope {
   readonly supported: ReadonlySet<EnvironmentArmMethod>;
 }
 
-export type ChatDiscovery = "pending" | "failed" | "ready";
+// Only a supported directory request can still supply a first team chat.
+// Pending support keeps the total unknown without holding the first view.
+export type ChatDiscovery = "directory" | "pending" | "failed" | "ready";
 
 let publishedArmState: {
   readonly scope: EnvironmentArmScope | null;
@@ -198,6 +200,7 @@ export function reopenEnvironmentArms(teamId: string, taskId: string): void {
 
 type ChatsFrame = readonly CloudChatSummary[];
 interface ChatsState {
+  readonly interrupted?: boolean;
   /** The arm has answered: a snapshot arrived, or the arm ended. */
   readonly settled: boolean;
   readonly chats: readonly CloudChatSummary[];
@@ -251,6 +254,7 @@ export function useEnvironmentArmChatState(
               poolHostId: scope.poolHostId,
               client: scope.client,
               initial: NO_CHATS,
+              interrupted: { ...NO_CHATS, interrupted: true },
               ended: ENDED_CHATS,
               reopenedFromEnd: ENDED_CHATS,
               open: (client) =>
@@ -283,8 +287,13 @@ export function useEnvironmentArmChatState(
       discoveryFailed: taskId.length > 0 && discovery === "failed",
       settled:
         taskId.length === 0 ||
-        (discovery !== "pending" && states.every((state) => state.settled)),
+        (discovery !== "pending" &&
+          discovery !== "directory" &&
+          states.every((state) => state.settled)),
       chats: states.flatMap((state) => state.chats),
+      interrupted:
+        (discovery === "pending" && states.length === 0) ||
+        states.some((state) => state.interrupted),
     }),
     [discovery, states, taskId],
   );
