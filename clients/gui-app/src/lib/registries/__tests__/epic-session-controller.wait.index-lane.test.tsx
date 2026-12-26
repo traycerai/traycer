@@ -18,13 +18,14 @@ import {
 import { handleStreamClients } from "@/lib/registries/epic-session-registry";
 import { setTestArtifactIndexLane } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import {
-  openWaitRig,
   useWaitRigHooks,
   type WaitRig,
   type WaitRigComputer,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
 import {
   keyWords,
+  openAllOnPool,
+  openPositionedWait,
   sendFirstBatch,
 } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 
@@ -53,15 +54,7 @@ async function openOnLanes(
     readonly pool: "sync" | "queued";
     readonly computer: "sync" | "queued";
   },
-  {
-    name,
-    documentCount,
-    newOnPoolCount,
-  }: {
-    readonly name: string;
-    readonly documentCount: number;
-    readonly newOnPoolCount: number;
-  },
+  open: () => Promise<WaitRig>,
 ): Promise<Lanes> {
   const pool = new FakeEpicIndexLane({ autoConnect: true, mode: modes.pool });
   const computer = new FakeEpicIndexLane({
@@ -75,22 +68,7 @@ async function openOnLanes(
     serves: (client) => (isPool(client) ? placement.pool : placement.computer),
     streamClientFor: (client) => (isPool(client) ? pool : computer),
   });
-  const rig = await openWaitRig({
-    name,
-    documentCount,
-    openDocumentCount: documentCount,
-    newOnPoolCount,
-    deletedOnComputerCount: 0,
-    withUnchangedParagraph: false,
-    statesPositions: { pool: true, computer: true },
-    withoutPositionCount: 0,
-    offerIndexForEpoch: (side, epoch) => {
-      if (placement[side] !== true) return false;
-      const lane = side === "pool" ? pool : computer;
-      lane.changeAuthorityEpoch(epoch);
-      return true;
-    },
-  });
+  const rig = await open();
   poolClient = handleStreamClients.get(rig.poolHandle) ?? null;
   return { rig, pool, computer };
 }
@@ -157,11 +135,11 @@ async function openWith(
   name: string,
   { documentCount, poolHolds, computerHolds, modes }: WaitSetup,
 ): Promise<Lanes> {
-  const lanes = await openOnLanes({ pool: poolOnLane, computer: true }, modes, {
-    name,
-    documentCount,
-    newOnPoolCount: 0,
-  });
+  const lanes = await openOnLanes(
+    { pool: poolOnLane, computer: true },
+    modes,
+    () => openAllOnPool(name, documentCount),
+  );
   lanes.pool.upsert(poolHolds(lanes.rig).map((id) => entryOf(id, {})));
   lanes.computer.upsert(computerHolds(lanes.rig).map((id) => entryOf(id, {})));
   return lanes;
@@ -265,7 +243,7 @@ describe("the wait before a pool returns to a computer, through the index lane",
       const lanes = await openOnLanes(
         { pool: poolOnLane, computer: null },
         bothSync,
-        { name: `${tag}-undecided`, documentCount: 2, newOnPoolCount: 0 },
+        () => openAllOnPool(`${tag}-undecided`, 2),
       );
       lanes.pool.upsert([entryOf(lanes.rig.documents[0].artifactId, {})]);
 
@@ -361,11 +339,9 @@ describe("the wait before a pool returns to a computer, through the index lane",
       rig,
       pool,
       computer: computerLane,
-    } = await openOnLanes({ pool: false, computer: true }, bothSync, {
-      name: "projection-deleted-on-pool",
-      documentCount: 2,
-      newOnPoolCount: 0,
-    });
+    } = await openOnLanes({ pool: false, computer: true }, bothSync, () =>
+      openAllOnPool("projection-deleted-on-pool", 2),
+    );
     const [a, b] = rig.documents;
     computerLane.upsert([entryOf(a.artifactId, {})]);
     await sendFirstBatch(rig, keyWords());
@@ -384,7 +360,7 @@ describe("the wait before a pool returns to a computer, through the index lane",
   });
 
   describe("with the pool's own index session", () => {
-    it("refuses a document neither indexed session holds", async () => {
+    it("a document neither session holds is refused, though the pool's projection still lists it", async () => {
       const { rig } = await openWith(true, "lane-unknown-on-both", {
         documentCount: 2,
         poolHolds: firstId,
@@ -485,16 +461,14 @@ describe("the wait before a pool returns to a computer, through the index lane",
     expect(rig.servingHostId(), "C still holds the wait").toBe(POOL_HOST_ID);
   });
 
-  it("uses the pool's index to check presence when the computer serves its whole list", async () => {
+  it("a pool on the lane and a computer on its projection: the pool's lane, not its projection, says the document is unknown", async () => {
     const {
       rig,
       pool,
       computer: computerLane,
-    } = await openOnLanes({ pool: true, computer: false }, bothSync, {
-      name: "lane-pool-only",
-      documentCount: 2,
-      newOnPoolCount: 1,
-    });
+    } = await openOnLanes({ pool: true, computer: false }, bothSync, () =>
+      openPositionedWait("lane-pool-only", 2, 1),
+    );
     pool.upsert([entryOf(rig.documents[0].artifactId, {})]);
 
     await returnWithRefusedB(rig, "artifactNotFound");
