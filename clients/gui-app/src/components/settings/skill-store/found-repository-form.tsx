@@ -57,7 +57,7 @@ export interface AddRefusal {
   readonly follow: boolean;
 }
 
-export interface FollowChoice extends FollowedSkillsStart {
+interface FollowChoice extends FollowedSkillsStart {
   readonly appliesTo: AppliesTo;
 }
 
