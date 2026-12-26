@@ -10,6 +10,8 @@ export interface RefusedTapClick {
   readonly y: number;
   /** The input reset count the finger landed under. */
   readonly issuedAt: number;
+  /** The original press must still be valid when the click goes out. */
+  readonly refusal: () => string | null;
 }
 
 interface HeldFinger extends RefusedTapClick {
@@ -31,11 +33,19 @@ export class RefusedTap {
     input: DesktopTouchInput,
     seconds: number | null,
     issuedAt: number,
+    refusal: () => string | null,
   ): boolean {
     const [point, another] = input.touchPoints;
     if (point === undefined || another !== undefined || seconds === null)
       return false;
-    this.finger = { id: point.id, x: point.x, y: point.y, seconds, issuedAt };
+    this.finger = {
+      id: point.id,
+      x: point.x,
+      y: point.y,
+      seconds,
+      issuedAt,
+      refusal,
+    };
     return true;
   }
 
@@ -65,7 +75,12 @@ export class RefusedTap {
       seconds !== null &&
       (seconds - finger.seconds) * 1000 < LONG_PRESS_DELAY_MS
     )
-      this.click = { x: finger.x, y: finger.y, issuedAt: finger.issuedAt };
+      this.click = {
+        x: finger.x,
+        y: finger.y,
+        issuedAt: finger.issuedAt,
+        refusal: finger.refusal,
+      };
     return "kept";
   }
 

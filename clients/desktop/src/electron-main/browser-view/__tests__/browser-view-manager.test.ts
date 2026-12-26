@@ -2878,6 +2878,212 @@ describe("BrowserViewManager native tab lifecycle", () => {
     );
   });
 
+  async function openReadyTouchHarness() {
+    const harness = createHarnessWithOptions({ focusGuardWindow: true });
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const frame = {
+      processId: 1,
+      frameToken: "main",
+      isDestroyed: () => false,
+      executeJavaScript: () => Promise.resolve(0),
+    };
+    Object.assign(view, { mainFrame: { ...frame, framesInSubtree: [frame] } });
+    const sendTouch = (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      touchPoints: {
+        readonly id: number;
+        readonly x: number;
+        readonly y: number;
+      }[],
+    ) =>
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        sendsFingerPairs: false,
+        command: {
+          kind: "cdpDispatchTouchEvent",
+          type,
+          touchPoints,
+          modifiers: null,
+          timestamp: performance.now() / 1_000,
+          frameDocument: null,
+        },
+        refusal: noRefusal,
+      });
+    const sentTypes = (): unknown[] =>
+      view.debugger.commands
+        .filter(({ method }) => method === "Input.dispatchTouchEvent")
+        .map(({ params }) => params["type"]);
+    const start = (url: string): void => {
+      view.emit("did-start-navigation", {}, url, false, true, 1, 2);
+    };
+    const ready = (
+      url: string,
+      isSameDocument: boolean,
+      isMainFrame: boolean,
+    ): void => {
+      view.emit(
+        "-ready-to-commit-navigation",
+        {},
+        url,
+        isSameDocument,
+        isMainFrame,
+        1,
+        2,
+      );
+    };
+    const commit = (url: string): void => {
+      view.emit("did-frame-navigate", {}, url, 200, "OK", true, 1, 2);
+    };
+    return { harness, view, sendTouch, sentTypes, start, ready, commit };
+  }
+
+  it("guards top-frame contacts from ready to commit and settles only the current navigation", async () => {
+    const h = await openReadyTouchHarness();
+    const first = { id: 1, x: 12, y: 34 };
+    const second = { id: 2, x: 56, y: 78 };
+
+    h.ready("https://example.com/child", false, false);
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+    h.ready("https://example.com/next#section", true, true);
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+    expect(h.sentTypes()).toEqual([
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+    ]);
+
+    h.start("https://example.com/slow");
+    await expect(h.sendTouch("touchStart", [first])).resolves.toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: true,
+    });
+    await h.sendTouch("touchMove", [{ ...first, x: 13 }]);
+    expect(h.sentTypes()).toEqual([
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchMove",
+    ]);
+    h.ready("https://example.com/slow", false, true);
+    const sentBeforeReady = h.sentTypes();
+    await expect(
+      h.sendTouch("touchStart", [first, second]),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+    });
+    await h.sendTouch("touchEnd", []);
+    await expect(h.sendTouch("touchStart", [first])).resolves.toMatchObject({
+      ok: false,
+      error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+    });
+    h.commit("https://example.com/slow");
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+
+    h.start("https://example.com/a");
+    h.ready("https://example.com/a", false, true);
+    h.start("https://example.com/b");
+    h.ready("https://example.com/b", false, true);
+    h.view.emit(
+      "did-fail-load",
+      {},
+      -3,
+      "aborted",
+      "https://example.com/a",
+      true,
+    );
+    await expect(h.sendTouch("touchStart", [first])).resolves.toMatchObject({
+      ok: false,
+      error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+    });
+    expect(h.sentTypes()).toEqual([
+      ...sentBeforeReady,
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+    ]);
+
+    h.view.emit(
+      "did-fail-provisional-load",
+      {},
+      -105,
+      "name not resolved",
+      "https://example.com/b",
+      true,
+      1,
+      2,
+    );
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+
+    h.start("https://example.com/download");
+    h.harness.emitDownload({
+      webContentsId: h.view.id,
+      downloadId: "download-1",
+      url: "https://example.com/file",
+      filename: "file",
+      mimeType: "application/octet-stream",
+      totalBytes: 1,
+      receivedBytes: 0,
+      state: "progressing",
+      savePath: null,
+      dangerType: null,
+      canCancel: true,
+    });
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+
+    h.start("https://example.com/stopped");
+    h.ready("https://example.com/stopped", false, true);
+    h.view.emit("did-stop-loading");
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+    expect(h.sentTypes()).toEqual([
+      ...sentBeforeReady,
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+    ]);
+  });
+
+  it("keeps the retiring-document stamp through ready and stop while debugger readiness is pending", async () => {
+    const h = await openReadyTouchHarness();
+    h.view.debugger.deferMethod("Page.enable");
+    const dispatch = h.sendTouch("touchStart", [{ id: 1, x: 12, y: 34 }]);
+    await h.view.debugger.until(() =>
+      h.view.debugger.commands.some(({ method }) => method === "Page.enable"),
+    );
+
+    h.start("https://example.com/next");
+    h.ready("https://example.com/next", false, true);
+    h.view.emit("did-stop-loading");
+    h.view.debugger.resolveDeferredMethod("Page.enable", {});
+
+    await expect(dispatch).resolves.toMatchObject({
+      ok: false,
+      error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+    });
+    expect(h.sentTypes()).toEqual([]);
+  });
+
   describe("a finger on a page that answers late", () => {
     afterEach(() => {
       vi.useRealTimers();
