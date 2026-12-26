@@ -100,7 +100,9 @@ interface TaskColumnProbe {
   readonly openSession: () => void;
   readonly failSnapshot: () => void;
   readonly answerSnapshot: (populated: boolean) => void;
-  readonly answerBots: (answer: "rows" | "empty" | "failed") => void;
+  readonly answerBots: (
+    answer: "rows" | "empty" | "failed" | "archived-pending",
+  ) => void;
   readonly setCollapsed: (collapsed: boolean) => void;
   readonly setSidebarWidthPx: (widthPx: number) => void;
   readonly toggleSidebar: () => boolean;
@@ -548,7 +550,24 @@ export function Column(): ReactNode {
         })),
       answerBots: (answer) =>
         SESSION.store.setState((state) => ({
-          chatRecordListAuthoritative: answer !== "failed",
+          chatRecordListAuthoritative:
+            answer !== "failed" && answer !== "archived-pending",
+          ...(answer === "archived-pending"
+            ? {
+                chats: {
+                  allIds: ["task-column-bot"],
+                  byId: {
+                    "task-column-bot": chatProjection("task-column-bot", {
+                      title: "Release helper",
+                      hostId: HOST_ID,
+                      userId: OWNER_ID,
+                      chatKind: "bot",
+                      archivedAt: NOW,
+                    }),
+                  },
+                },
+              }
+            : {}),
           chatRecordListFailed: answer === "failed",
           ...(answer === "rows"
             ? {

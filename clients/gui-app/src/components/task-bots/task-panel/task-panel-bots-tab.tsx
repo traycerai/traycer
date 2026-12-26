@@ -340,7 +340,8 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
     useChatArchiveVisibility(props.epicId) !==
       CHAT_ARCHIVE_VISIBILITY.Unarchived &&
     use(AttentionContext).filter.length === 0;
-  const archived = useArchivedTaskBots(showArchived && !searching);
+  // A known archived title can be the only search result while the active list loads.
+  const archived = useArchivedTaskBots(showArchived);
   const { count, pending, notice } = useBotListPresentation({
     epicId: props.epicId,
     tabId: props.tabId,

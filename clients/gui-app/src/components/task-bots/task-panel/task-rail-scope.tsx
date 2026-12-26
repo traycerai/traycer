@@ -4,6 +4,7 @@ import {
   useEpicChatRecordListAuthoritative,
   useEpicChatRecordListFailed,
   useEpicShown,
+  useEpicSnapshotFetchError,
 } from "@/lib/epic-selectors";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
@@ -22,6 +23,7 @@ import { TaskAttentionScope } from "./task-attention-scope";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import { useAddFolderAction } from "./use-add-folder-action";
 import {
+  type BotListStatus,
   BotListStatusContext,
   TaskBotsSearchingContext,
   TaskRailBotsContext,
@@ -66,6 +68,27 @@ export function TaskRailScope(props: {
   );
 }
 
+function useBotListStatus(
+  hostId: string | null,
+  team: BotListStatus,
+): BotListStatus {
+  const answered = useEpicChatRecordListAuthoritative();
+  const failed = useEpicChatRecordListFailed();
+  const shown = useEpicShown();
+  const snapshotError = useEpicSnapshotFetchError();
+  const legacy = useHostMethodSupport(hostId, "epic.listChatRecords") === false;
+  // Only the snapshot answers for a legacy host. A failed refresh
+  // does not invalidate a snapshot the task has already shown.
+  if (
+    team === "failed" ||
+    (!shown && snapshotError !== null) ||
+    (failed && !legacy)
+  )
+    return "failed";
+  if (!shown || (!answered && !legacy)) return "pending";
+  return team;
+}
+
 export function TaskRailBotsScope(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -82,20 +105,9 @@ export function TaskRailBotsScope(props: {
     epicId,
     first?.opening ? first.chat : undefined,
   );
-  const answered = useEpicChatRecordListAuthoritative();
-  const failed = useEpicChatRecordListFailed();
-  const shown = useEpicShown();
-  const legacy =
-    useHostMethodSupport(handle?.hostId ?? null, "epic.listChatRecords") ===
-    false;
+  const status = useBotListStatus(handle?.hostId ?? null, teammates.status);
   const drafts = useDraftTaskBots(epicId, tabId, bots);
   const rowCount = bots.length + teammates.bots.length + drafts.length;
-  // The task snapshot answers for a legacy host only. Newer hosts send
-  // bot records independently, and a refusal never certifies an empty list.
-  let status = teammates.status;
-  if (failed && !legacy) status = "failed";
-  else if (status !== "failed" && (!shown || (!answered && !legacy)))
-    status = "pending";
   const frontBotId = useFrontBotChatId(tabId);
   const addFolder = useAddFolderAction({
     epicId,

@@ -60,6 +60,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
     "one progress map per fenced ordinal until its fence clears or row changes",
   progress:
     "interview evidence assembled for an outstanding read, a fenced row or a single body reconciliation",
+  keepRequests:
+    "temporary request IDs while a single snapshot preserves reads of unchanged rows",
   overlappingTurns: "temporary deduplication of turns overlapping a range",
   coveredTurns: "temporary coverage check for a single range",
   sources: "temporary index of interview progress sources",

@@ -17,7 +17,9 @@ declare global {
       readonly openSession: () => void;
       readonly failSnapshot: () => void;
       readonly answerSnapshot: (populated: boolean) => void;
-      readonly answerBots: (answer: "rows" | "empty" | "failed") => void;
+      readonly answerBots: (
+        answer: "rows" | "empty" | "failed" | "archived-pending",
+      ) => void;
       readonly setCollapsed: (collapsed: boolean) => void;
       readonly setSidebarWidthPx: (widthPx: number) => void;
       readonly toggleSidebar: () => boolean;
@@ -1765,3 +1767,68 @@ for (const phone of [false, true]) {
     }
   });
 }
+
+for (const answer of ["empty", "rows"] as const) {
+  test(
+    "snapshot failure after the bot list answered " + answer,
+    async ({ page }) => {
+      await page.goto(fixture("task-column") + "?hold");
+      await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+      await page.evaluate((kind) => {
+        window.__taskColumnProbe?.openSession();
+        window.__taskColumnProbe?.answerBots(kind);
+      }, answer);
+      const bots = page.getByTestId("epic-left-panel-section-bots");
+      const heading = bots.getByRole("button", { name: /^Bots/ });
+      const row = bots.getByText("Release helper", { exact: true });
+      await expect(page.getByTestId("artifacts-panel-skeleton")).toBeVisible();
+      await page.evaluate(() => window.__taskColumnProbe?.failSnapshot());
+      const failure = bots.getByText("Couldn’t load all bots.", {
+        exact: true,
+      });
+      await expect(failure).toBeVisible();
+      await expect(bots.locator("[data-slot=skeleton]")).toHaveCount(0);
+      await expect(heading).not.toHaveText(/\d/);
+      if (answer === "rows") await expect(row).toBeVisible();
+      await page.evaluate(() =>
+        window.__taskColumnProbe?.answerSnapshot(false),
+      );
+      await expect(failure).toHaveCount(0);
+      await expect(heading).toContainText(answer === "rows" ? "1" : "0");
+      if (answer === "rows") await expect(row).toBeVisible();
+    },
+  );
+}
+
+test("search finds a known archived bot before the bot list answers", async ({
+  page,
+}) => {
+  await page.goto(fixture("task-column") + "?hold");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(() => {
+    window.__taskColumnProbe?.openSession();
+    window.__taskColumnProbe?.answerBots("archived-pending");
+    window.__taskColumnProbe?.answerSnapshot(false);
+  });
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  await page.getByTestId("task-panel-bots-filter").first().click();
+  await page.getByRole("menuitemcheckbox", { name: "Show archived" }).click();
+  await page.keyboard.press("Escape");
+  await expect(bots.getByText("Release helper", { exact: true })).toBeVisible();
+  const search = bots
+    .getByTestId("task-panel-bots-search-bar")
+    .locator("input");
+  await search.fill("Release helper");
+  const result = bots.getByTestId("task-panel-bots-search-result");
+  await expect(result).toContainText("Release helper");
+  await expect(bots.getByRole("button", { name: /^Bots/ })).not.toHaveText(
+    /\d/,
+  );
+  await search.fill("No such title");
+  await expect(result).toHaveCount(0);
+  await expect(bots.getByText("Loading bots…")).toBeVisible();
+  const empty = bots.getByTestId("task-panel-bots-search-empty");
+  await expect(empty).toHaveCount(0);
+  await page.evaluate(() => window.__taskColumnProbe?.answerBots("empty"));
+  await expect(empty).toBeVisible();
+});

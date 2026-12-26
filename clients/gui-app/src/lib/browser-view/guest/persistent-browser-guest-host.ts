@@ -19,6 +19,7 @@ import type {
   BrowserViewGuestMountRequested,
   BrowserViewGuestReleaseRequested,
   BrowserViewGuestViewportRequested,
+  BrowserViewGuestViewportResult,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { cssEscape } from "@/lib/dom/css-escape";
@@ -75,6 +76,7 @@ export interface BrowserGuestTilePlacement {
     readonly height: number;
     readonly scale: number;
     readonly autoFit: boolean;
+    readonly clipped?: boolean;
     readonly requestId: string | null;
   } | null;
 }
@@ -272,6 +274,10 @@ interface PlacementRecord {
 }
 
 export interface BrowserGuestViewportPresentation extends BrowserViewGuestViewportRequested {
+  readonly heldFit?: {
+    readonly scale: number;
+    readonly clipped: boolean;
+  } | null;
   readonly confirmed: boolean;
 }
 
@@ -296,6 +302,7 @@ interface GuestRecord {
   readonly overlay: HTMLElement;
   viewportRequest: BrowserGuestViewportPresentation | null;
   viewportAcknowledged: boolean;
+  reportedPhoneFit: string | null;
   pendingViewport: {
     readonly resolve: (applied: boolean) => void;
     observer: ResizeObserver | null;
@@ -497,6 +504,34 @@ function notifyViewportListeners(): void {
   for (const listener of viewportListeners) listener();
 }
 
+function setFitHeld(
+  registrationId: string,
+  requestId: string,
+  held: boolean,
+): void {
+  const guest = guests.get(registrationId);
+  const current = guest?.viewportRequest;
+  if (!guest || !current?.phoneFit || current.requestId !== requestId) return;
+  if (held) {
+    const placement = placements.get(registrationId)?.placement;
+    let clipped = true;
+    if (placement?.presented) {
+      const view = placement.viewport;
+      if (!view?.autoFit || view.requestId !== requestId) return;
+      clipped = view.clipped === true;
+    }
+    guest.viewportRequest = {
+      ...current,
+      heldFit: { scale: guest.displayScale, clipped },
+    };
+  } else {
+    if (!current.heldFit) return;
+    guest.viewportRequest = { ...current, heldFit: null };
+    reapplyUnshownPresentation(guest);
+  }
+  notifyViewportListeners();
+}
+
 /** Arm the window-level host; the returned disposer tears it down. */
 export function startPersistentBrowserGuestHost(
   bridge: BrowserViewBridge,
@@ -530,21 +565,19 @@ export function startPersistentBrowserGuestHost(
   });
   const inputHeldSub = bridge.onGuestInputHeld(handleInputHeld);
   const viewportSub = bridge.onGuestViewportRequested((request) => {
+    if ("holdScale" in request) {
+      setFitHeld(request.registrationId, request.requestId, request.holdScale);
+      return;
+    }
     void applyDrawnViewportRequest(request)
       .then((applied) => {
         const guest = guests.get(request.registrationId);
-        const drawn =
-          guest !== undefined && isPresented(guest.wrapper)
-            ? guest.webview.getBoundingClientRect()
-            : null;
-        return bridge.reportGuestViewportResult({
-          requestId: request.requestId,
-          registrationId: request.registrationId,
-          revision: request.revision,
-          applied,
-          squeeze: guest?.displayScale ?? 1,
-          corner: drawn === null ? null : { x: drawn.x, y: drawn.y },
-        });
+        if (guest?.viewportRequest?.requestId === request.requestId)
+          guest.reportedPhoneFit =
+            request.phoneFit && applied ? request.requestId : null;
+        return bridge.reportGuestViewportResult(
+          viewportResult(guest, request, applied),
+        );
       })
       .catch(() => undefined);
   });
@@ -599,6 +632,32 @@ export function setBrowserGuestTilePlacement(
   drawPlacement(applied);
 }
 
+function viewportResult(
+  guest: GuestRecord | undefined,
+  request: BrowserViewGuestViewportRequested,
+  applied: boolean,
+): BrowserViewGuestViewportResult {
+  const drawn =
+    guest !== undefined && isPresented(guest.wrapper)
+      ? guest.webview.getBoundingClientRect()
+      : null;
+  const viewport = placements.get(request.registrationId)?.placement.viewport;
+  return {
+    requestId: request.requestId,
+    registrationId: request.registrationId,
+    revision: request.revision,
+    applied,
+    squeeze: guest?.displayScale ?? 1,
+    corner: drawn === null ? null : { x: drawn.x, y: drawn.y },
+    ...(request.phoneFit && {
+      clipped:
+        drawn !== null &&
+        viewport?.requestId === request.requestId &&
+        viewport.clipped === true,
+    }),
+  };
+}
+
 function drawPlacement(placement: BrowserGuestTilePlacement): void {
   const guest = guests.get(placement.registrationId);
   if (guest === undefined) return;
@@ -612,6 +671,18 @@ function drawPlacement(placement: BrowserGuestTilePlacement): void {
     return;
   applyGuestPresentation(guest, placement);
   observeViewportLayout(guest);
+  // A pane resize can move the phone page and change its scale without
+  // resizing the guest. Keep native mouse targeting on the same drawing.
+  const request = guest.viewportRequest;
+  if (
+    request !== null &&
+    request.requestId === guest.reportedPhoneFit &&
+    request.requestId === placement.viewport?.requestId
+  ) {
+    void running?.bridge
+      .reportGuestViewportResult(viewportResult(guest, request, true))
+      .catch(() => undefined);
+  }
 }
 
 const tileCovers = new Set<Element>();
@@ -716,6 +787,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     overlay,
     viewportRequest: null,
     viewportAcknowledged: false,
+    reportedPhoneFit: null,
     pendingViewport: null,
     displayScale: 1,
     styledWidth: "100%",
@@ -1279,7 +1351,7 @@ function applyGuestViewport(
   // A remote size can arrive while a hidden tile still has its old placement.
   guest.displayScale = placement?.presented
     ? (placement.viewport?.scale ?? 1)
-    : 1;
+    : (request?.heldFit?.scale ?? 1);
   if (dimensions === null) {
     styleGuestGeometry(
       guest,
