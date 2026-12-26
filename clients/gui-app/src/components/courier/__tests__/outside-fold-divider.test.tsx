@@ -12,7 +12,7 @@ const HEAD: OutsideFoldHead = {
   count: 1,
   written: false,
   open: false,
-  sentAt: [],
+  sends: [],
 };
 
 afterEach(cleanup);
