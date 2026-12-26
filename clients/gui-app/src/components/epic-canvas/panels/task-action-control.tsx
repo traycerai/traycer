@@ -157,7 +157,9 @@ function TaskActionTitleButton(props: TaskActionControlProps): ReactNode {
         variant="muted"
         size="icon-sm"
         aria-label={label}
-        aria-haspopup={id === "workerOffice" ? undefined : "dialog"}
+        aria-haspopup={
+          id === "workerOffice" || id === "botsDepth" ? undefined : "dialog"
+        }
         // Not `disabled`, which would keep the name from showing.
         aria-disabled={disabled || undefined}
         data-testid={`task-title-action-${id}`}

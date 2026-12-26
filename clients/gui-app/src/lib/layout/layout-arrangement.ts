@@ -194,6 +194,7 @@ export type StatusBarShownProfiles = Readonly<
 export const TASK_TITLE_ACTION_IDS = [
   "dashboard",
   "workerOffice",
+  "botsDepth",
   "cleanUpWorktrees",
 ] as const;
 
