@@ -10,12 +10,16 @@
  * this exercises the same markdown through the full wired-up component.
  */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
+import { SubagentConversation } from "@/components/chat/segments/subagent-conversation";
+import { ArtifactPathReference } from "@/markdown/components/artifact-path-reference";
+import { TRAYCER_ARTIFACT_PATH_TAG } from "@/markdown/plugins/const";
 import {
   MarkdownLinkContext,
   type MarkdownLinkPolicy,
@@ -25,6 +29,15 @@ afterEach(cleanup);
 
 const EPIC_ID = "4f14b1e2-9c3a-4b7d-8e21-7a2c5d6f9b10";
 const ARTIFACT_PATH = `/Users/tgill/.traycer/epics/${EPIC_ID}/artifacts/md-objects-t2-degraded-strip/screenshots/index.html`;
+const PLAN_PREFIX = `/Users/tgill/.traycer/epics/${EPIC_ID}/artifacts/plan-`;
+
+function artifactButtons(container: HTMLElement): HTMLButtonElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLButtonElement>(
+      '[data-traycer-ref="artifact"]',
+    ),
+  );
+}
 
 function stubPolicy(
   openFileLink: MarkdownLinkPolicy["openFileLink"],
@@ -395,5 +408,279 @@ describe("a bare artifact path in agent-reference markdown", () => {
       ).toEqual([p1, p2]);
       view.unmount();
     }
+  });
+
+  it("keeps markdown-transformed table tails plain until the cell closes", () => {
+    const cases = [
+      {
+        open: `|A|B|\n|--|--|\n|${PLAN_PREFIX}`,
+        closed: `|A|B|\n|--|--|\n|${PLAN_PREFIX}1234|`,
+        path: `${PLAN_PREFIX}1234`,
+      },
+      {
+        open: `|A|B|\n|--|--|\n|${PLAN_PREFIX}`,
+        closed: `|A|B|\n|--|--|\n|${PLAN_PREFIX}1234|next|`,
+        path: `${PLAN_PREFIX}1234`,
+      },
+      {
+        open: `|A|B|C|\n|--|--|--|\n|a|${PLAN_PREFIX}`,
+        closed: `|A|B|C|\n|--|--|--|\n|a|${PLAN_PREFIX}1234|next|`,
+        path: `${PLAN_PREFIX}1234`,
+      },
+      {
+        open: `| File | Description |\n| --- | --- |\n| ${PLAN_PREFIX}`,
+        closed: `| File | Description |\n| --- | --- |\n| ${PLAN_PREFIX}1234 | next |`,
+        path: `${PLAN_PREFIX}1234`,
+      },
+      {
+        open: `A|B\n--|--\n${PLAN_PREFIX}`,
+        closed: `A|B\n--|--\n${PLAN_PREFIX}1234|next`,
+        path: `${PLAN_PREFIX}1234`,
+      },
+      {
+        open: `A|B\n--|--\nfoo|${PLAN_PREFIX}`,
+        closed: `A|B\n--|--\nfoo|${PLAN_PREFIX}1234|`,
+        path: `${PLAN_PREFIX}1234`,
+      },
+    ];
+    for (const sample of cases) {
+      const openFileLink = vi
+        .fn<MarkdownLinkPolicy["openFileLink"]>()
+        .mockReturnValue(true);
+      const policy = stubPolicy(openFileLink);
+      const view = renderWithPolicy(sample.open, policy, true);
+      expect(artifactButtons(view.container)).toHaveLength(0);
+      view.rerender(
+        <MarkdownLinkContext.Provider value={policy}>
+          <AgentReferenceMarkdown
+            isStreaming
+            markdown={sample.closed}
+            proseSize="compact"
+            quotable={false}
+            components={null}
+          />
+        </MarkdownLinkContext.Provider>,
+      );
+      const button = artifactButtons(view.container)[0];
+      expect(button).toBeTruthy();
+      fireEvent.click(button);
+      expect(openFileLink).toHaveBeenCalledWith({
+        path: sample.path,
+        line: null,
+        col: null,
+        isDirectory: false,
+        mustExist: false,
+      });
+      view.unmount();
+    }
+  });
+
+  it("handles transformed entity, emphasis, empty list and quote tails, and div transitions", () => {
+    const entityPath = PLAN_PREFIX.replace("artifacts", "artifac&#116;s");
+    const cases = [
+      {
+        markdown: `See ${entityPath}`,
+        expected: `${PLAN_PREFIX}1234`,
+        settled: `See ${entityPath}1234 `,
+      },
+      {
+        markdown: `**${PLAN_PREFIX}`,
+        expected: `${PLAN_PREFIX}1234`,
+        settled: `**${PLAN_PREFIX}1234**`,
+      },
+      {
+        markdown: `- ${PLAN_PREFIX}1234\n- `,
+        expected: `${PLAN_PREFIX}1234`,
+        settled: null,
+      },
+      {
+        markdown: `> ${PLAN_PREFIX}1234\n> `,
+        expected: `${PLAN_PREFIX}1234`,
+        settled: null,
+      },
+      {
+        markdown: `${PLAN_PREFIX}1234\n<div>${PLAN_PREFIX}`,
+        expected: `${PLAN_PREFIX}1234`,
+        settled: null,
+      },
+    ];
+    for (const sample of cases) {
+      const openFileLink = vi
+        .fn<MarkdownLinkPolicy["openFileLink"]>()
+        .mockReturnValue(true);
+      const view = renderWithPolicy(
+        sample.markdown,
+        stubPolicy(openFileLink),
+        true,
+      );
+      if (sample.settled !== null) {
+        expect(artifactButtons(view.container)).toHaveLength(0);
+        view.rerender(
+          <MarkdownLinkContext.Provider value={stubPolicy(openFileLink)}>
+            <AgentReferenceMarkdown
+              isStreaming
+              markdown={sample.settled}
+              proseSize="compact"
+              quotable={false}
+              components={null}
+            />
+          </MarkdownLinkContext.Provider>,
+        );
+      }
+      const buttons = artifactButtons(view.container);
+      expect(buttons).toHaveLength(1);
+      fireEvent.click(buttons[0]);
+      expect(openFileLink).toHaveBeenLastCalledWith({
+        path: sample.expected,
+        line: null,
+        col: null,
+        isDirectory: false,
+        mustExist: false,
+      });
+      view.unmount();
+    }
+  });
+
+  it("keeps unstable heading path counts stable as the final heading grows", () => {
+    const first = `## ${PLAN_PREFIX}1234\n## ${PLAN_PREFIX}123`;
+    const policy = stubPolicy(vi.fn<MarkdownLinkPolicy["openFileLink"]>());
+    const view = renderWithPolicy(first, policy, true);
+    const counts = [artifactButtons(view.container).length];
+    view.rerender(
+      <MarkdownLinkContext.Provider value={policy}>
+        <AgentReferenceMarkdown
+          isStreaming
+          markdown={`${first}4`}
+          proseSize="compact"
+          quotable={false}
+          components={null}
+        />
+      </MarkdownLinkContext.Provider>,
+    );
+    counts.push(artifactButtons(view.container).length);
+    view.rerender(
+      <MarkdownLinkContext.Provider value={policy}>
+        <AgentReferenceMarkdown
+          isStreaming
+          markdown={`${first}45`}
+          proseSize="compact"
+          quotable={false}
+          components={null}
+        />
+      </MarkdownLinkContext.Provider>,
+    );
+    counts.push(artifactButtons(view.container).length);
+    view.rerender(
+      <MarkdownLinkContext.Provider value={policy}>
+        <AgentReferenceMarkdown
+          isStreaming={false}
+          markdown={`${first}45`}
+          proseSize="compact"
+          quotable={false}
+          components={null}
+        />
+      </MarkdownLinkContext.Provider>,
+    );
+    counts.push(artifactButtons(view.container).length);
+    expect(counts).toEqual([1, 1, 1, 2]);
+  });
+
+  it.each(["", "First "])(
+    "preserves focus and chip identity for settled paragraph %s",
+    (prefix) => {
+      const settled = `${prefix}${PLAN_PREFIX}1234`;
+      const policy = stubPolicy(vi.fn<MarkdownLinkPolicy["openFileLink"]>());
+      const view = renderWithPolicy(
+        `${settled}\n\n${prefix}${PLAN_PREFIX}123`,
+        policy,
+        true,
+      );
+      const chip = artifactButtons(view.container)[0];
+      chip.focus();
+      expect(document.activeElement).toBe(chip);
+      view.rerender(
+        <MarkdownLinkContext.Provider value={policy}>
+          <AgentReferenceMarkdown
+            isStreaming
+            markdown={`${settled}\n\n${prefix}${PLAN_PREFIX}1234`}
+            proseSize="compact"
+            quotable={false}
+            components={null}
+          />
+        </MarkdownLinkContext.Provider>,
+      );
+      expect(document.activeElement).toBe(chip);
+      expect(artifactButtons(view.container)[0]).toBe(chip);
+    },
+  );
+
+  it("does not update a profiled settled artifact chip as streaming tail bytes arrive", () => {
+    const renders: string[] = [];
+    const components = {
+      [TRAYCER_ARTIFACT_PATH_TAG]: (props: Record<string, unknown>) => (
+        <Profiler
+          id={String(props["data-artifact-path"])}
+          onRender={(id) => renders.push(id)}
+        >
+          <ArtifactPathReference {...props} />
+        </Profiler>
+      ),
+    };
+    const settled = `First ${PLAN_PREFIX}1234\n\nDone.\n\n`;
+    const policy = stubPolicy(vi.fn<MarkdownLinkPolicy["openFileLink"]>());
+    const tree = (markdown: string) => (
+      <MarkdownLinkContext.Provider value={policy}>
+        <AgentReferenceMarkdown
+          isStreaming
+          markdown={markdown}
+          proseSize="compact"
+          quotable={false}
+          components={components}
+        />
+      </MarkdownLinkContext.Provider>
+    );
+    const view = render(tree(`${settled}Second `));
+    renders.length = 0;
+    for (const tail of [
+      PLAN_PREFIX,
+      `${PLAN_PREFIX}a`,
+      `${PLAN_PREFIX}ab`,
+      `${PLAN_PREFIX}abc`,
+      `${PLAN_PREFIX}abcd`,
+      "a.",
+    ]) {
+      view.rerender(tree(`${settled}Second ${tail}`));
+    }
+    expect(renders.filter((id) => id === `${PLAN_PREFIX}1234`)).toHaveLength(0);
+  });
+
+  it("promotes a subagent artifact tail when the child finishes", () => {
+    const openFileLink = vi
+      .fn<MarkdownLinkPolicy["openFileLink"]>()
+      .mockReturnValue(true);
+    const entry = {
+      id: "text",
+      kind: "text" as const,
+      markdown: `Read ${PLAN_PREFIX}1234`,
+      isStreaming: true,
+    };
+    const tree = (isStreaming: boolean) => (
+      <MarkdownLinkContext.Provider value={stubPolicy(openFileLink)}>
+        <SubagentConversation isStreaming={isStreaming} entries={[entry]} />
+      </MarkdownLinkContext.Provider>
+    );
+    const view = render(tree(true));
+    expect(artifactButtons(view.container)).toHaveLength(0);
+    view.rerender(tree(false));
+    const button = artifactButtons(view.container)[0];
+    expect(button).toBeTruthy();
+    fireEvent.click(button);
+    expect(openFileLink).toHaveBeenCalledWith({
+      path: `${PLAN_PREFIX}1234`,
+      line: null,
+      col: null,
+      isDirectory: false,
+      mustExist: false,
+    });
   });
 });

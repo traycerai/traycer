@@ -1,5 +1,6 @@
 import type { Element, Root, Text } from "hast";
 import { SKIP, visit } from "unist-util-visit";
+import type { VFile } from "vfile";
 import { artifactEpicIdFromLinkPath } from "../links/artifact-link-path";
 import { classifyHref } from "../links/classify-href";
 import { extractTextContent } from "./hast-utils";
@@ -7,55 +8,219 @@ import { TRAYCER_ARTIFACT_PATH_TAG } from "./const";
 
 export type TrailingArtifactPathKind = "bare" | "code";
 
-const STRUCTURAL_WHITESPACE_PARENTS: ReadonlySet<string> = new Set([
-  "blockquote",
-  "details",
-  "div",
-  "ol",
-  "section",
-  "table",
-  "tbody",
-  "tfoot",
-  "thead",
-  "tr",
-  "ul",
+/**
+ * Relationship between the raw streaming Markdown tail and the final block's
+ * `remend`-repaired source (`block.raw`). `null` means the final block is
+ * already terminated at the source tail (for example by trailing whitespace,
+ * an open fenced code block, or stripped trailing characters).
+ */
+export interface StreamingTailCarry {
+  /** Synthetic closing delimiter characters appended by `remend` at `block.raw` end. */
+  readonly syntheticCount: number;
+  /** Full width of the unclosed delimiter run at `block.raw` end when `syntheticCount > 0`. */
+  readonly closingRun: number;
+}
+
+const VOID_VISIBLE_TAGS: ReadonlySet<string> = new Set([
+  "br",
+  "hr",
+  "img",
+  "input",
 ]);
+
+type TrailingLeafScan =
+  | {
+      readonly kind: "artifact";
+      readonly element: Element;
+      readonly pathKind: TrailingArtifactPathKind;
+    }
+  | { readonly kind: "other" }
+  | { readonly kind: "empty" };
+
+type TrailingPositionBookkeeping = {
+  readonly origins: WeakMap<Element, TrailingArtifactPathKind>;
+  readonly endOffsets: WeakMap<Element, number>;
+};
+
+export function computeStreamingTailCarry(
+  rawMarkdown: string,
+  blockRaw: string,
+): StreamingTailCarry | null {
+  if (rawMarkdown.length === 0 || blockRaw.length === 0) return null;
+  const hasTrailingWhitespace = /[\t\r\n ]$/u.test(rawMarkdown);
+  const trimmedRaw =
+    rawMarkdown.endsWith(" ") && !rawMarkdown.endsWith("  ")
+      ? rawMarkdown.slice(0, -1)
+      : rawMarkdown;
+  const rawLine = trimmedRaw.slice(trimmedRaw.lastIndexOf("\n") + 1);
+  const blockLine = blockRaw.slice(blockRaw.lastIndexOf("\n") + 1);
+  const { rawIndex, blockIndex } = alignRemendTailLine(rawLine, blockLine);
+
+  // `remend` stripped trailing unclosed markup (such as `<div`) that already
+  // followed the final token in `rawMarkdown`, terminating any path before it.
+  if (rawIndex < rawLine.length) {
+    if (blockIndex === blockLine.length || hasTrailingWhitespace) return null;
+    return { syntheticCount: 0, closingRun: 0 };
+  }
+
+  const syntheticCount = blockLine.length - blockIndex;
+  if (syntheticCount === 0) {
+    return hasTrailingWhitespace ? null : { syntheticCount: 0, closingRun: 0 };
+  }
+  return {
+    syntheticCount,
+    closingRun: closingDelimiterRunWidth(blockLine, blockIndex),
+  };
+}
+
+function alignRemendTailLine(
+  rawLine: string,
+  blockLine: string,
+): { readonly rawIndex: number; readonly blockIndex: number } {
+  let rawIndex = 0;
+  let blockIndex = 0;
+  while (rawIndex < rawLine.length && blockIndex < blockLine.length) {
+    if (rawLine[rawIndex] === blockLine[blockIndex]) {
+      rawIndex += 1;
+      blockIndex += 1;
+    } else if (
+      blockLine[blockIndex] === "\\" &&
+      blockLine[blockIndex + 1] === rawLine[rawIndex]
+    ) {
+      blockIndex += 2;
+      rawIndex += 1;
+    } else {
+      break;
+    }
+  }
+  return { rawIndex, blockIndex };
+}
+
+function closingDelimiterRunWidth(
+  blockLine: string,
+  syntheticStart: number,
+): number {
+  const firstSynthetic = blockLine[syntheticStart];
+  let runStart = syntheticStart;
+  while (
+    runStart > 0 &&
+    blockLine[runStart - 1] === firstSynthetic &&
+    !isEscapedAt(blockLine, runStart - 1)
+  ) {
+    runStart -= 1;
+  }
+  return blockLine.length - runStart;
+}
+
+function isEscapedAt(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (
+    let cursor = index - 1;
+    cursor >= 0 && text[cursor] === "\\";
+    cursor -= 1
+  ) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
 
 /** Claim whole artifact paths before the UUID pass can chip their task id. */
 export function rehypeTraycerArtifactReferences() {
   return (tree: Root) => {
-    const trailingOrigins = new WeakMap<Element, TrailingArtifactPathKind>();
-    visit(tree, (node, index, parent) => {
-      if (node.type === "element") {
-        if (node.tagName === "pre" || node.tagName.startsWith("traycer-")) {
-          return SKIP;
-        }
-        if (node.tagName === "a" || node.tagName === "code") {
-          claimElementArtifactReference(node, trailingOrigins);
-          return SKIP;
-        }
-      }
-      if (node.type !== "text" || parent === undefined || index === undefined)
-        return;
-      const parts = splitArtifactPaths(node.value, trailingOrigins);
-      if (parts === null) return;
-      parent.children.splice(index, 1, ...parts);
-      return index + parts.length;
-    });
-    const trailing = findTrailingArtifactReference(tree, trailingOrigins);
-    if (trailing !== null) {
-      trailing.element.properties["data-trailing-path"] = trailing.kind;
-      trailing.element.properties["data-trailing-block"] =
-        trailingBlockSignature(tree);
-    }
+    transformArtifactReferences(tree, null, undefined);
   };
+}
+
+/**
+ * Final-block streaming variant of {@link rehypeTraycerArtifactReferences}:
+ * marks an unfinished trailing bare or inline-code artifact path with
+ * `data-open-tail` from its source offset in `file`.
+ */
+export function rehypeStreamingTailTraycerArtifactReferences(options: {
+  readonly tailCarry: StreamingTailCarry;
+}) {
+  const { tailCarry } = options;
+  return (tree: Root, file: VFile) => {
+    const blockSource = typeof file.value === "string" ? file.value : "";
+    transformArtifactReferences(tree, blockSource, tailCarry);
+  };
+}
+
+function transformArtifactReferences(
+  tree: Root,
+  blockSource: string | null,
+  tailCarry: StreamingTailCarry | undefined,
+): void {
+  const bookkeeping: TrailingPositionBookkeeping | null =
+    tailCarry === undefined
+      ? null
+      : {
+          origins: new WeakMap<Element, TrailingArtifactPathKind>(),
+          endOffsets: new WeakMap<Element, number>(),
+        };
+
+  visit(tree, (node, index, parent) => {
+    if (node.type === "element") {
+      if (node.tagName === "pre" || node.tagName.startsWith("traycer-")) {
+        return SKIP;
+      }
+      if (node.tagName === "a" || node.tagName === "code") {
+        claimElementArtifactReference(node, bookkeeping);
+        return SKIP;
+      }
+    }
+    if (node.type !== "text" || parent === undefined || index === undefined)
+      return;
+    const parts = splitArtifactPaths(
+      node.value,
+      node.position?.end.offset,
+      bookkeeping,
+    );
+    if (parts === null) return;
+    parent.children.splice(index, 1, ...parts);
+    return index + parts.length;
+  });
+
+  if (tailCarry === undefined || bookkeeping === null || blockSource === null) {
+    return;
+  }
+  const trailing = scanTrailingArtifactLeaf(tree, bookkeeping.origins);
+  if (trailing.kind !== "artifact") return;
+  const endOffset = bookkeeping.endOffsets.get(trailing.element);
+  if (
+    endOffset !== undefined &&
+    isOpenAtBlockTail(
+      trailing.pathKind,
+      endOffset,
+      blockSource.length,
+      tailCarry,
+    )
+  ) {
+    trailing.element.properties["data-open-tail"] = trailing.pathKind;
+  }
+}
+
+function isOpenAtBlockTail(
+  kind: TrailingArtifactPathKind,
+  endOffset: number,
+  blockLength: number,
+  tailCarry: StreamingTailCarry,
+): boolean {
+  if (kind === "code") {
+    return (
+      tailCarry.syntheticCount > 0 &&
+      endOffset > blockLength - tailCarry.syntheticCount
+    );
+  }
+  return endOffset >= blockLength - tailCarry.closingRun;
 }
 
 function claimElementArtifactReference(
   node: Element,
-  trailingOrigins: WeakMap<Element, TrailingArtifactPathKind>,
+  bookkeeping: TrailingPositionBookkeeping | null,
 ): void {
   const originTag = node.tagName;
+  const endOffset = node.position?.end.offset;
   const raw =
     originTag === "a"
       ? node.properties.href
@@ -66,8 +231,9 @@ function claimElementArtifactReference(
   node.tagName = reference.tagName;
   node.properties = reference.properties;
   node.children = reference.children;
-  if (originTag === "code") {
-    trailingOrigins.set(node, "code");
+  if (bookkeeping !== null && originTag === "code" && endOffset !== undefined) {
+    bookkeeping.origins.set(node, "code");
+    bookkeeping.endOffsets.set(node, endOffset);
   }
 }
 
@@ -90,10 +256,12 @@ function artifactReference(raw: string, label: string): Element | null {
 
 function splitArtifactPaths(
   value: string,
-  trailingOrigins: WeakMap<Element, TrailingArtifactPathKind>,
+  nodeEndOffset: number | undefined,
+  bookkeeping: TrailingPositionBookkeeping | null,
 ): Array<Text | Element> | null {
   const parts: Array<Text | Element> = [];
   let cursor = 0;
+  let lastReference: Element | null = null;
   // Bare prose paths cannot contain whitespace; links and inline code above
   // preserve spaces. Leave sentence punctuation outside the reference.
   for (const match of value.matchAll(/[^\s<>"'`]+/gu)) {
@@ -101,7 +269,7 @@ function splitArtifactPaths(
     const raw = token.replace(/^[([{]+/u, "").replace(/[.,;!?)\]}]+$/u, "");
     const reference = artifactReference(raw, raw);
     if (reference === null) continue;
-    trailingOrigins.set(reference, "bare");
+    lastReference = reference;
     const start = match.index + token.indexOf(raw);
     if (start > cursor)
       parts.push({ type: "text", value: value.slice(cursor, start) });
@@ -109,33 +277,39 @@ function splitArtifactPaths(
     cursor = start + raw.length;
   }
   if (parts.length === 0) return null;
-  if (cursor < value.length)
-    parts.push({ type: "text", value: value.slice(cursor) });
+  const remainder = value.slice(cursor);
+  if (remainder.length > 0) {
+    parts.push({ type: "text", value: remainder });
+  }
+  if (
+    bookkeeping !== null &&
+    lastReference !== null &&
+    nodeEndOffset !== undefined &&
+    (remainder.length === 0 || /^\.+$/u.test(remainder))
+  ) {
+    bookkeeping.origins.set(lastReference, "bare");
+    bookkeeping.endOffsets.set(lastReference, nodeEndOffset);
+  }
 
   return parts;
 }
 
 /**
- * Finds the single `<traycer-artifact-path>` sitting at the deepest trailing
- * leaf of the block (with only closing table/list/paragraph structure, or a
- * lone trailing `.` that may still grow into a file extension while streaming,
- * after it). Every earlier reference in the block is already terminated.
+ * Walks backward from the end of the block, skipping every node or wrapper
+ * that shows no visible text (empty GFM-padded table cells, empty list items
+ * or blockquotes, inter-tag whitespace, empty spans), and checks whether the
+ * last visible leaf is a bare or inline-code `<traycer-artifact-path>` (with
+ * an optional trailing `.` that may still grow into a file extension).
  */
-function findTrailingArtifactReference(
+function scanTrailingArtifactLeaf(
   parent: Root | Element,
   trailingOrigins: WeakMap<Element, TrailingArtifactPathKind>,
-): {
-  readonly element: Element;
-  readonly kind: TrailingArtifactPathKind;
-} | null {
-  const ignoresInterTagWhitespace =
-    parent.type === "root" || STRUCTURAL_WHITESPACE_PARENTS.has(parent.tagName);
+): TrailingLeafScan {
   for (let index = parent.children.length - 1; index >= 0; index -= 1) {
     const child = parent.children[index];
     if (child.type === "comment") continue;
     if (child.type === "text") {
-      if (child.value.length === 0) continue;
-      if (ignoresInterTagWhitespace && /^\s+$/u.test(child.value)) continue;
+      if (/^\s*$/u.test(child.value)) continue;
       if (/^\.+$/u.test(child.value) && index > 0) {
         const previous = parent.children[index - 1];
         if (
@@ -143,31 +317,31 @@ function findTrailingArtifactReference(
           previous.tagName === TRAYCER_ARTIFACT_PATH_TAG &&
           trailingOrigins.get(previous) === "bare"
         ) {
-          return { element: previous, kind: "bare" };
+          return { kind: "artifact", element: previous, pathKind: "bare" };
         }
       }
-      return null;
+      return { kind: "other" };
     }
-    if (child.type !== "element") return null;
-    if (child.tagName === TRAYCER_ARTIFACT_PATH_TAG) {
-      const kind = trailingOrigins.get(child);
-      return kind === undefined ? null : { element: child, kind };
-    }
-    return findTrailingArtifactReference(child, trailingOrigins);
+    if (child.type !== "element") continue;
+    const elementResult = scanTrailingElement(child, trailingOrigins);
+    if (elementResult.kind === "empty") continue;
+    return elementResult;
   }
-  return null;
+  return { kind: "empty" };
 }
 
-function trailingBlockSignature(tree: Root): string {
-  const elements = tree.children.filter(
-    (child): child is Element => child.type === "element",
-  );
-  const rootTags = elements.map((child) => child.tagName).join(",");
-  const input = `${rootTags}:${extractTextContent(elements)}`;
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < input.length; index += 1) {
-    hash ^= input.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
+function scanTrailingElement(
+  element: Element,
+  trailingOrigins: WeakMap<Element, TrailingArtifactPathKind>,
+): TrailingLeafScan {
+  if (element.tagName === TRAYCER_ARTIFACT_PATH_TAG) {
+    const pathKind = trailingOrigins.get(element);
+    return pathKind === undefined
+      ? { kind: "other" }
+      : { kind: "artifact", element, pathKind };
   }
-  return (hash >>> 0).toString(16);
+  if (VOID_VISIBLE_TAGS.has(element.tagName)) {
+    return { kind: "other" };
+  }
+  return scanTrailingArtifactLeaf(element, trailingOrigins);
 }
