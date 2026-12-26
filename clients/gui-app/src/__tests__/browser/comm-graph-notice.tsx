@@ -41,7 +41,8 @@ import "@/index.css";
  * `?view=mission-control` puts the office in that view, and `?messages` gives
  * the two agents messages to read, the newest a long one, and `?long-names`
  * gives the two names too long for a narrow row. A button outside the
- * tile takes Bot a off the canvas, the task keeping it.
+ * tile takes Bot a off the canvas, the task keeping it; two more take the
+ * position to before Bot a was there and back; and a text box is there.
  *
  * It also shows the camera the canvas last asked to keep, and which directions
  * the desktop shell would leave to the content at the last wheel.
@@ -139,6 +140,7 @@ function NoticeOnCanvas(): ReactNode {
   const [camera, setCamera] = useState<CommGraphTileCamera | null>(null);
   const [swipe, setSwipe] = useState("");
   const [hasLeft, setHasLeft] = useState(false);
+  const [isBefore, setIsBefore] = useState(false);
   const held = heldFeedOf({
     events: numberedMessages(1, 8),
     older: "more",
@@ -151,13 +153,14 @@ function NoticeOnCanvas(): ReactNode {
     tileInstanceId: "comm-graph-notice-tile",
     agents: hasLeft ? AGENTS.filter(({ id }) => id !== "a") : AGENTS,
     epicAgents: AGENTS,
-    agentIds: AGENT_IDS,
+    // Before Bot a was there, it is not shown and has sent nothing.
+    agentIds: isBefore ? new Set(["b"]) : AGENT_IDS,
     placedEvents: MESSAGES,
-    asOfEvents: MESSAGES,
-    events: MESSAGES,
+    asOfEvents: isBefore ? [] : MESSAGES,
+    events: isBefore ? [] : MESSAGES,
     hosts: [],
     initialHistoryCaughtUp: true,
-    position: null,
+    position: isBefore ? { timestamp: 0, hostId: HOST_ID, id: 0 } : null,
     playing: false,
     pulse: null,
     pulseKey: null,
@@ -211,6 +214,13 @@ function NoticeOnCanvas(): ReactNode {
       <button type="button" onClick={() => setHasLeft(true)}>
         Take Bot a off the canvas
       </button>
+      <button type="button" onClick={() => setIsBefore(true)}>
+        Go to before Bot a
+      </button>
+      <button type="button" onClick={() => setIsBefore(false)}>
+        Return to live
+      </button>
+      <input aria-label="Outside the tile" />
       <output aria-label="Retries">{retries}</output>
       <output aria-label="Camera">{JSON.stringify(camera)}</output>
       <output aria-label="Swipe ownership">{swipe}</output>

@@ -1,0 +1,35 @@
+/** The control of either canvas that is always there. */
+const PRESSED_VIEW_MODE = '[data-comm-graph-view-modes] [aria-pressed="true"]';
+const CLOSE_BUTTON = "[data-comm-graph-panel-close]";
+
+export function isHidden(element: Element): boolean {
+  const { display, visibility } = getComputedStyle(element);
+  return display === "none" || visibility === "hidden";
+}
+
+/** The tile of the graph on whose canvas or in whose notice `element` stands. */
+export function graphTileOf(element: Element): Element | null {
+  return element.closest("[data-comm-graph-frame]")?.parentElement ?? null;
+}
+
+/**
+ * Focuses the first control of a graph's tile that is there and in view: one of
+ * `preferred`, or else the pressed view mode, or, where a detail panel covers
+ * that, the panel's Close.
+ */
+export function focusInGraph(
+  tile: Element | null,
+  preferred: ReadonlyArray<Element | null>,
+): void {
+  if (tile === null) return;
+  const next = [
+    ...preferred,
+    tile.querySelector(PRESSED_VIEW_MODE),
+    tile.querySelector(CLOSE_BUTTON),
+  ].find(
+    (control) => control !== null && control.isConnected && !isHidden(control),
+  );
+  if (next instanceof HTMLElement || next instanceof SVGElement) {
+    next.focus({ preventScroll: true });
+  }
+}

@@ -58,6 +58,7 @@ import {
   commGraphPairRows,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
+import { useCommGraphDetail } from "@/components/epic-canvas/comm-graph/use-comm-graph-detail";
 import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import type {
@@ -346,11 +347,6 @@ interface ScreenSize {
 
 /** The label tones the scene emits, named once for the colour lookup. */
 type OfficeLabelTone = Extract<OfficeDrawable, { kind: "label" }>["tone"];
-
-/** Which detail surface the floor has open, if any. */
-type OfficeSelectedDetail =
-  | { readonly kind: "agent"; readonly agentId: string }
-  | { readonly kind: "pair"; readonly edgeId: string };
 
 /**
  * The open hover card's subject and geometry.
@@ -2827,19 +2823,14 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   // reframe over the framing the user set. `takePendingView` flushes this same
   // captured patch, so the debounce and a mode switch agree on the value.
   const pendingPatchRef = useRef<CommGraphTileCamera | null>(null);
-  // ONE detail surface at a time, the same rule the node graph follows:
-  // opening a character replaces an open thread and vice versa, so the floor
-  // never has two competing explanations beside it.
-  const [selectedDetail, setSelectedDetail] =
-    useState<OfficeSelectedDetail | null>(null);
-  const shownDetail = selectedDetail;
-  const selectedAgentId =
-    shownDetail?.kind === "agent" ? shownDetail.agentId : null;
-  const selectedEdgeId =
-    shownDetail?.kind === "pair" ? shownDetail.edgeId : null;
-  const setSelectedAgentId = useCallback((agentId: string | null) => {
-    setSelectedDetail(agentId === null ? null : { kind: "agent", agentId });
-  }, []);
+  const { closeDetail, detail, pressDetail, showDetail } =
+    useCommGraphDetail(containerRef);
+  const selectedAgentId = detail?.kind === "agent" ? detail.agentId : null;
+  const selectedEdgeId = detail?.kind === "pair" ? detail.edgeId : null;
+  const handleSelectAgent = useCallback(
+    (agentId: string) => pressDetail({ kind: "agent", agentId }),
+    [pressDetail],
+  );
   // What the pointer is over, in container-relative screen pixels. State
   // rather than a ref because the card is React, and it only moves when the
   // hover target changes - not every frame.
@@ -4216,7 +4207,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       if (scene === null) return;
       const edgeId = envelopeEdgeFor(runtime, scene, point);
       if (edgeId !== null) {
-        setSelectedDetail({ kind: "pair", edgeId });
+        pressDetail({ kind: "pair", edgeId });
         return;
       }
       // Answered from the last PAINTED frame, like the hover and the envelope
@@ -4226,9 +4217,16 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       const agentId = runtime.hasDrawnFrame()
         ? (hitRegionFor(runtime.getHitRegions(), point)?.agentId ?? null)
         : scene.hitTest(point);
-      if (agentId !== null) setSelectedAgentId(agentId);
+      if (agentId !== null) handleSelectAgent(agentId);
     },
-    [peekScene, persistView, runtime, setSelectedAgentId, toSpritePoint],
+    [
+      handleSelectAgent,
+      peekScene,
+      persistView,
+      pressDetail,
+      runtime,
+      toSpritePoint,
+    ],
   );
 
   // A cancelled gesture is not a click: the browser took the pointer (a touch
@@ -4465,7 +4463,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
             const scene = runtime.getScene();
             // Selecting is half the answer: the panel is where a match stops
             // being a name on a floor and becomes something you can read.
-            setSelectedAgentId(agentId);
+            showDetail({ kind: "agent", agentId });
             if (scene === null) return;
             const bounds = seatBoundsFor(scene, new Set([agentId]));
             const viewport = runtime.getViewport();
@@ -4482,12 +4480,11 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           },
         },
       }),
-    [runtime, setSelectedAgentId, tileInstanceId],
+    [runtime, showDetail, tileInstanceId],
   );
   useRegisterTileFindAdapter(findAdapter);
 
   const openAgentById = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
-  const closePanel = useCallback(() => setSelectedDetail(null), []);
 
   return (
     <div className="relative flex h-full min-h-0 w-full min-w-0 [container:comm-graph-tile/inline-size]">
@@ -4558,7 +4555,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
                   whereabouts={hoverCard.whereabouts}
                 />
               }
-              onSelect={setSelectedAgentId}
+              onSelect={handleSelectAgent}
               onLeave={clearHover}
             />
           )}
@@ -4575,7 +4572,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
                   type="button"
                   data-testid={`comm-graph-office-agent-${agent.id}`}
                   aria-label={`Open ${agent.name}`}
-                  onClick={() => setSelectedAgentId(agent.id)}
+                  onClick={() => handleSelectAgent(agent.id)}
                 >
                   {agent.name}
                 </button>
@@ -4650,7 +4647,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           canJumpToCreated={canJumpToCreated}
           onJumpToCreated={onJumpToCreated}
           onOpenAgentId={openAgentById}
-          onClose={closePanel}
+          onClose={closeDetail}
         />
       )}
       <CommGraphAgentDetailSurface
@@ -4669,7 +4666,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         canJumpToCreated={canJumpToCreated}
         onJumpToCreated={onJumpToCreated}
         onOpenAgent={onOpenAgent}
-        onClose={closePanel}
+        onClose={closeDetail}
       />
     </div>
   );

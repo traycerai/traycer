@@ -215,6 +215,41 @@ async function openPanel(page: Page, mode: Tile["mode"]): Promise<void> {
   await expect(panel(page)).toBeVisible();
 }
 
+/**
+ * Moves the pointer over the floor until a character there is under it, which
+ * the floor shows by its cursor.
+ */
+async function pointAtAnAgentOnTheFloor(
+  page: Page,
+  floor: Locator,
+): Promise<void> {
+  const box = await boxOf(floor);
+  // Outward from the middle, where the fitted floor has its characters.
+  const points: { x: number; y: number }[] = [];
+  for (let y = box.y + 8; y < box.y + box.height; y += 8) {
+    for (let x = box.x + 8; x < box.x + box.width; x += 12) {
+      points.push({ x, y });
+    }
+  }
+  const fromMiddle = (at: { x: number; y: number }): number =>
+    Math.hypot(at.x - box.x - box.width / 2, at.y - box.y - box.height / 2);
+  points.sort((a, b) => fromMiddle(a) - fromMiddle(b));
+  for (const { x, y } of points) {
+    await page.mouse.move(x, y);
+    // A move is handled with the next frame.
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(done)),
+    );
+    // Read from the floor itself: a character under the pointer has the
+    // trigger of its hover card laid over it.
+    const found = await floor.evaluate(
+      (element) => element.style.cursor === "pointer",
+    );
+    if (found) return;
+  }
+  throw new Error("no character on the floor");
+}
+
 async function closePanel(page: Page): Promise<void> {
   await tabTo(page, closeButton(page));
   await page.keyboard.press("Enter");
@@ -1084,6 +1119,57 @@ test.describe("the focus as a panel opens and closes", () => {
     await expect(
       page.getByRole("tooltip", { name: "Close details" }),
     ).toHaveCount(0);
+  });
+});
+
+test.describe("the focus as a panel that went with its agent is closed", () => {
+  for (const mode of ["office", "graph"] as const) {
+    test(`goes to the ${mode}'s view toggle, not to where the person was as the panel came back`, async ({
+      page,
+    }) => {
+      await openTile(page, { mode, width: 600, height: 500, font: 16 });
+      await openPanel(page, mode);
+      // Pressed by no pointer, so that the focus stays where it is.
+      const press = (name: string): Promise<void> =>
+        page.getByRole("button", { name }).dispatchEvent("click");
+      const outside = page.getByRole("textbox", { name: "Outside the tile" });
+
+      await press("Go to before Bot a");
+      await expect(panel(page)).toHaveCount(0);
+      await outside.click();
+      await press("Return to live");
+      await expect(panel(page)).toBeVisible();
+      await expect(outside).toBeFocused();
+
+      await closePanel(page);
+
+      await expect(modeButton(page, mode)).toBeFocused();
+    });
+  }
+
+  // The hover card's trigger lies over the character and takes the press, and
+  // is gone by the time the panel closes.
+  test("goes to the view toggle from a character pressed on the office floor", async ({
+    page,
+  }) => {
+    await openTile(page, { mode: "office", width: 600, height: 500, font: 16 });
+    await pointAtAnAgentOnTheFloor(
+      page,
+      page.getByRole("img", {
+        name: "Office view of the communication graph",
+      }),
+    );
+    await expect(
+      page.locator('[data-slot="hover-card-content"]'),
+    ).toBeVisible();
+    await page.mouse.down();
+    await page.mouse.up();
+    await expect(panel(page)).toBeVisible();
+
+    await closeButton(page).click();
+
+    await expect(panel(page)).toHaveCount(0);
+    await expect(modeButton(page, "office")).toBeFocused();
   });
 });
 

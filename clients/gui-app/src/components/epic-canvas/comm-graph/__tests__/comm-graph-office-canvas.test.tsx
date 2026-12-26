@@ -155,6 +155,7 @@ import type {
   CommGraphTileViewState,
 } from "@/stores/epics/canvas/types";
 import type { TileFindAdapter } from "@/stores/tile-find";
+import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
 import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeStaticLayer } from "@/components/epic-canvas/comm-graph/office/office-static-layer";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
@@ -976,6 +977,46 @@ describe("CommGraphOfficeCanvas", () => {
     });
 
     expect(screen.getByTestId("comm-graph-agent-panel")).toBeDefined();
+  });
+
+  it("returns the focus to the view toggle from a panel that Find opened", async () => {
+    render(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id, REVIEWER.id]), STATIC_OFFICE, {
+          modeToggle: (
+            <CommGraphViewModeToggle
+              mode="office"
+              onModeChange={vi.fn()}
+              className={undefined}
+            />
+          ),
+        }),
+      ),
+    );
+    setIntersecting(true);
+    // Elsewhere on the canvas as Find shows its match, pressing nothing.
+    const floor = screen.getByRole("img", {
+      name: "Office view of the communication graph",
+    });
+    act(() => floor.focus());
+    await act(async () => {
+      await latestFindAdapter().search({
+        requestId: 6,
+        query: "e",
+        matchCase: false,
+      });
+      await latestFindAdapter().next();
+    });
+    expect(document.activeElement).toBe(floor);
+
+    const close = screen.getByRole("button", { name: "Close details" });
+    act(() => close.focus());
+    fireEvent.click(close);
+
+    expect(screen.queryByTestId("comm-graph-agent-panel")).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByTestId("comm-graph-mode-office"),
+    );
   });
 
   it("opens the pair thread when an envelope in flight is clicked", () => {

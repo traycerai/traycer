@@ -309,6 +309,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
             >
               <Button
                 ref={closeRef}
+                data-comm-graph-panel-close=""
                 type="button"
                 size="icon-xs"
                 variant="muted"
