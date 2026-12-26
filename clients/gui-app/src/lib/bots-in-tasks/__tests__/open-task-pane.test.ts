@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import {
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
@@ -105,24 +109,16 @@ describe("opening a chat with a tab that names no owner and another owner's tab 
   };
 
   it.each([
-    {
-      opens: "its tab that names no owner, where that is the one found first",
-      openTheirs: openInSidePane,
-      opened: { instanceId: THREAD.instanceId },
-      asCopy: false,
-    },
-    {
-      opens: "its copy, where the other owner's is the one found first",
-      openTheirs: openInBotsPane,
-      opened: { type: "published-chat", ownerUserId: "me" },
-      asCopy: true,
-    },
-  ])("opens $opens", ({ openTheirs, opened, asCopy }) => {
+    { first: "the tab that names no owner", openTheirs: openInSidePane },
+    { first: "the other owner's tab", openTheirs: openInBotsPane },
+  ])("opens its copy, with $first found first", ({ openTheirs }) => {
+    warmEpic(TASK_ID, []);
+    onTestFinished(coolAllEpics);
     const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
     openInSidePane(TASK_ID, THREAD);
     openTheirs(TASK_ID, THEIRS);
 
-    expect(taskChatOpensPublishedCopy(MINE)).toBe(asCopy);
+    expect(taskChatOpensPublishedCopy(MINE)).toBe(true);
     openInSidePane(TASK_ID, taskChatTileRef(MINE));
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
@@ -130,7 +126,10 @@ describe("opening a chat with a tab that names no owner and another owner's tab 
       throw new Error("expected the task's canvas");
     const front =
       findPaneById(canvas.root, canvas.activePaneId)?.activeTabId ?? "";
-    expect(canvas.tilesByInstanceId[front]).toMatchObject(opened);
+    expect(canvas.tilesByInstanceId[front]).toMatchObject({
+      type: "published-chat",
+      ownerUserId: "me",
+    });
     expect(canvas.tilesByInstanceId[THEIRS.instanceId]).toEqual(THEIRS);
   });
 });

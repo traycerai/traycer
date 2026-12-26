@@ -44,7 +44,7 @@ function signIn(userId: string): void {
 /** The copy the owner's computer keeps, read while Traycer cloud holds none. */
 function readReplica(): void {
   mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-  mockUseChatReplicaRead.mockReturnValue(replicaOk());
+  mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
 }
 
 function mountTile(): void {

@@ -123,7 +123,6 @@ import {
   TILE_NOT_PLACED,
   type PlacedCanvas,
   type TilePlacement,
-  findAddressTile,
   findPaneTabForRef,
   findPaneTabForRefExcept,
   promotePreview,
@@ -172,7 +171,6 @@ import {
   isChatOpeningTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
-  isPublishedChatTileRef,
   makeOpenableNodeRef,
   type ChatTabTileRef,
   type EdgeDropPosition,
@@ -1692,27 +1690,6 @@ function secondaryTilesAfterReplace(
       transient: held.transient && !wasOpen,
     },
   };
-}
-
-/**
- * Whether the published copy `copyInstanceId` would give way to another
- * person's chat: a `liveRef` that names no owner matches every tab at its
- * address, whoever's that is.
- */
-function copyYieldsToOtherOwner(
-  canvas: EpicCanvasState | undefined,
-  copyInstanceId: string,
-  liveRef: EpicCanvasTileRef,
-): boolean {
-  const copy = canvas?.tilesByInstanceId[copyInstanceId];
-  return (
-    canvas !== undefined &&
-    copy !== undefined &&
-    isPublishedChatTileRef(copy) &&
-    liveRef.type === "chat" &&
-    liveRef.ownerUserId === undefined &&
-    findAddressTile(canvas, liveRef, copy.ownerUserId).foreign
-  );
 }
 
 function removeClosedTilePendingCreate(
@@ -3861,9 +3838,6 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           publishedInstanceId,
           liveRef,
         ) => {
-          const canvas = get().canvasByTabId[tabId];
-          if (copyYieldsToOtherOwner(canvas, publishedInstanceId, liveRef))
-            return;
           // The dedup path of `replaceTab` CLOSES the copy rather than
           // swapping it; if the copy was its pane's only tab, that pane goes
           // and can dissolve its parent group, remounting a sibling's painted
@@ -5578,6 +5552,8 @@ export {
   useOpenChatDraftKeys,
   useOpenEpicTabs,
   useOpenTileContentIds,
+  taskTiles,
+  useTaskTiles,
   usePaneTabRefs,
   useTabActivation,
 } from "@/stores/epics/canvas/canvas-selectors";

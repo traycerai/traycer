@@ -1,5 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { cleanup } from "@testing-library/react";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __resetChatOpenExpectationsForTests,
+  installChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { showChatTabAs } from "./chat-tab-shown-as";
 import {
   makeOpenableNodeRef,
   type EpicArtifactRef,
@@ -162,6 +174,42 @@ describe("an open by address, with the header tab holding a tile at the address"
     expect(chatTiles()).toHaveLength(1);
     expect(created.instanceId).toBe("inst-new");
     expect(created).not.toHaveProperty("ownerUserId");
+  });
+});
+
+describe("an open by address beside a tab that names nobody and shows another owner's chat", () => {
+  afterEach(() => {
+    cleanup();
+    __resetChatOpenExpectationsForTests();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+    coolAllEpics();
+  });
+
+  it("is refused before it is placed, and placing it would add no copy", () => {
+    warmEpic(EPIC_ID, [
+      chatProjection(CHAT_ID, { userId: OWNER_A, hostId: HOST_ID }),
+    ]);
+    holdChatTile(null);
+    showChatTabAs(EPIC_ID, chatNode("inst-held"), OWNER_B);
+
+    expect(
+      installChatOpenExpectation(
+        { epicId: EPIC_ID, chatId: CHAT_ID, hostId: HOST_ID },
+        { ownerUserId: OWNER_A, publicId: "agent-public-id" },
+        "agent-public-id",
+      ).kind,
+    ).toBe("refused");
+
+    openTileReportingPlacement(
+      openByAddress(OWNER_A),
+      commitWithoutNavigation,
+      OPEN_OPTIONS,
+    );
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    expect(Object.values(canvas?.tilesByInstanceId ?? {})).toEqual([
+      chatNode("inst-held"),
+    ]);
   });
 });
 

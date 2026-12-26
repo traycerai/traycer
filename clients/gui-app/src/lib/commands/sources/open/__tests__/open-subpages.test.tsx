@@ -1,9 +1,27 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpicAtHost,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { commitWithoutNavigation } from "@/lib/canvas/tile-open/open-tile";
+import { openTileIntoTargetGroup } from "@/lib/commands/actions/open-into-target";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createElement } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -2323,6 +2341,107 @@ describe("Workers opener sub-page", () => {
       hostId: "chat-host",
     });
   });
+
+  it.each([
+    {
+      row: "a recorded chat's",
+      itemId: "open:chats:c2",
+      chatId: "c2",
+      hostId: "default-host",
+    },
+    {
+      row: "a cloud chat's",
+      itemId: "open:chats:cloud:user-test:older-remote",
+      chatId: "older-remote",
+      hostId: "chat-host",
+    },
+  ])(
+    "opens $row row as its copy beside another owner's tab, and live without one",
+    ({ itemId, chatId, hostId }) => {
+      onTestFinished(() => {
+        coolAllEpics();
+        useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      });
+      warmEpicAtHost(
+        "epic-1",
+        [chatProjection("c2", { userId: "user-test", hostId: "default-host" })],
+        "session-host",
+      );
+      directoryRowsMock.current = {
+        "chat-host": {
+          hostId: "chat-host",
+          label: "Other Mac",
+          kind: "remote",
+          websocketUrl: "ws://chat-host.test",
+          version: null,
+          transportDialability: "dialable",
+        },
+      };
+      cloudChatsMock.current = [
+        cloudChat({
+          chatId: "older-remote",
+          ownerUserId: "user-test",
+          ownerHostId: "chat-host",
+          title: null,
+          chatKind: "agent",
+          publishedAt: 10,
+        }),
+      ];
+      const theirs: EpicCanvasTileRef = {
+        id: chatId,
+        instanceId: "their-tab",
+        type: "chat",
+        name: "Another owner's",
+        hostId,
+        ownerUserId: "someone-else",
+      };
+      /** Runs the row with `held` open, and gives the task's tiles after. */
+      const press = (held: EpicCanvasTileRef | null) => {
+        useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+        const store = useEpicCanvasStore.getState();
+        store.openEpicTabWithId("tab-1", "epic-1", "Task");
+        if (held !== null) store.openTileInTab("tab-1", held);
+        store.openTileInTab("tab-1", {
+          id: "front",
+          instanceId: "front-tab",
+          type: "chat",
+          name: "In front",
+          hostId: "default-host",
+        });
+        runById(renderItems(useAgentsOpenerItems), itemId);
+        const [pane] = collectPanes(
+          useEpicCanvasStore.getState().canvasByTabId["tab-1"]?.root ?? null,
+        );
+        openTileIntoTargetGroup({
+          ...lastTileOpen(),
+          groupId: pane.id,
+          navigateNestedFocus: commitWithoutNavigation,
+        });
+        const canvas = useEpicCanvasStore.getState().canvasByTabId["tab-1"];
+        const [after] = collectPanes(canvas?.root ?? null);
+        return {
+          front: canvas?.tilesByInstanceId[after.activeTabId ?? ""],
+          theirs: canvas?.tilesByInstanceId[theirs.instanceId],
+        };
+      };
+
+      const beside = press(theirs);
+
+      expect(beside.front).toMatchObject({
+        type: "published-chat",
+        chatId,
+        ownerUserId: "user-test",
+        ownerHostId: hostId,
+        hostId: "session-host",
+      });
+      expect(beside.theirs).toEqual(theirs);
+      expect(press(null).front).toMatchObject({
+        type: "chat",
+        id: chatId,
+        hostId,
+      });
+    },
+  );
 
   it("opens the creator's environment-owned cloud summary on its sleeping team sandbox with the owner key", () => {
     const owner: RemoteHostDirectoryEntry = {

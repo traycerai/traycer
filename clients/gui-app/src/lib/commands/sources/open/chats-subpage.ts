@@ -58,6 +58,7 @@ import {
   type TaskChatRole,
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
 import {
   cloudChatOpensLive,
   makeChatOpenTileRef,
@@ -465,21 +466,26 @@ function classifyCloudChats(
           groupId: ctx.targetGroupId,
           // Decided when the leaf RUNS, not when the list was built: the
           // owner can come or go while the palette is open.
-          ref:
-            poolChatOpenerRef({
-              chat,
-              name: refName,
-              directory,
-              readingHostId: defaultHostId,
-            }) ??
-            makeCloudChatOpenTileRef({
-              chat,
-              name: refName,
-              opensLive: cloudChatOpensLive(
-                readHostDirectoryEntry(chat.ownerHostId),
-              ),
-              sessionHostId: defaultHostId,
-            }),
+          ref: chatTileToOpen({
+            tabId: ctx.activeTabId,
+            node:
+              poolChatOpenerRef({
+                chat,
+                name: refName,
+                directory,
+                readingHostId: defaultHostId,
+              }) ??
+              makeCloudChatOpenTileRef({
+                chat,
+                name: refName,
+                opensLive: cloudChatOpensLive(
+                  readHostDirectoryEntry(chat.ownerHostId),
+                ),
+                sessionHostId: defaultHostId,
+              }),
+            ownerUserId: chat.identity.ownerUserId,
+            fresh: true,
+          }),
           dedupe: false,
           navigateNestedFocus: ctx.router.navigateNestedFocus,
         }),

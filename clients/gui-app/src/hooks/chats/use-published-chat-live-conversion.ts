@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { HostReachabilityStatus } from "@/hooks/agent/use-host-reachability";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
+import { putChatInItsCopysTab } from "@/lib/canvas/tile-open/chat-open-gate";
 import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import {
@@ -14,7 +15,6 @@ import {
   type ChatOwnerPoolState,
 } from "@/lib/chats/chat-owner-pool-state";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
 
 /**
@@ -116,9 +116,12 @@ export function usePublishedChatLiveConversion(input: {
       ownerPoolState: refPoolState,
     });
     tagTabsOpenedBeforeTheirCopy(epicId, viewTabId, chat);
-    useEpicCanvasStore
-      .getState()
-      .replacePublishedChatTileInTab(viewTabId, paneId, node.instanceId, chat);
+    putChatInItsCopysTab({
+      tabId: viewTabId,
+      paneId,
+      copy: { instanceId: node.instanceId, ownerUserId: node.ownerUserId },
+      chat,
+    });
   }, [
     converts,
     epicId,

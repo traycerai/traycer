@@ -41,9 +41,8 @@ export interface UseChatReplicaReadArgs {
   readonly epicId: string;
   readonly chatId: string;
   readonly enabled: boolean;
-  readonly expectedOwner?:
-    | { readonly userId: string; readonly hostId: string }
-    | undefined;
+  /** Whose chat is asked for: people's chats can share an id. */
+  readonly expectedOwner: { readonly userId: string; readonly hostId: string };
 }
 
 export function useChatReplicaRead(
@@ -61,15 +60,12 @@ export function useChatReplicaRead(
     ChatReplicaReadResult
   >({
     cacheKeyIdentity: copyReadKey(
-      expectedOwner === undefined
-        ? [viewerUserId]
-        : [viewerUserId, expectedOwner.userId, expectedOwner.hostId],
+      [viewerUserId, expectedOwner.userId, expectedOwner.hostId],
       args.retryId,
     ),
     mapResponse: ({ response }) => {
       const { outcome } = response;
       if (
-        expectedOwner === undefined ||
         outcome.status === "absent" ||
         (outcome.chat.userId === expectedOwner.userId &&
           outcome.chat.hostId === expectedOwner.hostId &&

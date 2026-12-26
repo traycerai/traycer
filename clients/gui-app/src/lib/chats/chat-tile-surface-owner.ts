@@ -11,6 +11,11 @@ import {
   readChatOpenExpectation,
   subscribeChatOpenExpectations,
 } from "@/lib/chats/chat-open-expectations";
+import {
+  noteKnownChatTileOwnersChanged,
+  readShownChatTileOwnerWith,
+  type ChatTabIdentity,
+} from "@/lib/chats/known-chat-tile-owner";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
@@ -75,6 +80,11 @@ const mountedBindingListeners = new Set<() => void>();
 
 const surfaces = new Map<string, ChatTileSurfaces>();
 const lastProofs = new Map<string, ChatTileSurface>();
+/**
+ * What each mounted live tile that names no owner showed last. Its transcript
+ * stays on screen when its host drops out, and nothing proves it any more.
+ */
+const lastShown = new Map<string, Extract<ChatTileSurface, { kind: "live" }>>();
 const handleWatches = new Map<string, () => void>();
 const listeners = new Set<() => void>();
 let revision = 0;
@@ -178,7 +188,10 @@ function shownSurface(instanceId: string): ChatTileSurface | null {
 function notify(): void {
   revision += 1;
   for (const listener of [...listeners]) listener();
+  noteKnownChatTileOwnersChanged();
 }
+
+readShownChatTileOwnerWith(readLastShownOwner);
 
 /** Re-reads `instanceIds` and notifies once if any read changed. */
 function refresh(instanceIds: Iterable<string>): void {
@@ -190,6 +203,8 @@ function refresh(instanceIds: Iterable<string>): void {
     if (lastProofs.get(instanceId) === proof) continue;
     if (proof === undefined) lastProofs.delete(instanceId);
     else lastProofs.set(instanceId, proof);
+    if (proof?.kind === "live" && proof.occurrence.ownerTag === undefined)
+      lastShown.set(instanceId, proof);
     changed = true;
   }
   if (changed) notify();
@@ -301,25 +316,40 @@ function publishChatTileSurface(surface: ChatTileSurface): () => void {
  * `ownerUserId` is the tile's persisted owner tag; it selects the occurrence
  * and never stands in for the owner shown. Read from live state only.
  */
-export function readChatTileSurfaceOwner(query: {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly hostId: string;
-  readonly instanceId: string;
-  readonly ownerUserId: string | undefined;
-}): string | null {
+export function readChatTileSurfaceOwner(
+  query: ChatTabIdentity,
+): string | null {
   const surface = shownSurface(query.instanceId);
-  if (surface === null) return null;
-  const { occurrence } = surface;
-  if (
-    occurrence.epicId !== query.epicId ||
-    occurrence.chatId !== query.chatId ||
-    occurrence.hostId !== query.hostId ||
-    occurrence.ownerTag !== query.ownerUserId
-  ) {
-    return null;
-  }
-  return readSurface(surface);
+  return surface !== null && isOccurrenceOf(surface, query)
+    ? readSurface(surface)
+    : null;
+}
+
+/**
+ * The owner whose chat a tile shows, or showed last while it names nobody and
+ * nothing proves it now.
+ */
+function readLastShownOwner(query: ChatTabIdentity): string | null {
+  const shown = readChatTileSurfaceOwner(query);
+  if (shown !== null) return shown;
+  const last = lastShown.get(query.instanceId);
+  return last !== undefined &&
+    isOccurrenceOf(last, query) &&
+    last.occurrence.viewerUserId === currentViewerUserId()
+    ? last.ownerUserId
+    : null;
+}
+
+function isOccurrenceOf(
+  { occurrence }: ChatTileSurface,
+  query: ChatTabIdentity,
+): boolean {
+  return (
+    occurrence.epicId === query.epicId &&
+    occurrence.chatId === query.chatId &&
+    occurrence.hostId === query.hostId &&
+    occurrence.ownerTag === query.ownerUserId
+  );
 }
 
 export function subscribeMountedChatTileBindings(
@@ -482,6 +512,12 @@ export function useChatTileLiveSurface(input: {
     address,
     committedKey,
   ]);
+  useLayoutEffect(
+    () => () => {
+      if (lastShown.delete(instanceId)) noteKnownChatTileOwnersChanged();
+    },
+    [instanceId],
+  );
 }
 
 /**

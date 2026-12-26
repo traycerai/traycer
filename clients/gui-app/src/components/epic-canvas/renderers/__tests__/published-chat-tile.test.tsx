@@ -196,7 +196,7 @@ describe("PublishedChatTile - doc-replica fallback", () => {
 
   it("renders the transcript with the replica lock reason when the cloud read is unpublished and the replica has content", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
 
     render(
       <PublishedChatTile
@@ -214,36 +214,44 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     expect(screen.queryByTestId("published-chat-notice")).toBeNull();
   });
 
-  it("keeps a substituted tile on its identity notice when the replica answers for a different owner", () => {
-    mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    const fixture = replicaOk();
-    if (fixture.data?.outcome.status !== "ok")
-      throw new Error("expected replica content");
-    const outcome = fixture.data.outcome;
-    mockUseChatReplicaRead.mockReturnValue({
-      ...fixture,
-      data: {
-        outcome: {
-          ...outcome,
-          chat: { ...outcome.chat, userId: "other-owner" },
+  describe.each([
+    { tile: "a substituted tile", qualified: true },
+    { tile: "a tab of its own", qualified: false },
+  ])("$tile answered with another chat of the same id", ({ qualified }) => {
+    it.each([
+      { whose: "another owner's", answered: { userId: "other-owner" } },
+      { whose: "another computer's", answered: { hostId: "other-host" } },
+      { whose: "no owner's", answered: { userId: "" } },
+    ])("keeps its identity notice for $whose", ({ answered }) => {
+      mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
+      const fixture = replicaOk(NODE);
+      if (fixture.data?.outcome.status !== "ok")
+        throw new Error("expected replica content");
+      const outcome = fixture.data.outcome;
+      mockUseChatReplicaRead.mockReturnValue({
+        ...fixture,
+        data: {
+          outcome: { ...outcome, chat: { ...outcome.chat, ...answered } },
         },
-      },
+      });
+
+      render(
+        <QualifiedPublishedCopyContext value={qualified}>
+          <PublishedChatTile
+            node={NODE}
+            viewTabId="tab-1"
+            tileId="pane-1"
+            isActive
+            epicId="epic-1"
+          />
+        </QualifiedPublishedCopyContext>,
+      );
+
+      expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
+      expect(
+        screen.getByText("This agent could not be identified"),
+      ).toBeTruthy();
     });
-
-    render(
-      <QualifiedPublishedCopyContext value>
-        <PublishedChatTile
-          node={NODE}
-          viewTabId="tab-1"
-          tileId="pane-1"
-          isActive
-          epicId="epic-1"
-        />
-      </QualifiedPublishedCopyContext>,
-    );
-
-    expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
-    expect(screen.getByText("This agent could not be identified")).toBeTruthy();
   });
 
   it("keeps today's notice when the cloud read is unpublished and the replica has no content", () => {
@@ -322,7 +330,7 @@ describe("PublishedChatTile - doc-replica fallback", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedCorrupt());
     // Even if the replica happened to have content, a corrupt-publication
     // refusal must not be masked by it.
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
 
     render(
       <PublishedChatTile
@@ -404,7 +412,7 @@ describe("PublishedChatTile - doc-replica fallback", () => {
 
   it("uses the reachable-owner sentence once the owner comes back while the replica view is open", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
     mockUseHostReachability.mockReturnValue({
       status: "reachable",
       hostLabel: "Ada's Mac",
@@ -431,7 +439,7 @@ describe("PublishedChatTile - doc-replica fallback", () => {
 
   it("drops the other-machine phrasing when the copy's owner IS the serving host", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(SAME_HOST_NODE));
     mockUseHostReachability.mockReturnValue({
       status: "reachable",
       hostLabel: "Ada's Mac",
@@ -529,7 +537,7 @@ describe("PublishedChatTile - clicked owner identity", () => {
 describe("PublishedChatTile - dead-tile host banner", () => {
   it("mounts the host banner above the transcript when the owner is unreachable and not this host", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
 
     render(
       <PublishedChatTile
@@ -567,7 +575,7 @@ describe("PublishedChatTile - dead-tile host banner", () => {
       kind: "refused",
       read: { chat: listing, outcome: { kind: "unpublished" } },
     });
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
 
     render(
       <PublishedChatTile
@@ -600,7 +608,7 @@ describe("PublishedChatTile - dead-tile host banner", () => {
 
   it("hands the banner no host name when nothing names the owner", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
     mockUseHostReachability.mockReturnValue({
       status: "unreachable",
       hostLabel: UNNAMED_HOST_LABEL,
@@ -624,7 +632,7 @@ describe("PublishedChatTile - dead-tile host banner", () => {
 
   it("mounts no banner once the owner is reachable", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
     mockUseHostReachability.mockReturnValue({
       status: "reachable",
       hostLabel: "Ada's Mac",
@@ -652,7 +660,7 @@ describe("PublishedChatTile - dead-tile host banner", () => {
     // banner in every mount; `tab-group-view` draws one above it only for a
     // REACHABLE host's "not here" answer, so nothing doubles.
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(SAME_HOST_NODE));
 
     render(
       <PublishedChatTile
@@ -1335,7 +1343,7 @@ describe("PublishedChatTile - footer ownership", () => {
 
   function renderFooter(node: PublishedChatTileRef): string | null {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(node));
     render(
       <PublishedChatTile
         node={node}
@@ -1456,7 +1464,7 @@ describe("PublishedChatTile - footer ownership", () => {
         : refusedUnpublished(),
     );
     mockUseChatReplicaRead.mockReturnValue(
-      state === "published" ? replicaNotFetched() : replicaOk(),
+      state === "published" ? replicaNotFetched() : replicaOk(NODE),
     );
     render(
       <EpicSessionHostClientContext
@@ -1842,7 +1850,7 @@ describe("PublishedChatTile - offline owner recovery", () => {
 
   beforeEach(() => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
     mockUseHostReachability.mockReturnValue(OFFLINE_REMOTE_OWNER);
   });
 
@@ -1984,7 +1992,7 @@ describe("PublishedChatTile - conversion to the live tile", () => {
 
   function renderCopy(node: PublishedChatTileRef, paneId: string): void {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(node));
     render(
       <EpicSessionContext value={session}>
         <PublishedChatTile
@@ -2144,7 +2152,7 @@ describe("PublishedChatTile - the sandbox's own state", () => {
 
   function mountCopy(transcript: CloudChatTranscriptState): RenderResult {
     mockUseCloudChatTranscript.mockReturnValue(transcript);
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
     return render(
       <PublishedChatTile
         node={NODE}
@@ -2303,7 +2311,7 @@ describe("PublishedChatTile - a sandbox chat whose state is not known yet", () =
       hostLabel: "owner-host-1",
     });
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
     return render(
       <PublishedChatTile
         node={NODE}
@@ -2408,7 +2416,7 @@ describe("PublishedChatTile - a sandbox chat's state, by precedence", () => {
       hostLabel: "owner-host-1",
     });
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-    mockUseChatReplicaRead.mockReturnValue(replicaOk());
+    mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
     render(
       <PublishedChatTile
         node={NODE}
@@ -2607,7 +2615,7 @@ describe("PublishedChatTile - an unknown sandbox state, for every role", () => {
         hostLabel: "owner-host-1",
       });
       mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-      mockUseChatReplicaRead.mockReturnValue(replicaOk());
+      mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
       render(
         <PublishedChatTile
           node={NODE}

@@ -1011,17 +1011,18 @@ export function refusedCorrupt(): CloudChatTranscriptState {
   return { kind: "refused", read };
 }
 
-export function replicaOk(): MockReplicaQueryResult {
+/** A replica read answering with the chat `node` names. */
+export function replicaOk(node: PublishedChatTileRef): MockReplicaQueryResult {
   return {
     isPending: false,
     data: {
       outcome: {
         status: "ok",
         chat: {
-          chatId: "chat-1",
+          chatId: node.chatId,
           title: "Replica title",
-          userId: "user-1",
-          hostId: "owner-host-1",
+          userId: node.ownerUserId,
+          hostId: node.ownerHostId,
           createdAt: 1,
           updatedAt: 2,
         },

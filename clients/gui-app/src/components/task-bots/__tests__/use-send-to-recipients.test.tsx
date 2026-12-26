@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
@@ -6,6 +13,7 @@ import {
   chatProjection,
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { showChatTabAs } from "@/lib/canvas/tile-open/__tests__/chat-tab-shown-as";
 import { useSendToRecipients } from "@/components/task-bots/use-send-to-recipients";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
@@ -13,7 +21,10 @@ import {
   useLastFocusedChatStore,
 } from "@/stores/chat/last-focused-chat-store";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const EPIC_ID = "send-to-epic";
@@ -200,5 +211,69 @@ describe("useSendToRecipients", () => {
       "bot-second",
     ]);
     expect(result.current.sendTo?.chatId).toBe("bot-first");
+  });
+
+  it("drops a bot while another owner's tab holds its address in the task", () => {
+    const mine = bot("bot-mine", { hostId: HERE, userId: "me" });
+    const { result } = renderRecipients([mine, SECOND_BOT], null);
+    const listed = (): string[] =>
+      result.current.recipients.map((entry) => entry.chatId);
+    const canvas = useEpicCanvasStore.getState();
+    let tabId = "";
+    act(() => {
+      tabId = canvas.openEpicTab(EPIC_ID, "Task");
+    });
+    expect(listed()).toContain("bot-mine");
+
+    act(() => {
+      canvas.openBotsPaneTileInTab(tabId, {
+        id: "bot-mine",
+        instanceId: "their-tab",
+        type: "chat",
+        name: "Another owner's",
+        hostId: HERE,
+        ownerUserId: "someone-else",
+      });
+    });
+    expect(listed()).toEqual(["bot-second"]);
+
+    act(() => {
+      const [pane] = collectPanes(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null,
+      );
+      canvas.closeCanvasTab(tabId, pane.id, "their-tab");
+    });
+    expect(listed()).toContain("bot-mine");
+  });
+
+  it("drops a bot while a tab that names nobody shows another owner's chat at its address", () => {
+    onTestFinished(() => {
+      useAuthStore.setState(useAuthStore.getInitialState(), true);
+    });
+    const mine = bot("bot-mine", { hostId: HERE, userId: "me" });
+    const { result } = renderRecipients([mine, SECOND_BOT], null);
+    const listed = (): string[] =>
+      result.current.recipients.map((entry) => entry.chatId);
+    const unnamed: EpicCanvasTileRef = {
+      id: "bot-mine",
+      instanceId: "unnamed",
+      type: "chat",
+      name: "Another owner's",
+      hostId: HERE,
+    };
+    act(() => {
+      const canvas = useEpicCanvasStore.getState();
+      canvas.openBotsPaneTileInTab(
+        canvas.openEpicTab(EPIC_ID, "Task"),
+        unnamed,
+      );
+    });
+    expect(listed()).toContain("bot-mine");
+
+    const shown = showChatTabAs(EPIC_ID, unnamed, "someone-else");
+    expect(listed()).toEqual(["bot-second"]);
+
+    act(() => shown.unmount());
+    expect(listed()).toContain("bot-mine");
   });
 });

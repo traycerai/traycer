@@ -1,6 +1,13 @@
 import { useMemo, type ReactNode } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { BrowserAnnotationTargetOption } from "@traycer-clients/shared/platform/browser-annotation";
@@ -23,7 +30,12 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { showChatTabAs } from "@/lib/canvas/tile-open/__tests__/chat-tab-shown-as";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { createAnnotationBridge } from "./annotation-bridge-fixture";
@@ -199,6 +211,7 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   lastFocus(null);
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
 describe("the route pushed to the annotate layer", () => {
@@ -230,6 +243,100 @@ describe("the route pushed to the annotate layer", () => {
         mascot: mascotOf("bot-beta", null),
       },
     ]);
+  });
+
+  it("drops a bot while another owner's tab holds its address in the task", async () => {
+    act(() => {
+      openedTask().store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            "bot-alpha": {
+              ...state.chats.byId["bot-alpha"],
+              userId: "owner-alpha",
+            },
+          },
+        },
+      }));
+    });
+    const { pushedRoute } = await startAnnotation(
+      { tileInstanceId: "tile-1", driverChatId: null },
+      InOpenTask,
+    );
+    const offered = () => pushedRoute().targets.map((target) => target.chatId);
+    const canvas = useEpicCanvasStore.getState();
+    let tabId = "";
+    act(() => {
+      tabId = canvas.openEpicTab(EPIC_ID, "Task");
+    });
+    expect(offered()).toContain("bot-alpha");
+
+    act(() => {
+      canvas.openBotsPaneTileInTab(tabId, {
+        id: "bot-alpha",
+        instanceId: "their-tab",
+        type: "chat",
+        name: "Another owner's",
+        hostId: BROWSER_HOST_ID,
+        ownerUserId: "someone-else",
+      });
+    });
+    await waitFor(() => expect(offered()).toEqual(["bot-beta"]));
+
+    act(() => {
+      const [pane] = collectPanes(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null,
+      );
+      canvas.closeCanvasTab(tabId, pane.id, "their-tab");
+    });
+    await waitFor(() => expect(offered()).toContain("bot-alpha"));
+  });
+
+  it("drops a bot while a tab that names nobody shows another owner's chat at its address", async () => {
+    onTestFinished(() => {
+      useAuthStore.setState(useAuthStore.getInitialState(), true);
+    });
+    act(() => {
+      openedTask().store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            "bot-alpha": {
+              ...state.chats.byId["bot-alpha"],
+              userId: "owner-alpha",
+            },
+          },
+        },
+      }));
+    });
+    const { pushedRoute } = await startAnnotation(
+      { tileInstanceId: "tile-1", driverChatId: null },
+      InOpenTask,
+    );
+    const offered = () => pushedRoute().targets.map((target) => target.chatId);
+    const unnamed: EpicCanvasTileRef = {
+      id: "bot-alpha",
+      instanceId: "unnamed",
+      type: "chat",
+      name: "Another owner's",
+      hostId: BROWSER_HOST_ID,
+    };
+    act(() => {
+      const canvas = useEpicCanvasStore.getState();
+      canvas.openBotsPaneTileInTab(
+        canvas.openEpicTab(EPIC_ID, "Task"),
+        unnamed,
+      );
+    });
+    expect(offered()).toContain("bot-alpha");
+
+    const shown = showChatTabAs(EPIC_ID, unnamed, "someone-else");
+    await waitFor(() => expect(offered()).toEqual(["bot-beta"]));
+
+    act(() => shown.unmount());
+    await waitFor(() => expect(offered()).toContain("bot-alpha"));
   });
 
   it("flags the last-focused chat as used last, and follows it when the person uses another", async () => {

@@ -2,17 +2,31 @@
  * A teammate's bot opened from its row over the real tile builders, panes and
  * canvas, in a build where Traycer cloud serves chats.
  */
+import {
+  coolAllEpics,
+  warmEpicAtHost,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import { useOpenCloudTaskChat } from "@/components/task-bots/task-panel/use-open-cloud-task-chat";
 import {
   CHAT_A,
   TEST_HOST_ID,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { showChatTabAs } from "@/lib/canvas/tile-open/__tests__/chat-tab-shown-as";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
@@ -82,9 +96,13 @@ const SAVED_COPY = makePublishedChatTileRef({
 beforeEach(() => {
   settleProcessHostRpcTierPlan(poolEntry);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  warmEpicAtHost(TASK_ID, [], TEST_HOST_ID);
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+});
 
 describe("useOpenCloudTaskChat", () => {
   it("keeps one tab for a bot pressed before and after its first copy is published", () => {
@@ -161,4 +179,78 @@ describe("useOpenCloudTaskChat", () => {
       expect(selectedInstanceIds(tabId)).toEqual([copy?.instanceId]);
     },
   );
+
+  it.each([
+    { opens: "the copy", ownOpen: false },
+    { opens: "the bot's own tab", ownOpen: true },
+  ])(
+    "opens $opens, and names no owner on a tab that names nobody beside another owner's tab",
+    ({ ownOpen }) => {
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab(TASK_ID, "Task");
+      const unnamed: EpicCanvasTileRef = {
+        id: "their-bot",
+        instanceId: "unnamed",
+        type: "chat",
+        name: "Their bot",
+        hostId: "their-host",
+      };
+      store.openBotsPaneTileInTab(tabId, unnamed);
+      store.openSidePaneTileInTab(tabId, {
+        ...unnamed,
+        instanceId: "other-owner",
+        ownerUserId: "someone-else",
+      });
+      if (ownOpen) {
+        store.openTileInTab(tabId, {
+          ...unnamed,
+          instanceId: "own",
+          ownerUserId: "teammate",
+        });
+      }
+      expect(tilesOf(tabId)).toHaveLength(ownOpen ? 3 : 2);
+
+      pressRow(PUBLISHED_BOT);
+
+      expect(
+        tilesOf(tabId).find((tile) => tile?.instanceId === "unnamed"),
+      ).toEqual(unnamed);
+      expect(tilesOf(tabId)).toHaveLength(3);
+      const [front] = tilesOf(tabId).filter(
+        (tile) =>
+          tile?.instanceId !== "unnamed" && tile?.instanceId !== "other-owner",
+      );
+      expect(front).toMatchObject(
+        ownOpen
+          ? { type: "chat", instanceId: "own" }
+          : { type: "published-chat", ownerUserId: "teammate" },
+      );
+      expect(selectedInstanceIds(tabId)).toContain(front?.instanceId);
+    },
+  );
+
+  it("opens the copy beside a tab that names nobody and shows another owner's chat, and leaves it unnamed", () => {
+    onTestFinished(() => {
+      useAuthStore.setState(useAuthStore.getInitialState(), true);
+    });
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(TASK_ID, "Task");
+    const unnamed: EpicCanvasTileRef = {
+      id: "their-bot",
+      instanceId: "unnamed",
+      type: "chat",
+      name: "Their bot",
+      hostId: "their-host",
+    };
+    store.openBotsPaneTileInTab(tabId, unnamed);
+    showChatTabAs(TASK_ID, unnamed, "someone-else");
+
+    pressRow(PUBLISHED_BOT);
+
+    expect(tilesOf(tabId)).toHaveLength(2);
+    expect(tilesOf(tabId)).toContainEqual(unnamed);
+    expect(
+      tilesOf(tabId).filter((tile) => tile?.type === "published-chat"),
+    ).toMatchObject([{ ownerUserId: "teammate" }]);
+  });
 });

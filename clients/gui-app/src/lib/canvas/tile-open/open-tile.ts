@@ -44,6 +44,7 @@ import {
 import {
   isBrowserSessionTileRef,
   type EpicCanvasState,
+  type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type {
   MobileTileOpenSlots,
@@ -51,6 +52,7 @@ import type {
   TileOpenPlan,
 } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
+import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
 import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { dedupeStaleMovedChatBeforeOpen } from "@/lib/chats/chat-tab-ownership";
 import { queryClient } from "@/lib/query-client";
@@ -211,29 +213,36 @@ export function openTileExistingInstanceId(
     : (openTileHit(intent, canvas)?.instanceId ?? null);
 }
 
-function maybeDedupeStaleMovedChat(
+/**
+ * The tile this open places, once the open tabs of the chat it names are in
+ * order. A stale tab of the chat on an old host is swapped in place first, so
+ * one bot never has two open tabs on different hosts, and a saved published
+ * copy of it likewise. A second view of the chat swaps neither.
+ */
+function tileToPlace(
   epicId: string | null,
   tabId: string,
   intent: TileOpenIntent,
-): void {
-  if (
-    epicId === null ||
-    intent.node.type !== "chat" ||
-    !intent.dedupe ||
-    intent.modifiers?.middle === true
-  ) {
-    return;
+): EpicCanvasTileRef {
+  const { node } = intent;
+  if (epicId === null || node.type !== "chat") return node;
+  const fresh = !intent.dedupe || intent.modifiers?.middle === true;
+  if (!fresh) {
+    dedupeStaleMovedChatBeforeOpen({ queryClient, epicId, tabId, node });
   }
-  dedupeStaleMovedChatBeforeOpen({
-    queryClient,
-    epicId,
-    tabId,
-    node: intent.node,
-  });
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   // The resolver refuses this open, so it must not take over a copy either.
-  if (canvas !== undefined && addressHeldByOtherOwner(intent, canvas)) return;
-  replacePublishedCopyTabs(tabId, intent.node);
+  if (canvas !== undefined && addressHeldByOtherOwner(intent, canvas)) {
+    return node;
+  }
+  // An open by address has checked every tab at it, and places nothing beside
+  // another owner's.
+  const placed =
+    intent.addressOwnerUserId === undefined
+      ? chatTileToOpen({ tabId, node, ownerUserId: null, fresh })
+      : node;
+  if (!fresh) replacePublishedCopyTabs(tabId, placed);
+  return placed;
 }
 
 function isSingleTileCanvas(tabId: string): boolean {
@@ -241,19 +250,22 @@ function isSingleTileCanvas(tabId: string): boolean {
 }
 
 function openTileThrough(
-  intent: TileOpenIntent,
+  asked: TileOpenIntent,
   navigateNested: NavigateNestedFocus,
   options: OpenTileOptions,
   execute: (args: ExecuteTileOpenArgs) => NestedFocusTarget | null,
 ): NestedFocusTarget | null {
-  if (opensPendingMove(intent)) return null;
+  if (opensPendingMove(asked)) return null;
   // Resolve the header tab FIRST: for an `{ epicId }` target this can create
   // one, and the resolver needs THAT tab's canvas.
   const tabId = resolveHeaderTabId(
-    intent,
-    options.createTab && intent.addressAuthority?.focusOnly !== true,
+    asked,
+    options.createTab && asked.addressAuthority?.focusOnly !== true,
   );
   if (tabId === null) return null;
+  const store = useEpicCanvasStore.getState();
+  const epicId = store.tabsById[tabId]?.epicId ?? null;
+  const intent = { ...asked, node: tileToPlace(epicId, tabId, asked) };
   // Recorded here rather than inside the executor because THIS is the seam a
   // request comes through - the executor also runs for placements that reuse
   // a tile, and the fact being recorded is that something asked for this tile
@@ -262,12 +274,6 @@ function openTileThrough(
   // See `tile-open-provenance.ts`.
   if (intent.addressAuthority === undefined)
     markTileOpenRequested(intent.node.instanceId);
-  const store = useEpicCanvasStore.getState();
-  const epicId = store.tabsById[tabId]?.epicId ?? null;
-  // When opening a moved chat on its current host, swap any remaining stale
-  // tab for the same bot on an old host in place so one bot never has two open
-  // tabs on different hosts, and a saved published copy of the chat likewise.
-  maybeDedupeStaleMovedChat(epicId, tabId, intent);
   const latestStore = useEpicCanvasStore.getState();
   const canvas = latestStore.canvasByTabId[tabId] ?? createEmptyCanvas();
   const plan = resolveTileOpen({

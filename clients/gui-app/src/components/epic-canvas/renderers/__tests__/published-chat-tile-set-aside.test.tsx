@@ -115,7 +115,7 @@ function reads(): { readonly cloud: number; readonly replica: number } {
 
 function copyHasNothingPublished(): void {
   mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
-  mockUseChatReplicaRead.mockReturnValue(replicaOk());
+  mockUseChatReplicaRead.mockReturnValue(replicaOk(NODE));
 }
 
 describe("the published copy of a chat set aside", () => {

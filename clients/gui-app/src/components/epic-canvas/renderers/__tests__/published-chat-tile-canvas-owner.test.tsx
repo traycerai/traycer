@@ -10,6 +10,7 @@ import {
   poolWindowSnapshot,
   runtime,
   sandboxSurface,
+  transcriptQueryTestState,
 } from "./published-chat-tile-test-support";
 
 import {
@@ -25,7 +26,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   chatSubscribeV17,
   chatSubscribeV18,
@@ -41,6 +43,8 @@ import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/hos
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { isEpicParked } from "@/lib/epics/epic-parking";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
@@ -864,5 +868,131 @@ describe("TabGroupView with the live and published chat renderers", () => {
       ).toBe(true);
     }
     expect(screen.queryByText("This session is read-only.")).toBeNull();
+  });
+
+  describe("a tab that names nobody, on a chat the task then lists", () => {
+    const tab: EpicCanvasTileRef = {
+      id: OWNER_NODE.id,
+      instanceId: "unnamed-tab",
+      type: "chat",
+      name: OWNER_NODE.name,
+      hostId: OWNER_NODE.hostId,
+    };
+
+    function savedTab(): EpicCanvasTileRef | undefined {
+      return useEpicCanvasStore.getState().canvasByTabId[TAB_ID]
+        ?.tilesByInstanceId[tab.instanceId];
+    }
+
+    /** The canvas marks a tab's chat as it likes; only the name is at stake. */
+    function expectUnnamed(): void {
+      expect(savedTab()).toMatchObject(tab);
+      expect(savedTab()).not.toHaveProperty("ownerUserId");
+    }
+
+    function panes() {
+      const root = useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.root;
+      if (root === null || root === undefined) {
+        throw new Error("expected a canvas");
+      }
+      return collectPanes(root);
+    }
+
+    function shownOwner(): string | null {
+      return readChatTileSurfaceOwner({
+        epicId: TASK_ID,
+        chatId: tab.id,
+        hostId: tab.hostId,
+        instanceId: tab.instanceId,
+        ownerUserId: undefined,
+      });
+    }
+
+    /** Opens the tab and streams `ownerUserId`'s chat into it. */
+    async function showLive(ownerUserId: string) {
+      // What the tab shows is told by the real view, once it commits.
+      transcriptQueryTestState.useRealChatSessionView = true;
+      const authority = createCanvasAuthority("ready");
+      // The task lists the chat with no copy in Traycer cloud yet, which is
+      // nothing to name the tab by.
+      seedOwnerRecord(ownerUserId, OWNER_NODE.hostId);
+      canvas.session.store.setState({ chatRecordHeads: {} });
+      // An open asks the task's registered session whose a chat is.
+      act(() => {
+        __getOpenEpicRegistryForTests().acquire(TASK_ID, () => canvas.session);
+      });
+      onTestFinished(() => __getOpenEpicRegistryForTests().disposeAll());
+      openCanvasChat(tab);
+      renderCanvasWithCloudChatRow(true);
+      await advanceLegendListTime(0);
+      await waitForCanvasHandle(tab, "owner");
+      const snapshot = poolWindowSnapshot(
+        ownerUserId,
+        "Streamed into the tab",
+        OWNER_NODE.hostId,
+      );
+      act(() => {
+        const callbacks = canvas.canvasStreamCallbacks[0];
+        callbacks.onConnectionStatus("open", null, null, null);
+        callbacks.onWindowedSnapshot(snapshot);
+        callbacks.onSkeletonChunk(poolWindowSkeleton(snapshot));
+      });
+      await waitFor(() => expect(shownOwner()).toBe(ownerUserId));
+      expectUnnamed();
+      return authority;
+    }
+
+    it.each([
+      { computer: "stays connected", drops: false },
+      { computer: "has dropped out", drops: true },
+    ])(
+      "leaves another owner's tab unnamed, and opens the listed chat's copy from its row, while its computer $computer",
+      async ({ drops }) => {
+        const authority = await showLive("u-2");
+        if (drops) {
+          act(() => markCanvasOwnerDead(authority));
+          await waitFor(() => expect(shownOwner()).toBeNull());
+        }
+        const paneId = panes().find((pane) =>
+          pane.tabInstanceIds.includes(tab.instanceId),
+        )?.id;
+
+        act(() => seedOwnerRecord("u-1", OWNER_NODE.hostId));
+        await advanceLegendListTime(0);
+        expectUnnamed();
+
+        fireEvent.click(screen.getByTestId(`cloud-chat-open-${OWNER_NODE.id}`));
+        await advanceLegendListTime(0);
+
+        expectUnnamed();
+        expect(
+          panes().find((pane) => pane.tabInstanceIds.includes(tab.instanceId))
+            ?.id,
+        ).toBe(paneId);
+        const tiles =
+          useEpicCanvasStore.getState().canvasByTabId[TAB_ID]
+            ?.tilesByInstanceId ?? {};
+        const front = panes().flatMap((pane) =>
+          pane.activeTabId === null ? [] : [tiles[pane.activeTabId]],
+        );
+        expect(front).toContainEqual(
+          expect.objectContaining({
+            type: "published-chat",
+            ownerUserId: "u-1",
+          }),
+        );
+        expect(Object.keys(tiles)).toHaveLength(2);
+      },
+    );
+
+    it("names the tab that shows the listed owner's own chat", async () => {
+      await showLive("u-1");
+
+      act(() => seedOwnerRecord("u-1", OWNER_NODE.hostId));
+
+      await waitFor(() =>
+        expect(savedTab()).toMatchObject({ ...tab, ownerUserId: "u-1" }),
+      );
+    });
   });
 });

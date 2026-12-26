@@ -15,6 +15,7 @@ import {
   type EpicViewTab,
   type TileLayoutNode,
   type TilePane,
+  type TilesByInstanceId,
 } from "./types";
 import { isTileRefRecordBacked } from "./tile-schema";
 import { browserSessionTileId } from "./tile-schema/browser-tile";
@@ -548,6 +549,24 @@ export function useOpenTileContentIds(
     );
     return ids.length === 0 ? EMPTY_CONTENT_IDS : new Set(ids);
   }, [tiles]);
+}
+
+/**
+ * The open tiles of the task's header tab, `null` for a task that has none.
+ * What a chat opens as is read from them.
+ */
+export function taskTiles(
+  state: EpicCanvasStore,
+  epicId: string,
+): TilesByInstanceId | null {
+  const tabId = resolveTabIdForEpic(state, epicId);
+  if (tabId === null) return null;
+  return state.canvasByTabId[tabId]?.tilesByInstanceId ?? null;
+}
+
+/** {@link taskTiles}, again on every change to them. */
+export function useTaskTiles(epicId: string): TilesByInstanceId | null {
+  return useEpicCanvasStore((state) => taskTiles(state, epicId));
 }
 
 const EMPTY_CHAT_KEYS: ReadonlySet<string> = new Set();

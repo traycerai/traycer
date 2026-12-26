@@ -4,17 +4,35 @@
  * (`published-chat-tile-canvas-owner.test.tsx`); these are the cases that keep
  * the copy.
  */
-import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpicAtHost,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  expectChatTabStanding,
+  showChatTabAs,
+} from "@/lib/canvas/tile-open/__tests__/chat-tab-shown-as";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
+import {
+  makeOpenableNodeRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import { usePublishedChatLiveConversion } from "../use-published-chat-live-conversion";
 
 const owner = vi.hoisted((): { poolState: ChatOwnerPoolState } => ({
@@ -233,4 +251,135 @@ describe("usePublishedChatLiveConversion while the owner's computer is away", ()
       "published-chat",
     ]);
   });
+
+  it.each([
+    {
+      chat: "a chat that names its owner",
+      poolState: "offline",
+      ownerStatus: "unreachable",
+      isTeammateCloudCopy: true,
+      live: { type: "chat", ownerUserId: "teammate" },
+    },
+    {
+      chat: "a chat that names nobody",
+      poolState: "legacy",
+      ownerStatus: "reachable",
+      isTeammateCloudCopy: false,
+      live: { type: "chat" },
+    },
+  ] as const)(
+    "keeps the copy that would turn into $chat beside another owner's tab",
+    ({ poolState, ownerStatus, isTeammateCloudCopy, live }) => {
+      onTestFinished(coolAllEpics);
+      warmEpicAtHost(
+        TASK_ID,
+        [
+          chatProjection(COPY.chatId, {
+            userId: COPY.ownerUserId,
+            hostId: COPY.ownerHostId,
+          }),
+        ],
+        "my-host",
+      );
+      const session = getOpenEpicRegistry().peek(TASK_ID);
+      if (session === null) throw new Error("the task is not open");
+      owner.poolState = poolState;
+      const theirs: EpicCanvasTileRef = {
+        id: COPY.chatId,
+        instanceId: "their-tab",
+        type: "chat",
+        name: "Another owner's",
+        hostId: COPY.ownerHostId,
+        ownerUserId: "someone-else",
+      };
+      /** Renders the saved copy and gives the task's tabs after. */
+      const render = (held: EpicCanvasTileRef | null) => {
+        useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+        const tabId = openTaskWithCopy();
+        if (held !== null) {
+          useEpicCanvasStore.getState().openTileInTab(tabId, held);
+        }
+        const [pane] = collectPanes(
+          useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null,
+        );
+        renderHook(
+          () =>
+            usePublishedChatLiveConversion({
+              node: COPY,
+              epicId: TASK_ID,
+              viewTabId: tabId,
+              paneId: pane.id,
+              ownerStatus,
+              ownerRefusesStore: false,
+              ownerIsThisHost: false,
+              isTeammateCloudCopy,
+            }),
+          {
+            wrapper: ({ children }: { readonly children: ReactNode }) => (
+              <EpicSessionContext value={session}>
+                {children}
+              </EpicSessionContext>
+            ),
+          },
+        );
+        return Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[tabId]
+            ?.tilesByInstanceId ?? {},
+        );
+      };
+
+      expect(render(theirs)).toEqual([COPY, theirs]);
+      const [alone] = render(null);
+      expect(alone).toMatchObject(live);
+      expect(alone?.type === "chat" ? alone.ownerUserId : null).toBe(
+        "ownerUserId" in live ? live.ownerUserId : undefined,
+      );
+    },
+  );
+
+  it.each([
+    { known: "shows another owner's chat", shown: "someone-else" },
+    { known: "nothing is known of", shown: null },
+  ])(
+    "converts the copy or keeps it by a tab that names nobody and $known",
+    ({ shown }) => {
+      onTestFinished(() => {
+        cleanup();
+        useAuthStore.setState(useAuthStore.getInitialState(), true);
+      });
+      const tabId = openTaskWithCopy();
+      const unnamed: EpicCanvasTileRef = {
+        id: COPY.chatId,
+        instanceId: "unnamed",
+        type: "chat",
+        name: "Their bot",
+        hostId: COPY.ownerHostId,
+      };
+      useEpicCanvasStore.getState().openTileInTab(tabId, unnamed);
+      if (shown !== null) showChatTabAs(TASK_ID, unnamed, shown);
+      expectChatTabStanding(
+        TASK_ID,
+        unnamed,
+        COPY.ownerUserId,
+        shown === null ? "unknown" : "other",
+      );
+
+      const tabs = tabsAfterRender(tabId, {
+        poolState: "offline",
+        isTeammateCloudCopy: true,
+        ownerRefusesStore: false,
+      });
+
+      const unnamedNow =
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId
+          .unnamed;
+      if (shown === null) {
+        expect(tabs).toEqual(["chat"]);
+        expect(unnamedNow).toMatchObject({ ownerUserId: COPY.ownerUserId });
+      } else {
+        expect(tabs).toEqual(["published-chat", "chat"]);
+        expect(unnamedNow).toEqual(unnamed);
+      }
+    },
+  );
 });

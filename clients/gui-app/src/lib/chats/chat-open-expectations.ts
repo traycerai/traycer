@@ -7,6 +7,10 @@ import type {
   DeferredChatFiling,
 } from "./chat-placement-authority";
 import { readChatTileSurfaceOwner } from "./chat-tile-surface-owner";
+import {
+  noteKnownChatTileOwnersChanged,
+  readAwaitedChatTileOwnerWith,
+} from "./known-chat-tile-owner";
 import { AGENT_OCCUPIED_ADDRESS_NOTICE } from "@/lib/chats/address-open-notices";
 import {
   TILE_NOT_PLACED,
@@ -129,7 +133,12 @@ function keyOf(address: ChatOpenAddress): string {
 
 function notify(): void {
   for (const listener of listeners) listener();
+  noteKnownChatTileOwnersChanged();
 }
+
+readAwaitedChatTileOwnerWith(
+  (tab) => readChatOpenExpectation(tab)?.expected.ownerUserId ?? null,
+);
 
 /**
  * A fresh filing and an agreed join both carry the token their placement

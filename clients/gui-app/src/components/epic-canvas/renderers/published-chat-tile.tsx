@@ -666,7 +666,6 @@ function displayedCloneListing(input: {
 
 interface ReplicaReadArgs {
   readonly cloudUnpublished: boolean;
-  readonly qualified: boolean;
   readonly retryId: string | undefined;
 }
 
@@ -691,9 +690,7 @@ function useReplicaRead(
     epicId,
     chatId: node.chatId,
     enabled: read.cloudUnpublished,
-    expectedOwner: read.qualified
-      ? { userId: node.ownerUserId, hostId: node.ownerHostId }
-      : undefined,
+    expectedOwner: { userId: node.ownerUserId, hostId: node.ownerHostId },
   });
   if (
     query.data === undefined &&
@@ -711,7 +708,7 @@ function useQualifiedReplicaCopy(
   epicId: string,
   read: ReplicaReadArgs,
 ) {
-  const { cloudUnpublished, qualified } = read;
+  const { cloudUnpublished } = read;
   const { query: replicaQuery, answererId: replicaHostId } = useReplicaRead(
     node,
     epicId,
@@ -720,7 +717,6 @@ function useQualifiedReplicaCopy(
   const replicaOutcome = replicaQuery.data?.outcome;
   const replicaMismatch =
     cloudUnpublished &&
-    qualified &&
     (replicaOutcome?.status === "identity-mismatch" ||
       (replicaOutcome?.status === "ok" &&
         (replicaOutcome.chat.userId !== node.ownerUserId ||
@@ -949,7 +945,6 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     replicaHandle,
   } = useQualifiedReplicaCopy(node, props.epicId, {
     cloudUnpublished,
-    qualified,
     retryId: props.retryId,
   });
   useLayoutEffect(() => {

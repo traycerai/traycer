@@ -5,11 +5,15 @@ import {
   type Recipient,
 } from "@/components/task-bots/recipients";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useKnownChatTileOwnersRevision } from "@/lib/chats/known-chat-tile-owner";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
-import { useOpenTileContentIds } from "@/stores/epics/canvas/store";
+import {
+  useOpenTileContentIds,
+  useTaskTiles,
+} from "@/stores/epics/canvas/store";
 
-/** {@link taskRecipients} of the open task, as its chats change. */
+/** {@link taskRecipients} of the open task, as its chats and open tabs change. */
 export function useTaskRecipients(
   sourceHostId: string | null,
 ): ReadonlyArray<Recipient> {
@@ -17,15 +21,26 @@ export function useTaskRecipients(
   const epicId = useEpicStore((state) => state.epicId);
   const chats = useEpicStore((state) => state.chats);
   const chatMigration = useEpicStore((state) => state.chatMigration);
-  return useMemo(
-    () =>
-      taskRecipients(
-        { epicId, chats, chatMigration },
-        sessionHostId,
-        sourceHostId,
-      ),
-    [chatMigration, chats, epicId, sessionHostId, sourceHostId],
-  );
+  const tiles = useTaskTiles(epicId);
+  const tabOwners = useKnownChatTileOwnersRevision();
+  return useMemo(() => {
+    // A chat that opens as a copy beside another tab has no message box.
+    void tiles;
+    void tabOwners;
+    return taskRecipients(
+      { epicId, chats, chatMigration },
+      sessionHostId,
+      sourceHostId,
+    );
+  }, [
+    chatMigration,
+    chats,
+    epicId,
+    sessionHostId,
+    sourceHostId,
+    tabOwners,
+    tiles,
+  ]);
 }
 
 /** The recipient whose message box the person used last in the task. */

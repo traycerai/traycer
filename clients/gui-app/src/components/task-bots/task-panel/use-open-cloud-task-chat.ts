@@ -19,10 +19,8 @@ import {
   cloudChatOpensLive,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
-import {
-  besideOtherOwnersTab,
-  replaceCopiesOfListedChat,
-} from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
+import { replaceCopiesOfListedChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
 import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -64,19 +62,18 @@ export function useOpenCloudTaskChat(
           ),
           sessionHostId,
         });
+      const { ownerUserId } = chat.identity;
       const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(epicId);
-      if (tabId !== null) tagTabsOpenedBeforeTheirCopy(epicId, tabId, ref);
-      const keptCopy =
-        tabId === null
-          ? null
-          : replaceCopiesOfListedChat(tabId, ref, chat.identity.ownerUserId);
-      const opened =
-        keptCopy ??
-        besideOtherOwnersTab(tabId, ref, {
-          taskId: epicId,
-          ownerUserId: chat.identity.ownerUserId,
-          readingHostId: sessionHostId,
-        });
+      const opened = chatTileToOpen({
+        tabId,
+        node: ref,
+        ownerUserId,
+        fresh: false,
+      });
+      if (tabId !== null) {
+        tagTabsOpenedBeforeTheirCopy(epicId, tabId, ref);
+        replaceCopiesOfListedChat(tabId, opened, ownerUserId);
+      }
       if (openInMobileTile(epicId, opened, mobileTarget)) return;
       if (pane === "bots") openInBotsPane(epicId, opened);
       else openInSidePane(epicId, opened);

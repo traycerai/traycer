@@ -48,6 +48,7 @@ import {
 import { computeTabDropIndex } from "@/components/epic-canvas/dnd/tab-strip-drop-preview";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open";
+import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
@@ -729,8 +730,17 @@ export function commitResolvedCanvasDrop(
     }
     return false;
   }
-  const tile = droppedTileRef(drop.source);
-  if (tile !== null) {
+  const dropped = droppedTileRef(drop.source);
+  if (dropped !== null) {
+    const { source } = drop;
+    // Before a tab that is already open is looked for, to be moved.
+    const tile = chatTileToOpen({
+      tabId: source.viewTabId,
+      node: dropped,
+      ownerUserId:
+        source.kind === SIDEBAR_NODE_DND_TYPE ? source.ownerUserId : null,
+      fresh: false,
+    });
     const placed = placeResolvedCanvasTile(
       {
         epicId: drop.source.epicId,

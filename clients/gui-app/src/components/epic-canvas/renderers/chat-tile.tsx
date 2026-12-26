@@ -639,6 +639,10 @@ import {
   cloudChatViewerIdSnapshot,
 } from "@/lib/chats/cloud-chat-list-cache";
 import {
+  chatTabStanding,
+  subscribeKnownChatTileOwners,
+} from "@/lib/chats/known-chat-tile-owner";
+import {
   readChatOpenExpectation,
   useAdmittedChatOpenMember,
   useChatOpenExpectation,
@@ -1095,6 +1099,8 @@ function useChatTileOwnerScope(node: EpicNodeRef, servingKey: ChatServingKey) {
  * cloud, or before that was known, with the chat's owner, and answers that
  * owner for the draws before the tag is on it. Untagged, it shares one session
  * address between its host and Traycer cloud and cannot hold both.
+ * People's chats can share an id on one computer: a tile that shows another
+ * owner's chat is left untagged.
  * The task's list of cloud chats is read only while the tile would read a copy
  * and its host's rows say of none, as an older host's never do.
  */
@@ -1129,10 +1135,20 @@ function useTagPublishedChatTile(
       chat.headSha256 !== null,
   );
   // An open by address tags the tiles it expects by its own proof.
-  const ownerUserId =
+  const chatOwner =
     untagged && !expected
       ? (recordedOwner ?? listed?.identity.ownerUserId ?? null)
       : null;
+  const showsAnothers = useSyncExternalStore(
+    subscribeKnownChatTileOwners,
+    () =>
+      chatOwner !== null &&
+      chatTabStanding(
+        { epicId, chatId, hostId, instanceId, ownerUserId: undefined },
+        chatOwner,
+      ) === "other",
+  );
+  const ownerUserId = showsAnothers ? null : chatOwner;
   useEffect(() => {
     if (ownerUserId === null) return;
     tagRecordedChatTile({

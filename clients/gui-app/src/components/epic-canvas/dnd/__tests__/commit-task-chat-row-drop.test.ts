@@ -16,6 +16,7 @@ import {
 import type {
   ChatNameJump,
   EpicCanvasDragSourceData,
+  EpicCanvasSidebarNodeDragData,
 } from "@/components/epic-canvas/dnd/dnd";
 import {
   chatTranscriptJumpKey,
@@ -98,7 +99,7 @@ const CHAT: ChatProjection = {
   archivedAt: null,
 };
 
-function chatSource(viewTabId: string): EpicCanvasDragSourceData {
+function chatSource(viewTabId: string): EpicCanvasSidebarNodeDragData {
   return {
     kind: "sidebar-node",
     epicId: EPIC_ID,
@@ -517,6 +518,74 @@ describe("committing a task chat row onto the canvas", () => {
       },
     ]);
   });
+
+  it.each([
+    { names: "its owner", ownerUserId: OWNER_ID, beside: true },
+    { names: "no owner", ownerUserId: null, beside: true },
+    { names: "its owner", ownerUserId: OWNER_ID, beside: false },
+    { names: "no owner", ownerUserId: null, beside: false },
+  ])(
+    "places what a sidebar chat row naming $names drags, with another owner's tab open: $beside",
+    ({ ownerUserId, beside }) => {
+      const canvasStore = useEpicCanvasStore.getState();
+      const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+      const theirs: EpicCanvasTileRef = {
+        id: CHAT_ID,
+        instanceId: "their-tab",
+        type: "chat",
+        name: "Other owner's Build runner",
+        hostId: HOST_ID,
+        ownerUserId: "other-owner",
+      };
+      if (beside) canvasStore.openTileInTab(tabId, theirs);
+      canvasStore.openTileInTab(tabId, tile("anchor"));
+      const original = paneAt(tabId, 0);
+
+      expect(
+        commitResolvedCanvasDrop(
+          {
+            source: {
+              ...chatSource(tabId),
+              chatRow: false,
+              rowKind: null,
+              ownerUserId,
+            },
+            target: {
+              kind: "artifact-tab-group-body",
+              viewTabId: tabId,
+              groupId: original.id,
+              tabCount: original.tabInstanceIds.length,
+            },
+            preview: {
+              kind: "artifact-tab-group-body",
+              groupId: original.id,
+              position: "right",
+            },
+          },
+          rawNestedFocus,
+        ),
+      ).toBe(true);
+
+      expect(paneAt(tabId, 0)).toEqual(original);
+      const placed = paneAt(tabId, 1).tabInstanceIds.map((id) =>
+        tileForInstance(tabId, id),
+      );
+      expect(placed).toMatchObject([
+        beside
+          ? {
+              type: "published-chat",
+              chatId: CHAT_ID,
+              ownerUserId: OWNER_ID,
+              ownerHostId: HOST_ID,
+              hostId: openTaskSession().hostId,
+            }
+          : { type: "chat", id: CHAT_ID, hostId: HOST_ID },
+      ]);
+      if (beside) {
+        expect(tileForInstance(tabId, theirs.instanceId)).toEqual(theirs);
+      }
+    },
+  );
 
   it.each(INELIGIBLE_CHAT_CHANGES)(
     "leaves the canvas unchanged when the chat becomes %s during the gesture",

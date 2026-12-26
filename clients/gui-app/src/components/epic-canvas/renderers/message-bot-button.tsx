@@ -33,10 +33,11 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
 import { requestComposerMention } from "@/lib/composer/composer-mention-request";
+import { subscribeKnownChatTileOwners } from "@/lib/chats/known-chat-tile-owner";
 import { subscribeHostOlderThanDataRefusal } from "@/lib/chats/host-older-than-data-refusals";
 import { displayTitle } from "@/lib/display-title";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { taskTiles, useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -265,14 +266,15 @@ function useMessageBotTargets(
       subscribeHostOlderThanDataRefusal(hostId, taskId, refresh),
       subscribeHostRowChanged(hostId, refresh),
     ]);
-    let tiles = taskTiles(taskId);
+    let tiles = taskTiles(useEpicCanvasStore.getState(), taskId);
     unwatch.push(
-      useEpicCanvasStore.subscribe(() => {
-        const next = taskTiles(taskId);
+      useEpicCanvasStore.subscribe((state) => {
+        const next = taskTiles(state, taskId);
         if (next === tiles) return;
         tiles = next;
         refresh();
       }),
+      subscribeKnownChatTileOwners(refresh),
     );
     return () => {
       for (const stop of unwatch) stop();
@@ -294,14 +296,6 @@ function useMessageBotTargets(
     );
   }, [chatId, chatMigration, chats, sessionHostId, taskId, version]);
   return { targets, refresh };
-}
-
-/** The tabs of the task's header, by identity: where an open published copy is read. */
-function taskTiles(taskId: string): object | null {
-  const canvasStore = useEpicCanvasStore.getState();
-  const tabId = canvasStore.resolveTabIdForEpic(taskId);
-  if (tabId === null) return null;
-  return canvasStore.canvasByTabId[tabId]?.tilesByInstanceId ?? null;
 }
 
 const selectChats = (state: OpenEpicState): OpenEpicState["chats"] =>

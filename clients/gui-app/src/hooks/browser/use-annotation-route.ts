@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { useChatDrafts } from "@/stores/task-bots/chat-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useEpicCanvasStore, useTaskTiles } from "@/stores/epics/canvas/store";
+import { useKnownChatTileOwnersRevision } from "@/lib/chats/known-chat-tile-owner";
 import { displayTitle } from "@/lib/display-title";
 import { create, useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -106,7 +107,12 @@ export function useAnnotationRoute(input: {
     input.tileInstanceId,
     input.driverChatId,
   );
+  const tiles = useTaskTiles(input.epicId);
+  const tabOwners = useKnownChatTileOwnersRevision();
   const route = useMemo((): AnnotationRoute => {
+    // A chat that opens as a copy beside another tab has no message box.
+    void tiles;
+    void tabOwners;
     const recipients = taskRecipients(
       task,
       sessionHostId,
@@ -144,7 +150,9 @@ export function useAnnotationRoute(input: {
     lastUsedChatId,
     order,
     sessionHostId,
+    tabOwners,
     task,
+    tiles,
   ]);
   // A chat's record is re-made on every streamed reply, and with it the task's
   // chats and this route. The page rebuilds its list, closing it, on every

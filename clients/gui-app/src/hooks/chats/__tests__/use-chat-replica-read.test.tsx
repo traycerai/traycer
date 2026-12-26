@@ -14,6 +14,9 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useChatReplicaRead } from "@/hooks/chats/use-chat-replica-read";
 
+/** Whose chat every read here asks for. */
+const EXPECTED_OWNER = { userId: "owner", hostId: mockLocalHostEntry.hostId };
+
 /**
  * `epic.chatReplicaRead` is optional (`degrade: { kind: "unsupported" }`
  * in the registry), so an older host has never heard of it.
@@ -61,6 +64,7 @@ describe("useChatReplicaRead degrade path", () => {
             chatId: "chat-1",
             enabled: true,
             retryId,
+            expectedOwner: EXPECTED_OWNER,
           }),
         { wrapper: fixture.Wrapper },
       );
@@ -116,6 +120,7 @@ describe("useChatReplicaRead degrade path", () => {
       epicId: "epic-1",
       chatId: "chat-1",
       enabled: true,
+      expectedOwner: EXPECTED_OWNER,
     };
 
     const first = renderHook(() => useChatReplicaRead(args), {
@@ -179,6 +184,7 @@ describe("useChatReplicaRead degrade path", () => {
           epicId: "epic-1",
           chatId: "chat-1",
           enabled: true,
+          expectedOwner: EXPECTED_OWNER,
         }),
       { wrapper: fixture.Wrapper },
     );
@@ -233,7 +239,7 @@ describe("useChatReplicaRead degrade path", () => {
           epicId: "epic-1",
           chatId: "chat-1",
           enabled,
-          expectedOwner: { userId: "owner", hostId: mockLocalHostEntry.hostId },
+          expectedOwner: EXPECTED_OWNER,
         }),
       { initialProps: { enabled: true }, wrapper: fixture.Wrapper },
     );
