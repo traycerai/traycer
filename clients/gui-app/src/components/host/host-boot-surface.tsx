@@ -1,4 +1,9 @@
-import { useLaunchBox } from "./launch-position";
+import {
+  useLaunchBox,
+  type LaunchPosition,
+  usePositionedMark,
+  usePendingLaunch,
+} from "./launch-position";
 import type { CSSProperties, ReactNode } from "react";
 import { BrandEntrance } from "@/components/auth/brand-entrance";
 import { useBootWaitElapsedMs } from "@/components/host/use-boot-wait";
@@ -57,5 +62,37 @@ export function BootVisual({
         </p>
       </BrandEntrance>
     </div>
+  );
+}
+
+export function CarriedMark(props: {
+  readonly point: LaunchPosition;
+  readonly status: string;
+}) {
+  const ref = usePositionedMark(props.point);
+  return (
+    <div
+      role="status"
+      className="pointer-events-none relative h-full w-full overflow-hidden bg-canvas"
+    >
+      <BootVisual ref={ref} />
+      <span className="sr-only">{props.status}</span>
+    </div>
+  );
+}
+
+// The router and deferred task module both mount before they can draw
+// content. Continue only a live handoff, never start a mark here.
+export function PendingLaunch(props: {
+  readonly target: { readonly epicId: string; readonly tabId: string } | null;
+  readonly fallback: ReactNode;
+}) {
+  const point = usePendingLaunch(props.target);
+  if (!point) return props.fallback;
+  return (
+    <CarriedMark
+      point={point}
+      status={props.target ? "Loading task…" : HOST_PROGRESS_IDLE_HEADING}
+    />
   );
 }

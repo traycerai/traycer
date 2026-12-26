@@ -1,7 +1,18 @@
+import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
+import { LaunchRouter } from "@/components/host/launch-router";
+import { epicSurface } from "@/stores/tabs/kinds/surface-code";
+import { EpicPage } from "@/stores/tabs/kinds/deferred-pages";
+import {
+  CatchBoundary,
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+} from "@tanstack/react-router";
 import { StrictMode, useState, type ReactNode } from "react";
 import { LaunchContext, WindowLaunch } from "@/components/host/launch-position";
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { SavedPane } from "../first-canvas-fallback";
@@ -16,7 +27,7 @@ import {
 afterEach(cleanup);
 
 function Window({ children }: { readonly children: ReactNode }) {
-  const [launch] = useState(() => new WindowLaunch());
+  const [launch] = useState(() => new WindowLaunch(null));
   return <LaunchContext value={launch}>{children}</LaunchContext>;
 }
 
@@ -163,4 +174,117 @@ it("does not invent a launch when a running task list is the first picture", () 
   expect(mark()).toBeNull();
   view.rerender(task("saved", true));
   expect(mark()).toBeNull();
+});
+
+it("keeps the mark while the router mounts its first restored task on /", async () => {
+  const root = createRootRoute();
+  const index = createRoute({
+    getParentRoute: () => root,
+    path: "/",
+    component: () => task("saved", true),
+  });
+  const router = createRouter({
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: root.addChildren([index]),
+  });
+  const view = open(boot);
+  expect(mark()).toBeTruthy();
+  view.rerender(<LaunchRouter router={router} />);
+  expect(mark()).toBeTruthy();
+  expect(await screen.findByText("Loading conversation…")).toBeTruthy();
+  expect(mark()).toBeTruthy();
+});
+
+it("carries the mark through the saved task module while it loads", () => {
+  const loading = vi.spyOn(epicSurface, "useLoaded").mockReturnValue(false);
+  const content = vi.spyOn(epicSurface, "Component").mockReturnValue(null);
+  try {
+    const view = open(boot);
+    view.rerender(<EpicPage epicId="task" tabId="tab" />);
+    expect(mark()).toBeTruthy();
+    loading.mockReturnValue(true);
+    content.mockReturnValue(task("saved", true));
+    view.rerender(<EpicPage epicId="task" tabId="tab" />);
+    expect(mark()).toBeTruthy();
+    expect(
+      screen.getByText("Loading conversation…").classList.contains("sr-only"),
+    ).toBe(true);
+  } finally {
+    loading.mockRestore();
+    content.mockRestore();
+  }
+});
+
+it("spends the mark on a change of pending task, even on returning immediately", () => {
+  const loading = vi.spyOn(epicSurface, "useLoaded").mockReturnValue(false);
+  const content = vi.spyOn(epicSurface, "Component").mockReturnValue(null);
+  try {
+    const view = open(boot);
+    const first = <EpicPage epicId="task" tabId="tab" />;
+    view.rerender(first);
+    expect(mark()).toBeTruthy();
+    view.rerender(<EpicPage epicId="task" tabId="another" />);
+    expect(mark()).toBeNull();
+    view.rerender(first);
+    expect(mark()).toBeNull();
+    view.rerender(task("saved", true));
+    expect(mark()).toBeNull();
+  } finally {
+    loading.mockRestore();
+    content.mockRestore();
+  }
+});
+it("only the focused pending task carries the launch under Strict Mode", () => {
+  const loading = vi.spyOn(epicSurface, "useLoaded").mockReturnValue(false);
+  const content = vi.spyOn(epicSurface, "Component").mockReturnValue(null);
+  try {
+    const view = open(<StrictMode>{boot}</StrictMode>);
+    view.rerender(
+      <StrictMode>
+        <TabSurfaceActivityProvider
+          activity={{ focused: false, visible: true }}
+        >
+          <EpicPage epicId="second" tabId="other" />
+        </TabSurfaceActivityProvider>
+        <EpicPage epicId="task" tabId="tab" />
+      </StrictMode>,
+    );
+    expect(screen.getAllByTestId("brand-entrance-mark-shimmer")).toHaveLength(
+      1,
+    );
+    view.rerender(<StrictMode>{task("saved", true)}</StrictMode>);
+    expect(mark()).toBeTruthy();
+  } finally {
+    loading.mockRestore();
+    content.mockRestore();
+  }
+});
+
+it("ends the launch on a rejected task import and never hands it to a retry", () => {
+  const loading = vi.spyOn(epicSurface, "useLoaded").mockReturnValue(false);
+  const content = vi.spyOn(epicSurface, "Component").mockReturnValue(null);
+  try {
+    const view = open(boot);
+    const page = () => (
+      <CatchBoundary
+        getResetKey={() => 0}
+        errorComponent={() => <p>Module failed</p>}
+      >
+        <EpicPage epicId="task" tabId="tab" />
+      </CatchBoundary>
+    );
+    view.rerender(page());
+    expect(mark()).toBeTruthy();
+    content.mockImplementation(() => {
+      throw new Error("Module failed");
+    });
+    view.rerender(page());
+    expect(screen.getByText("Module failed")).toBeTruthy();
+    expect(mark()).toBeNull();
+    view.rerender(task("saved", true));
+    expect(mark()).toBeNull();
+  } finally {
+    loading.mockRestore();
+    content.mockRestore();
+  }
 });

@@ -1,3 +1,5 @@
+import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import type { LaunchPanel } from "@/lib/windows/types";
 import {
   createContext,
   use,
@@ -12,7 +14,13 @@ export interface LaunchPosition {
   readonly x: number;
   readonly y: number;
 }
+interface TaskTarget {
+  readonly epicId: string;
+  readonly tabId: string;
+}
+
 interface Handoff {
+  readonly target: string | null;
   readonly source: object;
   readonly position: LaunchPosition;
   readonly task: object | null;
@@ -26,16 +34,43 @@ export class WindowLaunch {
   private first: object | null = null;
   private outgoing: Handoff | null = null;
 
+  private readonly panel: LaunchPanel | null;
+  constructor(panel: LaunchPanel | null | undefined) {
+    this.panel = panel && !isMobileViewport() ? panel : null;
+  }
+
+  // Use the same saved layout on each boot surface. The task panel and
+  // vertical tabs cap their widths independently at 50vw and 40vw.
+  placeBootMark(node: HTMLElement) {
+    const panel = this.panel;
+    if (!panel) return;
+    const place = () => {
+      const half = (edge: "left" | "right", width: number, fraction: number) =>
+        ((edge === "left" ? 1 : -1) *
+          Math.min(width, window.innerWidth * fraction)) /
+        2;
+      const rail = panel.folded ? 0 : half(panel.side, panel.width, 0.5);
+      const tabs = panel.strip
+        ? half(panel.strip.side, panel.strip.width, 0.4)
+        : 0;
+      const x = isMobileViewport() ? 0 : rail + tabs;
+      node.style.translate = x === 0 ? "" : x + "px";
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }
+
   take(
     source: object,
     startup: boolean,
-    task: object | null,
-    chat: string | null,
+    { target, task, chat }: Pick<Handoff, "target" | "task" | "chat">,
   ) {
     if (startup && this.first === null) this.first = source;
     const previous = this.outgoing;
     if (
       previous &&
+      (previous.target === null || previous.target === target) &&
       (previous.task === null || previous.task === task) &&
       (previous.chat === null || previous.chat === chat)
     ) {
@@ -58,10 +93,14 @@ export const LaunchContext = createContext<WindowLaunch | null>(null);
 
 function useHandoff(
   start: boolean,
-  task: object | null,
+  destination: (TaskTarget & { readonly selections?: object }) | null,
   chat: string | null,
   eligible: boolean,
 ) {
+  const task = destination?.selections ?? null;
+  const target = destination
+    ? JSON.stringify([destination.epicId, destination.tabId])
+    : null;
   const launch = use(LaunchContext);
   const [source] = useState(() => ({}));
   const [position, setPosition] = useState<LaunchPosition | null>(null);
@@ -70,12 +109,16 @@ function useHandoff(
   const retained = useRef<{ origin: LaunchPosition | null } | null>(null);
   useLayoutEffect(() => {
     if (!launch || !eligible) return;
-    const claim = (retained.current ??= launch.take(source, start, task, chat));
+    const claim =
+      retained.current ?? launch.take(source, start, { target, task, chat });
+    retained.current = claim;
     if (!claim) return;
     const node = box.current;
     if (claim.origin && !node) setPosition(claim.origin);
+    const release = node && launch.placeBootMark(node);
     if (node && claim.origin) continueArrival(node, claim.origin.epoch);
     return () => {
+      release?.();
       const rect = node?.getBoundingClientRect();
       const point = rect
         ? {
@@ -84,9 +127,9 @@ function useHandoff(
             epoch: claim.origin?.epoch ?? arrivalEpoch(node),
           }
         : claim.origin;
-      if (point) launch.offer({ source, position: point, task, chat });
+      if (point) launch.offer({ source, target, position: point, task, chat });
     };
-  }, [launch, eligible, start, task, chat, source]);
+  }, [launch, eligible, start, target, task, chat, source]);
   useEffect(() => {
     if (!eligible) launch?.expire(source);
     return () => launch?.expire(source);
@@ -98,14 +141,18 @@ export function useLaunchBox(start: boolean) {
   return useHandoff(start, null, null, true).box;
 }
 
+export function usePendingLaunch(target: TaskTarget | null) {
+  return useHandoff(false, target, null, true).position;
+}
+
 export function useTaskLaunch(
-  task: object | null,
+  scope: (TaskTarget & { readonly selections: object }) | null,
   chat: string | null,
   active: boolean,
 ) {
   const [cancelled, cancel] = useState(!active);
   if (!active && !cancelled) cancel(true);
-  return useHandoff(false, task, chat, !cancelled && task !== null).position;
+  return useHandoff(false, scope, chat, !cancelled && scope !== null).position;
 }
 
 // A slow render can hold the main thread while the compositor keeps

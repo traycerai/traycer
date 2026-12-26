@@ -1,3 +1,4 @@
+import { resolveDesktopWindowsBridge } from "@/lib/windows/desktop-capabilities";
 import { LaunchContext, WindowLaunch } from "@/components/host/launch-position";
 import { WindowReloadProvider } from "@/components/layout/bridges/window-reload-provider";
 import { CallController } from "@/components/layout/voice/call-controller";
@@ -106,7 +107,7 @@ startMainThreadBlockProbe();
 markStartupFirstPaint();
 installNewTaskHostReader(readNewTaskHost);
 import { QueryClientProvider } from "@tanstack/react-query";
-import { RouterProvider } from "@tanstack/react-router";
+import { LaunchRouter } from "@/components/host/launch-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { LazyMotion, domMax } from "motion/react";
@@ -193,7 +194,12 @@ export interface TraycerAppProps {
  * entry - this component is a plain React element.
  */
 export function TraycerApp(props: TraycerAppProps): ReactNode {
-  const [launch] = useState(() => new WindowLaunch());
+  const [launch] = useState(
+    () =>
+      new WindowLaunch(
+        resolveDesktopWindowsBridge(props.runnerHost)?.launchPanel,
+      ),
+  );
   return (
     <LaunchContext value={launch}>
       <AppWindow {...props} />
@@ -449,7 +455,7 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
       <HarnessCatalogPrefetcher />
       <RateLimitPollProvider />
       <HistoryPruneProvider router={props.router} />
-      <RouterProvider router={props.router} />
+      <LaunchRouter router={props.router} />
       {/*
         Ticket 12's chat cost line: mounted ONCE app-wide (not per-tab) since
         the tab strip's "Usage" context-menu item can target any open chat's

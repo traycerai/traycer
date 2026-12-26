@@ -2,11 +2,9 @@ import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-
 import {
   useTaskLaunch,
   LaunchContext,
-  type LaunchPosition,
-  usePositionedMark,
 } from "@/components/host/launch-position";
 import {
-  BootVisual,
+  CarriedMark,
   HostBootSurface,
 } from "@/components/host/host-boot-surface";
 import type { ComponentPropsWithRef } from "react";
@@ -146,7 +144,7 @@ export function ChatWaitLine(props: {
   const active = useEpicSurfaceActive();
   const visible = usePaneVisible();
   const point = useTaskLaunch(
-    scope?.selections ?? null,
+    scope,
     props.chat,
     active && visible && props.engaged,
   );
@@ -165,7 +163,7 @@ export function ChatWaitLine(props: {
 export function TaskWait() {
   const scope = use(ScopeContext);
   const launch = use(LaunchContext);
-  const point = useTaskLaunch(scope?.selections ?? null, null, true);
+  const point = useTaskLaunch(scope, null, true);
   if (point) return <CarriedMark point={point} status="Loading task…" />;
   if (launch !== null)
     return (
@@ -174,20 +172,4 @@ export function TaskWait() {
       </div>
     );
   return <HostBootSurface testId="task-launch-mark" />;
-}
-
-function CarriedMark(props: {
-  readonly point: LaunchPosition;
-  readonly status: string;
-}) {
-  const ref = usePositionedMark(props.point);
-  return (
-    <div
-      role="status"
-      className="pointer-events-none relative h-full w-full overflow-hidden bg-canvas"
-    >
-      <BootVisual ref={ref} />
-      <span className="sr-only">{props.status}</span>
-    </div>
-  );
 }
