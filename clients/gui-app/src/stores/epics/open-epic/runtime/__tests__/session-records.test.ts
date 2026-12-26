@@ -1,11 +1,17 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
+import {
+  checkedPlacing,
+  stillCovers,
+  joinedRequirements,
+} from "../held-deletion";
 import { readBodyBatchProof } from "../body-update-coverage";
 import { MAX_ARTIFACT_SESSION_RECORDS } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
   ArrivedEdits,
   askedDocuments,
   heldLast,
+  heldSince,
   outdatedRecords,
   readSessionRecords,
 } from "../session-records";
@@ -50,7 +56,10 @@ function arrivals(
   records: Parameters<typeof readSessionRecords>[0],
   held: readonly Uint8Array[],
 ): boolean[] {
-  const arrived = new ArrivedEdits(readSessionRecords(records), null);
+  const arrived = new ArrivedEdits(
+    readSessionRecords(records, undefined, undefined),
+    null,
+  );
   for (const update of held)
     arrived.hold({ sourceDocGuid: TYPED }, () => readBodyBatchProof(update));
   return held.map((update) =>
@@ -153,7 +162,11 @@ it("says nothing of an edit it does not name once the document has changed", () 
   const [first, second] = ["a", "b"].map((key) =>
     edit(() => text.insert(text.length, key)),
   );
-  const records = readSessionRecords([recordOf([first], null)]);
+  const records = readSessionRecords(
+    [recordOf([first], null)],
+    undefined,
+    undefined,
+  );
   const read = (known: typeof records) => {
     const arrived = new ArrivedEdits(known, null);
     return {
@@ -171,6 +184,58 @@ it("says nothing of an edit it does not name once the document has changed", () 
   });
 });
 
+it("speaks for no edit any more, once the document has changed, when nothing had arrived", () => {
+  const records = readSessionRecords(
+    [{ result: "nothing", docGuid: TYPED }],
+    70,
+    undefined,
+  );
+  const showsAll = (known: typeof records) =>
+    new ArrivedEdits(known, null).showsAll(TYPED);
+
+  expect(showsAll(records)).toBe(true);
+  expect(showsAll(outdatedRecords(records))).toBe(false);
+});
+
+it.each([
+  { typedOn: [70, 71], counted: true },
+  { typedOn: [71, 69], counted: false },
+  { typedOn: [undefined, 71], counted: false },
+])(
+  "says that nothing arrived of edits typed on version 70 or later, not of all typed on $typedOn",
+  ({ typedOn, counted }) => {
+    const { text, edit } = writer();
+    const records = readSessionRecords(
+      [{ result: "nothing", docGuid: TYPED }],
+      70,
+      undefined,
+    );
+    const arrived = new ArrivedEdits(records, null);
+    const typedAndDeleted = [
+      edit(() => text.insert(0, "a")),
+      edit(() => text.delete(0, 1)),
+    ];
+    for (const [index, knownSeq] of typedOn.entries())
+      arrived.hold({ sourceDocGuid: TYPED, knownSeq }, () =>
+        readBodyBatchProof(typedAndDeleted[index]),
+      );
+
+    expect(arrived.showsAll(TYPED)).toBe(counted);
+    expect(arrived.unansweredDeletes(TYPED) === undefined).toBe(counted);
+  },
+);
+
+it.each([
+  { knownSeqs: [72, 70, 71], since: 70 },
+  { knownSeqs: [70, undefined], since: undefined },
+  { knownSeqs: [], since: undefined },
+])(
+  "names version $since for edits typed at $knownSeqs",
+  ({ knownSeqs, since }) => {
+    expect(heldSince(knownSeqs)).toBe(since);
+  },
+);
+
 it("a question names the latest documents it can hold, and of the others it stays unknown what arrived", () => {
   const { text, edit } = writer();
   const typed = edit(() => text.insert(0, "a"));
@@ -185,7 +250,11 @@ it("a question names the latest documents it can hold, and of the others it stay
   // The server knows every document, and answers for those it was asked about.
   const { snapshotBase64 } = recordOf([typed, deleted], null);
   const arrived = new ArrivedEdits(
-    readSessionRecords(asked.map((docGuid) => ({ docGuid, snapshotBase64 }))),
+    readSessionRecords(
+      asked.map((docGuid) => ({ docGuid, snapshotBase64 })),
+      undefined,
+      undefined,
+    ),
     null,
   );
   for (const update of [typed, deleted])
@@ -206,4 +275,81 @@ it("asks about the document of a held edit that was placed in many since", () =>
     ...placedIn.slice(1),
     TYPED,
   ]);
+});
+
+it("requires the exact deletion after the statement limits, even when writes join", () => {
+  const { text, edit } = writer();
+  const first = edit(() => text.insert(0, "words"));
+  const remove = edit(() => text.delete(0, 5));
+  const source = { docGuid: TYPED, knownSeq: 70, update: remove };
+  const opening = { stamp: "lane", docGuid: "new", expires: 90 };
+  const records = readSessionRecords(
+    [{ docGuid: TYPED, result: "nothing" }],
+    70,
+    opening,
+  );
+  const full = {
+    placedId: "test",
+    onPublishedSeq: 70,
+    sessions: [recordOf([first, remove], null)],
+  };
+  const inserts = [recordOf([first], null)];
+  const check = (sessions: typeof full.sessions) =>
+    checkedPlacing(records, "new", [source], { ...full, sessions });
+  expect(check([])).toBeUndefined();
+  expect(check(inserts)).toBeUndefined();
+  expect(
+    checkedPlacing(
+      records,
+      "new",
+      [source, { ...source, knownSeq: undefined }],
+      full,
+    ),
+  ).toBeUndefined();
+  expect(
+    checkedPlacing(records, "new", [source], { ...full, onPublishedSeq: 71 }),
+  ).toBeUndefined();
+  const placed = check(full.sessions);
+  if (!placed?.required) throw new Error("missing deletion");
+  expect(stillCovers(placed)).toBe(true);
+  expect(stillCovers({ ...placed, sessions: inserts })).toBe(false);
+  expect(stillCovers({ ...placed, sessions: [] })).toBe(false);
+  const next = { ...placed, required: { ...placed.required, expires: 110 } };
+  expect(joinedRequirements(placed, next)?.expires).toBe(90);
+  expect(
+    joinedRequirements(placed, {
+      ...next,
+      required: { ...next.required, stamp: "reopened" },
+    })?.stamp,
+  ).not.toBe("reopened");
+});
+
+it("requires both disjoint deletions when another write restates their session", () => {
+  const { text, edit } = writer();
+  const first = edit(() => text.insert(0, "words stand here"));
+  const remove = edit(() => text.delete(0, 5));
+  const last = edit(() => text.delete(7, 4));
+  const opening = { stamp: "session", docGuid: "other", expires: 123 };
+  const records = readSessionRecords(
+    [{ docGuid: TYPED, result: "nothing" }],
+    70,
+    opening,
+  );
+  const source = { docGuid: TYPED, knownSeq: 70 };
+  const both = [
+    { ...source, update: remove },
+    { ...source, update: last },
+  ];
+  const partial = {
+    placedId: "test",
+    onPublishedSeq: 70,
+    sessions: [recordOf([first, remove], null)],
+  };
+  expect(checkedPlacing(records, "other", both, partial)).toBeUndefined();
+  const full = checkedPlacing(records, "other", both, {
+    ...partial,
+    sessions: [recordOf([first, remove, last], null)],
+  });
+  if (!full) throw new Error("expected both deletions");
+  expect(stillCovers({ ...full, sessions: partial.sessions })).toBe(false);
 });
