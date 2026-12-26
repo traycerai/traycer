@@ -67,6 +67,8 @@ export interface PassiveRangeRead {
 
 export interface RecoveryRangeEntry {
   readonly scope: "range";
+  /** Original wire coordinate while unchanged rows cross one or more suffixes. */
+  readonly requestedEpoch?: number;
   readonly requestId: string;
   readonly epoch: number;
   readonly range: OrdinalRange;
@@ -190,6 +192,7 @@ export interface RecoveryLedger {
   readonly authorityBoundary: (input: {
     readonly epoch: number;
     readonly announcesRebuild: boolean;
+    readonly keepRequests?: ReadonlySet<string>;
   }) => void;
   /** `skeletonComplete` became true for this epoch - the rebuild delivered. */
   readonly skeletonCompleted: (epoch: number) => void;
@@ -478,7 +481,24 @@ export function createRecoveryLedger(
     },
     hasOpenRanges: () => ranges.size > 0,
     authorityBoundary: (input) => {
-      clearRanges();
+      if (!input.keepRequests?.size) clearRanges();
+      else {
+        const removed: RecoveryRangeEntry[] = [];
+        for (const [id, entry] of ranges) {
+          if (input.keepRequests.has(id)) {
+            ranges.set(id, {
+              ...entry,
+              requestedEpoch: entry.requestedEpoch ?? entry.epoch,
+              epoch: input.epoch,
+            });
+          } else {
+            removed.push(entry);
+            ranges.delete(id);
+          }
+        }
+        retireIndexedBodyRevisions();
+        endDeclarations(removed);
+      }
       // The boundary is what the resnapshot asked for - its entries close,
       // whichever epoch asked (an epoch change replaces old-epoch entries by
       // definition, and a same-epoch rebuild answers the same obligation).
