@@ -58,7 +58,9 @@ import "@/index.css";
  * `?messages` go both ways, with a sender to scroll to in every other one, and
  * adds one whose receiver the task has no name for. `?names=long-pair` is that
  * with b's name long too, and the seventh message a long request that expects a
- * reply. `?family=mono` sets a wide monospaced interface font of the machine's.
+ * reply; `?names=wide-pair` is that with both names starting in the widest
+ * letters. `?family=mono` sets a wide monospaced interface font of the
+ * machine's.
  *
  * It also shows the camera the canvas last asked to keep, and which directions
  * the desktop shell would leave to the content at the last wheel.
@@ -100,7 +102,8 @@ handleHostIds.set(session, HOST_ID);
 const query = new URLSearchParams(window.location.search);
 
 // Two long names, and among the messages a request that expects a reply.
-const isLongPair = query.get("names") === "long-pair";
+const isWidePair = query.get("names") === "wide-pair";
+const isLongPair = query.get("names") === "long-pair" || isWidePair;
 const isPair = query.get("names") === "pair" || isLongPair;
 
 const B_OF_THE_PAIR = isLongPair
@@ -108,6 +111,7 @@ const B_OF_THE_PAIR = isLongPair
   : "Sam";
 
 function agentName(id: string): string {
+  if (isWidePair) return `WWWW ${id === "a" ? "release" : "review"} WWWWWWWWWW`;
   if (isPair) {
     return id === "a"
       ? "Release coordinator for the quarterly ledger migration rolls"

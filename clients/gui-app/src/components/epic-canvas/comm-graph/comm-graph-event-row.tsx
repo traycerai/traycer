@@ -44,9 +44,11 @@ import {
   useState,
   type ComponentType,
   type ReactNode,
+  type RefCallback,
 } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn, formatSingleLine } from "@/lib/utils";
+import { useIsOneLine } from "@/components/epic-canvas/comm-graph/use-is-one-line";
 import { Badge } from "@/components/ui/badge";
 import {
   Collapsible,
@@ -224,6 +226,7 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
  * that differs.
  */
 function CommGraphRowHeader(props: {
+  readonly headingRef: RefCallback<HTMLDivElement>;
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly kind: CommGraphRowKind;
@@ -246,6 +249,7 @@ function CommGraphRowHeader(props: {
     canJumpToCreated,
     canJumpToSender,
     event,
+    headingRef,
     kind,
     onJump,
     onJumpToCreated,
@@ -257,7 +261,10 @@ function CommGraphRowHeader(props: {
   } = props;
   const when = new Date(event.timestamp);
   return (
-    <div className="flex w-full min-w-0 flex-col gap-1 comm-graph-names-alone:flex-row comm-graph-names-alone:flex-wrap comm-graph-names-alone:items-center comm-graph-names-alone:gap-x-1.5">
+    <div
+      ref={headingRef}
+      className="flex w-full min-w-0 flex-col gap-1 comm-graph-names-alone:flex-row comm-graph-names-alone:flex-wrap comm-graph-names-alone:items-center comm-graph-names-alone:gap-x-1.5"
+    >
       <div className="flex min-w-0 items-center gap-2 comm-graph-names-alone:contents">
         <CommGraphSubject
           event={event}
@@ -273,6 +280,7 @@ function CommGraphRowHeader(props: {
           testIdPrefix={`${testIdPrefix}-${rowId}`}
         />
         <time
+          data-comm-graph-heading-part=""
           dateTime={when.toISOString()}
           className="shrink-0 text-micro font-normal tabular-nums text-muted-foreground/60 comm-graph-names-alone:order-last comm-graph-names-alone:ml-auto"
         >
@@ -448,9 +456,9 @@ function CommGraphSubject(props: {
  * saying which message they are in. The panel's own header is a sibling OUTSIDE
  * the scroll container, so it stays above these without a z-index fight, and
  * successive headers displace each other in the ordinary way.
- * Only where the names share their line with the time, though: in a low or a
- * narrow panel a heading takes so many lines that it would leave none to read
- * in, and there it scrolls with its message.
+ * Only a heading whose names and time stand on one line, though: with more
+ * lines, as in a low or a narrow panel or with names that need one each, it could
+ * leave none to read in, and it scrolls with its message.
  *
  * The sticky header is deliberately OPAQUE (`bg-background`) rather than
  * carrying the notice row's amber wash: a translucent sticky element lets the
@@ -522,8 +530,10 @@ function CommGraphSectionedRow(props: {
   const collapsible =
     text !== null && (bodyIsCollapsible(text) || previewOverflows);
 
+  const [headingRef, isOneLine] = useIsOneLine();
   const header = (trailing: ReactNode) => (
     <CommGraphRowHeader
+      headingRef={headingRef}
       event={event}
       agentNames={agentNames}
       kind={kind}
@@ -583,7 +593,8 @@ function CommGraphSectionedRow(props: {
       >
         <div
           className={cn(
-            "sticky top-0 z-10 flex min-w-0 items-stretch bg-background comm-graph-names-alone:static",
+            "top-0 z-10 flex min-w-0 items-stretch bg-background",
+            isOneLine ? "sticky" : "static",
             // Elevated only when a preview sits under it - a bodyless notice
             // row has nothing to separate itself from.
             hasBody && "border-b border-border/30 shadow-sm",
@@ -608,7 +619,8 @@ function CommGraphSectionedRow(props: {
     >
       <div
         className={cn(
-          "sticky top-0 z-10 flex min-w-0 items-stretch bg-background comm-graph-names-alone:static",
+          "top-0 z-10 flex min-w-0 items-stretch bg-background",
+          isOneLine ? "sticky" : "static",
           open && "border-b border-border/30 shadow-sm",
         )}
       >

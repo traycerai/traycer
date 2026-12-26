@@ -2258,3 +2258,136 @@ test.describe("a time twice as wide", () => {
       .toEqual({ isTimeWhole: true, meetsControl: false });
   });
 });
+
+test.describe("a message's heading", () => {
+  test.use({ locale: "fr-CA", timezoneId: "UTC" });
+
+  const OPENED = "host-a-7";
+  const rowPart = (page: Page, part: string) =>
+    panel(page).getByTestId(new RegExp(`-${part}-${OPENED}$`));
+  const sender = (page: Page) =>
+    panel(page).getByTestId(new RegExp(`-${OPENED}-sender$`));
+  const ENDS = `[data-testid$="-${OPENED}-sender"], [data-testid$="-${OPENED}-receiver"]`;
+  const line = (page: Page, number: number) =>
+    rowPart(page, "body").getByText(
+      `Line ${String(number)} of the newest message.`,
+      { exact: true },
+    );
+
+  /** A tile of the office with the request open in its agent's panel. */
+  async function openRequest(
+    page: Page,
+    size: { readonly width: number; readonly height: number },
+  ): Promise<void> {
+    await openPage(
+      page,
+      `width=${String(size.width)}&height=${String(size.height)}&font=20&messages&names=wide-pair`,
+    );
+    await expect(page.locator("html")).toHaveCSS("font-size", "20px");
+    await openPanel(page, "office");
+    await rowPart(page, "toggle").focus();
+    await page.keyboard.press("Enter");
+    await expect(line(page, 12)).toBeAttached();
+    await expect(rowPart(page, "row").locator("time")).toHaveText(
+      /^\d\d h \d\d min \d\d s$/,
+    );
+  }
+
+  /** Takes the panel to the widest the tile gives it. */
+  async function widen(page: Page): Promise<void> {
+    await page.getByTestId("comm-graph-detail-resize-handle").focus();
+    // More than the steps from the saved width to the limit.
+    for (let press = 0; press < 12; press += 1) {
+      await page.keyboard.press("ArrowLeft");
+    }
+    await expect
+      .poll(async () => (await boxOf(panel(page))).width)
+      .toBeCloseTo(640, 0);
+  }
+
+  /**
+   * How many lines `parts` of the heading stand on, all read at once: a resize
+   * lets the heading go from the list's top a moment after it wraps.
+   */
+  async function linesOf(page: Page, parts: string): Promise<number> {
+    return rowPart(page, "row").evaluate((row, selector) => {
+      const middles = [...row.querySelectorAll(selector)]
+        .map((part) => part.getBoundingClientRect())
+        .map((box) => box.top + box.height / 2)
+        .sort((a, b) => a - b);
+      return middles.filter(
+        (middle, index) => index === 0 || middle - middles[index - 1] > 6,
+      ).length;
+    }, parts);
+  }
+
+  /** How far below the list's top the sender stands. */
+  async function headingBelowTop(page: Page): Promise<number> {
+    return (await boxOf(sender(page))).y - (await boxOf(list(page))).y;
+  }
+
+  async function expectScrollsAway(page: Page): Promise<void> {
+    await expect.poll(() => linesOf(page, ENDS)).toBe(2);
+    await scrollToStart(page, list(page));
+
+    await bringIntoView(page, list(page), line(page, 6));
+
+    await expect.poll(() => headingBelowTop(page)).toBeLessThan(0);
+    for (const number of [1, 6, 12]) {
+      await bringIntoView(page, list(page), line(page, number));
+    }
+  }
+
+  async function expectStays(page: Page): Promise<void> {
+    await expect.poll(() => linesOf(page, `${ENDS}, time`)).toBe(1);
+    await scrollToStart(page, list(page));
+
+    // To the middle of the list, below the heading.
+    const [at, around] = [await boxOf(line(page, 6)), await boxOf(list(page))];
+    await wheelOver(page, list(page), at.y - around.y - around.height / 2);
+    await expect.poll(() => isInView(line(page, 6))).toBe(true);
+
+    // The row has begun above the list, and its heading has not.
+    const row = await boxOf(rowPart(page, "row"));
+    expect(row.y).toBeLessThan((await boxOf(list(page))).y);
+    await expect.poll(() => headingBelowTop(page)).toBeGreaterThanOrEqual(0);
+    expect(await headingBelowTop(page)).toBeLessThan(30);
+  }
+
+  for (const height of [175, 176]) {
+    test(`scrolls with its message where its ends have a line each, in a panel ${String(height)}px high beside the canvas`, async ({
+      page,
+    }) => {
+      await openRequest(page, { width: 700, height });
+      await expect
+        .poll(async () => (await boxOf(panel(page))).width)
+        .toBeCloseTo(350, 0);
+      expect((await boxOf(panel(page))).height).toBe(height);
+
+      await expectScrollsAway(page);
+    });
+  }
+
+  test("stays at the top of the list where its ends and time share a line", async ({
+    page,
+  }) => {
+    await openRequest(page, { width: 1400, height: 300 });
+    await widen(page);
+
+    await expectStays(page);
+  });
+
+  test("stays and scrolls in turn as the tile is resized with the message open", async ({
+    page,
+  }) => {
+    await openRequest(page, { width: 1400, height: 300 });
+    await widen(page);
+    await expectStays(page);
+
+    await setTileSize(page, 700, 300);
+    await expectScrollsAway(page);
+
+    await setTileSize(page, 1400, 300);
+    await expectStays(page);
+  });
+});

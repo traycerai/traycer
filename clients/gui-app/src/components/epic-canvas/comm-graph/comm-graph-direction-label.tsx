@@ -130,7 +130,7 @@ export function CommGraphDirectionLabel(props: CommGraphDirectionLabelProps) {
     <span
       className={cn("flex min-w-0 flex-wrap items-center gap-x-1", className)}
     >
-      <span className={END_CLASS}>
+      <span data-comm-graph-heading-part="" className={END_CLASS}>
         <CommGraphEndpoint
           label={senderLabel}
           action={senderAction}
@@ -139,7 +139,7 @@ export function CommGraphDirectionLabel(props: CommGraphDirectionLabelProps) {
           }
         />
       </span>
-      <span className={END_CLASS}>
+      <span data-comm-graph-heading-part="" className={END_CLASS}>
         <span aria-hidden className="shrink-0 text-muted-foreground">
           →
         </span>
