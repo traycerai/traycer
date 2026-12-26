@@ -301,9 +301,9 @@ function IndexedArtifactRow(
   );
   const level = index.tree.layout.levels.get(row.level);
   const position: EpicIndexPosition = { kind: "artifact", artifactId: id };
-  const canEdit = edit && row.current;
   const confirmation = useEpicIndexConfirmation(index.session);
-  const canMutate = canEdit && !disconnected && confirmation !== null;
+  const canMutate =
+    edit && row.current && !disconnected && confirmation !== null;
   const childPending = index.childCreates.get(id) ?? null;
   if (level === undefined) return null;
   const selectionChain = rowSelectionChain(index, id, row.level, pinned);
@@ -330,7 +330,7 @@ function IndexedArtifactRow(
       }
       expanded={row.expanded}
       pendingChildName={childPending}
-      canEdit={canEdit}
+      canEdit={edit}
       canMutate={canMutate}
       renameAvailable={renameAvailable}
       isDisconnected={disconnected}

@@ -17,9 +17,12 @@ import {
 import { AddNodeDropdown } from "@/components/epic-canvas/add-node-dropdown";
 import {
   ARIA_DISABLED_TRIGGER_CLASS,
-  resolveDisabledPresentation,
+  resolveMenuDisabledPresentation,
 } from "@/lib/disabled-presentation";
-import { ARTIFACT_PANEL_EXCLUDED_TYPES } from "@/components/epic-canvas/add-node-options";
+import {
+  ADDABLE_TYPES,
+  ARTIFACT_PANEL_EXCLUDED_TYPES,
+} from "@/components/epic-canvas/add-node-options";
 import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
@@ -1602,6 +1605,7 @@ function ArtifactNodeShellContent(
           <ArtifactAddChildButton
             nodeId={nodeId}
             canMutate={canMutate}
+            held={renameHeld}
             addChildIsPending={addChildIsPending}
             isDisconnected={isDisconnected}
             onAdd={onAddChild}
@@ -1932,20 +1936,24 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
 interface ArtifactAddChildButtonProps {
   readonly nodeId: string;
   readonly canMutate: boolean;
+  /** The row is read through an index that cannot take a write now. */
+  readonly held: boolean;
   readonly addChildIsPending: boolean;
   readonly isDisconnected: boolean;
   readonly onAdd: (type: EpicNodeKind) => void;
 }
 
 function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
-  const { nodeId, canMutate, addChildIsPending, isDisconnected, onAdd } = props;
+  const { nodeId, canMutate, held, addChildIsPending, isDisconnected, onAdd } =
+    props;
   const disabled = !canMutate || addChildIsPending;
+  // Held, the button keeps its focus and a menu that is already open, and
+  // neither opens nor adds anything.
+  const holdsMenu = held && !isDisconnected && !addChildIsPending;
   const disabledTooltip = isDisconnected ? "Reconnect to make changes." : null;
   const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
-  const { ariaDisabled, nativeDisabled } = resolveDisabledPresentation(
-    disabled,
-    disabledTooltip,
-  );
+  const { closesMenu, ariaDisabled, nativeDisabled } =
+    resolveMenuDisabledPresentation(disabled, holdsMenu, disabledTooltip);
   const {
     mounted,
     open,
@@ -1955,7 +1963,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
     onPointerDown,
     onKeyDown,
     onClick,
-  } = useSidebarRowDropdownMount(disabled);
+  } = useSidebarRowDropdownMount(closesMenu);
   const onCloseAutoFocus = useMenuAnchorHold(open);
   const dropdownTriggerProps = disabled
     ? {}
@@ -1980,7 +1988,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       data-own-hit-area={revealed ? "" : undefined}
       {...dropdownTriggerProps}
       aria-label="Add child artifact"
-      aria-disabled={ariaDisabled ? true : undefined}
+      aria-disabled={ariaDisabled}
       data-testid={`epic-sidebar-add-${nodeId}`}
       className={cn(
         "absolute",
@@ -2001,7 +2009,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       )}
     </Button>
   );
-  if (disabled) {
+  if (closesMenu) {
     if (disabledTooltip === null) return trigger;
     return (
       <LazySidebarTooltipWrapper
@@ -2018,13 +2026,13 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
   return (
     <AddNodeDropdown
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => setOpen(next && !holdsMenu)}
       menuPlacement="row"
       menuTestId={`epic-sidebar-add-menu-${nodeId}`}
       itemTestId={(t) => `epic-sidebar-add-${t}-${nodeId}`}
       onAdd={onAdd}
       excludeTypes={ARTIFACT_PANEL_EXCLUDED_TYPES}
-      disabledTypes={undefined}
+      disabledTypes={holdsMenu ? ADDABLE_TYPES : undefined}
       disabled={false}
       disabledTooltip={disabledTooltip}
       onCloseAutoFocus={onCloseAutoFocus}

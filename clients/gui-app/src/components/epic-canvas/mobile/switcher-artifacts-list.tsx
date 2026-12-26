@@ -200,8 +200,9 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
           ) : null
         }
         action={
-          hasCurrentSource && canMutate ? (
+          (session !== null || hasCurrentSource) && canMutate ? (
             <SwitcherNewArtifactMenu
+              held={!hasCurrentSource}
               epicId={epicId}
               tabId={tabId}
               onClose={onClose}
