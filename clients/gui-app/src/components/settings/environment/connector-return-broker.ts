@@ -1,4 +1,6 @@
 import {
+  onConnectorServicesRead,
+  pollConnectorServices,
   retireUnreplacedConnectorRead,
   type ConnectorServicesFencedRead,
 } from "@/hooks/environment/use-connector-services";
@@ -1061,6 +1063,7 @@ class Connection {
   private withdrawn: string | null = null;
   private retirement: number | undefined;
   private recheck: number | undefined;
+  private stopReadingServices: (() => void) | undefined;
   /** When the server first left this attempt's status undecided. */
   private undecidedSince: number | null = null;
   private queuedReceipt: string | null = null;
@@ -1251,13 +1254,75 @@ class Connection {
     const due = now + step < deadline || now >= expired ? now + step : expired;
     if (due <= deadline + EXPIRED_RECHECK_FOR_MS)
       this.recheck = window.setTimeout(() => {
-        if (this.watch()) this.refresh();
+        if (!this.watch()) return;
+        this.refresh();
+        // Let a return carrying our own receipt finish first. A still-open
+        // attempt can also be overtaken by a connection on another page.
+        if (this.stopReadingServices && this.statusRead)
+          void this.statusRead.then(() => {
+            if (
+              this.live() &&
+              this.stopReadingServices &&
+              this.view.state.kind === "waiting" &&
+              !this.view.busy &&
+              document.visibilityState === "visible"
+            )
+              pollConnectorServices(
+                this.app.client,
+                this.environmentId,
+                this.app.scope.userId,
+              );
+          });
       }, due - now);
     return true;
   }
+  /** Only a first connection can be satisfied by the service alone. Another
+   * account, a bot's own app or a personal sign-in needs its own return. */
+  private watchService(attempt: Attempt): void {
+    this.stopReadingServices?.();
+    this.stopReadingServices = undefined;
+    const { catalogueId, offer, part } = attempt.selection;
+    const { origin } = this.subject;
+    if (
+      catalogueId === null ||
+      part === "person" ||
+      origin.kind === "teams" ||
+      (origin.kind === "service" &&
+        (origin.person || origin.discord !== null)) ||
+      (origin.kind === "github" &&
+        (origin.trip.linkId || origin.trip.accountLogin)) ||
+      (part === "tools"
+        ? offer.tools === "connected"
+        : offer.events === "connected")
+    )
+      return;
+
+    this.stopReadingServices = onConnectorServicesRead(
+      (client, environment, viewer, services) => {
+        if (
+          client !== this.app.client ||
+          environment !== this.environmentId ||
+          viewer !== this.app.scope.userId ||
+          !this.live() ||
+          this.attempt !== attempt ||
+          this.view.state.kind !== "waiting" ||
+          this.view.busy ||
+          this.cancelling
+        )
+          return;
+        const row = services.connectors.find(
+          (service) => service.catalogueId === catalogueId,
+        );
+        if (row && connectorServiceConnection(row) === "connected")
+          this.end("connected");
+      },
+    );
+  }
+
   private retain(attempt: Attempt): void {
     forgetEndedAttempt(attempt.attemptId);
     this.attempt = attempt;
+    this.watchService(attempt);
     window.clearTimeout(this.retirement);
     this.retirement = window.setTimeout(
       () => {
@@ -1272,6 +1337,9 @@ class Connection {
     publish();
   }
   private forget(): void {
+    this.stopReadingServices?.();
+    this.stopReadingServices = undefined;
+    window.clearTimeout(this.recheck);
     window.clearTimeout(this.retirement);
     this.retirement = undefined;
     const attempt = this.attempt;

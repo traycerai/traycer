@@ -310,6 +310,23 @@ function forgetConnectorServicesDenial(
   deniedEnvironments.get(auth)?.delete(denialKey(environmentId, viewerId));
 }
 
+type ServicesListener = (
+  client: QueryClient,
+  environmentId: string,
+  viewerId: string,
+  services: EnvironmentConnectorsResponse,
+) => void;
+
+const listeners = new Set<ServicesListener>();
+
+/** Only successful network reads in the current sign-in, never cached answers. */
+export function onConnectorServicesRead(
+  listener: ServicesListener,
+): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 const connectorServicesPrefix = ["environment", "connector-services"] as const;
 
 export function connectorServicesEnvironmentKey(environmentId: string) {
@@ -322,6 +339,18 @@ export function connectorServicesScopeKey(
   viewerId: string,
 ) {
   return [...connectorServicesEnvironmentKey(environmentId), viewerId] as const;
+}
+
+/** A background check joins an active read and leaves unchanged rows alone. */
+export function pollConnectorServices(
+  client: QueryClient,
+  environmentId: string,
+  viewerId: string,
+): void {
+  const queryKey = connectorServicesScopeKey(environmentId, viewerId);
+  const idle: QueryFilters = { queryKey, type: "active", fetchStatus: "idle" };
+  for (const query of client.getQueryCache().findAll(idle)) rereads.add(query);
+  void client.refetchQueries(idle, { cancelRefetch: false });
 }
 
 /**
@@ -861,6 +890,7 @@ export function useConnectorServices(
           queryClient.getQueryCache().find({ queryKey, exact: true }) ===
             issuingQuery;
         const kept = takeAnswerToKeep(issuingQuery, cached);
+        const watching = [...listeners];
         let value: EnvironmentConnectorsResponse;
         try {
           value = await listConfigurationConnectors(cloud, environmentId);
@@ -893,6 +923,9 @@ export function useConnectorServices(
         }
         if (!signal.aborted && sameIssuingQuery() && auth !== null) {
           forgetConnectorServicesDenial(auth, environmentId, viewerId);
+          for (const listener of watching)
+            if (listeners.has(listener))
+              listener(queryClient, environmentId, viewerId, value);
         }
         return connectorServicesAnswer(value, kept);
       },

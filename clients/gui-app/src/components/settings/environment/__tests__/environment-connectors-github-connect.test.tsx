@@ -50,6 +50,7 @@ import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environ
 import { openConnectorAuthorization } from "./environment-mcp-servers-test-support";
 import {
   defaultSlackDisconnectedService,
+  rereadServices,
   settled,
 } from "./environment-connectors-plain-row-support";
 import {
@@ -258,6 +259,11 @@ describe("GitHub Connect over the return wire", () => {
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(wire.prepares()).toHaveLength(1);
     expect(wire.starts()).toHaveLength(1);
+
+    // Rereading the account already there cannot finish adding another one.
+    await rereadServices(harness);
+    expect(runtime.saved()).toHaveLength(1);
+    expect(within(await githubItem()).getByText(WAITING_LINE)).toBeTruthy();
   });
 
   describe.each([
