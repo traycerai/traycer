@@ -1167,6 +1167,10 @@ export class OwedBodyWork {
     return work;
   }
 
+  mayBridge(docGuid: string, required: Y.Snapshot["ds"]): boolean {
+    return this.own.mayBridge(docGuid, required);
+  }
+
   /** Records an edit as the writer typed it, for {@link readPlaced}. */
   noteTyped(
     binding: string | undefined,
