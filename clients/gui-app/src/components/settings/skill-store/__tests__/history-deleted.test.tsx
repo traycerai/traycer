@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -284,6 +284,33 @@ describe("Restore on History", () => {
     expect(shell.writes()).toMatchObject([
       { kind: "restore", skillId: "notes", version: "v1" },
     ]);
+    await waitFor(() => expect(restoreIn(dialog)).toBeNull());
+  });
+});
+
+describe("a deletion that is on screen", () => {
+  it("offers no Restore once the skill was deleted anew, which it does not show", async () => {
+    const shell = shellWithNotesDeleted();
+    const user = await openHistoryOf(shell, "admin");
+    await waitFor(() => expect(offersRestore()).toEqual([true, false, false]));
+    const dialog = await openRow(user, rowsOf(table())[0]);
+    expect(restoreIn(dialog)).toBeTruthy();
+
+    shell.deleted = [
+      deletedSkill({
+        skillId: "notes",
+        deleted: {
+          version: "notes-gone-again",
+          by: byPerson("Eli"),
+          at: clock().at(1),
+        },
+        restore: "v2",
+      }),
+    ];
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
     await waitFor(() => expect(restoreIn(dialog)).toBeNull());
   });
 });

@@ -89,6 +89,8 @@ export function TraycerSkillSwitchAndBin(props: {
           <Switch
             checked={on}
             aria-label={name}
+            // Not `disabled`: the keyboard stays on it while its press is on its way.
+            aria-disabled={changing || undefined}
             {...unavailableAria(locked)}
             onCheckedChange={(next) => {
               if (locked === null && !changing) change.mutate(next);

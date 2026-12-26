@@ -83,6 +83,8 @@ export function TickableTableHeads(props: {
   readonly columns: TableColumns;
   /** Null where the person can tick nothing. */
   readonly tickAll: TickAll | null;
+  /** What each column holds, for a screen reader while the actions stand in place of the heads. */
+  readonly names: readonly string[];
   readonly actions: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
@@ -104,6 +106,11 @@ export function TickableTableHeads(props: {
       </span>
       {ticked ? (
         <>
+          {props.names.map((name) => (
+            <span key={name} role="columnheader" className="sr-only">
+              {name}
+            </span>
+          ))}
           <span className="text-ui-sm font-semibold tabular-nums">
             {tickAll.ticked} selected
           </span>

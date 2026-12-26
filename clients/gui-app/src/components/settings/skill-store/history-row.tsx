@@ -99,7 +99,8 @@ function ChangeRow(
                 at,
                 view,
                 headings: HISTORY_DIFF_HEADINGS,
-                deletes: props.entry.stillDeleted !== null,
+                deletion:
+                  props.entry.stillDeleted?.skill.deleted.version ?? null,
               })
       }
     />
@@ -131,7 +132,8 @@ function DecisionRow(
                   decision.outcome === "accepted"
                     ? HISTORY_DIFF_HEADINGS
                     : DECLINED_DIFF_HEADINGS,
-                deletes: props.entry.stillDeleted !== null,
+                deletion:
+                  props.entry.stillDeleted?.skill.deleted.version ?? null,
               })
       }
     />

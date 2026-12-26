@@ -30,8 +30,8 @@ export interface ViewedChange {
   readonly at: number;
   readonly view: ChangeView;
   readonly headings: DiffHeadings;
-  /** It deleted the skill, which was still deleted when it was pressed. */
-  readonly deletes: boolean;
+  /** The deletion that kept the skill away when it was pressed, by its version; null where the row was not that. */
+  readonly deletion: string | null;
 }
 
 /**

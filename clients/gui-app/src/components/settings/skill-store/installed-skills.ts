@@ -81,14 +81,20 @@ export function installedSkills(
   );
 }
 
-/** Which of the providers that answered read none of the `skills`. */
+/**
+ * Which of the providers that answered read none of the `skills`. One with an
+ * account that could not be read may have some there, so it is not among them.
+ */
 export function providersWithout(
   found: readonly FoundSkills[],
   skills: readonly InstalledSkill[],
+  failed: readonly ProviderId[],
 ): readonly ProviderId[] {
   const finds = new Set(skills.flatMap(({ foundBy }) => foundBy));
   const answered = new Set(found.map(({ providerId }) => providerId));
-  return [...answered].filter((providerId) => !finds.has(providerId));
+  return [...answered].filter(
+    (providerId) => !finds.has(providerId) && !failed.includes(providerId),
+  );
 }
 
 const HOME =

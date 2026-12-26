@@ -298,6 +298,7 @@ function WaitingTable(props: {
                 }
               : null
           }
+          names={["Skill", "What", "From", "Who gets it", "When"]}
           actions={
             <>
               {review(chosen)}

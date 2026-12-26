@@ -61,8 +61,10 @@ function InstalledSkillsOn(props: {
     [scope.hosts, scope.hostId],
   );
   const picks =
-    host !== null &&
-    (scope.listsFailed || hosts.some((other) => other.hostId !== host.hostId));
+    host === null
+      ? scope.vanishedHostId !== null && hosts.length > 0
+      : scope.listsFailed ||
+        hosts.some((other) => other.hostId !== host.hostId);
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-3">
@@ -157,7 +159,13 @@ function FoundSkills(props: {
       {skills.length === 0 ? null : (
         <>
           <InstalledTable skills={skills} />
-          <ProvidersWithoutSkills providers={providersWithout(found, skills)} />
+          <ProvidersWithoutSkills
+            providers={providersWithout(
+              found,
+              skills,
+              failed.map(({ providerId }) => providerId),
+            )}
+          />
         </>
       )}
     </>

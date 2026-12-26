@@ -45,7 +45,7 @@ export function SkillSelectionActions(props: {
   /** The page's, whose list the skills are in. */
   readonly environment: SkillsPickEnvironment;
   readonly chosen: readonly ListRow[];
-  /** Once any are changed. `unchanged`: those the store did not take, whose ticks stay. */
+  /** Once any are changed, which ends the selection but for `unchanged`: those asked for that the store did not take, to try again. */
   readonly onChanged: (unchanged: readonly ListRow[]) => void;
 }): ReactNode {
   const { environment, chosen } = props;

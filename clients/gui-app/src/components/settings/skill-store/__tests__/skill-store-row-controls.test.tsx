@@ -277,12 +277,18 @@ describe("the skills that are ticked", () => {
     await tick(user, "notes", "deploy");
 
     expect(screen.getByText("2 selected")).toBeTruthy();
-    expect(screen.queryByRole("columnheader", { name: /^Mode/ })).toBeNull();
+    // The heads give way to the actions, and only a screen reader keeps their names.
+    expect(
+      within(screen.getByRole("columnheader", { name: "Mode" })).queryByRole(
+        "button",
+      ),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mode" })).toBeNull();
     expect(noDialogIsOpen()).toBe(true);
 
     await user.click(screen.getByRole("checkbox", { name: "Clear selection" }));
     expect(screen.queryByText(/selected$/)).toBeNull();
-    expect(screen.getByRole("columnheader", { name: /^Mode/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mode" })).toBeTruthy();
 
     await user.click(
       screen.getByRole("checkbox", { name: "Select all skills shown" }),

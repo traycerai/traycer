@@ -184,7 +184,7 @@ function SignedInBox(): ReactNode {
           ? { before: "before", after: null }
           : { before: "before", after: "after" },
         headings: HISTORY_DIFF_HEADINGS,
-        deletes: DELETED,
+        deletion: DELETED ? "gone" : null,
       }}
       stillDeleted={null}
       opens={{ kind: "skill", skillId: "release-notes" }}

@@ -147,8 +147,12 @@ describe("Traycer's skills on the Skills page", () => {
 
     // It shows what was pressed before the store has answered.
     expect(isOn(switchIn(dialog))).toBe(false);
+    expect(switchIn(dialog).getAttribute("aria-disabled")).toBe("true");
     release();
     await settled(shell, 1);
+    await waitFor(() =>
+      expect(switchIn(dialog).getAttribute("aria-disabled")).toBeNull(),
+    );
     expect(await tooltipOf(switchIn(dialog))).toBe("Off. Me turned it off.");
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     const row = await findListRow("traycer-review");

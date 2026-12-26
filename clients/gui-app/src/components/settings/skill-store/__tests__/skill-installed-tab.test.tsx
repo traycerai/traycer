@@ -466,6 +466,63 @@ describe("the Installed tab", () => {
     expect(screen.queryByText(/Couldn't read/)).toBeNull();
   });
 
+  it("does not say that a provider has no skills while one of its accounts cannot be read", async () => {
+    computer("laptop", "Laptop", {
+      providers: [
+        on("codex", []),
+        on("antigravity", [
+          legacyProfile({
+            profileId: "terminal",
+            label: "terminal",
+            kind: "ambient",
+            enabled: true,
+            authStatus: "authenticated",
+          }),
+          legacyProfile({
+            profileId: "work",
+            label: "work",
+            kind: "managed",
+            enabled: true,
+            authStatus: "authenticated",
+          }),
+        ]),
+      ],
+      foldersOf: (account) => ({
+        codex: [`${HOME}/.codex/skills/deploy`],
+        antigravity:
+          account?.kind === "terminal" ? [] : new Error("unreadable"),
+      }),
+    });
+    show();
+
+    expect(await skills()).toEqual([DEPLOY]);
+    expect(
+      screen.getByText(/Couldn't read the skills of Antigravity\./),
+    ).toBeTruthy();
+    expect(screen.queryByText(/No skills on this computer/i)).toBeNull();
+  });
+
+  it("offers the other computers once the one it was on is gone", async () => {
+    laptop();
+    computer("studio", "Studio", {
+      providers: [on("codex", [])],
+      foldersOf: () => ({ codex: [`${HOME}/.codex/skills/lint`] }),
+    });
+    computers.list[0].scope = {
+      hosts: [computers.list[1].host],
+      host: null,
+      hostId: null,
+      vanishedHostId: "laptop",
+      status: "vanished",
+      client: null,
+    };
+    const user = show();
+
+    await user.click(await screen.findByTestId("settings-host-switcher"));
+    await user.click(await screen.findByRole("option", { name: /Studio/ }));
+    expect(await skills()).toEqual([["lint", "Codex", "~/.codex/skills/lint"]]);
+  });
+
   it("says that a computer is away, and tries it again", async () => {
     let answer: readonly string[] | Error = away();
     computer("laptop", "Laptop", {

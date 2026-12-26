@@ -91,11 +91,13 @@ export function HistoryTab(props: {
               environmentId={environmentId}
               viewed={viewing}
               stillDeleted={
-                viewing.deletes
-                  ? (deletedRows.find(
-                      ({ skill }) => skill.skillId === viewing.skill.skillId,
-                    ) ?? null)
-                  : null
+                // Not one that was deleted anew meanwhile: Restore would then
+                // undo a deletion that is not the one on screen.
+                deletedRows.find(
+                  ({ skill }) =>
+                    skill.skillId === viewing.skill.skillId &&
+                    skill.deleted.version === viewing.deletion,
+                ) ?? null
               }
               opens={listedOpens(
                 props.rows ?? [],
