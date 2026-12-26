@@ -3,6 +3,7 @@ import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import {
   useCallback,
   useContext,
+  useEffect,
   useSyncExternalStore,
   useRef,
   useState,
@@ -96,7 +97,10 @@ function sharedComposerDraft(
   };
 }
 
-function useCommentDraft(threadId: string) {
+function useCommentDraft(
+  threadId: string,
+  returnedEdit: PendingThreadChange | undefined,
+) {
   const sharedStore = useContext(CanvasCommentDraftContext);
   const shared = useSyncExternalStore(
     (listener) => sharedStore?.subscribe(listener) ?? (() => undefined),
@@ -106,6 +110,26 @@ function useCommentDraft(threadId: string) {
   const [localEditingComment, setEditingComment] = useState<{
     readonly commentId: string;
   } | null>(null);
+  const sharedEditIsOpen = shared.edit !== null;
+  useEffect(() => {
+    if (
+      sharedStore === null ||
+      sharedEditIsOpen ||
+      returnedEdit?.kind !== "edit"
+    ) {
+      return;
+    }
+    const state = sharedStore.getState();
+    const draft = state.threads[threadId] ?? EMPTY_CANVAS_THREAD_DRAFT;
+    // The other card may have taken the draft before this effect runs.
+    if (draft.edit !== null) return;
+    const { commentId, content } = returnedEdit.variables;
+    state.update(threadId, {
+      ...draft,
+      edit: { commentId, content, dirty: true },
+    });
+  }, [returnedEdit, sharedEditIsOpen, sharedStore, threadId]);
+
   const editingComment =
     sharedStore === null ? localEditingComment : shared.edit;
   return { sharedStore, shared, editingComment, setEditingComment };
@@ -183,14 +207,16 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
     artifactId,
   });
 
-  const { sharedStore, shared, editingComment, setEditingComment } =
-    useCommentDraft(thread.threadId);
   const replyHandleRef = useRef<CommentComposerHandle | null>(null);
-
   const isPending = usePendingComment(epicId, thread.threadId) !== null;
   const changes = usePendingThreadChanges(epicId, artifactId).filter(
     ({ variables }) => variables.threadId === thread.threadId,
   );
+  const returnedEdit = changes.find(
+    (change) => change.kind === "edit" && change.returned,
+  );
+  const { sharedStore, shared, editingComment, setEditingComment } =
+    useCommentDraft(thread.threadId, returnedEdit);
   const saveChange: SaveThreadChange = (change) => {
     switch (change.kind) {
       case "reply":
@@ -362,7 +388,9 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                   writesBlocked={writesBlocked}
                   isEditing={
                     editingComment === null
-                      ? change?.kind === "edit" && change.returned
+                      ? sharedStore === null &&
+                        change?.kind === "edit" &&
+                        change.returned
                       : editingComment.commentId === comment.commentId
                   }
                   change={change}
