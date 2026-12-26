@@ -22439,8 +22439,10 @@ describe("<ChatTile />", () => {
         throw new Error("expected focused composer controls");
       }
       // Before the account list answers, the first edit of a blank chat waits.
+      expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
       act(() => composer.controls.setReasoning("medium"));
       expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+      expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
 
       // The first turn starts while the tile is behind another, and its rows
       // arrive there.
@@ -22470,6 +22472,7 @@ describe("<ChatTile />", () => {
 
       // The chat has rows, so the deferred edit is no longer the first one.
       expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
+      expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
     });
 
     /** A streaming hidden tile with a row the hidden transcript has not drawn, then an approval. */

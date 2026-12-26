@@ -53,6 +53,8 @@ let reads: ListRead[] = [];
 let signedIn = true;
 let usageUpdatedAt: number | null = null;
 let requestCounter = 0;
+/** Holds the answers of `agent.gui.listModels` until it resolves. */
+let modelsHeld: Promise<void> | null = null;
 
 function read(method: string, names: string | null): void {
   reads.push({ method, names });
@@ -68,8 +70,9 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
         harnesses: [harnessRow("claude", {}), harnessRow("codex", {})],
       };
     },
-    "agent.gui.listModels": ({ harnessId }) => {
+    "agent.gui.listModels": async ({ harnessId }) => {
       read("agent.gui.listModels", harnessId);
+      if (modelsHeld !== null) await modelsHeld;
       return { harnessId, models: [model("default", "Default")] };
     },
     "agent.gui.listCommands": ({ harnessId, workingDirectories }) => {
@@ -122,6 +125,12 @@ export const keptChatsHost = {
     reads = [];
     return taken;
   },
+  /** Model lists asked for from now on wait for the returned call. */
+  holdModels: (): (() => void) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    modelsHeld = promise;
+    return resolve;
+  },
   /** What `providers.list` says from now on. */
   setSignedIn: (next: boolean): void => {
     signedIn = next;
@@ -144,6 +153,7 @@ export const keptChatsHost = {
     reads = [];
     signedIn = true;
     usageUpdatedAt = null;
+    modelsHeld = null;
     queryClient.clear();
     recordNegotiatedHostManifest(ENTRY.hostId, {
       "providers.list": { major: 1, minor: 0 },

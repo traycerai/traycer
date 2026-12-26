@@ -31,7 +31,10 @@
  * None of those touch the epic store, so `canPark`'s data-loss gate reads a
  * perfectly clean epic and the park destroys the text.
  *
- * A running image paste also holds its task until the bytes are saved.
+ * A running image paste also holds its task until the bytes are saved, and so
+ * do speech a composer has not written yet and a settings pick it cannot write
+ * yet: a provider whose models are still loading, or the first edit of a blank
+ * chat whose accounts are.
  *
  * ## Why a registry rather than a store projection
  *

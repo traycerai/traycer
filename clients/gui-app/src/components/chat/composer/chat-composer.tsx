@@ -34,6 +34,7 @@ import {
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
+import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { replaceEqualDeep } from "@tanstack/react-query";
@@ -688,6 +689,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   const { onSettingsChange } = input;
   const accountReady = useRef(input.defaultsSignedOutAccount !== true);
   const deferredEdit = useRef(false);
+  const [editDeferred, setEditDeferred] = useState(false);
   const handleSettingsChange = useCallback(
     (
       settings: ChatRunSettings,
@@ -696,9 +698,11 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     ) => {
       if (!accountReady.current && !accountChosen) {
         deferredEdit.current = true;
+        setEditDeferred(true);
         return;
       }
       deferredEdit.current = false;
+      setEditDeferred(false);
       onSettingsChange?.(settings, accountChosen, fallbackSettings);
     },
     [onSettingsChange],
@@ -729,6 +733,15 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     input.defaultsSignedOutAccount === true && state.selectionCatalogConfirmed
       ? state.selection
       : null,
+  );
+  // The first edit of a blank chat is kept here alone until it can be written.
+  const editWritable = defaultAccountReady && confirmedSelection !== null;
+  useOpenEpicDraftGuard(
+    [
+      editDeferred,
+      input.defaultsSignedOutAccount === true,
+      !editWritable,
+    ].every(Boolean),
   );
   const seedKey = useStore(toolbarStore, (state) => state.seedKey);
   // A newly confirmed seed is applied in a layout effect. Suppress notices
@@ -764,7 +777,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
       deferredEdit.current = false;
       return;
     }
-    if (!defaultAccountReady || confirmedSelection === null) return;
+    if (!editWritable) return;
     if (!toolbar.selectionCatalogConfirmed || toolbar.accountChosen) return;
     deferredEdit.current = false;
     toolbar.onSettingsChange?.(
@@ -773,6 +786,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   }, [
     confirmedSelection,
     defaultAccountReady,
+    editWritable,
     input.defaultsSignedOutAccount,
     seedKey,
     toolbarStore,
