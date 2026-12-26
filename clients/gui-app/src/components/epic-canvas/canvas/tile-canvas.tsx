@@ -10,11 +10,9 @@ import {
   useMemo,
 } from "react";
 import { closeCopiesBesideTheirChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
-import { useEpicCanvas, useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { findPaneById } from "@/stores/epics/canvas/tile-tree";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { AssistantCanvas } from "@/components/epic-canvas/assistant/assistant-canvas";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
-import { assistantChatTile } from "@/lib/bots-in-tasks/assistant-screen";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { type SizesByGroupId } from "@/stores/epics/canvas/types";
 import {
@@ -236,16 +234,11 @@ function TileCanvasLive(
     }
     return <EmptyEpicRoot tabId={tabId} />;
   }
-  // The assistant's task has one chat and no panes, at any width.
+  // The assistant's task has one chat and no panes, at any width. Only its
+  // records say which chat that is, so a restored geometry places none.
   if (assistantTask) {
-    return (
-      <TileCanvasPaneContext.Provider value={paneContext}>
-        {restoredOnly ? (
-          <RestoredAssistantChat tabId={tabId} />
-        ) : (
-          <AssistantCanvas epicId={epicId} tabId={tabId} />
-        )}
-      </TileCanvasPaneContext.Provider>
+    return restoredOnly ? null : (
+      <AssistantCanvas epicId={epicId} tabId={tabId} />
     );
   }
   // Below the mobile breakpoint an open epic shows exactly ONE tile
@@ -269,14 +262,6 @@ function TileCanvasLive(
   // A restored geometry draws no tab strip, so it reads no bot's state.
   if (restoredOnly) return split;
   return <BotTabStatesScope epicId={epicId}>{split}</BotTabStatesScope>;
-}
-
-/** {@link RestoredCanvasPane} for the one tile the assistant's canvas draws. */
-function RestoredAssistantChat(props: { readonly tabId: string }) {
-  const canvas = useEpicCanvas(props.tabId);
-  const chat = assistantChatTile(canvas, null);
-  const pane = chat === null ? null : findPaneById(canvas.root, chat.paneId);
-  return pane === null ? null : <RestoredCanvasPane pane={pane} />;
 }
 
 function RestoredCanvasPane({ pane }: SplitPaneComponentProps) {
