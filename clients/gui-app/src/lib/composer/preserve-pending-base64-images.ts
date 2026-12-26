@@ -39,6 +39,7 @@ interface CandidateMatch {
   readonly point: ParagraphPoint;
   readonly docPos: number;
   readonly bothSidesAnchored: number;
+  readonly exactIntraSplit: number;
   readonly totalAnchors: number;
   readonly totalSpaces: number;
   readonly sameParagraph: number;
@@ -46,6 +47,7 @@ interface CandidateMatch {
 
 const CONTEXT_TOKEN_PATTERN =
   /[\p{L}\p{M}\p{N}\p{Pc}]+|\s|[^\p{L}\p{M}\p{N}\p{Pc}\s]/gu;
+const WORD_FRAGMENT_PATTERN = /^[\p{L}\p{M}\p{N}\p{Pc}]+$/u;
 
 export function isPendingBase64ImageNode(node: JsonContent): boolean {
   return (
@@ -210,6 +212,32 @@ function inlineNodeTokens(
   return [{ kind: "anchor", key: `n:${JSON.stringify(node)}` }];
 }
 
+function wordFragmentOf(token: ContextToken | undefined): string | null {
+  if (token?.kind !== "anchor" || !token.key.startsWith("t:")) return null;
+  const fragment = token.key.slice(2);
+  return WORD_FRAGMENT_PATTERN.test(fragment) ? fragment : null;
+}
+
+function coalesceAdjacentWordTokens(
+  tokens: ReadonlyArray<ContextToken>,
+): ReadonlyArray<ContextToken> {
+  const merged: ContextToken[] = [];
+  for (const token of tokens) {
+    const previous = merged.at(-1);
+    const prevWord = wordFragmentOf(previous);
+    const nextWord = wordFragmentOf(token);
+    if (prevWord !== null && nextWord !== null) {
+      merged[merged.length - 1] = {
+        kind: "anchor",
+        key: `t:${prevWord}${nextWord}`,
+      };
+      continue;
+    }
+    merged.push(token);
+  }
+  return merged;
+}
+
 function collectPendingEntries(
   localContent: JsonContent,
   placedIds: ReadonlySet<string>,
@@ -224,16 +252,20 @@ function collectPendingEntries(
         if (!isPendingBase64ImageNode(child)) continue;
         const id = imageNodeId(child);
         if (id !== null && placedIds.has(id)) continue;
-        const leftTokens = children
-          .slice(0, childIndex)
-          .flatMap((sibling) =>
-            inlineNodeTokens(sibling, placedIds, allPendingIds),
-          );
-        const rightTokens = children
-          .slice(childIndex + 1)
-          .flatMap((sibling) =>
-            inlineNodeTokens(sibling, placedIds, allPendingIds),
-          );
+        const leftTokens = coalesceAdjacentWordTokens(
+          children
+            .slice(0, childIndex)
+            .flatMap((sibling) =>
+              inlineNodeTokens(sibling, placedIds, allPendingIds),
+            ),
+        );
+        const rightTokens = coalesceAdjacentWordTokens(
+          children
+            .slice(childIndex + 1)
+            .flatMap((sibling) =>
+              inlineNodeTokens(sibling, placedIds, allPendingIds),
+            ),
+        );
         entries.push({
           id,
           node: child,
@@ -267,16 +299,20 @@ function recollectSinglePendingEntry(
         id: targetId,
         node: child,
         blockIndex,
-        leftTokens: children
-          .slice(0, childIndex)
-          .flatMap((sibling) =>
-            inlineNodeTokens(sibling, placedIds, allPendingIds),
-          ),
-        rightTokens: children
-          .slice(childIndex + 1)
-          .flatMap((sibling) =>
-            inlineNodeTokens(sibling, placedIds, allPendingIds),
-          ),
+        leftTokens: coalesceAdjacentWordTokens(
+          children
+            .slice(0, childIndex)
+            .flatMap((sibling) =>
+              inlineNodeTokens(sibling, placedIds, allPendingIds),
+            ),
+        ),
+        rightTokens: coalesceAdjacentWordTokens(
+          children
+            .slice(childIndex + 1)
+            .flatMap((sibling) =>
+              inlineNodeTokens(sibling, placedIds, allPendingIds),
+            ),
+        ),
       };
     }
   }
@@ -420,6 +456,9 @@ function isBetterCandidate(a: CandidateMatch, b: CandidateMatch): boolean {
   if (a.bothSidesAnchored !== b.bothSidesAnchored) {
     return a.bothSidesAnchored > b.bothSidesAnchored;
   }
+  if (a.exactIntraSplit !== b.exactIntraSplit) {
+    return a.exactIntraSplit > b.exactIntraSplit;
+  }
   if (a.totalAnchors !== b.totalAnchors) {
     return a.totalAnchors > b.totalAnchors;
   }
@@ -503,7 +542,97 @@ function bestCandidateInParagraph(
       best = candidate;
     }
   }
+  const intra = bestIntraWordCandidate(tokenized.tokens, blockIndex, entry);
+  if (intra !== null && (best === null || isBetterCandidate(intra, best))) {
+    best = intra;
+  }
   return best;
+}
+
+function bestIntraWordCandidate(
+  joinedTokens: ReadonlyArray<JoinedParagraphToken>,
+  blockIndex: number,
+  entry: PendingImageEntry,
+): CandidateMatch | null {
+  const leftFragment = wordFragmentOf(entry.leftTokens.at(-1));
+  const rightFragment = wordFragmentOf(entry.rightTokens[0]);
+  if (leftFragment === null || rightFragment === null) return null;
+
+  const word = leftFragment + rightFragment;
+  let best: CandidateMatch | null = null;
+  for (const [tokenIndex, token] of joinedTokens.entries()) {
+    const joinedWord = wordFragmentOf(token);
+    if (
+      joinedWord === null ||
+      token.before.childIndex !== token.after.childIndex
+    )
+      continue;
+    const first = joinedWord.indexOf(word);
+    if (first < 0) continue;
+
+    // Interior matches tie. Only a match at an edge can score additional
+    // context, so a repeated word needs at most two candidates.
+    const last = joinedWord.length - word.length;
+    const starts =
+      first !== last && joinedWord.endsWith(word) ? [first, last] : [first];
+    for (const start of starts) {
+      const candidate = buildIntraSplitCandidate(
+        joinedTokens,
+        token,
+        tokenIndex,
+        {
+          blockIndex,
+          entry,
+          offset: start + leftFragment.length,
+          exactLeft: start === 0,
+          exactRight: start === last,
+        },
+      );
+      if (best === null || isBetterCandidate(candidate, best)) best = candidate;
+    }
+  }
+  return best;
+}
+
+function buildIntraSplitCandidate(
+  joinedTokens: ReadonlyArray<JoinedParagraphToken>,
+  token: JoinedParagraphToken,
+  tokenIndex: number,
+  split: {
+    readonly blockIndex: number;
+    readonly entry: PendingImageEntry;
+    readonly offset: number;
+    readonly exactLeft: boolean;
+    readonly exactRight: boolean;
+  },
+): CandidateMatch {
+  const outerLeft = split.exactLeft
+    ? scoreLeftMatch(
+        split.entry.leftTokens.slice(0, -1),
+        joinedTokens,
+        tokenIndex,
+      )
+    : { anchors: 0, spaces: 0 };
+  const outerRight = split.exactRight
+    ? scoreRightMatch(
+        split.entry.rightTokens.slice(1),
+        joinedTokens,
+        tokenIndex + 1,
+      )
+    : { anchors: 0, spaces: 0 };
+  return {
+    blockIndex: split.blockIndex,
+    point: {
+      childIndex: token.before.childIndex,
+      textOffset: token.before.textOffset + split.offset,
+    },
+    docPos: token.docPosBefore + split.offset,
+    bothSidesAnchored: 1,
+    exactIntraSplit: (split.exactLeft ? 1 : 0) + (split.exactRight ? 1 : 0),
+    totalAnchors: 2 + outerLeft.anchors + outerRight.anchors,
+    totalSpaces: outerLeft.spaces + outerRight.spaces,
+    sameParagraph: split.blockIndex === split.entry.blockIndex ? 1 : 0,
+  };
 }
 
 function candidateAtBoundary(
@@ -533,6 +662,7 @@ function candidateAtBoundary(
     point,
     docPos,
     bothSidesAnchored: left.anchors > 0 && right.anchors > 0 ? 1 : 0,
+    exactIntraSplit: 2,
     totalAnchors,
     totalSpaces: left.spaces + right.spaces,
     sameParagraph: blockIndex === entry.blockIndex ? 1 : 0,
@@ -621,7 +751,7 @@ function appendPendingImageAtEnd(
         ...doc,
         content: [...blocks.slice(0, lastIndex), nextLastBlock],
       },
-      insertedDocPos: totalDocContentSize,
+      insertedDocPos: totalDocContentSize - 1,
       shiftSize: editorNodeSize(nodeToInsert),
     };
   }
@@ -634,7 +764,7 @@ function appendPendingImageAtEnd(
       ...doc,
       content: [...blocks, trailingParagraph],
     },
-    insertedDocPos: totalDocContentSize + 1,
+    insertedDocPos: totalDocContentSize,
     shiftSize: editorNodeSize(trailingParagraph),
   };
 }

@@ -852,7 +852,11 @@ function oppositeAdditions(base: string, left: string, right: string) {
   // Matching part of a word or a phrase already in the original is
   // insufficient evidence that both writers made the same correction.
   if (!shared.trim() || phraseOffset(base, shared) >= 0) return null;
-  return { text: left.slice(0, start) + right, start };
+  return {
+    text: left.slice(0, start) + right,
+    start,
+    prefixEnd: first.length + 1,
+  };
 }
 
 function plainJoin(base: string, local: string, saved: string) {
@@ -864,7 +868,13 @@ function plainJoin(base: string, local: string, saved: string) {
   if (back) return { text: back.text, map: (pos: number) => pos + back.start };
   const left = oppositeAdditions(base, local, saved);
   const right = oppositeAdditions(base, saved, local);
-  if (left && !right) return { text: left.text, map: (pos: number) => pos };
+  if (left && !right) {
+    const added = left.text.length - local.length;
+    return {
+      text: left.text,
+      map: (pos: number) => (pos > left.prefixEnd ? pos + added : pos),
+    };
+  }
   if (right && !left)
     return { text: right.text, map: (pos: number) => pos + right.start };
   if (saved.startsWith(base) || !local.startsWith(base)) return null;
@@ -959,6 +969,92 @@ function joinTextRun(
   };
 }
 
+function wordsInParagraph(doc: JsonContent) {
+  if (doc.content?.length !== 1) return null;
+  const nodes = doc.content[0].content;
+  if (nodes?.length !== 1 || nodes[0].type !== "text") return null;
+  const text = nodes[0].text;
+  if (!text || text.endsWith(" ") || /[^\S ]/u.test(text)) return null;
+  return { node: nodes[0], text };
+}
+
+function wordEnd(text: string, start: number) {
+  const space = text.indexOf(" ", start);
+  return space < 0 ? text.length : space;
+}
+
+// After Send, matching spaces alone can pair every extension with the
+// wrong word. Accept an alignment only if it explains the entire edit
+// as intact words with suffixes and one additional word.
+function extendedWords(
+  before: string,
+  after: string,
+  selection: DraftSelection | null,
+) {
+  let text = "";
+  let from = 1;
+  let to = 1;
+  function keep(start: number, end: number) {
+    text += after.slice(start, end);
+    if (!selection) return;
+    from += Math.max(0, Math.min(end, selection.from - 1) - start);
+    to += Math.max(0, Math.min(end, selection.to - 1) - start);
+  }
+  let added = false;
+  let extensions = 0;
+  let local = 0;
+  for (let at = 0; at < before.length;) {
+    const end = wordEnd(before, at);
+    if (end === at) return null;
+    const word = before.slice(at, end);
+    if (!after.startsWith(word, local)) {
+      const next = after.indexOf(" ", local);
+      if (added || next <= local || !after.startsWith(word, next + 1))
+        return null;
+      // A leading word owns its following space. Else use the preceding one.
+      if (local === 0) keep(0, next + 1);
+      else keep(local - 1, next);
+      added = true;
+      local = next + 1;
+    }
+    const stop = wordEnd(after, local);
+    if (stop > local + word.length) {
+      keep(local + word.length, stop);
+      extensions++;
+    }
+    local = stop + 1;
+    at = end + 1;
+  }
+  if (extensions < 2) return null;
+  if (added) {
+    if (local !== after.length + 1) return null;
+  } else {
+    if (local >= after.length || after.includes(" ", local)) return null;
+    keep(local - 1, after.length);
+  }
+  return { text, selection: selection && { from, to } };
+}
+
+function extensionsAfterSend(
+  base: JsonContent,
+  local: JsonContent,
+  selection: DraftSelection | null,
+  saved: JsonContent,
+) {
+  const original = wordsInParagraph(base);
+  const current = wordsInParagraph(local);
+  if (!original || !current || current.text.length <= original.text.length)
+    return null;
+  const result = extendedWords(original.text, current.text, selection);
+  if (!result) return null;
+  const node = { ...current.node, text: result.text };
+  const block = { ...saved.content?.[0], type: "paragraph", content: [node] };
+  return {
+    content: { ...saved, content: [block] },
+    selection: result.selection,
+  };
+}
+
 export function joinComposerEdits(
   base: JsonContent | undefined,
   local: JsonContent,
@@ -981,16 +1077,19 @@ export function joinComposerEdits(
     }
     return joinBlocks(base, local, selection, saved);
   }
+  const sent = !contentHasInput(saved);
+  if (sent) {
+    const extensions = extensionsAfterSend(base, local, selection, saved);
+    if (extensions) return extensions;
+  }
   const plain = joinTextRun(documents, selection);
   if (plain) return plain;
   const atoms = new Map<string, string>();
   const [original, ours, theirs] = splitRuns(documents).map((matches, index) =>
     units(documents[index], atoms, matches),
   );
-  const before = contentHasInput(saved)
-    ? withSharedEdits(original, ours, theirs)
-    : original;
-  const steps = contentHasInput(saved)
+  const before = !sent ? withSharedEdits(original, ours, theirs) : original;
+  const steps = !sent
     ? joinLetters(letters(before), letters(ours), letters(theirs))
     : additions(letters(before), letters(ours));
   return assemble(steps, { before, ours, theirs }, saved, selection);

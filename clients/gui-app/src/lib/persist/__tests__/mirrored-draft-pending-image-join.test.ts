@@ -1,7 +1,9 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { expect, it } from "vitest";
+import { editorNodeSize } from "@/components/chat/composer/draft-with-box-below";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import {
   CHECKED_DRAFT_MANIFEST,
   checkedComputerDrafts,
@@ -112,15 +114,24 @@ function completePendingImageUpload(
   return replaceNode(doc);
 }
 
+function typeInWindowWithSelection(
+  window: Renderer,
+  before: JsonContent | undefined,
+  next: JsonContent,
+  selection: DraftSelection | null,
+): void {
+  window.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(address, next, selection);
+  window.composer.recordComposerTransaction(address, () => before);
+}
+
 function typeInWindowFrom(
   window: Renderer,
   before: JsonContent | undefined,
   next: JsonContent,
 ): void {
-  window.composer.useComposerDraftStore
-    .getState()
-    .setSnapshot(address, next, null);
-  window.composer.recordComposerTransaction(address, () => before);
+  typeInWindowWithSelection(window, before, next, null);
 }
 
 async function setupTwoWindows(initial: JsonContent | null) {
@@ -500,4 +511,111 @@ it("keeps an unsent pending image pasted in window 2 across window 1 sending hel
       hash,
     }),
   ]);
+});
+
+it("shifts a caret at the end of the last paragraph behind a pending image appended to the end", async () => {
+  const { main, one, two, heldW2, saveOne } = await setupTwoWindows(
+    lines("hello"),
+  );
+  const pendingImg = pendingImage("pending-img-1", "iVBORw0KGgo=");
+  heldW2.hold();
+
+  const bWithImage = paragraphOf([
+    { type: "text", text: "hello " },
+    pendingImg,
+  ]);
+  typeInWindowWithSelection(two, lines("hello"), bWithImage, {
+    from: 8,
+    to: 8,
+  });
+  await main.flush();
+
+  const replacement = lines("goodbye mars");
+  const totalDocContentSize = (replacement.content ?? []).reduce(
+    (sum, block) => sum + editorNodeSize(block),
+    0,
+  );
+  const endOfParagraph = totalDocContentSize - 1;
+  typeInWindowWithSelection(one, shownIn(one), replacement, {
+    from: endOfParagraph,
+    to: endOfParagraph,
+  });
+  await saveOne();
+  expect(heldW2.count()).toBeGreaterThan(0);
+
+  while (heldW2.count() > 0 && plain(shownIn(two)) !== "goodbye mars") {
+    heldW2.deliver(1);
+  }
+  expect(textAroundImage(shownIn(two), "pending-img-1")).toEqual({
+    before: "goodbye mars",
+    after: "",
+  });
+  const afterImage = endOfParagraph + editorNodeSize(pendingImg);
+  expect(two.composer.readComposerDraftSnapshot(address).selection).toEqual({
+    from: afterImage,
+    to: afterImage,
+  });
+
+  heldW2.release();
+  await main.flush();
+  expect(two.composer.readComposerDraftSnapshot(address).selection).toEqual({
+    from: afterImage,
+    to: afterImage,
+  });
+});
+
+it("keeps a pending image pasted inside a word in place across a join and completes upload once", async () => {
+  const { main, one, two, heldW2, saveOne, saveTwo } = await setupTwoWindows(
+    lines("before"),
+  );
+  const pendingImg = pendingImage("pending-img-1", "iVBORw0KGgo=");
+  heldW2.hold();
+
+  typeInWindowFrom(one, lines("before"), lines("before!"));
+  await saveOne();
+  expect(heldW2.count()).toBeGreaterThan(0);
+  expect(plain(shownIn(two))).toBe("before");
+
+  const bWithImage = paragraphOf([
+    { type: "text", text: "be" },
+    pendingImg,
+    { type: "text", text: "fore" },
+  ]);
+  typeInWindowFrom(two, lines("before"), bWithImage);
+  heldW2.release();
+  await main.flush();
+
+  const joinedDoc = shownIn(two);
+  expect(textAroundImage(joinedDoc, "pending-img-1")).toEqual({
+    before: "be",
+    after: "fore!",
+  });
+  expect(collectImageAtoms(joinedDoc)).toEqual([
+    expect.objectContaining({
+      id: "pending-img-1",
+      b64content: "iVBORw0KGgo=",
+      hash: null,
+    }),
+  ]);
+
+  const hash = "d".repeat(64);
+  const uploadedDoc = completePendingImageUpload(
+    joinedDoc,
+    "pending-img-1",
+    hash,
+  );
+  typeInWindowFrom(two, joinedDoc, uploadedDoc);
+  await saveTwo();
+
+  expect(collectImageAtoms(shownIn(two))).toEqual([
+    expect.objectContaining({
+      id: "pending-img-1",
+      b64content: null,
+      hash,
+    }),
+  ]);
+  expect(textAroundImage(shownIn(two), "pending-img-1")).toEqual({
+    before: "be",
+    after: "fore!",
+  });
 });
