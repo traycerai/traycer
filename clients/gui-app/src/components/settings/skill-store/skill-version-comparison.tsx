@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { GitStatusBadge } from "@/components/epic-canvas/git-diff/git-status-badge";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
@@ -32,6 +32,7 @@ import {
   type ComparedChange,
   type VersionChange,
 } from "./skill-version-change";
+import { useReportSettled, type OnSettled } from "./use-report-settled";
 
 /** The skill compared: which one, and whose, for the words its places are said in. */
 interface ComparedSkill {
@@ -65,11 +66,16 @@ export function SkillVersionComparison(props: {
   readonly entryFileWhole: boolean;
   /**
    * Told once the change is on screen: the shown file's diff drawn, its
-   * no-preview line, or, with no file changed, the lines that say what did.
+   * no-preview line, or, with no file changed, the lines that say what did. Or
+   * that it could not be read, which the comparison says in its place.
    */
-  readonly onDrawn: (() => void) | undefined;
+  readonly onSettled: OnSettled;
 }): ReactNode {
   const { compared } = props;
+  useReportSettled(
+    props.onSettled,
+    compared.kind === "failed" ? "failed" : null,
+  );
   if (compared.kind === "failed")
     return (
       <TeamReadFailed message={props.readFailed} onRetry={compared.retry} />
@@ -85,20 +91,9 @@ export function SkillVersionComparison(props: {
       readFailed={props.readFailed}
       action={props.action}
       entryFileWhole={props.entryFileWhole}
-      onDrawn={props.onDrawn}
+      onSettled={props.onSettled}
     />
   );
-}
-
-/** Tells `onDrawn` once `drawn` holds. */
-function useReportDrawn(
-  onDrawn: (() => void) | undefined,
-  drawn: boolean,
-): void {
-  const report = useEffectEvent(() => onDrawn?.());
-  useEffect(() => {
-    if (drawn) report();
-  }, [drawn]);
 }
 
 function ReadComparison(props: {
@@ -110,7 +105,7 @@ function ReadComparison(props: {
   readonly readFailed: string;
   readonly action: ReactNode;
   readonly entryFileWhole: boolean;
-  readonly onDrawn: (() => void) | undefined;
+  readonly onSettled: OnSettled;
 }): ReactNode {
   const [chosenPath, setChosenPath] = useState<string | null>(null);
   const offered = props.entryFileWhole
@@ -121,7 +116,7 @@ function ReadComparison(props: {
     props.change.files.at(0) ??
     offered.at(0);
   const chosenWhole = props.entryFileWhole && chosen?.path === SKILL_ENTRY_FILE;
-  useReportDrawn(props.onDrawn, chosen === undefined);
+  useReportSettled(props.onSettled, chosen === undefined ? "drawn" : null);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {chosen === undefined && props.action === null ? null : (
@@ -158,7 +153,7 @@ function ReadComparison(props: {
             headings={props.headings}
             whole={chosenWhole}
             readFailed={props.readFailed}
-            onDrawn={props.onDrawn}
+            onSettled={props.onSettled}
           />
         </div>
       )}
@@ -311,7 +306,7 @@ interface ChosenFileProps {
   readonly headings: DiffHeadings;
   readonly whole: boolean;
   readonly readFailed: string;
-  readonly onDrawn: (() => void) | undefined;
+  readonly onSettled: OnSettled;
 }
 
 /** Two sides of a file that changed; the text once of one that did not, which only History offers. */
@@ -341,7 +336,9 @@ function ChangedFileDiff(props: ChosenFileProps): ReactNode {
     props.skillId,
     props.file.after,
   );
-  if (before.isError || after.isError) {
+  const failed = before.isError || after.isError;
+  useReportSettled(props.onSettled, failed ? "failed" : null);
+  if (failed) {
     return (
       <TeamReadFailed
         message={props.readFailed}
@@ -358,7 +355,7 @@ function ChangedFileDiff(props: ChosenFileProps): ReactNode {
     return <MutedAgentSpinner />;
   }
   if (beforeText === null || afterText === null) {
-    return <NoPreview onDrawn={props.onDrawn} />;
+    return <NoPreview onSettled={props.onSettled} />;
   }
   return (
     <SkillTextDiff
@@ -368,15 +365,13 @@ function ChangedFileDiff(props: ChosenFileProps): ReactNode {
       headings={props.headings}
       whole={props.whole}
       cacheScope={`skill-store:${props.file.before?.sha256 ?? "none"}:${props.file.after?.sha256 ?? "none"}`}
-      onDrawn={props.onDrawn}
+      onDrawn={() => props.onSettled?.("drawn")}
     />
   );
 }
 
 /** A file that is not text: this line is all there is to draw. */
-function NoPreview(props: {
-  readonly onDrawn: (() => void) | undefined;
-}): ReactNode {
-  useReportDrawn(props.onDrawn, true);
+function NoPreview(props: { readonly onSettled: OnSettled }): ReactNode {
+  useReportSettled(props.onSettled, "drawn");
   return <p className="text-muted-foreground">{NO_PREVIEW}</p>;
 }

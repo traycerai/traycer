@@ -159,7 +159,7 @@ function ChangeComparison(props: {
       readFailed={READ_CHANGE_FAILED}
       action={null}
       entryFileWhole={false}
-      onDrawn={undefined}
+      onSettled={undefined}
     />
   );
 }

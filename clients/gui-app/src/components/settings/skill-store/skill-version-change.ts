@@ -90,26 +90,28 @@ export function useComparedChange(input: {
   };
 }
 
-/** A version and the shared one before it, null for the first. */
-interface ComparedVersions {
+/** A version of a skill and the shared one before it, null for the first. */
+export interface ComparedVersions {
+  readonly skillId: string;
   readonly beforeVersion: string | null;
   readonly version: string;
 }
 
 /**
- * Reads what History shows of each of `entries` before one is chosen, so that
+ * Reads what is shown of each of `entries` before one is chosen, so that
  * choosing it draws it at once: both versions, then the text of the file its
- * comparison opens on. It waits for nothing and tells of no failure: a read
- * that failed is asked again when its entry is chosen.
+ * comparison opens on, which of a first version is its `SKILL.md`. It waits for
+ * nothing and tells of no failure: a read that failed is asked again when its
+ * entry is chosen.
  */
 export function useComparedChangesReadAhead(
   environmentId: string,
-  skillId: string,
   entries: readonly ComparedVersions[],
 ): void {
   const viewer = useSkillStoreViewer();
   const queryClient = useQueryClient();
   const readAhead = async (entry: ComparedVersions): Promise<void> => {
+    const { skillId } = entry;
     const readVersion = (version: string): Promise<SkillVersion> =>
       queryClient.ensureQueryData(
         skillVersionQueryOptions(viewer, environmentId, skillId, version),
@@ -119,7 +121,10 @@ export function useComparedChangesReadAhead(
       readVersion(entry.version),
     ]);
     const change = changeBetween(before, after, false);
-    const opensOn = change.files.at(0) ?? change.entryFile;
+    const opensOn =
+      before === null
+        ? change.entryFile
+        : (change.files.at(0) ?? change.entryFile);
     await Promise.all(
       [opensOn?.before, opensOn?.after].flatMap((file) =>
         file === null || file === undefined
@@ -133,7 +138,11 @@ export function useComparedChangesReadAhead(
     );
   };
   const versions = JSON.stringify(
-    entries.map(({ beforeVersion, version }) => [beforeVersion, version]),
+    entries.map(({ skillId, beforeVersion, version }) => [
+      skillId,
+      beforeVersion,
+      version,
+    ]),
   );
   const readEach = useEffectEvent(() => {
     if (viewer.auth === null) return;
@@ -141,7 +150,7 @@ export function useComparedChangesReadAhead(
   });
   useEffect(() => {
     readEach();
-  }, [environmentId, skillId, versions]);
+  }, [environmentId, versions]);
 }
 
 function changeBetween(

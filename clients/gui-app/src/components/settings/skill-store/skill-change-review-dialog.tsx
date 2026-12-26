@@ -35,6 +35,7 @@ import {
   type SkillSettlement,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
 import {
   isNewSkill,
   skillIsCustomized,
@@ -88,12 +89,29 @@ import { SkillVersionComparison } from "./skill-version-comparison";
 import type { OpenOverList, ReviewSteps } from "./skill-open-selection";
 import { unavailableAria } from "./unavailable-aria";
 import { useFocusAfterClose } from "./use-focus-after-close";
+import { useReportSettled } from "./use-report-settled";
 
 /**
  * Closes the review for the chat its request was written into. Closing it any
  * other way goes back to the skill it was opened from.
  */
 const LeaveReview = createContext<() => void>(() => {});
+
+/**
+ * Another review is on its way to the screen. What settles the one that is
+ * there is off then, and keeps the keyboard: a press meant for the next would
+ * settle this one.
+ */
+const MovesOn = createContext(false);
+
+const OFF_LOOK = "aria-disabled:cursor-default aria-disabled:opacity-50";
+
+/** What a button carries while `movesOn`; it looks `OFF_LOOK` then. */
+function offWhile(
+  movesOn: boolean,
+): { readonly "aria-disabled": true } | Record<never, never> {
+  return movesOn ? { "aria-disabled": true } : {};
+}
 
 /**
  * One skill's waiting review, for its reviewer to end with Decline or Accept;
@@ -117,65 +135,31 @@ export function SkillChangeReviewDialog(props: {
   /** The person went on to a chat about it. */
   readonly onLeave: () => void;
 }): ReactNode {
-  const content = useRef<HTMLDivElement>(null);
-  const focusAfterClose = useFocusAfterClose();
-  const skillKey = props.skill.skillId;
-  const focusedSkill = useRef(skillKey);
-  useLayoutEffect(() => {
-    if (focusedSkill.current === skillKey) return;
-    focusedSkill.current = skillKey;
-    // A decision takes its button away with the skill it decided, and the
-    // Settings dialog behind this one would catch the focus. A step keeps it
-    // on its arrow.
-    if (!content.current?.contains(document.activeElement))
-      content.current?.focus();
-  }, [skillKey]);
-
   const ordered = orderedWaitingChanges(props.skill.waiting);
-  const waitingChanges: readonly [WaitingChange, ...WaitingChange[]] =
+  const waiting: GivenReview["waiting"] =
     ordered.length === 0 ? [props.change] : [ordered[0], ...ordered.slice(1)];
-  const competing = waitingChanges.length > 1;
-  const environmentName = ownerEnvironmentName(props.skill.owner);
-  // Afresh once the shared version moves: a waiting request can be given its
-  // source's new text under the id it has.
-  const overShared = `${skillKey}:${props.skill.shared}`;
-  const changeKey = `${overShared}:${props.change.version}`;
-  const body = {
-    environmentId: props.environmentId,
-    environmentName,
+  // Afresh for each skill and each change, and once the shared version moves: a
+  // waiting request can be given its source's new text under the id it has.
+  const overShared = `${props.skill.skillId}:${props.skill.shared}`;
+  const { onScreen, coming, onReady } = useOnceDrawn({
+    key:
+      waiting.length > 1 ? overShared : `${overShared}:${props.change.version}`,
     skill: props.skill,
     change: props.change,
-    onDecided: props.onDecided,
-    onClose: props.onClose,
-  };
-
-  let reviewBody: ReactNode;
-  if (competing) {
-    reviewBody = (
-      <CompetingReview
-        key={overShared}
-        environmentId={props.environmentId}
-        environmentName={environmentName}
-        skill={props.skill}
-        changes={waitingChanges}
-        initialVersion={props.change.version}
-        newSkillsMode={props.newSkillsMode}
-        onDecided={props.onDecided}
-        onClose={props.onClose}
-      />
-    );
-  } else if (isNewSkill(props.skill)) {
-    reviewBody = (
-      <NewSkillReview
-        key={changeKey}
-        newSkillsMode={props.newSkillsMode}
-        {...body}
-      />
-    );
-  } else {
-    reviewBody = <ChangeReview key={changeKey} {...body} />;
-  }
-
+    waiting,
+    steps: props.steps,
+  });
+  const content = useRef<HTMLDivElement>(null);
+  const focusAfterClose = useFocusAfterClose();
+  const drawnReview = useRef(onScreen.key);
+  useLayoutEffect(() => {
+    if (drawnReview.current === onScreen.key) return;
+    drawnReview.current = onScreen.key;
+    // A review takes its buttons away with it, and the Settings dialog behind
+    // this one would catch the focus. A step keeps it on its arrow.
+    if (!content.current?.contains(document.activeElement))
+      content.current?.focus();
+  }, [onScreen.key]);
   return (
     <Dialog
       open
@@ -201,19 +185,135 @@ export function SkillChangeReviewDialog(props: {
         className="flex h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
       >
         <ReviewDialogHeader
-          skill={props.skill}
-          change={props.change}
-          waitingCount={waitingChanges.length}
-          steps={props.steps}
+          skill={onScreen.skill}
+          change={onScreen.change}
+          waitingCount={onScreen.waiting.length}
+          // Where it stands is the one on screen's, and a further press goes on
+          // from the one that is coming.
+          steps={
+            onScreen.steps === null
+              ? null
+              : {
+                  ...onScreen.steps,
+                  previous: props.steps?.previous ?? null,
+                  next: props.steps?.next ?? null,
+                }
+          }
           onStep={props.onStep}
         />
-        {/* Each skill or change is read and drawn afresh. The header stays, so
-            a step leaves focus on the stepper. */}
+        <p role="status" className="sr-only">
+          {coming === null ? null : "Loading the next change"}
+        </p>
+        {/* Each review is read and drawn afresh, the coming one out of sight
+            until it can take the other's place. The header stays, so a step
+            leaves focus on the stepper. */}
         <LeaveReview.Provider value={props.onLeave}>
-          {reviewBody}
+          <MovesOn.Provider value={coming !== null}>
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              {(coming === null ? [onScreen] : [onScreen, coming]).map(
+                (review) => (
+                  <div
+                    key={review.key}
+                    inert={review === coming}
+                    aria-hidden={review === coming || undefined}
+                    className={cn(
+                      "flex min-h-0 flex-1 flex-col",
+                      review === coming && "invisible absolute inset-0",
+                    )}
+                  >
+                    <ReviewBody
+                      environmentId={props.environmentId}
+                      review={review}
+                      newSkillsMode={props.newSkillsMode}
+                      onReady={() => onReady(review.key)}
+                      onDecided={props.onDecided}
+                      onClose={props.onClose}
+                    />
+                  </div>
+                ),
+              )}
+            </div>
+          </MovesOn.Provider>
         </LeaveReview.Provider>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** One review as the page gives it. */
+interface GivenReview {
+  readonly key: string;
+  readonly skill: ListedSkill;
+  readonly change: WaitingChange;
+  /** What waits on the skill: more than one to choose from, or the change. */
+  readonly waiting: readonly [WaitingChange, ...WaitingChange[]];
+  readonly steps: ReviewSteps | null;
+}
+
+/**
+ * Keeps the review that is on screen there until the one given next is drawn,
+ * or known not to be readable, so that nothing goes blank between the two.
+ */
+function useOnceDrawn(given: GivenReview): {
+  readonly onScreen: GivenReview;
+  readonly coming: GivenReview | null;
+  readonly onReady: (key: string) => void;
+} {
+  const [last, setLast] = useState(given);
+  const moved = last.key !== given.key;
+  // As it is by the time another is given.
+  if (
+    !moved &&
+    (last.skill !== given.skill ||
+      last.change !== given.change ||
+      last.steps !== given.steps)
+  )
+    setLast(given);
+  return {
+    onScreen: moved ? last : given,
+    coming: moved ? given : null,
+    onReady: (key) => {
+      if (moved && key === given.key) setLast(given);
+    },
+  };
+}
+
+/** The review of one skill: its one change, a new skill, or several to choose from. */
+function ReviewBody(props: {
+  readonly environmentId: string;
+  readonly review: GivenReview;
+  readonly newSkillsMode: NewSkillsMode;
+  /** It is drawn, or could not be read and says so. */
+  readonly onReady: () => void;
+  readonly onDecided: () => void;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { skill, change, waiting } = props.review;
+  const body = {
+    environmentId: props.environmentId,
+    environmentName: ownerEnvironmentName(skill.owner),
+    skill,
+    onReady: props.onReady,
+    onDecided: props.onDecided,
+    onClose: props.onClose,
+  };
+  if (waiting.length > 1)
+    return (
+      <CompetingReview
+        changes={waiting}
+        initialVersion={change.version}
+        newSkillsMode={props.newSkillsMode}
+        {...body}
+      />
+    );
+  return isNewSkill(skill) ? (
+    <NewSkillReview
+      change={change}
+      newSkillsMode={props.newSkillsMode}
+      {...body}
+    />
+  ) : (
+    <ChangeReview change={change} {...body} />
   );
 }
 
@@ -410,6 +510,7 @@ function CompetingReview(props: {
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   readonly initialVersion: string;
   readonly newSkillsMode: NewSkillsMode;
+  readonly onReady: () => void;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -477,6 +578,7 @@ function CompetingReview(props: {
           change={activeChange}
           newSkillsMode={props.newSkillsMode}
           writing={writing}
+          onReady={props.onReady}
           onDecided={props.onDecided}
           onClose={props.onClose}
         />
@@ -489,6 +591,7 @@ function CompetingReview(props: {
           reviewedChanges={reviewedChanges}
           change={activeChange}
           writing={writing}
+          onReady={props.onReady}
           onDecided={props.onDecided}
           onClose={props.onClose}
         />
@@ -521,6 +624,7 @@ function CompetingDiffReview(props: {
   readonly reviewedChanges: readonly [WaitingChange, ...WaitingChange[]];
   readonly change: WaitingChange;
   readonly writing: boolean;
+  readonly onReady: () => void;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -569,7 +673,10 @@ function CompetingDiffReview(props: {
           readFailed={READ_CHANGE_FAILED}
           action={null}
           entryFileWhole={false}
-          onDrawn={() => setDrawnPair(pair)}
+          onSettled={(how) => {
+            if (how === "drawn") setDrawnPair(pair);
+            props.onReady();
+          }}
         />
       </TabsContent>
       <CompetingFooter
@@ -598,6 +705,7 @@ function CompetingNewSkillReview(props: {
   readonly change: WaitingChange;
   readonly newSkillsMode: NewSkillsMode;
   readonly writing: boolean;
+  readonly onReady: () => void;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -619,6 +727,13 @@ function CompetingNewSkillReview(props: {
       : { version: props.change.version, sha256: entry.sha256 },
   );
   const shown = version.isSuccess && entryText.isSuccess;
+  useReportSettled(
+    props.onReady,
+    version.isPending ||
+      (version.isSuccess && entry !== null && entryText.isPending)
+      ? null
+      : "drawn",
+  );
   const description =
     typeof entryText.data === "string"
       ? parseSkillMarkdown(entryText.data).description
@@ -720,10 +835,12 @@ function CompetingFooter(props: {
     waiting: [props.reviewedChanges[0], ...props.reviewedChanges.slice(1)],
   };
   const settle = useSkillSettle(props.environmentId, settleSkill);
+  const movesOn = useContext(MovesOn);
   if (!props.skill.reviewer) return <MemberFooter />;
   const unavailable = !props.shown || props.writing;
   const pending = settle.isPending ? settle.variables.choice : null;
   const choose = (settlement: SkillSettlement): void => {
+    if (movesOn) return;
     settle.mutate(settlement, {
       onSuccess: (result) => {
         if (result.kind === "written") props.onDecided();
@@ -743,6 +860,8 @@ function CompetingFooter(props: {
         type="button"
         variant="outline"
         disabled={unavailable}
+        {...offWhile(movesOn)}
+        className={OFF_LOOK}
         onClick={() => choose({ choice: "decline" })}
       >
         {pending === "decline" ? <MutedAgentSpinner /> : null}
@@ -759,7 +878,8 @@ function CompetingFooter(props: {
       <Button
         type="button"
         disabled={unavailable}
-        className="max-w-full min-w-0"
+        {...offWhile(movesOn)}
+        className={cn("max-w-full min-w-0", OFF_LOOK)}
         onClick={() =>
           choose({
             choice: "accept",
@@ -825,6 +945,7 @@ function ChangeReview(props: {
   readonly environmentName: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly onReady: () => void;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -887,7 +1008,10 @@ function ChangeReview(props: {
           readFailed={READ_CHANGE_FAILED}
           action={null}
           entryFileWhole={false}
-          onDrawn={() => setDrawnPair(pair)}
+          onSettled={(how) => {
+            if (how === "drawn") setDrawnPair(pair);
+            props.onReady();
+          }}
         />
       </div>
       {props.skill.reviewer ? (
@@ -1018,6 +1142,7 @@ function NewSkillReview(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
   readonly newSkillsMode: NewSkillsMode;
+  readonly onReady: () => void;
   readonly onDecided: () => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -1050,6 +1175,7 @@ function NewSkillReview(props: {
   const loading =
     version.isPending ||
     (version.isSuccess && entry !== null && entryText.isPending);
+  useReportSettled(props.onReady, loading ? null : "drawn");
   // Empty for a member when none of the places applies in their environment.
   const places = version.data?.places ?? [];
   return (
@@ -1225,9 +1351,11 @@ function ReviewerFooter(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const settle = useSkillSettle(props.environmentId, props.skill);
+  const movesOn = useContext(MovesOn);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const unavailable = !props.shown || writing;
   const choose = (settlement: SkillSettlement): void => {
+    if (movesOn) return;
     settle.mutate(settlement, {
       onSuccess: (result) => {
         if (result.kind === "written") props.onDecided();
@@ -1264,6 +1392,8 @@ function ReviewerFooter(props: {
           type="button"
           variant="outline"
           disabled={unavailable}
+          {...offWhile(movesOn)}
+          className={OFF_LOOK}
           onClick={() => choose({ choice: "decline" })}
         >
           {pending === "decline" ? <MutedAgentSpinner /> : null}
@@ -1293,6 +1423,8 @@ function ReviewerFooter(props: {
         <Button
           type="button"
           disabled={unavailable}
+          {...offWhile(movesOn)}
+          className={OFF_LOOK}
           onClick={() =>
             choose({
               choice: "accept",
@@ -1330,6 +1462,7 @@ function AgentReviewAction(props: {
 }): ReactNode {
   const agentReview = useSkillAgentReview();
   const leave = useContext(LeaveReview);
+  const movesOn = useContext(MovesOn);
   if (agentReview.hidden) return null;
   const noComputerReason =
     !props.disabled && !agentReview.available
@@ -1339,7 +1472,7 @@ function AgentReviewAction(props: {
     noComputerReason ??
     (!props.disabled && agentReview.available ? props.availableTooltip : null);
   const start = (): void => {
-    if (props.disabled || !agentReview.available) return;
+    if (props.disabled || movesOn || !agentReview.available) return;
     if (agentReview.launch(props.request, null)) leave();
   };
   return (
@@ -1353,12 +1486,9 @@ function AgentReviewAction(props: {
         type="button"
         variant={props.variant}
         disabled={props.disabled}
+        {...offWhile(movesOn)}
         {...unavailableAria(noComputerReason)}
-        className={
-          props.quiet
-            ? "me-auto aria-disabled:cursor-default aria-disabled:opacity-50"
-            : "aria-disabled:cursor-default aria-disabled:opacity-50"
-        }
+        className={cn(props.quiet && "me-auto", OFF_LOOK)}
         onClick={start}
       >
         {props.quiet ? <Sparkles className="size-3.5" aria-hidden /> : null}
