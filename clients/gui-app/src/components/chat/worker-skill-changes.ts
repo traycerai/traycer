@@ -116,9 +116,11 @@ export function workerSkillChangesByTurn(
   changes: readonly WorkerSkillChange[],
   rows: readonly ChatMessage[],
   window: TranscriptWindow | null,
+  courierSkin: boolean,
 ): WorkerSkillChangesByTurn {
   if (changes.length === 0) return NO_WORKER_SKILL_CHANGES;
-  if (window !== null && window.focused !== null)
+  // An older host may have supplied the ordinary index to a Focused tile.
+  if (window !== null && courierSkin)
     return focusedChangesByTurn(changes, rows, window);
   const byTurn = new Map<string, WorkerSkillChange[]>();
   const known = [loadedTurns(rows)];
@@ -277,6 +279,7 @@ function focusedPlaces(rows: readonly ChatMessage[], window: TranscriptWindow) {
   let start = Number.NEGATIVE_INFINITY;
   let at = start;
   let began: number | null = null;
+  let lastPlaced = -1;
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const entry = placeOf(entryAt(ordinal), window, indexed, loaded);
     if (entry === null) {
@@ -293,6 +296,7 @@ function focusedPlaces(rows: readonly ChatMessage[], window: TranscriptWindow) {
     start = createdAt;
     const turnKey = assistantRowTurnKey(rowId);
     if (turnKey === null) at = Math.max(at, entry.sentAt);
+    lastPlaced = ordinal;
     places.push({ turnKey, rowId, at });
   }
   const running = rows.filter(
@@ -305,7 +309,49 @@ function focusedPlaces(rows: readonly ChatMessage[], window: TranscriptWindow) {
   // A change in a silent opening before a person's message comes with it.
   const first = places.at(0);
   if (first?.turnKey === null && !loaded.has(first.rowId)) began = null;
-  return { places, began };
+  return { places, began, lastPlaced };
+}
+
+// While the old picture is the only one, preserve its last assistant's
+// changes through a one-row wake-up. Once the prompt arrives in a legacy
+// positional tail its timestamp bounds that ownership, even before the
+// index names it. A gap of several rows gives no such proof.
+function carriedEndBefore(
+  lastPlaced: number,
+  places: readonly (FocusedPlace | null)[],
+  rows: readonly ChatMessage[],
+  window: TranscriptWindow,
+): number {
+  const { carriedSkeleton, rowCount } = window;
+  const previous = places.at(-2);
+  if (
+    window.focused ||
+    places.at(-1) !== null ||
+    !previous?.turnKey ||
+    lastPlaced !== rowCount - 2 ||
+    rowCount !== carriedSkeleton.length + 1 ||
+    previous.rowId !== carriedSkeleton.at(-1)?.rowId
+  )
+    return -Infinity;
+  return promptAfterTurn(previous.rowId, rows, window);
+}
+
+function promptAfterTurn(
+  rowId: string,
+  rows: readonly ChatMessage[],
+  window: TranscriptWindow,
+): number {
+  const last = rows.at(-1);
+  if (window.invalidated && last?.id === rowId) return Infinity;
+  const tail = window.spans.at(-1);
+  if (
+    tail?.fromOrdinal !== window.rowCount - 1 ||
+    tail.rowIds[0] !== "" ||
+    last?.role !== "user" ||
+    rows.at(-2)?.id !== rowId
+  )
+    return -Infinity;
+  return last.sentAt ?? last.createdAt;
 }
 
 /** The rows the loaded blocks of the index name, which it may not itself yet. */
@@ -348,7 +394,8 @@ function focusedChangesByTurn(
   rows: readonly ChatMessage[],
   window: TranscriptWindow,
 ): WorkerSkillChangesByTurn {
-  const { places, began } = focusedPlaces(rows, window);
+  const { places, began, lastPlaced } = focusedPlaces(rows, window);
+  const endBefore = carriedEndBefore(lastPlaced, places, rows, window);
   const byTurn = new Map<string, WorkerSkillChange[]>();
   for (const change of changes) {
     const before = places.findLastIndex(
@@ -356,7 +403,11 @@ function focusedChangesByTurn(
     );
     const next = places.at(before + 1);
     // A missing row may own this change, or separate it from either neighbour.
-    if (next === null) continue;
+    if (
+      next === null &&
+      (before !== places.length - 2 || change.at >= endBefore)
+    )
+      continue;
     if (before === -1 && (began === null || change.at < began)) continue;
     const place = before === -1 ? null : places[before];
     const key =
@@ -443,9 +494,10 @@ export function withWorkerSkillChanges(
   rows: readonly ChatMessage[],
   byTurn: WorkerSkillChangesByTurn,
   window: TranscriptWindow | null,
+  courierSkin: boolean,
 ): readonly ChatMessage[] {
   if (byTurn.size === 0) return rows;
-  const focused = window !== null && window.focused !== null;
+  const focused = window !== null && courierSkin;
   const slices = slicesByTurn(focused ? rowsWithPlace(rows, window) : rows);
   const byRow = new Map<ChatMessage, WorkerSkillChange[]>();
   for (const [turnKey, ofTurn] of byTurn) {

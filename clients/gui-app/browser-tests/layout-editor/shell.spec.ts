@@ -1061,6 +1061,7 @@ interface StripTopRead {
   readonly bell: Box | null;
   readonly bellMark: Box | null;
   readonly history: Box | null;
+  readonly divider: Box | null;
   readonly tracy: Box | null;
   /** The expanded list's controls: each one in the row (or the band) that holds it. */
   readonly controls: ReadonlyArray<{
@@ -1141,6 +1142,7 @@ const STRIP_TOP_PROBE = `(() => {
     bell: box(q('[data-testid="notifications-bell"]')),
     bellMark: box(q('[data-testid="notifications-needs-you-badge"]') ?? q('[data-testid="notifications-attention-badge"]') ?? q('[data-testid="notifications-unknown-indicator"]')),
     history: box(q('[data-testid="history-button"]')),
+    divider: box(q('[data-testid="side-strip-rail-divider"]')),
     tracy: box(q('[data-testid="tab-tracy"]')),
     controls,
     holders,
@@ -1285,7 +1287,9 @@ function rhythmProblems(read: StripTopRead): string[] {
   ].filter((value): value is number => value !== null);
   problems.push(...apartProblems("the rail's controls", navGaps));
   if (read.items.length === 0) problems.push("the rail draws no items");
-  const rhythm = [read.history, read.tracy, ...read.items].filter(
+  if (read.tracy !== null && read.divider === null)
+    problems.push("the rail draws Tracy without a divider above it");
+  const rhythm = [read.history, read.divider, read.tracy, ...read.items].filter(
     (rect): rect is Box => rect !== null,
   );
   const itemGaps = rhythm

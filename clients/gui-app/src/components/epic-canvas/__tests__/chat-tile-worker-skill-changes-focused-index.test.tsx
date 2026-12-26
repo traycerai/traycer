@@ -28,6 +28,7 @@ import {
   resetQueueEditTileTest,
   saveEdit,
 } from "./chat-tile-queue-edit-harness";
+import { rowNaming } from "./chat-tile-windowed-test-support";
 import { submitCapture } from "./chat-tile-queue-edit-captures";
 import { openTile, PLAIN } from "./chat-tile-old-history-harness";
 import {
@@ -547,85 +548,110 @@ it("keeps a worker change after the second prompt when a silent turn ends during
   }
 });
 
-it("keeps older worker lines out of a held screen while a second piece arrives after a steer", async () => {
-  setLegendListScrollContainerScrollHeightOverride(700);
-  const callbacksAfterOpen = shell.hold("worker-changes");
-  const prompts = Array.from({ length: 8 }, (_, i) =>
-    personMessage("q" + String(i), i * 3),
-  );
-  shell.workerChanges = [
-    ...prompts
-      .slice(0, 3)
-      .map((_, i) => workerChange("old-" + String(i), i * 3 + 1)),
-    workerChange("latest", 16),
-    workerChange("during", 133),
-  ];
-  await openTile({ version: 1, state: "new" }, PLAIN);
-  const callbacks = chatHarness.callbacks();
-  const steer = steeredTurn();
-  const epoch = FIRST.epoch;
-  function send(append: boolean) {
-    if (steer.role !== "assistant") throw new Error("Expected a steered turn");
-    const turn = assistantRecord("message-steered", 130, [
-      readBlock("before", 130),
-      steer.blocks[1],
-      ...(append ? [steer.blocks[2]] : []),
-    ]);
-    const messages = [...prompts, turn, personMessage("message-steer", 131)];
-    const entries = skeletonOf(messages).map((e) => ({
-      ...e,
-      focusedClass:
-        e.createdAt === 130 ? ("pending" as const) : ("drawn" as const),
-    }));
-    emitPaged(
-      {
-        callbacks: {
-          ...callbacks,
-          onWindowedSnapshot(frame) {
-            callbacks.onWindowedSnapshot({
-              ...frame,
-              snapshot: {
-                ...frame.snapshot,
-                indexRevision: 0,
-                tail: {
-                  ...frame.snapshot.tail,
-                  rowIds: entries.map((e) => e.rowId),
-                },
-              },
-            });
-          },
-          onSkeletonChunk(frame) {
-            if (!append) callbacks.onSkeletonChunk(frame);
-          },
-        },
-        rangeRequests: [],
-      },
-      { messages, skeleton: entries, epoch, focused: true },
-      0,
-      [],
+it.each([true, false])(
+  "keeps older worker lines out of a held screen while a second piece arrives after a steer (Focused index %s)",
+  async (focused) => {
+    setLegendListScrollContainerScrollHeightOverride(700);
+    const callbacksAfterOpen = shell.hold("worker-changes");
+    const prompts = Array.from({ length: focused ? 8 : 4 }, (_, i) =>
+      personMessage("q" + String(i), i * 3),
     );
-    return entries;
-  }
-  send(false);
-  callbacksAfterOpen();
-  await settleLegendList();
-  const during = () =>
-    lines().find((line) => line.says === "Updated during")?.row;
-  expect(during()).toBe("worker-skills:message-steer");
-  const entries = send(true);
-  expect(entries.at(-1)?.rowId).toBe("assistant:turn-message-steered:part:1");
-  await settleLegendList();
-  expect(during()).toBe("assistant:turn-message-steered:part:1");
-  act(() =>
-    callbacks.onIndexChanged({
-      ...CHAT,
-      kind: "indexChanged",
-      epoch,
-      rowCount: entries.length,
-      indexRevision: 1,
-      changes: [{ type: "appended", entries: entries.slice(-1) }],
-    }),
-  );
-  await settleLegendList();
-  expect(during()).toBe("assistant:turn-message-steered:part:1");
-});
+    shell.workerChanges = [
+      ...prompts
+        .slice(0, 3)
+        .map((_, i) => workerChange("old-" + String(i), i * 3 + 1)),
+      workerChange("latest", 16),
+      workerChange("during", 133),
+    ];
+    await openTile({ version: 1, state: "new" }, PLAIN);
+
+    const steer = steeredTurn();
+    const epoch = FIRST.epoch;
+    function send(append: boolean) {
+      const receiver = chatHarness.callbacks();
+      if (steer.role !== "assistant")
+        throw new Error("Expected a steered turn");
+      const turn = assistantRecord("message-steered", 130, [
+        readBlock("before", 130),
+        steer.blocks[1],
+        ...(append ? [steer.blocks[2]] : []),
+      ]);
+      const messages = [...prompts, turn, personMessage("message-steer", 131)];
+      const entries = !focused
+        ? skeletonOf(messages)
+        : skeletonOf(messages).map((e) => ({
+            ...e,
+            focusedClass:
+              e.createdAt === 130 ? ("pending" as const) : ("drawn" as const),
+          }));
+      emitPaged(
+        {
+          callbacks: {
+            ...receiver,
+            onWindowedSnapshot(frame) {
+              receiver.onWindowedSnapshot({
+                ...frame,
+                snapshot: {
+                  ...frame.snapshot,
+                  indexRevision: 0,
+                  tail: {
+                    ...frame.snapshot.tail,
+                    rowIds: entries.map((e) => e.rowId),
+                  },
+                },
+              });
+            },
+            onSkeletonChunk(frame) {
+              if (!append) receiver.onSkeletonChunk(frame);
+            },
+          },
+          rangeRequests: [],
+        },
+        { messages, skeleton: entries, epoch, focused },
+        0,
+        [],
+      );
+      return entries;
+    }
+    send(false);
+    callbacksAfterOpen();
+    await settleLegendList();
+    const during = () =>
+      lines()
+        .filter((line) => line.says === "Updated during")
+        .map((line) => line.row);
+    expect(during()).toEqual(["worker-skills:message-steer"]);
+    if (!focused) {
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
+      await settleLegendList();
+      send(false);
+      await settleLegendList();
+      await waitFor(() =>
+        expect(rowNaming("during")).toBe(
+          "assistant:turn-message-steered:part:0",
+        ),
+      );
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
+      await settleLegendList();
+      send(false);
+      await settleLegendList();
+      expect(during()).toEqual(["worker-skills:message-steer"]);
+    }
+    const entries = send(true);
+    expect(entries.at(-1)?.rowId).toBe("assistant:turn-message-steered:part:1");
+    await settleLegendList();
+    expect(during()).toEqual(["assistant:turn-message-steered:part:1"]);
+    act(() =>
+      chatHarness.callbacks().onIndexChanged({
+        ...CHAT,
+        kind: "indexChanged",
+        epoch,
+        rowCount: entries.length,
+        indexRevision: 1,
+        changes: [{ type: "appended", entries: entries.slice(-1) }],
+      }),
+    );
+    await settleLegendList();
+    expect(during()).toEqual(["assistant:turn-message-steered:part:1"]);
+  },
+);
