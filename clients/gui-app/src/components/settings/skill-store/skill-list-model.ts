@@ -110,8 +110,7 @@ export interface ListRow {
   readonly owner: SkillOwner;
   /** The repository it was imported from, pinned ones included, or null. */
   readonly source: ListedSkillSource | null;
-  /** Null for Traycer's skills, which only follow Traycer. */
-  readonly setting: SkillSetting | null;
+  readonly setting: SkillSetting;
   /** Who turned it off, and when; null while agents use it. Only one of Traycer's skills can be off. */
   readonly off: TraycerSkill["off"];
   readonly waiting: readonly WaitingChange[];
@@ -200,7 +199,8 @@ function traycerRow(skill: TraycerSkill, owner: SkillOwner): ListRow {
     places: WHOLE_ENVIRONMENT,
     owner,
     source: null,
-    setting: null,
+    // The app brings its new texts, and nobody sets another mode.
+    setting: "auto_update",
     off: skill.off,
     waiting: [],
     lastChange: null,

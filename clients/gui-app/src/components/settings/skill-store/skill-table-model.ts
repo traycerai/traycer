@@ -65,9 +65,6 @@ export const SORT_WORDS: Readonly<Record<SortedColumn, SortWords>> = {
 const ON: ColumnValue = { key: "on", label: "On", mark: null };
 const OFF: ColumnValue = { key: "off", label: "Off", mark: null };
 
-/** In place of a mode: Traycer's skills only follow the app. */
-export const UPDATES_WITH_THE_APP = "Updates with the app";
-
 /** The settings a skill can have, as "Mode" lists them. */
 export const SETTINGS_IN_ORDER: readonly SkillSetting[] = [
   "supervised",
@@ -77,16 +74,8 @@ export const SETTINGS_IN_ORDER: readonly SkillSetting[] = [
   "frozen",
 ];
 
-const APP_MODE: ColumnValue = {
-  key: "app",
-  label: UPDATES_WITH_THE_APP,
-  mark: null,
-};
-
 function modeValue({ setting }: ListRow): ColumnValue {
-  return setting === null
-    ? APP_MODE
-    : { key: setting, label: skillModeLabel(setting), mark: null };
+  return { key: setting, label: skillModeLabel(setting), mark: null };
 }
 
 function statusValue({ off }: ListRow): ColumnValue {
@@ -246,14 +235,9 @@ export function botTableContents(
 
 const STATUS_VALUES = [ON, OFF].map(plainValue);
 
-const MODE_VALUES = [
-  ...SETTINGS_IN_ORDER.map((setting) => ({
-    key: setting,
-    label: skillModeLabel(setting),
-    mark: null,
-  })),
-  APP_MODE,
-].map(plainValue);
+const MODE_VALUES = SETTINGS_IN_ORDER.map((setting) =>
+  plainValue({ key: setting, label: skillModeLabel(setting), mark: null }),
+);
 
 /** The settings that some of the rows have. */
 function modeValues(rows: readonly ListRow[]): readonly TableValue[] {

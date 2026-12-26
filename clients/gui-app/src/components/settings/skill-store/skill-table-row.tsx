@@ -14,6 +14,7 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   A_CHANGE_IS_WAITING,
+  skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 import type { BotPlace } from "@/lib/skill-store/skill-store-words";
@@ -29,12 +30,7 @@ import {
   SkillSwitchAndBin,
   TraycerSkillSwitchAndBin,
 } from "./skill-switch-and-bin";
-import {
-  UPDATES_WITH_THE_APP,
-  fromValue,
-  sourceValue,
-  type PlaceValue,
-} from "./skill-table-model";
+import { fromValue, sourceValue, type PlaceValue } from "./skill-table-model";
 import {
   RowControls,
   RowOpener,
@@ -129,12 +125,19 @@ export function SkillTableRow(props: {
           blank={under?.column === "source"}
         />
         {skill === null ? (
-          <span
-            role="cell"
-            className="ms-auto shrink-0 ps-2.5 text-ui-xs text-muted-foreground @xl/skills:col-start-5 @xl/skills:row-start-1 @xl/skills:ms-0"
+          <TooltipWrapper
+            label="Updates with the app."
+            side="top"
+            sideOffset={undefined}
+            align="start"
           >
-            {UPDATES_WITH_THE_APP}
-          </span>
+            <span
+              role="cell"
+              className="ms-auto shrink-0 ps-2.5 text-ui-xs text-muted-foreground @xl/skills:col-start-5 @xl/skills:row-start-1 @xl/skills:ms-0 @xl/skills:justify-self-start"
+            >
+              {skillModeLabel(row.setting)}
+            </span>
+          </TooltipWrapper>
         ) : (
           <RowControls className="ms-auto flex min-w-0 shrink-0 @xl/skills:col-start-5 @xl/skills:row-start-1 @xl/skills:ms-0 @xl/skills:shrink">
             <SkillSettingPicker
