@@ -393,7 +393,9 @@ describe("chat role change partial support", () => {
     answer(socket, request, partial);
     const response = await pending;
     expect(response).toEqual(partial);
-    expect(roleChangeResultsFor(["chat-1", "chat-2"], response)).toEqual([
+    expect(
+      roleChangeResultsFor(["chat-1", "chat-2"], response, "change"),
+    ).toEqual([
       { chatId: "chat-1", status: "changed" },
       { chatId: "chat-2", status: "not-known" },
     ]);

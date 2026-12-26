@@ -606,7 +606,9 @@ describe("chat role change registered contracts", () => {
       ],
       undo: null,
     });
-    expect(roleChangeResultsFor(["chat-a", "chat-b"], reversed)).toEqual([
+    expect(
+      roleChangeResultsFor(["chat-a", "chat-b"], reversed, "change"),
+    ).toEqual([
       { chatId: "chat-a", status: "changed" },
       { chatId: "chat-b", status: "already-there" },
     ]);
@@ -615,7 +617,9 @@ describe("chat role change registered contracts", () => {
       results: [{ chatId: "chat-b", status: "changed" }],
       undo: null,
     });
-    expect(roleChangeResultsFor(["chat-a", "chat-b"], partial)).toEqual([
+    expect(
+      roleChangeResultsFor(["chat-a", "chat-b"], partial, "change"),
+    ).toEqual([
       { chatId: "chat-a", status: "not-known" },
       { chatId: "chat-b", status: "changed" },
     ]);
@@ -624,7 +628,9 @@ describe("chat role change registered contracts", () => {
       results: [],
       undo: null,
     });
-    expect(roleChangeResultsFor(["chat-a", "chat-b"], stoppedUndo)).toEqual([
+    expect(
+      roleChangeResultsFor(["chat-a", "chat-b"], stoppedUndo, "undo"),
+    ).toEqual([
       { chatId: "chat-a", status: "not-tried" },
       { chatId: "chat-b", status: "not-tried" },
     ]);
@@ -636,9 +642,54 @@ describe("chat role change registered contracts", () => {
       ],
       undo: null,
     });
-    expect(roleChangeResultsFor(["chat-a", "chat-b"], foreign)).toEqual([
+    expect(
+      roleChangeResultsFor(["chat-a", "chat-b"], foreign, "change"),
+    ).toEqual([
       { chatId: "chat-a", status: "not-known" },
       { chatId: "chat-b", status: "not-known" },
+    ]);
+  });
+
+  it("keeps an undo's results when it also names chats that went along", () => {
+    const answer = change.responseSchema.parse({
+      stopped: null,
+      results: [
+        { chatId: "thread-of-a", status: "changed" },
+        { chatId: "bot-b", status: "changed" },
+        { chatId: "bot-a", status: "changed" },
+      ],
+      undo: null,
+    });
+    expect(roleChangeResultsFor(["bot-a", "bot-b"], answer, "undo")).toEqual([
+      { chatId: "bot-a", status: "changed" },
+      { chatId: "bot-b", status: "changed" },
+      { chatId: "thread-of-a", status: "changed" },
+    ]);
+
+    const stopped = change.responseSchema.parse({
+      stopped: { reason: "busy", connections: [] },
+      results: [
+        {
+          chatId: "thread-of-a",
+          status: "refused",
+          reason: "busy",
+          connections: [],
+        },
+      ],
+      undo: null,
+    });
+    expect(roleChangeResultsFor(["bot-a"], stopped, "undo")).toEqual([
+      { chatId: "bot-a", status: "not-tried" },
+      {
+        chatId: "thread-of-a",
+        status: "refused",
+        reason: "busy",
+        connections: [],
+      },
+    ]);
+    expect(roleChangeResultsFor(["bot-a", "bot-b"], answer, "change")).toEqual([
+      { chatId: "bot-a", status: "not-known" },
+      { chatId: "bot-b", status: "not-known" },
     ]);
   });
 
@@ -666,11 +717,11 @@ describe("chat role change registered contracts", () => {
         ],
         undo: null,
       });
-      expect(roleChangeResultsFor(["A", "W"], answer)).toEqual([
+      expect(roleChangeResultsFor(["A", "W"], answer, "change")).toEqual([
         { chatId: "A", status: "refused", reason, connections: [] },
         { chatId: "W", status: "not-tried" },
       ]);
-      expect(roleChangeResultsFor(["W", "A"], answer)).toEqual([
+      expect(roleChangeResultsFor(["W", "A"], answer, "change")).toEqual([
         { chatId: "W", status: "not-tried" },
         { chatId: "A", status: "refused", reason, connections: [] },
       ]);

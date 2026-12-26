@@ -324,7 +324,8 @@ export const changeChatRoleResponseSchema = lazySchema(() =>
       stopped: stoppedSchema,
       /**
        * One per chat of the request, also when it was stopped. For an undo,
-       * one per chat it covers: none when the host no longer knows the undo.
+       * one per chat its change wrote, so also for those that went along: none
+       * when the host no longer knows the undo.
        */
       results: z
         .array(chatRoleChangeResultSchema)
@@ -385,24 +386,30 @@ export function roleChangePreviewFor(
  * One result per chat of `chatIds`, in their order: the chats of the change,
  * or for an undo the ones its change had `changed`. A chat the answer leaves
  * out is `not-known`, or `not-tried` when the request was stopped and so wrote
- * nothing. An answer that names any other chat is no answer to this request:
- * all are `not-known`.
+ * nothing.
+ *
+ * A change's answer that names any other chat is no answer to that request:
+ * all are `not-known`. An undo's answer also names the chats that went along
+ * with its change. A preview only counts those, so a caller cannot list them:
+ * their results follow the ones of `chatIds`.
  */
 export function roleChangeResultsFor(
   chatIds: readonly string[],
   answer: ChangeChatRoleResponse,
+  kind: ChangeChatRoleRequest["kind"],
 ): readonly ChatRoleChangeResult[] {
   const byId = new Map(answer.results.map((row) => [row.chatId, row]));
-  const foreign = answer.results.some((row) => !chatIds.includes(row.chatId));
-  return chatIds.map((chatId) => {
-    if (foreign) return { chatId, status: "not-known" };
-    return (
+  const others = answer.results.filter((row) => !chatIds.includes(row.chatId));
+  if (kind === "change" && others.length > 0)
+    return chatIds.map((chatId) => ({ chatId, status: "not-known" }));
+  const asked = chatIds.map(
+    (chatId): ChatRoleChangeResult =>
       byId.get(chatId) ?? {
         chatId,
         status: answer.stopped === null ? "not-known" : "not-tried",
-      }
-    );
-  });
+      },
+  );
+  return [...asked, ...others];
 }
 
 export const epicPreviewChatRoleChangeV10 = defineRpcContract({
