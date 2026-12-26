@@ -2344,13 +2344,13 @@ describe("Workers opener sub-page", () => {
 
   it.each([
     {
-      row: "a recorded chat's",
-      itemId: "open:chats:c2",
-      chatId: "c2",
+      row: "a recorded bot's",
+      itemId: "open:chats:c:colon",
+      chatId: "c:colon",
       hostId: "default-host",
     },
     {
-      row: "a cloud chat's",
+      row: "a cloud bot's",
       itemId: "open:chats:cloud:user-test:older-remote",
       chatId: "older-remote",
       hostId: "chat-host",
@@ -2364,7 +2364,12 @@ describe("Workers opener sub-page", () => {
       });
       warmEpicAtHost(
         "epic-1",
-        [chatProjection("c2", { userId: "user-test", hostId: "default-host" })],
+        [
+          chatProjection("c:colon", {
+            userId: "user-test",
+            hostId: "default-host",
+          }),
+        ],
         "session-host",
       );
       directoryRowsMock.current = {
@@ -2383,7 +2388,7 @@ describe("Workers opener sub-page", () => {
           ownerUserId: "user-test",
           ownerHostId: "chat-host",
           title: null,
-          chatKind: "agent",
+          chatKind: "bot",
           publishedAt: 10,
         }),
       ];
@@ -2408,7 +2413,7 @@ describe("Workers opener sub-page", () => {
           name: "In front",
           hostId: "default-host",
         });
-        runById(renderItems(useAgentsOpenerItems), itemId);
+        runById(renderItems(useBotsOpenerItems), itemId);
         const [pane] = collectPanes(
           useEpicCanvasStore.getState().canvasByTabId["tab-1"]?.root ?? null,
         );
