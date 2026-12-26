@@ -71,6 +71,7 @@ vi.mock(
         typeof import("@/hooks/providers/use-providers-list-query")
       >();
     const { useSyncExternalStore } = await import("react");
+    const removedProfiles: [] = [];
     return {
       ...actual,
       useProvidersListForClient: (
@@ -83,6 +84,17 @@ vi.mock(
           () => tabProviders.providers,
         );
         return providers === null ? query : { ...query, data: { providers } };
+      },
+      useFollowedAccounts: (
+        client: Parameters<typeof actual.useFollowedAccounts>[0],
+        follows: boolean,
+      ) => {
+        const accounts = actual.useFollowedAccounts(client, follows);
+        const providers = useSyncExternalStore(
+          tabProviders.subscribe,
+          () => tabProviders.providers,
+        );
+        return providers === null ? accounts : { providers, removedProfiles };
       },
     };
   },

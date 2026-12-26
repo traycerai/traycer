@@ -228,7 +228,7 @@ function openScreen(
   if (epicId === undefined || epicId !== readAssistantTaskId()) {
     return { canvas, oneChat: null };
   }
-  const oneChat = oneChatOpen(epicId, intent.node, canvas, byPerson);
+  const oneChat = oneChatOpen(epicId, intent.node, byPerson);
   return {
     canvas:
       oneChat === "modal"
@@ -241,11 +241,10 @@ function openScreen(
 function oneChatOpen(
   epicId: string,
   node: EpicCanvasTileRef,
-  canvas: EpicCanvasState,
   byPerson: boolean,
 ): OneChatOpen {
   const chatId = tileChatId(node);
-  if (chatId !== null && assistantChatRole(epicId, chatId, canvas) === "own") {
+  if (chatId !== null && assistantChatRole(epicId, chatId) === "own") {
     return "chat";
   }
   // The installed mobile app draws a computer's browser itself. Anywhere else

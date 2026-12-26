@@ -1466,14 +1466,9 @@ function roleOnAssistantScreen(
   epicId: string,
   chatId: string,
 ): AssistantChatRole | null {
-  if (epicId !== readAssistantTaskId()) return null;
-  const state = useEpicCanvasStore.getState();
-  const tabId = state.resolveTabIdForEpic(epicId);
-  return assistantChatRole(
-    epicId,
-    chatId,
-    tabId === null ? undefined : state.canvasByTabId[tabId],
-  );
+  return epicId === readAssistantTaskId()
+    ? assistantChatRole(epicId, chatId)
+    : null;
 }
 
 /** An open chat or agent tile of `chatId` in this task, on any host. */

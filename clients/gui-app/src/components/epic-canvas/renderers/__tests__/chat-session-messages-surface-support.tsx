@@ -8,6 +8,7 @@ import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-con
 import type { ThinkingTokensSource } from "@/components/chat/thinking-tokens-source";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -65,59 +66,60 @@ export function SurfaceHarness(props: {
       <TooltipProvider>
         <EpicSessionContext.Provider value={props.epicHandle}>
           <TabHostContext.Provider value={HOST_ID}>
-            <CourierSkinContext value={props.courierSkin}>
-              {props.frame(
-                <ChatSessionMessagesSurface
-                  oldHistory={null}
-                  teamChat={false}
-                  workerSkillChanges={NO_WORKER_SKILL_CHANGES}
-                  snapshotLoaded={props.snapshotLoaded}
-                  messageInput
-                  layoutHandleRef={null}
-                  thinkingTokensSource={IDLE_THINKING_SOURCE}
-                  connectionStatus="open"
-                  fatalClose={null}
-                  preSnapshotRetries={null}
-                  onRetry={noop}
-                  preContent={null}
-                  restoreContext={EMPTY_RESTORE}
-                  node={{
-                    id: props.chatId,
-                    instanceId: INSTANCE_ID,
-                    name: "Release helper",
-                  }}
-                  taskTitle="Release helper"
-                  epicId={EPIC_ID}
-                  viewTabId={TAB_ID}
-                  tabHostId={HOST_ID}
-                  workspaceRoots={[]}
-                  messages={props.messages}
-                  activeTurnId={null}
-                  transcriptWindow={null}
-                  onVisibleOrdinalRangeChange={noop}
-                  onFindReadOrdinalChange={noop}
-                  baselineEpoch={1}
-                  hydrationSequence={0}
-                  coldRewrittenMessageIds={EMPTY_SET}
-                  backgroundItems={undefined}
-                  scrollRequest={null}
-                  onScrollRequestSettled={noop}
-                  surfaceVisible={props.surfaceVisible}
-                  systemOverlayActive={false}
-                  getMessageActions={() => null}
-                  nextStepActions={{ canSend: false, onSend: () => false }}
-                  planActions={{
-                    epicId: EPIC_ID,
-                    chatId: props.chatId,
-                    canSend: false,
-                    pending: false,
-                    onImplement: () => false,
-                  }}
-                  composerOverlayHeight={0}
-                  subagentDrillIn={subagentDrillIn}
-                />,
-              )}
-            </CourierSkinContext>
+            <PaneVisibilityContext value={props.surfaceVisible}>
+              <CourierSkinContext value={props.courierSkin}>
+                {props.frame(
+                  <ChatSessionMessagesSurface
+                    oldHistory={null}
+                    teamChat={false}
+                    workerSkillChanges={NO_WORKER_SKILL_CHANGES}
+                    snapshotLoaded={props.snapshotLoaded}
+                    messageInput
+                    layoutHandleRef={null}
+                    thinkingTokensSource={IDLE_THINKING_SOURCE}
+                    connectionStatus="open"
+                    fatalClose={null}
+                    preSnapshotRetries={null}
+                    onRetry={noop}
+                    preContent={null}
+                    restoreContext={EMPTY_RESTORE}
+                    node={{
+                      id: props.chatId,
+                      instanceId: INSTANCE_ID,
+                      name: "Release helper",
+                    }}
+                    taskTitle="Release helper"
+                    epicId={EPIC_ID}
+                    viewTabId={TAB_ID}
+                    tabHostId={HOST_ID}
+                    workspaceRoots={[]}
+                    messages={props.messages}
+                    activeTurnId={null}
+                    transcriptWindow={null}
+                    onVisibleOrdinalRangeChange={noop}
+                    onFindReadOrdinalChange={noop}
+                    baselineEpoch={1}
+                    hydrationSequence={0}
+                    coldRewrittenMessageIds={EMPTY_SET}
+                    backgroundItems={undefined}
+                    scrollRequest={null}
+                    onScrollRequestSettled={noop}
+                    systemOverlayActive={false}
+                    getMessageActions={() => null}
+                    nextStepActions={{ canSend: false, onSend: () => false }}
+                    planActions={{
+                      epicId: EPIC_ID,
+                      chatId: props.chatId,
+                      canSend: false,
+                      pending: false,
+                      onImplement: () => false,
+                    }}
+                    composerOverlayHeight={0}
+                    subagentDrillIn={subagentDrillIn}
+                  />,
+                )}
+              </CourierSkinContext>
+            </PaneVisibilityContext>
           </TabHostContext.Provider>
         </EpicSessionContext.Provider>
       </TooltipProvider>

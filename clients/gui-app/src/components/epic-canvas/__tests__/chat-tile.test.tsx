@@ -1161,14 +1161,8 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importActual) => ({
 // catalog would stay loading forever and every `$` prompt would (correctly) be
 // left as prose. Serve one skill so the gated conversion has something to
 // resolve; unknown names still fall through to the ungated `/` fallback.
-vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => ({
-  // Spread the real module rather than listing exports: the tile also imports
-  // `NO_LOCAL_SLASH_COMMANDS` from here, and a hand-listed factory silently
-  // breaks every test in this file the next time an export is added.
-  ...(await importOriginal<
-    typeof import("@/hooks/composer/use-slash-commands")
-  >()),
-  useSlashCommands: () => ({
+vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => {
+  const served = () => ({
     data: [
       {
         harnessId: "claude",
@@ -1190,8 +1184,18 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => ({
     isFetching: false,
     error: null,
     refetch: () => Promise.resolve(undefined),
-  }),
-}));
+  });
+  return {
+    // Spread the real module rather than listing exports: the tile also imports
+    // `NO_LOCAL_SLASH_COMMANDS` from here, and a hand-listed factory silently
+    // breaks every test in this file the next time an export is added.
+    ...(await importOriginal<
+      typeof import("@/hooks/composer/use-slash-commands")
+    >()),
+    useSlashCommands: served,
+    useSlashCommandsRead: served,
+  };
+});
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => {
   const actual =
@@ -1436,6 +1440,7 @@ vi.mock(
         typeof import("@/hooks/providers/use-providers-list-query")
       >();
     const { useSyncExternalStore } = await import("react");
+    const removedProfiles: [] = [];
     return {
       ...actual,
       useProvidersListForClient: (
@@ -1455,6 +1460,17 @@ vi.mock(
           isStale: false,
           fetchStatus: "idle" as const,
         };
+      },
+      useFollowedAccounts: (
+        client: Parameters<typeof actual.useFollowedAccounts>[0],
+        follows: boolean,
+      ) => {
+        const accounts = actual.useFollowedAccounts(client, follows);
+        const providers = useSyncExternalStore(
+          composerProvidersTestState.subscribe,
+          () => composerProvidersTestState.providers,
+        );
+        return providers === null ? accounts : { providers, removedProfiles };
       },
     };
   },
@@ -1572,6 +1588,7 @@ import {
   PaneSurfaceActivityContext,
   PaneVisibilityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
+import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
 import { isAppFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
 import {
   choiceField,
@@ -3865,33 +3882,19 @@ async function renderCloudOnlyThreadTile(input: {
   readonly cloudThreadRow: boolean;
   readonly openByAddress?: boolean;
 }): Promise<void> {
-  await renderUnrecordedTile({
-    chatParentId: input.chatParentId,
-    cloudRow: input.cloudThreadRow
-      ? { parentChatId: "thread-X", threadOf: "bot-B" }
-      : null,
-    chatRole: { kind: "thread" },
-    openByAddress: input.openByAddress === true,
-  });
-}
-
-/** `thread-Y`, which the task holds no record of. */
-async function renderUnrecordedTile(input: {
-  readonly chatParentId: string | null;
-  readonly cloudRow: Partial<CloudChatSummaryV14> | null;
-  readonly chatRole: ChatRoleFact;
-  readonly openByAddress: boolean;
-}): Promise<void> {
   directoryListTestState.entries = [remoteEntry(HOST_ID, null)];
   harness.teardown();
   chatHarness.teardown();
   harness.install(null, "editor");
   chatHarness.install("owner", []);
-  if (input.cloudRow !== null) {
+  if (input.cloudThreadRow) {
     cloudChatListTestState.knownChatIds.add("thread-Y");
-    cloudChatListTestState.rowOverrides.set("thread-Y", input.cloudRow);
+    cloudChatListTestState.rowOverrides.set("thread-Y", {
+      parentChatId: "thread-X",
+      threadOf: "bot-B",
+    });
   }
-  if (input.openByAddress) {
+  if (input.openByAddress === true) {
     const filing = installChatOpenExpectation(
       { epicId: EPIC_ID, chatId: "thread-Y", hostId: HOST_ID },
       { ownerUserId: "owner-1", publicId: null },
@@ -3912,7 +3915,7 @@ async function renderUnrecordedTile(input: {
       callbacks: chatHarness.callbacks(),
       chatId: "thread-Y",
       chatParentId: input.chatParentId,
-      chatRole: input.chatRole,
+      chatRole: { kind: "thread" },
       access: "owner",
       queueItems: [],
       settings: null,
@@ -14429,27 +14432,89 @@ describe("<ChatTile />", () => {
     });
   });
 
-  it.each([
-    ["its cloud row", "an ordinary task", false, true],
-    ["its cloud row", "the assistant task", true, false],
-    ["its host", "an ordinary task", false, true],
-    ["its host", "the assistant task", true, false],
-  ] as const)(
-    "offers Fork outside the assistant task alone for a worker only %s states: %s",
-    async (statedBy, _task, assistantTask, offered) => {
+  const TASKS = [
+    { task: "an ordinary task", assistantTask: false },
+    { task: "the assistant task", assistantTask: true },
+  ];
+
+  it.each(
+    (["bot", "thread", "agent"] as const).flatMap((kind) =>
+      TASKS.map((row) => ({ ...row, kind })),
+    ),
+  )(
+    "offers Fork conversation on a $kind's reply outside the assistant task alone: $task",
+    async ({ kind, assistantTask }) => {
       assistant.task = assistantTask;
-      const byRow = statedBy === "its cloud row";
-      await renderUnrecordedTile({
-        chatParentId: "thread-X",
-        cloudRow: byRow ? { chatKind: "agent" } : null,
-        chatRole: { kind: byRow ? "bot" : "agent" },
-        // With no row in any list, only its address opens it.
-        openByAddress: !byRow,
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      const handle = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (handle === null) throw new Error("expected live epic handle");
+
+      act(() => {
+        listChatRecords(
+          handle,
+          SEED.chats.map((row) => ({ ...row, chatKind: kind })),
+        );
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          chatRole: { kind },
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: [hostUserMessage(), nextStepsAssistantMessage()],
+          activeTurn: null,
+        });
       });
+      await screen.findByText("Implementation is complete.");
 
       expect(screen.queryByTestId("assistant-fork-chat") !== null).toBe(
-        offered,
+        !assistantTask,
       );
+    },
+  );
+
+  it.each(
+    [
+      {
+        card: "a pending question",
+        message: streamingInterviewAssistantMessage,
+        drawn: "Which path should we take?",
+        pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+      },
+      {
+        card: "an answered question",
+        message: answeredInterviewAssistantMessage,
+        drawn: "Answered 1 question",
+        pendingInterviews: [],
+      },
+    ].flatMap((question) => TASKS.map((row) => ({ ...row, ...question }))),
+  )(
+    "offers Cross Question and A/B Fork on $card outside the assistant task alone: $task",
+    async ({ assistantTask, message, drawn, pendingInterviews }) => {
+      assistant.task = assistantTask;
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      renderChatTile();
+      await waitForChatTileLoaded();
+
+      act(() => {
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [],
+          settings: SESSION_SETTINGS,
+          messages: [hostUserMessage(), message()],
+          activeTurn: runningActiveTurn(),
+          pendingInterviews,
+        });
+      });
+      await screen.findAllByText(drawn);
+
+      expect(
+        ["Cross Question", "A/B Fork"].map(
+          (name) => screen.queryByRole("button", { name }) !== null,
+        ),
+      ).toEqual([!assistantTask, !assistantTask]);
     },
   );
 
@@ -21799,10 +21864,12 @@ describe("<ChatTile />", () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
+      // One element for good: a task switch does not draw what holds the tile.
+      const tile = chatTileTestTree(queryClient, true, CHAT_ARTIFACT);
       const tree = (paneVisible: boolean) => (
-        <PaneVisibilityContext.Provider value={paneVisible}>
-          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
-        </PaneVisibilityContext.Provider>
+        <KeptSurface visible={paneVisible} focused={paneVisible}>
+          {tile}
+        </KeptSurface>
       );
       const rendered = render(tree(true));
       return {
@@ -21877,11 +21944,8 @@ describe("<ChatTile />", () => {
       );
       const debug = vi.spyOn(appLogger, "debug");
       tile.setPaneVisible(false);
-      expect(
-        body.mock.invocationCallOrder.filter(
-          (call) => call < visibility.mock.invocationCallOrder[0],
-        ),
-      ).toHaveLength(1);
+      expect(visibility).toHaveBeenCalledWith("tab-test", false);
+      expect(body).not.toHaveBeenCalled();
       deliverBlockEvent({
         type: "reasoning.delta",
         blockId: "think-live",
@@ -21897,6 +21961,7 @@ describe("<ChatTile />", () => {
       ).toBeTruthy();
       visibility.mockClear();
       body.mockClear();
+      // It missed something: it is drawn once, in the render that shows it.
       tile.setPaneVisible(true);
       expect(
         body.mock.invocationCallOrder.filter(

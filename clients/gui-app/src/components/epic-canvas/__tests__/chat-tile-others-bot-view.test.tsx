@@ -65,11 +65,14 @@ vi.mock("@/hooks/skill-store/use-skill-store-reads", async (importActual) => ({
 // that mounts after it no room for a row.
 const MESSAGE_BOX = vi.hoisted(() => ({
   setElement: () => undefined,
+  setHeight: () => undefined,
   element: null,
   height: 120,
 }));
 vi.mock("@/hooks/ui/use-measured-element-height", () => ({
+  useMeasuredElement: () => MESSAGE_BOX,
   useMeasuredElementHeight: () => MESSAGE_BOX,
+  useMeasureElement: () => undefined,
 }));
 
 /** The chats a team's own list names, which says of none what it is. */

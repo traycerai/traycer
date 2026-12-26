@@ -607,6 +607,7 @@ export function cleanUpQueueEditTileTest(): void {
 interface RenderedChatTile {
   readonly rerender: () => void;
   readonly unmount: () => void;
+  readonly queryClient: QueryClient;
 }
 
 export function renderChatTile(): RenderedChatTile {
@@ -713,6 +714,7 @@ function renderChatTileIn(
   return {
     rerender: () => rendered.rerender(tree()),
     unmount: () => rendered.unmount(),
+    queryClient,
   };
 }
 

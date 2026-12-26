@@ -6,6 +6,12 @@ export interface UseMeasuredElementHeightResult {
   readonly height: number;
 }
 
+type SetHeight = (update: (current: number) => number) => void;
+
+export interface MeasuredElement extends UseMeasuredElementHeightResult {
+  readonly setHeight: SetHeight;
+}
+
 /**
  * A hold, with unrounded heights. Until its first delivery it knows only the
  * height reported when it began (`null` if nothing was reported yet); that
@@ -47,8 +53,28 @@ type MeasuredHeightHold =
 export function useMeasuredElementHeight(
   held: boolean,
 ): UseMeasuredElementHeightResult {
+  const { setHeight, ...measured } = useMeasuredElement();
+  useMeasureElement(measured.element, held, setHeight);
+  return measured;
+}
+
+/**
+ * The element and its height without the measuring, for an owner that must
+ * not be drawn when `held` changes: a child of it measures, with
+ * {@link useMeasureElement}.
+ */
+export function useMeasuredElement(): MeasuredElement {
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const [height, setHeight] = useState(0);
+  return { setElement, element, height, setHeight };
+}
+
+/** The measuring half of {@link useMeasuredElementHeight}. */
+export function useMeasureElement(
+  element: HTMLDivElement | null,
+  held: boolean,
+  setHeight: SetHeight,
+): void {
   const observerRef = useRef<ResizeObserver | null>(null);
   // The unrounded height last reported, `null` before the first: a hold
   // begins from it.
@@ -75,7 +101,7 @@ export function useMeasuredElementHeight(
       observer.disconnect();
       observerRef.current = null;
     };
-  }, [element]);
+  }, [element, setHeight]);
   useLayoutEffect(() => {
     const attach = attachReadingRef.current;
     attachReadingRef.current = null;
@@ -104,12 +130,11 @@ export function useMeasuredElementHeight(
       observeAgain(observerRef.current, element);
     };
   }, [element, held]);
-  return { setElement, element, height };
 }
 
 interface HeightReporter {
   readonly reportedRef: { current: number | null };
-  readonly setHeight: (update: (current: number) => number) => void;
+  readonly setHeight: SetHeight;
 }
 
 function reportHeight(next: number, reporter: HeightReporter): void {

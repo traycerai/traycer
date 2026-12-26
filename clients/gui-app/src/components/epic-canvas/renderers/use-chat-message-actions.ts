@@ -267,8 +267,8 @@ const CLONE_CARRYING_DRAFT: ForkDialogOpening = {
 /**
  * The parent a fork of this chat is created under. A thread's is its bot,
  * never the chat it was started from; until the tile knows the bot of a chat
- * its host says is a thread, the fork waits (`awaiting-bot`). A worker in the
- * assistant task is not forked (`none`): its fork would be a second bot there.
+ * its host says is a thread, the fork waits (`awaiting-bot`). A chat in the
+ * assistant task, which holds one bot and no threads, is not forked (`none`).
  */
 export type ChatForkParent =
   | { readonly kind: "known"; readonly parentId: string | null }

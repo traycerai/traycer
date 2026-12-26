@@ -59,6 +59,21 @@ export const sandboxQueryKeys = {
     userId,
     sandboxId,
   ],
+  // One sandbox's live lifecycle row during start and delivery. Not under
+  // `registeredHostsAll`: directory ticks must not fan out per sandbox.
+  row: (
+    authService: object,
+    userId: string | null,
+    sandboxId: string,
+  ): readonly unknown[] => [
+    "auth",
+    "sandbox",
+    "row",
+    authService,
+    userId,
+    sandboxId,
+  ],
+  rowMissing: (): readonly unknown[] => ["auth", "sandbox", "row", "missing"],
   detail: (
     authService: object | null,
     userId: string | null,

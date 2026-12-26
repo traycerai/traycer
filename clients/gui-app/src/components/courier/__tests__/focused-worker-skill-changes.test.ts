@@ -479,8 +479,14 @@ function shown(
   });
 }
 
-/** The chat as the Focused index gives it, with or without the rows it leaves out loaded. */
-function focused(chat: Chat, loadsLeftOut: boolean) {
+/**
+ * What the app holds of a chat: the rows the Focused view draws, every row its
+ * index lists, or also those it does not list, from when they were made.
+ */
+type Held = "drawn" | "listed" | "everything";
+
+/** The chat as the Focused index gives it, with `held` of it loaded. */
+function focused(chat: Chat, held: Held) {
   const rows = projectTranscriptRows({
     messages: chat.messages,
     events: chat.events,
@@ -518,12 +524,15 @@ function focused(chat: Chat, loadsLeftOut: boolean) {
   const loaded = new Set(
     index
       .filter(
-        (entry) => loadsLeftOut || !focusedIndexLeavesOut(entry, NO_PEERS),
+        (entry) => held !== "drawn" || !focusedIndexLeavesOut(entry, NO_PEERS),
       )
       .map((entry) => entry.rowId),
   );
   return {
-    rows: rendered.filter((row) => loaded.has(row.id)),
+    rows:
+      held === "everything"
+        ? renderedRows(chat.messages, chat.events)
+        : rendered.filter((row) => loaded.has(row.id)),
     window: {
       ...windowOf({
         rowCount: index.length,
@@ -547,25 +556,78 @@ describe.each([...CHATS, ...MORE_CHATS, ...STEERED_CHATS, ...FIRST_TURN_CHATS])(
     );
 
     it.each([
-      { name: "every listed row loaded", loadsLeftOut: true },
-      { name: "only the drawn rows loaded", loadsLeftOut: false },
-    ])(
-      "stands in Focused where the whole chat has it: $name",
-      ({ loadsLeftOut }) => {
-        const whole = laidInto(
-          renderedRows(chat.messages, chat.events),
-          changes,
-          null,
-        );
-        const { rows, window } = focused(chat, loadsLeftOut);
+      { name: "every listed row loaded", held: "listed" as const },
+      { name: "only the drawn rows loaded", held: "drawn" as const },
+      { name: "every row held", held: "everything" as const },
+    ])("stands in Focused where the whole chat has it: $name", ({ held }) => {
+      const whole = laidInto(
+        renderedRows(chat.messages, chat.events),
+        changes,
+        null,
+      );
+      const { rows, window } = focused(chat, held);
 
-        expect(shown(laidInto(rows, changes, window), window)).toEqual(
-          shown(whole, null),
-        );
-      },
-    );
+      expect(shown(laidInto(rows, changes, window), window)).toEqual(
+        shown(whole, null),
+      );
+    });
   },
 );
+
+describe("a worker's skill change in a turn the Focused index does not name yet", () => {
+  const changes = [workerChange("notes", 215)];
+  const { rows, window } = focused(
+    {
+      name: "answered twice",
+      messages: [
+        person("m-1", 10),
+        assistant("t-a", [sendToPerson("a-1", 100, {})], 105),
+        person("m-2", 200),
+        assistant("t-b", [sendToPerson("b-1", 210, {})], 220),
+      ],
+      events: [completed("t-a", 106), completed("t-b", 221)],
+      changedAt: [215],
+    },
+    "drawn",
+  );
+  const newest = window.rowCount - 1;
+
+  it("stands in the turn while it runs", () => {
+    const running = rows.map((row, at): ChatMessage =>
+      at === newest ? { ...row, runState: "running" } : row,
+    );
+    const unlisted = {
+      ...window,
+      rowCount: newest,
+      skeleton: window.skeleton.slice(0, newest),
+      spans: window.spans.slice(0, newest),
+    };
+
+    expect(shown(laidInto(running, changes, unlisted), unlisted)).toEqual([
+      "m-1",
+      "a-1",
+      "m-2",
+      "b-1",
+      ["notes-215"],
+    ]);
+  });
+
+  it("stands in the turn when a loaded block names it", () => {
+    const partly = {
+      ...window,
+      skeleton: window.skeleton.slice(0, newest),
+      skeletonComplete: false,
+    };
+
+    expect(shown(laidInto(rows, changes, partly), partly)).toEqual([
+      "m-1",
+      "a-1",
+      "m-2",
+      "b-1",
+      ["notes-215"],
+    ]);
+  });
+});
 
 describe("a worker's skill change from before the first row Focused draws", () => {
   const chat: Chat = {
@@ -589,7 +651,7 @@ describe("a worker's skill change from before the first row Focused draws", () =
         events: [completed("t-a", 31), completed("t-s", 61)],
         changedAt: [55],
       },
-      false,
+      "drawn",
     );
     const newest = rows.filter(({ id }) => id === "m-2");
     const partly = {
@@ -610,14 +672,14 @@ describe("a worker's skill change from before the first row Focused draws", () =
   });
 
   it("comes with that row", () => {
-    const { rows, window } = focused(chat, false);
+    const { rows, window } = focused(chat, "drawn");
     const later = rows.filter(({ id }) => id !== "m-1");
 
     expect(laidInto(later, changes, window)).toBe(later);
   });
 
   it("is not drawn when it was made before the chat began", () => {
-    const { rows, window } = focused(chat, false);
+    const { rows, window } = focused(chat, "drawn");
 
     expect(laidInto(rows, [workerChange("notes", 5)], window)).toBe(rows);
   });

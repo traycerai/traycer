@@ -4,7 +4,10 @@ import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transc
 import type { ChatLocateRowResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatFindIndexRead } from "@/components/chat/chat-find-index";
 import { TRANSCRIPT_JUMP_TTL_MS } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
-import { useChatFindIndexRead } from "@/hooks/chats/use-chat-find-index-read";
+import {
+  useChatFindIndexRead,
+  type ChatFindIndexReadArgs,
+} from "@/hooks/chats/use-chat-find-index-read";
 import {
   emptyTranscriptWindow,
   type TranscriptWindow,
@@ -81,7 +84,7 @@ function focusedWindowAt(epoch: number): TranscriptWindow {
   return { ...windowAt(epoch), focused: { ruleVersion: 1 } };
 }
 
-interface Props {
+interface Props extends Pick<ChatFindIndexReadArgs, "poolStream"> {
   readonly read: ChatFindIndexRead | null;
   readonly transcriptWindow: TranscriptWindow;
 }
@@ -102,6 +105,9 @@ function mountRead(initial: Props) {
     (props: Props) =>
       useChatFindIndexRead({
         client: null,
+        ...(props.poolStream === undefined
+          ? {}
+          : { poolStream: props.poolStream }),
         epicId: "epic-find-read",
         chatId: "chat-find-read",
         transcriptWindow: props.transcriptWindow,
@@ -136,6 +142,33 @@ describe("useChatFindIndexRead (F14-9)", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("uses the open subscription for confirmation and never holds an ordinal from a replaced stream", () => {
+    const poolStream = {
+      tileInstanceId: "tile",
+      subscriptionId: "one",
+      readCurrent: () => "two",
+    };
+    host.answer = { found: true, ordinal: 7, epoch: EPOCH };
+    const { log, rerender } = mountRead({
+      poolStream,
+      read: { messageId: COLD_ASSISTANT_ID, target: COLD_ASSISTANT_ID },
+      transcriptWindow: windowAt(EPOCH),
+    });
+    expect(log).toEqual([]);
+    expect(sentLocates()).toHaveLength(0);
+    rerender({
+      poolStream: { ...poolStream, subscriptionId: "two" },
+      read: { messageId: COLD_ASSISTANT_ID, target: COLD_ASSISTANT_ID },
+      transcriptWindow: windowAt(EPOCH),
+    });
+    expect(sentLocates().at(-1)?.cacheKeyIdentity).toEqual([
+      EPOCH,
+      "tile",
+      "two",
+    ]);
+    expect(log).toEqual(["ordinal:7"]);
   });
 
   it("places a user row from the skeleton, without asking the host", () => {

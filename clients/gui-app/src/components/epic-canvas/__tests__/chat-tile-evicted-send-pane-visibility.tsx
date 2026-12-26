@@ -1,6 +1,6 @@
 import { useSyncExternalStore, type ReactNode } from "react";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
-import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
 import {
   evictedTilePaneVisible,
   evictedTileTabSelected,
@@ -19,10 +19,10 @@ export function PaneVisibleHost(props: { readonly children: ReactNode }) {
     evictedTileTabSelected,
   );
   return (
-    <PaneVisibilityContext.Provider value={visible}>
+    <KeptSurface visible={visible} focused={visible}>
       <TabBodySelectedContext.Provider value={selected}>
         {props.children}
       </TabBodySelectedContext.Provider>
-    </PaneVisibilityContext.Provider>
+    </KeptSurface>
   );
 }
