@@ -98,11 +98,11 @@ async function open(page: Page, given: Start): Promise<void> {
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
   await expect(page.locator("[data-composer-shell]")).toBeVisible();
   if (start.restored === true) {
-    await expect(page.locator("[data-restored-chat-dock-pane]")).toBeVisible();
+    await expect(page.locator("[data-opening-chat-dock-pane]")).toBeVisible();
     const siblingPanes = await page.evaluate((transcriptSelector) => {
       const transcript = document.querySelector(transcriptSelector);
       const restoredPane = document.querySelector(
-        "[data-restored-chat-dock-pane]",
+        "[data-opening-chat-dock-pane]",
       );
       const chatPane = transcript?.closest("[data-chat-pane]") ?? null;
       return (
