@@ -6,6 +6,7 @@ import {
   expectInside,
   expectPressable,
   startCall,
+  UNDRAWN_CHAT,
 } from "./support/call.ts";
 import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -67,7 +68,7 @@ async function openColumn(page: Page, query: string): Promise<void> {
   await page.waitForFunction(() => window.__appColumnTopProbe !== undefined);
   await page.locator("main").waitFor();
   await page.evaluate(() => window.__appColumnTopProbe?.openTabs(7));
-  await startCall(page, LONG_NAME);
+  await startCall(page, LONG_NAME, UNDRAWN_CHAT);
 }
 
 function historyBellAccount(page: Page): ReadonlyArray<Locator> {
@@ -131,7 +132,7 @@ test("a phone holds the call in a row when upright and in its header when sidewa
     `${fixture("side-tab-strip")}?edge=left&shell=touch&viewer=1`,
   );
   await expect(page.getByTestId("app-header")).toBeVisible();
-  await startCall(page, LONG_NAME);
+  await startCall(page, LONG_NAME, UNDRAWN_CHAT);
   const header = page.getByTestId("app-header");
   const bell = header.getByRole("button", { name: /notifications/i });
 
@@ -159,7 +160,7 @@ test("a sideways phone typing elsewhere keeps the whole call above its keyboard"
   );
   const header = page.getByTestId("app-header");
   await expect(header).toBeVisible();
-  await startCall(page, LONG_NAME);
+  await startCall(page, LONG_NAME, UNDRAWN_CHAT);
 
   // The keyboard lies over the page, and the entry typed into is no call's
   // message box.

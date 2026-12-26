@@ -5,6 +5,7 @@ import {
   expectEndReachesDriver,
   expectPressable,
   startCall,
+  UNDRAWN_CHAT,
 } from "./support/call.ts";
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -156,7 +157,7 @@ test("a fullscreen app carries a running call, and keeps Exit, also at phone wid
   await page.waitForFunction(
     () => document.body.dataset.appFullscreen === "true",
   );
-  await startCall(page, "CI bot");
+  await startCall(page, "CI bot", UNDRAWN_CHAT);
   const exit = page.getByRole("button", { name: "Exit full screen" });
 
   for (const width of [1200, 390]) {

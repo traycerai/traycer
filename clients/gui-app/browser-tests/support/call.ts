@@ -9,13 +9,30 @@ declare global {
   }
 }
 
-/** A live call with a bot called `title`, whose bar no tile draws. */
-export async function startCall(page: Page, title: string): Promise<void> {
+export interface CallChat {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+}
+
+/** A chat no page draws, so no tile shows the bar of a call placed from it. */
+export const UNDRAWN_CHAT: CallChat = {
+  epicId: "epic-call",
+  chatId: "chat-call",
+  hostId: "host-a",
+};
+
+/** A live call with a bot called `title`, placed from the chat `from`. */
+export async function startCall(
+  page: Page,
+  title: string,
+  from: CallChat,
+): Promise<void> {
   await page.evaluate(`(async () => {
     const { useVoiceSessionStore } = await import("/src/stores/voice/voice-session-store.ts");
     const presses = [];
     window.__callPresses = presses;
-    const at = { epicId: "epic-call", chatId: "chat-call", hostId: "host-a" };
+    const at = ${JSON.stringify(from)};
     useVoiceSessionStore.setState({
       phase: "live",
       muted: false,

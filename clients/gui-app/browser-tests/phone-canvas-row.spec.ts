@@ -4,6 +4,7 @@ import {
   callControl,
   expectEndReachesDriver,
   startCall,
+  UNDRAWN_CHAT,
 } from "./support/call.ts";
 import { boxOf, centreOf, nextFrames } from "./support/fixtures.ts";
 import {
@@ -177,7 +178,7 @@ test("a call keeps its row over a board in full view, clear of the board's own r
   await openFittedCanvas(page);
   await canvasBoard(page, "update-ready").tap();
   await expect(boardRow(page)).toContainText(UPDATE_BOARD);
-  await startCall(page, "CI bot");
+  await startCall(page, "CI bot", UNDRAWN_CHAT);
 
   for (const held of [PHONE, SIDEWAYS]) {
     await page.setViewportSize(held);

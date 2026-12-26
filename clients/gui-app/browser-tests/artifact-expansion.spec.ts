@@ -5,6 +5,7 @@ import {
   expectEndReachesDriver,
   expectPressable,
   startCall,
+  UNDRAWN_CHAT,
 } from "./support/call.ts";
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -328,7 +329,7 @@ test("an expanded artifact carries a running call, and keeps Close, also at phon
   page,
 }) => {
   const surface = await expandedSurface(page);
-  await startCall(page, "CI bot");
+  await startCall(page, "CI bot", UNDRAWN_CHAT);
 
   // The surface was raised on a wide window, which is then narrowed to a
   // phone's width.
