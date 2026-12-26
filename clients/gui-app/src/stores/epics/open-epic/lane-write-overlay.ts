@@ -879,16 +879,37 @@ export function createLaneWriteOverlay(
     sources.publish(published);
   }
 
+  /**
+   * The row a write is made from. An editor's rename is made on the artifact
+   * the editor opened on, so a row of another one, or a pin the index has not
+   * confirmed, is not that row.
+   */
+  function rowWrittenFrom(
+    intent: LaneWriteIntent,
+    openedOn: LaneWriteBaseline | null | undefined,
+  ): EpicIndexArtifact | null {
+    const { artifactId } = intent;
+    const pinned = records.pinnedRow(artifactId)?.artifact ?? null;
+    const listed = records.listedArtifact(artifactId);
+    if (openedOn === undefined) return pinned ?? listed;
+    if (openedOn === null) return null;
+    const isOpened = (row: EpicIndexArtifact | null): boolean =>
+      row !== null && sameLaneIdentity(row, openedOn.identity);
+    if (records.answerConfirmed(artifactId) && isOpened(pinned)) return pinned;
+    return isOpened(listed) ? listed : null;
+  }
+
   return {
     begin(intent) {
       if (disposed) return null;
       const pinned = records.pinnedRow(intent.artifactId);
-      const from =
-        pinned?.artifact ?? records.listedArtifact(intent.artifactId);
+      const openedOn =
+        intent.kind === "rename-artifact" ? intent.openedOn : undefined;
+      const from = rowWrittenFrom(intent, openedOn);
       if (drawnValue(intent, from) === targetOf(intent)) return null;
       const baseline: LaneWriteBaseline | null =
         from === null
-          ? null
+          ? (openedOn ?? null)
           : {
               identity: identityOf(from),
               value: fieldOf(mutationKindOf(intent), from),

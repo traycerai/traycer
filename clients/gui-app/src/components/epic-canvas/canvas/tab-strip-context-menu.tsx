@@ -26,7 +26,7 @@ import {
   type PanelRowRef,
 } from "@/components/task-bots/chat-rows";
 import { ChatRoutingTabMenu } from "@/components/epic-canvas/canvas/chat-routing-menu";
-import type { ArtifactRenameSettled } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
+import type { SentArtifactRename } from "@/hooks/epic/use-rename-editor";
 
 export interface TabStripContextMenuProps {
   readonly groupId: string;
@@ -61,7 +61,7 @@ export interface TabStripContextMenuProps {
   readonly onRename: (
     tab: EpicCanvasTileRef,
     title: string,
-    onArtifactSettled: ArtifactRenameSettled,
+    sentArtifact: SentArtifactRename | null,
   ) => void;
   /** Whether this tab kind can be renamed (chat / artifact / terminal). */
   readonly canRename: boolean;

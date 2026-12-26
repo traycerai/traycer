@@ -4,15 +4,15 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
-import { useOpenedArtifact } from "@/hooks/epic/use-opened-artifact";
+import {
+  useArtifactGone,
+  useOpenedArtifact,
+} from "@/hooks/epic/use-opened-artifact";
 import {
   useRenameEditor,
   type RenameEditorControl,
+  type SentArtifactRename,
 } from "@/hooks/epic/use-rename-editor";
-import {
-  readWriteFieldBusy,
-  useWriteFieldBusy,
-} from "@/hooks/epic/use-write-field-busy";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ExpiredEpicWriteOutcomeError } from "@/lib/local-epic-write-outcome";
 import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
@@ -32,18 +32,15 @@ import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin"
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 
-/** Told how an artifact's rename ended: refused, or not. */
-export type ArtifactRenameSettled = ((refused: boolean) => void) | null;
-
 /** An artifact tab's title editor, or a plain one for any other tab. */
 export interface TabRenameEditor {
   readonly editor: RenameEditorControl;
-  /** No edit may start: the artifact is only drawn, or its rename is out. */
+  /** No edit may start: the artifact is only drawn, or is gone. */
   readonly startBlocked: boolean;
   /** Read at each press: the draft stays open while its artifact is not confirmed. */
   readonly isBlocked: () => boolean;
   /** Marks an artifact's rename as out, for its commit to settle. */
-  readonly send: (title: string) => ArtifactRenameSettled;
+  readonly send: (title: string) => SentArtifactRename | null;
 }
 
 /**
@@ -51,29 +48,28 @@ export interface TabRenameEditor {
  * index session of its task, and waits where the task has none to ask.
  */
 export function useTabRenameEditor(artifactId: string | null): TabRenameEditor {
-  const handle = useMaybeOpenEpicHandle();
   const editor = useRenameEditor();
   const { isOpen, isSent, setOpen } = editor;
   const active = useArtifactIndexSession();
   const displayed = useArtifactIndexDisplaySession();
   const awaitsIndex = useMaybeEpicStore(artifactsAwaitIndex, false);
+  const session = artifactId === null ? null : displayed;
   const close = useCallback(() => setOpen(false), [setOpen]);
-  const { writable } = useOpenedArtifact({
-    session: artifactId === null ? null : displayed,
+  const { writable, openedOn } = useOpenedArtifact({
+    session,
     nodeId: artifactId ?? "",
+    fromRow: false,
     open: isOpen || isSent,
     onEnded: close,
   });
   const held = artifactId !== null && active === null && awaitsIndex;
-  const busy = useWriteFieldBusy(handle, "rename", artifactId);
+  const gone = useArtifactGone(session, artifactId);
   return {
     editor,
-    startBlocked: held || busy,
-    isBlocked: () =>
-      held ||
-      (isOpen && !writable) ||
-      readWriteFieldBusy(handle, "rename", artifactId),
-    send: (title) => (artifactId === null ? null : editor.send(title)),
+    startBlocked: held || gone,
+    isBlocked: () => held || (isOpen && !writable),
+    send: (title) =>
+      artifactId === null ? null : { openedOn, settled: editor.send(title) },
   };
 }
 
@@ -161,7 +157,7 @@ function artifactTitleLanded(
  *
  * `viewTabId` is the header (epic) view tab that owns the canvas snapshot;
  * `tab.id` is the content id (chat / artifact), not the per-tab `instanceId`.
- * `onArtifactSettled` hears an artifact's rename only.
+ * `sentArtifact` is an artifact's rename only.
  */
 export function useRenameCanvasTab(
   epicId: string,
@@ -169,7 +165,7 @@ export function useRenameCanvasTab(
 ): (
   tab: EpicCanvasTileRef,
   title: string,
-  onArtifactSettled: ArtifactRenameSettled,
+  sentArtifact: SentArtifactRename | null,
 ) => void {
   const commit = useRenameCanvasTabCommit(epicId, viewTabId);
   // The inline editor commits synchronously. A failed rename stamp can
@@ -178,10 +174,10 @@ export function useRenameCanvasTab(
     (
       tab: EpicCanvasTileRef,
       rawTitle: string,
-      onArtifactSettled: ArtifactRenameSettled,
+      sentArtifact: SentArtifactRename | null,
     ): void => {
       settleDetachedEpicMutation(
-        commit(tab, rawTitle, onArtifactSettled),
+        commit(tab, rawTitle, sentArtifact),
         "canvas tab",
         "rename commit",
       );
@@ -202,7 +198,7 @@ export function useRenameCanvasTabCommit(
 ): (
   tab: EpicCanvasTileRef,
   title: string,
-  onArtifactSettled: ArtifactRenameSettled,
+  sentArtifact: SentArtifactRename | null,
 ) => Promise<boolean> {
   const epicHandle = useMaybeOpenEpicHandle();
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
@@ -217,7 +213,7 @@ export function useRenameCanvasTabCommit(
     async (
       tab: EpicCanvasTileRef,
       rawTitle: string,
-      onArtifactSettled: ArtifactRenameSettled,
+      sentArtifact: SentArtifactRename | null,
     ): Promise<boolean> => {
       const trimmed = rawTitle.trim();
       // No same-title suppression: the optimistic local update can already be
@@ -225,13 +221,13 @@ export function useRenameCanvasTabCommit(
       // user's retry path. A duplicate rename RPC is harmless (HEAD behavior);
       // the event only fires on authoritative mutation success.
       if (epicHandle === null || trimmed.length === 0) {
-        onArtifactSettled?.(true);
+        sentArtifact?.settled(true);
         return false;
       }
       if (tab.type === "terminal") return false;
       // A row the host has not confirmed yet has nothing to rename.
       if (isProvisionalRecordRow(epicHandle.store.getState(), tab.id)) {
-        onArtifactSettled?.(true);
+        sentArtifact?.settled(true);
         return false;
       }
       const id = tab.id;
@@ -240,9 +236,10 @@ export function useRenameCanvasTabCommit(
           epicId,
           artifactId: id,
           title: trimmed,
+          openedOn: sentArtifact?.openedOn,
         }).then(
           (result) => {
-            onArtifactSettled?.(!result.updated);
+            sentArtifact?.settled(!result.updated);
             return result.updated;
           },
           // A host echo can supersede the mutation before its RPC returns.
@@ -255,7 +252,7 @@ export function useRenameCanvasTabCommit(
               title: trimmed,
             });
             // A write that may have applied is not a refusal.
-            onArtifactSettled?.(
+            sentArtifact?.settled(
               !landed && !(error instanceof ExpiredEpicWriteOutcomeError),
             );
             return landed;

@@ -33,6 +33,7 @@ import type {
   DeletedArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
 import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import type { OccupiedWriteFields } from "@/stores/epics/open-epic/write-field-key";
 import type {
   EpicCanvasState,
@@ -126,6 +127,7 @@ const taskState = vi.hoisted(
     deletedArtifacts: DeletedArtifactsSlice;
     chatMigration: ChatMigrationSlice;
     occupiedWriteFields: OccupiedWriteFields;
+    artifactRecordMode: ArtifactRecordMode;
   } => ({
     chats: { allIds: [], byId: {} },
     chatRetractions: {},
@@ -139,6 +141,13 @@ const taskState = vi.hoisted(
       running: null,
     },
     occupiedWriteFields: {},
+    // A whole list, which holds every artifact a tab may draw.
+    artifactRecordMode: {
+      pair: "state1",
+      authorityEpoch: "epoch-1",
+      replicaGeneration: 1,
+      cycle: 1,
+    },
   }),
 );
 const epicHandle = vi.hoisted(() => ({

@@ -1,144 +1,196 @@
-import { useLayoutEffect, useState } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
-import { displayTitle } from "@/lib/display-title";
 import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
-  readArtifactPin,
-  type ArtifactPinView,
-} from "@/stores/epics/artifact-index/use-artifact-pin";
-import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
-import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-command";
+  sameLaneIdentity,
+  type LaneWriteBaseline,
+} from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { useConfirmedArtifactRow } from "./use-confirmed-artifact-row";
-import {
-  epicIndexConfirmationOf,
-  useEpicIndexConfirmation,
-} from "./use-epic-index-question";
+import { useIndexAuthorityEpoch } from "./use-drawn-index-answer";
+import { useEpicIndexConfirmation } from "./use-epic-index-question";
+
+const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
 
 interface Opening {
   readonly open: boolean;
-  /** `null` until a row says what the surface opened on. */
+  /** The session and authority epoch it opened on, for as long as it lasts. */
+  readonly session: ArtifactIndexSession | null;
+  readonly epoch: string | null;
+  /** The artifact the opener drew, `null` until a confirmed pin says. */
   readonly identity: LaneArtifactIdentity | null;
-  /** The index confirmation it opened under. */
-  readonly confirmation: string | null;
-  /** The last title the index confirmed in this opening. */
-  readonly name: string | null;
+  /** The same for a write to name: never from a pin not confirmed. */
+  readonly openedOn: LaneWriteBaseline | null;
 }
 
-/** The row the opener was drawing. A result outside every level may have none. */
-function identityAtOpen(
+function baselineOf(artifact: EpicIndexArtifact): LaneWriteBaseline {
+  const { kind, createdAt, title } = artifact;
+  return { identity: { kind, createdAt }, value: title };
+}
+
+/** A row pressed outside every level may be listed nowhere. */
+function openingOn(
   session: ArtifactIndexSession,
   artifactId: string,
-): LaneArtifactIdentity | null {
+  fromRow: boolean,
+): Opening {
+  const state = session.store.getState();
   const pin = readArtifactPin(session, artifactId, "row");
   const pinned = pin.state === "live" ? pin.row.artifact : null;
-  if (pinned !== null && session.pinAnswerConfirmed(artifactId)) return pinned;
-  return listedArtifactsOf(session.store.getState(), artifactId)[0] ?? pinned;
-}
-
-function openingOn(
-  session: ArtifactIndexSession | null,
-  artifactId: string,
-): Opening {
+  const confirmed = session.pinAnswerConfirmed(artifactId) ? pinned : null;
+  const listed = listedArtifactsOf(state, artifactId).at(0) ?? null;
+  const known = fromRow ? (listed ?? confirmed) : (confirmed ?? listed);
   return {
     open: true,
-    identity: session === null ? null : identityAtOpen(session, artifactId),
-    confirmation: session === null ? null : epicIndexConfirmationOf(session),
-    name: null,
+    session,
+    epoch: state.authorityEpoch,
+    // A tab draws its pin whether or not it is confirmed. A row does not.
+    identity: known ?? (fromRow ? null : pinned),
+    openedOn: known === null ? null : baselineOf(known),
   };
 }
 
+/** Whether the index answers, as it stands now, that the artifact is gone. */
+export function useArtifactGone(
+  session: ArtifactIndexSession | null,
+  artifactId: string | null,
+): boolean {
+  const read = useCallback(
+    () =>
+      session !== null &&
+      artifactId !== null &&
+      session.pinAnswerConfirmed(artifactId) &&
+      readArtifactPin(session, artifactId, "row").state !== "live",
+    [session, artifactId],
+  );
+  return useSyncExternalStore(
+    session?.store.subscribe ?? NO_SUBSCRIPTION,
+    read,
+  );
+}
+
+/** Whether every current row listed at the ID is another artifact. */
+function useListedAsAnother(
+  session: ArtifactIndexSession | null,
+  artifactId: string,
+  identity: LaneArtifactIdentity | null,
+): boolean {
+  const read = useCallback(() => {
+    if (session === null || identity === null) return false;
+    const listed = listedArtifactsOf(session.store.getState(), artifactId);
+    return (
+      listed.length > 0 &&
+      !listed.some((artifact) => sameLaneIdentity(identity, artifact))
+    );
+  }, [session, artifactId, identity]);
+  return useSyncExternalStore(
+    session?.store.subscribe ?? NO_SUBSCRIPTION,
+    read,
+  );
+}
+
+/** What the index says of the artifact an editor is open on. */
 function useOpeningRow(
   session: ArtifactIndexSession | null,
   nodeId: string,
-  open: boolean,
+  identity: LaneArtifactIdentity | null,
 ): {
-  readonly active: boolean;
-  readonly confirmation: string | null;
-  readonly answer: ArtifactPinView | null;
+  readonly epoch: string | null;
+  /** The index stands, so what it says now counts. */
+  readonly standing: boolean;
+  /** The pin is answered as the index stands now, with `row` where it is live. */
+  readonly answered: boolean;
   readonly row: EpicIndexArtifact | null;
-  readonly name: string | null;
+  readonly listedAsAnother: boolean;
 } {
   const active = useArtifactIndexSession() === session;
-  const followed = open ? session : null;
-  const confirmation = useEpicIndexConfirmation(followed);
-  const pinned = useConfirmedArtifactRow(followed, open ? nodeId : null);
-  const answer = active && pinned.confirmed ? pinned.pin : null;
-  const row = answer?.state === "live" ? answer.row.artifact : null;
-  const drawn = useDrawnIndexArtifact(row);
-  const name = drawn === null ? null : displayTitle(drawn.title, drawn.kind);
-  return { active, confirmation, answer, row, name };
+  const standing = useEpicIndexConfirmation(session) !== null && active;
+  const epoch = useIndexAuthorityEpoch(session);
+  const { pin, confirmed } = useConfirmedArtifactRow(
+    session,
+    session === null ? null : nodeId,
+  );
+  const listedAsAnother = useListedAsAnother(session, nodeId, identity);
+  const answered = active && confirmed;
+  return {
+    epoch,
+    standing,
+    answered,
+    row: answered && pin?.state === "live" ? pin.row.artifact : null,
+    listedAsAnother,
+  };
 }
 
 /**
- * The artifact a dialog or an editor was opened on, followed while it is
- * open. A row that is gone, or whose kind or creation time differs from the
- * one it opened on, ends the opening. Nothing is followed under a `null`
- * session, where the task holds its whole artifact list.
+ * The artifact an editor was opened on, followed while it is open, through a
+ * hold of the index too. The opening ends once the index, as it stands, says
+ * the artifact is gone or has another kind or creation time: by its answer
+ * for the pin, or by its current rows while the pin has none. So does another
+ * session or authority epoch, whose rows are another task's even where they
+ * read the same. Nothing is followed under a `null` session, where the task
+ * holds its whole artifact list.
  */
 export function useOpenedArtifact(args: {
   readonly session: ArtifactIndexSession | null;
   readonly nodeId: string;
+  /** A list row opened it, and names the artifact ahead of its pin. */
+  readonly fromRow: boolean;
   readonly open: boolean;
   readonly onEnded: () => void;
 }): {
-  /** The index confirms the opened artifact in its current standing. */
-  readonly confirmed: boolean;
   /**
-   * Whether a write may name it: confirmed, or still in the standing it was
-   * opened in on a row that said what it is.
+   * Whether a write may name it: the index stands, and the opening has not
+   * ended. A pin the index has not answered yet, or answered before a hold,
+   * blocks nothing.
    */
   readonly writable: boolean;
-  readonly name: string | null;
-  /** Reads `confirmed` now, for a check as a request leaves. */
-  readonly isCurrent: () => boolean;
+  /**
+   * The artifact its write is made on, and the title that had: `null` while
+   * neither a current row nor a confirmed pin has said, and `undefined` under
+   * a `null` session.
+   */
+  readonly openedOn: LaneWriteBaseline | null | undefined;
 } {
-  const { session, nodeId, open, onEnded } = args;
-  const { active, confirmation, answer, row, name } = useOpeningRow(
-    session,
+  const { session, nodeId, fromRow, open, onEnded } = args;
+  const begin = (): Opening =>
+    open && session !== null
+      ? openingOn(session, nodeId, fromRow)
+      : { open, session, epoch: null, identity: null, openedOn: null };
+  const [opening, setOpening] = useState<Opening>(begin);
+  const { identity, openedOn } = opening;
+  const { epoch, standing, answered, row, listedAsAnother } = useOpeningRow(
+    open ? session : null,
     nodeId,
-    open,
+    identity,
   );
 
-  const [opening, setOpening] = useState<Opening>(() =>
-    open
-      ? openingOn(session, nodeId)
-      : { open, identity: null, confirmation: null, name: null },
-  );
-  const { identity } = opening;
+  const replaced = session !== opening.session || epoch !== opening.epoch;
   const confirmed =
-    row !== null && (identity === null || sameLaneIdentity(identity, row));
+    !replaced &&
+    row !== null &&
+    (identity === null || sameLaneIdentity(identity, row));
   if (open !== opening.open) {
-    // Closing keeps the title for the way out.
-    setOpening(open ? openingOn(session, nodeId) : { ...opening, open });
-  } else if (confirmed && (identity === null || opening.name !== name)) {
-    setOpening({ ...opening, identity: identity ?? row, name });
+    setOpening(open ? begin() : { ...opening, open });
+  } else if (confirmed && openedOn === null) {
+    setOpening({ ...opening, identity: row, openedOn: baselineOf(row) });
   }
 
-  const ended = answer !== null && !confirmed;
+  const ended =
+    replaced || (answered ? !confirmed : standing && listedAsAnother);
   useLayoutEffect(() => {
     if (open && ended) onEnded();
   }, [ended, onEnded, open]);
 
-  const openedHere =
-    active && confirmation !== null && confirmation === opening.confirmation;
   return {
-    confirmed,
-    writable:
-      session === null ||
-      confirmed ||
-      (openedHere && answer === null && identity !== null),
-    name: opening.name,
-    isCurrent: () => {
-      if (session === null || identity === null) return false;
-      const current = readArtifactPin(session, nodeId, "row");
-      return (
-        session.pinAnswerConfirmed(nodeId) &&
-        current.state === "live" &&
-        sameLaneIdentity(identity, current.row.artifact)
-      );
-    },
+    writable: !ended && (session === null || standing),
+    openedOn: session === null ? undefined : openedOn,
   };
 }

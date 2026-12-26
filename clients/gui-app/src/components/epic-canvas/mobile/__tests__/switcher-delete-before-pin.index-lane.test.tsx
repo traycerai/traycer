@@ -13,7 +13,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   entryOf,
@@ -46,10 +46,14 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const toasts = vi.hoisted(() => ({ messages: [] as string[] }));
@@ -174,6 +178,8 @@ function typeFilterFinds(): void {
 
 let rig: IndexLaneRig;
 let handle: OpenedStoreForTest | null = null;
+/** The store of the task `TaskList` draws. */
+let task: OpenEpicStoreHandle | null = null;
 
 function confirmButton(): HTMLElement {
   return within(screen.getByRole("dialog")).getByTestId("confirm-action");
@@ -417,9 +423,15 @@ describe("the phone's Delete on a result row", () => {
 
 /** The list on the task's own session, whose writes reach the computer. */
 function TaskList(): ReactNode {
-  const task = useMaybeOpenEpicHandle();
+  const opened = useMaybeOpenEpicHandle();
+  useLayoutEffect(() => {
+    if (opened !== null) task = opened;
+  }, [opened]);
   const index = useArtifactIndexDisplaySession();
-  if (task === null || index === null) return null;
+  const [indexed, setIndexed] = useState(false);
+  if (!indexed && index !== null) setIndexed(true);
+  // Once drawn it stays, as the sheet does when its task's index session goes.
+  if (opened === null || !indexed) return null;
   return (
     <SwitcherArtifactsList
       epicId={EPIC_ID}
@@ -480,7 +492,7 @@ describe("the phone's Rename on a result row", () => {
     { source: "a search hit", find: searchFinds },
     { source: "a Type result", find: typeFilterFinds },
   ])(
-    "keeps a draft from $source through a hold and saves after the row is confirmed again",
+    "keeps a draft from $source through a hold and saves once the index stands again",
     async ({ find }) => {
       holder.search = INACTIVE_SEARCH;
       find();
@@ -496,17 +508,19 @@ describe("the phone's Rename on a result row", () => {
       expect(isDisabled(save())).toBe(true);
       fireEvent.click(save());
 
+      expect(renamesSent(wire.mock.calls)).toEqual([]);
+
+      // The index stands again while the row's pin is still unanswered.
       act(() => {
         rig.lane.setIndexConfirmed(true);
         rig.lane.session.hold();
       });
-      expect(isDisabled(save())).toBe(true);
-      fireEvent.click(save());
-      expect(input).toHaveProperty("value", "Local draft");
-      expect(renamesSent(wire.mock.calls)).toEqual([]);
-
-      act(() => rig.lane.session.resume());
       await waitFor(() => expect(isDisabled(save())).toBe(false));
+      expect(
+        getEpicSessionController()
+          .readArtifactIndexSession(EPIC_ID)
+          ?.pinAnswerConfirmed(TARGET),
+      ).toBe(false);
       fireEvent.click(save());
 
       await waitFor(() =>
@@ -515,7 +529,7 @@ describe("the phone's Rename on a result row", () => {
     },
   );
 
-  it("takes a draft before the row's pin is answered, and saves only once it is", async () => {
+  it("takes a draft and saves it once while the row's pin is unanswered", async () => {
     const wire = vi.spyOn(MockHostMessenger.prototype, "request");
     await enabledRow();
     act(() => rig.lane.session.hold());
@@ -525,18 +539,178 @@ describe("the phone's Rename on a result row", () => {
     expect(isDisabled(input)).toBe(false);
     fireEvent.change(input, { target: { value: "Local draft" } });
     expect(rig.lane.session.deliveredOfKind("pins")).toEqual([]);
-    expect(isDisabled(save())).toBe(true);
-    fireEvent.click(save());
-    expect(renamesSent(wire.mock.calls)).toEqual([]);
-
-    act(() => rig.lane.session.resume());
     await waitFor(() => expect(isDisabled(save())).toBe(false));
-    expect(input).toHaveProperty("value", "Local draft");
     fireEvent.click(save());
 
     await waitFor(() => expect(renamesSent(wire.mock.calls)).toEqual(RENAMED));
+    expect(rig.lane.session.deliveredOfKind("pins")).toEqual([]);
+    act(() => rig.lane.session.resume());
+    await act(() => Promise.resolve());
+    expect(renamesSent(wire.mock.calls)).toEqual(RENAMED);
   });
   const SENT = RENAMED[0];
+
+  /** The task's index, whose pin and levels the case below reads. */
+  function indexSession() {
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected the index session");
+    return session;
+  }
+
+  /** Answers the level requests waiting on the lane, and nothing else. */
+  function answerWatches(): void {
+    const { session } = rig.lane;
+    act(() => {
+      for (const frame of session.queued.splice(0)) {
+        if (frame.kind === "watch") rig.lane.answer(session, frame);
+        else session.queued.push(frame);
+      }
+    });
+  }
+
+  function createdAtOfParent(session: ArtifactIndexSession): {
+    pin: number | null;
+    listed: number[];
+  } {
+    const state = session.store.getState();
+    const answer = state.pins["p-1"]?.answer;
+    return {
+      pin: answer?.state === "live" ? answer.row.artifact.createdAt : null,
+      listed: listedArtifactsOf(state, "p-1").map((row) => row.createdAt),
+    };
+  }
+
+  it("saves a browse row's rename once when its listed creation, over a pin showing the earlier one, is confirmed before the request leaves", async () => {
+    holder.search = INACTIVE_SEARCH;
+    const computer = holdRenames();
+    render(<TaskList />, { wrapper: rig.Wrapper });
+    await screen.findByTestId("switcher-artifact-row-p-1");
+    // Held here: a task that is not standing hands out no active session.
+    const session = indexSession();
+    act(() => {
+      session.acquirePin("p-1", "row");
+    });
+    await waitFor(() => expect(session.pinAnswerConfirmed("p-1")).toBe(true));
+    const earlier = rig.lane.session.deliveredFrames.findLast(
+      (frame) => frame.kind === "pins",
+    );
+    if (earlier === undefined) throw new Error("the row has no pin answer");
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    act(() => {
+      rig.lane.remove([markerOf("p-1")]);
+      rig.lane.upsert([
+        entryOf("p-1", { kind: "spec", title: "Parent", createdAt: 2 }),
+      ]);
+    });
+    await waitFor(() => expect(createdAtOfParent(session).pin).toBe(2));
+    act(() => rig.lane.session.deliver(earlier));
+    rig.lane.mode = "queued";
+    act(() => rig.lane.setIndexConfirmed(true));
+    await waitFor(() =>
+      expect(rig.lane.session.queued.map((frame) => frame.kind)).toEqual(
+        expect.arrayContaining(["watch", "pin"]),
+      ),
+    );
+    answerWatches();
+    await waitFor(() =>
+      expect(createdAtOfParent(session)).toEqual({ pin: 1, listed: [2] }),
+    );
+    expect(session.pinAnswerConfirmed("p-1")).toBe(false);
+
+    fireEvent.pointerDown(await screen.findByTestId("switcher-more-p-1"), {
+      button: 0,
+    });
+    fireEvent.click(await screen.findByTestId("switcher-rename-p-1"));
+    const input = await screen.findByTestId("switcher-rename-input-p-1");
+    fireEvent.change(input, { target: { value: "Local draft" } });
+    const confirm = screen.getByTestId("switcher-rename-save-p-1");
+    await waitFor(() => expect(isDisabled(confirm)).toBe(false));
+    // Writes go out one at a time: an earlier one holds this one's request.
+    const other = { epicId: EPIC_ID, artifactId: TARGET, title: "Other" };
+    act(() => {
+      void task?.store.getState().enqueueWriteCommand({
+        kind: "rename-artifact",
+        artifactId: TARGET,
+        title: "Other",
+      });
+    });
+    await waitFor(() => expect(computer.sent).toEqual([other]));
+    fireEvent.click(confirm);
+    expect(
+      task?.store.getState().writeCommands.map((command) => command.state),
+    ).toEqual(["pending", "pending"]);
+    expect(session.pinAnswerConfirmed("p-1")).toBe(false);
+
+    rig.lane.mode = "sync";
+    act(() => rig.lane.flush());
+    await waitFor(() => expect(session.pinAnswerConfirmed("p-1")).toBe(true));
+    expect(createdAtOfParent(session)).toEqual({ pin: 2, listed: [2] });
+    expect(computer.sent).toEqual([other]);
+    act(() => computer.reply("updated"));
+
+    const sent = { epicId: EPIC_ID, artifactId: "p-1", title: "Local draft" };
+    await waitFor(() => expect(computer.sent).toEqual([other, sent]));
+    act(() => computer.reply("updated"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull(),
+    );
+    expect(computer.sent).toEqual([other, sent]);
+    expect(toasts.messages).toEqual([]);
+  });
+
+  it("closes a browse row's dialog as soon as a current row is another creation, with the pin still silent, and sends nothing", async () => {
+    holder.search = INACTIVE_SEARCH;
+    const computer = holdRenames();
+    render(<TaskList />, { wrapper: rig.Wrapper });
+    await screen.findByTestId("switcher-artifact-row-p-1");
+    const session = indexSession();
+    act(() => {
+      session.acquirePin("p-1", "row");
+    });
+    await waitFor(() => expect(session.pinAnswerConfirmed("p-1")).toBe(true));
+    fireEvent.pointerDown(screen.getByTestId("switcher-more-p-1"), {
+      button: 0,
+    });
+    fireEvent.click(await screen.findByTestId("switcher-rename-p-1"));
+    const input = await screen.findByTestId("switcher-rename-input-p-1");
+    fireEvent.change(input, { target: { value: "Local draft" } });
+    expect(createdAtOfParent(session)).toEqual({ pin: 1, listed: [1] });
+
+    // The row changes while the subscription is down, and the next one has
+    // its levels answered and not its pin.
+    act(() => rig.lane.session.drop());
+    act(() => {
+      rig.lane.remove([markerOf("p-1")]);
+      rig.lane.upsert([
+        entryOf("p-1", { kind: "spec", title: "Parent", createdAt: 2 }),
+      ]);
+    });
+    rig.lane.mode = "queued";
+    act(() => rig.lane.session.connect());
+    await waitFor(() =>
+      expect(rig.lane.session.queued.map((frame) => frame.kind)).toContain(
+        "watch",
+      ),
+    );
+    expect(screen.getByTestId("switcher-rename-input-p-1")).toBe(input);
+    answerWatches();
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull(),
+    );
+    expect(createdAtOfParent(session).listed).toEqual([2]);
+    expect(session.pinAnswerConfirmed("p-1")).toBe(false);
+    expect(task?.store.getState().writeCommands).toEqual([]);
+    expect(computer.sent).toEqual([]);
+
+    rig.lane.mode = "sync";
+    act(() => rig.lane.flush());
+    await waitFor(() => expect(session.pinAnswerConfirmed("p-1")).toBe(true));
+    expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull();
+    expect(computer.sent).toEqual([]);
+  });
 
   async function sendDraft(computer: RenameComputer): Promise<void> {
     await enabledRow();
@@ -549,6 +723,70 @@ describe("the phone's Rename on a result row", () => {
       expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull(),
     );
   }
+
+  async function replaceEpoch(): Promise<void> {
+    act(() => rig.lane.changeAuthorityEpoch("creation-c91e"));
+    act(() => rig.serveCurrentEpoch());
+    await waitFor(() =>
+      expect(
+        getEpicSessionController()
+          .readArtifactIndexSession(EPIC_ID)
+          ?.store.getState().authorityEpoch,
+      ).toBe("creation-c91e"),
+    );
+  }
+
+  it("closes the dialog and sends nothing when the same row returns under a new authority epoch", async () => {
+    const wire = vi.spyOn(MockHostMessenger.prototype, "request");
+    await enabledRow();
+    const input = await openRename();
+    fireEvent.change(input, { target: { value: "Local draft" } });
+    await waitFor(() => expect(isDisabled(save())).toBe(false));
+
+    await replaceEpoch();
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull(),
+    );
+    expect(renamesSent(wire.mock.calls)).toEqual([]);
+  });
+
+  it("opens nothing when the same row returns under a new authority epoch before the refusal", async () => {
+    const computer = holdRenames();
+    await sendDraft(computer);
+    await replaceEpoch();
+
+    act(() => computer.reply("refused"));
+
+    await waitFor(() =>
+      expect(toasts.messages).toEqual(["Couldn't rename artifact."]),
+    );
+    await act(() => Promise.resolve());
+    expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull();
+    expect(computer.sent).toEqual([SENT]);
+  });
+
+  it("disables Rename while the index answers the row as gone, and enables it once that answer is from before a hold", async () => {
+    await enabledRow();
+    act(() => rig.lane.remove([markerOf(TARGET)]));
+    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${TARGET}`), {
+      button: 0,
+    });
+    const rename = await screen.findByTestId(`switcher-rename-${TARGET}`);
+    await waitFor(() => expect(isDisabled(rename)).toBe(true));
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    act(() => {
+      rig.lane.setIndexConfirmed(true);
+      rig.lane.session.hold();
+    });
+
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId(`switcher-rename-${TARGET}`))).toBe(
+        false,
+      ),
+    );
+  });
 
   it("opens again on the draft when the rename is refused, and Save sends it again", async () => {
     const computer = holdRenames();

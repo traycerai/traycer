@@ -50,6 +50,7 @@ import {
   isUnconfirmedWriteExpiry,
   sameLaneIdentity,
   type EpicWriteCommandIntent,
+  type LaneWriteBaseline,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type {
   OpenEpicState,
@@ -584,6 +585,7 @@ export function useEpicRenameArtifact(
     readonly epicId: string;
     readonly artifactId: string;
     readonly title: string;
+    readonly openedOn?: LaneWriteBaseline | null;
   }
   interface Response {
     readonly updated: boolean;
@@ -598,6 +600,9 @@ export function useEpicRenameArtifact(
             kind: "rename-artifact",
             artifactId: variables.artifactId,
             title: variables.title,
+            ...(variables.openedOn === undefined
+              ? {}
+              : { openedOn: variables.openedOn }),
           },
           "epic.renameArtifact",
         );

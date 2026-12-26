@@ -35,7 +35,7 @@ export interface ArtifactRenameDelete {
   /** A rename is out, and the editor opens again if it is refused. */
   readonly renameSent: boolean;
   readonly renameValue: string;
-  /** Read-only while the index is held. Saving also waits for the row. */
+  /** Read-only while the index is held. */
   readonly renameHeld: boolean;
   readonly setRenameValue: (value: string) => void;
   readonly renameInputRef: RefObject<HTMLInputElement | null>;
@@ -97,9 +97,10 @@ export function useArtifactRenameDelete(args: {
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
   const stopRenaming = useCallback(() => setRenaming(false), [setRenaming]);
-  const { writable: renameWritable } = useOpenedArtifact({
+  const { writable: renameWritable, openedOn } = useOpenedArtifact({
     session: indexSession,
     nodeId,
+    fromRow: true,
     open: isRenaming || renameSent,
     onEnded: stopRenaming,
   });
@@ -162,7 +163,7 @@ export function useArtifactRenameDelete(args: {
     const settled = sendRename(renameValue);
     // The command queue owns the optimistic overlay and its terminal record.
     void renameArtifact
-      .mutateAsync({ epicId, artifactId: nodeId, title: trimmed })
+      .mutateAsync({ epicId, artifactId: nodeId, title: trimmed, openedOn })
       .then(
         (result) => {
           if (result.updated) renameArtifactInTab(tabId, nodeId, trimmed, null);
@@ -176,6 +177,7 @@ export function useArtifactRenameDelete(args: {
     epicId,
     nodeName,
     nodeId,
+    openedOn,
     renameArtifactInTab,
     renameArtifact,
     renameHeld,

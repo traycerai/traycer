@@ -139,7 +139,9 @@ afterEach(() => {
   for (const lane of records.splice(0)) lane.dispose();
 });
 
-function renameTo(title: string): LaneWriteIntent {
+function renameTo(
+  title: string,
+): Extract<LaneWriteIntent, { kind: "rename-artifact" }> {
   return { kind: "rename-artifact", artifactId: ARTIFACT, title };
 }
 
@@ -244,6 +246,116 @@ describe("begin", () => {
     const start = begin(rig.overlay, renameTo("new"));
 
     expect(start.baseline).toBeNull();
+    start.cancel();
+  });
+});
+
+describe("a rename that says what its editor opened on", () => {
+  const OPENED = {
+    identity: { kind: "spec" as const, createdAt: 1 },
+    value: "as opened",
+  };
+
+  function renameFrom(openedOn: typeof OPENED | null): LaneWriteIntent {
+    return { ...renameTo("new"), openedOn };
+  }
+
+  /** A pin's answer the lane can deliver again. */
+  function lastPins(rig: Rig) {
+    const frame = rig.lane.session.deliveredFrames.findLast(
+      (delivered) => delivered.kind === "pins",
+    );
+    if (frame === undefined) throw new Error("the pin has no answer");
+    return frame;
+  }
+
+  /** The index stands again, and only its levels are answered. */
+  function standWithPinsUnanswered(rig: Rig): void {
+    rig.lane.mode = "queued";
+    rig.lane.setIndexConfirmed(true);
+    rig.settle();
+    for (const frame of rig.lane.session.queued.splice(0)) {
+      if (frame.kind === "watch") rig.lane.answer(rig.lane.session, frame);
+      else rig.lane.session.queued.push(frame);
+    }
+    rig.settle();
+  }
+
+  /**
+   * A pin that shows `base`, not confirmed since a hold, under a level that
+   * lists the same creation as `listed`: the pin heard `listed` during the
+   * hold, and then `base` last.
+   */
+  function unconfirmedPinUnderANewerRow() {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.pin(ARTIFACT);
+    const earlier = lastPins(rig);
+    rig.lane.setIndexConfirmed(false);
+    rig.settle();
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "listed" })]);
+    rig.settle();
+    rig.lane.session.deliver(earlier);
+    standWithPinsUnanswered(rig);
+    expect(rig.port.pinnedRow(ARTIFACT)?.artifact.title).toBe("base");
+    expect(rig.port.listedArtifact(ARTIFACT)?.title).toBe("listed");
+    expect(rig.port.answerConfirmed(ARTIFACT)).toBe(false);
+    return rig;
+  }
+
+  it("is not refused, and is made on that artifact, where the pin shows another creation that already has the new title", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "new", createdAt: 2 })]);
+    rig.pin(ARTIFACT);
+    expect(rig.port.answerConfirmed(ARTIFACT)).toBe(true);
+
+    const start = begin(rig.overlay, renameFrom(OPENED));
+
+    expect(start.baseline).toEqual(OPENED);
+    start.cancel();
+  });
+
+  it("takes the listed row's title over an unconfirmed pin of the same creation", () => {
+    const rig = unconfirmedPinUnderANewerRow();
+
+    const start = begin(rig.overlay, renameFrom(OPENED));
+
+    expect(start.baseline).toEqual({ ...OPENED, value: "listed" });
+    start.cancel();
+  });
+
+  it("takes the pin's title once that answer is confirmed", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.pin(ARTIFACT);
+    const earlier = lastPins(rig);
+    rig.lane.upsert([entryOf(ARTIFACT, { title: "listed" })]);
+    rig.settle();
+    // The pin's answer reaches the app behind the level that lists the row.
+    rig.lane.session.deliver(earlier);
+    rig.settle();
+    expect(rig.port.answerConfirmed(ARTIFACT)).toBe(true);
+    expect(rig.port.pinnedRow(ARTIFACT)?.artifact.title).toBe("base");
+    expect(rig.port.listedArtifact(ARTIFACT)?.title).toBe("listed");
+
+    const start = begin(rig.overlay, renameFrom(OPENED));
+
+    expect(start.baseline).toEqual({ ...OPENED, value: "base" });
+    start.cancel();
+  });
+
+  it("has no baseline and no identity where its editor knew of nothing, whatever an unconfirmed pin shows", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
+    rig.pin(ARTIFACT);
+    rig.lane.setIndexConfirmed(false);
+    rig.settle();
+    standWithPinsUnanswered(rig);
+    expect(rig.port.pinnedRow(ARTIFACT)?.artifact.title).toBe("base");
+    expect(rig.port.answerConfirmed(ARTIFACT)).toBe(false);
+
+    const start = begin(rig.overlay, renameFrom(null));
+
+    expect(start.baseline).toBeNull();
+    expect(start.identity).toBeNull();
     start.cancel();
   });
 });

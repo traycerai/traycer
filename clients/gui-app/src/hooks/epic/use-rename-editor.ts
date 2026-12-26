@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
 type RenameEditor =
   | { readonly state: "closed" }
@@ -6,6 +7,14 @@ type RenameEditor =
   | { readonly state: "sent"; readonly draft: string };
 
 const CLOSED: RenameEditor = { state: "closed" };
+
+/** An artifact's rename as its editor sends it. */
+export interface SentArtifactRename {
+  /** What the editor opened on: see {@link useOpenedArtifact}. */
+  readonly openedOn: LaneWriteBaseline | null | undefined;
+  /** Told how the rename ended: refused, or not. */
+  readonly settled: (refused: boolean) => void;
+}
 
 export interface RenameEditorControl {
   readonly isOpen: boolean;

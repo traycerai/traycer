@@ -1,5 +1,8 @@
 import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
-import { useOpenedArtifact } from "@/hooks/epic/use-opened-artifact";
+import {
+  useArtifactGone,
+  useOpenedArtifact,
+} from "@/hooks/epic/use-opened-artifact";
 import { useRenameEditor } from "@/hooks/epic/use-rename-editor";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import {
@@ -124,6 +127,7 @@ interface RowMenuInput {
   /** A chat row's rename and delete gates, each on the host it is sent to. */
   readonly renameRoute: ChatWriteRoute;
   readonly deleteRoute: ChatWriteRoute;
+  /** Rename is disabled: one is in flight, or the artifact is gone. */
   readonly renameBusy: boolean;
   /**
    * Whether the row takes a document export, and whether a nested one would
@@ -294,6 +298,7 @@ function LaneArtifactMenuItems(
     props.session,
     open ? input.nodeId : null,
   );
+  const gone = useArtifactGone(props.session, input.nodeId);
   const exportable = useRemovedWhileOpen(pinnedMarkdown(pin), open);
   const descendants = useEpicIndexSubtreeDescendants({
     session: active ? props.session : null,
@@ -311,6 +316,7 @@ function LaneArtifactMenuItems(
         {
           ...input,
           canMutate: active && input.canMutate,
+          renameBusy: gone || input.renameBusy,
           exportable,
           exportNested,
         },
@@ -442,10 +448,11 @@ function SwitcherRowActionsBody(
   const indexSession = useArtifactIndexDisplaySession();
   const laneDeleteSession = isArtifact ? indexSession : null;
   const closeRename = useCallback(() => setRenameOpen(false), [setRenameOpen]);
-  // The dialog keeps its draft through a hold. Save waits for the row.
-  const { writable: renameAvailable } = useOpenedArtifact({
+  // The dialog keeps its draft through a hold. Save waits for the index.
+  const { writable: renameAvailable, openedOn } = useOpenedArtifact({
     session: laneDeleteSession,
     nodeId,
+    fromRow: true,
     open: renameOpen || renameSent,
     onEnded: closeRename,
   });
@@ -535,7 +542,10 @@ function SwitcherRowActionsBody(
       )
         return;
       if (kind === "artifact") {
-        rename(kind, nodeId, title, sendRename(title));
+        rename(kind, nodeId, title, {
+          openedOn,
+          settled: sendRename(title),
+        });
         return;
       }
       rename(kind, nodeId, title, null);
@@ -546,6 +556,7 @@ function SwitcherRowActionsBody(
       epicHandle,
       kind,
       nodeId,
+      openedOn,
       rename,
       renameAvailable,
       sendRename,

@@ -12,6 +12,7 @@ import {
 import { useRemovedWhileOpen } from "@/components/epic-canvas/sidebar/use-removed-while-open";
 import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-sidebar-copy-id-menu-entry";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { useArtifactGone } from "@/hooks/epic/use-opened-artifact";
 import { useEpicIndexSubtreeDescendants } from "@/hooks/epic/use-epic-index-subtree-descendants";
 import type { EpicExportArtifactsInput } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -22,6 +23,7 @@ import {
   hasNestedMarkdownArtifacts,
 } from "@/lib/artifacts/artifact-export-selection";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import type { ArtifactPinView } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import {
   useArtifactIndexDisplaySession,
@@ -35,7 +37,7 @@ export interface ArtifactRowMenuInput {
   /** The row is a Markdown artifact, the only kind a document export takes. */
   readonly markdown: boolean;
   readonly canMutate: boolean;
-  /** A rename is in flight: Rename waits for it. */
+  /** Rename is disabled: one is in flight, or the artifact is gone. */
   readonly renameBusy: boolean;
   /** The row's export runs; the row holds it, so it outlasts the menu. */
   readonly exportPending: boolean;
@@ -228,6 +230,10 @@ function TreeArtifactRowMenuItems(props: RowMenuItemsProps) {
   );
 }
 
+function isPinnedMarkdown(pin: ArtifactPinView | null): boolean {
+  return pin?.state === "live" && isMarkdownArtifactKind(pin.row.artifact.kind);
+}
+
 /**
  * The row's entries, with what a nested export carries asked of the computer
  * that serves a task read through the index lane.
@@ -241,12 +247,12 @@ function LaneArtifactRowMenuItems(
   const { epicId, nodeId, markdown } = items.input;
   const open = useContext(RowMenuOpenContext);
   const artifactId = open && markdown ? nodeId : null;
-  const { pin, confirmed } = useConfirmedArtifactRow(session, artifactId);
-  const exportable =
-    active &&
-    pin?.state === "live" &&
-    confirmed &&
-    isMarkdownArtifactKind(pin.row.artifact.kind);
+  const { pin, confirmed } = useConfirmedArtifactRow(
+    session,
+    open ? nodeId : null,
+  );
+  const gone = useArtifactGone(session, nodeId);
+  const exportable = active && confirmed && isPinnedMarkdown(pin);
   const descendants = useEpicIndexSubtreeDescendants({
     session: active ? session : null,
     client: useEpicSessionHostClient(),
@@ -263,7 +269,11 @@ function LaneArtifactRowMenuItems(
   return (
     <RowMenuEntries
       {...items}
-      input={{ ...items.input, canMutate: active && items.input.canMutate }}
+      input={{
+        ...items.input,
+        canMutate: active && items.input.canMutate,
+        renameBusy: gone || items.input.renameBusy,
+      }}
       nested={nested}
       exportAvailable={exportable ? availability.body : false}
       nestedExportAvailable={nestedReady ? availability.plan : false}

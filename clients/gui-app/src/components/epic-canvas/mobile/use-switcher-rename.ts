@@ -3,6 +3,7 @@ import { useCallback } from "react";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
+import type { SentArtifactRename } from "@/hooks/epic/use-rename-editor";
 import { useTerminalRenameFor } from "@/hooks/terminal/use-terminal-rename-for-mutation";
 import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
@@ -37,16 +38,13 @@ export function tileRenameKind(ref: EpicCanvasTileRef): SwitcherRowKind | null {
   }
 }
 
-/** Told how an artifact's rename ended: refused, or not. */
-type ArtifactRenameSettled = ((refused: boolean) => void) | null;
-
 /**
  * Renames a mobile switcher list row through the same mutations as the desktop
  * sidebar. Current-tile titles use `useRenameCanvasTab`, which also maintains
  * the tile's saved name.
  *
  * `nodeId` is the content id for chats and artifacts, the session id for a raw
- * terminal. `onArtifactSettled` hears an artifact's rename only.
+ * terminal. `sentArtifact` is an artifact's rename only.
  *
  * The overlay keeps the list's title current until the host's record arrives.
  *
@@ -61,7 +59,7 @@ export function useSwitcherRename(
   kind: SwitcherRowKind,
   nodeId: string,
   title: string,
-  onArtifactSettled: ArtifactRenameSettled,
+  sentArtifact: SentArtifactRename | null,
 ) => void {
   const epicHandle = useOpenEpicHandle();
   const renameChat = useEpicRenameChat();
@@ -77,7 +75,7 @@ export function useSwitcherRename(
       kind: SwitcherRowKind,
       nodeId: string,
       title: string,
-      onArtifactSettled: ArtifactRenameSettled,
+      sentArtifact: SentArtifactRename | null,
     ): Promise<void> => {
       // Trimmed for BOTH the stamp and the RPC - and for the raw terminal
       // too, whose arm previously sat above this guard and would send a
@@ -95,11 +93,16 @@ export function useSwitcherRename(
       if (kind === "artifact") {
         // The mutation hook toasts a refusal.
         await renameArtifact
-          .mutateAsync({ epicId, artifactId: nodeId, title: trimmed })
+          .mutateAsync({
+            epicId,
+            artifactId: nodeId,
+            title: trimmed,
+            openedOn: sentArtifact?.openedOn,
+          })
           .then(
-            (result) => onArtifactSettled?.(!result.updated),
+            (result) => sentArtifact?.settled(!result.updated),
             (error: unknown) =>
-              onArtifactSettled?.(
+              sentArtifact?.settled(
                 !(error instanceof ExpiredEpicWriteOutcomeError),
               ),
           );
@@ -168,14 +171,14 @@ export function useSwitcherRename(
       kind: SwitcherRowKind,
       nodeId: string,
       title: string,
-      onArtifactSettled: ArtifactRenameSettled,
+      sentArtifact: SentArtifactRename | null,
     ): void => {
       if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) {
-        onArtifactSettled?.(true);
+        sentArtifact?.settled(true);
         return;
       }
       settleDetachedEpicMutation(
-        commit(kind, nodeId, title, onArtifactSettled),
+        commit(kind, nodeId, title, sentArtifact),
         "mobile switcher",
         "rename commit",
       );

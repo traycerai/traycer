@@ -14,7 +14,11 @@ import {
 } from "@testing-library/react";
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  entryOf,
+  markerOf,
+  ROOT_LEVEL,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
@@ -33,9 +37,11 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { LONG_PRESS_MS } from "@/hooks/ui/use-long-press";
 import {
   createAttestedIndexLaneRig,
+  createIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -43,6 +49,18 @@ import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/ar
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  createLaneSessionDriver,
+  laneArtifactRecord,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 
 const terminalRenames = vi.hoisted(() => ({ sent: [] as unknown[] }));
@@ -159,6 +177,7 @@ const TERMINAL_TILE: EpicCanvasTileRef = {
 
 let rig: IndexLaneRig;
 let openTask: OpenEpicStoreHandle | null = null;
+let restoreWorker: () => void = () => undefined;
 let headerSlot: HTMLDivElement | null = null;
 
 /** The strip hands its commit to the tab group, which this stands in for. */
@@ -274,7 +293,8 @@ const phoneBar: Editor = {
 const phoneHeader: Editor = {
   name: "the phone's header",
   surface: (tile) => tileBar(tile, true),
-  title: () => screen.findByText("Spec one"),
+  // The header names the tile by its text, which a rename that is out changes.
+  title: () => screen.findByText(/^(Spec one|Local draft)$/),
   start: async () => {
     holdPress(await phoneHeader.title());
   },
@@ -310,6 +330,23 @@ async function startEditing(editor: Editor): Promise<HTMLElement> {
   if (input === null) throw new Error("no editor");
   fireEvent.change(input, { target: { value: "Local draft" } });
   return input;
+}
+
+/** How many title editors were mounted by a start, however briefly. */
+async function startedEditors(editor: Editor): Promise<number> {
+  const added: MutationRecord[] = [];
+  const watch = new MutationObserver((records) => added.push(...records));
+  watch.observe(document.body, { childList: true, subtree: true });
+  await editor.start();
+  added.push(...watch.takeRecords());
+  watch.disconnect();
+  return added
+    .flatMap((record) => Array.from(record.addedNodes))
+    .filter(
+      (node) =>
+        node instanceof Element &&
+        (node.matches("input") || node.querySelector("input") !== null),
+    ).length;
 }
 
 function pressEnter(input: HTMLElement): void {
@@ -374,6 +411,8 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   disposeIndexLaneRig();
+  restoreWorker();
+  restoreWorker = () => undefined;
   vi.useRealTimers();
   vi.restoreAllMocks();
   useMobileHeaderStore.setState(useMobileHeaderStore.getInitialState(), true);
@@ -382,10 +421,66 @@ afterEach(() => {
   headerSlot = null;
 });
 
+describe("renaming an artifact from a tab while its level is held", () => {
+  it("closes as soon as a current row is another creation, with the pin still silent, and sends nothing", async () => {
+    const computer = holdRenames();
+    const input = await startEditing(desktop);
+    const session = activeIndex();
+    if (session === null) throw new Error("expected the index session");
+    const listed = (): number[] =>
+      listedArtifactsOf(session.store.getState(), "a-1").map(
+        (artifact) => artifact.createdAt,
+      );
+    act(() => {
+      session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    });
+    await waitFor(() => expect(listed()).toEqual([1]));
+
+    // The row changes while the subscription is down, and the next one has
+    // its levels answered and not its pin.
+    act(() => rig.lane.session.drop());
+    act(() => {
+      rig.lane.remove([markerOf("a-1")]);
+      rig.lane.upsert([rowEntry("a-1", 2)]);
+    });
+    rig.lane.mode = "queued";
+    act(() => rig.lane.session.connect());
+    await waitFor(() =>
+      expect(rig.lane.session.queued.map((frame) => frame.kind)).toContain(
+        "watch",
+      ),
+    );
+    expect(desktop.input()).toBe(input);
+    act(() => {
+      const { session: subscription } = rig.lane;
+      for (const frame of subscription.queued.splice(0)) {
+        if (frame.kind === "watch") rig.lane.answer(subscription, frame);
+        else subscription.queued.push(frame);
+      }
+    });
+
+    await waitFor(() => expect(desktop.input()).toBeNull());
+    expect(listed()).toEqual([2]);
+    expect(session.pinAnswerConfirmed("a-1")).toBe(false);
+    expect(writeStates()).toEqual([]);
+    expect(computer.sent).toEqual([]);
+
+    act(() => {
+      rig.lane.mode = "sync";
+      rig.lane.flush();
+    });
+    await confirmed();
+    await settle();
+    expect(desktop.input()).toBeNull();
+    expect(writeStates()).toEqual([]);
+    expect(computer.sent).toEqual([]);
+  });
+});
+
 describe.each([desktop, phoneBar, phoneHeader])(
   "renaming an artifact from $name",
   (editor) => {
-    it("keeps the draft through a hold, sends once the row is confirmed, and takes a refusal back without the focus", async () => {
+    it("keeps the draft through a hold, sends once the index stands again, and takes a refusal back without the focus", async () => {
       const computer = holdRenames();
       const input = await startEditing(editor);
 
@@ -398,21 +493,17 @@ describe.each([desktop, phoneBar, phoneHeader])(
       expect(input).toHaveProperty("value", "Local draft");
       expect(writeStates()).toEqual([]);
 
+      // The index stands again while the row's pin is still unanswered.
       act(() => {
         rig.lane.setIndexConfirmed(true);
         rig.lane.session.hold();
       });
       expect(activeIndex()?.pinAnswerConfirmed("a-1")).toBe(false);
       pressEnter(input);
-      expect(editor.input()).toBe(input);
-      expect(writeStates()).toEqual([]);
-      expect(computer.sent).toEqual([]);
-
-      act(() => rig.lane.session.resume());
-      await confirmed();
-      pressEnter(input);
       await waitFor(() => expect(computer.sent).toEqual([SENT]));
       expect(editor.input()).toBeNull();
+      act(() => rig.lane.session.resume());
+      await confirmed();
 
       const elsewhere = screen.getByTestId("elsewhere");
       act(() => elsewhere.focus());
@@ -457,29 +548,150 @@ describe.each([desktop, phoneBar, phoneHeader])(
       expect(editor.input()).toBeNull();
     });
 
-    it("sends nothing when the task has no index session, nor to another creation at the same ID", async () => {
+    it("keeps the draft while a row the pin heard during a hold is another creation and unconfirmed, and closes once that is confirmed", async () => {
       const computer = holdRenames();
       const input = await startEditing(editor);
+      act(() => rig.lane.setIndexConfirmed(false));
+      act(() => {
+        rig.lane.remove([markerOf("a-1")]);
+        rig.lane.upsert([rowEntry("a-1", 2)]);
+      });
 
-      act(() => rig.lane.changeAuthorityEpoch("creation-c91e"));
-      expect(activeIndex()).toBeNull();
-      pressEnter(input);
+      // The index stands, and nothing asked of it is answered yet.
+      act(() => {
+        rig.lane.mode = "queued";
+        rig.lane.setIndexConfirmed(true);
+      });
+      await waitFor(() => expect(activeIndex()).not.toBeNull());
+      expect(activeIndex()?.pinAnswerConfirmed("a-1")).toBe(false);
       expect(editor.input()).toBe(input);
       expect(input).toHaveProperty("value", "Local draft");
-      expect(writeStates()).toEqual([]);
-      expect(computer.sent).toEqual([]);
 
       act(() => {
-        rig.lane.upsert([
-          entryOf("a-1", { kind: "spec", title: "Winner", createdAt: 2 }),
-        ]);
-        rig.serveCurrentEpoch();
+        rig.lane.mode = "sync";
+        rig.lane.flush();
       });
-      await confirmed();
       await waitFor(() => expect(editor.input()).toBeNull());
       await settle();
       expect(writeStates()).toEqual([]);
       expect(computer.sent).toEqual([]);
+    });
+
+    it("sends a rename as made on the artifact it opened on, where only a later creation of it has been heard and not confirmed", async () => {
+      const computer = holdRenames();
+      const input = await startEditing(editor);
+      act(() => rig.lane.setIndexConfirmed(false));
+      act(() => {
+        rig.lane.remove([markerOf("a-1")]);
+        rig.lane.upsert([
+          entryOf("a-1", {
+            kind: "spec",
+            title: "Replacement",
+            createdAt: 2,
+          }),
+        ]);
+      });
+      act(() => {
+        rig.lane.mode = "queued";
+        rig.lane.setIndexConfirmed(true);
+      });
+      await waitFor(() => expect(activeIndex()).not.toBeNull());
+      expect(activeIndex()?.store.getState().pins["a-1"]?.answer).toMatchObject(
+        { row: { artifact: { createdAt: 2 } } },
+      );
+      expect(activeIndex()?.pinAnswerConfirmed("a-1")).toBe(false);
+
+      pressEnter(input);
+
+      await waitFor(() => expect(computer.sent).toEqual([SENT]));
+      expect(editor.input()).toBeNull();
+      const opened = { kind: "spec", createdAt: 1 };
+      expect(
+        openTask?.store
+          .getState()
+          .writeCommands.map((command) => command.intent),
+      ).toStrictEqual([
+        {
+          kind: "rename-artifact",
+          artifactId: "a-1",
+          title: "Local draft",
+          lane: {
+            pair: "state2Index1",
+            authorityEpoch: rig.lane.authorityEpoch,
+            baseline: { identity: opened, value: "Spec one" },
+            identity: opened,
+            destinationChain: null,
+          },
+        },
+      ]);
+    });
+
+    it("closes and sends nothing when the same row returns under a new authority epoch", async () => {
+      const computer = holdRenames();
+      await startEditing(editor);
+
+      act(() => rig.lane.changeAuthorityEpoch("creation-c91e"));
+
+      await waitFor(() => expect(editor.input()).toBeNull());
+      act(() => rig.serveCurrentEpoch());
+      await confirmed();
+      await settle();
+      expect(editor.input()).toBeNull();
+      expect(writeStates()).toEqual([]);
+      expect(computer.sent).toEqual([]);
+    });
+
+    it("opens nothing when a rename is refused after the same row returns under a new authority epoch", async () => {
+      const computer = holdRenames();
+      await sendDraft(editor, computer);
+
+      act(() => rig.lane.changeAuthorityEpoch("creation-c91e"));
+      act(() => rig.serveCurrentEpoch());
+      await confirmed();
+      act(() => computer.reply("refused"));
+      await settle();
+
+      expect(editor.input()).toBeNull();
+      expect(computer.sent).toEqual([SENT]);
+    });
+
+    it("offers no rename of an artifact the index answers as gone, and offers it again once that answer is from before a hold", async () => {
+      mount(editor, ARTIFACT_TILE);
+      await editor.title();
+      await confirmed();
+      act(() => {
+        if (editor === phoneBar) rig.lane.forget(["a-1"]);
+        else rig.lane.remove([markerOf("a-1")]);
+      });
+      await confirmed();
+
+      if (editor === desktop) {
+        fireEvent.contextMenu(await editor.title());
+        const item = await screen.findByRole("menuitem", {
+          name: "Edit Title",
+        });
+        expect(item.getAttribute("aria-disabled")).toBe("true");
+        fireEvent.click(item);
+      } else {
+        // An editor that opens and closes at once leaves nothing to see.
+        expect(await startedEditors(editor)).toBe(0);
+      }
+      expect(editor.input()).toBeNull();
+
+      act(() => rig.lane.setIndexConfirmed(false));
+      act(() => {
+        rig.lane.setIndexConfirmed(true);
+        rig.lane.session.hold();
+      });
+      expect(activeIndex()?.pinAnswerConfirmed("a-1")).toBe(false);
+      if (editor === desktop) {
+        const item = screen.getByRole("menuitem", { name: "Edit Title" });
+        expect(item.getAttribute("aria-disabled")).not.toBe("true");
+        fireEvent.click(item);
+      } else {
+        await editor.start();
+      }
+      await waitFor(() => expect(editor.input()).not.toBeNull());
     });
 
     it("opens nothing when the write expires without an answer", async () => {
@@ -496,6 +708,123 @@ describe.each([desktop, phoneBar, phoneHeader])(
     });
   },
 );
+
+/** The task reads no index lane: its records lane lists every artifact. */
+async function mountOnWholeList(editor: Editor): Promise<void> {
+  disposeIndexLaneRig();
+  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
+  const previous = getEpicRuntimeWorkerFactoryOverride();
+  restoreWorker = () => __setEpicRuntimeWorkerFactoryForTests(previous);
+  const tasks: LaneSessionDriver[] = [];
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const task = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: () => tasks.push(task),
+    });
+    return createInProcessEpicRuntimeWorker(task.factories).createWorker();
+  });
+  render(<WholeList>{editor.surface(ARTIFACT_TILE)}</WholeList>, {
+    wrapper: rig.Wrapper,
+  });
+  await waitFor(() => expect(tasks).not.toHaveLength(0));
+  await act(async () => {
+    tasks[0].serve(
+      laneTask({
+        artifactRecords: [
+          laneArtifactRecord({
+            kind: "spec",
+            id: "a-1",
+            title: "Spec one",
+            parentId: null,
+            revision: 1,
+          }),
+        ],
+      }),
+    );
+    await Promise.resolve();
+  });
+  await waitFor(() =>
+    expect(openTask?.store.getState().permissionRole).toBe("editor"),
+  );
+  await editor.title();
+}
+
+/** Draws `children` once the task is open, with no index to wait for. */
+function WholeList(props: { readonly children: ReactNode }): ReactNode {
+  const task = useMaybeOpenEpicHandle();
+  useLayoutEffect(() => {
+    if (task !== null) openTask = task;
+  }, [task]);
+  return (
+    <TooltipProvider>
+      <button type="button" data-testid="elsewhere">
+        Elsewhere
+      </button>
+      {task === null ? null : props.children}
+    </TooltipProvider>
+  );
+}
+
+async function startOnWholeList(editor: Editor): Promise<HTMLElement> {
+  await editor.start();
+  const input = await waitFor(() => {
+    const found = editor.input();
+    expect(found).not.toBeNull();
+    return found;
+  });
+  if (input === null) throw new Error("no editor");
+  fireEvent.change(input, { target: { value: "Local draft" } });
+  return input;
+}
+
+describe.each([phoneBar, phoneHeader])(
+  "renaming an artifact of a whole-list task from $name while its rename is out",
+  (editor) => {
+    it("opens an editor, sends no second rename, and returns on that draft", async () => {
+      const computer = holdRenames();
+      await mountOnWholeList(editor);
+      pressEnter(await startOnWholeList(editor));
+      await waitFor(() => expect(computer.sent).toEqual([SENT]));
+
+      const second = await startOnWholeList(editor);
+      fireEvent.change(second, { target: { value: "Second draft" } });
+      pressEnter(second);
+      expect(editor.input()).toBeNull();
+      expect(computer.sent).toEqual([SENT]);
+
+      await waitFor(() => expect(editor.input()).not.toBeNull());
+      expect(editor.input()).toHaveProperty("value", "Second draft");
+      expect(computer.sent).toEqual([SENT]);
+    });
+  },
+);
+
+describe("renaming from a tab opened on a whole list that becomes paged", () => {
+  it("sends nothing and keeps the draft while there is no index to ask", async () => {
+    const computer = holdRenames();
+    await mountOnWholeList(desktop);
+    const input = await startOnWholeList(desktop);
+
+    act(() =>
+      openTask?.store.setState((state) => ({
+        artifactRecordMode:
+          state.artifactRecordMode === null
+            ? null
+            : { ...state.artifactRecordMode, pair: "state2Index1" },
+      })),
+    );
+    expect(openTask?.store.getState().artifactRecordMode?.pair).toBe(
+      "state2Index1",
+    );
+    expect(activeIndex()).toBeNull();
+    pressEnter(input);
+
+    expect(desktop.input()).toBe(input);
+    expect(input).toHaveProperty("value", "Local draft");
+    expect(writeStates()).toEqual([]);
+    expect(computer.sent).toEqual([]);
+  });
+});
 
 describe("renaming a terminal from its tab during a hold", () => {
   it("renames it as before", async () => {

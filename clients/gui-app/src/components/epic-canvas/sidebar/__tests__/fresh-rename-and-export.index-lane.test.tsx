@@ -30,6 +30,7 @@ import {
   loseStanding,
   pickRowMenuItem,
   regainStanding,
+  type RenameComputer,
   renderArtifactsSection,
   resetArtifactsSectionStores,
   rowEntry,
@@ -46,6 +47,7 @@ import {
   entryFrame,
   type FakeIndexExportStreamClient,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
+import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { handleStreamClients } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -151,6 +153,18 @@ async function answerRows(): Promise<void> {
   );
 }
 
+function writeStates(): string[] {
+  return (
+    openTask?.store.getState().writeCommands.map((command) => command.state) ??
+    []
+  );
+}
+
+async function settled(): Promise<void> {
+  await waitFor(() => expect(writeStates()).not.toContain("pending"));
+  await act(() => Promise.resolve());
+}
+
 beforeEach(() => {
   resetArtifactsSectionStores(TAB_ID);
   saves.files.length = 0;
@@ -216,7 +230,7 @@ describe("an artifact row's inline rename across a loss of the index's standing"
     fireEvent.keyDown(input, { key: "Enter" });
   }
 
-  it("keeps the draft through a hold, sends nothing until the row is confirmed again, then renames that row once", async () => {
+  it("keeps the draft through a hold, then renames that row once as soon as the index stands again", async () => {
     const wire = vi.spyOn(MockHostMessenger.prototype, "request");
     const input = await startRename();
 
@@ -224,14 +238,10 @@ describe("an artifact row's inline rename across a loss of the index's standing"
     pressEnter(input);
     expect(input.isConnected).toBe(true);
     expect(input).toHaveProperty("value", "Local draft");
-
-    standWithoutAnswers();
-    pressEnter(input);
-    expect(input.isConnected).toBe(true);
-    expect(input).toHaveProperty("value", "Local draft");
     expect(renamesSent(wire.mock.calls)).toEqual([]);
 
-    await answerRows();
+    standWithoutAnswers();
+    expect(indexSession().pinAnswerConfirmed("a-1")).toBe(false);
     pressEnter(input);
 
     await waitFor(() =>
@@ -239,6 +249,199 @@ describe("an artifact row's inline rename across a loss of the index's standing"
         { epicId: EPIC_ID, artifactId: "a-1", title: "Local draft" },
       ]),
     );
+  });
+
+  /** Answers the level requests waiting on the lane, and nothing else. */
+  function answerWatches(): void {
+    const { session } = rig.lane;
+    act(() => {
+      for (const frame of session.queued.splice(0)) {
+        if (frame.kind === "watch") rig.lane.answer(session, frame);
+        else session.queued.push(frame);
+      }
+    });
+  }
+
+  it("closes as soon as a current row is another creation, with the pin still silent, and sends nothing", async () => {
+    const wire = vi.spyOn(MockHostMessenger.prototype, "request");
+    const input = await startRename();
+    // Held past the editor, so that the pin still has an answer to come.
+    act(() => {
+      indexSession().acquirePin("a-1", "row");
+    });
+
+    // The row changes while the subscription is down, and the next one is
+    // asked for both the level and the pin.
+    act(() => rig.lane.session.drop());
+    act(() => {
+      rig.lane.remove([markerOf("a-1")]);
+      rig.lane.upsert([rowEntry("a-1", 2)]);
+    });
+    rig.lane.mode = "queued";
+    act(() => rig.lane.session.connect());
+    await waitFor(() =>
+      expect(rig.lane.session.queued.map((frame) => frame.kind)).toContain(
+        "watch",
+      ),
+    );
+    expect(input.isConnected).toBe(true);
+    answerWatches();
+
+    await waitFor(() => expect(input.isConnected).toBe(false));
+    expect(
+      listedArtifactsOf(indexSession().store.getState(), "a-1").map(
+        (artifact) => artifact.createdAt,
+      ),
+    ).toEqual([2]);
+    expect(indexSession().pinAnswerConfirmed("a-1")).toBe(false);
+    expect(writeStates()).toEqual([]);
+    expect(renamesSent(wire.mock.calls)).toEqual([]);
+
+    rig.lane.mode = "sync";
+    act(() => rig.lane.flush());
+    await waitFor(() =>
+      expect(indexSession().pinAnswerConfirmed("a-1")).toBe(true),
+    );
+    expect(screen.queryByRole("textbox", { name: /^Rename / })).toBeNull();
+    expect(writeStates()).toEqual([]);
+    expect(renamesSent(wire.mock.calls)).toEqual([]);
+  });
+
+  /** What a-1's pin holds and what its level lists, by creation time. */
+  function createdAtOfA1(): { pin: number | null; listed: number[] } {
+    const state = indexSession().store.getState();
+    const answer = state.pins["a-1"]?.answer;
+    return {
+      pin: answer?.state === "live" ? answer.row.artifact.createdAt : null,
+      listed: listedArtifactsOf(state, "a-1").map((row) => row.createdAt),
+    };
+  }
+
+  const SENT = { epicId: EPIC_ID, artifactId: "a-1", title: "Local draft" };
+
+  /**
+   * a-1 replaced during a hold, its pin then hearing the earlier creation
+   * last, and a draft typed on the row once the index stands and only its
+   * levels are answered.
+   */
+  async function draftOverAStalePin(): Promise<{
+    readonly computer: RenameComputer;
+    readonly input: HTMLElement;
+  }> {
+    const computer = holdRenames();
+    renderSection();
+    await screen.findByText("Spec one");
+    act(() => {
+      indexSession().acquirePin("a-1", "row");
+    });
+    await waitFor(() =>
+      expect(indexSession().pinAnswerConfirmed("a-1")).toBe(true),
+    );
+    const earlier = rig.lane.session.deliveredFrames.findLast(
+      (frame) => frame.kind === "pins",
+    );
+    if (earlier === undefined) throw new Error("the row has no pin answer");
+
+    loseStanding(rig);
+    act(() => {
+      rig.lane.remove([markerOf("a-1")]);
+      rig.lane.upsert([rowEntry("a-1", 2)]);
+    });
+    await waitFor(() => expect(createdAtOfA1().pin).toBe(2));
+    act(() => rig.lane.session.deliver(earlier));
+    rig.lane.mode = "queued";
+    regainStanding(rig);
+    await waitFor(() =>
+      expect(rig.lane.session.queued.map((frame) => frame.kind)).toEqual(
+        expect.arrayContaining(["watch", "pin"]),
+      ),
+    );
+    answerWatches();
+    await waitFor(() =>
+      expect(createdAtOfA1()).toEqual({ pin: 1, listed: [2] }),
+    );
+    expect(indexSession().pinAnswerConfirmed("a-1")).toBe(false);
+
+    await pickRowMenuItem("Spec one", "epic-sidebar-rename-a-1");
+    const input = await screen.findByRole("textbox", {
+      name: "Rename Spec one",
+    });
+    fireEvent.change(input, { target: { value: "Local draft" } });
+    return { computer, input };
+  }
+
+  it("renames a row picked over a pin that still shows its earlier creation, once, and does not reopen", async () => {
+    const { computer, input } = await draftOverAStalePin();
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(computer.sent).toEqual([SENT]));
+    expect(input.isConnected).toBe(false);
+    expect(createdAtOfA1()).toEqual({ pin: 1, listed: [2] });
+    expect(indexSession().pinAnswerConfirmed("a-1")).toBe(false);
+
+    rig.lane.mode = "sync";
+    act(() => rig.lane.flush());
+    await waitFor(() =>
+      expect(indexSession().pinAnswerConfirmed("a-1")).toBe(true),
+    );
+    act(() => computer.reply("updated"));
+    await settled();
+
+    expect(screen.queryByRole("textbox", { name: /^Rename / })).toBeNull();
+    expect(computer.sent).toEqual([SENT]);
+    expect(toasts.messages).toEqual([]);
+  });
+
+  it("sends that rename once when the listed creation is confirmed before the request leaves", async () => {
+    const { computer, input } = await draftOverAStalePin();
+    // Writes go out one at a time: an earlier one holds this one's request.
+    const other = { epicId: EPIC_ID, artifactId: "a-2", title: "Other" };
+    act(() => {
+      void openTask?.store.getState().enqueueWriteCommand({
+        kind: "rename-artifact",
+        artifactId: "a-2",
+        title: "Other",
+      });
+    });
+    await waitFor(() => expect(computer.sent).toEqual([other]));
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(writeStates()).toEqual(["pending", "pending"]);
+    expect(indexSession().pinAnswerConfirmed("a-1")).toBe(false);
+
+    rig.lane.mode = "sync";
+    act(() => rig.lane.flush());
+    await waitFor(() =>
+      expect(indexSession().pinAnswerConfirmed("a-1")).toBe(true),
+    );
+    expect(createdAtOfA1()).toEqual({ pin: 2, listed: [2] });
+    expect(computer.sent).toEqual([other]);
+    act(() => computer.reply("updated"));
+
+    await waitFor(() => expect(computer.sent).toEqual([other, SENT]));
+    act(() => computer.reply("updated"));
+    await settled();
+    expect(screen.queryByRole("textbox", { name: /^Rename / })).toBeNull();
+    expect(computer.sent).toEqual([other, SENT]);
+    expect(toasts.messages).toEqual([]);
+  });
+
+  it("closes the editor and sends nothing when the same row returns under a new authority epoch", async () => {
+    const wire = vi.spyOn(MockHostMessenger.prototype, "request");
+    const input = await startRename();
+
+    act(() => rig.lane.changeAuthorityEpoch("creation-c91e"));
+
+    await waitFor(() => expect(input.isConnected).toBe(false));
+    act(() => rig.serveCurrentEpoch());
+    await waitFor(() =>
+      expect(
+        getEpicSessionController()
+          .readArtifactIndexSession(EPIC_ID)
+          ?.store.getState().authorityEpoch,
+      ).toBe("creation-c91e"),
+    );
+    expect(screen.queryByRole("textbox", { name: /^Rename / })).toBeNull();
+    expect(renamesSent(wire.mock.calls)).toEqual([]);
   });
 
   it.each([
@@ -353,14 +556,6 @@ describe("an artifact row's inline rename that the computer does not accept", ()
     return screen.queryByRole("textbox", { name: /^Rename / });
   }
 
-  function writeStates(): string[] {
-    return (
-      openTask?.store
-        .getState()
-        .writeCommands.map((command) => command.state) ?? []
-    );
-  }
-
   /** Types a draft over Spec one, presses Enter and waits for the request. */
   async function sendDraft(sent: readonly unknown[]): Promise<void> {
     renderSection();
@@ -372,11 +567,6 @@ describe("an artifact row's inline rename that the computer does not accept", ()
     fireEvent.keyDown(input, { key: "Enter" });
     expect(renameBox()).toBeNull();
     await waitFor(() => expect(sent).toEqual([SENT]));
-  }
-
-  async function settled(): Promise<void> {
-    await waitFor(() => expect(writeStates()).not.toContain("pending"));
-    await act(() => Promise.resolve());
   }
 
   it("opens again on the draft, unfocused, says so once, and sends it again", async () => {
@@ -454,6 +644,20 @@ describe("an artifact row's inline rename that the computer does not accept", ()
     expect(renameBox()).toBeNull();
   });
 
+  it("opens nothing when the same row returns under a new authority epoch before the refusal", async () => {
+    const computer = holdRenames();
+    await sendDraft(computer.sent);
+
+    act(() => rig.lane.changeAuthorityEpoch("creation-c91e"));
+    act(() => rig.serveCurrentEpoch());
+    await screen.findByText(/^(Spec one|Local draft)$/);
+    act(() => computer.reply("refused"));
+
+    await settled();
+    expect(renameBox()).toBeNull();
+    expect(computer.sent).toEqual([SENT]);
+  });
+
   it("stays closed, and reports no refusal, when the write expires without an answer", async () => {
     const computer = holdRenames();
     await sendDraft(computer.sent);
@@ -481,5 +685,55 @@ describe("an artifact row's inline rename that the computer does not accept", ()
     expect(writeStates()).toEqual(["committed"]);
     expect(await screen.findByText("Local draft")).toBeTruthy();
     expect(renameBox()).toBeNull();
+  });
+});
+
+describe("an artifact row's Rename for an artifact the index answers as gone", () => {
+  /** A pin's answer can reach the app before the level stops listing the row. */
+  function answerUnknownAheadOfTheLevel(artifactId: string): void {
+    const sent = rig.lane.session.deliveredFrames.findLast(
+      (frame) =>
+        frame.kind === "pins" &&
+        frame.answers.some((entry) => entry.artifactId === artifactId),
+    );
+    if (sent?.kind !== "pins") throw new Error("the row has no pin answer");
+    act(() =>
+      rig.lane.session.deliver({
+        ...sent,
+        answers: [{ artifactId, grade: "row", answer: { state: "unknownId" } }],
+      }),
+    );
+  }
+
+  // A page, which has no document export to ask for its pin.
+  it("is disabled while the answer is current, and enabled once it is from before a hold", async () => {
+    rig.lane.upsert([entryOf("h-1", { kind: "html", title: "Lost page" })]);
+    renderSection();
+    fireEvent.pointerDown(
+      await screen.findByRole("button", {
+        name: "Artifact actions for Lost page",
+      }),
+      { button: 0 },
+    );
+    const rename = await screen.findByTestId("epic-sidebar-rename-h-1");
+    await waitFor(() =>
+      expect(indexSession().pinAnswerConfirmed("h-1")).toBe(true),
+    );
+    expect(isDisabled(rename)).toBe(false);
+
+    answerUnknownAheadOfTheLevel("h-1");
+
+    await waitFor(() => expect(isDisabled(rename)).toBe(true));
+    expect(rename.isConnected).toBe(true);
+
+    loseStanding(rig);
+    standWithoutAnswers();
+
+    expect(indexSession().pinAnswerConfirmed("h-1")).toBe(false);
+    await waitFor(() =>
+      expect(isDisabled(screen.getByTestId("epic-sidebar-rename-h-1"))).toBe(
+        false,
+      ),
+    );
   });
 });

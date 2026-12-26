@@ -185,6 +185,12 @@ export type EpicWriteCommandIntent =
       readonly kind: "rename-artifact";
       readonly artifactId: string;
       readonly title: string;
+      /**
+       * What the editor that sent it knows it was opened on, `null` where it
+       * knows of nothing, and absent where no editor followed an index row.
+       * Read once, for the write's `lane`. The queue keeps only that.
+       */
+      readonly openedOn?: LaneWriteBaseline | null;
       readonly lane?: LaneWriteAdmission;
     }
   | {
