@@ -19,6 +19,7 @@ import {
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   hostRpcRegistry,
@@ -133,6 +134,9 @@ const requestedOwners = new Map<string, string>();
 /** The host each chat runs on, where that isn't {@link HOST_ID}. */
 const chatHosts = new Map<string, string>();
 
+/** Why an owner's list can't be read back after an archive. */
+let listFailure = new Error("refused");
+
 /** The chats whose archive fails outright. */
 const refusedChats = new Set<string>();
 
@@ -147,6 +151,8 @@ afterEach(() => {
   requestedOwners.clear();
   chatHosts.clear();
   refusedChats.clear();
+  listFailure = new Error("refused");
+  toast.dismiss();
   useAuthStore.getState().setSignedOut();
   useAnchoredDraftStore.getState().clearDrafts();
   // A bot stays leaving until the task shows it archived, which this one never does.
@@ -169,7 +175,7 @@ function mountDialog(working: ReadonlyArray<string>): string {
       requestId: () => "archive-bot-req",
       handlers: {
         "epic.listChatRecords": () => {
-          throw new Error("the list could not be read");
+          throw listFailure;
         },
         "epic.setChatArchived": ({ chatId }) => {
           if (refusedChats.has(chatId)) throw new Error("refused");
@@ -242,6 +248,15 @@ function mountDialog(working: ReadonlyArray<string>): string {
     );
   });
   return viewTabId;
+}
+
+/** Every toast on screen, as its kind, message and second line. */
+function shownToasts(): ReadonlyArray<ReadonlyArray<unknown>> {
+  return toast
+    .getToasts()
+    .map((shown) =>
+      "title" in shown ? [shown.type, shown.title, shown.description] : [],
+    );
 }
 
 function workingRow(name: string): HTMLElement {
@@ -397,8 +412,6 @@ describe("<ArchiveBotDialog /> toast for what another host archived", () => {
       ],
     },
   ])("$name", async ({ owners, toasts }) => {
-    const success = vi.spyOn(toast, "success");
-    onTestFinished(() => success.mockRestore());
     for (const [chatId, ownerHostId] of owners)
       requestedOwners.set(chatId, ownerHostId);
     mountDialog([]);
@@ -406,21 +419,10 @@ describe("<ArchiveBotDialog /> toast for what another host archived", () => {
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(onArchived).toHaveBeenCalledOnce());
 
-    expect(success.mock.calls.map(([message]) => message)).toEqual(toasts);
+    expect(shownToasts()).toEqual(
+      toasts.map((message) => ["success", message, undefined]),
+    );
   });
-
-  /** Every toast raised, whatever its kind, as its kind and message. */
-  function watchToasts(): () => ReadonlyArray<readonly [string, unknown]> {
-    const raised: Array<readonly [string, unknown]> = [];
-    for (const kind of ["success", "error", "warning", "message"] as const) {
-      const spy = vi.spyOn(toast, kind).mockImplementation((message) => {
-        raised.push([kind, message]);
-        return kind;
-      });
-      onTestFinished(() => spy.mockRestore());
-    }
-    return () => raised;
-  }
 
   /** The worker and the thread run on another live host, whose list can't be read back. */
   function unreadableOwners(): void {
@@ -435,37 +437,53 @@ describe("<ArchiveBotDialog /> toast for what another host archived", () => {
     chatHosts.set(THREAD_ID, OFFLINE.hostId);
   }
 
-  it("tells a failed refresh and an offline computer in one toast", async () => {
-    unreadableOwners();
-    requestedOwners.set(BOT_ID, OTHER_OFFLINE.hostId);
-    const toasts = watchToasts();
-    mountDialog([]);
+  const lostReply = {
+    code: "RPC_ERROR",
+    message: "answer lost",
+    requestId: "list",
+    method: "epic.listChatRecords",
+    fatalDetails: null,
+  } as const;
 
-    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await waitFor(() => expect(onArchived).toHaveBeenCalledOnce());
+  it.each([
+    { name: "the list was refused", failure: new Error("refused") },
+    {
+      name: "the reply was lost",
+      failure: new HostTransportFailureError(lostReply),
+    },
+  ])(
+    "tells the archive, a failed refresh and an offline computer in one toast when $name",
+    async ({ failure }) => {
+      unreadableOwners();
+      listFailure = failure;
+      requestedOwners.set(BOT_ID, OTHER_OFFLINE.hostId);
+      mountDialog([]);
 
-    expect(toasts()).toEqual([
-      [
-        "error",
-        "Archived Release helper, but couldn't refresh its status. Mock In-Process Host will finish when it is back",
-      ],
-    ]);
-  });
+      fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+      await waitFor(() => expect(onArchived).toHaveBeenCalledOnce());
 
-  it("still tells a failed refresh once when the bot itself could not be archived", async () => {
+      expect(shownToasts()).toEqual([
+        [
+          "success",
+          "Archived Release helper. Mock In-Process Host will finish when it is back",
+          "Couldn't refresh its status.",
+        ],
+      ]);
+    },
+  );
+
+  it("tells a failed refresh in the dialog, beside the one toast for the bot's own failure", async () => {
     unreadableOwners();
     refusedChats.add(BOT_ID);
-    const toasts = watchToasts();
     mountDialog([]);
 
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await screen.findByTestId("archive-bot-failed");
 
-    const refreshes = toasts().filter(([, message]) =>
-      String(message).includes("refresh"),
+    expect((await screen.findByTestId("archive-bot-failed")).textContent).toBe(
+      "Couldn't archive Release helper. Couldn't refresh the status of the agents that were archived. Release helper stays. Try again.",
     );
-    expect(refreshes).toEqual([
-      ["error", "Agents updated, but couldn't refresh their status."],
+    expect(shownToasts()).toEqual([
+      ["error", "Couldn't archive agent.", undefined],
     ]);
     expect(onArchived).not.toHaveBeenCalled();
   });

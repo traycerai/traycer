@@ -1089,7 +1089,7 @@ function useEpicArchiveChatMutation(
         "Agent updated, but couldn't refresh its status.",
       );
     } else if (!isSilentHostError(error)) {
-      notices.refreshErrors.push(error);
+      notices.refreshFailed = true;
     }
   };
   // A post-write read of the archive bit the owner actually committed.

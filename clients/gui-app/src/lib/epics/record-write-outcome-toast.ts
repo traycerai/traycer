@@ -1,8 +1,6 @@
 import { toast } from "sonner";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   isLeaseServing,
   readSelectionFleetSnapshot,
@@ -48,8 +46,8 @@ export function recordOwnerHostLabel(
 export interface ArchiveNotices {
   /** The owners whose archive another host wrote for them. */
   readonly requestedOwnerHostIds: string[];
-  /** Why a record that was archived could not be read back. */
-  readonly refreshErrors: HostRpcError[];
+  /** Whether a record that was archived could not be read back. */
+  refreshFailed: boolean;
 }
 
 /**
@@ -133,21 +131,16 @@ export function toastArchiveNotices(args: {
   readonly notices: ArchiveNotices;
   readonly binding: RecordOwnerDirectory;
 }): void {
-  const { requestedOwnerHostIds, refreshErrors } = args.notices;
-  const awaited = awaitedOwnerHostLabels(args.binding, requestedOwnerHostIds);
-  if (refreshErrors.length > 0) {
-    toastFromHostError(
-      refreshErrors[0],
-      archiveMessage(
-        `Archived ${args.name}, but couldn't refresh its status`,
-        awaited,
-      ),
-    );
-    return;
-  }
-  if (requestedOwnerHostIds.length === 0) return;
-  toast.success(archiveMessage(`Archived ${args.name}`, awaited), {
+  const { requestedOwnerHostIds, refreshFailed } = args.notices;
+  if (requestedOwnerHostIds.length === 0 && !refreshFailed) return;
+  const message = archiveMessage(
+    `Archived ${args.name}`,
+    awaitedOwnerHostLabels(args.binding, requestedOwnerHostIds),
+  );
+  toast.success(message, {
     id: `record-write-requested:archive:${args.gestureKey}`,
+    // Stated either way: Sonner merges an update into the toast under this id.
+    description: refreshFailed ? "Couldn't refresh its status." : undefined,
   });
 }
 

@@ -24,7 +24,6 @@ import {
   toastArchiveNotices,
   type ArchiveNotices,
 } from "@/lib/epics/record-write-outcome-toast";
-import { toastFromHostError } from "@/lib/host-error-toast";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
   getEpicAgentActivity,
@@ -130,7 +129,7 @@ export function ArchiveBotDialog(props: {
     const archived = new Set<GroupEntry>();
     const notices: ArchiveNotices = {
       requestedOwnerHostIds: [],
-      refreshErrors: [],
+      refreshFailed: false,
     };
     const archiveStep = async (
       entries: ReadonlyArray<GroupEntry>,
@@ -154,16 +153,14 @@ export function ArchiveBotDialog(props: {
       }
       return failures;
     };
-    const stoppedAt = (what: string): ArchiveBotResult => {
-      // What went before this step is archived, though the bot is not.
-      if (notices.refreshErrors.length > 0) {
-        toastFromHostError(
-          notices.refreshErrors[0],
-          "Agents updated, but couldn't refresh their status.",
-        );
-      }
-      return failed(what, botName);
-    };
+    // The failed write has its toast, so a failed refresh is told in here.
+    const stoppedAt = (what: string): ArchiveBotResult =>
+      failed(
+        notices.refreshFailed
+          ? `${what} Couldn't refresh the status of the agents that were archived.`
+          : what,
+        botName,
+      );
     try {
       const agentFailures = await archiveStep(agents);
       if (agentFailures > 0) {
