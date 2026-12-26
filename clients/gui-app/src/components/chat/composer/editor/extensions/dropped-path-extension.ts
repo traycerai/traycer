@@ -1,6 +1,8 @@
 import { Extension, type Editor } from "@tiptap/core";
-import type { MarkType, Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
+import { Transform, type Mapping } from "@tiptap/pm/transform";
+import type { EditorView } from "@tiptap/pm/view";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   DROPPED_PATH_ATTR,
@@ -8,17 +10,27 @@ import {
   droppedPathSchema,
   type DroppedPath,
 } from "@traycer/protocol/common/dropped-path";
+import { isJsonContent } from "@/lib/editor/prosemirror-json";
 
 const DROPPED_PATH_HTML_ATTR = "data-dropped-path";
 const COMPOSITION_META = "composition";
 
 /**
+ * The runs of code whose recorded file no longer holds, still in the document
+ * because a word is being composed. Set as a transaction's meta, it has them
+ * cleared.
+ */
+const staleRunsKey = new PluginKey<ReadonlyArray<CodeRun>>("droppedPath");
+
+/**
  * Lets the composer's inline code keep which file a dropped path names
  * (`droppedPath`), for the agent's text alone: nothing drawn changes. Copying
- * the code carries it to where it is pasted, as a mention's attributes are.
+ * the whole path carries it to where it is pasted, as a mention's attributes
+ * are.
  *
- * It goes as soon as the code no longer reads exactly as the drop inserted it:
- * an edited, partly copied or joined path is another path.
+ * It goes for good as soon as the code no longer reads exactly as the drop
+ * inserted it: an edited, partly copied or joined path is another path. Only
+ * undoing that edit brings it back.
  */
 export const DroppedPathExtension = Extension.create({
   name: "droppedPath",
@@ -44,32 +56,53 @@ export const DroppedPathExtension = Extension.create({
   },
   addProseMirrorPlugins() {
     return [
-      new Plugin({
-        key: new PluginKey("droppedPath"),
+      new Plugin<ReadonlyArray<CodeRun>>({
+        key: staleRunsKey,
+        state: {
+          init: (_config, state) => staleRuns(state.doc, []),
+          apply: (tr, stale) =>
+            tr.docChanged
+              ? staleRuns(tr.doc, mappedRanges(stale, tr.mapping))
+              : stale,
+        },
+        // Redrawing the code would break an input method mid-word, so a
+        // composed edit waits for its composition to end. Until then the saved
+        // document and the clipboard leave the file out on their own.
         appendTransaction: (transactions, _oldState, newState) => {
-          // Redrawing the code would break an input method mid-word. The saved
-          // document leaves the file out all the same (`composerDocumentJson`).
-          if (
-            !transactions.some(
-              (transaction) =>
-                transaction.docChanged &&
-                transaction.getMeta(COMPOSITION_META) === undefined,
-            )
-          ) {
-            return null;
-          }
-          const { code } = newState.schema.marks;
-          const stale = codeRuns(newState.doc, code).filter(isStale);
-          if (stale.length === 0) return null;
-          return stale.reduce(
-            (tr, run) => tr.addMark(run.from, runEnd(run), code.create()),
-            newState.tr,
+          const stale = staleRunsKey.getState(newState) ?? [];
+          const settled = transactions.some(
+            (transaction) =>
+              transaction.getMeta(staleRunsKey) !== undefined ||
+              (transaction.docChanged &&
+                transaction.getMeta(COMPOSITION_META) === undefined),
           );
+          return settled && stale.length > 0
+            ? withoutDroppedPaths(newState.tr, stale)
+            : null;
+        },
+        props: {
+          transformCopied: (slice, view) => copiedSlice(slice, view.state),
+          handleDOMEvents: {
+            compositionend: (view) => {
+              clearStaleRunsAfterComposition(view);
+              return false;
+            },
+          },
         },
       }),
     ];
   },
 });
+
+/** On the next task: some keyboards deliver the word after `compositionend`. */
+function clearStaleRunsAfterComposition(view: EditorView): void {
+  window.setTimeout(() => {
+    if (view.isDestroyed || view.composing) return;
+    const stale = staleRunsKey.getState(view.state) ?? [];
+    if (stale.length === 0) return;
+    view.dispatch(view.state.tr.setMeta(staleRunsKey, stale));
+  }, 0);
+}
 
 function droppedPathFromHtml(value: string | null): DroppedPath | null {
   if (value === null) return null;
@@ -81,45 +114,101 @@ function droppedPathFromHtml(value: string | null): DroppedPath | null {
   }
 }
 
-interface CodeRun {
+interface Range {
   readonly from: number;
-  readonly pieces: { readonly text: string; readonly droppedPath: unknown }[];
+  readonly to: number;
+}
+
+interface CodeRun extends Range {
+  readonly pieces: ReadonlyArray<{
+    readonly text: string;
+    readonly droppedPath: unknown;
+  }>;
 }
 
 /** Every run of inline code in `doc`: code text nodes in a row. */
-function codeRuns(doc: ProseMirrorNode, code: MarkType): CodeRun[] {
+function codeRuns(doc: ProseMirrorNode): CodeRun[] {
+  const { code } = doc.type.schema.marks;
   const runs: CodeRun[] = [];
   doc.descendants((block, blockPos) => {
     if (!block.isTextblock) return true;
-    let open = false;
     block.forEach((child, offset) => {
       const mark = code.isInSet(child.marks);
-      if (mark === undefined || child.text === undefined) {
-        open = false;
+      if (mark === undefined || child.text === undefined) return;
+      const from = blockPos + 1 + offset;
+      const to = from + child.nodeSize;
+      const droppedPath: unknown = mark.attrs[DROPPED_PATH_ATTR];
+      const piece = { text: child.text, droppedPath };
+      const previous = runs.at(-1);
+      if (previous?.to !== from) {
+        runs.push({ from, to, pieces: [piece] });
         return;
       }
-      if (!open) runs.push({ from: blockPos + 1 + offset, pieces: [] });
-      open = true;
-      runs[runs.length - 1].pieces.push({
-        text: child.text,
-        droppedPath: mark.attrs[DROPPED_PATH_ATTR],
-      });
+      runs[runs.length - 1] = {
+        from: previous.from,
+        to,
+        pieces: [...previous.pieces, piece],
+      };
     });
     return false;
   });
   return runs;
 }
 
-/** Whether `run` records a dropped file under text that does not name it. */
-function isStale(run: CodeRun): boolean {
-  return (
-    run.pieces.some((piece) => piece.droppedPath !== null) &&
-    droppedPathOfCodeRun(run.pieces) === null
+function recordsDroppedPath(run: CodeRun): boolean {
+  return run.pieces.some((piece) => piece.droppedPath !== null);
+}
+
+/**
+ * The runs of `doc` that record a dropped file and do not name it: their text
+ * is not what the drop inserted, or was not at some point (`edited`).
+ */
+function staleRuns(
+  doc: ProseMirrorNode,
+  edited: ReadonlyArray<Range>,
+): CodeRun[] {
+  return codeRuns(doc).filter(
+    (run) =>
+      recordsDroppedPath(run) &&
+      (droppedPathOfCodeRun(run.pieces) === null ||
+        edited.some(({ from, to }) => from < run.to && run.from < to)),
   );
 }
 
-function runEnd(run: CodeRun): number {
-  return run.pieces.reduce((end, piece) => end + piece.text.length, run.from);
+function mappedRanges(ranges: ReadonlyArray<Range>, mapping: Mapping): Range[] {
+  return ranges.map(({ from, to }) => ({
+    from: mapping.map(from, 1),
+    to: mapping.map(to, -1),
+  }));
+}
+
+/** Makes `runs` the same code with no file recorded. */
+function withoutDroppedPaths<T extends Transform>(
+  transform: T,
+  runs: ReadonlyArray<CodeRun>,
+): T {
+  const { code } = transform.doc.type.schema.marks;
+  runs.forEach(({ from, to }) => transform.addMark(from, to, code.create()));
+  return transform;
+}
+
+/**
+ * What a copy, a cut or a drag takes out of the editor. Its HTML is there for
+ * any app to read, so only a whole path that still names its file keeps it,
+ * and none does while an edited one waits to be cleared.
+ */
+function copiedSlice(slice: Slice, state: EditorState): Slice {
+  const waiting = staleRunsKey.getState(state) ?? [];
+  const copied = new Transform(
+    state.schema.topNodeType.create(null, slice.content),
+  );
+  const stale =
+    waiting.length > 0
+      ? codeRuns(copied.doc).filter(recordsDroppedPath)
+      : staleRuns(copied.doc, []);
+  if (stale.length === 0) return slice;
+  const { content } = withoutDroppedPaths(copied, stale).doc;
+  return new Slice(content, slice.openStart, slice.openEnd);
 }
 
 /**
@@ -128,23 +217,27 @@ function runEnd(run: CodeRun): number {
  * all other code would carry an empty one: it is saved as the bare mark.
  */
 export function composerDocumentJson(editor: Editor): JsonContent {
-  return withoutStaleDroppedPaths(editor.getJSON());
+  const { state } = editor;
+  const stale = staleRunsKey.getState(state) ?? [];
+  const cleared: unknown =
+    stale.length === 0
+      ? null
+      : withoutDroppedPaths(state.tr, stale).doc.toJSON();
+  return withBareCode(isJsonContent(cleared, 0) ? cleared : editor.getJSON());
 }
 
-function withoutStaleDroppedPaths(node: JsonContent): JsonContent {
-  const { content, marks, text } = node;
+function withBareCode(node: JsonContent): JsonContent {
+  const { content, marks } = node;
   if (content !== undefined) {
-    return { ...node, content: content.map(withoutStaleDroppedPaths) };
+    return { ...node, content: content.map(withBareCode) };
   }
-  if (marks === undefined || text === undefined) return node;
+  if (marks === undefined) return node;
   return {
     ...node,
-    marks: marks.map((mark) => {
-      const droppedPath = mark.attrs?.[DROPPED_PATH_ATTR];
-      return mark.type !== "code" ||
-        droppedPathOfCodeRun([{ text, droppedPath }]) !== null
-        ? mark
-        : { type: mark.type };
-    }),
+    marks: marks.map((mark) =>
+      mark.type === "code" && mark.attrs?.[DROPPED_PATH_ATTR] === null
+        ? { type: mark.type }
+        : mark,
+    ),
   };
 }

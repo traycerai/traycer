@@ -8,10 +8,8 @@ export const DROPPED_PATH_RECORD: DroppedPath = {
   text: "data/orders.csv",
 };
 
-export function droppedPathDocument(
-  record: DroppedPath,
-  text: string,
-): JsonContent {
+/** Keeps its exact type, so that a test can take the path's node from it. */
+export function droppedPathDocument(record: DroppedPath, text: string) {
   return {
     type: "doc",
     content: [
@@ -28,6 +26,27 @@ export function droppedPathDocument(
               },
             ],
           },
+        ],
+      },
+    ],
+  } satisfies JsonContent;
+}
+
+/** `abc` as inline code, a plain space, then the dropped path. */
+export function droppedPathAfterCode(): JsonContent {
+  const [path] = droppedPathDocument(
+    DROPPED_PATH_RECORD,
+    DROPPED_PATH_RECORD.text,
+  ).content;
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "text", text: "abc", marks: [{ type: "code" }] },
+          { type: "text", text: " " },
+          ...path.content,
         ],
       },
     ],

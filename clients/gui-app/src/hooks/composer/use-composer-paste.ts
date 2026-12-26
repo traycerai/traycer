@@ -2090,7 +2090,10 @@ export function insertImageAttachmentsCommand(
   }
 }
 
-function pathSpansContent(paths: ReadonlyArray<InsertedPath>): Array<{
+function pathSpansContent(
+  paths: ReadonlyArray<InsertedPath>,
+  afterCode: boolean,
+): Array<{
   readonly type: string;
   readonly text: string;
   readonly marks?: ReadonlyArray<{
@@ -2101,7 +2104,9 @@ function pathSpansContent(paths: ReadonlyArray<InsertedPath>): Array<{
   const content = paths.flatMap(({ text, droppedPath }, index) => {
     const attrs = { [DROPPED_PATH_ATTR]: droppedPath };
     const span = { type: "text", text, marks: [{ type: "code", attrs }] };
-    return index === 0 ? [span] : [{ type: "text", text: " " }, span];
+    return index === 0 && !afterCode
+      ? [span]
+      : [{ type: "text", text: " " }, span];
   });
   content.push({ type: "text", text: " " });
   return content;
@@ -2116,6 +2121,8 @@ export interface InsertPathSpansCommandInput {
  * Inserts resolved paths in one history group at a mapped caret position.
  * Each path is its own inline-code span, separated by plain spaces, followed
  * by a plain trailing space so continued typing resumes outside the code mark.
+ * Right after other inline code a plain space goes first too: joined to that
+ * code, the path would read as part of it.
  */
 export function insertPathSpansCommand(
   editor: Editor,
@@ -2123,6 +2130,8 @@ export function insertPathSpansCommand(
 ): void {
   const { paths, position } = input;
   if (paths.length === 0) return;
+  const { nodeBefore } = editor.state.doc.resolve(position);
+  const afterCode = nodeBefore?.marks.some(({ type }) => type.name === "code");
   let chain = editor
     .chain()
     .command(({ tr }) => {
@@ -2130,7 +2139,9 @@ export function insertPathSpansCommand(
       return true;
     })
     .setTextSelection(position);
-  chain = chain.insertContent(pathSpansContent(paths)).unsetMark("code");
+  chain = chain
+    .insertContent(pathSpansContent(paths, afterCode ?? false))
+    .unsetMark("code");
   chain.run();
   editor.view.dispatch(closeHistory(editor.state.tr));
 }

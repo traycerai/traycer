@@ -205,6 +205,90 @@ describe("composer path paste/drop integration (real editor)", () => {
     );
   });
 
+  it.each([
+    { name: "after inline code", marks: [{ type: "code" }], gap: " " },
+    { name: "after plain text", marks: [], gap: "" },
+  ])(
+    "keeps a path dropped right $name apart from code alone",
+    async ({ marks, gap }) => {
+      setLocalHostBinding("H1", "Ava's Mac");
+      const handleRef = await mountedHandle(
+        makeFileDrops({
+          resolveDroppedFilePaths: () =>
+            Promise.resolve(["/repo/data/orders.csv"]),
+          copyDroppedFilePaths: (paths) => Promise.resolve([...paths]),
+        }),
+        {
+          mentionRoots: ["/repo"],
+          initialContent: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "abc", marks }],
+              },
+            ],
+          },
+          initialSelection: { from: 4, to: 4 },
+        },
+      );
+
+      fireEvent.drop(screen.getByTestId("composer-editor"), {
+        dataTransfer: makeFileTransfer([
+          new File(["csv"], "orders.csv", { type: "text/csv" }),
+        ]),
+      });
+      await flushMicrotasks();
+
+      const runs = handleRef.current?.getJSON().content?.[0]?.content ?? [];
+      expect(runs.map((run) => run.text).join("")).toBe(
+        `abc${gap}data/orders.csv `,
+      );
+      expect(runs.find((run) => run.text === "data/orders.csv")?.marks).toEqual(
+        [
+          {
+            type: "code",
+            attrs: {
+              droppedPath: {
+                hostId: "H1",
+                hostName: "Ava's Mac",
+                path: "/repo/data/orders.csv",
+                text: "data/orders.csv",
+              },
+            },
+          },
+        ],
+      );
+    },
+  );
+
+  it("inserts a dropped path as plain text inside a code block", async () => {
+    const fileDrops = makeFileDrops({
+      resolveDroppedFilePaths: () => Promise.resolve(["/repo/data/orders.csv"]),
+      copyDroppedFilePaths: (paths) => Promise.resolve([...paths]),
+    });
+    const handleRef = await mountedHandle(fileDrops, {
+      initialContent: {
+        type: "doc",
+        content: [{ type: "codeBlock" }],
+      },
+      initialSelection: { from: 1, to: 1 },
+    });
+    const file = new File(["csv"], "orders.csv", { type: "text/csv" });
+
+    fireEvent.drop(screen.getByTestId("composer-editor"), {
+      dataTransfer: makeFileTransfer([file]),
+    });
+    await flushMicrotasks();
+
+    const document = handleRef.current?.getJSON();
+    expect(document?.content?.[0]).toMatchObject({
+      type: "codeBlock",
+      content: [{ type: "text", text: "data/orders.csv " }],
+    });
+    expect(JSON.stringify(document)).not.toContain("droppedPath");
+  });
+
   describe("native-only clipboard fallback", () => {
     it("inserts a native VS Code file path when the DOM clipboard is empty", async () => {
       const readNativeClipboardFilePaths = vi.fn(() =>

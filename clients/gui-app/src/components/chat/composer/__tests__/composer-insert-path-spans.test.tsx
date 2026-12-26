@@ -25,6 +25,7 @@ import {
   type ComposerPickerStore,
 } from "../picker/composer-picker-store";
 import {
+  droppedPathAfterCode,
   droppedPathDocument,
   DROPPED_PATH_RECORD,
 } from "./dropped-path-test-support";
@@ -275,6 +276,103 @@ describe("dropped-path editor mark lifecycle", () => {
       expect(
         composerDocumentJson(editor).content?.[0]?.content?.[0]?.marks,
       ).toEqual([{ type: "code" }]);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("does not save facts of a path that a composed edit joins to other code", () => {
+    const editor = new Editor({
+      extensions: [StarterKit, DroppedPathExtension],
+      content: droppedPathAfterCode(),
+    });
+    try {
+      editor.view.dispatch(
+        editor.state.tr.delete(4, 5).setMeta("composition", true),
+      );
+      expect(editor.getText()).toBe("abcdata/orders.csv");
+      expect(JSON.stringify(composerDocumentJson(editor))).not.toContain(
+        "droppedPath",
+      );
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("does not save facts again once a composed edit is taken back", () => {
+    const editor = new Editor({
+      extensions: [StarterKit, DroppedPathExtension],
+      content: droppedPathDocument(DROPPED_PATH_RECORD, "data/orders.csv"),
+    });
+    try {
+      editor.view.dispatch(
+        editor.state.tr.insertText("x", 6).setMeta("composition", true),
+      );
+      editor.view.dispatch(
+        editor.state.tr.delete(6, 7).setMeta("composition", true),
+      );
+      expect(editor.getText()).toBe("data/orders.csv");
+      expect(
+        composerDocumentJson(editor).content?.[0]?.content?.[0]?.marks,
+      ).toEqual([{ type: "code" }]);
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("clears an edited path's facts when the composition ends, and undo restores them", async () => {
+    const secondRecord = {
+      ...DROPPED_PATH_RECORD,
+      path: "/repo/notes.txt",
+      text: "notes.txt",
+    };
+    const [first] = droppedPathDocument(
+      DROPPED_PATH_RECORD,
+      "data/orders.csv",
+    ).content;
+    const [second] = droppedPathDocument(secondRecord, "notes.txt").content;
+    const editor = new Editor({
+      extensions: [StarterKit, DroppedPathExtension],
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              ...first.content,
+              { type: "text", text: " " },
+              ...second.content,
+            ],
+          },
+        ],
+      },
+    });
+    try {
+      fireEvent.compositionStart(editor.view.dom);
+      editor.view.dispatch(
+        editor.state.tr.insertText("x", 6).setMeta("composition", true),
+      );
+      fireEvent.compositionEnd(editor.view.dom);
+      await waitFor(() => {
+        const nodes: JsonContent[] = editor.getJSON().content[0]?.content ?? [];
+        expect(
+          nodes.find((node) => node.text === "data/xorders.csv")?.marks,
+        ).toEqual([{ type: "code", attrs: { droppedPath: null } }]);
+        expect(nodes.find((node) => node.text === "notes.txt")?.marks).toEqual([
+          { type: "code", attrs: { droppedPath: secondRecord } },
+        ]);
+      });
+      expect(editor.commands.undo()).toBe(true);
+      expect(editor.getText()).toBe("data/orders.csv notes.txt");
+      const saved = composerDocumentJson(editor).content?.[0]?.content ?? [];
+      expect(
+        saved.find((node) => node.text === "data/orders.csv")?.marks,
+      ).toEqual([
+        { type: "code", attrs: { droppedPath: DROPPED_PATH_RECORD } },
+      ]);
+      expect(saved.find((node) => node.text === "notes.txt")?.marks).toEqual([
+        { type: "code", attrs: { droppedPath: secondRecord } },
+      ]);
     } finally {
       editor.destroy();
     }
