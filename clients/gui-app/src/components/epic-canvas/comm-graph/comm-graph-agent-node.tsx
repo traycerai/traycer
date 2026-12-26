@@ -61,6 +61,8 @@ export interface CommGraphLocalAgentNodeData extends Record<string, unknown> {
   readonly agentId: string;
   readonly kind: CommGraphAgentKind;
   readonly name: string;
+  /** A worker by its card alone: no record says so to the icon's renderer. */
+  readonly isCardWorker: boolean;
   readonly archived: boolean;
   readonly hostStatus: CommGraphNodeHostStatus;
   readonly activityTier: AgentActivityTier | null;
@@ -202,6 +204,22 @@ function CommGraphLocalAgentNode(props: {
     hoverHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
   const hoverOwnerKind = useEpicNodeOwnerKind(data.agentId);
+  const iconNode = {
+    id: data.agentId,
+    instanceId: data.agentId,
+    type: data.kind,
+    name: data.name,
+    hostId: "",
+  };
+  const workerIcon = (
+    <EpicNodeTabIcon
+      node={iconNode}
+      epicId={data.epicId}
+      variant="live"
+      className="size-3.5 shrink-0"
+      defaultIcon={<WorkerMark className="size-3.5" />}
+    />
+  );
   const button = (
     <button
       key={data.searchHighlightNonce}
@@ -249,35 +267,19 @@ function CommGraphLocalAgentNode(props: {
           }}
           mascotSize={14}
           thread={null}
-          worker={
-            <EpicNodeTabIcon
-              node={{
-                id: data.agentId,
-                instanceId: data.agentId,
-                type: data.kind,
-                name: data.name,
-                hostId: "",
-              }}
-              epicId={data.epicId}
-              variant="live"
-              className="size-3.5 shrink-0"
-              defaultIcon={<WorkerMark className="size-3.5" />}
-            />
-          }
+          worker={workerIcon}
           fallback={
-            <EpicNodeTabIcon
-              node={{
-                id: data.agentId,
-                instanceId: data.agentId,
-                type: data.kind,
-                name: data.name,
-                hostId: "",
-              }}
-              epicId={data.epicId}
-              variant="live"
-              className="size-3.5 shrink-0"
-              defaultIcon={undefined}
-            />
+            data.isCardWorker ? (
+              workerIcon
+            ) : (
+              <EpicNodeTabIcon
+                node={iconNode}
+                epicId={data.epicId}
+                variant="live"
+                className="size-3.5 shrink-0"
+                defaultIcon={undefined}
+              />
+            )
           }
         />
         <span className="min-w-0 flex-1 truncate font-medium">{data.name}</span>

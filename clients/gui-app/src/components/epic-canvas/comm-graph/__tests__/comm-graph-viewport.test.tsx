@@ -53,8 +53,10 @@ import {
   COMM_GRAPH_NODE_HEIGHT,
   COMM_GRAPH_NODE_WIDTH,
 } from "@/lib/comm-graph/comm-graph-layout";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphForeignEndAmong,
   commGraphPairId,
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
@@ -135,6 +137,10 @@ function graphCanvas(
       agents={graph.agents}
       agentIds={graph.agentIds}
       events={graph.events}
+      foreignEndOf={commGraphForeignEndAmong(
+        new Set(graph.epicAgents.map((agent) => agent.id)),
+      )}
+      held={heldFeedOf({})}
       placedEvents={graph.placedEvents}
       asOfEvents={graph.asOfEvents}
       hosts={[]}
@@ -486,6 +492,7 @@ const CROSS_TASK_MESSAGE: CommGraphEvent = {
 const FOREIGN_NODE_ID = commGraphPeerTaskStubs(
   [CROSS_TASK_MESSAGE],
   new Set(["a"]),
+  commGraphForeignEndAmong(new Set(["a"])),
 )[0].nodeId;
 
 /** The graph with the cursor after `events` and `placedEvents` in reach. */
@@ -813,6 +820,10 @@ describe("CommGraphCanvas panels past the picture", () => {
             agents={next.agents}
             agentIds={next.agentIds}
             events={next.events}
+            foreignEndOf={commGraphForeignEndAmong(
+              new Set(next.epicAgents.map((agent) => agent.id)),
+            )}
+            held={heldFeedOf({})}
             placedEvents={next.placedEvents}
             asOfEvents={next.asOfEvents}
             hosts={[]}

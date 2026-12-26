@@ -39,7 +39,10 @@ import { officeBenchOverride } from "@/components/epic-canvas/comm-graph/office/
 import { OfficeViewPicker } from "@/components/epic-canvas/comm-graph/office/office-view-picker";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
-import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  useCommGraphAgents,
+  useCommGraphKnownAgents,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -285,24 +288,21 @@ function EmptyCommGraph(props: {
 export function CommGraphTile(props: CommGraphTileProps) {
   const { node, viewTabId } = props;
   // Only the office draws a model; the node graph asks no host for one.
-  const {
-    nodes: ownAgents,
-    hostIds,
-    workerIds,
-  } = useCommGraphAgents(node.view.mode === "office");
+  const listed = useCommGraphAgents(node.view.mode === "office");
+  // The Epic SESSION's host - the machine this epic tab rides. NOT
+  // `useTabHostId()`: this tile's own binding is the inert placeholder.
+  const tabHostId = useEpicSessionHostId();
+  const held = useCommGraphHeldFeed(node.epicId, listed.hostIds, tabHostId);
+  const known = useCommGraphKnownAgents(listed, held);
   // THE DEV BENCH, substituted as far upstream as there is: everything below -
   // the timeline projection, the visible set, the partition, the plan - runs on
   // whatever this is, so a benched office is the office. `null` in production,
   // where the whole thing folds away. The SUBSCRIPTIONS stay on the real epic's
   // hosts: a synthetic agent's host is a label, not a machine to dial.
-  const epicAgents = officeBenchOverride() ?? ownAgents;
-  // The Epic SESSION's host - the machine this epic tab rides. NOT
-  // `useTabHostId()`: this tile's own binding is the inert placeholder.
-  const tabHostId = useEpicSessionHostId();
-  const held = useCommGraphHeldFeed(node.epicId, hostIds, tabHostId);
+  const epicAgents = officeBenchOverride() ?? known.nodes;
   const projection = useCommGraphTimelineProjection(node.epicId, held, {
     nodes: epicAgents,
-    namedOnlyIds: workerIds,
+    namedOnlyIds: known.namedOnlyIds,
   });
   const updateView = useEpicCanvasStore((s) => s.updateCommGraphTileViewInTab);
   const updateCamera = useEpicCanvasStore(
@@ -570,6 +570,8 @@ export function CommGraphTile(props: CommGraphTileProps) {
     events: projection.drawnEvents,
     placedEvents: projection.placedEvents,
     asOfEvents: projection.asOfEvents,
+    foreignEndOf: known.foreignEndOf,
+    held,
     hosts: held.hosts,
     initialHistoryCaughtUp: feedSettled,
     playing: projection.playing,

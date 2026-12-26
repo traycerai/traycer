@@ -166,6 +166,8 @@ import {
 } from "@/lib/comm-graph/office/office-lod";
 import { NAME_TAG_LINE_HEIGHT } from "@/components/epic-canvas/comm-graph/office/office-name-tags";
 import { OFFICE_LABEL_HALO_PX } from "@/components/epic-canvas/comm-graph/office/office-label-space";
+import { commGraphForeignEndAmong } from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 
 const OFFICE_VIEW: CommGraphTileViewState = {
   x: 0,
@@ -342,6 +344,8 @@ function officeElement(
       asOfEvents={options.events}
       agentIds={visibleIds}
       events={options.events}
+      foreignEndOf={commGraphForeignEndAmong(visibleIds)}
+      held={heldFeedOf({})}
       hosts={[]}
       initialHistoryCaughtUp={false}
       playing={options.playing ?? false}
@@ -870,6 +874,48 @@ describe("CommGraphOfficeCanvas", () => {
     expect(
       screen.getByTestId("comm-graph-detail-host-1-5-sender").textContent,
     ).toBe("Lookalike");
+  });
+
+  it("tells an agent's panel how far the feed reaches and which end is in another task", () => {
+    // Both ids are agents here, so only the told answer finds the foreign end.
+    const events: ReadonlyArray<CommGraphEvent> = [
+      {
+        ...REQUEST_EVENT,
+        id: 7,
+        senderAgentId: REVIEWER.id,
+        receiverAgentId: ORCHESTRATOR.id,
+        peerEpicId: "epic-peer-123456789",
+      },
+    ];
+    render(
+      withQueryClient(
+        officeElement(
+          new Set([ORCHESTRATOR.id, REVIEWER.id]),
+          { ...STATIC_OFFICE, events },
+          {
+            foreignEndOf: () => "sender",
+            held: heldFeedOf({ older: "more" }),
+          },
+        ),
+      ),
+    );
+
+    fireEvent.click(
+      screen.getByTestId(`comm-graph-office-agent-${ORCHESTRATOR.id}`),
+    );
+
+    expect(
+      screen.getByTestId("comm-graph-agent-panel-older-note").textContent,
+    ).toBe("Earlier messages are not loaded");
+    expect(
+      screen.getByTestId("comm-graph-detail-row-host-1-7").textContent,
+    ).toContain("Task epic-pee");
+    expect(
+      screen.getByTestId("comm-graph-detail-host-1-7-receiver"),
+    ).toBeDefined();
+    expect(
+      screen.queryByTestId("comm-graph-detail-host-1-7-sender"),
+    ).toBeNull();
   });
 
   it("closes the detail panel when its agent drops out of the as-of visible set", () => {
@@ -4842,6 +4888,8 @@ function officeElementWithView(
       agents={agents}
       agentIds={visibleIds}
       events={[]}
+      foreignEndOf={commGraphForeignEndAmong(visibleIds)}
+      held={heldFeedOf({})}
       epicAgents={agents}
       placedEvents={[]}
       asOfEvents={[]}

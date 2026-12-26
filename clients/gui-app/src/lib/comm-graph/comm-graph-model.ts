@@ -11,6 +11,7 @@
  * only has to pass a prefix (`events.filter(e => e.timestamp <= t)`) to get the
  * graph as of `t`; nothing here reads "now".
  */
+import type { ChatKind } from "@traycer/protocol/host/bot/schemas";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import type {
   CommGraphEvent,
@@ -66,6 +67,11 @@ export interface CommGraphAgentNode {
    */
   readonly archivedAt: number | null;
   readonly createdAt: number;
+  /**
+   * What its card says it is, `null` when the card does not say. Absent on an
+   * agent the app holds a record of: the record says it, wherever it is drawn.
+   */
+  readonly cardKind?: ChatKind | null;
 }
 
 /**
@@ -337,15 +343,20 @@ export function aggregateCommGraphNodeEdges(
   events: ReadonlyArray<CommGraphEvent>,
   epicAgentIds: ReadonlySet<string>,
   nodeIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlyArray<CommGraphAggregatedEdge> {
-  return aggregateEdges(events, nodeIds, nodeEndsOf(epicAgentIds));
+  return aggregateEdges(
+    events,
+    nodeIds,
+    nodeEndsOf(epicAgentIds, foreignEndOf),
+  );
 }
 
 /** Reads the graph nodes a row runs between, `null` for an unknown agent. */
 function nodeEndsOf(
   epicAgentIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): (event: CommGraphEvent) => CommGraphEventEnds {
-  const foreignEndOf = commGraphForeignEndAmong(epicAgentIds);
   // Made once per agent, not per row: a play step folds every row again.
   const nodeIdByAgentId = new Map<string | null, string>();
   for (const agentId of epicAgentIds) {
@@ -382,8 +393,9 @@ export function commGraphNodePairRows(
   events: ReadonlyArray<CommGraphEvent>,
   epicAgentIds: ReadonlySet<string>,
   pairId: string,
+  foreignEndOf: CommGraphForeignEndOf,
 ): CommGraphPairRows | null {
-  return pairRows(events, pairId, nodeEndsOf(epicAgentIds));
+  return pairRows(events, pairId, nodeEndsOf(epicAgentIds, foreignEndOf));
 }
 
 function pairRows(
@@ -453,19 +465,25 @@ function aggregateEdges(
 }
 
 /**
- * The stand-in of every foreign endpoint in `events`, in the order of their
- * ids: which message came first changes as rows come and go, and must not
- * reorder the same stand-ins.
+ * The stand-in of every foreign endpoint in `events` that one of this task's
+ * agents talks to: without that agent it would stand there with no line. In the
+ * order of their ids: which message came first changes as rows come and go, and
+ * must not reorder the same stand-ins.
  */
 export function commGraphPeerTaskStubs(
   events: ReadonlyArray<CommGraphEvent>,
   epicAgentIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlyArray<CommGraphPeerTaskStub> {
-  const foreignEndOf = commGraphForeignEndAmong(epicAgentIds);
   const byNodeId = new Map<string, CommGraphPeerTaskStub>();
   for (const event of events) {
-    const stub = peerTaskStub(event, foreignEndOf(event));
-    if (stub !== null) byNodeId.set(stub.nodeId, stub);
+    const foreignEnd = foreignEndOf(event);
+    const stub = peerTaskStub(event, foreignEnd);
+    if (stub === null) continue;
+    const localAgentId =
+      foreignEnd === "sender" ? event.receiverAgentId : event.senderAgentId;
+    if (localAgentId === null || !epicAgentIds.has(localAgentId)) continue;
+    byNodeId.set(stub.nodeId, stub);
   }
   return Array.from(byNodeId.values()).sort((left, right) =>
     left.nodeId < right.nodeId ? -1 : 1,

@@ -41,7 +41,17 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  useCommGraphAgents,
+  useCommGraphKnownAgents,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import type { StretchChat } from "@/lib/comm-graph/held-stretch";
+import {
+  commGraphMessageOf,
+  heldChatsOf,
+  stretchCardOf,
+} from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
 import {
   createEpicSessionTestHarness,
@@ -197,3 +207,146 @@ describe("useCommGraphAgents workers", () => {
     });
   });
 });
+
+/** A card of a chat in this task, on the listed chats' computer. */
+function cardIn(chatId: string, kind: "agent" | "bot" | "thread" | null) {
+  return stretchCardOf({ chatId, taskId: EPIC_ID, kind, title: "Carded" });
+}
+
+/** A held feed with one message from each of `entries` to the orchestrator. */
+function heldNaming(
+  entries: ReadonlyArray<StretchChat>,
+): Pick<CommGraphHeldFeed, "chatOf" | "endOf" | "events"> {
+  return {
+    ...heldChatsOf(entries),
+    events: entries.map((entry, index) =>
+      commGraphMessageOf({
+        id: index + 1,
+        senderAgentId: entry.chatId,
+        receiverAgentId: ORCHESTRATOR_CHAT_ID,
+      }),
+    ),
+  };
+}
+
+async function renderKnownAgents(
+  held: Pick<CommGraphHeldFeed, "chatOf" | "endOf" | "events">,
+) {
+  const rendered = renderHook(
+    (feed: Pick<CommGraphHeldFeed, "chatOf" | "endOf" | "events">) =>
+      useCommGraphKnownAgents(useCommGraphAgents(false), feed),
+    { wrapper, initialProps: held },
+  );
+  await waitFor(() => {
+    expect(rendered.result.current.nodes.map((node) => node.name)).toContain(
+      "Orchestrator",
+    );
+  });
+  return rendered;
+}
+
+describe("useCommGraphKnownAgents", () => {
+  it("keeps the list's record over a card of the same chat", async () => {
+    const { result } = await renderKnownAgents(
+      heldNaming([cardIn(BARE_CHAT_ID, null)]),
+    );
+
+    expect(
+      result.current.nodes
+        .filter((node) => node.id === BARE_CHAT_ID)
+        .map((node) => node.name),
+    ).toEqual(["Fresh"]);
+  });
+
+  it("shows only while a message names it: every agent known by its card, a bot too, and of the listed ones the workers", async () => {
+    const { result } = await renderKnownAgents(
+      heldNaming([
+        cardIn("card-bot", "bot"),
+        cardIn("card-worker", "agent"),
+        cardIn(BARE_CHAT_ID, null),
+      ]),
+    );
+
+    expect([...result.current.namedOnlyIds].sort()).toEqual([
+      "card-bot",
+      "card-worker",
+      WORKER_CHAT_ID,
+    ]);
+  });
+
+  it("gives the same agents back while other messages bring the same cards", async () => {
+    const card = cardIn("card-bot", "bot");
+    const held = heldNaming([card]);
+    const { result, rerender } = await renderKnownAgents(held);
+    const { nodes, namedOnlyIds } = result.current;
+
+    rerender({
+      ...heldNaming([card]),
+      events: [
+        ...held.events,
+        commGraphMessageOf({
+          id: 2,
+          senderAgentId: card.chatId,
+          receiverAgentId: ORCHESTRATOR_CHAT_ID,
+        }),
+      ],
+    });
+
+    expect(result.current.nodes).toBe(nodes);
+    expect(result.current.namedOnlyIds).toBe(namedOnlyIds);
+  });
+
+  it("takes a card that has since learned what its chat is, naming the same agents", async () => {
+    const { result, rerender } = await renderKnownAgents(
+      heldNaming([cardIn("card-chat", null)]),
+    );
+
+    const { namedOnlyIds } = result.current;
+
+    rerender(heldNaming([cardIn("card-chat", "agent")]));
+
+    expect(
+      result.current.nodes.find((node) => node.id === "card-chat")?.cardKind,
+    ).toBe("agent");
+    expect(result.current.namedOnlyIds).toBe(namedOnlyIds);
+  });
+
+  it("puts a card's thread under the bot of the listed thread it is under", async () => {
+    const { result } = await renderKnownAgents(
+      heldNaming([
+        stretchCardOf({
+          chatId: "card-thread",
+          taskId: EPIC_ID,
+          kind: "thread",
+          parentChatId: BARE_CHAT_ID,
+        }),
+      ]),
+    );
+    const parentOfCard = () =>
+      result.current.nodes.find((node) => node.id === "card-thread")?.parentId;
+    expect(parentOfCard()).toBe(BARE_CHAT_ID);
+
+    act(() => {
+      setThreadOf(BARE_CHAT_ID, ORCHESTRATOR_CHAT_ID);
+    });
+
+    await waitFor(() => {
+      expect(parentOfCard()).toBe(ORCHESTRATOR_CHAT_ID);
+    });
+  });
+});
+
+/** Makes a chat the session holds a thread of `botId`. */
+function setThreadOf(chatId: string, botId: string): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("the session did not open");
+  handle.store.setState((state) => ({
+    chats: {
+      ...state.chats,
+      byId: {
+        ...state.chats.byId,
+        [chatId]: { ...state.chats.byId[chatId], threadOf: botId },
+      },
+    },
+  }));
+}

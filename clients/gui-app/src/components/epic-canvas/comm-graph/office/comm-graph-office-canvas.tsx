@@ -2749,6 +2749,8 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     epicAgents,
     epicId,
     events,
+    foreignEndOf,
+    held,
     initialHistoryCaughtUp,
     modeToggle,
     notice,
@@ -4632,6 +4634,8 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           endNames={nameById}
           epicId={epicId}
           agentNames={nameById}
+          foreignEndOf={foreignEndOf}
+          held={held}
           initialHistoryCaughtUp={initialHistoryCaughtUp}
           canOpenAgentForEvent={canOpenAgentForEvent}
           canJump={canJump}
@@ -4651,6 +4655,8 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         agentNames={nameById}
         events={asOfEvents}
         epicId={epicId}
+        foreignEndOf={foreignEndOf}
+        held={held}
         initialHistoryCaughtUp={initialHistoryCaughtUp}
         canOpenAgentForEvent={canOpenAgentForEvent}
         canJump={canJump}

@@ -8,7 +8,11 @@
  */
 import { useMemo } from "react";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import type {
+  CommGraphAgentNode,
+  CommGraphForeignEndOf,
+} from "@/lib/comm-graph/comm-graph-model";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import { commGraphEventTouchesAgent } from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphAgentDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-panel";
 import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
@@ -24,6 +28,8 @@ export interface CommGraphAgentDetailSurfaceProps {
   /** The merged as-of array; filtered to the selected agent here. */
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly epicId: string;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+  readonly held: Pick<CommGraphHeldFeed, "older" | "state">;
   readonly initialHistoryCaughtUp: boolean;
   readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
   readonly canJump: (event: CommGraphEvent) => boolean;
@@ -49,6 +55,8 @@ export function CommGraphAgentDetailSurface(
     canOpenAgentForEvent,
     epicId,
     events,
+    foreignEndOf,
+    held,
     initialHistoryCaughtUp,
     onClose,
     onJump,
@@ -84,6 +92,8 @@ export function CommGraphAgentDetailSurface(
       agent={agent}
       epicId={epicId}
       agentNames={agentNames}
+      foreignEndOf={foreignEndOf}
+      held={held}
       events={agentEvents}
       initialHistoryCaughtUp={initialHistoryCaughtUp}
       canOpenAgentForEvent={canOpenAgentForEvent}

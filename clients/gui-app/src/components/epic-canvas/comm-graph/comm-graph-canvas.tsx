@@ -44,8 +44,10 @@ import {
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
   type CommGraphAgentNode,
+  type CommGraphForeignEndOf,
   type CommGraphPeerTaskStub,
 } from "@/lib/comm-graph/comm-graph-model";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import {
   COMM_GRAPH_NODE_HEIGHT,
   COMM_GRAPH_NODE_WIDTH,
@@ -164,6 +166,9 @@ export interface CommGraphCanvasProps {
   readonly placedEvents: ReadonlyArray<CommGraphEvent>;
   /** Every held row up to the cursor, which the detail panels list. */
   readonly asOfEvents: ReadonlyArray<CommGraphEvent>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+  /** How far the held rows reach, and whether they are the ones asked for. */
+  readonly held: Pick<CommGraphHeldFeed, "older" | "state">;
   readonly hosts: ReadonlyArray<CommGraphHostState>;
   /** Every source has delivered its initial bounded history. */
   readonly initialHistoryCaughtUp: boolean;
@@ -307,6 +312,8 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     epicAgents,
     epicId,
     events,
+    foreignEndOf,
+    held,
     hosts,
     initialHistoryCaughtUp,
     modeToggle,
@@ -351,8 +358,8 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
   );
   const peerTaskStubs = useStableValue(
     useMemo(
-      () => commGraphPeerTaskStubs(placedEvents, epicAgentIds),
-      [epicAgentIds, placedEvents],
+      () => commGraphPeerTaskStubs(placedEvents, epicAgentIds, foreignEndOf),
+      [epicAgentIds, foreignEndOf, placedEvents],
     ),
     samePeerTaskStubs,
   );
@@ -360,11 +367,10 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
   // cursor while what is named and placed does not.
   const drawnNodeIds = useMemo(() => {
     const ids = new Set(Array.from(agentIds, commGraphAgentNodeId));
-    for (const stub of commGraphPeerTaskStubs(events, epicAgentIds)) {
-      ids.add(stub.nodeId);
-    }
+    const stubs = commGraphPeerTaskStubs(events, epicAgentIds, foreignEndOf);
+    for (const stub of stubs) ids.add(stub.nodeId);
     return ids;
-  }, [agentIds, epicAgentIds, events]);
+  }, [agentIds, epicAgentIds, events, foreignEndOf]);
   // Shared by both detail panels, so an agent is named the same way wherever it
   // appears.
   const nameById = useMemo(
@@ -383,16 +389,23 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     [hosts],
   );
   const aggregated = useMemo(
-    () => aggregateCommGraphNodeEdges(events, epicAgentIds, drawnNodeIds),
-    [drawnNodeIds, epicAgentIds, events],
+    () =>
+      aggregateCommGraphNodeEdges(
+        events,
+        epicAgentIds,
+        drawnNodeIds,
+        foreignEndOf,
+      ),
+    [drawnNodeIds, epicAgentIds, events, foreignEndOf],
   );
   // Layout takes the PAIR edges too, so dagre pulls conversing agents together
   // instead of ranking them by lineage alone. It is the dearest step here, so
   // it runs when a node or a pair is new, never for one more message.
   const topology = useStableValue(
     useMemo(
-      () => commGraphTopology(agents, peerTaskStubs, placedEvents),
-      [agents, peerTaskStubs, placedEvents],
+      () =>
+        commGraphTopology(agents, peerTaskStubs, placedEvents, foreignEndOf),
+      [agents, foreignEndOf, peerTaskStubs, placedEvents],
     ),
     commGraphLayoutCovers,
   );
@@ -472,6 +485,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             agentId: agent.id,
             kind: agent.kind,
             name: agent.name,
+            isCardWorker: agent.cardKind === "agent",
             archived: agent.archived,
             hostStatus: nodeHostStatus(agent.hostId, hostStatusById),
             activityTier: activityTiers.get(agent.id) ?? null,
@@ -672,8 +686,13 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     () =>
       selectedEdgeId === null
         ? null
-        : commGraphNodePairRows(asOfEvents, epicAgentIds, selectedEdgeId),
-    [asOfEvents, epicAgentIds, selectedEdgeId],
+        : commGraphNodePairRows(
+            asOfEvents,
+            epicAgentIds,
+            selectedEdgeId,
+            foreignEndOf,
+          ),
+    [asOfEvents, epicAgentIds, foreignEndOf, selectedEdgeId],
   );
 
   const handleMoveEnd = useCallback(
@@ -779,10 +798,16 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
           // Its own stand-in, which the graph may have let go of.
           endNames={nodeNames(
             epicAgents,
-            commGraphPeerTaskStubs(selectedPair.events, epicAgentIds),
+            commGraphPeerTaskStubs(
+              selectedPair.events,
+              epicAgentIds,
+              foreignEndOf,
+            ),
           )}
           epicId={epicId}
           agentNames={nameById}
+          foreignEndOf={foreignEndOf}
+          held={held}
           initialHistoryCaughtUp={initialHistoryCaughtUp}
           canOpenAgentForEvent={canOpenAgentForEvent}
           canJump={canJump}
@@ -804,6 +829,8 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
         agentNames={nameById}
         events={asOfEvents}
         epicId={epicId}
+        foreignEndOf={foreignEndOf}
+        held={held}
         initialHistoryCaughtUp={initialHistoryCaughtUp}
         canOpenAgentForEvent={canOpenAgentForEvent}
         canJump={canJump}

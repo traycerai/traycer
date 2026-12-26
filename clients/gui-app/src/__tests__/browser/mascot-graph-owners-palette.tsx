@@ -38,7 +38,11 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { useHostBinding } from "@/lib/host";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphForeignEndAmong,
+  type CommGraphAgentNode,
+} from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { authQueryKeys } from "@/lib/query-keys";
 import {
   EpicSessionContext,
@@ -222,6 +226,7 @@ function nodeData(agentId: string, name: string): CommGraphLocalAgentNodeData {
     agentId,
     kind: "chat",
     name,
+    isCardWorker: false,
     archived: false,
     hostStatus: "live",
     activityTier: null,
@@ -293,6 +298,8 @@ function DetailPanel(props: { readonly agent: CommGraphAgentNode }): ReactNode {
         agent={props.agent}
         epicId={EPIC_ID}
         agentNames={new Map()}
+        foreignEndOf={commGraphForeignEndAmong(new Set())}
+        held={heldFeedOf({})}
         events={[]}
         initialHistoryCaughtUp
         canOpenAgentForEvent={never}

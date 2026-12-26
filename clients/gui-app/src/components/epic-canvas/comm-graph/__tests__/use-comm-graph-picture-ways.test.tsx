@@ -61,6 +61,7 @@ import {
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   aggregateCommGraphNodeEdges,
+  commGraphForeignEndAmong,
   openCommGraphRequests,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
@@ -378,6 +379,10 @@ const FEED_AGENTS = {
   namedOnlyIds: new Set(FEED_WORKERS),
 };
 
+const FOREIGN_END_OF = commGraphForeignEndAmong(
+  new Set(FEED_AGENTS.nodes.map(({ id }) => id)),
+);
+
 interface Feed {
   readonly manager: CommGraphCloudSubscriptionManager;
   /** The handlers of the stream that is open. */
@@ -482,6 +487,8 @@ function openTile(feed: Feed): Tile {
         agents={projection.placedAgents}
         agentIds={projection.visibleAgentIds}
         events={projection.drawnEvents}
+        foreignEndOf={FOREIGN_END_OF}
+        held={heldFeedOf({})}
         placedEvents={projection.placedEvents}
         asOfEvents={projection.asOfEvents}
         hosts={[]}
@@ -547,6 +554,7 @@ function screenOf(projection: CommGraphTimelineProjection): Screen {
       drawnEvents,
       new Set(FEED_AGENTS.nodes.map(({ id }) => id)),
       new Set((flow.nodes ?? []).map(({ id }) => id)),
+      FOREIGN_END_OF,
     ).map((edge) => [edge.id, edge.events.length]),
   );
   const population = partitionOfficePopulation({

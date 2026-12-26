@@ -74,8 +74,8 @@ import {
 } from "@/lib/comm-graph/comm-graph-labels";
 import {
   commGraphEventForeignAgent,
-  commGraphForeignEndAmong,
   commGraphPeerTaskFallbackLabel,
+  type CommGraphEnd,
 } from "@/lib/comm-graph/comm-graph-model";
 
 export interface CommGraphEventRowProps {
@@ -83,6 +83,8 @@ export interface CommGraphEventRowProps {
   /** Scopes the per-row expand state, which is stored per epic. */
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
+  /** Which end of `event` is in another task, or `null`. */
+  readonly foreignEnd: CommGraphEnd | null;
   /** Prefix for this surface's row test ids. */
   readonly testIdPrefix: string;
   readonly canOpenAgent: boolean;
@@ -191,6 +193,7 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
     canJumpToSender,
     epicId,
     event,
+    foreignEnd,
     onJump,
     onJumpToCreated,
     onJumpToSender,
@@ -201,6 +204,7 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
     <CommGraphSectionedRow
       event={event}
       agentNames={agentNames}
+      foreignEnd={foreignEnd}
       epicId={epicId}
       kind={rowKind(event)}
       rowId={commGraphEventRowId(event)}
@@ -224,6 +228,7 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
 function CommGraphRowHeader(props: {
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEnd: CommGraphEnd | null;
   readonly kind: CommGraphRowKind;
   readonly testIdPrefix: string;
   readonly rowId: string;
@@ -244,6 +249,7 @@ function CommGraphRowHeader(props: {
     canJumpToCreated,
     canJumpToSender,
     event,
+    foreignEnd,
     kind,
     onJump,
     onJumpToCreated,
@@ -260,6 +266,7 @@ function CommGraphRowHeader(props: {
         <CommGraphSubject
           event={event}
           agentNames={agentNames}
+          foreignEnd={foreignEnd}
           canOpenAgent={canOpenAgent}
           canJump={canJump}
           onJump={onJump}
@@ -353,6 +360,7 @@ const SCROLL_CLAIMS: ReadonlyArray<CommGraphScrollClaim> = [
 function CommGraphSubject(props: {
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEnd: CommGraphEnd | null;
   readonly canOpenAgent: boolean;
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
@@ -370,6 +378,7 @@ function CommGraphSubject(props: {
     canJumpToCreated,
     canJumpToSender,
     event,
+    foreignEnd,
     onJump,
     onJumpToCreated,
     onJumpToSender,
@@ -379,10 +388,7 @@ function CommGraphSubject(props: {
   const { fromAgentId: senderId, toAgentId: receiverId } =
     commGraphEventDirection(event.kind, event);
   // An agent in another task has no name here, so its task stands for it.
-  const foreign = commGraphEventForeignAgent(
-    event,
-    commGraphForeignEndAmong(agentNames)(event),
-  );
+  const foreign = commGraphEventForeignAgent(event, foreignEnd);
   const labelOf = (agentId: string | null): string =>
     foreign !== null && agentId === foreign.agentId
       ? commGraphPeerTaskFallbackLabel(foreign.peerEpicId)
@@ -415,7 +421,12 @@ function CommGraphSubject(props: {
     sender: { enabled: canJumpToSender, open: () => onJumpToSender(event) },
   };
   const endpointAction = (agentId: string | null): CommGraphEndpointAction => {
-    if (!canOpenAgent || agentId === null || !agentNames.has(agentId)) {
+    if (
+      !canOpenAgent ||
+      agentId === null ||
+      agentId === foreign?.agentId ||
+      !agentNames.has(agentId)
+    ) {
       return { onOpen: null, scrollSuffix: null };
     }
     const claim = SCROLL_CLAIMS.find(
@@ -466,6 +477,7 @@ function CommGraphSubject(props: {
 function CommGraphSectionedRow(props: {
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEnd: CommGraphEnd | null;
   readonly epicId: string;
   readonly kind: CommGraphRowKind;
   readonly rowId: string;
@@ -487,6 +499,7 @@ function CommGraphSectionedRow(props: {
     canJumpToSender,
     epicId,
     event,
+    foreignEnd,
     kind,
     onJump,
     onJumpToCreated,
@@ -524,6 +537,7 @@ function CommGraphSectionedRow(props: {
     <CommGraphRowHeader
       event={event}
       agentNames={agentNames}
+      foreignEnd={foreignEnd}
       kind={kind}
       testIdPrefix={testIdPrefix}
       rowId={rowId}

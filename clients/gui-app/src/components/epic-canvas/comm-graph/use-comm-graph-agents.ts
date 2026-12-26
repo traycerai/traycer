@@ -1,6 +1,7 @@
 /**
  * Canvas node set for the comm-graph tile: the epic's agents, projected from
- * the epic's chat records. Agents are the ONLY node
+ * the epic's chat records and, for whom the app holds no record of, from the
+ * cards its messages bring. Agents are the ONLY node
  * class: the log records who talked to whom, so anything else on the canvas
  * would be a node with no edges to justify it.
  *
@@ -17,7 +18,16 @@
 import { useMemo } from "react";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useEpicChatRecords, useMaybeOpenEpicId } from "@/lib/epic-selectors";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphCardAgents,
+  commGraphForeignEnds,
+  type CommGraphListedChats,
+} from "@/lib/comm-graph/comm-graph-cards";
+import type {
+  CommGraphAgentNode,
+  CommGraphForeignEndOf,
+} from "@/lib/comm-graph/comm-graph-model";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import {
   useChatRunSettingsBatchByHost,
   type ChatRunSettingsByHost,
@@ -25,8 +35,10 @@ import {
 } from "@/hooks/chats/use-chat-run-settings-query";
 import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
 
-export interface CommGraphAgents {
+/** The agents the app holds a record of. */
+export interface CommGraphAgents extends CommGraphListedChats {
   readonly nodes: ReadonlyArray<CommGraphAgentNode>;
   /**
    * Distinct hosts the agents live on - one `epic.communicationGraph.subscribe`
@@ -36,13 +48,22 @@ export interface CommGraphAgents {
    * contribute nothing here - there is no host to subscribe to.
    */
   readonly hostIds: ReadonlyArray<string>;
-  readonly agentIds: ReadonlySet<string>;
   /**
-   * The agents that are workers. The graph draws one only while a message it
-   * draws names it. A chat whose record does not say what it is, which older
-   * ones do not, is not among them.
+   * The agents that are workers. A chat whose record does not say what it is,
+   * which older ones do not, is not among them.
    */
   readonly workerIds: ReadonlySet<string>;
+}
+
+/** Every agent there is to draw. */
+export interface CommGraphKnownAgents {
+  readonly nodes: ReadonlyArray<CommGraphAgentNode>;
+  /**
+   * The ones drawn only while a message drawn names them: the workers, and
+   * whoever the app holds no record of.
+   */
+  readonly namedOnlyIds: ReadonlySet<string>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
 }
 
 function byText(left: string, right: string): number {
@@ -125,6 +146,16 @@ function sameIds(
   );
 }
 
+function sameEntries(
+  left: ReadonlyMap<string, string>,
+  right: ReadonlyMap<string, string>,
+): boolean {
+  return (
+    left.size === right.size &&
+    Array.from(left).every(([key, value]) => right.get(key) === value)
+  );
+}
+
 /** Every field but `kind`, which has the one value `"chat"`. */
 function sameNode(
   left: CommGraphAgentNode,
@@ -139,7 +170,8 @@ function sameNode(
     left.model === right.model &&
     left.archived === right.archived &&
     left.archivedAt === right.archivedAt &&
-    left.createdAt === right.createdAt
+    left.createdAt === right.createdAt &&
+    left.cardKind === right.cardKind
   );
 }
 
@@ -212,9 +244,23 @@ export function useCommGraphAgents(readsModels: boolean): CommGraphAgents {
       : [];
   }, [hostKey]);
 
-  const agentIds = useMemo(
-    () => new Set(nodes.map((node) => node.id)),
-    [nodes],
+  const agentIds = useStableValue(
+    useMemo(() => new Set(nodes.map((node) => node.id)), [nodes]),
+    sameIds,
+  );
+
+  const botIdByThreadId = useStableValue(
+    useMemo(
+      () =>
+        new Map(
+          chats.flatMap((chat): ReadonlyArray<[string, string]> => {
+            const botId = threadBotId(chat.threadOf);
+            return botId === null ? [] : [[chat.id, botId]];
+          }),
+        ),
+      [chats],
+    ),
+    sameEntries,
   );
 
   const workerIds = useStableValue(
@@ -230,5 +276,45 @@ export function useCommGraphAgents(readsModels: boolean): CommGraphAgents {
     sameIds,
   );
 
-  return { nodes, hostIds, agentIds, workerIds };
+  return { nodes, hostIds, agentIds, botIdByThreadId, workerIds };
+}
+
+/**
+ * `listed` and the agents that only the held messages know. The list wins where
+ * both know one: a card is as old as the page that brought it.
+ */
+export function useCommGraphKnownAgents(
+  listed: CommGraphAgents,
+  held: Pick<CommGraphHeldFeed, "chatOf" | "endOf" | "events">,
+): CommGraphKnownAgents {
+  const { agentIds, botIdByThreadId, nodes: listedNodes, workerIds } = listed;
+  const { chatOf, endOf, events } = held;
+  const cardNodes = useStableItems(
+    useMemo(
+      () =>
+        commGraphCardAgents(
+          { chatOf, endOf, events },
+          { agentIds, botIdByThreadId },
+        ),
+      [agentIds, botIdByThreadId, chatOf, endOf, events],
+    ),
+    sameNode,
+  );
+  const nodes = useMemo(
+    () =>
+      cardNodes.length === 0 ? listedNodes : [...listedNodes, ...cardNodes],
+    [cardNodes, listedNodes],
+  );
+  const namedOnlyIds = useStableValue(
+    useMemo(
+      () => new Set([...workerIds, ...cardNodes.map((node) => node.id)]),
+      [cardNodes, workerIds],
+    ),
+    sameIds,
+  );
+  const foreignEndOf = useMemo(
+    () => commGraphForeignEnds(endOf, agentIds),
+    [agentIds, endOf],
+  );
+  return { nodes, namedOnlyIds, foreignEndOf };
 }
