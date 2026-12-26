@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Bot, GitBranch, Layers, User, Users } from "lucide-react";
 import { taskBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import { TraycerIcon } from "@/components/home/pickers/harness-icons";
@@ -78,7 +79,11 @@ function Drawn({
         />
       );
     case "bot":
-      return <Bot className="size-3.5" />;
+      return mark.bot === null ? (
+        <Bot className="size-3.5" />
+      ) : (
+        <BotMascot {...mark.bot} size={14} />
+      );
     case "repository":
       return <GitBranch className="size-3.5" />;
     case "traycer":

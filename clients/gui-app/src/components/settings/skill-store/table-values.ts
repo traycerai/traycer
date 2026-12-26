@@ -1,14 +1,26 @@
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { TaskAppearance } from "@traycer/protocol/host/epic/task-kind";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 
-/** The picture before a value: who gets a skill, or where it is from. */
+/** What a bot's own picture is drawn from. */
+export interface PicturedBot {
+  readonly chatId: string;
+  /** Its task, whose sheet of icons its look can name; null where nobody said. */
+  readonly taskId: string | null;
+  readonly appearance: ChatAppearance | null;
+}
+
+/**
+ * The picture before a value: who gets a skill, or where it is from. A bot this
+ * person cannot open has none of its own, which would tell two of them apart.
+ */
 export type ValueMark =
   | { readonly kind: "environment"; readonly personal: boolean }
   /** A whole team and each member's Personal. */
   | { readonly kind: "everyone" }
   | { readonly kind: "task" }
   | { readonly kind: "factory"; readonly appearance: TaskAppearance | null }
-  | { readonly kind: "bot" }
+  | { readonly kind: "bot"; readonly bot: PicturedBot | null }
   | { readonly kind: "person" }
   | { readonly kind: "repository" }
   | { readonly kind: "team" }

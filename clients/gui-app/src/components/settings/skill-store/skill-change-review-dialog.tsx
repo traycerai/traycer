@@ -58,7 +58,7 @@ import {
   reviewSelectedWaitingPrompt,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
-import { AuthorChatMark } from "./author-chat-mark";
+import { authorValue } from "./author-value";
 import {
   ACCEPTING_RESTORES,
   ONCE_ACCEPTED,
@@ -83,6 +83,7 @@ import {
   useComparedChange,
   type VersionChange,
 } from "./skill-version-change";
+import { SkillValueMark } from "./skill-value-mark";
 import { SkillVersionComparison } from "./skill-version-comparison";
 import type { OpenOverList, ReviewSteps } from "./skill-open-selection";
 import { unavailableAria } from "./unavailable-aria";
@@ -500,10 +501,11 @@ function CompetingTabLabel(props: {
   readonly change: WaitingChange;
 }): ReactNode {
   const age = useCompactRelativeTime(props.change.at);
+  const { mark, label } = authorValue(props.change.by);
   return (
     <span className="inline-flex items-center gap-1">
-      <AuthorChatMark author={props.change.by} />
-      <span className="max-w-60 truncate">{authorName(props.change.by)}</span>
+      {mark === null ? null : <SkillValueMark mark={mark} />}
+      <span className="max-w-60 truncate">{label}</span>
       <span className="text-ui-xs font-normal text-muted-foreground tabular-nums">
         · {age}
       </span>

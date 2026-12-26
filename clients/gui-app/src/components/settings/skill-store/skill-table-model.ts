@@ -142,13 +142,13 @@ export function placeValue(
           key,
           label: "A bot",
           title: "A bot",
-          mark: { kind: "bot" },
+          mark: { kind: "bot", bot: null },
         };
       return {
         key,
         label: place.name,
         title: `Bot · ${place.name}`,
-        mark: { kind: "bot" },
+        mark: { kind: "bot", bot: place },
       };
   }
 }
