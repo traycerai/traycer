@@ -2940,9 +2940,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       agents.map((agent) => {
         const base = agentAppearance(agent.id, agent.kind, agent.harnessId);
         const bot = botAppearances.get(agent.id);
+        // A bot's card has no look of its own to give, so until its record is
+        // here it wears the one its id gives it.
+        const look =
+          agent.card?.kind === "bot" ? { hostId: null, appearance: null } : bot;
         const appearance =
-          bot !== undefined && sameTaskChatHost(agent.hostId, bot.hostId)
-            ? { ...base, botMascot: chatMascot(agent.id, bot.appearance) }
+          look !== undefined && sameTaskChatHost(agent.hostId, look.hostId)
+            ? { ...base, botMascot: chatMascot(agent.id, look.appearance) }
             : base;
         return {
           id: agent.id,
@@ -4541,6 +4545,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
             epicId={epicId}
             agentId={hoveredAgent.id}
             name={hoveredAgent.name}
+            hostId={hoveredAgent.hostId}
             screenRect={hoverCard.rect}
             onPointerDown={handlePointerDown}
             onDoubleClick={handleDoubleClick}

@@ -28,6 +28,7 @@ import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import { CommGraphCardMark } from "@/components/epic-canvas/comm-graph/comm-graph-card-mark";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
 
 export interface CommGraphAgentDetailPanelProps {
@@ -113,17 +114,20 @@ export function CommGraphAgentDetailPanel(
             thread={null}
             worker={workerIcon}
             fallback={
-              agent.card?.kind === "agent" ? (
-                workerIcon
-              ) : (
-                <EpicNodeTabIcon
-                  node={iconNode}
-                  epicId={epicId}
-                  variant="live"
-                  className="size-3.5 shrink-0"
-                  defaultIcon={undefined}
-                />
-              )
+              <CommGraphCardMark
+                chatId={agent.id}
+                cardKind={agent.card?.kind ?? null}
+                worker={workerIcon}
+                fallback={
+                  <EpicNodeTabIcon
+                    node={iconNode}
+                    epicId={epicId}
+                    variant="live"
+                    className="size-3.5 shrink-0"
+                    defaultIcon={undefined}
+                  />
+                }
+              />
             }
           />
           <span className="min-w-0 truncate">{agent.name}</span>

@@ -6,9 +6,25 @@
  * ones; only the hover card (which reads sandbox and host queries) and the
  * host reachability probe are stubbed.
  */
+/** What the node last gave its hover card. */
+const hoverCard = vi.hoisted(
+  (): {
+    given: {
+      readonly hostId: string | null;
+      readonly ownerKind: string | null;
+    } | null;
+  } => ({ given: null }),
+);
+
 vi.mock("@/components/epic-canvas/sidebar/agent-hover-tooltip", () => ({
-  AgentHoverTooltip: (props: { readonly trigger: ReactElement }) =>
-    props.trigger,
+  AgentHoverTooltip: (props: {
+    readonly trigger: ReactElement;
+    readonly hostId: string | null;
+    readonly ownerKind: string | null;
+  }) => {
+    hoverCard.given = { hostId: props.hostId, ownerKind: props.ownerKind };
+    return props.trigger;
+  },
 }));
 vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
   ...(await importOriginal<
@@ -35,6 +51,7 @@ import {
   BOT_MARK,
   expectSavedLook,
   markCounts,
+  mascotMarkup,
   MARK_HOST_ID,
   NO_MARK,
   THREAD_ID,
@@ -54,6 +71,26 @@ import {
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 
 const EPIC_ID = "epic-graph-marks";
+/** A chat the task holds no record of. */
+const CARD_ID = "chat-known-by-card";
+
+/** What an agent with no record wears, by the kind its card states. */
+const CARD_MARKS = [
+  {
+    cardKind: "bot",
+    wears: "the bot's mascot",
+    marks: { ...NO_MARK, mascots: [`bot-mascot-${CARD_ID}`] },
+  },
+  { cardKind: "thread", wears: "the thread mark", marks: THREAD_MARK },
+  { cardKind: "agent", wears: "the worker mark", marks: WORKER_MARK },
+  { cardKind: null, wears: "no mark", marks: NO_MARK },
+] as const;
+
+/** A bot's card has no look of its own, so its id alone gives the figure. */
+function expectMascotOfTheId(root: HTMLElement): void {
+  const drawn = root.querySelector('svg[data-slot="bot-mascot"]')?.innerHTML;
+  expect(drawn).toBe(mascotMarkup(CARD_ID, null, 14));
+}
 
 afterEach(() => {
   cleanup();
@@ -86,7 +123,8 @@ function localData(agentId: string): CommGraphLocalAgentNodeData {
     agentId,
     kind: "chat",
     name: "Agent",
-    isCardWorker: false,
+    hostId: MARK_HOST_ID,
+    cardKind: null,
     archived: false,
     hostStatus: "live",
     activityTier: null,
@@ -126,6 +164,25 @@ describe("a graph node of a chat agent", () => {
 
   it("wears the worker mark for a worker at rest", () => {
     expect(markCounts(renderNode(localData(WORKER_ID)))).toEqual(WORKER_MARK);
+  });
+
+  it.each(CARD_MARKS)(
+    "wears $wears for a chat with no record and a card kind of $cardKind",
+    ({ cardKind, marks }) => {
+      const root = renderNode({ ...localData(CARD_ID), cardKind });
+
+      expect(markCounts(root)).toEqual(marks);
+      if (cardKind === "bot") expectMascotOfTheId(root);
+    },
+  );
+
+  it("gives its hover card the computer it was drawn with, with no record", () => {
+    renderNode({ ...localData(CARD_ID), hostId: "host-card" });
+
+    expect(hoverCard.given).toEqual({
+      hostId: "host-card",
+      ownerKind: null,
+    });
   });
 
   it("leaves the peer-task stand-in with its caption and no mark", () => {
@@ -211,6 +268,19 @@ describe("the detail panel header of a chat agent", () => {
   it("wears the worker mark for a worker at rest", () => {
     expect(markCounts(renderPanel(agent(WORKER_ID)))).toEqual(WORKER_MARK);
   });
+
+  it.each(CARD_MARKS)(
+    "wears $wears for a chat with no record and a card kind of $cardKind",
+    ({ cardKind, marks }) => {
+      const root = renderPanel({
+        ...agent(CARD_ID),
+        card: { kind: cardKind, ownerUserId: "user-1" },
+      });
+
+      expect(markCounts(root)).toEqual(marks);
+      if (cardKind === "bot") expectMascotOfTheId(root);
+    },
+  );
 });
 
 describe("the detail panel's words name the chat by its kind", () => {

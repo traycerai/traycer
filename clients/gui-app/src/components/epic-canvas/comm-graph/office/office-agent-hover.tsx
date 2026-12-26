@@ -24,13 +24,15 @@ import type {
 import { AgentHoverTooltip } from "@/components/epic-canvas/sidebar/agent-hover-tooltip";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { useEpicNodeHostId, useEpicNodeOwnerKind } from "@/lib/epic-selectors";
+import { useEpicNodeOwnerKind } from "@/lib/epic-selectors";
 import type { OfficeRect } from "@/lib/comm-graph/office/office-types";
 
 export interface OfficeAgentHoverProps {
   readonly epicId: string;
   readonly agentId: string;
   readonly name: string;
+  /** The agent's computer, as the canvas knows it: a card names it too. */
+  readonly hostId: string | null;
   /** The character's box in CONTAINER screen pixels, already camera-mapped. */
   readonly screenRect: OfficeRect;
   /** The floor's own reading of the agent, appended under the shared card. */
@@ -60,6 +62,7 @@ export function OfficeAgentHover(props: OfficeAgentHoverProps) {
     agentId,
     epicId,
     extraContent,
+    hostId,
     name,
     onLeave,
     onDoubleClick,
@@ -67,12 +70,9 @@ export function OfficeAgentHover(props: OfficeAgentHoverProps) {
     onSelect,
     screenRect,
   } = props;
-  // Resolved exactly as the graph node resolves them, from the node id alone -
-  // see `comm-graph-agent-node.tsx`. Nothing about the hover is passed in from
-  // the canvas, so the office cannot feed the card a different truth.
-  const hoverHostId = useEpicNodeHostId(agentId);
+  // As the graph node has them, see `comm-graph-agent-node.tsx`.
   const hoverHostReachability = useHostReachability(
-    hoverHostId ?? UNKNOWN_HOST_PLACEHOLDER,
+    hostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
   const hoverOwnerKind = useEpicNodeOwnerKind(agentId);
 
@@ -107,7 +107,7 @@ export function OfficeAgentHover(props: OfficeAgentHoverProps) {
       epicId={epicId}
       nodeId={agentId}
       nodeName={name}
-      hostId={hoverHostId}
+      hostId={hostId}
       // `unreachable` alone, for the reason the graph node gives: `checking`
       // and `host-starting` are pending states the card renders through.
       ownerHostUnreachable={hoverHostReachability.status === "unreachable"}
