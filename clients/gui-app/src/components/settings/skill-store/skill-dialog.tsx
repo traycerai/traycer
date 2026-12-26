@@ -53,6 +53,7 @@ import {
   deletedLine,
   derivedFromLine,
   pullRequestLine,
+  MADE_HERE_MARK,
   sourceMark,
   waitingLine,
   type SkillMark,
@@ -255,7 +256,7 @@ function whileChangeWaits(skill: SkillWithCopy): string | null {
   return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
 }
 
-/** Marks beside an opened skill's name: source chip, Customized (when edited), and derivation link. */
+/** Marks beside an opened skill's name: source chip, Edited here, and derivation link. */
 function copyMarks(
   skill: SkillWithCopy,
   team: string | null,
@@ -277,7 +278,7 @@ function importedMarks(
   source: SkillWithCopy["source"],
   mode: SkillMode,
 ): readonly SkillMark[] {
-  if (source === null) return [];
+  if (source === null) return [MADE_HERE_MARK];
   return source.customized
     ? [sourceMark(source), customizedMark(source, mode)]
     : [sourceMark(source)];

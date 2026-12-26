@@ -49,8 +49,8 @@ function acceptConfirmPrimary(
     return {
       label:
         rows.length === 1
-          ? "Replace & accept"
-          : `Replace & accept all ${String(rows.length)}`,
+          ? "Replace & approve"
+          : `Replace & approve all ${String(rows.length)}`,
       targets: rows,
     };
   }
@@ -58,7 +58,7 @@ function acceptConfirmPrimary(
     return { label: null, targets: [] };
   }
   const verb =
-    parts.customizedUpdates.length > 0 ? "Replace & accept" : "Accept";
+    parts.customizedUpdates.length > 0 ? "Replace & approve" : "Approve";
   return {
     label: `${verb} ${String(parts.unambiguous.length)}, skip ${String(parts.competing.length)}`,
     targets: parts.unambiguous,
@@ -83,10 +83,10 @@ function bulkConfirmSummary(
       : { lead: null, rows: [] };
   }
   if (parts.competing.length > 0 && parts.unambiguous.length > 0) {
-    return { lead: "Ready to accept now:", rows: parts.unambiguous };
+    return { lead: "Ready to approve now:", rows: parts.unambiguous };
   }
   if (parts.competing.length === 0 && parts.straightforward.length > 0) {
-    return { lead: "Also accepting:", rows: parts.straightforward };
+    return { lead: "Also approving:", rows: parts.straightforward };
   }
   return { lead: null, rows: [] };
 }
@@ -109,12 +109,12 @@ function bulkConfirmSpec(
     };
   }
   const primary = acceptConfirmPrimary(rows, parts);
-  let title = "Accept selected changes?";
+  let title = "Approve selected changes?";
   if (parts.competing.length === 0) {
     title =
       rows.length === 1
-        ? "Accept 1 selected change?"
-        : `Accept ${String(rows.length)} selected changes?`;
+        ? "Approve 1 selected change?"
+        : `Approve ${String(rows.length)} selected changes?`;
   }
   return {
     title,
@@ -188,8 +188,8 @@ export function BulkSettleConfirmDialog(props: {
               name={skillName(row.skill)}
               body={
                 props.personal
-                  ? `Accepting replaces your edits with ${possessive(source)} version.`
-                  : `Accepting replaces your team's edits with ${possessive(source)} version.`
+                  ? `Approving replaces your edits with ${possessive(source)} version.`
+                  : `Approving replaces your team's edits with ${possessive(source)} version.`
               }
             />
           ))}
@@ -268,10 +268,10 @@ function competingWords(kind: BulkConfirmKind, row: WaitingRow): string {
     const first = competingChangePhrase(skill, changes[0]);
     const second = competingChangePhrase(skill, changes[1]);
     return kind === "accept"
-      ? `Both ${first} and ${second} are waiting. Choose one or merge them before settling.`
+      ? `Both ${first} and ${second} need approval. Choose one or merge them first.`
       : `Declining drops both ${first} and ${second}.`;
   }
   return kind === "accept"
-    ? `${String(changes.length)} competing changes are waiting on this skill. Choose one or merge them before settling.`
-    : `Declining drops all ${String(changes.length)} waiting changes on this skill.`;
+    ? `${String(changes.length)} competing changes need approval. Choose one or merge them first.`
+    : `Declining drops all ${String(changes.length)} changes to this skill.`;
 }

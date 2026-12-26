@@ -18,7 +18,6 @@ import {
   authorNames,
   DECIDE_FIRST,
   formatNaturalList,
-  frozenDescription,
   ownerEnvironmentName,
   possessive,
   sourceUpdateName,
@@ -106,7 +105,7 @@ function option<Setting extends SkillSetting>(
   return { setting, description, off: false, onReview: null };
 }
 
-const AGENTS_AT_ONCE = "Agents change it at once.";
+const AGENTS_AT_ONCE = "Agents edit it at once.";
 
 /**
  * What a skill made here or imported can be set to: Auto-update only when it
@@ -114,41 +113,35 @@ const AGENTS_AT_ONCE = "Agents change it at once.";
  */
 export function skillModeOptions(
   source: SkillSource | null,
-  personal: boolean,
 ): readonly SkillSettingOption<SkillMode>[] {
-  const acceptor = personal ? "you accept" : "an admin accepts";
   if (source === null)
     return [
       option("self_evolving", AGENTS_AT_ONCE),
-      option("supervised", `Nothing changes until ${acceptor} it.`),
-      option("frozen", frozenDescription(source)),
+      option("supervised", "Changes wait for approval."),
+      option("frozen", "Stays as it is. Nobody can edit it."),
     ];
-  const waiter = personal ? "you" : "an admin";
   return [
     option(
       "auto_update",
-      `Always the repository's version. An agent's change waits for ${waiter}.`,
+      "GitHub's updates apply by themselves. Changes made here wait for approval.",
     ),
-    option(
-      "supervised",
-      `Nothing changes until ${acceptor} it, an update from ${source.label} included.`,
-    ),
+    option("supervised", "Changes and GitHub's updates wait for approval."),
     option(
       "self_evolving",
-      `${AGENTS_AT_ONCE} An update from ${source.label} waits for ${waiter}.`,
+      `${AGENTS_AT_ONCE} GitHub's updates wait for approval.`,
     ),
-    option("frozen", frozenDescription(source)),
+    option("frozen", "Stays as it is. No edits, no updates."),
   ];
 }
 
 const FOLLOWED_AUTO_UPDATE = option(
   "auto_update",
-  "Agents can't change it here.",
+  "Always as on GitHub. Agents can't edit it.",
 );
 
 const FOLLOWED_PROPOSING = option(
   "auto_update_proposing",
-  "An agent's change becomes a pull request.",
+  "Always as on GitHub. Agents can suggest changes as pull requests.",
 );
 
 /** What a skill that a followed repository adds can start on. */
@@ -182,7 +175,7 @@ export function whileWaiting(
             ? DECIDE_FIRST
             : each.description.replace(
                 AGENTS_AT_ONCE,
-                `${AGENTS_AT_ONCE} The change that waits is then in use.`,
+                `${AGENTS_AT_ONCE} The waiting change is used too.`,
               ),
         }
       : each,
@@ -221,27 +214,33 @@ export function whileInUse(
  * already has that setting, which stays in the list it is chosen from.
  */
 export function followedSkillOptions(
-  source: SkillSource,
   offersProposing: boolean,
 ): readonly SkillSettingOption<SkillSetting>[] {
   return [
     FOLLOWED_AUTO_UPDATE,
     ...(offersProposing ? [FOLLOWED_PROPOSING] : []),
-    option("frozen", frozenDescription(source)),
+    option("frozen", "Stays as it is, whatever changes on GitHub."),
   ];
 }
 
 /** The question before Auto-update replaces the edits made here to an imported skill. */
-export function takeAgainTitle(source: SkillSource): string {
-  return `Take ${source.label}'s version again?`;
+export function replaceEditsQuestion(
+  names: readonly string[],
+  personal: boolean,
+): SetModeQuestion {
+  const one = names.length === 1;
+  return {
+    title: `Replace ${personal ? "your" : "your team's"} edits?`,
+    description: `${someNamed(names)} ${one ? "goes back to the version" : "go back to the versions"} on GitHub. Yours ${one ? "stays in its" : "stay in their"} History.`,
+    action: "Replace",
+  };
 }
 
-export function takeAgainDescription(
-  source: SkillSource,
-  personal: boolean,
-): string {
-  const edits = personal ? "your edits" : "your team's edits";
-  return `Agents will use the latest version from ${source.label}, replacing ${edits}. Your earlier version stays in History if you want to restore it.`;
+/** Asked before a mode does more than say who decides. */
+export interface SetModeQuestion {
+  readonly title: string;
+  readonly description: string;
+  readonly action: string;
 }
 
 /** Confirmation dialog when restoring a changed version from History onto a skill that takes its source's updates. */
@@ -256,8 +255,8 @@ export function restoreStopsFollowingDescription(personal: boolean): string {
 /** Notice in the review dialog when accepting a text change on a skill that takes its source's updates. */
 export function acceptingStopsFollowingNotice(personal: boolean): string {
   return personal
-    ? "Accepting moves this skill to Supervised so future changes wait for your approval."
-    : "Accepting moves this skill to Supervised so future changes wait for approval.";
+    ? "Approving moves this skill to Supervised so future changes wait for your approval."
+    : "Approving moves this skill to Supervised so future changes wait for approval.";
 }
 
 /** A chip beside a skill's name, and what its tooltip says, null for one with none. */
@@ -266,38 +265,38 @@ export interface SkillMark {
   readonly tooltip: string | null;
 }
 
-/** The source chip beside an imported skill's name (From <repo>). */
+export const MADE_HERE_MARK: SkillMark = { label: "Made here", tooltip: null };
+
+/** The source chip beside the name of a skill from a repository: "Follows <repo>", or "Imported from" it. */
 export function sourceMark(source: ListedSkillSource): SkillMark {
+  const label = `${source.home === "git" ? "Follows" : "Imported from"} ${source.label}`;
   if (source.refKind === "pinned") {
     const shortSha =
       source.commitSha !== null
         ? source.commitSha.slice(0, 7)
         : (source.ref ?? "");
     return {
-      label: `From ${source.label}`,
+      label,
       tooltip: `Taken at commit ${shortSha}. It will not update.`,
     };
   }
   if (source.ref !== null) {
     const pathPart = source.subpath.length > 0 ? ` (${source.subpath})` : "";
     return {
-      label: `From ${source.label}`,
+      label,
       tooltip: `From ${source.label}, ${source.ref}${pathPart}.`,
     };
   }
-  return {
-    label: `From ${source.label}`,
-    tooltip: `Imported from ${source.label}.`,
-  };
+  return { label, tooltip: null };
 }
 
 /** The chip beside one of Traycer's skills. */
 export const TRAYCER_SKILL_MARK: SkillMark = {
-  label: "Built-in",
+  label: "Traycer built-in",
   tooltip: null,
 };
 
-export const CUSTOMIZED = "Customized";
+export const CUSTOMIZED = "Edited here";
 
 /** The chip on an imported skill with edits of its own. */
 export function customizedMark(
@@ -309,7 +308,7 @@ export function customizedMark(
     // Nothing updates a Frozen or a pinned one, so no update waits either.
     tooltip:
       mode === "frozen" || source.refKind === "pinned"
-        ? "Edited here."
+        ? null
         : `Updates from ${source.label} wait for approval.`,
   };
 }
@@ -321,9 +320,10 @@ export const READ_SKILL_FAILED = "Couldn't read this skill.";
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
-/** The tooltip on Restore this version of a skill whose text stays as it is. */
 /** Why the text of a Frozen skill cannot be edited, by an admin either. */
 export const FROZEN_EDIT = "Frozen. Change the mode to edit it.";
+
+/** The tooltip on Restore this version of a skill whose text stays as it is. */
 export const UNAVAILABLE_WHILE_FROZEN = "Unavailable while it is Frozen.";
 
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
@@ -365,7 +365,7 @@ export function deletionQuestion(
   if (skill.mode !== "self_evolving")
     return {
       title,
-      description: `Asks an admin${ofTeam}. Agents use it until one accepts.`,
+      description: `Asks an admin${ofTeam}. Agents use it until one approves.`,
     };
   return {
     title,
@@ -415,7 +415,7 @@ export function deletionQuestionOf(
         : `Delete ${String(names.length)} skills?`,
     description: `Agents stop using ${which}.${forTeams(environment, skills)} ${
       asksAdmin
-        ? "Where an admin has to accept first, one is asked."
+        ? "Where an admin has to approve first, one is asked."
         : "You can restore from History."
     }`,
   };
@@ -535,7 +535,7 @@ export function historyEventLine(
 export function waitingLine(who: string, removes: boolean): string {
   return removes
     ? `${who} wants to delete this.`
-    : `${who} wants to change this.`;
+    : `${who} wants to edit this.`;
 }
 
 /** A pull request still open on a followed skill. */
@@ -545,7 +545,7 @@ export function pullRequestLine({
   number,
 }: SkillPullRequest): string {
   const what = alsoBy.length === 0 ? "a change" : "changes";
-  return `${authorNames([by, ...alsoBy])} proposed ${what} in pull request #${String(number)}.`;
+  return `${authorNames([by, ...alsoBy])} suggested ${what} in pull request #${String(number)}.`;
 }
 
 /** A review's title line: what is asked, and by whom. */
@@ -556,9 +556,6 @@ export function changeFrom(skill: ListedSkill, change: WaitingChange): string {
   if (isRestore(skill, change)) return `Restore from ${who}`;
   return `Change from ${who}`;
 }
-
-/** The review of a new skill: the mode it has once accepted. */
-export const ONCE_ACCEPTED = "Once accepted";
 
 export function whyLine(reason: string): string {
   return `Why: ${reason}`;
@@ -595,4 +592,4 @@ export function alreadyRemovedLine(
   return `Deleted on ${computersOf(madeIn)}. Declining restores it there.`;
 }
 
-export const ACCEPTING_RESTORES = "Accepting restores this skill.";
+export const ACCEPTING_RESTORES = "Approving restores this skill.";

@@ -3,7 +3,7 @@ import type {
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import { A_CHANGE_IS_WAITING } from "@/lib/skill-store/skill-store-words";
+import { needsApproval } from "@/lib/skill-store/skill-store-words";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { RowsNearScreen } from "./rows-near-screen";
 import type { ListRow } from "./skill-list-model";
@@ -226,6 +226,7 @@ function GroupHeading(props: {
   readonly onToggle: () => void;
 }): ReactNode {
   const { value, rows, how } = props.group;
+  const changes = rows.flatMap(({ waiting }) => waiting).length;
   return (
     <TableGroupHeading
       columns={COLUMNS}
@@ -235,11 +236,11 @@ function GroupHeading(props: {
       label={value.label}
       aside={
         <>
-          {rows.some((row) => row.waiting.length > 0) ? (
+          {changes === 0 ? null : (
             <span className="flex shrink-0">
-              <SkillWaitingDot words={A_CHANGE_IS_WAITING} />
+              <SkillWaitingDot words={needsApproval(changes)} />
             </span>
-          ) : null}
+          )}
           <span className="ms-auto flex shrink-0 gap-3 text-ui-xs text-muted-foreground">
             {how === null ? null : <span>{how}</span>}
             <span className="tabular-nums">{rows.length}</span>

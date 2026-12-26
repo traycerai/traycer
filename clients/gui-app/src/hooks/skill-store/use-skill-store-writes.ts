@@ -517,7 +517,7 @@ export function useSkillRestore(
 
 /**
  * The reviewer's choice on a waiting change. Accepting a new skill also sets
- * its mode, as its review's "Once accepted" says; null keeps the one any other
+ * its mode, as its review's "Mode" says; null keeps the one any other
  * skill has.
  */
 export type SkillSettlement =
@@ -544,7 +544,7 @@ export function useSkillSettle(
     {
       failure: (settlement: SkillSettlement) =>
         settlement.choice === "accept"
-          ? "Couldn't accept the change."
+          ? "Couldn't approve the change."
           : "Couldn't decline the change.",
       prepare: (settlement: SkillSettlement) =>
         settleWrite(skill, settlement, settledNotice(skill, settlement)),
@@ -624,7 +624,7 @@ function settledNotice(
   if (!isNewSkill(skill))
     return settlement.choice === "accept" ? "Accepted" : "Declined";
   return settlement.choice === "accept"
-    ? `Accepted. Agents can use ${settlement.change.name} now.`
+    ? `Approved. Agents can use ${settlement.change.name} now.`
     : `Declined. ${skillName(skill)} is not added.`;
 }
 
@@ -755,7 +755,7 @@ export function useSkillBulkSettle(
       if (settled.length === 0 && failed > 0) {
         const fallback =
           choice === "accept"
-            ? "Couldn't accept the selected changes."
+            ? "Couldn't approve the selected changes."
             : "Couldn't decline the selected changes.";
         if (firstError !== null) toastFromAuthError(firstError, fallback);
         else toast.error(fallback);
@@ -770,7 +770,7 @@ export function useSkillBulkSettle(
       toastFromAuthError(
         error,
         input.choice === "accept"
-          ? "Couldn't accept the selected changes."
+          ? "Couldn't approve the selected changes."
           : "Couldn't decline the selected changes.",
       );
     },

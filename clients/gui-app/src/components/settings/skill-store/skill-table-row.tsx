@@ -12,7 +12,7 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  A_CHANGE_IS_WAITING,
+  needsApproval,
   skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
@@ -186,7 +186,7 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
           <SkillWaitingDot
             words={
               sourceUpdate === undefined
-                ? A_CHANGE_IS_WAITING
+                ? needsApproval(row.waiting.length)
                 : `${sourceUpdate} has an update.`
             }
           />
