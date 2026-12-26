@@ -18,10 +18,21 @@ export function isSandboxAway(
   if (isSandboxEnded(hostId)) return true;
   const state = useListedSandboxStatesStore.getState().byHostId?.[hostId];
   if (state === undefined || !awayState(state)) return false;
-  // The session can be back before the list or the lease says so.
-  if (hasReadyRemoteSession(hostId)) return false;
+  if (isSandboxConnected(hostId)) return false;
   const lease = fleet.leases.find((candidate) => candidate.hostId === hostId);
   return lease?.status !== "ready" && lease?.status !== "degraded";
+}
+
+/**
+ * Whether `hostId` is a listed sandbox with a session up. It can be back
+ * before the list or its lease says so.
+ */
+export function isSandboxConnected(hostId: string): boolean {
+  return (
+    !isSandboxEnded(hostId) &&
+    useListedSandboxStatesStore.getState().byHostId?.[hostId] !== undefined &&
+    hasReadyRemoteSession(hostId)
+  );
 }
 
 function awayState(state: HostSandboxState): boolean {

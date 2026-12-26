@@ -217,7 +217,8 @@ describe("routeOwnerGoneWrite for a sandbox", () => {
   it("keeps one that is connected again before the list or its lease says so", () => {
     sessions.ready.add("owner");
 
-    expect(routeWith("suspended", connecting("owner"))).toBe("owner");
+    for (const lease of [connecting("owner"), dead("owner")])
+      expect(routeWith("suspended", lease)).toBe("owner");
   });
 
   it("goes past one a task says is destroyed, which the list has dropped", () => {

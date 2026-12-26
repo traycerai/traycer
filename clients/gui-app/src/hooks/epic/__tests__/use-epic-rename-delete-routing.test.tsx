@@ -99,6 +99,17 @@ const spineRef = vi.hoisted<{
   value: HostClient<HostRpcRegistry> | null;
 }>(() => ({ value: null }));
 
+const sessions = vi.hoisted(() => ({ ready: new Set<string>() }));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote")
+    >()),
+    hasReadyRemoteSession: (hostId: string) => sessions.ready.has(hostId),
+  }),
+);
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () =>
@@ -449,6 +460,7 @@ beforeEach(() => {
   fixture = createRoutingFixture();
   forgetListedSandboxStates();
   forgetEndedSandboxes();
+  sessions.ready.clear();
   vi.mocked(toast.success).mockClear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
@@ -1136,6 +1148,31 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
       );
     },
   );
+
+  it("deletes on the sandbox itself once it is connected again, while the list and its lease still say it is gone", async () => {
+    const { result } = await mountRemoteSubtree(false);
+    useListedSandboxStatesStore.setState({
+      byHostId: { [REMOTE.hostId]: "suspended" },
+    });
+    act(() => setRemoteLease("dead"));
+    sessions.ready.add(REMOTE.hostId);
+
+    await act(() =>
+      result.current.deleteSubtree(
+        SUBTREE_PARENT_ID,
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      ),
+    );
+
+    expect(result.current.mutation.error).toBeNull();
+    expect(fixture.deleteChatCalls).toEqual(
+      [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID].map((chatId) => ({
+        hostId: REMOTE.hostId,
+        params: { epicId: EPIC_ID, chatId },
+      })),
+    );
+  });
 
   it("keeps the parent when a child turns out to have moved to a computer that still has to delete it", async () => {
     const { result } = await mountRemoteSubtree(false);

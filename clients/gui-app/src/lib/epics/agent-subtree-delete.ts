@@ -2,12 +2,14 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { selectNestedAgentsKnown } from "@/lib/epic-tree-cascade";
 import { readChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
-import { readSelectionFleetSnapshot } from "@/lib/host/owner-gone-write-routing";
+import {
+  ownerCannotServe,
+  readSelectionFleetSnapshot,
+} from "@/lib/host/owner-gone-write-routing";
 import {
   isSandboxAway,
   isSandboxEnded,
 } from "@/lib/sandboxes/sandbox-host-away";
-import { isSurfacePinDeposed } from "@/stores/host/surface-host-selection-store";
 import { agentActivityTiers } from "@/lib/agent-activity";
 import { getEpicAgentActivity } from "@/stores/agent-activity-store";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
@@ -123,21 +125,20 @@ function unroutableReason(
   if (target.hostId === null)
     return `The host for “${target.name}” isn't available.`;
   const fleet = readSelectionFleetSnapshot();
-  const servedElsewhere =
-    readRecordWriteServingHostId(
+  if (isSandboxAway(target.hostId, fleet)) {
+    const servingHostId = readRecordWriteServingHostId(
       target.hostId,
       "epic.deleteChat",
       sessionHostId,
-    ) !== target.hostId;
-  if (isSandboxAway(target.hostId, fleet)) {
-    return servedElsewhere
+    );
+    return servingHostId !== target.hostId
       ? null
       : `No other computer is connected to delete “${target.name}”. Connect one, then try again.`;
   }
   if (route === "computer-needed") {
     return `“${target.name}” is on a computer that isn't available. Wait for it to connect.`;
   }
-  return servedElsewhere || isSurfacePinDeposed(target.hostId, fleet)
+  return ownerCannotServe(target.hostId, fleet)
     ? `“${target.name}” is on an offline host. Delete it separately or wait for its host to reconnect.`
     : null;
 }

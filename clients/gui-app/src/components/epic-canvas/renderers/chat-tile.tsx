@@ -8239,11 +8239,13 @@ function useChatTileSessionViewModel(
     name: projectedChatTitle ?? state.chat?.title ?? node.name,
   });
   // A sandbox's own session cannot allow the move while it sleeps or is out of
-  // reach: whoever may send there may move the chat.
+  // reach: whoever may send there may move the chat. While it is on its way up
+  // or down nobody does, though its session may already be back.
+  const lineTakesMove = sandboxLineTakesMove(props.sandboxLine);
   const movesPastSandbox =
-    sandboxLineTakesMove(props.sandboxLine) &&
-    (canParkMessage || ownerAnswer === true);
-  const picksHost = !inputClosed && (canAct || movesPastSandbox);
+    lineTakesMove && (canParkMessage || ownerAnswer === true);
+  const movesLiveChat = canAct && (props.sandboxLine === null || lineTakesMove);
+  const picksHost = !inputClosed && (movesLiveChat || movesPastSandbox);
   const hostWorkspaceSelector = useMemo(
     () => (
       <HostWorkspaceSelector

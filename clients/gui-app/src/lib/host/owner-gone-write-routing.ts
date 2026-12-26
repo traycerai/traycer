@@ -14,7 +14,10 @@ import {
   type SurfacePinFleetView,
 } from "@/stores/host/surface-host-selection-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { isSandboxAway } from "@/lib/sandboxes/sandbox-host-away";
+import {
+  isSandboxAway,
+  isSandboxConnected,
+} from "@/lib/sandboxes/sandbox-host-away";
 import {
   useEndedSandboxesStore,
   useListedSandboxStatesStore,
@@ -41,7 +44,8 @@ import {
  *    published no fleet, nothing is deposed and the write goes to the owner as
  *    it always has. A sandbox that is asleep or gone with no session up
  *    ({@link isSandboxAway}) cannot serve either: its lease can read
- *    `connecting` all the while.
+ *    `connecting` all the while. One with a session up can serve, though its
+ *    lease still reads `dead`.
  *  - "A host is live" is a `ready` or `degraded` lease: the host itself is up
  *    (`use-bounded-host-load.ts` reads the same two statuses the same way).
  *    `connecting` is the authority having no evidence yet and
@@ -134,6 +138,17 @@ export function pickLiveHostId(
   return null;
 }
 
+/** Whether the owner of a record is known to be unable to take a write now. */
+export function ownerCannotServe(
+  ownerHostId: string,
+  fleet: SurfacePinFleetView,
+): boolean {
+  if (isSandboxConnected(ownerHostId)) return false;
+  return (
+    isSurfacePinDeposed(ownerHostId, fleet) || isSandboxAway(ownerHostId, fleet)
+  );
+}
+
 export interface OwnerGoneWriteRoute {
   /** The host the write is sent to. */
   readonly hostId: string;
@@ -156,10 +171,7 @@ export function routeOwnerGoneWrite(args: {
   readonly fallbackAccepts: (hostId: string) => boolean;
 }): OwnerGoneWriteRoute {
   const { ownerHostId, fleet } = args;
-  if (
-    !isSurfacePinDeposed(ownerHostId, fleet) &&
-    !isSandboxAway(ownerHostId, fleet)
-  ) {
+  if (!ownerCannotServe(ownerHostId, fleet)) {
     return { hostId: ownerHostId, fellBack: false };
   }
   const liveHostId = pickLiveHostId(

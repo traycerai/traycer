@@ -27113,6 +27113,23 @@ describe("<ChatTile />", () => {
       },
     );
 
+    it("moves the chat to no other host until the list says awake, though the sandbox's session is back", async () => {
+      const messages = [hostUserMessage()];
+      const { queryClient } = await suspendUnder({
+        messages,
+        queueItems: [],
+        settings: SESSION_SETTINGS,
+      });
+      await listAnswers(queryClient, boxRow({ state: "suspended" }));
+      expect(workspaceSelectorTestState.moveToHost).not.toBeNull();
+
+      await listAnswers(queryClient, boxRow({ state: "resuming" }));
+      expect(workspaceSelectorTestState.moveToHost).toBeNull();
+
+      await listAnswers(queryClient, boxRow({ state: "awake" }));
+      expect(workspaceSelectorTestState.moveToHost).not.toBeNull();
+    });
+
     it.each(["is still down", "is back before the list says awake"] as const)(
       "gives the sandbox's reason, not the agent install's, for a next step while the sandbox resumes and the connection %s",
       async (connection) => {
