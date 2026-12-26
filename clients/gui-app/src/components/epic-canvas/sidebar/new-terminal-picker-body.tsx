@@ -253,7 +253,9 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
           />
         ) : null}
         {stage !== null && stagedSend.line !== null ? (
-          <div className="flex flex-col gap-2 p-2.5">{stagedSend.line}</div>
+          <div className="flex flex-col gap-2 p-2.5 empty:hidden">
+            {stagedSend.line}
+          </div>
         ) : null}
         {staging?.sheet}
       </div>
