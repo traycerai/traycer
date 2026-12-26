@@ -583,6 +583,16 @@ function botSendAt(index: number): number {
   return 1_000_000 + index * 10 + days * DAY_MS;
 }
 
+// `?staggerUnreadTurn=1`: the first unread turn opens with a send the person
+// has read.
+function botSubSendAt(index: number, send: number): number {
+  const readBefore =
+    params.has("staggerUnreadTurn") &&
+    send === 0 &&
+    index === BOT_SENDS - (UNSEEN_SENDS ?? 1);
+  return botSendAt(index) - (readBefore ? 6 : 0);
+}
+
 const BOT_SEND_READING =
   UNSEEN_SENDS === null
     ? null
@@ -648,11 +658,11 @@ function botSendRecords(): Message[] {
       ...assistantRecord(messageId, `turn-${messageId}`, timestamp),
       blocks: Array.from({ length: BOT_TURN_SENDS }, (_send, send) =>
         send === 0
-          ? botSendBlocks(messageId, String(index), timestamp)
+          ? botSendBlocks(messageId, String(index), botSubSendAt(index, send))
           : botSendBlocks(
               `${messageId}-${String(send)}`,
               `${String(index)}.${String(send)}`,
-              timestamp,
+              botSubSendAt(index, send),
             ),
       ).flat(),
     };
@@ -2140,16 +2150,30 @@ async function firstUnread(
   const offset = params.has("holdUnread")
     ? await new Promise<number>((resolve) => unreadAnswers.push(resolve))
     : 0;
-  const times = Array.from({ length: BOT_SENDS }, (_, i) => botSendAt(i));
+  const sends = Array.from(
+    { length: BOT_SENDS * BOT_TURN_SENDS },
+    (_unused, ordinal) => {
+      const turn = Math.floor(ordinal / BOT_TURN_SENDS);
+      const send = ordinal % BOT_TURN_SENDS;
+      const messageId = `bot-send-${String(turn)}${send === 0 ? "" : `-${String(send)}`}`;
+      return {
+        turn,
+        at: botSubSendAt(turn, send),
+        blockId: `${messageId}:tool`,
+      };
+    },
+  );
+  const times = sends.map((send) => send.at);
   const start = times.findIndex((at) => at > request.after);
   const end = times.findLastIndex((at) => at <= request.upTo);
   const first = start + offset;
   if (start === -1 || first > end)
     return { count: 0, firstRowId: null, firstBlockId: null };
+  const firstSend = sends[first];
   return {
-    count: (end - first + 1) * BOT_TURN_SENDS,
-    firstRowId: `assistant:turn-bot-send-${String(first)}`,
-    firstBlockId: `bot-send-${String(first)}:tool`,
+    count: end - first + 1,
+    firstRowId: `assistant:turn-bot-send-${String(firstSend.turn)}`,
+    firstBlockId: firstSend.blockId,
   };
 }
 

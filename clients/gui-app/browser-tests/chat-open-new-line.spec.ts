@@ -74,6 +74,56 @@ async function expectLandedOnNewLine(page: Page): Promise<void> {
   );
 }
 
+function unreadDividerRowKey(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () =>
+      document
+        .querySelector("[data-unread-divider]")
+        ?.closest("[data-row-key]")
+        ?.getAttribute("data-row-key") ?? null,
+  );
+}
+
+/** Wheels by `step` until the New line is in view, and names its row. */
+async function scrollToNewLine(
+  page: Page,
+  step: number,
+): Promise<string | null> {
+  await expect
+    .poll(
+      async () => {
+        const line = await readNewLine(page);
+        if (line !== null && line.top >= 0 && line.bottom <= line.viewHeight)
+          return true;
+        await page.mouse.wheel(0, step);
+        await settle(page, 2);
+        return false;
+      },
+      { intervals: [0], timeout: 15_000 },
+    )
+    .toBe(true);
+  return unreadDividerRowKey(page);
+}
+
+function isRowLoaded(page: Page, rowKey: string): Promise<boolean> {
+  return page.evaluate((key) => {
+    const probe = window.__chatScrollProbe;
+    const at = probe.ordinalOf(key);
+    if (at === null) throw new Error(`${key} has no place in the chat`);
+    return (probe.hydratedRange()?.spans ?? []).some(
+      (span) => at >= span.fromOrdinal && at < span.toOrdinal,
+    );
+  }, rowKey);
+}
+
+/** To the end, with the rows far from it unloaded. */
+async function leaveForTheEnd(page: Page, unloaded: string): Promise<void> {
+  await page.keyboard.press("End");
+  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await page.evaluate(() => window.__chatScrollProbe.evictCold());
+  expect(await isRowLoaded(page, unloaded)).toBe(false);
+}
+
 const chip = (page: Page) => page.locator("[data-chat-unread-chip]");
 
 interface Sends {
@@ -244,44 +294,100 @@ test("seeing a split turn's New line keeps the chip gone after its first unread 
   expect(rowKey).not.toBeNull();
   expect(rowKey).not.toBe("assistant:turn-bot-send-20");
 
-  await page.keyboard.press("End");
-  await expect
-    .poll(() => page.evaluate(() => window.__chatScrollProbe.mode()))
-    .toBe("following-end");
-  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
-  await page.evaluate(() => window.__chatScrollProbe.evictCold());
-  const rowState = await page.evaluate(() => {
-    const probe = window.__chatScrollProbe;
-    const ordinal = probe.ordinalOf("assistant:turn-bot-send-20");
-    const spans = probe.hydratedRange()?.spans ?? [];
-    return {
-      ordinal,
-      placeholder: probe.isPlaceholder("assistant:turn-bot-send-20"),
-      hydrated: spans.some(
-        (span) =>
-          ordinal !== null &&
-          ordinal >= span.fromOrdinal &&
-          ordinal < span.toOrdinal,
-      ),
-    };
-  });
-  expect(rowState.ordinal).not.toBeNull();
-  expect(rowState.hydrated).toBe(false);
-  expect(rowState.placeholder).not.toBe(false);
+  await leaveForTheEnd(page, "assistant:turn-bot-send-20");
   await settle(page, 12);
   await expect(chip(page)).toHaveCount(0);
+});
+
+test("an unread later send keeps its chip when only the read start of its turn was seen", async ({
+  page,
+}) => {
+  const turn = "assistant:turn-bot-send-1";
+  // The only unread reply is the second send of turn 1.
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=detailed&turns=1&exactUnread=1&holdUnread=1&staggerUnreadTurn=1&unreadThrough=1&botTurnSends=2&botWork=12&botSends=60&unseenSends=59&tailBytes=22000`,
+  );
+  await expect(page.locator("[data-row-key]").first()).toBeVisible();
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await page.keyboard.press("Home");
+  await settle(page, 12);
+  expect(await scrollToNewLine(page, 500)).toBe(turn);
+  await expect(
+    page.getByText("Update 1.1, line 1.", { exact: true }),
+  ).not.toBeInViewport();
+
+  await leaveForTheEnd(page, turn);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expect(chip(page)).toHaveText("1 new");
+  await chip(page).click();
+  await expectLandedOnNewLine(page);
+  expect(await unreadDividerRowKey(page)).toContain(`${turn}#`);
+  await expect(chip(page)).toHaveCount(0);
+});
+
+test("reconnect keeps a seen line's chip gone through the pending answer", async ({
+  page,
+}) => {
+  await open(
+    page,
+    "exactUnread=1&holdUnread=1&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
+  );
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expect(chip(page)).toHaveText("450 new");
+  await chip(page).click();
+  await expectLandedOnNewLine(page);
+  await expect(chip(page)).toHaveCount(0);
+
+  await leaveForTheEnd(page, "assistant:turn-bot-send-50");
+  expect(await isRowLoaded(page, "assistant:turn-bot-send-499")).toBe(true);
+
+  await page.evaluate(() => window.__unreadProbe.reconnect());
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await expect(chip(page)).toHaveCount(0);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 0);
+  await expect(chip(page)).toHaveCount(0);
+});
+
+test("confirming a seen provisional line keeps the chip gone after a split-turn view switch", async ({
+  page,
+}) => {
+  await open(
+    page,
+    "exactUnread=1&holdUnread=1&botSends=3&botWork=12&unseenSends=2&tailBytes=220000",
+  );
+  await expect(page.locator("[data-unread-divider]")).toBeInViewport();
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expect(chip(page)).toHaveCount(0);
+
+  await page.keyboard.press("End");
+  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await page.evaluate(() => window.__burstProbe.setView("detailed"));
+  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await expect(chip(page)).toHaveCount(0);
+  expect(await scrollToNewLine(page, -500)).toContain(
+    "assistant:turn-bot-send-1#",
+  );
 });
 
 test("switching views after seeing the New line keeps the chip gone", async ({
   page,
 }) => {
-  await open(page, TALL);
+  await open(page, `${TALL}&botWork=4`);
   await chip(page).click();
   await expectLandedOnNewLine(page);
   await page.keyboard.press("End");
   expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  const detailedWork = page.getByText("Reply 1, paragraph 1.", {
+    exact: false,
+  });
+  await expect(detailedWork).toHaveCount(0);
   await page.evaluate(() => window.__burstProbe.setView("detailed"));
   expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await expect(detailedWork.first()).toBeVisible();
   await expect(chip(page)).toHaveCount(0);
 });
 
