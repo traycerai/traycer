@@ -89,6 +89,9 @@ export async function mount(
       listed("octo-other", { installationId: "43" }),
     ]),
   );
+  harness.queryClient.setQueryDefaults(["environment", "connector-services"], {
+    retryDelay: 0,
+  });
   renderPage(harness);
   await githubItem();
   await settled(harness);

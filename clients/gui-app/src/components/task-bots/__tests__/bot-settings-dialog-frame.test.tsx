@@ -1,4 +1,16 @@
 import {
+  windowDialog,
+  tab,
+  selected,
+  nameField,
+  typeName,
+  pickOtherColour,
+  readsAnswered,
+  open,
+  openDirty,
+} from "./bot-settings-dialog-frame-support";
+import { setupConnectorUser } from "@/__tests__/connector-user";
+import {
   BOT_ID,
   EPIC_ID,
   KEY,
@@ -10,14 +22,8 @@ import {
   openWindow,
   openWindowWith,
   saveButton,
-  setupDialogChannelsHooks,
-  triggerInput,
   DISCORD_ONLY,
 } from "./bot-settings-dialog-channels-support";
-import {
-  G1_ROW,
-  GITHUB_DESCRIPTOR,
-} from "./bot-settings-dialog-trigger-support";
 import {
   act,
   fireEvent,
@@ -25,9 +31,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
-import { openService } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { describe, expect, it } from "vitest";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   DISABLED_SLACK,
@@ -36,30 +40,23 @@ import {
   buttonOf,
   createServer,
   opsOf,
-  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import {
-  openBotTriggers,
-  useBotSettingsDialogStore,
-} from "@/components/task-bots/bot-settings-dialog-store";
-import {
-  installPhoneViewport,
-  restorePhoneViewport,
-} from "@/components/settings/__tests__/phone-viewport";
+import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { OwnTeamsAppState } from "@/components/task-bots/bot-channels/teams-row";
-import { savedChatAppearance } from "@/lib/task-bots/mascot-mark";
 import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
 
-setupDialogChannelsHooks();
+function cancelButton(): HTMLButtonElement {
+  return buttonOf(screen.getByRole("button", { name: "Cancel" }));
+}
 
-beforeEach(() => {
-  host.methods.add("epic.setChatAppearance");
-  host.methods.add("epic.setChatDescription");
-  dialogState.storedAppearance = savedChatAppearance(BOT_ID, null);
-});
+function unsavedMark(): HTMLElement | null {
+  return within(tab("Profile")).queryByRole("img", { name: "Unsaved" });
+}
 
-const QUESTION = "Save changes to Triage Bot?";
+function descriptionField(): HTMLElement {
+  return screen.getByRole("textbox", { name: "Description" });
+}
 
 const JIRA_MENTIONS: ConnectorTriggerDescriptor = {
   provider: "jira",
@@ -71,78 +68,10 @@ const JIRA_MENTIONS: ConnectorTriggerDescriptor = {
   installs: [{ installKey: "J1", accountDisplayName: "Traycer" }],
 };
 
-function windowDialog(): HTMLElement {
-  return screen.getByRole("dialog", { name: /settings$/ });
-}
-
-function tab(name: "Profile" | "Channels" | "Triggers"): HTMLElement {
-  return screen.getByRole("tab", { name: new RegExp(`^${name}`) });
-}
-
-function selected(name: "Profile" | "Channels" | "Triggers"): boolean {
-  return tab(name).getAttribute("aria-selected") === "true";
-}
-
-function nameField(): HTMLInputElement {
-  const field = screen.getByRole("textbox", { name: "Name" });
-  if (!(field instanceof HTMLInputElement)) throw new Error("Name");
-  return field;
-}
-
-function descriptionField(): HTMLElement {
-  return screen.getByRole("textbox", { name: "Description" });
-}
-
-function typeName(text: string): void {
-  fireEvent.change(nameField(), { target: { value: text } });
-}
-
-/** A default colour the bot does not wear now. */
-async function pickOtherColour(user: UserEvent): Promise<void> {
-  const swatch = screen
-    .getAllByRole("button", { name: /^Mascot: / })
-    .find((button) => button.getAttribute("aria-pressed") === "false");
-  if (swatch === undefined) throw new Error("no other mascot colour");
-  await user.click(swatch);
-}
-
-function cancelButton(): HTMLButtonElement {
-  return buttonOf(screen.getByRole("button", { name: "Cancel" }));
-}
-
-function unsavedMark(): HTMLElement | null {
-  return within(tab("Profile")).queryByRole("img", { name: "Unsaved" });
-}
-
-/** The window's reads have been asked and have all answered. */
-async function readsAnswered(server: Server): Promise<void> {
-  await waitFor(() => {
-    expect(opsOf(server, "channels.list")).not.toHaveLength(0);
-    expect(dialogState.queryClient.isFetching()).toBe(0);
-  });
-}
-
-function open(): boolean {
-  return useBotSettingsDialogStore.getState().target !== null;
-}
-
-function question(): HTMLElement | null {
-  return screen.queryByRole("dialog", { name: QUESTION });
-}
-
-/** The window on Profile, with the bot's name typed over. */
-async function openDirty(server: Server): Promise<UserEvent> {
-  const user = userEvent.setup();
-  openDialogAtTab(server, OWNER_ID, false, "profile");
-  await readsAnswered(server);
-  typeName("Release Bot");
-  return user;
-}
-
 describe("the footer of the Edit bot window", () => {
   it("draws Cancel and Save on Profile only, off while nothing is unsaved", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openWindow(server, OWNER_ID);
     await readsAnswered(server);
 
@@ -159,7 +88,7 @@ describe("the footer of the Edit bot window", () => {
   it("has Close and no Save for a person who cannot edit the task", async () => {
     dialogState.role = null;
     const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openWindow(server, OWNER_ID);
     await readsAnswered(server);
 
@@ -230,7 +159,7 @@ describe("Save and Cancel on Profile", () => {
   it("keeps a field that did not land typed, says so, and leaves Save on", async () => {
     host.appearanceUpdated = false;
     const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openDialogAtTab(server, OWNER_ID, false, "profile");
     await readsAnswered(server);
     await pickOtherColour(user);
@@ -258,176 +187,6 @@ describe("Save and Cancel on Profile", () => {
     expect(host.renames).toEqual([]);
     expect(host.descriptions).toEqual([]);
     expect(open()).toBe(true);
-  });
-});
-
-describe("closing the window with something unsaved", () => {
-  const ways: ReadonlyArray<{
-    readonly name: string;
-    readonly phone: boolean;
-    readonly close: (user: UserEvent) => Promise<void>;
-  }> = [
-    {
-      name: "the X",
-      phone: false,
-      close: (user) =>
-        user.click(
-          within(windowDialog()).getByRole("button", { name: "Close" }),
-        ),
-    },
-    {
-      name: "Escape",
-      phone: false,
-      close: (user) => user.keyboard("{Escape}"),
-    },
-    {
-      name: "a press outside",
-      phone: false,
-      close: async (user) => {
-        const overlay = document.querySelector('[data-slot="dialog-overlay"]');
-        if (overlay === null) throw new Error("no overlay");
-        await user.click(overlay);
-      },
-    },
-    {
-      name: "the phone's sheet",
-      phone: true,
-      close: (user) =>
-        user.click(
-          within(windowDialog()).getByRole("button", { name: "Close" }),
-        ),
-    },
-  ];
-
-  it.each(ways)("asks once on $name", async ({ phone, close }) => {
-    if (phone) {
-      installPhoneViewport(390);
-      onTestFinished(restorePhoneViewport);
-    }
-    const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = await openDirty(server);
-
-    await close(user);
-
-    const asked = await screen.findByRole("dialog", { name: QUESTION });
-    expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(2);
-    for (const name of ["Cancel", "Discard", "Save"]) {
-      expect(within(asked).getByRole("button", { name })).not.toBeNull();
-    }
-    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
-    expect(question()).toBeNull();
-    expect(nameField().value).toBe("Release Bot");
-    expect(open()).toBe(true);
-  });
-
-  it("closes on Discard and sends nothing", async () => {
-    const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = await openDirty(server);
-    await user.keyboard("{Escape}");
-
-    await user.click(await screen.findByRole("button", { name: "Discard" }));
-
-    expect(open()).toBe(false);
-    expect(host.renames).toEqual([]);
-  });
-
-  it("sends on Save and closes", async () => {
-    const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = await openDirty(server);
-    await user.keyboard("{Escape}");
-    const asked = await screen.findByRole("dialog", { name: QUESTION });
-
-    await user.click(within(asked).getByRole("button", { name: "Save" }));
-
-    await waitFor(() => expect(open()).toBe(false));
-    expect(host.renames).toEqual(["Release Bot"]);
-  });
-
-  it("drops the question and shows Profile when a Profile field does not land", async () => {
-    host.appearanceUpdated = false;
-    const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "profile");
-    await readsAnswered(server);
-    await pickOtherColour(user);
-    await user.click(tab("Channels"));
-    await user.keyboard("{Escape}");
-    const asked = await screen.findByRole("dialog", { name: QUESTION });
-
-    await user.click(within(asked).getByRole("button", { name: "Save" }));
-
-    await waitFor(() => expect(question()).toBeNull());
-    expect(selected("Profile")).toBe(true);
-    expect(
-      screen.getByText("Couldn't save Mascot. Save again to retry."),
-    ).not.toBeNull();
-    expect(open()).toBe(true);
-  });
-
-  async function holdTriggerChange(server: Server): Promise<UserEvent> {
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-    await user.click(await screen.findByRole("button", { name: /^Edit / }));
-    fireEvent.change(triggerInput("bot-trigger-param-g1-push-branch"), {
-      target: { value: "release" },
-    });
-    await user.click(tab("Profile"));
-    await user.keyboard("{Escape}");
-    return user;
-  }
-
-  function triggerServer(): Server {
-    return createServer({
-      channels: [ENABLED_SLACK],
-      bindings: [G1_ROW],
-      descriptors: [GITHUB_DESCRIPTOR],
-      options: [{ key: "repo:1", label: "Repo One" }],
-    });
-  }
-
-  it("asks for a held change to a trigger, and Save there sends it", async () => {
-    const server = triggerServer();
-    const user = await holdTriggerChange(server);
-    const asked = await screen.findByRole("dialog", { name: QUESTION });
-    expect(opsOf(server, "bindings.update")).toEqual([]);
-
-    await user.click(within(asked).getByRole("button", { name: "Save" }));
-
-    await waitFor(() => expect(open()).toBe(false));
-    expect(opsOf(server, "bindings.update")).toMatchObject([
-      {
-        binding: {
-          id: "g1",
-          triggers: [{ kind: "push", parameters: { branch: "release" } }],
-        },
-      },
-    ]);
-  });
-
-  it("stays on Triggers when the held trigger change does not land", async () => {
-    const server = triggerServer();
-    server.state.bindingUpdateFailure = { kind: "unavailable" };
-    const user = await holdTriggerChange(server);
-    const asked = await screen.findByRole("dialog", { name: QUESTION });
-
-    await user.click(within(asked).getByRole("button", { name: "Save" }));
-
-    await waitFor(() => expect(question()).toBeNull());
-    expect(selected("Triggers")).toBe(true);
-    expect(screen.getByText("Couldn't save")).not.toBeNull();
-    expect(open()).toBe(true);
-  });
-
-  it("closes without asking when nothing is unsaved", async () => {
-    const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "profile");
-    await readsAnswered(server);
-
-    await user.keyboard("{Escape}");
-
-    expect(open()).toBe(false);
-    expect(question()).toBeNull();
   });
 });
 
@@ -626,7 +385,7 @@ describe("the tab the window opens on", () => {
       channels: [DISABLED_SLACK],
       descriptorsGate: reads.promise,
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openWindow(server, OWNER_ID);
     await user.click(nameField());
 
@@ -643,7 +402,7 @@ describe("the tab the window opens on", () => {
       channels: [DISABLED_SLACK],
       descriptorsGate: reads.promise,
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openWindow(server, OWNER_ID);
     await user.click(tab("Triggers"));
 
@@ -659,7 +418,7 @@ describe("focus after a pressed control was off", () => {
     const gate = deferred();
     host.appearanceGate = gate.promise;
     const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openDialogAtTab(server, OWNER_ID, false, "profile");
     await readsAnswered(server);
     await pickOtherColour(user);
@@ -686,7 +445,7 @@ describe("focus after a pressed control was off", () => {
       channels: [ENABLED_SLACK],
       channelUpdateGate: gate.promise,
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const slack = await screen.findByRole("switch", { name: "Slack" });
     await user.click(slack);
@@ -716,193 +475,6 @@ function writeElsewhere(title: string, description: string): void {
   });
 }
 
-function pressX(user: UserEvent): Promise<void> {
-  return user.click(
-    within(windowDialog()).getByRole("button", { name: "Close" }),
-  );
-}
-
-/** A write under way that the test lets through. */
-interface HeldWrite {
-  readonly user: UserEvent;
-  readonly release: () => void;
-}
-
-describe("X while a write is being sent", () => {
-  const writes: ReadonlyArray<{
-    readonly name: string;
-    readonly failsOn: "Profile" | "Channels" | "Triggers";
-    readonly line: string;
-    readonly send: (fails: boolean) => Promise<HeldWrite>;
-  }> = [
-    {
-      name: "a Profile Save",
-      failsOn: "Profile",
-      line: "Couldn't save Mascot. Save again to retry.",
-      send: async (fails) => {
-        const gate = deferred();
-        host.appearanceGate = gate.promise;
-        host.appearanceUpdated = !fails;
-        const server = createServer({ channels: [ENABLED_SLACK] });
-        const user = userEvent.setup();
-        openDialogAtTab(server, OWNER_ID, false, "profile");
-        await readsAnswered(server);
-        await pickOtherColour(user);
-        await user.click(saveButton());
-        await user.click(tab("Channels"));
-        return { user, release: gate.resolve };
-      },
-    },
-    {
-      name: "a Channels change",
-      failsOn: "Channels",
-      line: "Couldn't save Channels.",
-      send: async (fails) => {
-        const gate = deferred();
-        const server = createServer({
-          channels: [ENABLED_SLACK],
-          channelUpdateGate: gate.promise,
-          channelUpdateFailure: fails ? { kind: "unavailable" } : null,
-        });
-        const user = userEvent.setup();
-        openDialogAtTab(server, OWNER_ID, false, "channels");
-        await user.click(await screen.findByRole("switch", { name: "Slack" }));
-        await waitFor(() =>
-          expect(opsOf(server, "channels.update")).toHaveLength(1),
-        );
-        await user.click(tab("Profile"));
-        return { user, release: gate.resolve };
-      },
-    },
-    {
-      name: "Save on Triggers",
-      failsOn: "Triggers",
-      line: "Couldn't save",
-      send: async (fails) => {
-        const gate = deferred();
-        const server = createServer({
-          channels: [DISABLED_SLACK],
-          bindings: [],
-          descriptors: [GITHUB_DESCRIPTOR],
-          options: [{ key: "repo:1", label: "Repo One" }],
-          bindingCreateGate: gate.promise,
-          bindingCreateFailure: fails ? { kind: "unavailable" } : null,
-        });
-        const user = userEvent.setup();
-        openDialogAtTab(server, OWNER_ID, false, "triggers");
-        const form = await openService("GitHub (acme-org)");
-        const scope = await within(form).findByTestId(
-          "bot-trigger-scope-github",
-        );
-        await waitFor(() => expect(scope.textContent).toBe("Repo One"));
-        await user.click(within(form).getByRole("checkbox", { name: "Push" }));
-        fireEvent.change(
-          within(form).getByRole("textbox", { name: "Branch" }),
-          {
-            target: { value: "release" },
-          },
-        );
-        await user.click(within(form).getByRole("button", { name: /^Save/ }));
-        await waitFor(() =>
-          expect(opsOf(server, "bindings.create")).toHaveLength(1),
-        );
-        await user.click(tab("Profile"));
-        return { user, release: gate.resolve };
-      },
-    },
-  ];
-
-  it.each(writes)(
-    "waits for $name, then closes, or shows its tab and the line",
-    async ({ send, failsOn, line }) => {
-      for (const fails of [false, true]) {
-        const { user, release } = await send(fails);
-
-        await pressX(user);
-        expect(open()).toBe(true);
-        expect(question()).toBeNull();
-        release();
-
-        if (fails) {
-          await waitFor(() => expect(selected(failsOn)).toBe(true));
-          expect(screen.getByText(line)).not.toBeNull();
-          expect(open()).toBe(true);
-          expect(question()).toBeNull();
-        } else {
-          await waitFor(() => expect(open()).toBe(false));
-        }
-      }
-    },
-  );
-
-  it("sends a pause at the press, so X after it only waits for the Profile Save", async () => {
-    const gate = deferred();
-    host.appearanceGate = gate.promise;
-    const server = createServer({
-      channels: [ENABLED_SLACK],
-      bindings: [G1_ROW],
-      descriptors: [GITHUB_DESCRIPTOR],
-      options: [{ key: "repo:1", label: "Repo One" }],
-      supportsPause: true,
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-    await user.click(
-      await screen.findByRole("switch", { name: /^GitHub \(acme-org\), / }),
-    );
-    await waitFor(() =>
-      expect(opsOf(server, "bindings.state")).toHaveLength(1),
-    );
-    await user.click(tab("Profile"));
-    await pickOtherColour(user);
-    await user.click(saveButton());
-
-    await pressX(user);
-    expect(question()).toBeNull();
-    gate.resolve();
-
-    await waitFor(() => expect(open()).toBe(false));
-    expect(question()).toBeNull();
-    expect(opsOf(server, "bindings.state")).toHaveLength(1);
-  });
-});
-
-describe("a new trigger with an event ticked and no place", () => {
-  it("is asked about on X; Save shows it and sends nothing, Discard closes", async () => {
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      bindings: [],
-      descriptors: [GITHUB_DESCRIPTOR],
-      options: [
-        { key: "repo:1", label: "Repo One" },
-        { key: "repo:2", label: "Repo Two" },
-      ],
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "triggers");
-    const form = await openService("GitHub (acme-org)");
-    await user.click(
-      await within(form).findByRole("checkbox", { name: "Push" }),
-    );
-    await user.click(tab("Profile"));
-
-    await pressX(user);
-    const asked = await screen.findByRole("dialog", { name: QUESTION });
-    await user.click(within(asked).getByRole("button", { name: "Save" }));
-
-    expect(question()).toBeNull();
-    expect(selected("Triggers")).toBe(true);
-    expect(open()).toBe(true);
-    expect(opsOf(server, "bindings.create")).toEqual([]);
-
-    await pressX(user);
-    await user.click(await screen.findByRole("button", { name: "Discard" }));
-
-    expect(open()).toBe(false);
-    expect(opsOf(server, "bindings.create")).toEqual([]);
-  });
-});
-
 describe("the Profile fields and the bot's record", () => {
   it("follow another person's rename where untouched, and keep what was typed", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
@@ -925,7 +497,7 @@ describe("the Profile fields and the bot's record", () => {
   it("drops the line of a Description that did not land once it reads as stored", async () => {
     host.descriptionUpdated = false;
     const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openDialogAtTab(server, OWNER_ID, false, "profile");
     await readsAnswered(server);
     fireEvent.change(descriptionField(), { target: { value: "Triage" } });
@@ -940,7 +512,7 @@ describe("the Profile fields and the bot's record", () => {
 
   it("asks for a name once it is emptied, and Cancel brings it back", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openDialogAtTab(server, OWNER_ID, false, "profile");
     await readsAnswered(server);
 

@@ -1,3 +1,5 @@
+import { withRouter } from "@/__tests__/connector-router";
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   ALL_METHODS,
@@ -21,7 +23,6 @@ import {
   press as pressInForm,
 } from "./custom-connector-form-test-support";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -195,11 +196,11 @@ describe("Unified catalogue service rows", () => {
           onReturn,
         }}
       />,
-      { wrapper: harness.Wrapper },
+      { wrapper: withRouter(harness) },
     );
 
     expect(await screen.findByText("Slack", { exact: true })).toBeTruthy();
-    await userEvent.click(
+    await setupConnectorUser().click(
       await screen.findByRole("button", { name: "Cancel" }),
     );
     expect(onReturn).toHaveBeenCalledExactlyOnceWith(false);
@@ -231,7 +232,7 @@ describe("Unified catalogue service rows", () => {
           onReturn,
         }}
       />,
-      { wrapper: harness.Wrapper },
+      { wrapper: withRouter(harness) },
     );
     expect(await screen.findByText("Slack", { exact: true })).toBeTruthy();
     connected = true;
@@ -321,7 +322,7 @@ describe("Unified catalogue service rows", () => {
         ),
       }));
 
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
       const selectedRow = await screen.findByText(entry.name, { exact: true });
       expect(harness.auth.currentAuthEra().identity).toBe("team-test-user");
       expect(useAuthStore.getState().status).toBe("signed-in");
@@ -408,7 +409,7 @@ describe("Unified catalogue service rows", () => {
       text: JSON.stringify(combinedConnectorAnswer("connected", "connected")),
     }));
 
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     const selectedName = await screen.findByText(entry.name, { exact: true });
     const selectedRow = selectedName.closest("li");
     if (selectedRow === null)
@@ -484,7 +485,7 @@ describe("Unified catalogue service rows", () => {
       text: JSON.stringify({ status: "disconnected" }),
     }));
 
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     const selectedName = await screen.findByText(entry.name, { exact: true });
     const selectedRow = selectedName.closest("li");
     if (selectedRow === null)
@@ -570,7 +571,7 @@ describe("Unified catalogue service rows", () => {
       text: JSON.stringify({ code: "revision_conflict" }),
     }));
 
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     const selectedName = await screen.findByText(entry.name, { exact: true });
     const selectedRow = selectedName.closest("li");
     if (selectedRow === null)
@@ -678,9 +679,9 @@ describe("a service row whose tools server changes", () => {
         }),
       };
     });
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("linear", "Tools");
-    await userEvent.click(
+    await setupConnectorUser().click(
       await screen.findByRole("switch", { name: "linear search" }),
     );
 
@@ -724,7 +725,7 @@ describe("connector marks", () => {
       }),
     }));
 
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     for (const entry of CONNECTOR_CATALOGUE) {
       const { light, dark } = themedMarks(await listItemFor(entry.name));
@@ -771,7 +772,7 @@ describe("connector marks", () => {
       }),
     }));
 
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     for (const { catalogueId } of serviceOnlyCases) {
       const entry = CONNECTOR_SERVICE_ONLY_CATALOGUE.find(
@@ -867,7 +868,7 @@ describe("GitHub servers beside the generic sign-in", () => {
       );
       const { wire } = await mountConnectorReturns(harness, {});
 
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
       const line = (await screen.findByText("Old GitHub")).closest("li");
       if (line === null) throw new Error("Old GitHub has no line.");
 
@@ -887,7 +888,7 @@ describe("GitHub servers beside the generic sign-in", () => {
       const harness = mountGithubPage([], [], []);
       const { wire } = await mountConnectorReturns(harness, {});
 
-      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
       const dialog = await openForm();
       paste(address);
 
@@ -921,7 +922,7 @@ describe("GitHub servers beside the generic sign-in", () => {
     );
     const { wire } = await mountConnectorReturns(harness, {});
 
-    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await screen.findAllByText(/octo-1/u);
 
     expect(screen.queryByRole("switch", { name: managed.name })).toBeNull();
@@ -960,7 +961,7 @@ function renderVisitWindow(harness: TeamPageHarness, catalogueId: string) {
       }}
       onReturn={onReturn}
     />,
-    { wrapper: harness.Wrapper, reactStrictMode: true },
+    { wrapper: withRouter(harness), reactStrictMode: true },
   );
   return { onReturn, close: unmount };
 }
@@ -1003,7 +1004,7 @@ describe("a Connect visit over the return runtime", () => {
       status: 200,
       text: JSON.stringify({ servers: [] }),
     }));
-    await userEvent.click(retry);
+    await setupConnectorUser().click(retry);
   }
 
   /** Slack connected in env-a, on the credential `revision` names. */
@@ -1065,7 +1066,9 @@ describe("a Connect visit over the return runtime", () => {
   /** Ends the open trip from the window, once it can be ended. */
   async function cancelTrip(): Promise<void> {
     await screen.findByText("Waiting for Slack");
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Cancel" }),
+    );
   }
 
   it("returns at once when Slack is already connected, starting nothing", async () => {
@@ -1102,7 +1105,7 @@ describe("a Connect visit over the return runtime", () => {
     expect(runtime.opened).toHaveLength(1);
     expect(onReturn).not.toHaveBeenCalled();
 
-    await userEvent.click(again);
+    await setupConnectorUser().click(again);
     await waitFor(() => expect(runtime.opened).toHaveLength(2));
   });
 
@@ -1244,10 +1247,12 @@ describe("a Connect visit over the return runtime", () => {
     expect(connectorReturnSteps(harness, 0)).toEqual(steps);
     expect(runtime.opened).toHaveLength(1);
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       screen.getByRole("button", { name: "Having trouble?" }),
     );
-    await userEvent.click(screen.getByRole("menuitem", { name: "Open again" }));
+    await setupConnectorUser().click(
+      screen.getByRole("menuitem", { name: "Open again" }),
+    );
     await waitFor(() => expect(runtime.opened).toHaveLength(2));
   });
 
@@ -1258,13 +1263,15 @@ describe("a Connect visit over the return runtime", () => {
       .mockResolvedValue(undefined);
     const { wire } = await mountSlackVisit({ connected: false, launch });
     await screen.findByText("Couldn't open your browser");
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Try again" }),
+    );
     await screen.findByRole("button", { name: "Having trouble?" });
     expect(launch).toHaveBeenCalledTimes(2);
     expect(wire.starts()).toHaveLength(1);
 
     await cancelTrip();
-    await userEvent.click(await continueButton());
+    await setupConnectorUser().click(await continueButton());
     await waitFor(() => expect(wire.starts()).toHaveLength(2));
   });
 
@@ -1357,6 +1364,10 @@ describe("a Connect visit over the return runtime", () => {
   it("starts nothing from a failed read, and once from the first good one", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountVisitPage("editor");
+    harness.queryClient.setQueryDefaults(
+      ["environment", "connector-services"],
+      { retryDelay: 0 },
+    );
     let failing = true;
     harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
       failing
@@ -1370,7 +1381,6 @@ describe("a Connect visit over the return runtime", () => {
     );
     const { runtime } = await mountConnectorReturns(harness, {});
     renderVisitWindow(harness, "slack");
-    // The read tries once more, a second later, before it fails.
     const refresh = await screen.findByRole(
       "button",
       { name: "Refresh" },
@@ -1380,7 +1390,7 @@ describe("a Connect visit over the return runtime", () => {
     expect(connectorReturnSteps(harness, 0)).toEqual([]);
 
     failing = false;
-    await userEvent.click(refresh);
+    await setupConnectorUser().click(refresh);
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
   });
 
@@ -1525,7 +1535,7 @@ describe("a Connect visit for Teams", () => {
     // Until its press, a read would only put the visit's Connect out of reach.
     expect(harness.queryClient.isFetching()).toBe(0);
 
-    await userEvent.click(add);
+    await setupConnectorUser().click(add);
     status = "connected";
     act(() => {
       window.dispatchEvent(new Event("focus"));
@@ -1542,7 +1552,7 @@ describe("a Connect visit for Teams", () => {
     const connect = await continueButton();
 
     expect(screen.queryByRole("button", { name: "Add to a team" })).toBeNull();
-    await userEvent.click(connect);
+    await setupConnectorUser().click(connect);
     await waitFor(() => expect(runtime.opened).toHaveLength(1));
   });
 
