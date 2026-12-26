@@ -44,7 +44,7 @@ const NONE: AddressedEnvironment = { environmentId: null, resolved: true };
 export function useHostOwnEnvironment(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
-  enabled: boolean | "at-once",
+  enabled: boolean | "at-once" | "on-mount",
 ): HostPlacement {
   const asking = enabled !== false && client !== null && hostId !== null;
   const statusSupported = useHostMethodSupport(hostId, "environment.status");
@@ -58,7 +58,7 @@ export function useHostOwnEnvironment(
   const onTeam = asking && principal?.kind === "team";
   const listAsked = onTeam || onPersonal;
   const environments = useEnvironmentListQuery(
-    listReadOf(onPersonal, onTeam, enabled === "at-once"),
+    listReadOf(onPersonal, onTeam, enabled),
   );
   const listed = environmentReadData(environments);
   const { personalId, teamIds } = placementIds(listed?.environments);
@@ -108,9 +108,16 @@ export function useHostOwnEnvironment(
   return { ...own, failed, local, retry };
 }
 
-function listReadOf(onPersonal: boolean, onTeam: boolean, atOnce: boolean) {
-  if (onPersonal) return atOnce ? "personal-at-once" : "personal";
-  return onTeam && atOnce ? "at-once" : onTeam;
+function listReadOf(
+  onPersonal: boolean,
+  onTeam: boolean,
+  mode: boolean | "at-once" | "on-mount",
+) {
+  if (onPersonal) {
+    if (mode === "on-mount") return "personal-on-mount";
+    return mode === "at-once" ? "personal-at-once" : "personal";
+  }
+  return onTeam && mode;
 }
 
 function knownLocal(

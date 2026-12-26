@@ -132,6 +132,7 @@ vi.mock("@/hooks/environment/use-can-edit-environment", () => ({
 }));
 
 interface Mounted {
+  readonly queryClient: QueryClient;
   readonly signIn: RealSignInBinding;
   readonly added: AddRequest[];
   readonly defaults: SetDefaultRequest[];
@@ -254,6 +255,7 @@ async function mountTask(options: {
     </QueryClientProvider>
   );
   return {
+    queryClient,
     signIn,
     added,
     defaults,
@@ -566,14 +568,32 @@ describe("a drafted sheet's menu", () => {
       </SpriteSheetDraftReference>,
       { wrapper: mounted.wrapper },
     );
-    await advanceEnvironmentTime(30_000);
+    await advanceEnvironmentTime(1_000);
     expect(reads).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(
-      screen.getByRole("button", { name: "Add avatar sheet Space Crew" }),
-      { key: "Enter" },
-    );
+    const trigger = () =>
+      screen.getByRole("button", { name: "Add avatar sheet Space Crew" });
     const add = () =>
       screen.getByRole("menuitem", { name: "Add as an avatar sheet" });
+    fireEvent.keyDown(trigger(), { key: "Enter" });
+    expect(add().getAttribute("aria-disabled")).toBe("true");
+    // Losing the sheet list removes the open menu without a close event.
+    const { queryClient } = mounted;
+    const sheetList = queryClient
+      .getQueryCache()
+      .getAll()
+      .find((query) => query.queryKey.includes(LIST));
+    if (!sheetList) throw new Error("Expected the task’s sheet list");
+    const listed = sheetList.state.data;
+    queryClient.setQueryData(sheetList.queryKey, { outcome: "not_served" });
+    await advanceEnvironmentTime(1_000);
+    expect(
+      screen.queryByRole("button", { name: "Add avatar sheet Space Crew" }),
+    ).toBeNull();
+    queryClient.setQueryData(sheetList.queryKey, listed);
+    await advanceEnvironmentTime(30_000);
+    expect(trigger().getAttribute("aria-expanded")).toBe("false");
+    expect(reads).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(trigger(), { key: "Enter" });
     expect(add().getAttribute("aria-disabled")).toBe("true");
     await advanceEnvironmentTime(1_000);
     expect(reads).toHaveBeenCalledTimes(2);

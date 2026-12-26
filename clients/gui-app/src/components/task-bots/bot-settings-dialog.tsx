@@ -856,6 +856,7 @@ function ConnectorSections(props: {
     props.connectors;
   const { visit, connect, tab, rows } = props;
   const visitAllowed = channels.editsBot;
+  const concealed = usePortalConcealed();
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);
@@ -883,40 +884,47 @@ function ConnectorSections(props: {
         forceMount
         className="min-w-0 data-[state=inactive]:hidden"
       >
-        {/* A trigger names who made it, on a team's task one of its members. */}
-        <HostTeamPeopleProvider hostId={props.hostId}>
-          <BotTriggersSection
-            {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
-            controller={{
-              ...triggers,
-              saving: props.busy,
-              canEdit: triggers.canEdit && !props.busy,
-            }}
-            webhooks={webhooks}
-            onLeave={props.leaveFor}
-            hostId={props.hostId}
-            bot={channels.bot}
-            sandboxRemoved={sandboxRemoved}
-            noRight={!props.connectors.mayChangeTriggers}
-            rightUnread={mentions.canEditUnread}
-            shown={tab === "triggers"}
-            projectOff={({ provider, scopeKey }) =>
-              provider === "gitlab" &&
-              isGitlabPlaceOff(rows.gitlab.answer?.connection ?? null, scopeKey)
-            }
-            startScope={(provider) =>
-              provider === "gitlab"
-                ? gitlabStartScope(rows.gitlab.answer?.bot ?? null)
-                : null
-            }
-            onConnectors={(provider) =>
-              connect(provider, () =>
-                triggers.setAdding({ provider, installKey: null }),
-              )
-            }
-            onReconnect={(provider) => connect(provider, () => undefined)}
-          />
-        </HostTeamPeopleProvider>
+        <EnvironmentListRecoveryContext
+          value={!concealed && tab === "triggers"}
+        >
+          {/* A trigger names who made it, on a team's task one of its members. */}
+          <HostTeamPeopleProvider hostId={props.hostId}>
+            <BotTriggersSection
+              {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
+              controller={{
+                ...triggers,
+                saving: props.busy,
+                canEdit: triggers.canEdit && !props.busy,
+              }}
+              webhooks={webhooks}
+              onLeave={props.leaveFor}
+              hostId={props.hostId}
+              bot={channels.bot}
+              sandboxRemoved={sandboxRemoved}
+              noRight={!props.connectors.mayChangeTriggers}
+              rightUnread={mentions.canEditUnread}
+              shown={tab === "triggers"}
+              projectOff={({ provider, scopeKey }) =>
+                provider === "gitlab" &&
+                isGitlabPlaceOff(
+                  rows.gitlab.answer?.connection ?? null,
+                  scopeKey,
+                )
+              }
+              startScope={(provider) =>
+                provider === "gitlab"
+                  ? gitlabStartScope(rows.gitlab.answer?.bot ?? null)
+                  : null
+              }
+              onConnectors={(provider) =>
+                connect(provider, () =>
+                  triggers.setAdding({ provider, installKey: null }),
+                )
+              }
+              onReconnect={(provider) => connect(provider, () => undefined)}
+            />
+          </HostTeamPeopleProvider>
+        </EnvironmentListRecoveryContext>
       </TabsContent>
       {rows.github.windows}
       <WebhookDiscardQuestion form={webhooks} />
@@ -2099,11 +2107,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           surface(null)
         ) : (
           <EnvironmentListRecoveryContext
-            value={
-              !concealed &&
-              !trip.aside &&
-              (tab === "channels" || tab === "triggers")
-            }
+            value={!concealed && !trip.aside && tab === "channels"}
           >
             <ConnectorsKept
               hostId={props.hostId}

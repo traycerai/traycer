@@ -124,8 +124,8 @@ export function settingsEnvironmentListKey(
 }
 
 /** On, and read again on every mount, also within the pause after a failure. */
-type AtOnce = "at-once";
-type PersonalAtOnce = "personal-at-once";
+type AtOnce = "at-once" | "on-mount";
+type PersonalAtOnce = "personal-at-once" | "personal-on-mount";
 
 type EnvironmentListRead =
   | boolean
@@ -139,14 +139,18 @@ type EnvironmentListRead =
 export const EnvironmentListRecoveryContext = createContext(true);
 
 function useListRecovery(enabled: EnvironmentListRead, active: boolean) {
-  const immediate = enabled === "at-once" || enabled === "personal-at-once";
+  const waiting = enabled === "at-once" || enabled === "personal-at-once";
+  const immediate =
+    waiting || enabled === "on-mount" || enabled === "personal-on-mount";
   const attended = useAttendedPaneWhile(
     active &&
-      (immediate || enabled === "while-open") &&
+      (waiting || enabled === "while-open") &&
       use(EnvironmentListRecoveryContext),
   );
   const onlyDirectory =
-    enabled === "personal" || enabled === "personal-at-once";
+    enabled === "personal" ||
+    enabled === "personal-at-once" ||
+    enabled === "personal-on-mount";
   return {
     onlyDirectory,
     recoverDirectory: attended && onlyDirectory,

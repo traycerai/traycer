@@ -86,6 +86,7 @@ import {
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
 import { useOnScreenWhile } from "@/hooks/ui/use-on-screen";
+import { isWindowAttended } from "@/hooks/ui/use-window-attended";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { useAppReturn } from "@/hooks/use-app-return";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
@@ -239,6 +240,7 @@ function useTranscriptPlacement(
   dismissed: boolean,
   catalogueId: string,
   live: boolean,
+  hidden: boolean,
 ): Pick<HostPlacement, "failed" | "retry"> & {
   readonly read: ProposalEnvironmentRead;
 } {
@@ -255,7 +257,7 @@ function useTranscriptPlacement(
   const placement = useHostOwnEnvironment(
     client,
     hostId,
-    asked ? "at-once" : false,
+    asked && (hidden ? "on-mount" : "at-once"),
   );
   return {
     read: proposalPlacementRead(asked, placement),
@@ -845,20 +847,26 @@ function useProposalReread(input: {
   const repository = showsRepositoryCard(input.repository, readOnly, view);
   const unread =
     placement.failed || (environmentId !== null && environments.isError);
-  useAppReturn(shown && (unread || (repository && !readOnly)), async () => {
-    if (placement.failed) placement.retry();
-    // Several open cards return together: one read serves them all.
-    const joined = { cancelRefetch: false };
-    if (environmentId === null) return;
-    if (environments.isError) await environments.refetch(joined);
-    if (!repository) return;
-    await Promise.all(
-      [
-        connectorServicesScopeKey(environmentId, viewerId),
-        environmentQueryKeys.githubAccounts(environmentId, viewerId),
-      ].map((queryKey) => queryClient.invalidateQueries({ queryKey }, joined)),
-    );
-  });
+  useAppReturn(
+    shown && (unread || (repository && !readOnly)),
+    async (event) => {
+      if (event === "resume" && !isWindowAttended()) return;
+      if (placement.failed) placement.retry();
+      // Several open cards return together: one read serves them all.
+      const joined = { cancelRefetch: false };
+      if (environmentId === null) return;
+      if (environments.isError) await environments.refetch(joined);
+      if (!repository) return;
+      await Promise.all(
+        [
+          connectorServicesScopeKey(environmentId, viewerId),
+          environmentQueryKeys.githubAccounts(environmentId, viewerId),
+        ].map((queryKey) =>
+          queryClient.invalidateQueries({ queryKey }, joined),
+        ),
+      );
+    },
+  );
 }
 
 function renderRepositoryProposal(input: {
@@ -1102,28 +1110,23 @@ function useStartedBySomebodyElse(bot: ConnectorBotKey | null): boolean {
   }, false);
 }
 
-function LiveCard(
-  props: ProposalProps & { readonly restrictPersonal: boolean },
+function useLiveProposalView(
+  props: ProposalProps,
+  session: ChatTileSessionValue | null,
+  connectReady: boolean,
 ) {
-  const session = useChatTileSession();
-  const reader = useProposalReader(session);
-  const mayDismiss = useCanDismissConnect();
-  const binding = useHostBinding();
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const registeredConnect = useUnifiedConnectorConnect();
-  const forBot = useCardForBot(props.catalogueId, reader);
-  const [connecting, setConnecting] = useState(false);
-  const connectingRef = useRef(false);
-  const connect =
-    props.connect !== undefined ? props.connect : registeredConnect;
   const livePlacement = props.environmentResolver === undefined;
 
+  // Placement is read before the services answer can hide this card.
+  const [hidden, setHidden] = useState(false);
   const placement = useTranscriptPlacement(
     props.dismissed,
     props.catalogueId,
     livePlacement,
+    hidden,
   );
   const injected = useProposalEnvironmentRead(
     session,
@@ -1137,7 +1140,7 @@ function LiveCard(
     injected,
     authorized,
   });
-  const environments = useEnvironmentListQuery(listRead);
+
   const connectorServices = useConnectorServices(environmentId);
   const services = useServicesSinceEnded(
     props.ended,
@@ -1151,9 +1154,47 @@ function LiveCard(
     githubOwner: props.repository?.owner ?? null,
     environment,
     services,
-    connectReady: connect !== null,
+    connectReady,
   });
 
+  const hide = view.kind === "hidden";
+  if (hide !== hidden) setHidden(hide);
+  const environments = useEnvironmentListQuery(
+    listRead && (hide ? "on-mount" : listRead),
+  );
+  return {
+    placement,
+    environment,
+    environmentId,
+    environments,
+    connectorServices,
+    services,
+    view,
+  };
+}
+
+function LiveCard(
+  props: ProposalProps & { readonly restrictPersonal: boolean },
+) {
+  const session = useChatTileSession();
+  const reader = useProposalReader(session);
+  const mayDismiss = useCanDismissConnect();
+  const binding = useHostBinding();
+  const registeredConnect = useUnifiedConnectorConnect();
+  const forBot = useCardForBot(props.catalogueId, reader);
+  const [connecting, setConnecting] = useState(false);
+  const connectingRef = useRef(false);
+  const connect =
+    props.connect !== undefined ? props.connect : registeredConnect;
+  const {
+    placement,
+    environment,
+    environmentId,
+    environments,
+    connectorServices,
+    services,
+    view,
+  } = useLiveProposalView(props, session, connect !== null);
   const { access, settled, personal, environmentLabel, labelRefusal } =
     proposalDestination({
       environmentId,

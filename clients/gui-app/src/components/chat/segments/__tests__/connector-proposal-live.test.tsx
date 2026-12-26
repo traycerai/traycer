@@ -1,3 +1,4 @@
+import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import {
   startEnvironmentListClock,
   advanceEnvironmentTime,
@@ -101,7 +102,7 @@ function mountFailedEnvironmentList(
 ) {
   let failedReadsRemaining = 1;
   let directoryReads = 0;
-  startEnvironmentListClock();
+  const setFocused = startEnvironmentListClock();
   serveListed(CATALOGUE_ID, "disconnected");
   serveDirectory(personalDirectory, (url, method) => {
     if (url.pathname !== "/api/environments" || method !== "GET")
@@ -130,6 +131,7 @@ function mountFailedEnvironmentList(
   });
   return {
     live,
+    setFocused,
     directoryReads: () => directoryReads,
     failNextRead: () => {
       failedReadsRemaining += 1;
@@ -1483,6 +1485,27 @@ describe("ConnectorProposalLive", () => {
     },
   );
 
+  it("stops retrying the environment list after services omit the catalogue id", async () => {
+    const fixture = mountFailedEnvironmentList(
+      "full-list",
+      undefined,
+      undefined,
+    );
+    await advanceEnvironmentTime(1_000);
+    expect(fixture.directoryReads()).toBe(1);
+    expect(screen.getByText("Slack")).toBeTruthy();
+    serveListed("sentry", "connected");
+    await act(async () => {
+      await fixture.live.queryClient.refetchQueries({
+        queryKey: connectorServicesScopeKey(PERSONAL_ID, VIEWER_ID),
+      });
+    });
+    await advanceEnvironmentTime(1_000);
+    expect(screen.queryByText("Slack")).toBeNull();
+    await advanceEnvironmentTime(30_000);
+    expect(fixture.directoryReads()).toBe(1);
+  });
+
   it("does not repeat a failed read in a hidden window", async () => {
     const visibility = vi
       .spyOn(document, "visibilityState", "get")
@@ -1514,28 +1537,41 @@ describe("ConnectorProposalLive", () => {
     expect(fixture.directoryReads()).toBe(2);
   });
 
-  it("reads a failed environment list on resume without a focus event", async () => {
-    const runner = new MockRunnerHost({
-      signInUrl: "https://auth.traycer.test/sign-in",
-      authnBaseUrl: "https://auth.traycer.test",
-      localHost: null,
-      hosts: [],
-      workspaceFolderPickerPaths: undefined,
-      hasLocalHost: false,
-      traycerCli: null,
-    });
-    const fixture = mountFailedEnvironmentList("full-list", undefined, runner);
-    await advanceEnvironmentTime(1_000);
-    expect(fixture.directoryReads()).toBe(1);
-    act(() =>
-      runner.emitSystemResumed({
-        backgroundedForMs: 1_000,
-        screenLocked: false,
-      }),
-    );
-    await advanceEnvironmentTime(1_000);
-    expect(fixture.directoryReads()).toBe(2);
-  });
+  it.each([true, false])(
+    "reads a failed environment list on return to the window (focused on resume: %s)",
+    async (focused) => {
+      const runner = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.test/sign-in",
+        authnBaseUrl: "https://auth.traycer.test",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: false,
+        traycerCli: null,
+      });
+      const fixture = mountFailedEnvironmentList(
+        "full-list",
+        undefined,
+        runner,
+      );
+      await advanceEnvironmentTime(1_000);
+      expect(fixture.directoryReads()).toBe(1);
+      if (!focused) fixture.setFocused(false);
+      act(() =>
+        runner.emitSystemResumed({
+          backgroundedForMs: 1_000,
+          screenLocked: false,
+        }),
+      );
+      if (!focused) {
+        await advanceEnvironmentTime(30_000);
+        expect(fixture.directoryReads()).toBe(1);
+        fixture.setFocused(true);
+      }
+      await advanceEnvironmentTime(1_000);
+      expect(fixture.directoryReads()).toBe(2);
+    },
+  );
 
   it("does not open an environment after the transcript host moves during Connect", async () => {
     const gate = deferred<boolean>();

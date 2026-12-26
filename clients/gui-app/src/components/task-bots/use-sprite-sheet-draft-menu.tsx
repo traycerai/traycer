@@ -70,6 +70,8 @@ export function useSpriteSheetDraftMenu(input: {
   const moving = useTaskMoveFreeze(taskId) !== null;
   const addition = useSpriteSheetDraftAdd(source.client);
   if (!shown) {
+    // Removing the dropdown does not fire its close callback.
+    if (open) setOpen(false);
     return null;
   }
   const busy = addition.isPending;
