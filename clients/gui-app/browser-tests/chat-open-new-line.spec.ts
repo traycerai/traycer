@@ -268,83 +268,86 @@ async function loadEarlierReplies(
   page: Page,
   deliveries: number,
 ): Promise<string> {
-  const result = await page.evaluate(
-    async ({ count, peek }) => {
+  await installFrameReader(page);
+  const recording = await page.evaluateHandle((peek) => {
+    const probe = window.__chatScrollProbe;
+    const divider = () => document.querySelector("[data-unread-divider]");
+    const landed = divider()
+      ?.closest("[data-row-key]")
+      ?.getAttribute("data-row-key");
+    if (!landed)
+      throw new Error("Expected the New divider on the landed reply");
+    const top = () =>
+      document
+        .querySelector(`[data-row-key="${landed}"] p`)
+        ?.getBoundingClientRect().top;
+    const initial = top();
+    if (initial === undefined) throw new Error("Missing reply body");
+    const view = document.querySelector('[data-testid="chat-messages-scroll"]');
+    if (!view) throw new Error("Missing transcript");
+    const frames: { drift: number; atEnd: boolean; line: string | null }[] = [];
+    const stop = window.__inEveryFrame((frame) => {
+      const y = top();
+      const line = divider();
+      frames[frame] = {
+        drift: y === undefined ? Infinity : Math.abs(y - initial),
+        atEnd: probe.mode() === "following-end",
+        line:
+          line &&
+          Math.abs(
+            line.getBoundingClientRect().top -
+              view.getBoundingClientRect().top -
+              peek,
+          ) <= 2
+            ? (line.closest("[data-row-key]")?.getAttribute("data-row-key") ??
+              null)
+            : null,
+      };
+    });
+    return () => {
+      stop();
+      return { landed, frames: frames.slice(1) };
+    };
+  }, PEEK_PX);
+  for (let pageIndex = 0; pageIndex < deliveries; pageIndex++) {
+    const before = await page.evaluate(() => {
       const probe = window.__chatScrollProbe;
-      const divider = () => document.querySelector("[data-unread-divider]");
-      const landed = divider()
-        ?.closest("[data-row-key]")
-        ?.getAttribute("data-row-key");
-      if (!landed)
-        throw new Error("Expected the New divider on the landed reply");
-      const top = () =>
-        document
-          .querySelector(`[data-row-key="${landed}"] p`)
-          ?.getBoundingClientRect().top;
-      const initial = top();
-      if (initial === undefined) throw new Error("Missing reply body");
-      const firstBotOrdinal = probe.ordinalOf("assistant:turn-bot-send-0");
-      if (firstBotOrdinal === null)
-        throw new Error("Missing bot sends in the index");
-      const view = document.querySelector(
-        '[data-testid="chat-messages-scroll"]',
-      );
-      if (!view) throw new Error("Missing transcript");
-      const landings = new Set([landed]);
-      let drift = 0;
-      let atEnd = false;
-      const first = () => probe.hydratedRange()?.spans[0]?.fromOrdinal ?? -1;
-      const frames = async () => {
-        for (let frame = 0; frame < 12; frame++) {
-          await new Promise(requestAnimationFrame);
-          const y = top();
-          drift = Math.max(
-            drift,
-            y === undefined ? Infinity : Math.abs(y - initial),
-          );
-          if (probe.mode() === "following-end") atEnd = true;
-          // The next divider may already be mounted above the viewport.
-          const line = divider();
-          if (
-            !line ||
-            Math.abs(
-              line.getBoundingClientRect().top -
-                view.getBoundingClientRect().top -
-                peek,
-            ) > 2
-          )
-            continue;
-          const next = line
-            .closest("[data-row-key]")
-            ?.getAttribute("data-row-key");
-          if (next) landings.add(next);
-        }
-      };
-      for (let pageIndex = 0; pageIndex < count; pageIndex++) {
-        const before = first();
-        probe.holdOrdinal(before - 1);
-        probe.releaseRanges();
-        probe.holdRanges();
-        probe.holdOrdinal(null);
-        await frames();
-        if (first() >= before) throw new Error("No earlier reply arrived");
-      }
-      return {
-        drift,
-        atEnd,
-        landings: [...landings],
-        target: `assistant:turn-bot-send-${String(first() - firstBotOrdinal)}`,
-      };
-    },
-    { count: deliveries, peek: PEEK_PX },
+      const first = probe.hydratedRange()?.spans[0]?.fromOrdinal;
+      if (first === undefined) throw new Error("Missing loaded replies");
+      probe.holdOrdinal(first - 1);
+      probe.releaseRanges();
+      probe.holdRanges();
+      probe.holdOrdinal(null);
+      return first;
+    });
+    await page.waitForFunction(
+      (ordinal) =>
+        (window.__chatScrollProbe.hydratedRange()?.spans[0]?.fromOrdinal ??
+          Infinity) < ordinal,
+      before,
+    );
+    await settle(page, 12);
+  }
+  const { landed, frames } = await recording.evaluate((finish) => finish());
+  expect(frames.length).toBeGreaterThan(1);
+  expect(frames.some((frame) => frame.atEnd)).toBe(false);
+  expect(
+    frames.every((frame) => frame.line === null || frame.line === landed),
+  ).toBe(true);
+  expect(Math.max(...frames.map((frame) => frame.drift))).toBeLessThanOrEqual(
+    1,
   );
-  expect(result.landings).toHaveLength(1);
-  expect(result.atEnd).toBe(false);
-  expect(result.drift).toBeLessThanOrEqual(1);
   await expect(page.locator('[data-chat-unread-chip="above"]')).toHaveText(
     /^\d+\+ new$/,
   );
-  return result.target;
+  return page.evaluate(() => {
+    const probe = window.__chatScrollProbe;
+    const ordinal = probe.ordinalOf("assistant:turn-bot-send-0");
+    const first = probe.hydratedRange()?.spans[0]?.fromOrdinal;
+    if (ordinal === null || first === undefined)
+      throw new Error("Missing bot sends");
+    return `assistant:turn-bot-send-${String(first - ordinal)}`;
+  });
 }
 
 for (const width of [390, 900]) {
@@ -391,7 +394,7 @@ test("folding earlier skills keeps both replies under New still in every paint",
   const skills = page.locator("[data-courier-skill-line]");
   await expect(skills.filter({ hasText: "notes-484" })).toHaveCount(1);
   await installFrameReader(page);
-  const shifts = await page.evaluate(async () => {
+  const recording = await page.evaluateHandle(() => {
     // The first reply loses its divider. The second must not spend a frame
     // below a gap while the list catches up to the first reply's new height.
     const tops = () =>
@@ -413,11 +416,14 @@ test("folding earlier skills keeps both replies under New still in every paint",
     const probe = window.__chatScrollProbe;
     probe.releaseRanges();
     probe.holdRanges();
-    for (let i = 0; i < 16; i++) await new Promise(requestAnimationFrame);
-    stop();
-    return frames.slice(1);
+    return () => {
+      stop();
+      return frames.slice(1);
+    };
   });
   await expect(skills.filter({ hasText: "5 skills" }).first()).toBeAttached();
+  await settle(page, 12);
+  const shifts = await recording.evaluate((finish) => finish());
   expect(shifts.length).toBeGreaterThan(1);
   expect(Math.max(...shifts)).toBeLessThanOrEqual(1);
 });
