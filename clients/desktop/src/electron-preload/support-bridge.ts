@@ -1,3 +1,7 @@
+import type {
+  RemoteMcpLoginRequest,
+  RemoteMcpLoginResult,
+} from "@traycer/protocol/host/mcp-remote-login";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer } from "electron";
 import {
@@ -95,6 +99,7 @@ function reportNotificationClickListening(listening: boolean): void {
 }
 
 export interface SupportBridgeSurface {
+  remoteMcpLogin(request: RemoteMcpLoginRequest): Promise<RemoteMcpLoginResult>;
   openExternalLink(url: string): Promise<void>;
   getRegisteredUrlSchemes(
     schemes: readonly string[],
@@ -161,6 +166,11 @@ export function buildSupportBridge(
   const foregroundNotificationDisplays =
     createForegroundNotificationDisplayChannel();
   return {
+    remoteMcpLogin: (request) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.remoteMcpLogin,
+        request,
+      ) as Promise<RemoteMcpLoginResult>,
     openExternalLink: (url) =>
       invokeRunnerHost(RunnerHostInvoke.openExternalLink, url),
 

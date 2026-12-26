@@ -1038,6 +1038,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.notificationShow,
           RunnerHostInvoke.notificationClickListening,
           RunnerHostInvoke.openExternalLink,
+          RunnerHostInvoke.remoteMcpLogin,
           RunnerHostInvoke.getRegisteredUrlSchemes,
           RunnerHostInvoke.requestMicrophoneAccess,
           RunnerHostInvoke.openMicrophoneSettings,
