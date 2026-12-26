@@ -857,7 +857,9 @@ function growHost(
   const taken = new Set(packing.assignment.values());
   const freeCubbies = packing.storeys.flatMap((storey) =>
     storey.building === index && storey.kind === "quiet"
-      ? storey.slots.map((slot) => slot.id).filter((id) => !taken.has(id))
+      ? storey.slots
+          .map((slot) => slot.id)
+          .filter((id) => !taken.has(id) && !input.occupancy.has(id))
       : [],
   );
   const arrivals = new ArrivalSeats(packing, input, index);

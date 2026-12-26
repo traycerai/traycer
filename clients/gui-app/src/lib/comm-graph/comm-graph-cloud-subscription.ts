@@ -282,12 +282,11 @@ export class CommGraphCloudSubscriptionManager {
       this.events = this.events.concat(accepted);
       this.events.sort(compareCommGraphEvents);
     }
-    // A PRUNE PUBLISHES NOW. `onRowsPruned` has already reset the timeline
-    // cursor and the open rows in their stores, synchronously, and those
-    // stores render in this same task. Holding the snapshot for the window
-    // would render that reset against the rows it was reset FOR, a live graph
-    // still drawing the pruned rows until the timer fired. A frontier moves
-    // rarely, so publishing it at once costs the window nothing.
+    // A PRUNE PUBLISHES NOW. `onRowsPruned` has already reset the open rows in
+    // their store, synchronously, and that store renders in this same task.
+    // Holding the snapshot for the window would render that reset against the
+    // rows it was reset FOR, still listed until the timer fired. A frontier
+    // moves rarely, so publishing it at once costs the window nothing.
     if (prunedRowKeys.size > 0) {
       this.commit();
       return;
@@ -409,7 +408,7 @@ export class CommGraphCloudSubscriptionManager {
    * ONLY THIS PATH WAITS. Status, availability, the relay directory, caught-up,
    * detach and a frame that prunes rows publish as they happen (`commit`):
    * they are rare, and what reads them - the feed-health dot, the resume
-   * cursor, the timeline cursor a prune resets - reads them in the same tick.
+   * cursor, the open rows a prune resets - reads them in the same tick.
    * Such a publish carries every row applied so far, so it also retires the
    * timer.
    *

@@ -29,7 +29,7 @@ import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-c
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
   readCommGraphTimelineEpicState,
-  reconcilePrunedCommGraphTimelineRows,
+  returnCommGraphToLive,
   useCommGraphCursor,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
@@ -342,14 +342,12 @@ describe("the comm-graph jump count", () => {
     expect(jumps()).toBe(afterPlay);
   });
 
-  it("stays put when the row the position is on is pruned", () => {
+  it("stays put when the graph returns to live by itself", () => {
     const { result } = mountTransport(HELD);
     act(() => result.current.moveTo(at(5)));
     const afterSeek = jumps();
 
-    act(() => {
-      reconcilePrunedCommGraphTimelineRows(EPIC, new Set(["host-a:5"]));
-    });
+    act(() => returnCommGraphToLive(EPIC));
 
     expect(cursorId()).toBeNull();
     expect(jumps()).toBe(afterSeek);

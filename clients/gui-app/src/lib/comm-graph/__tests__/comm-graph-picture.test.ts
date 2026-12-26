@@ -585,3 +585,54 @@ describe("useCommGraphTimelineProjection", () => {
     expect([...projected.visibleAgentIds]).toEqual(["a", "b", "made-before"]);
   });
 });
+
+describe("a bot created long after its record's date", () => {
+  const EPIC = "epic-picture-created-late";
+  const HELD = 5;
+  const CREATED = 300;
+  /** 301 messages between `a` and `b`; the last one creates `late-bot`. */
+  const EVENTS = Array.from({ length: CREATED + 1 }, (_unused, index) =>
+    row(
+      index,
+      HIGH,
+      index === CREATED
+        ? { kind: "agent_created", receiverAgentId: "late-bot" }
+        : {},
+    ),
+  );
+  const AGENTS = {
+    nodes: ["a", "b", "late-bot"].map((id): CommGraphAgentNode => ({
+      id,
+      kind: "chat",
+      name: id,
+      hostId: "host-a",
+      parentId: null,
+      harnessId: null,
+      model: null,
+      archived: false,
+      archivedAt: null,
+      createdAt: 0,
+    })),
+    workerIds: new Set<string>(),
+  };
+
+  afterEach(() => {
+    cleanup();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  it.each([
+    { when: "before", at: HELD, shown: ["a", "b"] },
+    { when: "at", at: CREATED, shown: ["a", "b", "late-bot"] },
+  ])("is there from that message on: held $when it", ({ at, shown }) => {
+    useCommGraphTimelineStore
+      .getState()
+      .setCursor(EPIC, commGraphCursorForEvent(EVENTS[at]));
+
+    const view = renderHook(() =>
+      useCommGraphTimelineProjection(EPIC, EVENTS, AGENTS, null),
+    );
+
+    expect([...view.result.current.visibleAgentIds]).toEqual(shown);
+  });
+});

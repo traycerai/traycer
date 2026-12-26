@@ -1199,7 +1199,7 @@ function seatedCharacter(agentId: string, seat: OfficeSeat): OfficeCharacter {
 
 /** A seat the PAINTER is asked about; `null` where nobody is in it. */
 interface SeatedAgent {
-  /** `null` for an unoccupied reserve, which is furniture with nobody in it. */
+  /** `null` for an empty desk, which is furniture with nobody at it. */
   readonly agentId: string | null;
   readonly seat: OfficeSeat;
 }
@@ -1218,16 +1218,6 @@ interface OccupiedSeat {
 interface FrameChunkIndex {
   readonly seats: ReadonlyMap<string, ReadonlyArray<OfficeSeat>>;
   readonly spots: ReadonlyMap<string, ReadonlyArray<OfficeErrandSpot>>;
-  /**
-   * Seat ids the plan assigned to NOBODY - the spare desks a wake can claim.
-   *
-   * Read off `layout.desks` rather than off who is currently seated, because
-   * those answer different questions: a desk whose owner does not exist at the
-   * cursor is empty too, and drawing it would leak the future onto the floor.
-   * The plan's own assignment is the only thing that distinguishes "furniture
-   * nobody owns" from "somebody's desk, waiting for them".
-   */
-  readonly reserves: ReadonlySet<string>;
 }
 
 interface CachedSeatProps {
@@ -1490,7 +1480,7 @@ const NO_OCCUPANCY: ReadonlyMap<string, string> = new Map();
 const NO_ROOM_COUNTS: ReadonlyMap<string, number> = new Map();
 
 /**
- * What a painter is told about a reserve seat standing empty. Shared rather
+ * What a painter is told about a seat standing empty. Shared rather
  * than rebuilt per frame: it is the same answer for every empty seat in the
  * office, and the seat-prop cache keys off it.
  */
@@ -1609,6 +1599,13 @@ export class OfficeScene {
    * opening offer.
    */
   private readonly seats = new OfficeSeatBook();
+  /**
+   * The seats that stand in the office whoever has them: every one somebody
+   * shown has had, and every one a plan had to spare. A plan also gives out
+   * desks to people still to come. Such a desk is not one of these until they
+   * are here, or an empty desk would announce them.
+   */
+  private readonly standingSeatIds = new Set<string>();
   private partition: OfficePopulation | null = null;
   private activityById: ReadonlyMap<string, number> = new Map<string, number>();
   private viewport: OfficeSize = { width: 0, height: 0 };
@@ -1899,6 +1896,7 @@ export class OfficeScene {
 
     const arrived = this.hasArrival(input.agents);
     this.adoptLayout(input.agents, arrived, settling);
+    this.keepSeatsOfThoseHere();
     // A NEW history source that is still behind re-arms the settle latch, so
     // its catch-up re-plans the provisional floor it forced. Extracted so the
     // conditions do not push `sync` over its complexity ceiling.
@@ -3583,12 +3581,35 @@ export class OfficeScene {
       agents.map((agent) => agent.id),
       settling ? "fresh" : "keep",
     );
+    this.takeUpSpareSeats(planned, settling);
     // Before reconciling, so a newly spawned walker is not immediately
     // re-pathed to the destination it was just given. On a STABLE layout the
     // moved set is empty by construction and this walks nobody.
     this.rehomeCharacters(
       this.movedBeyondShift(moved, chairsBefore, planned.shiftFromPrevious),
     );
+  }
+
+  /**
+   * The seats a new plan has to spare stand from now on, beside the ones that
+   * did before. A floor that is packed anew starts over: it uses their ids for
+   * other desks.
+   */
+  private takeUpSpareSeats(planned: OfficeLayout, settling: boolean): void {
+    if (settling || !planned.stable) this.standingSeatIds.clear();
+    const given = new Set<string>();
+    for (const desk of planned.desks.values()) given.add(desk.seatId);
+    for (const seatId of planned.seats.keys()) {
+      if (!given.has(seatId)) this.standingSeatIds.add(seatId);
+    }
+  }
+
+  /** The seats of whoever is here stand on after they have left. */
+  private keepSeatsOfThoseHere(): void {
+    for (const agentId of this.visibleAgentIds) {
+      const seat = this.seats.assignedSeat(agentId);
+      if (seat !== null) this.standingSeatIds.add(seat.seatId);
+    }
   }
 
   /**
@@ -5789,16 +5810,7 @@ export class OfficeScene {
         }
       }
     }
-    const assigned = new Set<string>();
-    for (const desk of layout.desks.values()) assigned.add(desk.seatId);
-    const reserves = new Set<string>();
-    for (const seat of layout.seats.values()) {
-      // A spare CUBBY is the quiet stack's empty slot, not a desk with a front
-      // to draw, so it is not furniture the painter is asked about.
-      if (seat.kind === "cubby" || assigned.has(seat.seatId)) continue;
-      reserves.add(seat.seatId);
-    }
-    const built: FrameChunkIndex = { seats, spots, reserves };
+    const built: FrameChunkIndex = { seats, spots };
     this.chunkIndex = built;
     this.chunkIndexVersion = this.layoutVersion;
     return built;
@@ -5807,12 +5819,11 @@ export class OfficeScene {
   /**
    * The seats the rect touches, with the agent in each.
    *
-   * An OCCUPIED seat is kept when its occupant exists at the cursor. An
-   * unoccupied one is kept only when it is a `reserve`: a reserve standing
-   * empty is a real piece of furniture that a view draws as a faint desk front
-   * and labels at close-up, whereas an empty ASSIGNED desk belongs to somebody
-   * who does not exist yet at this cursor, and drawing that would leak the
-   * future onto the floor.
+   * One with nobody at it is furniture where it stands ({@link
+   * standingSeatIds}), and a view draws it faintly. Any other is the desk of
+   * somebody who is still to come, and drawing that would leak the future onto
+   * the floor. An empty CUBBY is only a free slot of the quiet stack, with no
+   * front to draw.
    *
    * A chunk is indexed by the seat's projected box, and a box can straddle
    * several, so a seat reachable through two keys is still reported once.
@@ -5827,15 +5838,14 @@ export class OfficeScene {
       for (const seat of bucket) {
         if (seen.has(seat.seatId)) continue;
         const agentId = this.occupantToPaint(seat);
-        if (agentId === null && !index.reserves.has(seat.seatId)) continue;
-        if (agentId !== null && !this.visibleAgentIds.has(agentId)) continue;
+        if (agentId === null && !this.standsEmpty(seat)) continue;
         if (!rectsOverlap(this.seatBox(seat), rect)) continue;
         seen.add(seat.seatId);
         found.push({ agentId, seat });
       }
     }
     // Canonical order, so the same input and rect give the same frame twice.
-    // An empty reserve has no id to sort by, so it sorts under its seat id -
+    // An empty desk has no id to sort by, so it sorts under its seat id -
     // which is stable for the same reason an agent id is.
     found.sort((left, right) =>
       compareIdPair(
@@ -5912,12 +5922,13 @@ export class OfficeScene {
    * and lets go on the same boundary a claim does: the character settles
    * somewhere, and `vacated` ends the other half of the same handover.
    *
-   * A seat whose agent does not exist at this cursor is still nobody's - a
-   * future arrival's desk stays unpainted, which is what it was for.
+   * A seat whose agent does not exist at this cursor is nobody's.
    */
   private occupantToPaint(seat: OfficeSeat): string | null {
     const occupant = this.seats.occupant(seat.seatId);
-    if (occupant !== null) return occupant;
+    if (occupant !== null) {
+      return this.visibleAgentIds.has(occupant) ? occupant : null;
+    }
     const assignee = this.seats.assignee(seat.seatId);
     if (assignee === null || !this.visibleAgentIds.has(assignee)) return null;
     // A DESK WHOSE OWNER IS IN THE WARD still belongs to that owner, and still
@@ -5939,6 +5950,11 @@ export class OfficeScene {
     // handover that finished the moment this agent first sat down.
     if (this.handover.get(assignee) !== seat.seatId) return null;
     return assignee;
+  }
+
+  /** Whether a seat is drawn with nobody at it. */
+  private standsEmpty(seat: OfficeSeat): boolean {
+    return seat.kind !== "cubby" && this.standingSeatIds.has(seat.seatId);
   }
 
   /** A seat's projected box - what the rect test and the hit region both use. */
@@ -6020,7 +6036,7 @@ export class OfficeScene {
   /** What one desk LOOKS like right now, as the painter needs to see it. */
   private deskStateOf(seated: SeatedAgent): OfficeDeskState {
     const agentId = seated.agentId;
-    // An empty reserve: the painter draws the furniture and nothing personal.
+    // An empty desk: the painter draws the furniture and nothing personal.
     // Everything below reads off an occupant, so there is nothing to compute.
     if (agentId === null) return EMPTY_SEAT_STATE;
     const agent = this.agentById.get(agentId);
@@ -6613,7 +6629,7 @@ export class OfficeScene {
     for (let index = seats.length - 1; index >= 0; index -= 1) {
       const seated = seats[index];
       const agentId = seated.agentId;
-      // An empty reserve is furniture, not somebody: it is drawn, and it is
+      // An empty desk is furniture, not somebody: it is drawn, and it is
       // not hoverable, because a hit region resolves to an agent.
       if (agentId === null) continue;
       regions.push({ agentId, rect: this.seatBox(seated.seat) });

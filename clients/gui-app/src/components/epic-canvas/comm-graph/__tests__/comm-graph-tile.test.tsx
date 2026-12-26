@@ -128,7 +128,10 @@ import {
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import * as commGraphCanvasModule from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import * as officeCanvasModule from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
-import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  commGraphCursorForEvent,
+  type CommGraphTimeCursor,
+} from "@/lib/comm-graph/comm-graph-timeline";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
@@ -3146,5 +3149,140 @@ describe("CommGraphTile", () => {
         4,
       );
     });
+  });
+});
+
+describe("CommGraphTile where nobody has a place", () => {
+  /** Every chat of the task is a worker, placed only by a message naming it. */
+  const WORKERS_SEED: EpicHarnessSeed = {
+    ...SEED,
+    chats: SEED.chats.map((chat) => ({ ...chat, chatKind: "agent" })),
+  };
+
+  /** A message between two agents the task has no record of. */
+  const UNNAMING: EpicCommunicationGraphEvent = {
+    id: 1,
+    timestamp: 10,
+    kind: "a2a_message",
+    senderAgentId: "stranger-a",
+    receiverAgentId: "stranger-b",
+    responseId: null,
+    inReplyTo: null,
+    expectReply: false,
+    messageText: "hi",
+    noticeReason: null,
+    originKind: null,
+    originChatId: null,
+    originRefId: null,
+    peerEpicId: null,
+  };
+
+  const RENDERINGS = [
+    { mode: "graph", open: renderTile, canvas: "comm-graph-canvas" },
+    {
+      mode: "office",
+      open: renderOfficeTile,
+      canvas: "comm-graph-office-canvas",
+    },
+  ];
+
+  async function deliver(
+    events: ReadonlyArray<EpicCommunicationGraphEvent>,
+  ): Promise<void> {
+    await waitFor(() => expect(openedByHost.has(HOST_A)).toBe(true));
+    act(() => {
+      openedByHost.get(HOST_A)?.onSnapshot(events, events.length);
+    });
+  }
+
+  afterEach(() => {
+    cleanup();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+    __resetCommGraphCloudRegistryForTests();
+  });
+
+  it.each(RENDERINGS)(
+    "keeps the canvas and the bar for workers no message names, in $mode mode",
+    async ({ open, canvas }) => {
+      harness.teardown();
+      harness.install(WORKERS_SEED, "owner");
+      await open();
+      await waitFor(() => expect(screen.getByTestId(canvas)).toBeDefined());
+      expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
+
+      await deliver([UNNAMING]);
+
+      await waitFor(() =>
+        expect(screen.getByTestId("comm-graph-transport")).toBeDefined(),
+      );
+      expect(screen.getByTestId(canvas)).toBeDefined();
+      expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
+    },
+  );
+
+  /** The task's agents are deleted; its messages stay. */
+  async function deleteAgents(): Promise<void> {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("the session did not open");
+    await act(async () => {
+      handle.store.setState((state) => ({
+        chats: { ...state.chats, allIds: [], byId: {} },
+      }));
+      await Promise.resolve();
+    });
+  }
+
+  it.each(RENDERINGS)(
+    "keeps the canvas and the bar for messages of a task without agents, in $mode mode",
+    async ({ open, canvas }) => {
+      await open();
+      await deliver([UNNAMING]);
+
+      await deleteAgents();
+
+      expect(screen.queryByTestId(`comm-graph-node-${CHAT_ID}`)).toBeNull();
+      expect(screen.getByTestId(canvas)).toBeDefined();
+      expect(screen.getByTestId("comm-graph-transport")).toBeDefined();
+      expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
+    },
+  );
+
+  it("shows a worker in the office at the message naming it, and nobody once live again", async () => {
+    harness.teardown();
+    harness.install(WORKERS_SEED, "owner");
+    const sync = vi.spyOn(OfficeScene.prototype, "sync");
+    const inOffice = () => [
+      ...(sync.mock.calls.at(-1)?.[0].visibleAgentIds ?? []),
+    ];
+    await renderOfficeTile();
+    setIntersecting(true);
+    setOfficeCanvasSize(OFFICE_CANVAS);
+    // So many later messages that the live picture starts after the first one.
+    const naming = { ...UNNAMING, senderAgentId: CHAT_ID };
+    await deliver([
+      naming,
+      ...Array.from({ length: 2_000 }, (_unused, index) => ({
+        ...UNNAMING,
+        id: index + 2,
+        timestamp: 11 + index,
+      })),
+    ]);
+    const hold = (cursor: CommGraphTimeCursor | null) => {
+      act(() => {
+        useCommGraphTimelineStore.getState().setCursor(EPIC_ID, cursor);
+      });
+    };
+
+    hold(
+      commGraphCursorForEvent({
+        ...naming,
+        hostId: HOST_A,
+        eventId: `${HOST_A}:${naming.id}`,
+      }),
+    );
+    await waitFor(() => expect(inOffice()).toEqual([CHAT_ID]));
+
+    hold(null);
+    await waitFor(() => expect(inOffice()).toEqual([]));
   });
 });

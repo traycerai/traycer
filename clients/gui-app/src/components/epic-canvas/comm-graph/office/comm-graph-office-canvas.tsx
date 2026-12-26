@@ -2712,7 +2712,10 @@ export interface CommGraphOfficeCanvasProps extends CommGraphCanvasProps {
    * its canvas ends and a detail panel begins.
    */
   readonly viewPicker: ReactNode;
-  /** The agent snapshot is ready to draw; feed history may still be loading. */
+  /**
+   * The agent snapshot is ready to draw; feed history may still be loading. An
+   * office that stands is drawn without it too, once everybody has left.
+   */
   readonly ready: boolean;
   /**
    * Hands the tile a way to TAKE this canvas's pending, debounced office
@@ -3193,7 +3196,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     // READY as well as eligible. Until the tile has settled which view this
     // is, there is nothing to plan FOR - and the held input above means the
     // wait costs one sync when it settles, not a replay of everything missed.
-    if (!eligible || !ready) return;
+    if (!eligible || (!ready && peekScene() === null)) return;
     const scene = ensureScene();
     if (runtime.isSuspended()) {
       runtime.setSuspended(false);
@@ -3211,7 +3214,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     // a no-op once the loop is running, so the common ready-at-mount case, where
     // the loop's own mount-time `start` already caught the scene, pays nothing.
     runtime.requestLoopStart();
-  }, [eligible, ensureScene, ready, runtime, sceneInput]);
+  }, [eligible, ensureScene, peekScene, ready, runtime, sceneInput]);
 
   // Pressing Play is an explicit request to follow the action again. Pause
   // leaves the current choice alone; only the next false -> true transition

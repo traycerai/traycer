@@ -238,16 +238,3 @@ export function reconcileCommGraphCloudAuthorityCursor(
       .setCursor(epicId, commGraphCursorForEvent(equivalentCloudEvent));
   }
 }
-
-/** Returns a pruned playback cursor to live and stops its stale play intent. */
-export function reconcilePrunedCommGraphTimelineRows(
-  epicId: string,
-  rowKeys: ReadonlySet<string>,
-): void {
-  if (rowKeys.size === 0) return;
-  const current = readCommGraphTimelineEpicState(epicId);
-  if (current.cursor === null) return;
-  const cursorRowKey =
-    current.cursor.eventId ?? `${current.cursor.hostId}:${current.cursor.id}`;
-  if (rowKeys.has(cursorRowKey)) returnCommGraphToLive(epicId);
-}

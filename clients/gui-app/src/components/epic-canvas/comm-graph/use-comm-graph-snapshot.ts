@@ -319,17 +319,19 @@ export function useCommGraphComposition(
     [arm.events, cloudSnapshot],
   );
   const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
+  // No row is on its way that is not here yet.
+  const isWhole = caughtUp && !arm.pending;
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
     // them only after the cloud relay has accounted for its initial history;
     // never reinterpret a local row id as a cloud cursor. Its row can also be
     // an environment's, whose history may still be loading.
     if (!cloudAuthorized || !snapshot.initialHistoryCaughtUp) return;
-    reconcileCommGraphCloudAuthorityCursor(epicId, snapshot.events, caughtUp);
+    reconcileCommGraphCloudAuthorityCursor(epicId, snapshot.events, isWhole);
   }, [
-    caughtUp,
     cloudAuthorized,
     epicId,
+    isWhole,
     snapshot.events,
     snapshot.initialHistoryCaughtUp,
   ]);
@@ -338,7 +340,7 @@ export function useCommGraphComposition(
   // in, one may still come. The first position is the first row's, once there
   // is one.
   const lost =
-    caughtUp &&
+    isWhole &&
     cursor !== null &&
     commGraphRowsAround(
       snapshot.events,
