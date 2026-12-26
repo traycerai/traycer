@@ -2,9 +2,16 @@
  * Linear in a bot's Channels: its row, its tile, and what "Linear settings"
  * opens. Over the fake connector server.
  */
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Row } from "@traycer/protocol/environment/connector-linear-app";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import {
   chatProjection,
@@ -28,6 +35,7 @@ import {
 import {
   ADDED,
   ENGINEERING,
+  IN_ENGINEERING,
   EVERYWHERE,
   HANDLE,
   ISSUE,
@@ -46,13 +54,6 @@ import {
   openCombobox,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { setupBotChannelsHooks } from "./bot-channels-support";
-
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: () => null,
-}));
-vi.mock("@/hooks/environment/use-host-own-environment", () => ({
-  useHostOwnEnvironment: () => ({ environmentId: "env-a", resolved: true }),
-}));
 
 setupBotChannelsHooks();
 
@@ -649,4 +650,277 @@ describe("Linear's panel", () => {
       await screen.findByRole("dialog", { name: "Linear" }),
     ).not.toBeNull();
   });
+});
+
+function rowWith(
+  state: Row["state"],
+  name: string | null,
+  actions: Row["actions"],
+): Row {
+  const base = linearApp("Reviewer").linearApp;
+  return { ...base, state, name, actions };
+}
+
+describe("Linear’s app states", () => {
+  const launchUrl = `https://auth.example/connect/launch#${"A".repeat(43)}`;
+  const waiting: Row = { ...rowWith("waiting", null, ["cancel"]), number: 1 };
+  const naming: Row = { ...waiting, state: "naming", actions: ["disconnect"] };
+
+  it("offers only Remove while naming an installed app for the first time", async () => {
+    const { server } = await show(
+      { ...ADDED, app: { linearApp: naming } },
+      EDITABLE,
+    );
+    await screen.findByText("Waiting for Linear · Traycer bot 1");
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    openMenu();
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Remove from Linear"]);
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Remove from Linear" }),
+    );
+    await screen.findByRole("button", { name: "Add to Linear" });
+    expect(opsOf(server, "linear-app.change")).toMatchObject([
+      { action: "disconnect" },
+    ]);
+  });
+
+  it("offers Cancel without a menu for the same number before installation", async () => {
+    const { server } = await show(
+      { ...ADDED, app: { linearApp: waiting }, onAppAction: linearAppNone },
+      EDITABLE,
+    );
+    await screen.findByText("Waiting for Linear · Traycer bot 1");
+    expect(
+      screen.queryByRole("button", { name: "More for Linear" }),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await screen.findByRole("button", { name: "Add to Linear" });
+    expect(opsOf(server, "linear-app.change")).toMatchObject([
+      { action: "cancel" },
+    ]);
+  });
+
+  it("opens service Connect and keeps Remove when the service is lost", async () => {
+    const linearApp = rowWith("service", "Reviewer", ["connect", "disconnect"]);
+    const { server } = await show({ ...ADDED, app: { linearApp } }, EDITABLE);
+    await screen.findByText("Needs approval again");
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(connectRequests).toEqual(["linear"]);
+    expect(opsOf(server, "linear-app.connect")).toEqual([]);
+    openMenu();
+    expect(
+      screen.getByRole("menuitem", { name: "Remove from Linear" }),
+    ).toBeTruthy();
+  });
+
+  it("offers Cancel in the menu to the admin link’s requester", async () => {
+    const linearApp = rowWith("waiting_admin", null, ["copy", "cancel"]);
+    const { server } = await show(
+      { ...ADDED, app: { linearApp }, onAppAction: linearAppNone },
+      EDITABLE,
+    );
+    await screen.findByRole("button", { name: "Copy link again" });
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Cancel" }));
+    await screen.findByRole("button", { name: "Add to Linear" });
+    expect(opsOf(server, "linear-app.change")).toMatchObject([
+      { action: "cancel" },
+    ]);
+  });
+
+  it("hides Copy and Cancel from another editor who sees the wait", async () => {
+    const linearApp = rowWith("waiting_admin", null, []);
+    await show({ ...ADDED, app: { linearApp } }, EDITABLE);
+    await screen.findByText("Waiting for a Linear admin · Acme");
+    expect(
+      screen.queryByRole("button", { name: "Copy link again" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "More for Linear" }),
+    ).toBeNull();
+  });
+
+  it.each([
+    {
+      state: "needs_approval",
+      line: "@Reviewer · new name needs approval",
+      button: "Approve",
+      action: "approve",
+    },
+    {
+      state: "reinstall",
+      line: "Needs approval again",
+      button: "Reconnect",
+      action: "reconnect",
+    },
+  ] as const)(
+    "launches $action for $state with the retained ref",
+    async ({ state, line, button, action }) => {
+      const linearApp = rowWith(state, "Reviewer", [action, "disconnect"]);
+      const { server, runnerHost } = await show(
+        {
+          ...ADDED,
+          app: { linearApp },
+          onAppAction: () => ({ linearApp: naming, launchUrl }),
+        },
+        EDITABLE,
+      );
+      await screen.findByText(line);
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      await waitFor(() =>
+        expect(runnerHost.openedExternalLinks).toEqual([launchUrl]),
+      );
+      expect(opsOf(server, "linear-app.change")).toMatchObject([
+        { action, write: linearApp.ref },
+      ]);
+    },
+  );
+
+  it("retries Add after capacity is exhausted, and only rereads on phone resume", async () => {
+    const linearApp: Row = { ...linearAppNone().linearApp, state: "full" };
+    const { server, runnerHost } = await show(
+      {
+        ...ADDED,
+        app: { linearApp },
+        onAppAction: () => ({ linearApp: waiting, launchUrl }),
+      },
+      EDITABLE,
+    );
+    await screen.findByText(
+      "Traycer can’t add another bot here yet. Try again later.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() =>
+      expect(runnerHost.openedExternalLinks).toEqual([launchUrl]),
+    );
+    const reads = opsOf(server, "linear-app.get").length;
+    act(() =>
+      runnerHost.emitSystemResumed({
+        backgroundedForMs: 1000,
+        screenLocked: false,
+      }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(reads),
+    );
+    expect(opsOf(server, "linear-app.connect")).toHaveLength(1);
+    expect(runnerHost.openedExternalLinks).toEqual([launchUrl]);
+  });
+
+  it("recovers a lost launch as a cancellable wait without relaunching", async () => {
+    const server = linearServer({ ...ADDED, app: linearAppNone() });
+    server.state.onLinearApp = () => {
+      server.state.linearApp = { linearApp: waiting, launchUrl };
+      throw new Error("lost reply");
+    };
+    const { runnerHost } = mountReviewer(server, EDITABLE);
+    await sectionLoaded();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add to Linear" }),
+    );
+    await screen.findByRole("button", { name: "Cancel" });
+    expect(opsOf(server, "linear-app.connect")).toHaveLength(1);
+    expect(runnerHost.openedExternalLinks).toEqual([]);
+  });
+
+  it("copies the admin link and reads back the waiting state", async () => {
+    const linearApp = rowWith("needs_admin", null, ["copy"]);
+    const url = `https://auth.example/linear/approve#${"C".repeat(42)}A`;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const { server } = await show(
+      {
+        ...ADDED,
+        app: { linearApp },
+        onAppAction: () => ({
+          linearApp: rowWith("waiting_admin", null, ["copy", "cancel"]),
+          adminLink: { url, expiresAt: "2099-12-26T12:00:00.000Z" },
+        }),
+      },
+      EDITABLE,
+    );
+    await screen.findByText("Needs a Linear admin · Acme");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy link for an admin" }),
+    );
+    await screen.findByRole("button", { name: "Copy link again" });
+    expect(opsOf(server, "linear-app.change")).toMatchObject([
+      { action: "copy" },
+    ]);
+    expect(writeText).toHaveBeenCalledWith(url);
+  });
+
+  it.each([
+    {
+      state: "name_refused",
+      name: null,
+      line: "Linear didn’t accept this name",
+    },
+    {
+      state: "name_refused",
+      name: "Reviewer",
+      line: "@Reviewer · new name not accepted",
+    },
+    { state: "no_teams", name: "Reviewer", line: "@Reviewer · No Linear team" },
+  ] as const)(
+    "shows $line and opens only an applied name",
+    async ({ state, name, line }) => {
+      const linearApp = rowWith(state, name, ["disconnect"]);
+      await show({ ...ADDED, app: { linearApp } }, EDITABLE);
+      await screen.findByText(line);
+      expect(
+        Boolean(screen.queryByRole("button", { name: "Open in Linear" })),
+      ).toBe(name !== null);
+      openMenu();
+      expect(
+        screen.getByRole("menuitem", { name: "Remove from Linear" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it.each([
+    { level: "replies", label: "Every reply" },
+    { level: "mentions", label: "Mentions only" },
+  ] as const)(
+    "keeps $label and Engineering’s scope after renaming and refetch",
+    async ({ level, label }) => {
+      const { server, runnerHost } = await show(
+        {
+          ...ADDED,
+          choice: IN_ENGINEERING,
+          services: [
+            slackService({ provider: "linear", everything: ["Engineering"] }),
+          ],
+          rows: [ENGINEERING, { ...ISSUE, level }],
+        },
+        EDITABLE,
+      );
+      const panel = await openPanel(userEvent.setup());
+      const checkHearing = () => {
+        expect(
+          within(panel).getByRole("button", { name: "Teams Engineering" }),
+        ).toBeTruthy();
+        expect(rowsOf(panel)).toEqual([
+          "EngineeringIssue triage · 12 todayAll comments",
+          `${ISSUE.name}Its own thread${label}`,
+          "Everywhere elseReviewer · Mentions and replies",
+        ]);
+      };
+      checkHearing();
+      server.state.linearApp = linearApp("Code reviewer");
+      act(() =>
+        runnerHost.emitSystemResumed({
+          backgroundedForMs: 1000,
+          screenLocked: false,
+        }),
+      );
+      await screen.findByText("@Code reviewer · all comments in Engineering");
+      checkHearing();
+      expect(opsOf(server, "mentions.update")).toEqual([]);
+    },
+  );
 });

@@ -57,10 +57,6 @@ export const IN_ENGINEERING: ConnectorMentionChoice = {
   state: "narrowed",
   scopes: [{ installKey: INSTALL, scopeKey: "team:engineering" }],
 };
-export const REMOVED: ConnectorMentionChoice = {
-  ...EVERYWHERE,
-  state: "removed",
-};
 
 const TEAMS = [
   { key: "team:engineering", label: "Engineering" },
