@@ -21,6 +21,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   botConnectorQueryKeys,
   isBotConnectorRead,
+  isDiscordServersRead,
   isGitlabProjectRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
@@ -240,6 +241,20 @@ export function refreshGitlabProjectReads(client: QueryClient): Promise<void> {
   return refreshBotConnectorReads(client, {
     predicate: (query) => isGitlabProjectRead(query.queryKey),
   });
+}
+
+/** A renamed bot has its new name in Discord a few seconds later. */
+const DISCORD_RENAME_READS_MS = [3_000, 6_000, 10_000, 15_000];
+
+/** Asks for the bots' names in Discord again until a rename has reached it.
+ * One that is not on screen is asked for when it next is. */
+export function followDiscordRename(client: QueryClient): void {
+  for (const delay of DISCORD_RENAME_READS_MS)
+    window.setTimeout(() => {
+      void refreshBotConnectorReads(client, {
+        predicate: ({ queryKey }) => isDiscordServersRead(queryKey),
+      });
+    }, delay);
 }
 
 /** A task loss can affect every account in a catalogue, including reads

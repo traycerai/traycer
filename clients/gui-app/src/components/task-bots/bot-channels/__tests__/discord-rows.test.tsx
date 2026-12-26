@@ -49,6 +49,7 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 import { discordPage } from "./discord-page-mock";
+import { followDiscordRename } from "@/hooks/bot-connectors/bot-connector-settings-read";
 
 setupBotChannelsHooks();
 
@@ -513,7 +514,7 @@ describe("the picture a bot takes into a server", () => {
 describe("a bot's row for a server", () => {
   it.each([
     {
-      name: "Discord Helper",
+      name: "Team-dIsCoRdOps",
       line: "Discord doesn’t allow “Discord” in a sender name. Answers come from Traycer.",
     },
     {
@@ -537,6 +538,74 @@ describe("a bot's row for a server", () => {
       ).not.toBeNull();
     },
   );
+
+  it("shows Discord's updated name after a bot rename without focus or remount", async () => {
+    vi.useFakeTimers();
+    const { discord, server } = discordWith(
+      [discordServer("1", "Alpha", [botThere({})])],
+      [],
+    );
+    const view = mount(server, EDITABLE);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(20);
+    expect(screen.getByText("@Triage Bot · Alpha")).not.toBeNull();
+    followDiscordRename(view.queryClient);
+
+    await advance(4_000);
+    discord.list = {
+      ...discord.list,
+      servers: [
+        discordServer("1", "Alpha", [botThere({ name: "Triage Ops" })]),
+      ],
+    };
+    await advance(2_000);
+
+    expect(opsOf(server, "discord.servers")).toHaveLength(3);
+    await advance(50);
+    expect(screen.getByText("@Triage Ops · Alpha")).not.toBeNull();
+    expect(screen.queryByText("@Triage Bot · Alpha")).toBeNull();
+  });
+
+  it("shows the refreshed name when its row opens again within a minute", async () => {
+    vi.useFakeTimers();
+    const { discord, server } = discordWith(
+      [discordServer("1", "Alpha", [botThere({})])],
+      [],
+    );
+    const view = mount(server, EDITABLE);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(20);
+    expect(screen.getByText("@Triage Bot · Alpha")).not.toBeNull();
+    view.queryClient.setDefaultOptions({
+      queries: {
+        ...view.queryClient.getDefaultOptions().queries,
+        staleTime: 60_000,
+      },
+    });
+    followDiscordRename(view.queryClient);
+
+    await advance(2_000);
+    view.unmount();
+    await advance(2_000);
+    discord.list = {
+      ...discord.list,
+      servers: [
+        discordServer("1", "Alpha", [botThere({ name: "Triage Ops" })]),
+      ],
+    };
+    await advance(1_000);
+    view.reopen();
+    await advance(50);
+
+    expect(screen.getByText("@Triage Ops · Alpha")).not.toBeNull();
+    expect(screen.queryByText("@Triage Bot · Alpha")).toBeNull();
+  });
 
   it("shows the sender name note only in its server row for someone who may only look", async () => {
     const { server } = discordWith(

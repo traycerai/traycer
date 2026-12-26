@@ -73,7 +73,7 @@ import {
   useListedSandboxStatesStore,
 } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { botConnectorQueryKeys, hostQueryKeys } from "@/lib/query-keys";
 import {
   recordNegotiatedHostManifest,
   recordNegotiatedHostMethods,
@@ -160,6 +160,7 @@ interface RoutingFixture {
    */
   holdDeleteChat: Promise<unknown> | null;
   failDeleteChatId: string | null;
+  failRenameChatId: string | null;
   refusedDeleteId: string | null;
   requestedDeleteChatId: string | null;
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
@@ -243,11 +244,13 @@ function createRoutingFixture(): RoutingFixture {
   const mutable: {
     holdDeleteChat: Promise<unknown> | null;
     failDeleteChatId: string | null;
+    failRenameChatId: string | null;
     refusedDeleteId: string | null;
     requestedDeleteChatId: string | null;
   } = {
     holdDeleteChat: null,
     failDeleteChatId: null,
+    failRenameChatId: null,
     refusedDeleteId: null,
     requestedDeleteChatId: null,
   };
@@ -299,6 +302,9 @@ function createRoutingFixture(): RoutingFixture {
       "epic.renameChat": (request: RenameChatRequest) => {
         const hostId = lastCallHost(messengerRef.current ?? messenger);
         renameChatCalls.push({ hostId, params: request });
+        if (request.chatId === mutable.failRenameChatId) {
+          throw new Error("chat rename failed");
+        }
         const target =
           hostId === REMOTE.hostId
             ? remoteRecords.find((row) => row.chatId === request.chatId)
@@ -424,6 +430,12 @@ function createRoutingFixture(): RoutingFixture {
     },
     set failDeleteChatId(value: string | null) {
       mutable.failDeleteChatId = value;
+    },
+    get failRenameChatId() {
+      return mutable.failRenameChatId;
+    },
+    set failRenameChatId(value: string | null) {
+      mutable.failRenameChatId = value;
     },
     get refusedDeleteId() {
       return mutable.refusedDeleteId;
@@ -618,6 +630,95 @@ async function settleViewerList(): Promise<void> {
 }
 
 describe("useEpicRenameChat routing", () => {
+  it("starts Discord's delayed rereads after a successful rename", async () => {
+    seedLocalChat();
+    const { result } = renderHook(() => useEpicRenameChat(), {
+      wrapper: fixture.wrapper,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const discordQueryKey = botConnectorQueryKeys.discordServers(
+      {
+        client: {},
+        signIn: { identity: VIEWER_ID, session: 1 },
+      },
+      "env-1",
+    );
+    fixture.queryClient.setQueryData(discordQueryKey, {
+      environmentId: "env-1",
+      servers: [],
+      waiting: [],
+      readsAllMessages: true,
+    });
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    vi.useFakeTimers();
+    const request = {
+      epicId: EPIC_ID,
+      chatId: LOCAL_CHAT_ID,
+      title: "Renamed locally",
+      hostId: LOCAL.hostId,
+    };
+
+    await act(async () => {
+      await result.current.mutateAsync(request);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("does not start Discord's delayed rereads after a failed rename", async () => {
+    seedLocalChat();
+    fixture.failRenameChatId = LOCAL_CHAT_ID;
+    const { result } = renderHook(() => useEpicRenameChat(), {
+      wrapper: fixture.wrapper,
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const discordQueryKey = botConnectorQueryKeys.discordServers(
+      {
+        client: {},
+        signIn: { identity: VIEWER_ID, session: 1 },
+      },
+      "env-1",
+    );
+    fixture.queryClient.setQueryData(discordQueryKey, {
+      environmentId: "env-1",
+      servers: [],
+      waiting: [],
+      readsAllMessages: true,
+    });
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    vi.useFakeTimers();
+    await act(async () => {
+      await expect(
+        result.current.mutateAsync({
+          epicId: EPIC_ID,
+          chatId: LOCAL_CHAT_ID,
+          title: "Rejected rename",
+          hostId: LOCAL.hostId,
+        }),
+      ).rejects.toThrow("chat rename failed");
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(
+      fixture.queryClient.getQueryState(discordQueryKey)?.isInvalidated,
+    ).toBe(false);
+    vi.useRealTimers();
+  });
+
   it("dispatches a same-host rename through the session client and strips hostId", async () => {
     seedLocalChat();
     const { result } = renderHook(() => useEpicRenameChat(), {
