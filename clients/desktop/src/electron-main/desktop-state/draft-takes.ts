@@ -1,3 +1,6 @@
+import { joinComposerEdits } from "@/lib/drafts/join-composer-edits";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { randomUUID } from "node:crypto";
 import {
   authoredDraftEditId,
@@ -18,6 +21,7 @@ export interface DraftTakeSlot {
   readonly editId: string | null;
   readonly used: boolean;
   readonly leased: boolean;
+  readonly joined?: string | undefined;
 }
 
 /** An edited payload keeps no server acknowledgements for another draft ID. */
@@ -138,6 +142,68 @@ export function prepareDraftTake(
   };
 }
 
+/** An edit made on a draft whose save has already reached main. */
+export function behindComposerSave(
+  row: Readonly<Record<string, unknown>>,
+  held: Readonly<Record<string, unknown>>,
+): boolean {
+  return (
+    row.generation !== row.syncedGeneration &&
+    typeof held.hostRevision === "number" &&
+    typeof row.hostRevision === "number" &&
+    held.hostRevision > row.hostRevision &&
+    (row.ownerHostId == null || held.ownerHostId === row.ownerHostId) &&
+    (row.hostRevision === 0 || held.numberedBy === row.numberedBy)
+  );
+}
+
+// Admission runs in one turn in main. Even an unchanged edit stamp can
+// conceal a host refresh that this editor has yet to draw.
+function joinOverSlot(
+  edit: AuthoredDraftEdit,
+  row: Readonly<Record<string, unknown>>,
+  current: DraftTakeSlot | null,
+) {
+  if (edit.address.kind !== "chat-composer" || !edit.before) return row;
+  const held = parseMirroredDraftRow(current?.row);
+  const before = parseMirroredDraftRow(edit.before);
+  if (!isJsonContent(before, 0) || !isJsonContent(row.content, 0)) return row;
+  const moved = current && current.draftId !== edit.draftId;
+  const saved = isJsonContent(held?.content, 0)
+    ? held.content
+    : { type: "doc", content: [{ type: "paragraph" }] };
+  const fresh = jsonValuesEqual(before, saved);
+  if (
+    fresh &&
+    !moved &&
+    (!held ||
+      (!behindComposerSave(row, held) &&
+        current?.editId === (row.draftEditId ?? null)))
+  )
+    return row;
+  const caret = row.selection;
+  const selection =
+    isFieldRecord(caret) &&
+    typeof caret.from === "number" &&
+    typeof caret.to === "number"
+      ? { from: caret.from, to: caret.to }
+      : null;
+  const joined = joinComposerEdits(before, row.content, selection, saved);
+  return {
+    ...row,
+    ...joined,
+    ownerHostId: held?.ownerHostId ?? null,
+    origin: held?.origin ?? null,
+    numberedBy: held?.numberedBy,
+    hostRevision: held?.hostRevision ?? 0,
+    desktopEditBase:
+      !held || held.generation === held.syncedGeneration
+        ? saved
+        : held.desktopEditBase,
+    desktopEditStart: held?.desktopEditStart ?? row.desktopEditStart,
+  };
+}
+
 /** Resolve an explicit edit onto the current slot after a take. */
 export function admitAuthoredDraftEdit(
   edit: AuthoredDraftEdit,
@@ -145,16 +211,28 @@ export function admitAuthoredDraftEdit(
 ): DraftTakeSlot | null {
   const row = parseMirroredDraftRow(edit.row);
   if (row === null) return null;
-  const draftId = current?.draftId ?? edit.draftId;
+  // A fork takes the latest contents with it, including sibling edits the
+  // forking window has yet to see. Its new id starts at revision zero.
+  const fork =
+    current &&
+    row.supersedes === current.draftId &&
+    edit.draftId !== current.draftId;
+  const draftId = fork ? edit.draftId : (current?.draftId ?? edit.draftId);
+  const joined = joinOverSlot(edit, row, current);
+  const payload = fork
+    ? { ...row, content: joined.content, selection: joined.selection }
+    : joined;
+  const serialized =
+    draftId === edit.draftId || payload !== row
+      ? JSON.stringify({ ...payload, draftId })
+      : moveDraftPayload(row, draftId, edit.address.kind);
   return {
     draftId,
     editId: authoredDraftEditId(edit),
     used: true,
     leased: current?.leased === true,
-    row:
-      draftId === edit.draftId
-        ? JSON.stringify({ ...row, draftId })
-        : moveDraftPayload(row, draftId, edit.address.kind),
+    row: serialized,
+    ...(payload !== row && { joined: serialized }),
   };
 }
 

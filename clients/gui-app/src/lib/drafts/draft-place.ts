@@ -164,7 +164,7 @@ function hostDraftPlace(hostId: string, client: DraftPlaceClient): DraftPlace {
         result.outcome === "deleted" &&
         (!result.tombstone || result.tombstone.draftId === draft.draftId)
       )
-        throw new DraftSaveDeleted();
+        throw new DraftSaveDeleted((result.tombstone?.revision ?? 0) > 0);
       throw new DraftStoreUnavailable();
     },
     delete: (draftId, signal) =>
@@ -394,7 +394,11 @@ class DraftSaveConflict extends Error {
   }
 }
 
-class DraftSaveDeleted extends Error {}
+class DraftSaveDeleted extends Error {
+  constructor(readonly witnessed: boolean) {
+    super();
+  }
+}
 class DraftStoreUnavailable extends Error {}
 
 /** A refused save. Cloud RPC error codes only have this meaning in the cloud. */
@@ -403,6 +407,7 @@ export type DraftSaveRefusal =
   | { readonly kind: "conflict"; readonly stored: DraftDocument }
   /** The id can take no save any more: the draft was deleted, above all. */
   | { readonly kind: "spent" }
+  | { readonly kind: "missing" }
   /** The same content is refused again. */
   | { readonly kind: "invalid" }
   | { readonly kind: "image-missing" };
@@ -413,7 +418,8 @@ export function draftSaveRefusal(
 ): DraftSaveRefusal | null {
   if (error instanceof DraftSaveConflict)
     return { kind: "conflict", stored: error.stored };
-  if (error instanceof DraftSaveDeleted) return { kind: "spent" };
+  if (error instanceof DraftSaveDeleted)
+    return { kind: error.witnessed ? "spent" : "missing" };
   if (error instanceof DraftStoreUnavailable) return { kind: "unavailable" };
   if (
     !cloud ||

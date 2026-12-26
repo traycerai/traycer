@@ -33,6 +33,7 @@ import type {
   LandingDelivery,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
+  PendingComposerSave,
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
@@ -259,7 +260,7 @@ type StoreStatus =
 export interface LandingSendsLedger {
   admitDraftAuthorEdit?(
     edit: AuthoredDraftEdit,
-  ): { readonly draftId: string } | null;
+  ): { readonly draftId: string; readonly joined?: string | undefined } | null;
   prepareDraftRestore?(
     edit: AuthoredDraftEdit,
     expected: DraftRestoreExpectation,
@@ -269,11 +270,20 @@ export interface LandingSendsLedger {
     | null;
   installDraftRestore?(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void;
   currentDraftSlotId?(address: DraftTakeAddress): string | null;
-  pendingComposerEdit?(
+  composerSlotRow?(address: DraftTakeAddress, draftId: string): string | null;
+  acceptComposerSave?(
     address: DraftTakeAddress,
     draftId: string,
-    editId: string,
-  ): boolean;
+    editId: string | null,
+    save: PendingComposerSave,
+    revision: number,
+  ): void;
+  matchingComposerEdit?(
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string | null,
+    acknowledgedRevision: number | undefined,
+  ): Readonly<Record<string, unknown>> | null;
   sealRetiredDraftSlot?(address: DraftTakeAddress, draftId: string): void;
   reinstallDraftRestore?(
     restored: {
@@ -451,7 +461,14 @@ export class LandingSendStore {
   private readonly takeAcks = new Map<string, Map<string, number>>();
   private readonly composerWriters = new Map<
     string,
-    { editId: string; windowId: string; attempt: string; expiresAt: number }
+    {
+      key: string;
+      draftId: string;
+      editId: string | null;
+      windowId: string;
+      expiresAt: number;
+      save: PendingComposerSave;
+    }
   >();
   private readonly publishingDrafts = new Map<
     string,
@@ -1230,10 +1247,11 @@ export class LandingSendStore {
       !this.isCurrentDraftAccount(request.accountId) ||
       this.isRetiredAccount(request.accountId) ||
       (request.expectedEditId &&
-        !this.options.ledger.pendingComposerEdit?.(
+        !this.options.ledger.matchingComposerEdit?.(
           address,
           request.draftId,
           request.expectedEditId,
+          request.expectedHostRevision,
         ))
     )
       return unchanged({ kind: "unavailable", reason: "draft slot changed" });
@@ -1260,27 +1278,86 @@ export class LandingSendStore {
     const { accountId, draftId, editId, attempt } = request;
     const address = requestDraftAddress(accountId, request.address);
     if (!windowId || address?.kind !== "chat-composer") return "stale";
-    const owner = this.composerWriters.get(address.key);
     if (request.release) {
-      if (owner?.windowId === windowId && owner.attempt === attempt)
-        this.composerWriters.delete(address.key);
+      const owner = this.composerWriters.get(attempt);
+      if (
+        owner?.windowId === windowId &&
+        owner.key === address.key &&
+        owner.draftId === draftId
+      ) {
+        this.composerWriters.delete(attempt);
+        if (
+          request.acceptedRevision !== null &&
+          this.isCurrentDraftAccount(accountId)
+        )
+          this.options.ledger.acceptComposerSave?.(
+            address,
+            draftId,
+            owner.editId,
+            owner.save,
+            request.acceptedRevision,
+          );
+      }
       return "stale";
     }
+    if (!this.isCurrentDraftAccount(accountId)) return "stale";
+    const row = this.options.ledger.matchingComposerEdit?.(
+      address,
+      draftId,
+      editId,
+      undefined,
+    );
+    if (!row) return "stale";
     if (
-      !this.isCurrentDraftAccount(accountId) ||
-      !this.options.ledger.pendingComposerEdit?.(address, draftId, editId)
+      this.pendingSaves(address, draftId).some(
+        (owner) => owner.editId === editId,
+      )
     )
-      return "stale";
-    // A lost IPC reply must not leave a save reserved indefinitely.
-    const now = this.options.clock.now();
-    if (owner?.editId === editId && owner.expiresAt > now) return "busy";
-    this.composerWriters.set(address.key, {
+      return "busy";
+    const { revision, hostId, cloud } = request;
+    this.composerWriters.set(attempt, {
+      key: address.key,
+      draftId,
       editId,
       windowId,
-      attempt,
-      expiresAt: now + UNARY_RESPONSE_TIMEOUT_MS,
+      save: { revision, hostId, cloud, content: row.content },
+      expiresAt: this.options.clock.now() + UNARY_RESPONSE_TIMEOUT_MS,
     });
     return "claimed";
+  }
+
+  private pendingSaves(address: DraftTakeAddress, draftId: string) {
+    const now = this.options.clock.now();
+    const pending = [];
+    for (const [attempt, writer] of this.composerWriters) {
+      if (writer.expiresAt <= now) this.composerWriters.delete(attempt);
+      else if (writer.key === address.key && writer.draftId === draftId)
+        pending.push(writer);
+    }
+    return pending;
+  }
+
+  // The writer may be a background window. Keep the next possible echo
+  // with the edited row so it remains recognizable after a restart.
+  private continuingSave(
+    address: DraftTakeAddress | null,
+    edit: AuthoredDraftEdit,
+  ) {
+    if (address?.kind !== "chat-composer" || !this.composerWriters.size) return;
+    const row = parseMirroredDraftRow(edit.row);
+    if (!row) return;
+    const writer = this.pendingSaves(address, edit.draftId).findLast(
+      ({ save }) =>
+        save.revision === row.hostRevision &&
+        save.cloud === (row.numberedBy === "cloud") &&
+        (!row.ownerHostId || save.hostId === row.ownerHostId),
+    );
+    if (!writer) return;
+    const { content } = writer.save;
+    return {
+      content,
+      row: JSON.stringify({ ...row, desktopEditStart: content }),
+    };
   }
 
   call(
@@ -1288,6 +1365,23 @@ export class LandingSendStore {
     windowId: string | null,
     copies: LandingDraftCopies,
   ): LandingSendsAnswer {
+    if (request.kind === "pending-composer-saves") {
+      const address = requestDraftAddress(request.accountId, request.address);
+      if (
+        address?.kind !== "chat-composer" ||
+        !this.isCurrentDraftAccount(request.accountId)
+      )
+        return unchanged({
+          kind: "unavailable",
+          reason: "draft owner changed",
+        });
+      const saves = this.pendingSaves(address, request.draftId).map(
+        (writer) => writer.save,
+      );
+      const row =
+        this.options.ledger.composerSlotRow?.(address, request.draftId) ?? null;
+      return unchanged({ kind: "pending-composer-saves", saves, row });
+    }
     if (request.kind === "claim-composer-save")
       return unchanged({
         kind: "composer-save",
@@ -1296,7 +1390,11 @@ export class LandingSendStore {
     if (request.kind === "author-draft") {
       const { edit, accountId } = request;
       const address = requestDraftAddress(accountId, edit.address);
-      const normalizedEdit = address === null ? null : { ...edit, address };
+      const saving = this.continuingSave(address, edit);
+      const normalizedEdit =
+        address === null
+          ? null
+          : { ...edit, address, row: saving?.row ?? edit.row };
       const authored =
         normalizedEdit === null ||
         !this.isCurrentDraftAccount(accountId) ||
@@ -1326,7 +1424,12 @@ export class LandingSendStore {
         response:
           authored == null
             ? { kind: "unavailable", reason: "draft edit refused" }
-            : { kind: "draft-authored", draftId: authored.draftId },
+            : {
+                kind: "draft-authored",
+                draftId: authored.draftId,
+                joined: authored.joined,
+                ...(saving && { saving: saving.content }),
+              },
         changed,
         delivered: null,
       };

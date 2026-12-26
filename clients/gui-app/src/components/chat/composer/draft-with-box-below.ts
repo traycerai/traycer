@@ -1,6 +1,5 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
-import { contentHasInput } from "@/lib/composer/composer-content";
+import { appendBlocks, contentHasInput } from "@/lib/composer/composer-blocks";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 
