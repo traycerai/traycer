@@ -460,6 +460,24 @@ describe("commGraphMoveToFraction", () => {
     ).toEqual({ to: commGraphCursorForEvent(EVENTS[0]) });
   });
 
+  it.each([
+    { messages: "one message", ids: [1] },
+    { messages: "several of one millisecond", ids: [1, 2, 3] },
+  ])("means live at the right edge alone, with $messages", ({ ids }) => {
+    const rows = ids.map((id) => event({ id, timestamp: 1_000 }));
+    const track = trackFor(rows);
+    const newest = commGraphCursorForEvent(rows[rows.length - 1]);
+
+    expect(commGraphMoveToFraction(held(rows, {}), track, 1)).toEqual({
+      to: null,
+    });
+    for (const fraction of [0, 0.5, 0.999]) {
+      expect(commGraphMoveToFraction(held(rows, {}), track, fraction)).toEqual({
+        to: newest,
+      });
+    }
+  });
+
   it("leads nowhere with nothing held", () => {
     expect(commGraphMoveToFraction(held([], {}), TRACK, 0.5)).toBeNull();
   });
