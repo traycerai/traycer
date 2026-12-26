@@ -29,6 +29,8 @@ const READERS: Readonly<Record<string, string>> = {
   "components/epic-canvas/mobile/mobile-tile-label.tsx": "a tab's name",
   "components/epic-canvas/mobile/mobile-open-tabs-menu.tsx": "the tabs' names",
   "components/epic-canvas/mobile/switcher-last-tile-row.tsx": "a tab's name",
+  "components/layout/tabs/side-strip/task-summary-bots.tsx":
+    "what a task's row says of its bots",
   "components/task-bots/bot-tab-states-scope.tsx": "the tabs' states",
   "components/task-bots/use-task-chat-mark.ts": "a chat's mark",
   "components/task-bots/task-panel/task-attention-scope.tsx":
@@ -43,6 +45,7 @@ const READERS: Readonly<Record<string, string>> = {
     "the tab a press on a row opens, whose name is not saved",
   "lib/chats/published-chat-session.ts": "that a published copy has none",
   "lib/epic-selectors.ts": "how a tab's chat is drawn while archived",
+  "lib/registries/epic-session-registry.ts": "the marks of a task's row",
   "stores/replica-memory/chat-owned-state-account.ts": "the memory they take",
 };
 

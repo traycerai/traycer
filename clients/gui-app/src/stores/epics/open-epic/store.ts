@@ -620,6 +620,12 @@ export interface OpenEpicState {
    */
   readonly chatsAhead: ReadonlyArray<OpenChatRows> | null;
   /**
+   * Whether the computer took back what it had shown of the task ahead of its
+   * answer. Until the task's list is in nothing of the task is drawn then
+   * (`showsTask`), whichever of its parts hears of it first.
+   */
+  readonly aheadTakenBack: boolean;
+  /**
    * Whether the computer says, with chats it brought that way, that nobody else
    * and no other computer has a part in the task. It holds beyond the task's
    * list, for as long as one of their streams still says so.
@@ -2492,7 +2498,12 @@ export function createOpenEpicStore(
   }
 
   const chatsAhead = createChatsAhead(
-    () => storeApi?.getState() ?? { chatsAhead: null, aloneInTask: false },
+    () =>
+      storeApi?.getState() ?? {
+        chatsAhead: null,
+        aheadTakenBack: false,
+        aloneInTask: false,
+      },
     (next) => storeApi?.setState(next),
   );
 
@@ -7577,6 +7588,7 @@ export function createOpenEpicStore(
           chatRecordListReaders: 0,
           chatRecordListFailed: false,
           chatsAhead: [],
+          aheadTakenBack: false,
           aloneInTask: false,
           showChatsAhead: (ahead, source) => {
             chatsAhead.show(ahead, source);
@@ -8582,12 +8594,12 @@ export function createOpenEpicStore(
         });
   // What draws them has left them already: it asks the same state.
   const unsubscribeChatsAhead = store.subscribe((state) => {
-    if (
-      state.chatRecordListFailed ||
-      state.accessLost ||
-      state.epicDeleted !== null
-    ) {
+    if (state.accessLost || state.epicDeleted !== null) {
       unsubscribeChatsAhead();
+      chatsAhead.close();
+    } else if (state.chatRecordListFailed) {
+      unsubscribeChatsAhead();
+      chatsAhead.settle();
       chatsAhead.close();
     } else if (state.chatRecordListAuthoritative) {
       chatsAhead.settle();

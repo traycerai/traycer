@@ -2240,6 +2240,11 @@ export interface ChatSessionState {
   /** The task's chats that came with it, `null` where none did. */
   readonly openingTaskChats: OpeningTaskChats | null;
   /**
+   * Whether the host took back what it had last sent that way, before it opened
+   * the chat. A connection that is only lost says nothing of the kind.
+   */
+  readonly openingTakenBack: boolean;
+  /**
    * How many files this chat has touched, per the windowed snapshot - what the
    * accumulated-changes panel paints its collapsed header from before any
    * summary chunk lands. `0` off the windowed line, where
@@ -16527,6 +16532,7 @@ function buildChatSessionStore(
               ...accessPublicationFromSnapshot(frame),
             }),
             openingTaskChats: { rows: frame.taskChats, word: "open" },
+            openingTakenBack: false,
             ...nextSnapshotHistory(frame),
           });
         },
@@ -16534,7 +16540,10 @@ function buildChatSessionStore(
           if (disposed || !matchesChat(options, frame.epicId, frame.chatId))
             return;
           if (frame.state === "ended") {
-            set((state) => sessionWithoutOpening(state, options.chatId));
+            set((state) => ({
+              ...sessionWithoutOpening(state, options.chatId),
+              openingTakenBack: !state.snapshotLoaded,
+            }));
             return;
           }
           const opening = openingAhead();
@@ -18168,6 +18177,10 @@ function buildChatSessionStore(
             ...(lostConnection
               ? sessionWithoutOpening(state, options.chatId)
               : {}),
+            openingTakenBack:
+              state.openingTakenBack ||
+              (state.openingTranscript !== null &&
+                receivedFatalClose?.code === "EPIC_ACCESS_DENIED"),
             snapshotLoaded: poolBuildFailed ? false : state.snapshotLoaded,
             ...turn,
             retirementHold: status === "closed" ? null : state.retirementHold,
@@ -18780,6 +18793,7 @@ function buildChatSessionStore(
       transcriptDerived: null,
       openingTranscript: null,
       openingTaskChats: null,
+      openingTakenBack: false,
       accumulatedFileChangeCount: 0,
       coldRewrittenMessageIds: EMPTY_COLD_REWRITTEN_IDS,
       jumpTargetOrdinal: null,

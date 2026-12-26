@@ -137,18 +137,25 @@ export function drawsChatsAhead(state: OpenEpicState): boolean {
 
 /** The stream that brought chats ahead of the task's list. */
 export interface ChatsAheadSource {
-  readonly word: () => OpeningTaskChats["word"];
+  /** Its computer's last word on them, or that the stream itself has gone. */
+  readonly word: () => OpeningTaskChats["word"] | "lost";
   /** Tells of every moment at which that word may have changed. */
   readonly subscribe: (listener: () => void) => () => void;
 }
 
-type AheadOfList = Pick<OpenEpicState, "chatsAhead" | "aloneInTask">;
+type AheadOfList = Pick<
+  OpenEpicState,
+  "chatsAhead" | "aheadTakenBack" | "aloneInTask"
+>;
 
 interface ChatsAheadHolder {
   /** Shows `ahead`, while `source` says `open`, after those shown already and
    * until it ends them. */
   readonly show: (ahead: OpenChatRows, source: ChatsAheadSource) => void;
-  /** Takes them away, and none any more: the task's list has answered. */
+  /**
+   * Takes them away, and none any more: the task's list has answered, and says
+   * itself what there is.
+   */
   readonly settle: () => void;
   /** Takes them away, and none any more, with what their streams say. */
   readonly close: () => void;
@@ -166,39 +173,48 @@ export function createChatsAhead(
     OpenChatRows,
     { readonly word: ChatsAheadSource["word"]; readonly stop: () => void }
   >();
-  const update = (chatsAhead: AheadOfList["chatsAhead"]): void => {
+  const update = (next: Omit<AheadOfList, "aloneInTask">): void => {
     const held = read();
     const aloneInTask = [...sources.values()].some(
       (source) => source.word() === "open",
     );
-    if (held.chatsAhead !== chatsAhead || held.aloneInTask !== aloneInTask)
-      write({ chatsAhead, aloneInTask });
+    if (
+      held.chatsAhead !== next.chatsAhead ||
+      held.aheadTakenBack !== next.aheadTakenBack ||
+      held.aloneInTask !== aloneInTask
+    )
+      write({ ...next, aloneInTask });
   };
   return {
     show(ahead, source) {
-      const { chatsAhead } = read();
+      const { chatsAhead, aheadTakenBack } = read();
       if (chatsAhead === null || sources.has(ahead) || source.word() !== "open")
         return;
       const stop = source.subscribe(() => {
-        const shown = read().chatsAhead;
-        if (source.word() !== "ended") {
-          update(shown);
+        const { chatsAhead: shown, aheadTakenBack } = read();
+        const word = source.word();
+        if (word === "open" || word === "frozen") {
+          update({ chatsAhead: shown, aheadTakenBack });
           return;
         }
         stop();
         sources.delete(ahead);
-        update(shown?.filter((other) => other !== ahead) ?? null);
+        update({
+          chatsAhead: shown?.filter((other) => other !== ahead) ?? null,
+          aheadTakenBack:
+            aheadTakenBack || (shown !== null && word === "ended"),
+        });
       });
       sources.set(ahead, { word: source.word, stop });
-      update([...chatsAhead, ahead]);
+      update({ chatsAhead: [...chatsAhead, ahead], aheadTakenBack });
     },
     settle() {
-      update(null);
+      update({ chatsAhead: null, aheadTakenBack: false });
     },
     close() {
       sources.forEach((source) => source.stop());
       sources.clear();
-      update(null);
+      update({ chatsAhead: null, aheadTakenBack: read().aheadTakenBack });
     },
   };
 }

@@ -121,15 +121,15 @@ function answerTo(blockId: string) {
   )?.answers;
 }
 
-/** The cloud's no: the host closes the stream for good. */
-function refuse(): void {
+/** The host closes the stream for good, with `code`. */
+function refuse(code: string): void {
   stream.callbacks.onConnectionStatus(
     "closed",
     {
       kind: "fatalError",
       signInVerdict: null,
       details: {
-        code: "FORBIDDEN",
+        code,
         reason: "removed",
         incompatibleMethods: null,
         upgradeGuidance: null,
@@ -182,7 +182,7 @@ describe("a chat's text ahead of its first snapshot", () => {
     halfAnswer("question-1");
     emitOpeningText(stream.callbacks, firstSnapshot({}), TASK_CHATS);
 
-    refuse();
+    refuse("FORBIDDEN");
 
     expect(session().fatalClose?.code).toBe("FORBIDDEN");
     expect(openingText()).toBeNull();
@@ -292,6 +292,31 @@ describe("what the host says of that text later", () => {
     expect(session().snapshotLoaded).toBe(false);
   });
 
+  it.each([
+    ["the host says so", true, () => says("ended")],
+    [
+      "the reader has no access any more",
+      true,
+      () => refuse("EPIC_ACCESS_DENIED"),
+    ],
+    ["the chat alone is refused", false, () => refuse("CHAT_NOT_FOUND")],
+    ["the connection is lost", false, () => drop(null)],
+    ["it says that nothing is added", false, () => says("frozen")],
+  ])("takes it back once %s: %s", (_, takenBack, end) => {
+    expect(session().openingTakenBack).toBe(false);
+    end();
+    expect(session().openingTakenBack).toBe(takenBack);
+
+    emitOpeningText(stream.callbacks, firstSnapshot({}), TASK_CHATS);
+    expect(session().openingTakenBack).toBe(false);
+  });
+
+  it("takes nothing back once the chat is open", () => {
+    answer(stream, firstSnapshot({}));
+    says("ended");
+    expect(session().openingTakenBack).toBe(false);
+  });
+
   it("about another chat changes nothing", () => {
     const before = session();
     emitOpeningState(
@@ -306,7 +331,7 @@ describe("what the host says of that text later", () => {
   it.each([
     ["the host says so", () => says("ended")],
     ["the connection is lost", () => drop(null)],
-    ["the chat is refused", refuse],
+    ["the chat is refused", () => refuse("FORBIDDEN")],
   ])("leaves an opened chat its own row alone, as ended, once %s", (_, end) => {
     answer(stream, firstSnapshot({}));
     expect(session().openingTranscript).toBeNull();
@@ -441,7 +466,7 @@ describe("rows further up, before the first snapshot", () => {
 
   it("go with the chat at a refusal, and one that comes later is not taken", () => {
     look(10, 12);
-    refuse();
+    refuse("FORBIDDEN");
     serve();
 
     expect(session().openingTranscript).toBeNull();

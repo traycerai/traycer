@@ -59,11 +59,29 @@ export function reloadKeepsTask(
 
 /**
  * Whether the task's content belongs on screen: its records are current, or
- * they are the last ones known and it is loading again. For what is drawn
- * only. A check that needs current records reads `snapshotLoaded`.
+ * they are the last ones known and it is loading again. Not while its computer
+ * has taken back what it showed of the task ahead of its answer. For what is
+ * drawn only. A check that needs current records reads `snapshotLoaded`.
  */
 export function showsTask(
-  state: Pick<OpenEpicState, "snapshotLoaded" | "reloading"> & TaskAccess,
+  state: Pick<OpenEpicState, "snapshotLoaded" | "reloading"> &
+    TaskAccess &
+    TakenBack,
 ): boolean {
+  if (isTakenBack(state)) return false;
   return state.snapshotLoaded || (state.reloading && mayStillSeeTask(state));
+}
+
+type TakenBack = Pick<
+  OpenEpicState,
+  "aheadTakenBack" | "chatRecordListAuthoritative" | "chatRecordListFailed"
+>;
+
+/** The task's list, or its failure, is an answer about the task itself. */
+function isTakenBack(state: TakenBack): boolean {
+  return (
+    state.aheadTakenBack &&
+    !state.chatRecordListAuthoritative &&
+    !state.chatRecordListFailed
+  );
 }

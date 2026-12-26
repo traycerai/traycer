@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
@@ -11,6 +11,18 @@ import {
   __setHostAgentActivityStateForTests,
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
+import { chatsAheadOf } from "@/stores/epics/open-epic/chats-ahead";
+import {
+  chatRowAhead,
+  listChatRecords,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { ChatIndicatorFreshHostsContext } from "@/components/notifications/chat-indicator-fresh-hosts-context";
+import {
+  getOpenEpicRegistry,
+  useLiveChatEpicIdsForEpics,
+  useLiveChatHostIdsForEpics,
+} from "@/lib/registries/epic-session-registry";
 import { NO_DRAWN_FAILURES } from "../task-failures";
 import { TaskFailedRead, TaskSummaryIdleLine } from "../task-summary-bots";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
@@ -277,4 +289,95 @@ it("does not rebuild the failed read for unrelated or own-host activity ticks", 
     );
   });
   expect(childRenders).toBe(initialRenders);
+});
+
+describe("while the task's chats are drawn ahead of its own list of them", () => {
+  const records = ["bot", "other"].map((chatId) =>
+    listedChatRecord({
+      chatId,
+      title: chatId,
+      parentChatId: null,
+      ownerUserId: "viewer",
+      originHostId: HOST,
+      docResident: false,
+    }),
+  );
+
+  /** Shows the chats ahead of the list, which `listed` then brings. */
+  function openAhead(): { readonly listed: () => void } {
+    warmEpic(TASK, []);
+    const handle = getOpenEpicRegistry().peek(TASK);
+    const ahead = chatsAheadOf(
+      records.map((record) => chatRowAhead(record, {})),
+      true,
+      "viewer",
+      HOST,
+    );
+    if (handle === null || ahead === null) throw new Error("the task is open");
+    act(() => {
+      handle.store.getState().showChatsAhead(ahead, {
+        word: () => "open",
+        subscribe: () => () => undefined,
+      });
+    });
+    return {
+      listed: () => {
+        act(() => {
+          listChatRecords(handle, records);
+        });
+      },
+    };
+  }
+
+  it("says of the bot that moved last what the list will leave it saying", () => {
+    const { listed } = openAhead();
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TaskSummaryIdleLine taskId={TASK} fallbackAt={Date.now()} />
+      </QueryClientProvider>,
+    );
+
+    const before = container.textContent;
+    expect(before).toMatch(/^Idle · \S+/);
+    listed();
+    expect(container.textContent).toBe(before);
+  });
+
+  it("counts the failed bots as the list will leave them counted", () => {
+    const { listed } = openAhead();
+    fail("bot");
+    fail("other");
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ChatIndicatorFreshHostsContext value={{ [HOST]: true }}>
+          <TaskFailedRead taskId={TASK} fallback drawn={NO_DRAWN_FAILURES}>
+            {(failed) => JSON.stringify(failed)}
+          </TaskFailedRead>
+        </ChatIndicatorFreshHostsContext>
+      </QueryClientProvider>,
+    );
+
+    const before = container.textContent;
+    expect(JSON.parse(before)).toEqual({ count: 2, counted: true });
+    listed();
+    expect(container.textContent).toBe(before);
+  });
+
+  it("has their computer asked for their marks as the list will leave it asked", () => {
+    const { listed } = openAhead();
+    const epicIds = [TASK];
+    const { result } = renderHook(() => ({
+      epics: useLiveChatEpicIdsForEpics(epicIds),
+      hosts: useLiveChatHostIdsForEpics(epicIds),
+    }));
+
+    const before = result.current;
+    expect(before).toEqual({
+      epics: { bot: TASK, other: TASK },
+      hosts: { bot: HOST, other: HOST },
+    });
+    listed();
+    expect(result.current.epics).toBe(before.epics);
+    expect(result.current.hosts).toBe(before.hosts);
+  });
 });

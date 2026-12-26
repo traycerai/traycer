@@ -24,6 +24,7 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "../test-support/open-store-for-test";
+import { showsTask } from "../task-reload";
 
 const EPIC = "epic-ahead";
 const VIEWER = "viewer-a";
@@ -56,6 +57,7 @@ interface BringingStream {
   readonly source: ChatsAheadSource;
   readonly freeze: () => void;
   readonly end: () => void;
+  readonly lose: () => void;
 }
 
 function streamOf(): BringingStream {
@@ -64,6 +66,7 @@ function streamOf(): BringingStream {
     source: { word: word.getState, subscribe: word.subscribe },
     freeze: () => word.setState("frozen", true),
     end: () => word.setState("ended", true),
+    lose: () => word.setState("lost", true),
   };
 }
 
@@ -288,6 +291,65 @@ describe("chats shown ahead of the task's list", () => {
       listChatRecords(opened, [listed("bot", "Listed")]);
       state().showChatsAhead(ofTask([BOT]), streamOf().source);
       expect(alone()).toBe(false);
+    });
+  });
+
+  describe("take the whole task off the screen with them", () => {
+    let a: BringingStream;
+    let b: BringingStream;
+    const shown = () => showsTask(state());
+
+    beforeEach(() => {
+      opened.store.setState({ snapshotLoaded: true });
+      [a, b] = [streamOf(), streamOf()];
+      state().showChatsAhead(ofTask([BOT]), a.source);
+      state().showChatsAhead(ofTask([BOT, OTHER]), b.source);
+      expect(shown()).toBe(true);
+    });
+
+    it("once the computer takes one of them back, until the list is in", () => {
+      const seen: Array<readonly [boolean, number | undefined]> = [];
+      opened.store.subscribe((next) => {
+        seen.push([showsTask(next), next.chatsAhead?.length]);
+      });
+
+      a.end();
+      expect(seen).toEqual([[false, 1]]);
+      b.end();
+      expect(shown()).toBe(false);
+
+      seen.length = 0;
+      listChatRecords(opened, [listed("bot", "Listed")]);
+      expect(seen.at(-1)).toEqual([true, undefined]);
+      state().applyChatRecordDeltas([]);
+      expect(shown()).toBe(true);
+    });
+
+    it("until the list has failed", () => {
+      a.end();
+      state().setChatRecordListFailed(true);
+      expect(shown()).toBe(true);
+    });
+
+    it("for good where the viewer lost access", () => {
+      a.end();
+      opened.store.setState({ accessLost: true });
+      expect(shown()).toBe(false);
+    });
+
+    it("not when their stream is only lost, or nothing is added any more", () => {
+      a.freeze();
+      expect(shown()).toBe(true);
+      a.lose();
+      b.lose();
+      expect(drawn()).toBeNull();
+      expect(shown()).toBe(true);
+    });
+
+    it("not once the list is in", () => {
+      listChatRecords(opened, [listed("bot", "Listed")]);
+      a.end();
+      expect(shown()).toBe(true);
     });
   });
 

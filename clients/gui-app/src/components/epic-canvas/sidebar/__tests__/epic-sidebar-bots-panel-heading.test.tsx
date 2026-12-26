@@ -662,6 +662,25 @@ describe("the bots that came ahead of the task's own list", () => {
     expect(headerTitleRow(section, "Bots")).toBe("Bots");
     expect(within(section).queryAllByTestId("task-panel-bot-row")).toEqual([]);
   });
+
+  it("go in one step with what is said of the task's artifacts, and both are back with the list", () => {
+    renderPanelStack("artifacts", "bots", "bots");
+    const bots = screen.getByTestId("epic-left-panel-section-bots");
+    const artifacts = () =>
+      screen.getByTestId("epic-left-panel-section-artifacts").textContent;
+    const { say } = sendAhead(twoBots);
+    expect(within(bots).getAllByTestId("task-panel-bot-row")).toHaveLength(2);
+    expect(artifacts()).toContain("No artifacts yet.");
+
+    say("ended");
+    expect(within(bots).queryAllByTestId("task-panel-bot-row")).toEqual([]);
+    expect(artifacts()).not.toContain("No artifacts yet.");
+
+    sources.cloud = "ready";
+    sources.teamReady = true;
+    answerList();
+    expect(artifacts()).toContain("No artifacts yet.");
+  });
 });
 
 describe("which sections of the task column fold", () => {

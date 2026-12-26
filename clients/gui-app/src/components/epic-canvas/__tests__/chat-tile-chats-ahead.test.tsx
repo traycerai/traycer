@@ -16,6 +16,7 @@ import {
   listChatRecords,
   listedChatRecord,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
 import { BOX_LISTS, watchHostCalls } from "./chat-tile-box-lists";
 import { setEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
 import { emitPaged, jumpTo } from "./chat-tile-focused-jump-scene";
@@ -86,6 +87,9 @@ const chatsShown = (): readonly string[] =>
     .chatsAhead?.flatMap(
       (ahead) => ahead.read(task().store.getState()).chats.allIds,
     ) ?? [];
+
+/** Whether anything of the task is drawn. */
+const taskShown = (): boolean => showsTask(task().store.getState());
 
 /** The tile, its host having sent the chat's text beside `rows`. */
 async function openOnText(rows: () => ChatRowsAhead): Promise<TileStream> {
@@ -175,11 +179,13 @@ describe("before the task says which chats it has", () => {
     expect(chatsShown()).toEqual([CHAT_ARTIFACT.id]);
     expect(task().store.getState().chats.allIds).toEqual([]);
 
+    expect(taskShown()).toBe(true);
     sayState(stream, "ended");
     await settleLegendList();
     expect(loadingState()).not.toBeNull();
     expect(listRows()).toBe(0);
     expect(chatsShown()).toEqual([]);
+    expect(taskShown()).toBe(false);
   });
 
   it.each([
@@ -234,6 +240,7 @@ describe("before the task says which chats it has", () => {
       screen.getByTestId("courier-thread-header").textContent,
     ).not.toContain("Release bot");
     expect(chatsShown()).toEqual([]);
+    expect(taskShown()).toBe(true);
   });
 
   it("shows neither from a hidden tile, nor once that is shown to what may no longer hold", async () => {

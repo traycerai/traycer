@@ -180,6 +180,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   transcriptDerived: true,
   openingTranscript: true,
   openingTaskChats: true,
+  openingTakenBack: "flag included in the fixed store charge",
   accumulatedFileChangeCount: "counter included in the fixed store charge",
   coldRewrittenMessageIds: true,
   jumpTargetOrdinal: "ordinal included in the fixed store charge",

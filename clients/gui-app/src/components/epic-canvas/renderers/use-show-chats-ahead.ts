@@ -21,10 +21,9 @@ export function useShowChatsAhead(
     if (task === null || ahead === null) return;
     task.store.getState().showChatsAhead(ahead, {
       word: () => {
-        const { openingTaskChats } = store.getState();
-        return openingTaskChats?.rows === rows
-          ? openingTaskChats.word
-          : "ended";
+        const { openingTaskChats, openingTakenBack } = store.getState();
+        if (openingTaskChats?.rows === rows) return openingTaskChats.word;
+        return openingTakenBack ? "ended" : "lost";
       },
       subscribe: store.subscribe,
     });
