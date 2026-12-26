@@ -125,8 +125,8 @@ function CommGraphNoticeText(props: { readonly text: string }) {
   const { text } = props;
   const [isCut, setIsCut] = useState(false);
   const [isAsked, setIsAsked] = useState(false);
-  const wordsRef = useCallback((words: HTMLElement) => {
-    const line = words.parentElement;
+  const naturalRef = useCallback((natural: HTMLElement) => {
+    const line = natural.closest<HTMLElement>("[data-comm-graph-notice-line]");
     if (line === null) return undefined;
     const measure = (): void => {
       const isNowCut = line.scrollWidth > line.clientWidth;
@@ -136,13 +136,22 @@ function CommGraphNoticeText(props: { readonly text: string }) {
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(line);
+    observer.observe(natural);
     return () => observer.disconnect();
   }, []);
-  // By what they say, as other words are measured anew.
   const words = (
-    <span key={text} ref={wordsRef}>
+    <>
       {text}
-    </span>
+      {/* The words at the width they would take. It changes with what they say
+          and with the font, which the width of a cut line does not tell. */}
+      <span aria-hidden className="invisible absolute size-0 overflow-hidden">
+        <span
+          ref={naturalRef}
+          data-text={text}
+          className="block w-max whitespace-nowrap before:content-[attr(data-text)]"
+        />
+      </span>
+    </>
   );
   return (
     <TooltipWrapper
@@ -157,6 +166,7 @@ function CommGraphNoticeText(props: { readonly text: string }) {
         <button
           ref={passFocusOn}
           type="button"
+          data-comm-graph-notice-line=""
           className={cn(
             TEXT_CLASS,
             "rounded-sm outline-hidden focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
@@ -176,7 +186,9 @@ function CommGraphNoticeText(props: { readonly text: string }) {
           {words}
         </button>
       ) : (
-        <span className={TEXT_CLASS}>{words}</span>
+        <span data-comm-graph-notice-line="" className={TEXT_CLASS}>
+          {words}
+        </span>
       )}
     </TooltipWrapper>
   );

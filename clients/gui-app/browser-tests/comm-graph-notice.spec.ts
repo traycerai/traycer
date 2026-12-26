@@ -25,11 +25,9 @@ function expectInside(inner: Box, outer: Box): void {
   expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height);
 }
 
-/** Opens the page in its own font: the browser's first one is wider. */
 async function openPage(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("comm-graph-notice")}?${query}`);
   await expect(page.getByTestId("tile")).toBeVisible();
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
 }
 
 /** The graph's or the office's own area, which the notice is on or above. */
@@ -578,16 +576,12 @@ test.describe("the short forms' names", () => {
   }) => {
     await openTile(page, { mode: "office", width: 160, height: 240, font: 16 });
     const whole = "Messages couldn't be loaded.";
-    // The line is what holds the words.
-    const line = page
-      .getByTestId("comm-graph-notice")
-      .getByText(whole)
-      .locator("..");
-    expect(
-      await line.evaluate(
-        (element) => element.scrollWidth > element.clientWidth,
-      ),
-    ).toBe(true);
+    const line = page.locator("[data-comm-graph-notice-line]");
+    await expect
+      .poll(() =>
+        line.evaluate((element) => element.scrollWidth > element.clientWidth),
+      )
+      .toBe(true);
     await expect(
       page.getByRole("status").filter({ hasText: "Try again" }),
     ).toContainText(whole);
@@ -1632,4 +1626,76 @@ test.describe("the panel's handle", () => {
       expect(await panelWidth(page)).toBeCloseTo(least, 0);
     });
   }
+});
+
+test.describe("the notice as the interface font changes", () => {
+  // The line holds the words in the interface font, and not in a monospaced one.
+  const QUERY = "mode=graph&width=220&height=140";
+  const line = (page: Page) => page.locator("[data-comm-graph-notice-line]");
+  const button = (page: Page) =>
+    page.getByRole("button", { name: NOTICE_TEXT });
+  /** The notice's own: Try again has one too. */
+  const tooltip = (page: Page) =>
+    page.getByRole("tooltip").filter({ hasText: NOTICE_TEXT });
+  const useFont = (page: Page, family: string) =>
+    page.addStyleTag({
+      content: `:root { --traycer-font-ui: ${family} !important; }`,
+    });
+
+  /** The words are whole in their line, which shows nothing more of them. */
+  async function expectWholeLine(page: Page): Promise<void> {
+    await expect
+      .poll(() => line(page).evaluate((el) => el.scrollWidth <= el.clientWidth))
+      .toBe(true);
+    await expect(button(page)).toHaveCount(0);
+    await expect(tooltip(page)).toHaveCount(0);
+    await expect(page.getByTestId("tile")).toHaveCSS("width", "220px");
+  }
+
+  test("is cut while the font is on its way, and whole once it is in", async ({
+    page,
+  }) => {
+    let letTheFontIn = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      letTheFontIn = resolve;
+    });
+    await page.route("**/*", async (route) => {
+      if (route.request().resourceType() === "font") await held;
+      await route.continue();
+    });
+    await page.goto(`${fixture("comm-graph-notice")}?${QUERY}`, {
+      waitUntil: "domcontentloaded",
+    });
+    await useFont(page, '"Figtree Variable", monospace');
+    await button(page).hover();
+    await expect(tooltip(page)).toHaveText(NOTICE_TEXT);
+
+    letTheFontIn();
+
+    await expectWholeLine(page);
+  });
+
+  test("is a button for as long as a wider font cuts it, and leaves the focus on Try again", async ({
+    page,
+  }) => {
+    await openPage(page, QUERY);
+    await expectWholeLine(page);
+    const wide = await useFont(page, "monospace");
+    await button(page).hover();
+    await expect(tooltip(page)).toHaveText(NOTICE_TEXT);
+
+    await wide.evaluate((style: Element) => style.remove());
+
+    await expectWholeLine(page);
+
+    await page.mouse.move(900, 600);
+    const again = await useFont(page, "monospace");
+    await tabTo(page, button(page));
+    await expect(tooltip(page)).toHaveText(NOTICE_TEXT);
+
+    await again.evaluate((style: Element) => style.remove());
+
+    await expectWholeLine(page);
+    await expect(retryButton(page)).toBeFocused();
+  });
 });
