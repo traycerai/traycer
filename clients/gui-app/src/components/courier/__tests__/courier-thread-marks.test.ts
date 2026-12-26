@@ -391,6 +391,35 @@ describe("courierThreadMarks, the time on each bubble", () => {
     },
   );
 
+  it("keeps the saved edge without losing a day change later in the screen", () => {
+    const first = row(person(0, START));
+    if (first.kind !== "hydrated") throw new Error("Expected a loaded person");
+    const marks = courierThreadMarks(
+      [
+        { ...first, heldStart: { opensDay: false, afterRunEnd: true } },
+        row(person(1, START + MINUTE)),
+        row(person(2, START + DAY)),
+      ],
+      { ...CONTEXT, greetedAt: null },
+    );
+    expect([...marks.dayBefore.keys()]).toEqual(["message-2"]);
+    expect(marks.afterRunEnd.has(first.key)).toBe(true);
+  });
+
+  it("keeps a genuine day line at the saved edge without adding a run gap", () => {
+    const first = row(person(0, START));
+    if (first.kind !== "hydrated") throw new Error("Expected a loaded person");
+    const marks = courierThreadMarks(
+      [
+        { ...first, heldStart: { opensDay: true, afterRunEnd: false } },
+        row(person(1, START + MINUTE)),
+      ],
+      { ...CONTEXT, now: CONTEXT.now + DAY },
+    );
+    expect([...marks.dayBefore]).toEqual([[first.key, "Yesterday"]]);
+    expect(marks.afterRunEnd.has(first.key)).toBe(false);
+  });
+
   it("still opens a new day where the day changes", () => {
     const marks = courierThreadMarks(
       [row(person(0, START)), row(person(1, START + DAY))],

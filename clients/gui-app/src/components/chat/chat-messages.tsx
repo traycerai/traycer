@@ -90,6 +90,7 @@ import {
   transcriptListRows,
   transcriptRowsForView,
   visibleOrdinalRange,
+  type HeldRowStart,
   type TranscriptListRow,
   unplacedRowKey,
   type TranscriptRowView,
@@ -9642,6 +9643,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly extended: boolean;
   } | null>(null);
 
+  const rowStartRef = useRef<((key: string) => HeldRowStart) | null>(null);
   const rememberScreen = useCallback(() => {
     if (!visible || !transcriptWindow?.rowCount || chatRows !== projectedRows)
       return;
@@ -9660,6 +9662,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     )
       return;
     rememberDrawnScreen({
+      rowStart: rowStartRef.current,
       owner: screenOwner,
       pinned: fullscreenPinnedRowKeysRef.current,
       stream: transcriptWindow.screenStream,
@@ -10366,6 +10369,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 >
                   {courierSkin ? (
                     <CourierThreadProvider
+                      rowStartRef={rowStartRef}
                       closedOver={closedOutsideRows}
                       rows={chatRows}
                       chatId={taskId}
