@@ -198,10 +198,9 @@ function IndexedChildIndex(
   );
   const writes = useEpicStore((state) => state.indexWrites);
   const start = useChildIndexStart(session, parentId);
-  const withheld = useArtifactIndexSession() === null;
   const tree = useArtifactIndexTree(
     session,
-    { sort: UPDATED_DESC, expanded, writes, withheld },
+    { sort: UPDATED_DESC, expanded, writes },
     start,
   );
   const list = useRef<HTMLDivElement>(null);
@@ -262,7 +261,7 @@ function IndexedChildViewportRow(
 ) {
   const { row, offset } = props;
   const { ref, hold, onFocus, onBlur } = useArtifactIndexViewportRow({
-    session: useArtifactIndexSession(),
+    session: props.session,
     layout: props.tree.layout,
     rowKey: row.key,
     pinMount: props.pinMount,

@@ -237,6 +237,9 @@ export interface EpicIndexLaneAdapter {
   locate(request: EpicIndexLocateRequest): void;
   /** Forget a `locate` the consumer no longer wants answered. */
   cancelLocate(requestId: string): void;
+  /** Freezes sends while the task holds a previously confirmed subscription. */
+  setPlanHeld(held: boolean): void;
+  isPlanHeld(): boolean;
   /** Whether this subscription's coverage is declared (see the `declared` event). */
   isDeclared(): boolean;
   isLevelCovered(levelId: string): boolean;
@@ -322,6 +325,7 @@ export function createEpicIndexLaneAdapter(
    */
   let standingThisCycle = false;
   let declared = false;
+  let planHeld = false;
   /**
    * Bumped each time a subscription ends. A transport reconnect keeps the
    * attachment, so this is what tells an ended subscription's callback from
@@ -364,7 +368,7 @@ export function createEpicIndexLaneAdapter(
   }
 
   function canSend(): boolean {
-    return declared && sendable();
+    return declared && !planHeld && sendable();
   }
 
   /** Whether the subscription counted as `ownCycle` is still the live one. */
@@ -373,7 +377,7 @@ export function createEpicIndexLaneAdapter(
   }
 
   function maybeDeclare(): void {
-    if (declared || !standingThisCycle || !sendable()) return;
+    if (declared || planHeld || !standingThisCycle || !sendable()) return;
     const ownCycle = cycle;
     declared = true;
     // A consumer may end this subscription from a callback part way, and the
@@ -854,6 +858,12 @@ export function createEpicIndexLaneAdapter(
       pendingLocates.delete(requestId);
     },
 
+    setPlanHeld(held) {
+      if (planHeld === held) return;
+      planHeld = held;
+      if (!held) maybeDeclare();
+    },
+    isPlanHeld: () => planHeld,
     isDeclared: () => declared,
 
     isLevelCovered: (levelId) => levels.has(levelId),

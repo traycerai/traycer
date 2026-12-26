@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EPIC_INDEX_MAX_LEVELS,
   EPIC_INDEX_MAX_RANGES,
@@ -1503,6 +1503,183 @@ describe("artifact index session: the lane's standing and the Deleted cue", () =
   });
 });
 
+describe("artifact index session: the outbound plan during a hold", () => {
+  const PAGE = { start: 0, end: 5 };
+
+  it("declares the first watch and pin in order when the first standing is unconfirmed", () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: false, mode: "sync" });
+    lane.setIndexConfirmed(false);
+    const r = rig(lane, rootEntries(5));
+    r.session.holdLevel(ROOT_LEVEL).setWindow(PAGE);
+    r.session.acquirePin("a00000", "row");
+    r.settle();
+
+    const send = vi.spyOn(lane.session, "sendClientFrame");
+    lane.session.connect();
+    r.settle();
+
+    expect(r.session.store.getState().indexConfirmed).toBe(false);
+    expect(send.mock.calls.map(([frame]) => JSON.stringify(frame))).toEqual([
+      JSON.stringify({
+        kind: "watch",
+        generation: 1,
+        levels: [
+          {
+            levelId: "L1",
+            key: ROOT_LEVEL,
+            ranges: [{ start: 0, count: 100, heldRevision: null }],
+          },
+        ],
+        hasBinaryPayload: false,
+      }),
+      JSON.stringify({
+        kind: "pin",
+        generation: 2,
+        pins: [{ artifactId: "a00000", grade: "row" }],
+        hasBinaryPayload: false,
+      }),
+    ]);
+  });
+
+  it.each(["the lane", "task selection"])(
+    "sends just the final level and pin plan after a hold from %s",
+    async (source) => {
+      const r = openRig(rootEntries(5));
+      const [releasedLevel, wantedLevel] = artifactLevelKeys(2);
+      const root = r.session.holdLevel(ROOT_LEVEL);
+      const released = r.session.holdLevel(releasedLevel);
+      root.setWindow(PAGE);
+      released.setWindow(PAGE);
+      r.session.acquirePin("a00000", "row");
+      const releasePin = r.session.acquirePin("a00002", "row");
+      r.settle();
+
+      const lane = r.lane.session;
+      const before = [...lane.sentFrames];
+      const releasedWatch = lane
+        .sentOfKind("watch")[0]
+        .levels.find(
+          ({ key }) =>
+            canonicalIndexLevelKey(key) ===
+            canonicalIndexLevelKey(releasedLevel),
+        );
+      if (releasedWatch === undefined)
+        throw new Error("the level was not watched");
+
+      const setHeld = (held: boolean): void => {
+        if (source === "the lane") r.lane.setIndexConfirmed(!held);
+        else r.session.setTaskSelectionHeld(held);
+      };
+      setHeld(true);
+      expect(r.session.store.getState().indexConfirmed).toBe(false);
+      root.release();
+      released.release();
+      releasePin();
+      const temporary = r.session.acquirePin("a00004", "row");
+      r.settle();
+
+      r.session.holdLevel(ROOT_LEVEL).setWindow(PAGE);
+      r.session.holdLevel(wantedLevel).setWindow(PAGE);
+      r.session.acquirePin("a00000", "content");
+      r.session.acquirePin("a00003", "row");
+      temporary();
+      const locate = r.session.locate("find", "a00003", SORT_BY_NAME);
+      r.settle();
+
+      expect(lane.sentFrames).toEqual(before);
+      expect(r.session.pinAnswerConfirmed("a00003")).toBe(false);
+      await expect(locate).resolves.toEqual({ kind: "cancelled" });
+      setHeld(false);
+      r.settle();
+
+      const recovered = lane.sentFrames.slice(before.length);
+      expect(recovered.map(({ kind }) => kind)).toEqual([
+        "unwatch",
+        "watch",
+        "unpin",
+        "pin",
+      ]);
+      expect(recovered[0]).toMatchObject({ levelIds: [releasedWatch.levelId] });
+      expect(
+        lane
+          .sentOfKind("watch")
+          .at(-1)
+          ?.levels.map(({ key }) => key),
+      ).toEqual([wantedLevel]);
+      expect(recovered[2]).toMatchObject({ artifactIds: ["a00002"] });
+      expect(lane.sentOfKind("pin").at(-1)?.pins).toEqual([
+        { artifactId: "a00000", grade: "content" },
+        { artifactId: "a00003", grade: "row" },
+      ]);
+      expect(r.session.pinAnswerConfirmed("a00003")).toBe(true);
+    },
+  );
+
+  it("keeps the plan frozen if task selection holds it while lane standing returns", () => {
+    const r = openRig(rootEntries(5));
+    r.session.holdLevel(ROOT_LEVEL).setWindow(PAGE);
+    r.settle();
+    const before = [...r.lane.session.sentFrames];
+
+    r.lane.setIndexConfirmed(false);
+    r.session.acquirePin("a00003", "row");
+    const stop = r.session.store.subscribe(({ indexConfirmed }) => {
+      if (indexConfirmed) r.session.setTaskSelectionHeld(true);
+    });
+    r.lane.setIndexConfirmed(true);
+    r.settle();
+    stop();
+
+    expect(r.session.store.getState().indexConfirmed).toBe(false);
+    expect(r.lane.session.sentFrames).toEqual(before);
+
+    r.session.setTaskSelectionHeld(false);
+    r.settle();
+    expect(r.lane.session.sentFrames.slice(before.length)).toEqual([
+      expect.objectContaining({
+        kind: "pin",
+        pins: [{ artifactId: "a00003", grade: "row" }],
+      }),
+    ]);
+  });
+
+  it("declares only the current coverage after the held subscription is replaced", () => {
+    const r = openRig(rootEntries(5));
+    const root = r.session.holdLevel(ROOT_LEVEL);
+    root.setWindow(PAGE);
+    const releasePin = r.session.acquirePin("a00000", "row");
+    r.settle();
+
+    r.lane.setIndexConfirmed(false);
+    root.release();
+    releasePin();
+    const [replacementLevel] = artifactLevelKeys(1);
+    r.session.holdLevel(replacementLevel).setWindow(PAGE);
+    r.session.acquirePin("a00003", "row");
+    r.settle();
+
+    const lane = r.lane.session;
+    const before = lane.sentFrames.length;
+    lane.drop();
+    lane.connect();
+    r.settle();
+
+    expect(lane.sentFrames.slice(before).map(({ kind }) => kind)).toEqual([
+      "watch",
+      "pin",
+    ]);
+    expect(
+      lane
+        .sentOfKind("watch")
+        .at(-1)
+        ?.levels.map(({ key }) => key),
+    ).toEqual([replacementLevel]);
+    expect(lane.sentOfKind("pin").at(-1)?.pins).toEqual([
+      { artifactId: "a00003", grade: "row" },
+    ]);
+  });
+});
+
 describe("artifact index session: an index not held as confirmed", () => {
   it("reads a pin on a missing id as pending, and unknownId once the index is confirmed", () => {
     const r = openRig([]);
@@ -1515,6 +1692,7 @@ describe("artifact index session: an index not held as confirmed", () => {
         .state,
     ).toBe("pending");
     r.lane.setIndexConfirmed(true);
+    r.settle();
 
     expect(
       artifactPinView(indexPinOf(r.session.store.getState(), "ghost"), "row")

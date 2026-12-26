@@ -91,6 +91,44 @@ describe("ArtifactIndexSession.reanswerPin", () => {
     expect(pinGradesFor(rig, PINNED)).toEqual(["row", "row"]);
   });
 
+  it("shares the recovery request with a reader that re-asks before the fresh answer arrives", () => {
+    const rig = openRig();
+    rig.session.acquirePin(PINNED, "row");
+    rig.settle();
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
+
+    rig.lane.mode = "queued";
+    rig.lane.setIndexConfirmed(false);
+    rig.lane.setIndexConfirmed(true);
+    rig.settle();
+    expect(pinGradesFor(rig, PINNED)).toEqual(["row", "row"]);
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(false);
+
+    rig.session.reanswerPin(PINNED);
+    rig.settle();
+
+    expect(pinGradesFor(rig, PINNED)).toEqual(["row", "row"]);
+    rig.lane.flush();
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
+  });
+
+  it("asks only once for a retained pin when a replacement subscription declares it", () => {
+    const rig = openRig();
+    rig.session.acquirePin(PINNED, "row");
+    rig.settle();
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
+
+    rig.lane.mode = "queued";
+    rig.lane.session.drop();
+    rig.lane.session.connect();
+    rig.settle();
+
+    expect(pinGradesFor(rig, PINNED)).toEqual(["row", "row"]);
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(false);
+    rig.lane.flush();
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
+  });
+
   it("sends nothing for an id that is not on the wire", () => {
     const rig = openRig();
 

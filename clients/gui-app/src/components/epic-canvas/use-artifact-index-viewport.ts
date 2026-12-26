@@ -76,25 +76,9 @@ function servingPlacement(layout: ArtifactIndexTreeLayout, rowKey: string) {
 }
 
 /**
- * Lets a row's anchor go once the index stands: releasing it plans the
- * session's reads again, which can send a watch.
- */
-function releaseOnceStanding({ session, hold }: RowAnchor): void {
-  if (session.store.getState().indexConfirmed) {
-    hold.release();
-    return;
-  }
-  const stop = session.store.subscribe((state) => {
-    if (!state.indexConfirmed) return;
-    stop();
-    hold.release();
-  });
-}
-
-/**
  * A drawn row, held while it has focus or anything leases it: kept mounted,
- * and its rows kept read. Under a `null` session, the index withheld, it takes
- * no hold on the lane and lets none go until the index stands again.
+ * and its rows kept read. The session records the anchor even while its
+ * outbound plan is frozen.
  */
 export function useArtifactIndexViewportRow({
   session,
@@ -116,14 +100,8 @@ export function useArtifactIndexViewportRow({
     const previous = anchor.current;
     const { session, layout } = placement.current;
     const leased = leases.current > 0;
-    if (session === null) {
-      if (leased || previous === null) return;
-      anchor.current = null;
-      releaseOnceStanding(previous);
-      return;
-    }
     const picked = leased ? servingPlacement(layout, rowKey) : null;
-    if (picked === null) {
+    if (session === null || picked === null) {
       previous?.hold.release();
       anchor.current = null;
       return;

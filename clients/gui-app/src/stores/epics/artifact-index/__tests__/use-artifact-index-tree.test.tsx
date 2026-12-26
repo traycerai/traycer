@@ -309,31 +309,29 @@ describe("useArtifactIndexTree: while the index is withheld", () => {
     const session = opened.session;
     const expanded: ReadonlySet<string> = new Set(["a00010"]);
     const hook = renderHook(
-      (props: {
-        readonly expanded: ReadonlySet<string>;
-        readonly withheld: boolean;
-      }) =>
+      (props: { readonly expanded: ReadonlySet<string> }) =>
         useArtifactIndexTree(
           session,
           { sort: SORT_BY_NAME, writes: NO_INDEX_WRITES, ...props },
           TASK_ROOT,
         ),
-      { initialProps: { expanded, withheld: false } },
+      { initialProps: { expanded } },
     );
     opened.settle();
     setWindow(opened, hook.result.current, 0, 20);
-    hook.rerender({ expanded: NONE, withheld: false });
+    hook.rerender({ expanded: NONE });
     opened.settle();
     const watches = opened.lane.session.sentOfKind("watch").length;
 
-    hook.rerender({ expanded, withheld: true });
+    act(() => opened.lane.setIndexConfirmed(false));
+    hook.rerender({ expanded });
     opened.settle();
     setWindow(opened, hook.result.current, 5, 190);
 
     expect(hook.result.current.rowAt(11)).toMatchObject({ expansionKey: "x" });
     expect(opened.lane.session.sentOfKind("watch")).toHaveLength(watches);
 
-    hook.rerender({ expanded, withheld: false });
+    act(() => opened.lane.setIndexConfirmed(true));
     opened.settle();
 
     expect(opened.lane.session.sentOfKind("watch")).toHaveLength(watches + 1);

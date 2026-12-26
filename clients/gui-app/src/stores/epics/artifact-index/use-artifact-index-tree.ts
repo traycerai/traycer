@@ -91,12 +91,11 @@ function applyLevelWindows(
  * switcher's artifact list, each from the task root with its own expansion,
  * and the child index under an artifact's body, from that artifact.
  *
- * While `view.withheld` it asks the lane for nothing: the levels and windows
- * it holds stay as they are, and follow the list again once it ends.
+ * The session records these holds while its outbound plan is frozen.
  */
 export function useArtifactIndexTree(
   session: ArtifactIndexSession | null,
-  view: ArtifactIndexTreeView & { readonly withheld?: boolean },
+  view: ArtifactIndexTreeView,
   start: ArtifactIndexTreeStart,
 ): ArtifactIndexTree {
   const { sort, expanded, pendingCreates, acknowledgedCreates, writes } = view;
@@ -130,8 +129,6 @@ export function useArtifactIndexTree(
   const holds = useRef(new Map<string, IndexLevelHold>());
   const drawnWindow = useRef<IndexLevelWindow | null>(null);
   const latestLayout = useRef(layout);
-  const withheld = view.withheld === true;
-  const holdsStay = useRef(withheld);
 
   // Released with the session they came from, before the next one's holds.
   useEffect(() => {
@@ -144,8 +141,7 @@ export function useArtifactIndexTree(
 
   useEffect(() => {
     latestLayout.current = layout;
-    holdsStay.current = withheld;
-    if (session === null || withheld) return;
+    if (session === null) return;
     const held = holds.current;
     for (const [canonicalKey, laid] of layout.levels) {
       if (!held.has(canonicalKey)) {
@@ -161,11 +157,10 @@ export function useArtifactIndexTree(
       held.get(canonicalKey)?.setAnchors(offsets);
     }
     applyLevelWindows(held, layout, drawnWindow.current);
-  }, [session, layout, withheld]);
+  }, [session, layout]);
 
   const setWindow = useCallback((window: IndexLevelWindow | null): void => {
     drawnWindow.current = window;
-    if (holdsStay.current) return;
     applyLevelWindows(holds.current, latestLayout.current, window);
   }, []);
 

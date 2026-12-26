@@ -6,12 +6,12 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { DndContext } from "@dnd-kit/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   entryOf,
-  indexStreamClientFactory,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
@@ -26,11 +26,7 @@ import {
   resetIndexLaneTask,
 } from "@/hooks/epic/__tests__/index-lane-task";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
-import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import {
-  ArtifactIndexDisplaySessionContext,
-  ArtifactIndexSessionContext,
-} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { sentPlanSince } from "@/stores/epics/artifact-index/test-support/sent-plan";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 const navigation = vi.hoisted(() => ({ openTile: vi.fn(() => null) }));
@@ -70,6 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   disposeIndexLaneTask();
+  vi.restoreAllMocks();
 });
 
 /** Whether the row offers itself to a drag, as its grab cursor says. */
@@ -276,10 +273,8 @@ describe("a child row focused before a hold of the task's index", () => {
   const ROW_PX = 32;
   const CHILDREN = 300;
 
-  it("sends no watch as it loses focus in the hold, and lets its level go after", async () => {
-    indexLaneWith([]);
-    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
-    lane.upsert([
+  it("sends nothing as it loses focus in the hold, and lets its level go after", async () => {
+    const lane = indexLaneWith([
       entryOf("parent", {}),
       ...Array.from({ length: CHILDREN }, (_, index) =>
         entryOf(`c-${index}`, {
@@ -288,38 +283,30 @@ describe("a child row focused before a hold of the task's index", () => {
         }),
       ),
     ]);
+    // Replies are served by hand, a set time after what they answer was asked.
+    lane.mode = "queued";
     const clock = { ms: 0 };
-    const session = createArtifactIndexSession({
-      epicId: TASK_EPIC_ID,
-      streamClientFactory: indexStreamClientFactory(lane),
-      schedule: queueMicrotask,
-      now: () => clock.ms,
-    });
-    const list = (held: boolean) => (
-      <InIndexLaneTask>
-        <ArtifactIndexDisplaySessionContext value={session}>
-          <ArtifactIndexSessionContext value={held ? null : session}>
-            <DndContext>
-              <div data-artifact-body-scroll="" data-testid="area">
-                <ArtifactChildIndex
-                  epicId={TASK_EPIC_ID}
-                  parentId="parent"
-                  viewTabId="tab-children"
-                  hostId="host-1"
-                />
-              </div>
-            </DndContext>
-          </ArtifactIndexSessionContext>
-        </ArtifactIndexDisplaySessionContext>
-      </InIndexLaneTask>
-    );
+    vi.spyOn(performance, "now").mockImplementation(() => clock.ms);
     const answerAll = (): Promise<void> =>
       act(async () => {
         lane.flush();
         await Promise.resolve();
       });
+    const view = render(
+      <InIndexLaneTask>
+        <DndContext>
+          <div data-artifact-body-scroll="" data-testid="area">
+            <ArtifactChildIndex
+              epicId={TASK_EPIC_ID}
+              parentId="parent"
+              viewTabId="tab-children"
+              hostId="host-1"
+            />
+          </div>
+        </DndContext>
+      </InIndexLaneTask>,
+    );
     const watches = (): number => lane.session.sentOfKind("watch").length;
-    const view = render(list(false));
     await waitFor(() =>
       expect(lane.session.sentOfKind("pin").length).toBeGreaterThan(0),
     );
@@ -347,25 +334,196 @@ describe("a child row focused before a hold of the task's index", () => {
     const row = screen.getByTestId("artifact-child-index-row-c-75");
     act(() => row.focus());
     await act(() => Promise.resolve());
-    onTheLane(() => lane.setIndexConfirmed(false));
-    view.rerender(list(true));
-    await act(() => Promise.resolve());
+    await holdIndex(lane);
+    const held = lane.session.sentFrames.length;
 
     // By now the reader has stopped, and the page ahead is not needed.
     clock.ms = 2_000;
     act(() => row.blur());
     await act(() => Promise.resolve());
 
-    expect(watches()).toBe(before + 1);
+    expect(sentPlanSince(lane.session, held)).toEqual([]);
 
+    const returned = lane.session.sentFrames.length;
     onTheLane(() => lane.setIndexConfirmed(true));
-    view.rerender(list(false));
     await act(() => Promise.resolve());
-    expect(watches()).toBe(before + 2);
+    expect(sentPlanSince(lane.session, returned)).toEqual([
+      "pin parent",
+      "watch children of parent",
+    ]);
+    const leaving = lane.session.sentFrames.length;
     view.unmount();
     await waitFor(() =>
-      expect(lane.session.sentOfKind("unwatch")).toHaveLength(1),
+      expect(sentPlanSince(lane.session, leaving)).toContain(
+        "unwatch children of parent",
+      ),
     );
-    session.dispose();
   });
+});
+
+/** The list of `parent`'s children, under a body of its own. */
+function ChildList(props: { readonly name: string }) {
+  return (
+    <div data-artifact-body-scroll="" data-testid={props.name}>
+      <ArtifactChildIndex
+        epicId={TASK_EPIC_ID}
+        parentId="parent"
+        viewTabId="tab-children"
+        hostId="host-1"
+      />
+    </div>
+  );
+}
+
+describe("what a child folder sends across a hold of a subscription that stays open", () => {
+  function docs(): FakeEpicIndexLane {
+    return indexLaneWith([
+      entryOf("parent", {}),
+      entryOf("x", {
+        parentId: "parent",
+        relativePath: "docs/x.md",
+        updatedAt: 2,
+      }),
+      entryOf("y", {
+        parentId: "parent",
+        relativePath: "docs/y.md",
+        updatedAt: 1,
+      }),
+    ]);
+  }
+
+  /** The tab, and a list for each name in `lists`. */
+  function lists(names: readonly string[]) {
+    return (
+      <InIndexLaneTask>
+        <DndContext>
+          {names.map((name) => (
+            <ChildList key={name} name={name} />
+          ))}
+        </DndContext>
+      </InIndexLaneTask>
+    );
+  }
+
+  async function folderIn(name: string): Promise<HTMLElement> {
+    const list = await screen.findByTestId(name);
+    const folder = await within(list).findByTestId(FOLDER);
+    await waitFor(() => expect(folder.hasAttribute("disabled")).toBe(false));
+    return folder;
+  }
+
+  async function expandIn(name: string): Promise<void> {
+    fireEvent.click(await folderIn(name));
+    await within(screen.getByTestId(name)).findByTestId(ROW);
+    await act(() => Promise.resolve());
+  }
+
+  function activeSession() {
+    const session =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (session === null) throw new Error("no index session");
+    return session;
+  }
+
+  /** Withdraws standing alone: the subscription stays open. */
+  async function withdrawStanding(lane: FakeEpicIndexLane): Promise<number> {
+    await holdIndex(lane);
+    expect(lane.session.isOpen()).toBe(true);
+    return lane.session.sentFrames.length;
+  }
+
+  async function restoreStanding(lane: FakeEpicIndexLane): Promise<number> {
+    const from = lane.session.sentFrames.length;
+    onTheLane(() => lane.setIndexConfirmed(true));
+    await act(() => Promise.resolve());
+    return from;
+  }
+
+  it("sends nothing as a folder read before is expanded, focused, collapsed and expanded again, then asks once for what is wanted", async () => {
+    const lane = docs();
+    render(lists(["one"]));
+    await expandIn("one");
+    fireEvent.click(await folderIn("one"));
+    await act(() => Promise.resolve());
+    const session = activeSession();
+    // Held before the hold, as an open tile holds its artifact.
+    session.acquirePin("x", "row");
+    await waitFor(() => expect(session.pinAnswerConfirmed("x")).toBe(true));
+    const held = await withdrawStanding(lane);
+    const folder = screen.getByTestId(FOLDER);
+
+    fireEvent.click(folder);
+    act(() => screen.getByTestId(ROW).focus());
+    await act(() => Promise.resolve());
+    act(() => screen.getByTestId(ROW).blur());
+    fireEvent.click(folder);
+    await act(() => Promise.resolve());
+    fireEvent.click(folder);
+    await act(() => Promise.resolve());
+    session.acquirePin("y", "row");
+    await act(() => Promise.resolve());
+
+    expect(sentPlanSince(lane.session, held)).toEqual([]);
+
+    const returned = await restoreStanding(lane);
+
+    // The list's own pin of its parent, and the one held before, ask again.
+    expect(sentPlanSince(lane.session, returned)).toEqual([
+      "pin parent",
+      "pin x",
+      "pin y",
+      "watch folder docs of parent",
+    ]);
+  });
+
+  it("sends nothing as a folder read before is collapsed in the hold, then stops watching it once", async () => {
+    const lane = docs();
+    render(lists(["one"]));
+    await expandIn("one");
+    const held = await withdrawStanding(lane);
+
+    fireEvent.click(screen.getByTestId(FOLDER));
+    await act(() => Promise.resolve());
+
+    expect(screen.queryByTestId(ROW)).toBeNull();
+    expect(sentPlanSince(lane.session, held)).toEqual([]);
+    const returned = await restoreStanding(lane);
+    expect(sentPlanSince(lane.session, returned)).toEqual([
+      "pin parent",
+      "unwatch folder docs of parent",
+    ]);
+  });
+
+  it.each([
+    {
+      reader: "another list still holds the folder",
+      left: ["two"],
+      after: ["pin parent"],
+    },
+    {
+      reader: "no other reader holds it",
+      left: [],
+      after: [
+        "unpin parent",
+        "unwatch children of parent",
+        "unwatch folder docs of parent",
+      ],
+    },
+  ])(
+    "sends nothing as the parent's list unmounts in the hold, where $reader",
+    async ({ left, after }) => {
+      const lane = docs();
+      const view = render(lists(["one", "two"].slice(0, 1 + left.length)));
+      await expandIn("one");
+      if (left.length > 0) await expandIn("two");
+      const held = await withdrawStanding(lane);
+
+      view.rerender(lists(left));
+      await act(() => Promise.resolve());
+
+      expect(sentPlanSince(lane.session, held)).toEqual([]);
+      const returned = await restoreStanding(lane);
+      expect(sentPlanSince(lane.session, returned)).toEqual(after);
+    },
+  );
 });
