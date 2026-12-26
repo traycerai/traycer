@@ -1,6 +1,7 @@
 import {
   isNewSkill,
   isRestore,
+  skillSettingOf,
   type ListedSkill,
   type ListedSkillSource,
   type SkillDerivation,
@@ -19,10 +20,12 @@ import {
   formatNaturalList,
   frozenDescription,
   ownerEnvironmentName,
+  possessive,
   sourceUpdateName,
+  type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
-import { ownedHere } from "./skill-list-model";
+import { ownedHere, placeKey, type ListRow } from "./skill-list-model";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -384,6 +387,17 @@ const MOST_NAMED = 5;
  * everyone's. A team's that the person decides on goes for everyone in the
  * team, which Personal has to say.
  */
+function someNamed(names: readonly string[]): string {
+  return formatNaturalList(
+    names.length > MOST_NAMED
+      ? [
+          ...names.slice(0, MOST_NAMED),
+          `${String(names.length - MOST_NAMED)} more`,
+        ]
+      : names,
+  );
+}
+
 export function deletionQuestionOf(
   environment: SkillsPickEnvironment,
   skills: readonly SkillWithCopy[],
@@ -396,14 +410,7 @@ export function deletionQuestionOf(
   );
   const names = skills.map(({ inUse }) => inUse.name);
   // Not all that were ticked can be deleted, so it says which.
-  const which = formatNaturalList(
-    names.length > MOST_NAMED
-      ? [
-          ...names.slice(0, MOST_NAMED),
-          `${String(names.length - MOST_NAMED)} more`,
-        ]
-      : names,
-  );
+  const which = someNamed(names);
   return {
     title:
       names.length === 1
@@ -432,16 +439,72 @@ function forTeams(
   return ` ${formatNaturalList(names)} ${names.length === 1 ? "goes" : "go"} for everyone in ${formatNaturalList([...teams])}.`;
 }
 
-/** Why a followed skill's switch and bin are off: its repository decides both. */
-export function alwaysOnWhileFollowed({ label }: SkillSource): string {
-  return `Always on: ${label} is followed, so agents get all its skills.`;
-}
-
+/** Why a followed skill has no bin. */
 export function deletedInRepository({ label }: SkillSource): string {
-  return `Comes from ${label}. Delete it there, or stop following.`;
+  return `Comes from ${label}. Turn it off here, or delete it there.`;
 }
 
 export const TRAYCER_SKILLS_STAY = "Comes with Traycer. Turn it off instead.";
+
+/** The settings that let agents change a skill, or propose to. */
+const AGENTS_CHANGE: ReadonlySet<SkillSetting> = new Set([
+  "supervised",
+  "self_evolving",
+  "auto_update_proposing",
+]);
+
+/** Beside a setting that lets agents change the skill, while a switch stops them: whose it is. Null while none does. */
+export function pausedWords(skill: ListedSkill): string | null {
+  if (!AGENTS_CHANGE.has(skillSettingOf(skill))) return null;
+  switch (skill.agentsStoppedBy) {
+    case null:
+      return null;
+    case "environment":
+      return "Agents can't edit skills right now.";
+    case "owner":
+      return `Agents can't edit ${possessive(ownerEnvironmentName(skill.owner))} skills right now.`;
+  }
+}
+
+export interface TurnOffQuestion {
+  readonly title: string;
+  readonly description: string;
+}
+
+/**
+ * Asked before skills are turned off in a list that they reach beyond, a team's
+ * in Personal or what others than the bot get in its own: off is for everyone.
+ * Null where the list has all who lose them.
+ */
+export function turnOffQuestion(
+  environment: SkillsPickEnvironment,
+  bot: BotPlace | null,
+  rows: readonly Pick<ListRow, "name" | "owner" | "places">[],
+): TurnOffQuestion | null {
+  const ofTeams = rows.filter(({ owner }) => !ownedHere(environment, owner));
+  const beyondBot =
+    bot === null
+      ? []
+      : rows.filter(({ places }) =>
+          places.some((place) => placeKey(place) !== placeKey(bot)),
+        );
+  const further = [...new Set([...ofTeams, ...beyondBot])];
+  if (further.length === 0) return null;
+  const teams = new Set(
+    ofTeams.map(({ owner }) => ownerEnvironmentName(owner)),
+  );
+  const who =
+    ofTeams.length === further.length
+      ? `for everyone in ${formatNaturalList([...teams])}`
+      : `wherever they get ${further.length === 1 ? "it" : "them"}, not only ${bot?.name ?? "this bot"}`;
+  return {
+    title:
+      rows.length === 1
+        ? `Turn off ${rows[0].name}?`
+        : `Turn off ${String(rows.length)} skills?`,
+    description: `Agents stop using ${someNamed(further.map(({ name }) => name))} ${who}.`,
+  };
+}
 
 /** The line under a deleted skill's name, opened from a chat's card. */
 export function deletedLine(who: string, age: string): string {

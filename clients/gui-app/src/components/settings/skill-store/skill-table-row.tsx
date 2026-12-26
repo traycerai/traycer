@@ -154,7 +154,8 @@ export function SkillTableRow(props: {
         {skill === null ? (
           <TraycerSkillSwitchAndBin
             place="row"
-            environmentId={environment.environmentId}
+            environment={environment}
+            bot={bot}
             name={row.name}
             off={row.off}
           />
@@ -162,6 +163,7 @@ export function SkillTableRow(props: {
           <SkillSwitchAndBin
             place="row"
             environment={environment}
+            bot={bot}
             skill={skill}
             onDeleted={() => undefined}
           />

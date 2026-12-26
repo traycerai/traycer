@@ -785,6 +785,7 @@ function CompetingNewSkillReview(props: {
                 disabled={props.writing}
                 memberReadOnly={!props.skill.reviewer}
                 pending={false}
+                paused={null}
                 ariaLabel={ONCE_ACCEPTED}
                 onChange={setMode}
               />
@@ -1278,6 +1279,7 @@ function NewSkillReviewSummary(props: {
             disabled={false}
             memberReadOnly={!props.skill.reviewer}
             pending={false}
+            paused={null}
             ariaLabel={ONCE_ACCEPTED}
             onChange={props.onModeChange}
           />

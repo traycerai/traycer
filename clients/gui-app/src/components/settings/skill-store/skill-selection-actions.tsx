@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
+  countOf,
   useSkillBulkChange,
   type SkillBulkChange,
 } from "@/hooks/skill-store/use-skill-bulk-change";
@@ -25,11 +26,15 @@ import {
   type SkillSetting,
   type SkillWithCopy,
 } from "@/lib/skill-store/skill-store-answers";
-import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
+import {
+  skillModeLabel,
+  type BotPlace,
+} from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   UNAVAILABLE_WHILE_WAITING,
   deletionQuestionOf,
+  turnOffQuestion,
 } from "./skill-dialog-words";
 import type { ListRow } from "./skill-list-model";
 import { setModeQuestion, settingOptions } from "./skill-setting-options";
@@ -44,6 +49,8 @@ import { unavailableAria } from "./unavailable-aria";
 export function SkillSelectionActions(props: {
   /** The page's, whose list the skills are in. */
   readonly environment: SkillsPickEnvironment;
+  /** Whose list it is; null for the whole one. */
+  readonly bot: BotPlace | null;
   readonly chosen: readonly ListRow[];
   /** Once any are changed, which ends the selection but for `unchanged`: those asked for that the store did not take, to try again. */
   readonly onChanged: (unchanged: readonly ListRow[]) => void;
@@ -51,7 +58,6 @@ export function SkillSelectionActions(props: {
   const { environment, chosen } = props;
   const { environmentId } = environment;
   const skills = chosen.flatMap(({ skill }) => (skill === null ? [] : [skill]));
-  const traycers = chosen.filter(({ skill }) => skill === null);
   const repositories = useSkillRepositoriesOf([
     ...new Set(
       skills.flatMap((skill) =>
@@ -64,6 +70,7 @@ export function SkillSelectionActions(props: {
   const change = useSkillBulkChange(environmentId);
   const busy = useSkillAnyWriteOnItsWay();
   const [asksToDelete, setAsksToDelete] = useState(false);
+  const [asksToTurnOff, setAsksToTurnOff] = useState(false);
   const deletable = skills.filter(canBeDeleted);
   const send = (sent: SkillBulkChange, onAnswer: () => void) => {
     change.mutate(sent, {
@@ -77,10 +84,29 @@ export function SkillSelectionActions(props: {
     });
   };
   // The pressed one stays until it is through, though the list turns first: it has the keyboard.
-  const turning = (on: boolean): readonly string[] | null => {
-    if (!change.isPending || change.variables.kind !== "turn") return null;
-    return change.variables.on === on ? change.variables.names : [];
+  const turning =
+    change.isPending && change.variables.kind === "turn"
+      ? change.variables
+      : null;
+  const turnable = (on: boolean) =>
+    chosen.filter((row) => (row.off === null) !== on && canBeTurned(row));
+  const turn = (on: boolean) => {
+    const rows = turnable(on);
+    send(
+      {
+        kind: "turn",
+        on,
+        skillIds: rows.flatMap(({ skill }) =>
+          skill === null ? [] : [skill.skillId],
+        ),
+        traycers: rows.flatMap(({ skill, name }) =>
+          skill === null ? [name] : [],
+        ),
+      },
+      () => setAsksToTurnOff(false),
+    );
   };
+  const question = turnOffQuestion(environment, props.bot, turnable(false));
   const ofChosen = (count: number) =>
     count === chosen.length ? "" : ` ${String(count)}`;
   const noBin =
@@ -99,12 +125,9 @@ export function SkillSelectionActions(props: {
         }
       />
       {[true, false].map((on) => {
-        const names =
-          turning(on) ??
-          traycers
-            .filter(({ off }) => (off === null) !== on)
-            .map(({ name }) => name);
-        return names.length === 0 ? null : (
+        const pressed = turning?.on === on ? countOf(turning) : 0;
+        const count = turning === null ? turnable(on).length : pressed;
+        return count === 0 ? null : (
           <Button
             key={String(on)}
             type="button"
@@ -113,10 +136,12 @@ export function SkillSelectionActions(props: {
             aria-disabled={busy || undefined}
             className="aria-disabled:opacity-50"
             onClick={() => {
-              if (!busy) send({ kind: "turn", on, names }, () => undefined);
+              if (busy) return;
+              if (on || question === null) turn(on);
+              else setAsksToTurnOff(true);
             }}
           >
-            {`Turn ${on ? "on" : "off"}${ofChosen(names.length)}`}
+            {`Turn ${on ? "on" : "off"}${ofChosen(count)}`}
           </Button>
         );
       })}
@@ -141,6 +166,20 @@ export function SkillSelectionActions(props: {
           {`Delete${noBin === null ? ofChosen(deletable.length) : ""}`}
         </Button>
       </TooltipWrapper>
+      {asksToTurnOff && question !== null ? (
+        <ConfirmDestructiveDialog
+          open
+          onOpenChange={setAsksToTurnOff}
+          title={question.title}
+          description={question.description}
+          cascadeSummary={null}
+          actionLabel="Turn off"
+          actionVariant="default"
+          isPending={change.isPending}
+          blockedReason={null}
+          onConfirm={() => turn(false)}
+        />
+      ) : null}
       {asksToDelete && deletable.length > 0 ? (
         <ConfirmDestructiveDialog
           open
@@ -278,7 +317,7 @@ function askedOf(change: SkillBulkChange): readonly string[] {
     case "delete":
       return change.skills.map(({ skillId }) => skillId);
     case "turn":
-      return change.names;
+      return [...change.skillIds, ...change.traycers];
   }
 }
 
@@ -293,6 +332,11 @@ function canBeSetTo(
       (option) => option.setting === setting && !option.off,
     )
   );
+}
+
+/** Traycer's by whoever can tick them. */
+function canBeTurned({ skill }: ListRow): boolean {
+  return skill === null || skill.inUse.mayTurn;
 }
 
 function canBeDeleted(skill: SkillWithCopy): boolean {

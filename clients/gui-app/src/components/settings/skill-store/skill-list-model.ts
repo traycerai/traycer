@@ -102,8 +102,8 @@ export interface ListRow {
   /** The repository it was imported from, pinned ones included, or null. */
   readonly source: ListedSkillSource | null;
   readonly setting: SkillSetting;
-  /** Who turned it off, and when; null while agents use it. Only one of Traycer's skills can be off. */
-  readonly off: TraycerSkill["off"];
+  /** Null while agents use it. `by` turned it off, which only Traycer's skills say here. */
+  readonly off: { readonly by: string | null } | null;
   readonly waiting: readonly WaitingChange[];
   /** Who made the text in use, and when; null for Traycer's. */
   readonly lastChange: {
@@ -120,7 +120,9 @@ export interface ListRow {
 }
 
 /** Where every one of Traycer's skills applies: they are never narrowed. */
-const WHOLE_ENVIRONMENT: readonly ListPlace[] = [{ kind: "all_environments" }];
+export const WHOLE_ENVIRONMENT: readonly ListPlace[] = [
+  { kind: "all_environments" },
+];
 
 /** Every row of the environment's list: its skills with a copy in use, and Traycer's skills, also those that are off. */
 export function listRows(
@@ -162,7 +164,7 @@ function rowInUse(
     owner: skill.owner,
     source: skill.source,
     setting: skillSettingOf(skill),
-    off: null,
+    off: inUse.on ? null : { by: null },
     waiting: skill.waiting,
     lastChange: { by: inUse.by, at: inUse.changedAt },
     notInUse: notInUse(skill, skills),
@@ -225,7 +227,7 @@ export type ListPlace =
   | Exclude<SkillPlace, { readonly kind: "all_users" }>
   | { readonly kind: "all_users"; readonly team: SkillOwner };
 
-function listPlaces(
+export function listPlaces(
   places: readonly SkillPlace[],
   team: SkillOwner,
 ): readonly ListPlace[] {

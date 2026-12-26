@@ -178,6 +178,7 @@ function KeptOnMode(props: {
         disabled={props.disabled}
         memberReadOnly={false}
         pending={false}
+        paused={null}
         ariaLabel="Mode from now on"
         onChange={props.onMode}
       />

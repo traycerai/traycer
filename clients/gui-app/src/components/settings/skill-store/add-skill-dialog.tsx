@@ -856,6 +856,7 @@ function ReadSkillForm(props: {
                 disabled={pending}
                 memberReadOnly={!props.reviewer}
                 pending={false}
+                paused={null}
                 ariaLabel="Skill setting"
                 onChange={setPickedMode}
               />

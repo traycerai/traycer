@@ -177,6 +177,7 @@ export function FoundRepositoryForm(props: {
             disabled={pending}
             memberReadOnly={!reviewer}
             pending={false}
+            paused={null}
             ariaLabel="Skill setting"
             onChange={setPickedSetting}
           />

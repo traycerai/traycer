@@ -22,7 +22,11 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
-import { takeAgainDescription, takeAgainTitle } from "./skill-dialog-words";
+import {
+  pausedWords,
+  takeAgainDescription,
+  takeAgainTitle,
+} from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
 import { replacedOnAutoUpdate, settingOptions } from "./skill-setting-options";
 
@@ -59,6 +63,7 @@ export function SkillSettingPicker(props: {
         disabled={writing}
         memberReadOnly={!skill.reviewer}
         pending={setMode.isPending}
+        paused={pausedWords(skill)}
         ariaLabel={
           props.look === "boxed" ? "Mode" : `Mode of ${skillName(skill)}`
         }

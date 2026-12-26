@@ -79,7 +79,8 @@ import {
 export type SkillWriteResult =
   | {
       readonly kind: "written";
-      readonly notice: string;
+      /** Null where the control that was pressed says it. */
+      readonly notice: string | null;
       readonly answer: SkillWritten;
       readonly settles: readonly string[] | null;
       readonly leaves: LeavesSkill | null;
@@ -97,6 +98,8 @@ interface SkillWrite {
    * give. It throws for an answer that says why nothing was written.
    */
   readonly notice: (answer: SkillWritten) => string | null;
+  /** The control that was pressed shows it, so that nothing is said. */
+  readonly quiet?: true;
   readonly settles?: readonly string[];
   /**
    * What the answer says the change left of the skill, when that is all the
@@ -164,7 +167,7 @@ function useSkillStoreWrite<TVariables>(
           if (notice === null) throw new Error();
           return {
             kind: "written",
-            notice,
+            notice: described.quiet === true ? null : notice,
             answer: result.answer,
             settles: described.settles ?? null,
             leaves: described.leaves?.(result.answer) ?? null,
@@ -174,7 +177,7 @@ function useSkillStoreWrite<TVariables>(
     },
     onSuccess: (result) => {
       if (result.kind === "stale") sayChangedWhileLooking();
-      else toast.success(result.notice);
+      else if (result.notice !== null) toast.success(result.notice);
     },
     onError: (error, variables) => {
       // The account changed before an answer. Nothing here is this write's
@@ -309,6 +312,45 @@ export function useSkillSetMode(
       }),
     },
   );
+}
+
+/** Turns a skill off (`false`), so that no agent is given it, or back on, for everyone it reaches. */
+export function useSkillTurn(
+  environmentId: string,
+  skill: ListedSkill,
+): UseMutationResult<SkillWriteResult, Error, boolean> {
+  return useSkillStoreWrite(
+    environmentId,
+    skill.skillId,
+    skillStoreMutationKeys.write(skill.skillId, "turn"),
+    {
+      failure: (on) =>
+        `Couldn't turn ${skillName(skill)} ${on ? "on" : "off"}.`,
+      prepare: (on: boolean) => ({
+        operation: turnOperation(skill.skillId, on),
+        quiet: true,
+        notice: ({ outcome }) =>
+          outcome === "turned" ? `Turned ${on ? "on" : "off"}` : null,
+        leaves: (answer) => {
+          if (answer.outcome !== "turned") return null;
+          const { on: isOn } = answer;
+          return (listed) =>
+            listed.inUse === null
+              ? listed
+              : { ...listed, inUse: { ...listed.inUse, on: isOn } };
+        },
+      }),
+    },
+  );
+}
+
+export function turnOperation(skillId: string, on: boolean): object {
+  return {
+    kind: "turn",
+    skillId,
+    on,
+    reason: on ? "Turned on" : "Turned off",
+  };
 }
 
 function modeSetNotice(

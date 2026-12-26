@@ -151,6 +151,7 @@ export function SkillTable(props: {
       actions={
         <SkillSelectionActions
           environment={environment}
+          bot={table.bot}
           chosen={selection.chosen}
           onChanged={selection.keepOnly}
         />
