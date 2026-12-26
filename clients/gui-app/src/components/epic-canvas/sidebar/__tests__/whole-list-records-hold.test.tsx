@@ -87,11 +87,17 @@ vi.mock(
   "@/components/epic-canvas/sidebar/use-simulator-panel-availability",
   () => ({ useSimulatorPanelAvailability: () => false }),
 );
-vi.mock("@/components/task-bots/task-panel/task-rail-bodies", () => ({
-  BotsRailBody: () => null,
-  BotsRailCount: () => null,
-  BotsRailAdd: () => null,
-}));
+vi.mock(
+  "@/components/task-bots/task-panel/task-rail-bodies",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/task-panel/task-rail-bodies")
+    >()),
+    BotsRailBody: () => null,
+    BotsRailCount: () => null,
+    BotsRailAdd: () => null,
+  }),
+);
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => ({
