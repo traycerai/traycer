@@ -726,6 +726,32 @@ describe("a Connect that needs Slack's own page", () => {
     expect(screen.queryByText("Waiting for approval")).toBeNull();
   });
 
+  it.each(["partial", "whole"])(
+    "keeps the admin wait when Cancel gets a %s status failure",
+    async (failure) => {
+      const server = waitingServer([slackService({})]);
+      const view = await addUntilTheTrip(server);
+      slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+      view.rerender(EDITABLE, server);
+      slackPage.onCancel = () => {
+        slackPage.attempt = null;
+        if (failure === "whole")
+          server.state.chatServicesFailure = { kind: "unavailable" };
+        else {
+          server.state.chatServices = [];
+          server.state.chatServicesFailed = ["slack"];
+        }
+        return true;
+      };
+
+      await userEvent.setup().click(buttonNamed("Cancel"));
+
+      await screen.findByText("Couldn't load Slack.");
+      expect(opsOf(server, "chat-services.update")).toEqual([]);
+      expect(tile()).toBeNull();
+    },
+  );
+
   it("ends the wait that Add began when Slack's page cancels the trip", async () => {
     const server = waitingServer([slackService({})]);
     await addUntilTheTrip(server);
