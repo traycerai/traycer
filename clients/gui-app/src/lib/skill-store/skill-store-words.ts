@@ -1,4 +1,5 @@
 import { toast } from "sonner";
+import type { SkillReview } from "@/lib/composer/skill-review";
 import {
   isNewSkill,
   isRestore,
@@ -317,7 +318,32 @@ export function reviewAllWaitingPrompt(environmentName: string): string {
   return `Go through the skill changes waiting in ${environmentName} with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;
 }
 
-/** Approved prefill for `Review with an agent` on selected or single waiting skill(s). */
+/** Prefill for `Review with an agent` on the skills attached to the message (`skillsToReview`). */
+export function reviewAttachedWaitingPrompt(environmentName: string): string {
+  return `Go through these skill changes waiting in ${environmentName} with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;
+}
+
+/** The waiting skills of `items`, as `Review with an agent` attaches them. */
+export function skillsToReview(
+  environmentName: string,
+  items: readonly {
+    readonly skill: ListedSkill;
+    readonly changes: readonly [WaitingChange, ...WaitingChange[]];
+  }[],
+): SkillReview {
+  return {
+    environmentName,
+    skills: items.map(({ skill, changes }) => ({
+      skillId: skill.skillId,
+      name: skillName(skill),
+      what: waitingRowPromptKind(skill, changes),
+      changes: changes.length,
+      included: true,
+    })),
+  };
+}
+
+/** Approved prefill for `Review with an agent` and `Merge with an agent` on one waiting skill, named in it. */
 export function reviewSelectedWaitingPrompt(
   environmentName: string,
   items: readonly {

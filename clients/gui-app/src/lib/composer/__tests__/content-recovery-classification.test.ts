@@ -9,6 +9,7 @@ import {
   classifyContentRecovery,
   recoveryTextFromContent,
 } from "@/lib/composer/content-recovery";
+import { skillReviewNode } from "@/lib/composer/skill-review";
 import { parseLeadingSlashCommand } from "@/lib/composer/tiptap-json-content";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1708,6 +1709,28 @@ describe("content recovery classification", () => {
             { type: "text", text: "y", marks: [{ type: "strike" }] },
           ],
         },
+      ],
+    });
+
+    expect(report.size).toBe(0);
+  });
+
+  it("reports nothing for attached skills to review, whose text is their names", () => {
+    const report = classifyContentRecovery({
+      type: "doc",
+      content: [
+        skillReviewNode({
+          environmentName: "Acme",
+          skills: [
+            {
+              skillId: "deploy",
+              name: "deploy",
+              what: "new skill",
+              changes: 1,
+              included: true,
+            },
+          ],
+        }),
       ],
     });
 

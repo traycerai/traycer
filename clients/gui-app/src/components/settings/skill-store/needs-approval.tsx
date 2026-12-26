@@ -23,7 +23,8 @@ import {
   formatNaturalList,
   requestAction,
   reviewAllWaitingPrompt,
-  reviewSelectedWaitingPrompt,
+  reviewAttachedWaitingPrompt,
+  skillsToReview,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { authorValue } from "./author-value";
@@ -242,11 +243,11 @@ function WaitingTable(props: {
       if (node?.contains(document.activeElement)) focusOpenTab(node);
     };
   }, []);
-  const review = (reviewed: readonly WaitingRow[]) => (
+  const review = (reviewed: readonly WaitingRow[], whole: boolean) => (
     <ReviewWithAgent
       environmentName={environment.name}
       rows={reviewed}
-      all={rows}
+      whole={whole}
       busy={busy}
     />
   );
@@ -280,7 +281,7 @@ function WaitingTable(props: {
         before={null}
         after={
           decides && chosen.length === 0 && table.shown.length > 0
-            ? review(table.shown)
+            ? review(table.shown, table.shown.length === rows.length)
             : null
         }
       />
@@ -301,7 +302,7 @@ function WaitingTable(props: {
           names={["Skill", "What", "From", "Who gets it", "When"]}
           actions={
             <>
-              {review(chosen)}
+              {review(chosen, false)}
               <SettleButton
                 label="Decline"
                 variant="outline"
@@ -462,7 +463,8 @@ function useSettling(input: {
             if (busy || !agentReview.available) return;
             if (
               agentReview.launch(
-                reviewSelectedWaitingPrompt(environment.name, askedOf),
+                reviewAttachedWaitingPrompt(environment.name),
+                skillsToReview(environment.name, askedOf),
               )
             )
               setConfirmState(null);
@@ -485,8 +487,8 @@ function useSettling(input: {
 function ReviewWithAgent(props: {
   readonly environmentName: string;
   readonly rows: readonly WaitingRow[];
-  /** Everything that waits, which the agent is asked about as such when `rows` are all of it. */
-  readonly all: readonly WaitingRow[];
+  /** `rows` are all that waits, and none was picked: the agent is asked about that, and nothing is attached. */
+  readonly whole: boolean;
   readonly busy: boolean;
 }): ReactNode {
   const { environmentName, rows, busy } = props;
@@ -509,11 +511,13 @@ function ReviewWithAgent(props: {
         className="aria-disabled:cursor-default aria-disabled:opacity-50"
         onClick={() => {
           if (busy || !review.available) return;
-          review.launch(
-            rows.length === props.all.length
-              ? reviewAllWaitingPrompt(environmentName)
-              : reviewSelectedWaitingPrompt(environmentName, rows),
-          );
+          if (props.whole)
+            review.launch(reviewAllWaitingPrompt(environmentName), null);
+          else
+            review.launch(
+              reviewAttachedWaitingPrompt(environmentName),
+              skillsToReview(environmentName, rows),
+            );
         }}
       >
         <Sparkles aria-hidden />

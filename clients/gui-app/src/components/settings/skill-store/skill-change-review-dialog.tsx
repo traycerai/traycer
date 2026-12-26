@@ -1336,7 +1336,7 @@ function AgentReviewAction(props: {
     (!props.disabled && agentReview.available ? props.availableTooltip : null);
   const start = (): void => {
     if (props.disabled || !agentReview.available) return;
-    if (agentReview.launch(props.request)) leave();
+    if (agentReview.launch(props.request, null)) leave();
   };
   return (
     <TooltipWrapper

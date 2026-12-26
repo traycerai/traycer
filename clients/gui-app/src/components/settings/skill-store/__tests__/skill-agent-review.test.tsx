@@ -2,6 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
@@ -9,6 +10,7 @@ import {
   teamComputerOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import type { SkillReview } from "@/lib/composer/skill-review";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { setMobileApp } from "@/lib/mobile-app";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
@@ -29,6 +31,8 @@ import {
   minutesAgo,
   mountSkillsPage,
   needsApprovalRowButton,
+  needsApprovalRowButtons,
+  said,
   tooltipOf,
   unmountSkillsPage,
   waitingChange,
@@ -36,6 +40,7 @@ import {
   type SkillSource,
   openNeedsApproval,
 } from "./skill-store-test-support";
+import { box, openFilter } from "./skill-store-list-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
 const routerNavigation = vi.hoisted(() => ({
@@ -393,7 +398,47 @@ function buildShell(skills: readonly ListedSkill[]): SkillStoreShell {
   return shell;
 }
 
-function expectFolderlessDraft(hostId: string, prompt: string): void {
+const ATTACHED_PROMPT =
+  "Go through these skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.";
+
+function toReview(
+  skillId: string,
+  name: string,
+  what: string,
+  changes: number,
+): SkillReview["skills"][number] {
+  return { skillId, name, what, changes, included: true };
+}
+
+const DEPLOY = toReview("deploy", "deploy", "new skill", 1);
+const TRIAGE = toReview("triage", "triage", "change", 1);
+const REVIEW_RULES = toReview("copy-review", "review-rules", "2 changes", 2);
+const IMPORTED_NOTES = toReview(
+  "copy-changed",
+  "imported-notes",
+  "update from acme/skills",
+  1,
+);
+
+/** Skills attached to the message: what its card shows, and in `text` what the agent reads. */
+function attachment(text: string, skills: SkillReview["skills"]): JsonContent {
+  return {
+    type: "skillReview",
+    attrs: { environmentName: "Acme", skills },
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+const THREE_TICKED = attachment(
+  "Skills to review in Acme: deploy (new skill), triage (change), review-rules (2 changes).",
+  [DEPLOY, TRIAGE, REVIEW_RULES],
+);
+
+function expectFolderlessDraft(
+  hostId: string,
+  prompt: string,
+  attached: JsonContent | null,
+): void {
   const drafts = useLandingDraftStore.getState().drafts;
   expect(drafts).toHaveLength(1);
   expect(drafts[0]).toMatchObject({
@@ -411,6 +456,7 @@ function expectFolderlessDraft(hostId: string, prompt: string): void {
           type: "paragraph",
           content: [{ type: "text", text: prompt }],
         },
+        ...(attached === null ? [] : [attached]),
       ],
     },
   });
@@ -448,6 +494,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-active",
       "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      null,
     );
   });
 
@@ -471,10 +518,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() =>
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
     );
-    expectFolderlessDraft(
-      "personal-backup",
-      "Go through these skill changes waiting in Acme with me: deploy (new skill), triage (change) and review-rules (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
-    );
+    expectFolderlessDraft("personal-backup", ATTACHED_PROMPT, THREE_TICKED);
   });
 
   it.each([
@@ -537,7 +581,99 @@ describe("Review with an agent and Merge with an agent", () => {
       expectFolderlessDraft(
         hostId,
         "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+        null,
       );
+    },
+  );
+
+  it("attaches every skill, and does not call it the whole list, when every row is ticked", async () => {
+    seedMixedFleet({
+      activePersonalOnline: true,
+      backupPersonalOnline: false,
+      ownSandbox: "none",
+    });
+    mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+    const user = userEvent.setup();
+    const strip = await openNeedsApproval();
+
+    await user.click(
+      within(strip).getByRole("checkbox", {
+        name: "Select all waiting changes",
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Review with an agent" }),
+    );
+
+    await waitFor(() =>
+      expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+    );
+    expectFolderlessDraft(
+      "personal-active",
+      ATTACHED_PROMPT,
+      attachment(
+        "Skills to review in Acme: deploy (new skill), triage (change), review-rules (2 changes), imported-notes (update from acme/skills).",
+        [DEPLOY, TRIAGE, REVIEW_RULES, IMPORTED_NOTES],
+      ),
+    );
+  });
+
+  it.each<{
+    readonly by: string;
+    readonly narrow: (user: UserEvent) => Promise<void>;
+    readonly shown: readonly string[];
+    readonly attached: JsonContent;
+  }>([
+    {
+      by: "a search",
+      narrow: async (user) => {
+        await user.type(
+          screen.getByRole("searchbox", { name: "Search changes" }),
+          "triage",
+        );
+      },
+      shown: ["triage"],
+      attached: attachment("Skills to review in Acme: triage (change).", [
+        TRIAGE,
+      ]),
+    },
+    {
+      by: "a filter",
+      narrow: async (user) => {
+        const filter = await openFilter(user);
+        await user.click(box(filter, "acme/skills"));
+        await user.keyboard("{Escape}");
+      },
+      shown: ["review-rules", "imported-notes"],
+      attached: attachment(
+        "Skills to review in Acme: review-rules (2 changes), imported-notes (update from acme/skills).",
+        [REVIEW_RULES, IMPORTED_NOTES],
+      ),
+    },
+  ])(
+    "attaches the skills that $by leaves shown, when none is ticked",
+    async ({ narrow, shown, attached }) => {
+      seedMixedFleet({
+        activePersonalOnline: true,
+        backupPersonalOnline: false,
+        ownSandbox: "none",
+      });
+      mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
+      const user = userEvent.setup();
+      const strip = await openNeedsApproval();
+
+      await narrow(user);
+      await waitFor(() =>
+        expect(needsApprovalRowButtons(strip, false).map(said)).toEqual(shown),
+      );
+      await user.click(
+        screen.getByRole("button", { name: "Review with an agent" }),
+      );
+
+      await waitFor(() =>
+        expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
+      );
+      expectFolderlessDraft("personal-active", ATTACHED_PROMPT, attached);
     },
   );
 
@@ -564,10 +700,7 @@ describe("Review with an agent and Merge with an agent", () => {
     );
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expectFolderlessDraft(
-      "personal-active",
-      "Go through these skill changes waiting in Acme with me: deploy (new skill), triage (change) and review-rules (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
-    );
+    expectFolderlessDraft("personal-active", ATTACHED_PROMPT, THREE_TICKED);
   });
 
   it("calls a waiting restore a restore, in the bulk confirmation and in the prompt it launches", async () => {
@@ -615,7 +748,11 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expectFolderlessDraft(
       "personal-active",
-      "Go through these skill changes waiting in Acme with me: review-rules (2 changes) and old-notes (restore). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      ATTACHED_PROMPT,
+      attachment(
+        "Skills to review in Acme: review-rules (2 changes), old-notes (restore).",
+        [REVIEW_RULES, toReview("old-notes", "old-notes", "restore", 1)],
+      ),
     );
   });
 
@@ -640,6 +777,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-active",
       "Go through these skill changes waiting in Acme with me: triage (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      null,
     );
   });
 
@@ -666,6 +804,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-active",
       "Go through these skill changes waiting in Acme with me: review-rules (2 changes). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      null,
     );
   });
 
@@ -694,6 +833,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-active",
       "acme/skills updated imported-notes, which we changed. Merge acme/skills's update into ours and show me the result before you save it.",
+      null,
     );
   });
 
@@ -1126,6 +1266,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-reported",
       "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      null,
     );
   });
 
@@ -1176,6 +1317,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-active",
       "Go through these skill changes waiting in Acme with me: team-shared (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
+      null,
     );
   });
 });
