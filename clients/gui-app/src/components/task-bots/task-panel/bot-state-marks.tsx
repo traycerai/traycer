@@ -12,14 +12,18 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useMarksFit, useNameFloor } from "./marks-fit";
 import type { TaskBotState } from "./task-bots-model";
-import { needsYouAsk, type BotActivityParts } from "./task-thread-state";
+import {
+  idleIsSaid,
+  needsYouAsk,
+  type BotActivityParts,
+} from "./task-thread-state";
 
 /**
  * A bot's three marks, left to right: what it is doing ("Working" with the
  * typing dots, "Waiting" without, else its resting word and when), then a
  * "Needs you" label while it waits on the person, then the red ping a task
- * row draws for a failure, while one is unread. Any of the marks shows beside
- * any activity.
+ * row draws for a failure, while one is unread. Either shows beside any
+ * activity, and stands for "Idle", which says nothing more beside one.
  *
  * One rule for every surface when space runs short. The activity's word is
  * never cut. The resting time goes first, then "Needs you" folds to its dot,
@@ -39,6 +43,9 @@ export function BotStateMarks(props: {
 }): ReactNode {
   const { state, activity } = props;
   const ask = state.needsYou === null ? null : needsYouAsk(state.needsYou);
+  const shown = idleIsSaid(activity, ask !== null || state.failed)
+    ? null
+    : activity;
   const boxRef = useRef<HTMLSpanElement | null>(null);
   const measureRef = useRef<HTMLSpanElement | null>(null);
   const contentKey = [
@@ -65,18 +72,20 @@ export function BotStateMarks(props: {
       )}
       style={minWidth === null ? undefined : { minWidth }}
     >
-      <span
-        className={cn(
-          "flex shrink-0 items-center gap-1.5 whitespace-nowrap",
-          activity.word === "Replied"
-            ? "text-foreground"
-            : "text-muted-foreground",
-        )}
-      >
-        {state.activity === "working" ? <WorkingDots /> : null}
-        <span data-testid="bot-activity-word">{activity.word}</span>
-      </span>
-      {activity.detail === null ? null : (
+      {shown === null ? null : (
+        <span
+          className={cn(
+            "flex shrink-0 items-center gap-1.5 whitespace-nowrap",
+            shown.word === "Replied"
+              ? "text-foreground"
+              : "text-muted-foreground",
+          )}
+        >
+          {state.activity === "working" ? <WorkingDots /> : null}
+          <span data-testid="bot-activity-word">{shown.word}</span>
+        </span>
+      )}
+      {shown === null || shown.detail === null ? null : (
         <span
           data-testid="bot-activity-time"
           className={
@@ -85,7 +94,7 @@ export function BotStateMarks(props: {
               : "sr-only"
           }
         >
-          {`· ${activity.detail}`}
+          {`· ${shown.detail}`}
         </span>
       )}
       {ask === null ? null : (
@@ -107,7 +116,7 @@ export function BotStateMarks(props: {
       <MarksMeasure
         measureRef={measureRef}
         working={state.activity === "working"}
-        activity={activity}
+        activity={shown}
         needsYou={ask !== null}
         failed={state.failed}
       />
@@ -126,19 +135,21 @@ function MarksMeasure({
 }: {
   readonly measureRef: RefObject<HTMLSpanElement | null>;
   readonly working: boolean;
-  readonly activity: BotActivityParts;
+  readonly activity: BotActivityParts | null;
   readonly needsYou: boolean;
   readonly failed: boolean;
 }): ReactNode {
-  const word = (
-    <span className="flex shrink-0 items-center gap-1.5">
-      {props.working ? <WorkingDots /> : null}
-      <span>{props.activity.word}</span>
-    </span>
-  );
+  const { activity } = props;
+  const word =
+    activity === null ? null : (
+      <span className="flex shrink-0 items-center gap-1.5">
+        {props.working ? <WorkingDots /> : null}
+        <span>{activity.word}</span>
+      </span>
+    );
   const time =
-    props.activity.detail === null ? null : (
-      <span>{`· ${props.activity.detail}`}</span>
+    activity === null || activity.detail === null ? null : (
+      <span>{`· ${activity.detail}`}</span>
     );
   const needsYou = (glyph: boolean): ReactNode =>
     props.needsYou ? (

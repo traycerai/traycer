@@ -338,7 +338,7 @@ test("a returning live bot and its successor keep their gutter after a failure c
     for (const frame of frames) {
       expect(frame.trustedWheel).toBe(true);
       expect(frame.powers).toBe("full");
-      expect(frame.activity).toBe("Idle");
+      expect(frame.activity).toBe(failed ? null : "Idle");
       expect(frame.fit).toBe("full");
       expect(frame.ping).toBe(failed);
       expect(frame.pingVisible).toBe(failed);

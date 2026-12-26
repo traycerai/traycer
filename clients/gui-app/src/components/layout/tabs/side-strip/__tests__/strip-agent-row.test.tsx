@@ -52,9 +52,8 @@ describe("StripAgentRow's marks", () => {
     ).toContain("Needs you");
     expect(within(row).queryByText("Reply")).toBeNull();
     expect(row.querySelector(".working-dots")).toBeNull();
-    expect(row.getAttribute("aria-label")).toBe(
-      "Runs, idle, needs you: a question",
-    );
+    expect(within(row).queryByTestId("bot-activity-word")).toBeNull();
+    expect(row.getAttribute("aria-label")).toBe("Runs, needs you: a question");
   });
 
   it("draws the Failed mark for a failed agent", () => {
@@ -65,7 +64,7 @@ describe("StripAgentRow's marks", () => {
     });
 
     expect(within(row).getByTestId("bot-failed-ping")).toBeTruthy();
-    expect(row.getAttribute("aria-label")).toBe("Runs, idle, failed");
+    expect(row.getAttribute("aria-label")).toBe("Runs, failed");
   });
 
   it("bolds and names an unread agent, then clears only those cues when read", () => {
