@@ -4,7 +4,6 @@ import {
   diffingHostIdsForKeySuffix,
   type EnvironmentOverrideHost,
 } from "@/components/settings/environment/environment-host-controls-model";
-import { Checkbox } from "@/components/ui/checkbox";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   skillName,
@@ -34,6 +33,7 @@ import { fromValue, sourceValue, type PlaceValue } from "./skill-table-model";
 import {
   RowControls,
   RowOpener,
+  RowTick,
   TableRow,
   type TableColumns,
 } from "./skill-table-parts";
@@ -92,10 +92,11 @@ export function SkillTableRow(props: {
     >
       <RowControls className="flex self-start pt-1 @xl/skills:self-center @xl/skills:pt-0">
         {tick === null ? null : (
-          <Checkbox
-            checked={tick.on}
-            aria-label={`Select ${row.name}`}
-            onCheckedChange={tick.toggle}
+          <RowTick
+            label={`Select ${row.name}`}
+            ticked={tick.on}
+            disabled={false}
+            onTick={tick.toggle}
           />
         )}
       </RowControls>
@@ -152,12 +153,14 @@ export function SkillTableRow(props: {
       <RowControls className="col-start-3 row-start-1 flex justify-end @xl/skills:col-start-6">
         {skill === null ? (
           <TraycerSkillSwitchAndBin
+            place="row"
             environmentId={environment.environmentId}
             name={row.name}
             off={row.off}
           />
         ) : (
           <SkillSwitchAndBin
+            place="row"
             environment={environment}
             skill={skill}
             onDeleted={() => undefined}

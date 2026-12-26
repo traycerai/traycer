@@ -1428,11 +1428,12 @@ the skill. Its box, mode, switch and bin stand in the row too
 (`skill-setting-picker.tsx`, `skill-switch-and-bin.tsx`), the same as over the
 opened skill; one that does not apply is drawn off and says why on hover. A
 switch stands only where the store can turn a skill on and off: on Traycer's,
-and locked on for a followed repository's. While rows are ticked, the table's
-head holds what can be done with them (`skill-selection-actions.tsx`), one write
-for each skill (`use-skill-bulk-change.ts`). A skill that no longer passes the
-filter once it was changed stays in its row until the filter is changed
-(`use-held-rows.ts`).
+and locked on for a followed repository's. The bin shows while its row is
+hovered or has the keyboard, and not at all where nothing can hover. While rows
+are ticked, a bar at the foot of the view holds what can be done with them
+(`TickableTable`, `skill-selection-actions.tsx`), one write for each skill
+(`use-skill-bulk-change.ts`). A skill that no longer passes the filter once it
+was changed stays in its row until the filter is changed (`use-held-rows.ts`).
 
 Over each of the tables stand a search, Filter, whose ticks show as chips, and
 Group by, and over Shared also Sort by, which its column heads do too. Needs

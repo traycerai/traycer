@@ -1,12 +1,20 @@
 import {
+  useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   type MouseEvent,
   type ReactNode,
   type Ref,
+  type RefObject,
 } from "react";
 import { flushSync } from "react-dom";
 import { ChevronRight } from "lucide-react";
+import {
+  ClearSelectionButton,
+  SelectionBar,
+} from "@/components/settings/controls/selection-action-bar";
+import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Checkbox } from "@/components/ui/checkbox";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -77,78 +85,117 @@ interface TickAll {
 }
 
 /**
- * The heads of a table whose rows can be ticked, and in their place, once some
- * are, how many and what can be done with them.
+ * A table whose rows can be ticked. While any is, a bar with what can be done
+ * with them stays at the foot of the view, over the rows, so that none moves.
+ * Clear and Escape take every tick off and leave the keyboard on the box over
+ * the table.
  */
-export function TickableTableHeads(props: {
+export function TickableTable(props: {
+  readonly label: string;
+  readonly rowCount: number;
   readonly columns: TableColumns;
   /** Null where the person can tick nothing. */
   readonly tickAll: TickAll | null;
-  /** What each column holds, for a screen reader while the actions stand in place of the heads. */
-  readonly names: readonly string[];
+  /** The columns' heads, but for the box over the rows' boxes. */
+  readonly heads: ReactNode;
   readonly actions: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
   const { tickAll } = props;
+  const table = useRef<HTMLDivElement>(null);
   const ticked = tickAll !== null && tickAll.ticked > 0;
+  const clear = () => {
+    tickAll?.onPress();
+    focusBoxOver(table.current);
+  };
   return (
+    // Its key is the table's own only while the keyboard is in it.
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions
     <div
-      role="row"
-      aria-rowindex={1}
-      className={cn(
-        "flex min-h-10 flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-1",
-        !ticked && "text-ui-xs text-muted-foreground @xl/skills:grid",
-        !ticked && props.columns.grid,
-      )}
+      ref={table}
+      // What the keyboard comes to stops above the bar, which can take two lines.
+      className={cn(ticked && "[&_button]:scroll-mb-28")}
+      onKeyDown={(press) => {
+        // In the Settings window its dialog has asked `TickedBar` before.
+        if (press.key !== "Escape" || press.defaultPrevented || !ticked) return;
+        if (!(press.target instanceof Node)) return;
+        // A list or a dialog that a row opened is in the table in React only.
+        if (!press.currentTarget.contains(press.target)) return;
+        press.preventDefault();
+        clear();
+      }}
     >
-      {/* The same element either way, so that the keyboard stays on the box. */}
-      <span role="columnheader" className="flex">
-        {tickAll === null ? null : <TickAllBox {...tickAll} />}
-      </span>
-      {ticked ? (
-        <>
-          {props.names.map((name) => (
-            <span key={name} role="columnheader" className="sr-only">
-              {name}
-            </span>
-          ))}
-          <span className="text-ui-sm font-semibold tabular-nums">
-            {tickAll.ticked} selected
+      <TableBox label={props.label} rowCount={props.rowCount}>
+        <TableHeads columns={props.columns}>
+          <span role="columnheader" className="flex">
+            {tickAll === null ? null : <TickAllBox {...tickAll} />}
           </span>
-          <TickedActions>{props.actions}</TickedActions>
-        </>
-      ) : (
-        props.children
-      )}
+          {props.heads}
+        </TableHeads>
+        {props.children}
+      </TableBox>
+      {ticked ? (
+        <TickedBar table={table} count={tickAll.ticked} onClear={clear}>
+          {props.actions}
+        </TickedBar>
+      ) : null}
     </div>
   );
 }
 
-/**
- * They go with the last tick, and the button that has the keyboard with them.
- * Nothing has it just after a menu of theirs closed.
- */
-function TickedActions(props: { readonly children: ReactNode }): ReactNode {
-  const actions = useRef<HTMLSpanElement>(null);
+function TickedBar(props: {
+  readonly table: RefObject<HTMLDivElement | null>;
+  readonly count: number;
+  readonly onClear: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { table } = props;
+  const bar = useRef<HTMLDivElement>(null);
+  const clear = useEffectEvent(props.onClear);
+  useEffect(
+    () =>
+      registerSettingsEscapeConsumer(() => {
+        if (table.current?.contains(document.activeElement) !== true)
+          return false;
+        clear();
+        return true;
+      }),
+    [table],
+  );
+  // It goes with the last tick, and the button that has the keyboard with it.
+  // Nothing has it just after a menu of the bar closed.
   useLayoutEffect(() => {
-    const node = actions.current;
+    const node = bar.current;
+    const over = table.current;
     return () => {
       const { activeElement } = document;
       if (
         activeElement === document.body ||
         node?.contains(activeElement) === true
       )
-        node
-          ?.closest("[role=row]")
-          ?.querySelector<HTMLElement>("[role=checkbox]")
-          ?.focus({ preventScroll: true });
+        focusBoxOver(over);
     };
-  }, []);
+  }, [table]);
   return (
-    <span ref={actions} className="ms-auto flex flex-wrap items-center gap-1.5">
-      {props.children}
-    </span>
+    <SelectionBar
+      placement="sticky"
+      barRef={bar}
+      testIdPrefix="skills"
+      count={props.count}
+    >
+      <ClearSelectionButton testIdPrefix="skills" onClear={props.onClear} />
+      <span className="ms-auto flex flex-wrap items-center gap-1.5">
+        {props.children}
+      </span>
+    </SelectionBar>
   );
+}
+
+/** The box over the table's rows is the first in it. */
+function focusBoxOver(table: HTMLElement | null): void {
+  table
+    ?.querySelector<HTMLElement>("[role=checkbox]")
+    ?.focus({ preventScroll: true });
 }
 
 function TickAllBox(props: TickAll): ReactNode {
@@ -283,7 +330,7 @@ export function TableRow({
       aria-rowindex={props.rowIndex}
       className={cn(
         ROW_LINE,
-        "border-t border-border/60",
+        "group/selectable-row border-t border-border/60",
         onOpen !== null &&
           "hover:bg-foreground/5 has-[[data-slot=row-opener]:focus-visible]:bg-foreground/5 has-[[data-slot=row-opener]:focus-visible]:ring-2 has-[[data-slot=row-opener]:focus-visible]:ring-ring/50 has-[[data-slot=row-opener]:focus-visible]:ring-inset",
         props.ticked && "bg-foreground/5",
@@ -300,6 +347,31 @@ export function TableRow({
     >
       {props.children}
     </div>
+  );
+}
+
+/** The box that ticks a row: faint until it is ticked, its row is hovered or the keyboard comes to it. */
+export function RowTick(props: {
+  readonly label: string;
+  readonly ticked: boolean;
+  readonly disabled: boolean;
+  readonly onTick: () => void;
+}): ReactNode {
+  return (
+    <span
+      className={cn(
+        "flex",
+        !props.ticked &&
+          "opacity-40 group-hover/selectable-row:opacity-100 focus-within:opacity-100",
+      )}
+    >
+      <Checkbox
+        checked={props.ticked}
+        disabled={props.disabled}
+        aria-label={props.label}
+        onCheckedChange={props.onTick}
+      />
+    </span>
   );
 }
 

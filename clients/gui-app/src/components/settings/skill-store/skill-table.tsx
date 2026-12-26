@@ -26,10 +26,9 @@ import {
   type TableContents,
 } from "./skill-table-model";
 import {
-  TableBox,
   TableGroupHeading,
   TableSpan,
-  TickableTableHeads,
+  TickableTable,
   type TableColumns,
 } from "./skill-table-parts";
 import { SkillTableRow, type SkillRowOverrides } from "./skill-table-row";
@@ -45,9 +44,6 @@ const COLUMNS: TableColumns = {
   grid: "@xl/skills:grid-cols-[1rem_minmax(0,1.9fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(8.5rem,0.7fr)_4.25rem]",
   count: 6,
 };
-
-/** The last column's, whose controls say the rest. */
-const ON_OFF_AND_DELETE = "On or off, and delete";
 
 /** The first row under the column heads, which are the table's first. */
 const FIRST_INDEX = 2;
@@ -132,40 +128,34 @@ export function SkillTable(props: {
     />
   );
   return (
-    <TableBox
+    <TickableTable
       label="Skills"
       rowCount={
         lastGroup === undefined
           ? 1 + Math.max(1, rows.length)
           : lastIndexOf(lastGroup)
       }
+      columns={COLUMNS}
+      tickAll={selection.tickAll}
+      heads={
+        <>
+          {head("name", "Skill", "")}
+          {head(second, COLUMN_NAMES[second], "")}
+          {head("source", COLUMN_NAMES.source, "")}
+          {head("mode", COLUMN_NAMES.mode, "@xl/skills:ps-2.5")}
+          <span role="columnheader" className="sr-only">
+            On or off, and delete
+          </span>
+        </>
+      }
+      actions={
+        <SkillSelectionActions
+          environment={environment}
+          chosen={selection.chosen}
+          onChanged={selection.keepOnly}
+        />
+      }
     >
-      <TickableTableHeads
-        columns={COLUMNS}
-        tickAll={selection.tickAll}
-        names={[
-          "Skill",
-          COLUMN_NAMES[second],
-          COLUMN_NAMES.source,
-          COLUMN_NAMES.mode,
-          ON_OFF_AND_DELETE,
-        ]}
-        actions={
-          <SkillSelectionActions
-            environment={environment}
-            chosen={selection.chosen}
-            onChanged={selection.keepOnly}
-          />
-        }
-      >
-        {head("name", "Skill", "")}
-        {head(second, COLUMN_NAMES[second], "")}
-        {head("source", COLUMN_NAMES.source, "")}
-        {head("mode", COLUMN_NAMES.mode, "@xl/skills:ps-2.5")}
-        <span role="columnheader" className="sr-only">
-          {ON_OFF_AND_DELETE}
-        </span>
-      </TickableTableHeads>
       {rows.length === 0 ? (
         <TableSpan
           columns={COLUMNS}
@@ -199,7 +189,7 @@ export function SkillTable(props: {
               {folded ? null : drawn(group.rows, group.value.key, rowIndex + 1)}
             </div>
           ))}
-    </TableBox>
+    </TickableTable>
   );
 }
 

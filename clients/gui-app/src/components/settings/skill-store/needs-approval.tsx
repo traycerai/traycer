@@ -3,7 +3,6 @@ import { Sparkles } from "lucide-react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSkillAgentReview } from "@/hooks/skill-store/use-skill-agent-review";
 import {
@@ -48,9 +47,9 @@ import { placeValue } from "./skill-table-model";
 import {
   RowControls,
   RowOpener,
-  TableBox,
+  RowTick,
   TableRow,
-  TickableTableHeads,
+  TickableTable,
   type TableColumns,
 } from "./skill-table-parts";
 import { SkillValueMark } from "./skill-value-mark";
@@ -243,8 +242,9 @@ function WaitingTable(props: {
       if (node?.contains(document.activeElement)) focusOpenTab(node);
     };
   }, []);
-  const review = (reviewed: readonly WaitingRow[]) => (
+  const review = (label: string, reviewed: readonly WaitingRow[]) => (
     <ReviewWithAgent
+      label={label}
       environmentName={environment.name}
       rows={reviewed}
       busy={busy}
@@ -278,52 +278,55 @@ function WaitingTable(props: {
         searchLabel="Search changes"
         countedAs={{ one: "skill", many: "skills" }}
         after={
-          decides && chosen.length === 0 && table.shown.length > 0
-            ? review(table.shown)
+          decides && table.shown.length > 0
+            ? review("Review all with an agent", table.shown)
             : null
         }
       />
-      <TableBox label="Needs approval" rowCount={table.rowCount}>
-        <TickableTableHeads
-          columns={COLUMNS}
-          tickAll={
-            decides
-              ? {
-                  of: settling.tickable,
-                  ticked: chosen.length,
-                  words: "Select all waiting changes",
-                  disabled: busy,
-                  onPress: settling.onTickAll,
-                }
-              : null
-          }
-          names={["Skill", "What", "From", WHO_GETS_IT, "When"]}
-          actions={
-            <>
-              {review(chosen)}
-              <SettleButton
-                label="Decline"
-                variant="outline"
-                off={busy}
-                pending={settling.sending === "decline"}
-                onPress={settling.onDecline}
-              />
-              <SettleButton
-                label="Accept"
-                variant="default"
-                off={busy}
-                pending={settling.sending === "accept"}
-                onPress={settling.onAccept}
-              />
-            </>
-          }
-        >
-          {head("name", "Skill")}
-          {head("what", "What")}
-          {head("from", "From")}
-          {head("who", WHO_GETS_IT)}
-          {head("when", "When")}
-        </TickableTableHeads>
+      <TickableTable
+        label="Needs approval"
+        rowCount={table.rowCount}
+        columns={COLUMNS}
+        tickAll={
+          decides
+            ? {
+                of: settling.tickable,
+                ticked: chosen.length,
+                words: "Select all waiting changes",
+                disabled: busy,
+                onPress: settling.onTickAll,
+              }
+            : null
+        }
+        heads={
+          <>
+            {head("name", "Skill")}
+            {head("what", "What")}
+            {head("from", "From")}
+            {head("who", WHO_GETS_IT)}
+            {head("when", "When")}
+          </>
+        }
+        actions={
+          <>
+            {review("Review with an agent", chosen)}
+            <SettleButton
+              label="Decline"
+              variant="outline"
+              off={busy}
+              pending={settling.sending === "decline"}
+              onPress={settling.onDecline}
+            />
+            <SettleButton
+              label="Accept"
+              variant="default"
+              off={busy}
+              pending={settling.sending === "accept"}
+              onPress={settling.onAccept}
+            />
+          </>
+        }
+      >
         <TableRowsBody
           table={table}
           columns={COLUMNS}
@@ -341,7 +344,7 @@ function WaitingTable(props: {
             />
           )}
         />
-      </TableBox>
+      </TickableTable>
       {settling.question}
     </div>
   );
@@ -483,6 +486,7 @@ function useSettling(input: {
 
 /** Opens a new chat that goes through `rows` with an agent. Not offered on a phone. */
 function ReviewWithAgent(props: {
+  readonly label: string;
   readonly environmentName: string;
   readonly rows: readonly WaitingRow[];
   readonly busy: boolean;
@@ -514,7 +518,7 @@ function ReviewWithAgent(props: {
         }}
       >
         <Sparkles aria-hidden />
-        Review with an agent
+        {props.label}
       </Button>
     </TooltipWrapper>
   );
@@ -565,11 +569,11 @@ function WaitingTableRow(props: {
     >
       <RowControls className="flex self-start pt-1 @xl/skills:self-center @xl/skills:pt-0">
         {skill.reviewer ? (
-          <Checkbox
-            checked={ticked}
+          <RowTick
+            label={`Select ${name}`}
+            ticked={ticked}
             disabled={props.busy}
-            aria-label={`Select ${name}`}
-            onCheckedChange={props.onTick}
+            onTick={props.onTick}
           />
         ) : null}
       </RowControls>

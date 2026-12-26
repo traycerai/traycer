@@ -23,6 +23,7 @@ export function TraycerSkillDialog(props: {
       appliesTo={null}
       controls={
         <TraycerSkillSwitchAndBin
+          place="opened"
           environmentId={environmentId}
           name={skill.name}
           off={skill.off}

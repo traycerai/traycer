@@ -131,6 +131,7 @@ export function SkillDialog(props: {
             onReview={props.onReview}
           />
           <SkillSwitchAndBin
+            place="opened"
             environment={environment}
             skill={skill}
             onDeleted={props.onClose}

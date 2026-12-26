@@ -37,12 +37,15 @@ import { ownedHere } from "./skill-list-model";
 import { unavailableAria } from "./unavailable-aria";
 import { useViewerLock } from "./viewer-lock";
 
+/** Where a switch and a bin stand: last in the skill's row, or over the skill when it is open. */
+type SwitchAndBinPlace = "row" | "opened";
+
 /**
- * What stands last in a skill's row, and over the skill when it is open: its
- * bin, and its switch where it has one. A followed skill is on for as long as
- * its repository is followed, so there both are drawn off and say why.
+ * A skill's bin, and its switch where it has one. A followed skill is on for as
+ * long as its repository is followed, so there both are drawn off and say why.
  */
 export function SkillSwitchAndBin(props: {
+  readonly place: SwitchAndBinPlace;
   /** The page's, whose list the skill is in. */
   readonly environment: SkillsPickEnvironment;
   readonly skill: SkillWithCopy;
@@ -55,18 +58,30 @@ export function SkillSwitchAndBin(props: {
     return (
       <SwitchAndBinLine>
         <AlwaysOn name={skill.inUse.name} source={source} />
-        <BinOff name={skill.inUse.name} reason={deletedInRepository(source)} />
+        <BinPlace place={props.place}>
+          <BinOff
+            name={skill.inUse.name}
+            reason={deletedInRepository(source)}
+          />
+        </BinPlace>
       </SwitchAndBinLine>
     );
   return (
     <SwitchAndBinLine>
-      <SkillBin {...props} />
+      <BinPlace place={props.place}>
+        <SkillBin
+          environment={props.environment}
+          skill={skill}
+          onDeleted={props.onDeleted}
+        />
+      </BinPlace>
     </SwitchAndBinLine>
   );
 }
 
 /** The switch of one of Traycer's skills. It comes with the app, so its bin is off. */
 export function TraycerSkillSwitchAndBin(props: {
+  readonly place: SwitchAndBinPlace;
   readonly environmentId: string;
   readonly name: string;
   readonly off: TraycerSkill["off"];
@@ -98,7 +113,9 @@ export function TraycerSkillSwitchAndBin(props: {
           />
         </span>
       </TooltipWrapper>
-      <BinOff name={name} reason={TRAYCER_SKILLS_STAY} />
+      <BinPlace place={props.place}>
+        <BinOff name={name} reason={TRAYCER_SKILLS_STAY} />
+      </BinPlace>
     </SwitchAndBinLine>
   );
 }
@@ -113,6 +130,28 @@ function switchWords(on: boolean, turnedOffBy: string | null): string {
 function SwitchAndBinLine(props: { readonly children: ReactNode }): ReactNode {
   return (
     <span className="flex shrink-0 items-center gap-1">{props.children}</span>
+  );
+}
+
+/**
+ * In a row the bin shows, and can be pressed, while the row is hovered or has
+ * the keyboard; its place is there all the time. Where nothing can hover the
+ * row has none: the opened skill and the bar of the ticked ones do.
+ */
+function BinPlace(props: {
+  readonly place: SwitchAndBinPlace;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <span
+      className={cn(
+        "flex",
+        props.place === "row" &&
+          "pointer-events-none opacity-0 group-hover/selectable-row:pointer-events-auto group-hover/selectable-row:opacity-100 group-has-[:focus-visible]/selectable-row:pointer-events-auto group-has-[:focus-visible]/selectable-row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:hidden",
+      )}
+    >
+      {props.children}
+    </span>
   );
 }
 
