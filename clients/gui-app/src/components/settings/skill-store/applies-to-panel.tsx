@@ -256,7 +256,7 @@ function AppliesToPanel(props: {
       <TaskAndBotBoxes
         environment={environment}
         query={query}
-        onTop={query === "" ? onTop : []}
+        onTop={onTop}
         selection={selection}
         onTick={onTick}
       />
@@ -320,10 +320,11 @@ function WideBox(props: {
 }
 
 /**
- * `onTop`, then the environment's other tasks and bots this person can open,
- * whose name holds what is searched, a page at a time as the list is scrolled.
- * Until a search is answered, the rows of the one before it stay.
- * The search answers the environment's own row too, which is not a box here.
+ * The environment's tasks and bots this person can open, whose name holds what
+ * is searched, a page at a time as the list is scrolled; with nothing searched,
+ * `onTop` before them. Until a search is answered, the rows of the one before
+ * stay. The search answers the environment's own row too, which is
+ * not a box here.
  */
 function TaskAndBotBoxes(props: {
   readonly environment: SkillsPickEnvironment;
@@ -332,13 +333,16 @@ function TaskAndBotBoxes(props: {
   readonly selection: AppliesTo | null;
   readonly onTick: (box: AppliesToBox, ticked: boolean) => void;
 }): ReactNode {
-  const { environment, query, onTop } = props;
+  const { environment } = props;
   const list = useSkillPlacesQuery({
-    query,
+    query: props.query,
     kind: "all",
     environmentId: environment.environmentId,
     taskId: null,
   });
+  /** The search whose rows these are. */
+  const query = list.data?.pages[0].query ?? props.query;
+  const onTop = query === "" ? props.onTop : [];
   const keysOnTop = new Set(
     onTop.flatMap(({ places }) => places.map(taskOrBotKey)),
   );
@@ -347,14 +351,13 @@ function TaskAndBotBoxes(props: {
     .flatMap((row) => taskOrBotOf(row) ?? [])
     .filter((place) => !keysOnTop.has(taskOrBotKey(place)));
   if (others?.length === 0 && onTop.length === 0) {
-    if (query !== "")
-      return (
-        <p role="status" className="px-2 text-muted-foreground">
-          No matches
-        </p>
-      );
-    // A search that found nothing was cleared: the whole list is on its way.
-    return list.isPlaceholderData ? <Loading /> : null;
+    // The search before had no rows to keep, and says nothing of this one.
+    if (list.isPlaceholderData) return <Loading />;
+    return query === "" ? null : (
+      <p role="status" className="px-2 text-muted-foreground">
+        No matches
+      </p>
+    );
   }
   const box = (place: TaskOrBotPlace) => (
     <PlaceBox
@@ -367,7 +370,7 @@ function TaskAndBotBoxes(props: {
   );
   return (
     <div
-      // Each search starts at the top, though the rows before it stay meanwhile.
+      // Each search's rows start at the top.
       key={query}
       onScroll={(event) => {
         // A failed page waits for its Retry rather than being asked again

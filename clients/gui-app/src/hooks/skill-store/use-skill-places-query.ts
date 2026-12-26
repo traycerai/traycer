@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import {
   infiniteQueryOptions,
-  keepPreviousData,
   useInfiniteQuery,
   useQueryClient,
   type InfiniteData,
@@ -16,16 +15,22 @@ import type {
 } from "@/lib/skill-store/skills-pick";
 import { useSkillStoreViewer } from "./use-skill-store-reads";
 
-export type SkillPlacesPages = InfiniteData<SkillPlacesAnswer, string | null>;
+/** One page of a search, with the words it answers. */
+interface SkillPlacesPage extends SkillPlacesAnswer {
+  readonly query: string;
+}
+
+export type SkillPlacesPages = InfiniteData<SkillPlacesPage, string | null>;
 
 /**
  * The search for the places skills apply to, as the person signed in: the
  * environments, tasks and bots whose name holds `search.query`, one page at a
- * time. While another search of the same list is on its way, the rows of the
- * one before stay. It reads whenever it is mounted, so a caller mounts it only
- * while its list is shown. Nothing is kept once no list shows it: a task or bot
- * removed meanwhile, or one the person can no longer open, is never offered
- * from an earlier opening's answer.
+ * time. While another search is on its way, the pages of the one before stay,
+ * but not when it is tried again after a failure. So a caller is made afresh for
+ * another account or environment. It reads whenever it is mounted, so a caller
+ * mounts it only while its list is shown. Nothing is kept once no list shows it:
+ * a task or bot removed meanwhile, or one the person can no longer open, is
+ * never offered from an earlier opening's answer.
  */
 export function useSkillPlacesQuery(
   search: SkillPlacesSearch,
@@ -51,7 +56,7 @@ export function useSkillPlacesQuery(
   );
   return useInfiniteQuery(
     infiniteQueryOptions<
-      SkillPlacesAnswer,
+      SkillPlacesPage,
       Error,
       SkillPlacesPages,
       readonly unknown[],
@@ -63,14 +68,18 @@ export function useSkillPlacesQuery(
       {
         queryKey,
         meta: signInReadMeta(userId, null),
-        queryFn: ({ pageParam }) => {
+        queryFn: async ({ pageParam }) => {
           if (auth === null || userId === null) throw new Error();
-          return readSkillPlaces(auth, userId, search, pageParam);
+          const page = await readSkillPlaces(auth, userId, search, pageParam);
+          return { ...page, query };
         },
         initialPageParam: null,
         getNextPageParam: (lastPage) => lastPage.nextCursor,
         enabled: auth !== null && userId !== null,
-        placeholderData: keepPreviousData,
+        placeholderData: (before) =>
+          queryClient.getQueryState(queryKey)?.errorUpdateCount
+            ? undefined
+            : before,
         gcTime: 0,
       },
     ),
