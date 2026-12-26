@@ -121,7 +121,10 @@ is on screen (`settings-master-detail-area.ts`):
 true for the person and leading to the place that does the work. Its header
 reads "n of m complete" over the cards that apply, and each card's label and
 copy come from `getting-started-settings.definitions.ts`, like any other
-searchable setting.
+searchable setting. A person with a migrated task has one more card, "What
+changed in old tasks", which opens an example of the lesson and holds the
+"Don't show for migrated tasks" tick. It is no step, so it is in neither
+number, and it keeps the page in the sidebar when every step is done.
 
 The first-task guide draws a nonmodal coachmark: no overlay or focus trap, and
 nested pickers pause it. In a modal it portals inside that modal.

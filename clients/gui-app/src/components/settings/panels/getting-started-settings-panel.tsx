@@ -1,12 +1,23 @@
+import { useState } from "react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
-import { GettingStartedCards } from "@/components/onboarding/getting-started-cards";
+import { MigrationLessonExample } from "@/components/migration-lesson/migration-lesson-example";
+import {
+  GettingStartedCards,
+  MigrationLessonCard,
+} from "@/components/onboarding/getting-started-cards";
 import { useGettingStartedChecklist } from "@/components/onboarding/getting-started-checklist";
+import { useEpicMigrationLessonSettings } from "@/hooks/epic/use-epic-migration-lesson-settings";
 import { GETTING_STARTED } from "./getting-started-settings.definitions";
 
-/** The Getting started page: the first steps. */
+/** The Getting started page: the first steps, and what changed in old tasks. */
 export function GettingStartedSettingsPanel() {
   const { entries, complete, guideCount, allDone } =
     useGettingStartedChecklist();
+  const { savedTick, entryHash } = useEpicMigrationLessonSettings();
+  // The computer and the person the open example was opened for. With another
+  // one it closes, and does not come back with the first.
+  const [exampleFor, setExampleFor] = useState<string | null>(null);
+  if (exampleFor !== null && exampleFor !== entryHash) setExampleFor(null);
   return (
     <SettingsPanelShell
       title={GETTING_STARTED.page.label}
@@ -23,7 +34,25 @@ export function GettingStartedSettingsPanel() {
         )
       }
     >
-      {allDone ? null : <GettingStartedCards entries={entries} />}
+      {allDone && savedTick === null ? null : (
+        <GettingStartedCards entries={allDone ? [] : entries}>
+          {savedTick === null ? null : (
+            <MigrationLessonCard
+              onOpen={() => {
+                setExampleFor(entryHash);
+              }}
+            />
+          )}
+        </GettingStartedCards>
+      )}
+      <MigrationLessonExample
+        key={entryHash}
+        open={exampleFor !== null}
+        savedTick={savedTick}
+        onClose={() => {
+          setExampleFor(null);
+        }}
+      />
     </SettingsPanelShell>
   );
 }

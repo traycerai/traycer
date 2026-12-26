@@ -1,4 +1,5 @@
-import { ArrowRight, Check } from "lucide-react";
+import type { ReactNode } from "react";
+import { ArrowRight, Check, ListTree, type LucideIcon } from "lucide-react";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
@@ -28,10 +29,14 @@ import {
   type GettingStartedCardId,
   type GettingStartedEntry,
 } from "@/components/onboarding/getting-started-checklist";
+import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
+import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
 import "@/components/settings/panels/getting-started-settings.css";
 
 export function GettingStartedCards(props: {
   readonly entries: readonly GettingStartedEntry[];
+  /** A card that is not a step, after the steps. */
+  readonly children?: ReactNode;
 }) {
   const navigate = useNavigate();
   const openLink = useOpenLink();
@@ -65,7 +70,25 @@ export function GettingStartedCards(props: {
           }}
         />
       ))}
+      {props.children}
     </div>
+  );
+}
+
+/** Opens the example of what changed in old tasks. It is no step. */
+export function MigrationLessonCard(props: { readonly onOpen: () => void }) {
+  return (
+    <GettingStartedCardButton
+      entry={{
+        card: {
+          id: "lesson",
+          icon: ListTree,
+          row: GETTING_STARTED.definitions.lesson,
+        },
+        presentation: { done: false, status: null, action: "Show me" },
+      }}
+      onOpen={props.onOpen}
+    />
   );
 }
 
@@ -162,7 +185,19 @@ function openMoveCardTarget(
 }
 
 function GettingStartedCardButton(props: {
-  readonly entry: GettingStartedEntry;
+  readonly entry: {
+    readonly card: {
+      readonly id: string;
+      readonly icon: LucideIcon;
+      readonly row: SettingsRowDefinition;
+    };
+    readonly presentation: {
+      readonly done: boolean;
+      /** `null` on a card that is no step: it is never done or open. */
+      readonly status: string | null;
+      readonly action: string;
+    };
+  };
   readonly onOpen: (event: {
     readonly altKey: boolean;
     readonly ctrlKey: boolean;
@@ -181,7 +216,7 @@ function GettingStartedCardButton(props: {
       data-settings-anchor={card.row.anchor ?? undefined}
       data-testid={`getting-started-card-${card.id}`}
       onClick={props.onOpen}
-      aria-label={[label, status].join(", ")}
+      aria-label={status === null ? label : `${label}, ${status}`}
       className={cn(
         "settings-setup-card group flex min-w-0 flex-col items-start overflow-hidden rounded-xl border border-border/60 bg-card/40 text-left transition-[background-color,border-color] duration-150 hover:border-border hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
         "p-5",
