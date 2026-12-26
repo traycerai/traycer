@@ -131,6 +131,11 @@ describe("useAddressDraft", () => {
     expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
 
     act(() => {
+      result.current.onAddressChange("");
+    });
+    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
+
+    act(() => {
       result.current.onAddressChange(TYPED);
     });
     expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);

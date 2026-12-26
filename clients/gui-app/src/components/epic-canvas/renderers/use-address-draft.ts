@@ -97,7 +97,9 @@ export function useAddressDraft(
     setSeenLiveUrl(liveUrl);
     if (draft?.origin === "typed" && !focused) setDraft(null);
   }
-  useOpenEpicDraftGuard(draft?.origin === "typed" && draft.value !== liveUrl);
+  useOpenEpicDraftGuard(
+    draft?.origin === "typed" && draft.value !== "" && draft.value !== liveUrl,
+  );
   if (
     draft?.origin === "submitted" &&
     draft.submittedAtEndCount !== navigationsEnded
