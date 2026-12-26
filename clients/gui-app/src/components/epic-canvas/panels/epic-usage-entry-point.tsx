@@ -1,6 +1,5 @@
 import { useTaskUsageNavigation } from "@/hooks/usage-analytics/use-task-usage-navigation";
 import { TaskDashboardDialog } from "@/components/factory-dashboard/task-dashboard-dialog";
-import { useHasDashboardTab } from "@/hooks/factory-dashboard/use-task-dashboard";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import {
   useEffect,
@@ -33,7 +32,7 @@ import {
  * The task's usage for a sandbox's request (`openSandboxUsageFromCard`,
  * `openSandboxUsage`), on that sandbox, with its way back to the Usage tab, or
  * to the overview of a computer without a dashboard. Mounted once per open
- * task; the task's own Usage opens from its menu ({@link EpicUsageMenuItem}).
+ * task.
  *
  * Read usage from the task's session host. During failover the retained
  * session may still belong to another computer. Until the session has a
@@ -167,12 +166,12 @@ function UsageReport(props: {
 }
 
 /**
- * The task's Usage, as a row of its menu, shown while the task offers Usage.
+ * The task's Usage, as a row of its menu, on a computer without a dashboard
+ * ({@link useOffersEpicUsage}).
  * The dialog it opens is {@link EpicUsageMenuDialog}, mounted
  * outside the menu so it outlives the menu closing.
  */
 export function EpicUsageMenuItem(props: {
-  readonly epicId: string;
   readonly onSelect: () => void;
 }): ReactNode {
   return (
@@ -183,10 +182,9 @@ export function EpicUsageMenuItem(props: {
 }
 
 function EpicUsageMenuItemBody(props: {
-  readonly epicId: string;
   readonly onSelect: () => void;
 }): ReactNode {
-  if (!useOffersEpicUsage(props.epicId)) return null;
+  if (!useOffersEpicUsage()) return null;
   return (
     <DropdownMenuItem
       data-testid="epic-usage-menu-item"
@@ -247,7 +245,6 @@ function EpicUsageMenuDialogBody(props: {
  * outlives the surface the button is on.
  */
 export function EpicUsageLabelledButton(props: {
-  readonly epicId: string;
   readonly onSelect: () => void;
 }): ReactNode {
   return (
@@ -258,10 +255,9 @@ export function EpicUsageLabelledButton(props: {
 }
 
 function EpicUsageLabelledButtonBody(props: {
-  readonly epicId: string;
   readonly onSelect: () => void;
 }): ReactNode {
-  if (!useOffersEpicUsage(props.epicId)) return null;
+  if (!useOffersEpicUsage()) return null;
   return (
     <Button
       type="button"
@@ -278,20 +274,14 @@ function EpicUsageLabelledButtonBody(props: {
 }
 
 /**
- * The session host answers usage, and a task with a dashboard still has its
- * Usage tab.
+ * The session host answers usage and has no dashboard. Where it has one, Usage
+ * is a tab of it and {@link TaskDashboardAction} is the only way in.
  */
-function useOffersEpicUsage(epicId: string): boolean {
+function useOffersEpicUsage(): boolean {
   const hostId = useEpicSessionHostId();
-  const client = useHostClientForHostId(hostId);
-  const supported = useUsageSummarySupported(hostId);
-  const hasTab = useHasDashboardTab({
-    client,
-    hostId,
-    epicId,
-    tabId: "usage",
-  });
-  return hostId !== null && supported && hasTab;
+  const usage = useUsageSummarySupported(hostId);
+  const dashboard = useHostSupportsMethod(hostId, "host.factory.metrics");
+  return hostId !== null && usage && !dashboard;
 }
 
 export function TaskDashboardAction(props: {
