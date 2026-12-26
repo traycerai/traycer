@@ -1,11 +1,9 @@
 import { useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import {
-  DEFAULT_FACTORY_DASHBOARD_TABS,
-  type FactoryBuiltInTabId,
-  type FactoryDashboardTab,
-  type FactoryDashboardV2,
-  type FactoryWidgetV2,
+import type {
+  FactoryDashboardTab,
+  FactoryDashboardV2,
+  FactoryWidgetV2,
 } from "@traycer/protocol/host/factory-dashboard";
 import { useFactoryDashboardQuery } from "@/hooks/factory-dashboard/use-factory-dashboard-query";
 import {
@@ -132,27 +130,4 @@ function answerableTab(
   const effective = tab.effective.filter(canAnswer);
   if (effective.length === tab.effective.length) return [tab];
   return effective.length === 0 ? [] : [{ ...tab, effective }];
-}
-
-/**
- * Whether the task still has a built-in tab, for the ways in to it. True
- * until the dashboard is read, so an entry leaves once and never blinks in.
- */
-export function useHasDashboardTab(input: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly hostId: string | null;
-  readonly epicId: string;
-  readonly tabId: FactoryBuiltInTabId;
-}): boolean {
-  const version = useHostMethodSchemaVersion(
-    input.hostId,
-    "host.factory.dashboard.get",
-  );
-  const query = useFactoryDashboardQuery({
-    client: input.client,
-    epicId: input.epicId,
-    enabled: version !== null,
-  });
-  const tabs = query.data?.tabs ?? DEFAULT_FACTORY_DASHBOARD_TABS;
-  return tabs.some((tab) => tab.tabId === input.tabId);
 }
