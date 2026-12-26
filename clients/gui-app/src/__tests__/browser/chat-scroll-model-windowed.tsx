@@ -1,3 +1,11 @@
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useFocusedLocate } from "@/hooks/chats/use-chat-locate-row";
+import type {
+  ChatUnreadRepliesRequest,
+  ChatUnreadRepliesResponse,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger } from "@/lib/logger";
@@ -6,7 +14,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { fetchRemoteHosts } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  useHostBinding,
+} from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createAppQueryClient } from "@/lib/query-client";
 import { currentWindowCanProveRow } from "@/components/chat/chat-follow-window-proof";
@@ -2050,6 +2062,68 @@ const passiveRunner = new MockRunnerHost({
   traycerCli: undefined,
 });
 
+const exactUnread = params.has("exactUnread");
+if (exactUnread)
+  recordNegotiatedHostManifest(HOST_ID, {
+    "chat.unreadReplies": { major: 1, minor: 0 },
+  });
+
+async function firstUnread(
+  request: ChatUnreadRepliesRequest,
+): Promise<ChatUnreadRepliesResponse> {
+  host.log.push("unreadReplies");
+  const delay = Number(params.get("answerMs") ?? 0);
+  if (delay > 0)
+    await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
+  if (params.has("unknownUnread"))
+    return { count: null, firstRowId: null, firstBlockId: null };
+  const first = Array.from({ length: BOT_SENDS }, (_, i) =>
+    botSendAt(i),
+  ).findIndex((at) => at > request.after && at <= request.upTo);
+  if (first === -1) return { count: 0, firstRowId: null, firstBlockId: null };
+  return {
+    count: (BOT_SENDS - first) * BOT_TURN_SENDS,
+    firstRowId: `assistant:turn-bot-send-${String(first)}`,
+    firstBlockId: `bot-send-${String(first)}:tool`,
+  };
+}
+
+function UnreadFixture({ children }: { readonly children: ReactNode }) {
+  const binding = useHostBinding();
+  useLayoutEffect(() => {
+    binding?.hostClient.setRequestContext(
+      createRendererContextFixture({
+        identity: {
+          userId: "owner-scroll",
+          username: "Owner",
+          providerHandle: null,
+        },
+      }),
+    );
+  }, [binding]);
+  const client = useHostClientForHostId(HOST_ID);
+  const transcript = useStore(handle.store, (s) => s.transcriptWindow);
+  const stream = useStore(handle.store, (s) => s.transcriptBaselineEpoch);
+  const focused = useFocusedLocate(transcript, stream);
+  return (
+    <ChatUnreadScope
+      chatId={TASK_ID}
+      bot
+      source={{
+        client,
+        epicId: EPIC_ID,
+        chatId: TASK_ID,
+        stream,
+        focused,
+        epoch: transcript.epoch,
+        skeleton: transcript.skeleton,
+      }}
+    >
+      {children}
+    </ChatUnreadScope>
+  );
+}
+
 export function WindowedFixture(): ReactElement {
   const body = useMemo(() => <WindowedFixtureBody />, []);
   if (params.has("passiveFollow") || params.has("proofSession"))
@@ -2081,10 +2155,15 @@ export function WindowedFixture(): ReactElement {
       chatId={TASK_ID}
       hostId={HOST_ID}
       reading={BOT_SEND_READING}
+      {...(exactUnread ? { runner: passiveRunner, lookup: firstUnread } : {})}
     >
-      <ChatUnreadScope chatId={TASK_ID} bot>
-        {body}
-      </ChatUnreadScope>
+      {exactUnread ? (
+        <UnreadFixture>{body}</UnreadFixture>
+      ) : (
+        <ChatUnreadScope chatId={TASK_ID} bot>
+          {body}
+        </ChatUnreadScope>
+      )}
     </BotsViewProviders>
   ) : (
     body
