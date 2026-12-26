@@ -1,3 +1,4 @@
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
   act,
   fireEvent,
@@ -7,7 +8,6 @@ import {
   within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import userEvent from "@testing-library/user-event";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -392,7 +392,11 @@ async function mount(over: Partial<PageOptions>) {
   // The app's own freshness: coming back to the window alone reads no services.
   const { queryClient } = harness;
   queryClient.setDefaultOptions({
-    queries: { ...queryClient.getDefaultOptions().queries, staleTime: 60_000 },
+    queries: {
+      ...queryClient.getDefaultOptions().queries,
+      staleTime: 60_000,
+      retryDelay: 0,
+    },
   });
   const router = createRouter({
     routeTree: createRootRoute({
@@ -448,8 +452,8 @@ const row = (): HTMLElement => connectorNamed("Teams");
 
 /** Presses `button`, which opens the environment's bots, and picks one. */
 async function pickReviewer(button: HTMLElement): Promise<void> {
-  await userEvent.click(button);
-  await userEvent.click(
+  await setupConnectorUser().click(button);
+  await setupConnectorUser().click(
     await screen.findByRole("menuitem", { name: /Reviewer/ }),
   );
 }
@@ -700,12 +704,14 @@ describe("Teams that is connected", () => {
   it("offers New bot beside the environment's bots, with a first message about Teams", async () => {
     await connectedRow({});
 
-    await userEvent.click(rowButtonNamed("Add to a bot"));
+    await setupConnectorUser().click(rowButtonNamed("Add to a bot"));
     expect(
       await screen.findByRole("menuitem", { name: /Reviewer/ }),
     ).toBeTruthy();
-    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
-    await userEvent.click(
+    await setupConnectorUser().click(
+      screen.getByRole("menuitem", { name: "New bot" }),
+    );
+    await setupConnectorUser().click(
       await screen.findByRole("button", { name: "Ship the release" }),
     );
 
@@ -735,7 +741,7 @@ describe("Teams that is connected", () => {
     await connectedRow({ bots: BOTS });
     expect(rowButton(row(), "Add to a bot")).toBeUndefined();
 
-    await userEvent.click(rowButtonNamed("3 bots"));
+    await setupConnectorUser().click(rowButtonNamed("3 bots"));
     for (const { title } of BOTS)
       expect(
         within(row()).getByRole("button", { name: `Edit ${title}` }),
@@ -748,7 +754,7 @@ describe("Teams that is connected", () => {
 
   it("keeps its bots listed while who uses it is read again", async () => {
     const page = await connectedRow({ bots: BOTS });
-    await userEvent.click(rowButtonNamed("3 bots"));
+    await setupConnectorUser().click(rowButtonNamed("3 bots"));
     const again = Promise.withResolvers<void>();
     page.held.usageHold = again.promise;
 
@@ -839,7 +845,7 @@ describe("Teams that is connected", () => {
   it("counts bots it can't name, with no way to open one", async () => {
     await connectedRow({ bots: [], more: 2 });
 
-    await userEvent.click(rowButtonNamed("2 bots"));
+    await setupConnectorUser().click(rowButtonNamed("2 bots"));
 
     expect(within(row()).getAllByText("2 bots")).toHaveLength(2);
     expect(within(row()).queryByRole("button", { name: /^Edit / })).toBeNull();
@@ -850,7 +856,7 @@ describe("Teams that is connected", () => {
     await connectedRow({ bots: BOTS.slice(0, 2), more: 2 });
 
     expect(standingOf(row())).toBe("Connected · Acme Corp");
-    await userEvent.click(rowButtonNamed("4 bots"));
+    await setupConnectorUser().click(rowButtonNamed("4 bots"));
     expect(screen.getByText("2 more bots")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(2);
     await press("Teams", "Disconnect for Acme");
@@ -1017,7 +1023,7 @@ describe("the shared app with no connection for own apps", () => {
       "Disconnect for Acme",
     ]);
     expect(rowButton(row(), "Ask for less access")).toBeDefined();
-    await userEvent.click(rowButtonNamed("3 bots"));
+    await setupConnectorUser().click(rowButtonNamed("3 bots"));
     expect(screen.getByRole("button", { name: "Edit Support" })).toBeTruthy();
     // The new connection isn't there yet to add a bot to.
     expect(rowButton(row(), "Add to a bot")).toBeUndefined();

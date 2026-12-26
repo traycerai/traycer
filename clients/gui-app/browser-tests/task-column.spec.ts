@@ -1708,6 +1708,16 @@ for (const phone of [false, true]) {
             );
           await nextFrames(page, 4);
         };
+        // This fixture mounts a standalone drawer beside the shell to exercise
+        // its list bodies even when the real task surface is absent. The full
+        // failure card cancels any queued opening, so open it explicitly.
+        const openDrawer = async () => {
+          if (phone)
+            await page.evaluate(() =>
+              window.__taskColumnProbe?.drawerOpen(true),
+            );
+        };
+        await openDrawer();
         await select("bots");
         const rows = panel.locator("[data-slot=skeleton]");
         await expect(rows.first()).toBeVisible();
@@ -1717,6 +1727,7 @@ for (const phone of [false, true]) {
         else await page.clock.fastForward(15000);
         async function checkFailure(name: string) {
           await expect(retry).toHaveCount(1);
+          await openDrawer();
           await select("bots");
           await shot(page, width + "-" + name + "-bots");
           await expect
@@ -1741,8 +1752,7 @@ for (const phone of [false, true]) {
           );
         await retry.click();
         await expect(card).toHaveCount(0, { timeout: 1200 });
-        if (phone)
-          await page.evaluate(() => window.__taskColumnProbe?.drawerOpen(true));
+        await openDrawer();
         await expect(rows.first()).toBeVisible();
         if (reason === "retry fails") {
           await page.clock.fastForward(15000);
@@ -1857,4 +1867,76 @@ test("a message from a hidden archived bot is searchable before inventory answer
     /\d/,
   );
   await expect(bots.getByTestId("task-panel-bots-search-empty")).toHaveCount(0);
+});
+
+test.describe("selected phone row", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  for (const scenario of [
+    "offline",
+    "failed",
+    "queued then failed",
+    "queued then connected",
+  ]) {
+    test(scenario, async ({ page }) => {
+      await page.clock.install();
+      await page.goto(
+        fixture("task-column") + "?hold&recovery&strip&title=Coastal+landmarks",
+      );
+      await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+      await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
+      const tab = page.getByRole("tab", {
+        name: /Coastal landmarks/,
+        selected: true,
+      });
+      const toggle = page.getByTestId("task-row-panel-toggle");
+      const retry = page
+        .getByTestId("epic-repoint-failure")
+        .getByText("Retry", { exact: true });
+      const drawer = page.getByTestId("mobile-task-panel-drawer");
+      await expect(tab).toBeVisible();
+      await expect(toggle).toBeVisible();
+      if (scenario.startsWith("queued")) await toggle.tap();
+      if (scenario !== "queued then connected") {
+        if (scenario === "offline")
+          await page.evaluate(() => window.__taskColumnProbe?.offline());
+        else await page.clock.fastForward(15_000);
+        await expect(retry).toBeVisible();
+        await nextFrames(page, 5);
+        if (scenario === "failed" || scenario === "offline") {
+          if (scenario === "offline") await shot(page, "offline-row");
+          await expect.soft(toggle).toHaveCount(0, { timeout: 500 });
+          await tab.tap();
+          await expect(tab).toBeVisible();
+          await expect(tab).toHaveAccessibleDescription(
+            /Couldn.t load this task/,
+            { timeout: 500 },
+          );
+        }
+        await expect(drawer).toHaveCount(0);
+        await expect(retry).toBeVisible();
+        if (scenario === "offline") return;
+        await retry.tap();
+        await expect(retry).toHaveCount(0);
+      }
+      await page.evaluate(() => {
+        window.__taskColumnProbe?.openSession();
+        window.__taskColumnProbe?.answerBots("rows");
+        window.__taskColumnProbe?.answerSnapshot(true);
+      });
+      await nextFrames(page, 6);
+      if (scenario !== "queued then connected") {
+        await expect(drawer).toHaveCount(0, { timeout: 500 });
+        await toggle.tap();
+      }
+      await expect(
+        drawer.getByText("Release helper", { exact: true }),
+      ).toBeVisible();
+      const search = drawer.getByTestId("task-panel-bots-search-input");
+      await search.tap();
+      await search.fill("Release helper");
+      await expect(
+        drawer.getByTestId("task-panel-bots-search-result"),
+      ).toContainText("Release helper");
+    });
+  }
 });

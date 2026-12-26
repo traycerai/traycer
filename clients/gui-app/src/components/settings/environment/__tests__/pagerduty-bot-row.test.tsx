@@ -1,3 +1,4 @@
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import "../../../../../__tests__/test-browser-apis";
 import {
   createMemoryHistory,
@@ -14,7 +15,6 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import type {
@@ -343,7 +343,7 @@ function answered(report: PagerDutyTestReport): EnvironmentTransportAnswer {
 
 /** Opens the list of a row's bots and returns the one bot's line. */
 async function openBot(connector: string): Promise<HTMLElement> {
-  await userEvent.click(
+  await setupConnectorUser().click(
     await screen.findByRole("button", { name: /^1 bot$/u }),
   );
   const title = await within(connectorNamed(connector)).findByText(BOT.title);
@@ -354,7 +354,7 @@ async function openBot(connector: string): Promise<HTMLElement> {
 
 /** Opens "Add to a bot" and returns the one bot in it. */
 async function botToPick(row: "option" | "menuitem"): Promise<HTMLElement> {
-  await userEvent.click(
+  await setupConnectorUser().click(
     await screen.findByRole("button", { name: "Add to a bot" }),
   );
   return screen.findByRole(row, { name: /Build bot/u });
@@ -362,7 +362,7 @@ async function botToPick(row: "option" | "menuitem"): Promise<HTMLElement> {
 
 /** Picks the one bot in PagerDuty's "Add to a bot". */
 async function addToBot(): Promise<void> {
-  await userEvent.click(await botToPick("option"));
+  await setupConnectorUser().click(await botToPick("option"));
 }
 
 afterEach(() => {
@@ -461,7 +461,7 @@ describe("what a bot received from PagerDuty", () => {
       null,
     );
     const bot = await openBot("PagerDuty");
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(bot).getByRole("button", { name: `Last incident ${clock(AT)}` }),
     );
     const list = await screen.findByRole("dialog", {
@@ -481,7 +481,7 @@ describe("what a bot received from PagerDuty", () => {
     const first = `${clock(new Date(now).toISOString())}Checkout is failingHigh · checkout-api`;
     expect(rows()).toEqual([first]);
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(list).getByRole("button", { name: "Show older" }),
     );
 
@@ -585,7 +585,7 @@ describe("what a bot received from PagerDuty", () => {
       null,
     );
     const bot = await openBot("PagerDuty");
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(bot).getByRole("button", { name: `Last incident ${clock(AT)}` }),
     );
     const list = await screen.findByRole("dialog", {
@@ -608,7 +608,7 @@ describe("what a bot received from PagerDuty", () => {
     });
     const { list } = await openReceived(pages);
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(list).getByRole("button", { name: /Checkout is failing/u }),
     );
 
@@ -722,7 +722,7 @@ describe("a paused PagerDuty bot", () => {
     const read = Promise.withResolvers<void>();
     cloud.held = read.promise;
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(bot).getByRole("button", { name: "Resume Build bot" }),
     );
 
@@ -761,7 +761,7 @@ describe("a paused PagerDuty bot", () => {
       name: "Resume Build bot",
     });
 
-    await userEvent.click(resume);
+    await setupConnectorUser().click(resume);
 
     expect(
       await within(bot).findByText("Couldn't resume. Try again."),
@@ -769,7 +769,7 @@ describe("a paused PagerDuty bot", () => {
     expect(within(bot).queryByText("Paused")).toBeNull();
 
     cloud.refuseResume = [];
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(bot).getByRole("button", { name: "Resume Build bot" }),
     );
 
@@ -790,7 +790,7 @@ describe("a paused PagerDuty bot", () => {
     const bot = await openBot("PagerDuty");
     const reads = server.sent("usage.list").length;
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(bot).getByRole("button", { name: "Resume Build bot" }),
     );
 
@@ -856,10 +856,10 @@ describe("a paused PagerDuty bot", () => {
     await draw({ bots: [PAUSED] }, null);
     await screen.findByRole("button", { name: "1 bot" });
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       screen.getByRole("button", { name: "More for PagerDuty" }),
     );
-    await userEvent.click(
+    await setupConnectorUser().click(
       await screen.findByRole("menuitem", { name: "Disconnect" }),
     );
 
@@ -961,9 +961,9 @@ describe("PagerDuty's test, before a bot's first incident", () => {
     );
     const again = within(bot).getByRole("button", { name: "Try again" });
 
-    await userEvent.click(again);
+    await setupConnectorUser().click(again);
     await waitFor(() => expect(again.hasAttribute("disabled")).toBe(true));
-    await userEvent.click(again);
+    await setupConnectorUser().click(again);
     current = report({ testAskedAt: ago(0) });
     await act(async () => {
       answer.resolve(answered(current));
@@ -1008,7 +1008,7 @@ describe("PagerDuty's test, before a bot's first incident", () => {
       text: JSON.stringify({ code: "connector_unavailable" }),
     }));
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(bot).getByRole("button", { name: "Try again" }),
     );
 
@@ -1024,7 +1024,7 @@ describe("PagerDuty's test, before a bot's first incident", () => {
       current = report({ testAskedAt: ago(0) });
       return answered(current);
     });
-    await userEvent.click(again);
+    await setupConnectorUser().click(again);
 
     await waitFor(() =>
       expect(
@@ -1075,7 +1075,7 @@ describe("adding PagerDuty to a bot", () => {
       },
     });
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       screen.getByRole("button", { name: "Try an incident" }),
     );
 
@@ -1096,7 +1096,7 @@ describe("adding PagerDuty to a bot", () => {
     const [created] = server.sent("bindings.create");
     if (created.op !== "bindings.create") throw new Error("Nothing added.");
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       screen.getByRole("button", { name: "Edit Build bot" }),
     );
 
@@ -1115,7 +1115,9 @@ describe("adding PagerDuty to a bot", () => {
     const [created] = server.sent("bindings.create");
     if (created.op !== "bindings.create") throw new Error("Nothing added.");
 
-    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Undo" }),
+    );
 
     await waitFor(() => expect(screen.queryByText(BOT.title)).toBeNull());
     expect(server.sent("bindings.remove")).toEqual([
@@ -1132,7 +1134,9 @@ describe("adding PagerDuty to a bot", () => {
       { bots: [listening({ botChatId: "chat-b", title: "Deploy bot" })] },
       null,
     );
-    await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "1 bot" }),
+    );
     await addToBot();
     await screen.findByText("Added");
     const row = connectorNamed("PagerDuty");
@@ -1140,7 +1144,9 @@ describe("adding PagerDuty to a bot", () => {
     const read = Promise.withResolvers<void>();
     cloud.held = read.promise;
 
-    await userEvent.click(within(row).getByRole("button", { name: "Undo" }));
+    await setupConnectorUser().click(
+      within(row).getByRole("button", { name: "Undo" }),
+    );
 
     await waitFor(() =>
       expect(server.sent("usage.list").length).toBeGreaterThan(reads),
@@ -1175,7 +1181,9 @@ describe("adding PagerDuty to a bot", () => {
     const read = Promise.withResolvers<void>();
     cloud.held = read.promise;
 
-    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Undo" }),
+    );
 
     await waitFor(() =>
       expect(server.sent("usage.list").length).toBeGreaterThan(reads),
@@ -1273,7 +1281,7 @@ describe("adding PagerDuty to a bot", () => {
   it("opens the triggers when Sentry is added to a bot", async () => {
     const { server } = await draw({ provider: "sentry" }, null);
 
-    await userEvent.click(await botToPick("menuitem"));
+    await setupConnectorUser().click(await botToPick("menuitem"));
 
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       botChatId: BOT.botChatId,
@@ -1308,7 +1316,7 @@ describe("adding PagerDuty to a bot", () => {
       ),
     ).toBe(true);
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(bot).getByRole("button", { name: "Edit Build bot" }),
     );
 

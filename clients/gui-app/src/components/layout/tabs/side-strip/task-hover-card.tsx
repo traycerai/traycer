@@ -1,3 +1,4 @@
+import { useTaskDrawerUnavailable } from "./use-task-drawer-unavailable";
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import {
   ChevronRight,
@@ -440,7 +441,8 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   ).length;
   const addBot = useAddBotAction(task.id);
   const assistantTask = useIsAssistantTask(task.id);
-  const botsReachable = useTaskPanelViewReachable("bots");
+  const drawerUnavailable = useTaskDrawerUnavailable(task.id, task.tabId);
+  const botsReachable = useTaskPanelViewReachable("bots") && !drawerUnavailable;
   const openPanel = (): void => {
     task.onOpen();
     showTaskPanel(task.id, "bots", null);

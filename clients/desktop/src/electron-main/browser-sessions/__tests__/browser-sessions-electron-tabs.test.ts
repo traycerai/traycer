@@ -1571,19 +1571,17 @@ describe("createElectronTabs", () => {
     expect(unaimed()).toBeNull();
   });
 
-  it("preflights native pictures against the live capture and one stamped input", async () => {
+  it("consumes a touch stamp once and refuses legacy typing pictures without capture", async () => {
     const recorder = createTabRecorder();
     const dispatched: BrowserViewElectronTabCdpDispatch[] = [];
     const preflights: Array<[string, string]> = [];
     let touchMatches = true;
-    let typingFieldMatches = true;
     const h = setupWithNativeCapture(
       {
         ...recorder.port,
         checkNativePicture: async (capability, proof) => {
           preflights.push([capability.registrationId, proof.kind]);
-          return () =>
-            proof.kind === "touch" ? touchMatches : typingFieldMatches;
+          return () => touchMatches;
         },
         dispatchElectronTabCdp: (input) => {
           dispatched.push(input);
@@ -1706,7 +1704,7 @@ describe("createElectronTabs", () => {
         kind: "nativePictureResult",
         hasBinaryPayload: false,
         requestId: "picture-typing",
-        matched: true,
+        matched: false,
       }),
     );
     const nativeKey: CdpRequestFrame["command"] = {
@@ -1726,8 +1724,7 @@ describe("createElectronTabs", () => {
     };
     send("typing", "picture-typing", nativeKey);
     await vi.waitFor(() => expect(dispatched).toHaveLength(3));
-    expect(dispatched[2]?.refusal()).toBeNull();
-    typingFieldMatches = false;
+    expect(preflights).toEqual([["registration-1", "touch"]]);
     expect(dispatched[2]?.refusal()).toBe(
       NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
     );

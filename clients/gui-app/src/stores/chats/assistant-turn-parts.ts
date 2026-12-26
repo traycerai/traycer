@@ -235,7 +235,11 @@ export function assistantTurnPartSegments(
   part: TranscriptRowPart | null,
 ): ReadonlyArray<MessageSegment> {
   if (part === null) return segments;
-  const { from, to } = assistantTurnPartPlan(segments).ranges[part.index];
+  const { ranges } = assistantTurnPartPlan(segments);
+  // A missing part contributes no marks or fold ownership. Returning the
+  // whole turn here would count replies already drawn by its other parts.
+  if (!Object.hasOwn(ranges, part.index)) return [];
+  const { from, to } = ranges[part.index];
   return segments.slice(from, to);
 }
 

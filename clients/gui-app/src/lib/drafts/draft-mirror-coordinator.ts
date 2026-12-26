@@ -1,3 +1,4 @@
+import { waitForDraftWord } from "@/components/chat/composer/composer-composition";
 import type { DraftTarget } from "@traycer/protocol/persistence/draft/schemas";
 import type { DraftDeleteSelection } from "./checked-draft-delete";
 import {
@@ -159,6 +160,7 @@ import {
   pendingSubmittedDraftDeleteHostId,
   submittedDraftReceiptsForHost,
   readComposerDraftSnapshot,
+  reconcileComposerDraft,
   renumberComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
@@ -717,6 +719,8 @@ export function bindComposerDraftHost(
   hostId: string,
 ): void {
   composerHostByDraftKey.set(chatDraftKey(address), hostId);
+  const { draftId } = readComposerDraftSnapshot(address);
+  if (draftId !== null) sessions.get(hostId)?.session.composerOpened(draftId);
 }
 
 /**
@@ -849,7 +853,72 @@ function collectHeldDraftIds(): ReadonlySet<string> {
   return ids;
 }
 
+// A keyboard may still be choosing the first character. The store is
+// clean until it commits, but applying a frame now would erase that word.
+function composingDraft(draftId: string): boolean {
+  const address = findComposerDraftAddressByDraftId(draftId);
+  if (!address) return false;
+  return waitForDraftWord(address, () => {
+    const hostId = composerBoundHostId(address);
+    if (hostId && !composerDraftIsDirty(draftId))
+      void sessions.get(hostId)?.session.refresh();
+  });
+}
+
 const sink: DraftMirrorSink = {
+  async reconcileComposer(
+    draftId,
+    document,
+    hostId,
+    { stillCurrent, settled },
+  ) {
+    const address = findComposerDraftAddressByDraftId(draftId);
+    if (!address) return "rejected";
+    // Closing the chat is temporary. Rebinding asks the session to retry
+    // this exact candidate, including a tombstone for a sent message.
+    if (composerBoundHostId(address) !== hostId) return;
+    if (
+      document &&
+      (document.kind !== "chat-composer" ||
+        document.ownerHostId !== hostId ||
+        document.origin !== "own" ||
+        document.target.chatId !== address.chatId ||
+        document.target.epicId !== address.epicId ||
+        predatesComposerDelete(document))
+    )
+      return "rejected";
+    const install = () => {
+      if (stillCurrent() && composerBoundHostId(address) === hostId)
+        reconcileComposerDraft(address, draftId, document);
+    };
+    const holder = document && holdDocumentBlobs(document);
+    const release = () => {
+      if (holder !== null) releasePendingIngestImageHashes(holder);
+      // Finishing a refresh need not wait for a keyboard, but only now
+      // can the session decide whether a newer revision needs another pass.
+      settled();
+    };
+    let deferred = false;
+    try {
+      if (
+        document &&
+        (await prefetchDocumentBlobs(document, 0, stillCurrent)) !== "continue"
+      )
+        return;
+      // Until the keyboard finishes, the draft itself does not yet own
+      // these bytes. Hand the hold to the callback that installs the edit.
+      deferred = waitForDraftWord(address, () => {
+        try {
+          install();
+        } finally {
+          release();
+        }
+      });
+      if (!deferred) install();
+    } finally {
+      if (!deferred) release();
+    }
+  },
   heldDraftIds() {
     return collectHeldDraftIds();
   },
@@ -865,6 +934,7 @@ const sink: DraftMirrorSink = {
     return (
       landingDraftIsDirty(draftId) ||
       composerDraftIsDirty(draftId) ||
+      composingDraft(draftId) ||
       interviewDraftIsDirty(draftId) ||
       newChatDraftIsDirty(draftId)
     );
@@ -2147,6 +2217,13 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
       notOpenHere: boundTo === undefined,
+      composerGeneration: () => {
+        const live = readComposerDraftSnapshot(address);
+        return live.draftId === draft.draftId &&
+          live.generation > live.syncedGeneration
+          ? live.generation
+          : null;
+      },
       write: composerDraftWrite({
         draftId: draft.draftId,
         kind: "chat-composer",
@@ -2555,7 +2632,11 @@ export interface AcquireDraftMirrorArgs {
 
 /** The one way to save a draft for computer `owner.hostId` in its place. */
 export function upsertMirroredDraft(
-  owner: { readonly hostId: string; readonly place: DraftPlace },
+  owner: {
+    readonly hostId: string;
+    readonly place: DraftPlace;
+    readonly checkedStoreId?: string | null;
+  },
   draft: DraftWrite,
   signal: AbortSignal,
   supersedesRevision: number | null,
@@ -2589,7 +2670,11 @@ export function upsertMirroredDraft(
   }
   const sent = owner.place.save(
     draft,
-    { signal, dispatchSignal },
+    {
+      signal,
+      dispatchSignal,
+      ...(owner.checkedStoreId ? { checkedStoreId: owner.checkedStoreId } : {}),
+    },
     supersedesRevision,
   );
   if (dispatchSignal !== signal)
@@ -2650,9 +2735,9 @@ function buildDraftMirrorSession(
         const request = listCloudDrafts(hostId, held);
         return request !== null && inCloud ? listed(request) : request;
       },
-      upsert: (draft, signal, supersedesRevision) =>
+      upsert: (draft, signal, supersedesRevision, checkedStoreId) =>
         upsertMirroredDraft(
-          { hostId, place },
+          { hostId, place, checkedStoreId },
           draft,
           signal,
           supersedesRevision,

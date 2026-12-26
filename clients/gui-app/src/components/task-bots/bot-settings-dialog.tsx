@@ -83,6 +83,7 @@ import {
   PortalConcealmentProvider,
   usePortalConcealed,
 } from "@/components/ui/portal-concealment-context";
+import { EnvironmentListRecoveryContext } from "@/hooks/environment/use-environment-list-query";
 import { BotWindowPlaceContext } from "@/components/task-bots/bot-window-place";
 import {
   ConnectorTrip,
@@ -592,6 +593,7 @@ interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
   readonly discord: UseQueryResult<DiscordRead>;
+  readonly mayChangeTriggers: boolean;
   readonly triggers: BotTriggersController;
   /** Written at once, or by a Save of their own: never by the window's. */
   readonly webhooks: BotWebhooksForm;
@@ -854,6 +856,7 @@ function ConnectorSections(props: {
     props.connectors;
   const { visit, connect, tab, rows } = props;
   const visitAllowed = channels.editsBot;
+  const concealed = usePortalConcealed();
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);
@@ -881,40 +884,47 @@ function ConnectorSections(props: {
         forceMount
         className="min-w-0 data-[state=inactive]:hidden"
       >
-        {/* A trigger names who made it, on a team's task one of its members. */}
-        <HostTeamPeopleProvider hostId={props.hostId}>
-          <BotTriggersSection
-            {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
-            controller={{
-              ...triggers,
-              saving: props.busy,
-              canEdit: triggers.canEdit && !props.busy,
-            }}
-            webhooks={webhooks}
-            onLeave={props.leaveFor}
-            hostId={props.hostId}
-            bot={channels.bot}
-            sandboxRemoved={sandboxRemoved}
-            noRight={!mentions.canEdit}
-            rightUnread={mentions.canEditUnread}
-            shown={tab === "triggers"}
-            projectOff={({ provider, scopeKey }) =>
-              provider === "gitlab" &&
-              isGitlabPlaceOff(rows.gitlab.answer?.connection ?? null, scopeKey)
-            }
-            startScope={(provider) =>
-              provider === "gitlab"
-                ? gitlabStartScope(rows.gitlab.answer?.bot ?? null)
-                : null
-            }
-            onConnectors={(provider) =>
-              connect(provider, () =>
-                triggers.setAdding({ provider, installKey: null }),
-              )
-            }
-            onReconnect={(provider) => connect(provider, () => undefined)}
-          />
-        </HostTeamPeopleProvider>
+        <EnvironmentListRecoveryContext
+          value={!concealed && tab === "triggers"}
+        >
+          {/* A trigger names who made it, on a team's task one of its members. */}
+          <HostTeamPeopleProvider hostId={props.hostId}>
+            <BotTriggersSection
+              {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
+              controller={{
+                ...triggers,
+                saving: props.busy,
+                canEdit: triggers.canEdit && !props.busy,
+              }}
+              webhooks={webhooks}
+              onLeave={props.leaveFor}
+              hostId={props.hostId}
+              bot={channels.bot}
+              sandboxRemoved={sandboxRemoved}
+              noRight={!props.connectors.mayChangeTriggers}
+              rightUnread={mentions.canEditUnread}
+              shown={tab === "triggers"}
+              projectOff={({ provider, scopeKey }) =>
+                provider === "gitlab" &&
+                isGitlabPlaceOff(
+                  rows.gitlab.answer?.connection ?? null,
+                  scopeKey,
+                )
+              }
+              startScope={(provider) =>
+                provider === "gitlab"
+                  ? gitlabStartScope(rows.gitlab.answer?.bot ?? null)
+                  : null
+              }
+              onConnectors={(provider) =>
+                connect(provider, () =>
+                  triggers.setAdding({ provider, installKey: null }),
+                )
+              }
+              onReconnect={(provider) => connect(provider, () => undefined)}
+            />
+          </HostTeamPeopleProvider>
+        </EnvironmentListRecoveryContext>
       </TabsContent>
       {rows.github.windows}
       <WebhookDiscardQuestion form={webhooks} />
@@ -975,19 +985,22 @@ function BotSettingsFormWithConnectors(
     removalsOnly: sandboxRemoved,
   });
   const discord = useBotDiscordQuery(bot);
+  // Both lists report the same write permission. Either can answer first.
+  const mayChangeTriggers =
+    mentions.canEdit && channels.channels.data?.mayChange !== false;
   const triggers = useBotTriggers({
     bot,
     services: [],
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
-    canEdit: canEdit && mentions.canEdit,
+    canEdit: canEdit && mayChangeTriggers,
     removalsOnly: sandboxRemoved,
   });
   const choosing = useLiveFlag(triggers.adding === "choose");
   const webhooks = useBotWebhooksForm({
     bot,
     hostId: props.hostId,
-    canEdit: canEdit && mentions.canEdit,
+    canEdit: canEdit && mayChangeTriggers,
     canEditUnread: mentions.canEditUnread,
     removalsOnly: sandboxRemoved,
     opening: webhook,
@@ -1003,6 +1016,7 @@ function BotSettingsFormWithConnectors(
       connectors={{
         channels,
         discord,
+        mayChangeTriggers,
         triggers,
         webhooks,
         mentions,
@@ -2092,22 +2106,26 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
         {connectors === null ? (
           surface(null)
         ) : (
-          <ConnectorsKept
-            hostId={props.hostId}
-            name={chat.title}
-            tab={tab}
-            busy={busy}
-            connectors={connectors}
-            triggersOn={props.triggersOn}
-            connect={connect}
-            onLeave={requestClose}
-            onRename={() => {
-              nameWanted.current = true;
-              showTab("profile");
-            }}
+          <EnvironmentListRecoveryContext
+            value={!concealed && !trip.aside && tab === "channels"}
           >
-            {surface}
-          </ConnectorsKept>
+            <ConnectorsKept
+              hostId={props.hostId}
+              name={chat.title}
+              tab={tab}
+              busy={busy}
+              connectors={connectors}
+              triggersOn={props.triggersOn}
+              connect={connect}
+              onLeave={requestClose}
+              onRename={() => {
+                nameWanted.current = true;
+                showTab("profile");
+              }}
+            >
+              {surface}
+            </ConnectorsKept>
+          </EnvironmentListRecoveryContext>
         )}
       </PortalConcealmentProvider>
       <TripUnderWay

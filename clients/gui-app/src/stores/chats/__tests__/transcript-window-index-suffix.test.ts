@@ -392,6 +392,76 @@ function exerciseRead(
 }
 
 describe("applying a snapshot's index suffix", () => {
+  it("reuses a surviving row object when a suffix insertion moves it past the old tail", () => {
+    const before: View = {
+      focused: false,
+      epoch: 1,
+      indexRevision: 1,
+      list: [
+        {
+          rowId: "A",
+          createdAt: 1,
+          role: "user",
+          byteLength: 32,
+          bodyDigest: "a",
+        },
+        {
+          rowId: "B",
+          createdAt: 2,
+          role: "user",
+          byteLength: 32,
+          bodyDigest: "b",
+        },
+      ],
+    };
+    const initial = rebuild(emptyTranscriptWindow(), before, 0);
+    const priorB = initial.skeleton[1];
+    if (priorB === undefined) throw new Error("expected B in the prior index");
+    const after: View = {
+      focused: false,
+      epoch: 2,
+      indexRevision: 2,
+      list: [
+        before.list[0],
+        {
+          rowId: "X",
+          createdAt: 3,
+          role: "user",
+          byteLength: 32,
+          bodyDigest: "x",
+        },
+        { ...priorB },
+      ],
+    };
+
+    const moved = snapshot(initial, after, 2, {
+      base: { epoch: 1, indexRevision: 1 },
+      indexRevision: 2,
+      fromOrdinal: 1,
+      entries: after.list.slice(1),
+    });
+
+    expect(moved.skeleton.map((entry) => entry?.rowId)).toEqual([
+      "A",
+      "X",
+      "B",
+    ]);
+    expect(moved.skeleton[2]).toBe(priorB);
+
+    const primed = snapshot(initial, after, null, {
+      base: null,
+      indexRevision: 2,
+      fromOrdinal: 1,
+      entries: after.list.slice(1),
+    });
+    expect(primed.carriedSkeleton.map((entry) => entry?.rowId)).toEqual([
+      "A",
+      "X",
+      "B",
+    ]);
+    expect(primed.carriedSkeleton[2]).toBe(priorB);
+  });
+
   it.each([1, 2, 3, 4, 5, 6])(
     "matches a fresh subscription after random history (seed %i)",
     (seed) => {

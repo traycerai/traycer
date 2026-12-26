@@ -748,6 +748,36 @@ test("switching views before the answer keeps the opening receipt", async ({
   ).toHaveCount(1);
 });
 
+for (const view of ["detailed", "bots"]) {
+  test(`a split reply keeps its unread count and destination in Detailed from ${view}`, async ({
+    page,
+  }) => {
+    // Two work paragraphs split each Detailed reply. Only the send remains
+    // in Focused. Hold the exact count while Detailed counts loaded replies.
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&exactUnread=1&holdUnread=1&botSends=500&botWork=2&botSendLines=3&unseenSends=450&tailBytes=22000`,
+    );
+    await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+    await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+    if (view === "bots") {
+      await page.evaluate(() => window.__burstProbe.setView("detailed"));
+    }
+    await expect(
+      page.locator('[data-row-key^="assistant:turn-bot-send-499#"]').first(),
+    ).toBeAttached();
+    await expectChipCountsLoaded(page, { first: 50, last: 499 });
+    await page.evaluate(() => window.__unreadProbe.answer(0));
+    await expect(chip(page)).toHaveText("450 new");
+    await chip(page).click();
+    await expectLandedOnNewLine(page);
+    await expect(
+      page.locator(
+        '[data-row-key^="assistant:turn-bot-send-50#"] [data-unread-divider]',
+      ),
+    ).toHaveCount(1);
+  });
+}
+
 test("reader motion cancels a press while the first unread row is loading", async ({
   page,
 }) => {

@@ -298,7 +298,9 @@ export function DetailedUnreadReport(props: {
         continue;
       }
       const model = byId.get(row.model.id);
-      if (model) projected.push({ ...row, model });
+      // Detailed parts index the original segments. Count the whole Focused
+      // turn once at its first loaded Detailed key, even if that is a later part.
+      if (model) projected.push({ ...row, model, part: null });
     }
     return courierThreadMarks(projected, {
       now: unseen.upTo,

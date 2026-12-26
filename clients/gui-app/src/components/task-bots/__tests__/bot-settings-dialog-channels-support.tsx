@@ -1,3 +1,4 @@
+import { withRouter } from "@/__tests__/connector-router";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -393,8 +394,9 @@ export function openWindowWith(
   warmTask(ownerId);
   act(open);
   render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
-    wrapper: (props: { readonly children: ReactNode }) =>
-      withProviders(server, props.children),
+    wrapper: withRouter({
+      Wrapper: ({ children }) => withProviders(server, children),
+    }),
   });
 }
 

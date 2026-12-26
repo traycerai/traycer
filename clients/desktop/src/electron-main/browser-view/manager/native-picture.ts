@@ -7,9 +7,9 @@ import {
 import type { NativeImage } from "electron";
 import type { BrowserViewCapturedImage } from "../browser-view-port";
 
-export type NativePictureCheck = Extract<
-  BrowserSessionsServerFrame,
-  { kind: "checkNativePicture" }
+export type NativeTouchProof = Extract<
+  Extract<BrowserSessionsServerFrame, { kind: "checkNativePicture" }>["proof"],
+  { kind: "touch" }
 >;
 
 // Only canvas JPEGs of the two negotiated sizes are decoded. Check the
@@ -74,23 +74,16 @@ function rgba(
 }
 
 export async function compareNativePicture(
-  proof: NativePictureCheck["proof"],
+  proof: NativeTouchProof,
   capture: () => Promise<BrowserViewCapturedImage>,
   signal: AbortSignal,
 ): Promise<boolean> {
-  const bytes = Buffer.from(
-    proof.kind === "touch" ? proof.bytes : proof.miniature,
-    "base64",
-  );
+  const bytes = Buffer.from(proof.bytes, "base64");
   if (bytes.length > 40000) return false;
-  const split = proof.kind === "touch" ? proof.stripBytes : 0;
+  const split = proof.stripBytes;
   const mini = bytes.subarray(split);
   const strip = bytes.subarray(0, split);
-  if (
-    !sized(mini, 50, 86) ||
-    (proof.kind === "touch" && !sized(strip, 400, 200))
-  )
-    return false;
+  if (!sized(mini, 50, 86) || !sized(strip, 400, 200)) return false;
   const { nativeImage } = await import("electron");
   if (signal.aborted) return false;
   const ended = Promise.withResolvers<null>();
@@ -105,18 +98,10 @@ export async function compareNativePicture(
     image.resize({ width: 50, height: 86, quality: "best" }),
     50,
     86,
-    proof.kind === "touch",
+    true,
   );
   const sample = rgba(nativeImage.createFromBuffer(mini), 50, 86, false);
   if (!sample || !current) return false;
-  if (proof.kind === "typing") {
-    let delta = 0;
-    for (let i = 0; i < current.length; i += 4) {
-      for (let c = 0; c < 3; c++)
-        delta += Math.abs(current[i + c] - sample[i + c]);
-    }
-    return delta <= 19 * 3 * 50 * 86;
-  }
   if (!matchesMiniature(sample, current)) return false;
   const cut = browserTouchStrip(proof.y, proof.displayHeight);
   const { width, height } = image.getSize();
