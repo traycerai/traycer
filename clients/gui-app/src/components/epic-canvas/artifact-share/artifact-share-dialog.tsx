@@ -1,6 +1,8 @@
-import type { ReactNode } from "react";
-import { epicShareRefusalFromErrorCode } from "@traycer/protocol/host/epic/share-refusal";
-import type { GetArtifactShareResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { useState, type ReactNode } from "react";
+import type {
+  GetArtifactShareResponse,
+  UpdateArtifactShareResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -11,13 +13,21 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useEpicArtifactShareQuery } from "@/hooks/epic/use-epic-artifact-share-query";
-import { shareRefusalMessage } from "@/lib/host-error-toast";
-import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import {
-  authorizesCloudCapability,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
+  useArtifactShareAccess,
+  useEpicArtifactShareQuery,
+  type ArtifactShareAccess,
+} from "@/hooks/epic/use-epic-artifact-share-query";
+import {
+  useArtifactShareChanging,
+  useEpicUpdateArtifactShare,
+  type ArtifactShareChange,
+  type ArtifactShareTarget,
+} from "@/hooks/epic/use-epic-update-artifact-share-mutation";
+import {
+  ARTIFACT_SHARE_REFUSALS,
+  artifactShareReadFailure,
+} from "@/lib/artifacts/artifact-share-copy";
 import { PersonalArtifactShareControls } from "./personal-artifact-share-controls";
 import { CopyShareLinkButton } from "./copy-share-link-button";
 
@@ -61,107 +71,150 @@ export function ArtifactShareDialog(props: ArtifactShareDialogProps) {
   );
 }
 
-function ArtifactShareBody(props: {
-  readonly epicId: string;
-  readonly artifactId: string;
-}): ReactNode {
-  const { epicId, artifactId } = props;
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
+function ArtifactShareBody(props: ArtifactShareTarget): ReactNode {
+  const { answered, current, changing, pending, change, ...read } =
+    useOpenedArtifactShare(props);
+  return (
+    <>
+      {current === undefined ? <NoShareYet {...read} /> : null}
+      {answered?.audience === "personal" ? (
+        // Kept while the sharing is in doubt, for the invites typed into it.
+        <div hidden={current === undefined} className="flex flex-col gap-4">
+          <PersonalArtifactShareControls
+            epicId={props.epicId}
+            share={answered}
+            locked={current === undefined || changing}
+            pending={pending}
+            onChange={change}
+          />
+        </div>
+      ) : null}
+      {current?.audience === "team" ? (
+        <div className="flex flex-col items-start gap-3">
+          <ShareNote>Only members of this team can open it.</ShareNote>
+          <CopyShareLinkButton url={current.url} disabled={false} />
+        </div>
+      ) : null}
+      {current?.audience === "none" ? (
+        <ShareNote>{ARTIFACT_SHARE_REFUSALS[current.reason]}</ShareNote>
+      ) : null}
+    </>
   );
-  // An answer already held shows at once and is always asked again.
-  const { data, error, isFetching, refetch } = useEpicArtifactShareQuery({
-    epicId,
-    artifactId,
-    enabled: true,
-    staleTime: 0,
-  });
-  if (!cloudAuthorized)
+}
+
+interface ArtifactShareRead {
+  readonly access: ArtifactShareAccess;
+  readonly error: HostRpcError | null;
+  readonly reading: boolean;
+  readonly onRetry: () => void;
+}
+
+interface OpenedArtifactShare extends ArtifactShareRead {
+  /** The last answer since the dialog opened. */
+  readonly answered: GetArtifactShareResponse | undefined;
+  /**
+   * `answered`, while nothing puts it in doubt. A failed read does, and so do
+   * lost access and a change still on its way from an earlier opening: a link
+   * in the answer can be dead by now, or a live one missing from it.
+   */
+  readonly current: GetArtifactShareResponse | undefined;
+  readonly changing: boolean;
+  /** The change this dialog waits for. */
+  readonly pending: ArtifactShareChange | null;
+  /** Answers `null` where the change failed, which the person has been told. */
+  readonly change: (
+    change: ArtifactShareChange,
+  ) => Promise<UpdateArtifactShareResponse | null>;
+}
+
+function useOpenedArtifactShare(
+  target: ArtifactShareTarget,
+): OpenedArtifactShare {
+  const { epicId, artifactId } = target;
+  const access = useArtifactShareAccess();
+  const { data, error, fetchStatus, isFetchedAfterMount, refetch } =
+    useEpicArtifactShareQuery({
+      epicId,
+      artifactId,
+      enabled: true,
+      staleTime: 0,
+    });
+  const reading = fetchStatus !== "idle";
+  // Access that comes back reads again; the answer is an old one until then.
+  const [lapsed, setLapsed] = useState(false);
+  if (access !== "open" && !lapsed) setLapsed(true);
+  if (access === "open" && lapsed && !reading) setLapsed(false);
+  const update = useEpicUpdateArtifactShare({ epicId, artifactId });
+  const changing = useArtifactShareChanging({ epicId, artifactId });
+  const answered = isFetchedAfterMount ? data : undefined;
+  const inDoubt =
+    access !== "open" ||
+    lapsed ||
+    error !== null ||
+    (changing && !update.isPending);
+  return {
+    access,
+    // A change reads the sharing again as it ends, whatever the last read did.
+    error: changing ? null : error,
+    reading,
+    onRetry: () => void refetch(),
+    answered,
+    current: inDoubt ? undefined : answered,
+    changing,
+    pending: update.isPending ? update.variables : null,
+    change: async (next) => {
+      try {
+        return await update.mutateAsync(next);
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+function NoShareYet(props: ArtifactShareRead): ReactNode {
+  const { access, error, reading, onRetry } = props;
+  if (access === "signed-out")
     return (
       <ShareNote>
         Sign-in couldn&apos;t be confirmed, so sharing can&apos;t be checked.
       </ShareNote>
     );
-  if (data !== undefined && lastingHostRefusal(error) === null)
-    return <SharedWith epicId={epicId} artifactId={artifactId} share={data} />;
-  if (error !== null)
+  if (access === "unsupported")
+    return <ShareNote>Sharing isn&apos;t available right now.</ShareNote>;
+  if (error === null)
     return (
-      <div className="flex flex-col items-start gap-3">
-        <p role="alert" className="text-ui-sm text-destructive">
-          {shareReadFailure(error)}
-        </p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={isFetching}
-          onClick={() => void refetch()}
-        >
-          {isFetching ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Try again
-        </Button>
+      <div role="status" aria-label="Loading sharing" className="py-2">
+        <AgentSpinningDots
+          className={undefined}
+          testId="artifact-share-loading"
+          variant={undefined}
+        />
       </div>
     );
   return (
-    <div role="status" aria-label="Loading sharing" className="py-2">
-      <AgentSpinningDots
-        className={undefined}
-        testId="artifact-share-loading"
-        variant={undefined}
-      />
+    <div className="flex flex-col items-start gap-3">
+      <p role="alert" className="text-ui-sm text-destructive">
+        {artifactShareReadFailure(error)}
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={reading}
+        onClick={onRetry}
+      >
+        {reading ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+        Try again
+      </Button>
     </div>
   );
-}
-
-function SharedWith(props: {
-  readonly epicId: string;
-  readonly artifactId: string;
-  readonly share: GetArtifactShareResponse;
-}): ReactNode {
-  const { share } = props;
-  switch (share.audience) {
-    case "personal":
-      return (
-        <PersonalArtifactShareControls
-          epicId={props.epicId}
-          artifactId={props.artifactId}
-          share={share}
-        />
-      );
-    case "team":
-      return (
-        <div className="flex flex-col items-start gap-3">
-          <ShareNote>Only members of this team can open it.</ShareNote>
-          <CopyShareLinkButton url={share.url} />
-        </div>
-      );
-    case "none":
-      return <ShareNote>{NOTHING_TO_SHARE[share.reason]}</ShareNote>;
-  }
-}
-
-/** Reached when sharing ends while the dialog is open. */
-const NOTHING_TO_SHARE: Record<
-  Extract<GetArtifactShareResponse, { audience: "none" }>["reason"],
-  string
-> = {
-  "not-owner": "Only this task's owner can share its artifacts.",
-  "artifact-missing": "This artifact was deleted.",
-  "kind-unsupported": "This kind of artifact can't be shared.",
-};
-
-function shareReadFailure(error: HostRpcError): string {
-  const refusal = epicShareRefusalFromErrorCode(error.code);
-  if (refusal !== null) return shareRefusalMessage(refusal);
-  return lastingHostRefusal(error) === "access-refused"
-    ? "You can't share this artifact."
-    : "Couldn't load how this artifact is shared.";
 }
 
 function ShareNote(props: { readonly children: ReactNode }) {

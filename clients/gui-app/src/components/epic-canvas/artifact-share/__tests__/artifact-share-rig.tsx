@@ -3,9 +3,10 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   GetArtifactShareResponse,
-  PersonalArtifactShare,
   UpdateArtifactShareRequest,
   UpdateArtifactShareResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -23,21 +24,10 @@ export const SHARE_METHODS = [
   "epic.updateArtifactShare",
 ] as const;
 
-export function personalShare(
-  fields: Partial<PersonalArtifactShare>,
-): PersonalArtifactShare {
-  return {
-    audience: "personal",
-    publicLinkAvailable: true,
-    publicUrl: null,
-    commentingEnabled: false,
-    invites: [],
-    ...fields,
-  };
-}
-
 export interface ShareHost {
   readonly queryClient: QueryClient;
+  /** The session's own client, the one sharing is asked through. */
+  readonly client: HostClient<HostRpcRegistry>;
   /** The reads and changes the host was sent, in order. */
   readonly reads: unknown[];
   readonly updates: UpdateArtifactShareRequest[];
@@ -90,6 +80,7 @@ export function serveArtifactShare(input: {
   });
   return {
     queryClient,
+    client,
     reads,
     updates,
     Wrapper: (props) => (

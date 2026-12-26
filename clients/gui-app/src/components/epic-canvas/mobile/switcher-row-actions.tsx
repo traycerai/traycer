@@ -6,10 +6,7 @@ import {
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { ArtifactShareDialog } from "@/components/epic-canvas/artifact-share/artifact-share-dialog";
 import { useArtifactShareMenuEntry } from "@/components/epic-canvas/artifact-share/use-artifact-share-menu-entry";
-import {
-  isMarkdownArtifactKind,
-  isShareableArtifactKind,
-} from "@/lib/artifacts/node-display";
+import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useArtifactById } from "@/lib/epic-selectors";
 import { useCallback, useState, type Ref } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -95,6 +92,8 @@ interface SwitcherRowActionsProps {
   /** Content id: the node id for chats/artifacts, the session id for a PTY. */
   readonly nodeId: string;
   readonly name: string;
+  /** An artifact row's type, `null` for a chat or a terminal. */
+  readonly artifactType: string | null;
   /**
    * Set where the row's own long press opens the menu (`SwitcherRowMenuPress`):
    * the row opens it through this, and no "…" is drawn. `null` draws the "…".
@@ -251,13 +250,10 @@ function laneNestedOffer(
   return countsNestedMarkdown(descendants);
 }
 
-/** Whether a row pin's answer is of a kind `accepts`; `null` while it waits. */
-function pinnedKindIs(
-  pin: ArtifactPinView | null,
-  accepts: (kind: string) => boolean,
-): boolean | null {
+/** Whether a row pin's answer is a Markdown artifact; `null` while it waits. */
+function pinnedMarkdown(pin: ArtifactPinView | null): boolean | null {
   if (pin === null || pin.state === "pending") return null;
-  return pin.state === "live" && accepts(pin.row.artifact.kind);
+  return pin.state === "live" && isMarkdownArtifactKind(pin.row.artifact.kind);
 }
 
 interface SwitcherRowMenuItemsProps {
@@ -266,11 +262,14 @@ interface SwitcherRowMenuItemsProps {
   /** Whether the menu is open: its content stays mounted while it closes. */
   readonly open: boolean;
   readonly input: Omit<RowMenuInput, "exportable" | "exportNested">;
-  readonly onShare: () => void;
+}
+
+interface SwitcherRowEntriesProps extends SwitcherRowMenuItemsProps {
+  readonly shareEntries: ReadonlyArray<SidebarRowMenuEntry>;
 }
 
 /** The entries of a row whose export is read off the projected tree. */
-function ProjectedRowMenuItems(props: SwitcherRowMenuItemsProps) {
+function ProjectedRowMenuItems(props: SwitcherRowEntriesProps) {
   const { input, isArtifact } = props;
   const kind = useArtifactById(isArtifact ? input.nodeId : null)?.kind;
   const exportable = isArtifact && isMarkdownArtifactKind(kind);
@@ -278,20 +277,12 @@ function ProjectedRowMenuItems(props: SwitcherRowMenuItemsProps) {
     (state: OpenEpicState) =>
       exportable && hasNestedMarkdownArtifacts(state, input.nodeId),
   );
-  const shareEntries = useArtifactShareMenuEntry({
-    epicId: props.epicId,
-    artifactId: input.nodeId,
-    shareable: isArtifact && isShareableArtifactKind(kind),
-    menuOpen: props.open,
-    testIdPrefix: "switcher",
-    onShare: props.onShare,
-  });
   return (
     <SidebarDropdownMenuItems
       entries={rowMenuEntries(
         { ...input, exportable, exportNested },
         { single: true, nested: true },
-        shareEntries,
+        props.shareEntries,
       )}
     />
   );
@@ -304,7 +295,7 @@ function ProjectedRowMenuItems(props: SwitcherRowMenuItemsProps) {
  * render, so no answer the menu has moved past removes an entry.
  */
 function LaneArtifactMenuItems(
-  props: SwitcherRowMenuItemsProps & {
+  props: SwitcherRowEntriesProps & {
     readonly session: ArtifactIndexSession;
   },
 ) {
@@ -314,10 +305,7 @@ function LaneArtifactMenuItems(
     props.session,
     open ? input.nodeId : null,
   );
-  const exportable = useRemovedWhileOpen(
-    pinnedKindIs(pin, isMarkdownArtifactKind),
-    open,
-  );
+  const exportable = useRemovedWhileOpen(pinnedMarkdown(pin), open);
   const descendants = useEpicIndexSubtreeDescendants({
     session: props.session,
     client: useEpicSessionHostClient(),
@@ -328,14 +316,6 @@ function LaneArtifactMenuItems(
     laneNestedOffer(exportable, descendants),
     open,
   );
-  const shareEntries = useArtifactShareMenuEntry({
-    epicId: props.epicId,
-    artifactId: input.nodeId,
-    shareable: pinnedKindIs(pin, isShareableArtifactKind),
-    menuOpen: open,
-    testIdPrefix: "switcher",
-    onShare: props.onShare,
-  });
   return (
     <SidebarDropdownMenuItems
       entries={rowMenuEntries(
@@ -344,7 +324,7 @@ function LaneArtifactMenuItems(
           single: availability.body && confirmed,
           nested: availability.plan,
         },
-        shareEntries,
+        props.shareEntries,
       )}
     />
   );
@@ -356,12 +336,30 @@ function LaneArtifactMenuItems(
  * that menu alone. Only an artifact row asks the serving computer anything,
  * and only while the menu is open.
  */
-function SwitcherRowMenuItems(props: SwitcherRowMenuItemsProps) {
+function SwitcherRowMenuItems(
+  props: SwitcherRowMenuItemsProps & {
+    readonly artifactType: string | null;
+    readonly onShare: () => void;
+  },
+) {
+  const { artifactType, onShare, ...items } = props;
   const session = useArtifactIndexSession();
-  return session === null || !props.isArtifact ? (
-    <ProjectedRowMenuItems {...props} />
+  const shareEntries = useArtifactShareMenuEntry({
+    epicId: items.epicId,
+    artifactId: items.input.nodeId,
+    artifactType,
+    menuOpen: items.open,
+    testIdPrefix: "switcher",
+    onShare,
+  });
+  return session === null || !items.isArtifact ? (
+    <ProjectedRowMenuItems {...items} shareEntries={shareEntries} />
   ) : (
-    <LaneArtifactMenuItems {...props} session={session} />
+    <LaneArtifactMenuItems
+      {...items}
+      shareEntries={shareEntries}
+      session={session}
+    />
   );
 }
 
@@ -656,6 +654,7 @@ function SwitcherRowActionsBody(
             isArtifact={isArtifact}
             open={open}
             input={menuInput}
+            artifactType={props.artifactType}
             onShare={() => openDialog(setShareOpen)}
           />
         </DropdownMenuContent>

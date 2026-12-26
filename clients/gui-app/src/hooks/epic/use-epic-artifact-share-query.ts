@@ -13,12 +13,20 @@ import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import {
+  ARTIFACT_SHARE_REFUSALS,
+  artifactShareReadFailure,
+} from "@/lib/artifacts/artifact-share-copy";
+import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
 
-/** How long an answer decides whether sharing is offered before it is asked again. */
-const ARTIFACT_SHARE_OFFER_STALE_MS = 5 * 60_000;
+/**
+ * How old an answer can be and still decide, unasked, whether sharing is
+ * offered. An older one still decides, and is asked again when a row menu or
+ * an artifact's tile opens and when a hidden window is shown again.
+ */
+const ARTIFACT_SHARE_OFFER_STALE_MS = 60_000;
 
 function artifactShareQueryScope(
   epicId: string,
@@ -47,17 +55,28 @@ export function artifactShareQueryKey(input: {
   });
 }
 
-/** Whether the task's host can answer for and change an artifact's sharing. */
-function useArtifactShareSupported(): boolean {
+export type ArtifactShareAccess = "open" | "signed-out" | "unsupported";
+
+/**
+ * Whether sharing can be asked about at all: the sign-in is confirmed, since
+ * the answer is the account's own, and the task's host can both answer for an
+ * artifact's sharing and change it.
+ */
+export function useArtifactShareAccess(): ArtifactShareAccess {
   const hostId = useEpicSessionHostId();
   const reads = useHostSupportsMethod(hostId, "epic.getArtifactShare");
   const writes = useHostSupportsMethod(hostId, "epic.updateArtifactShare");
-  return reads && writes;
+  const cloudAuthorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  if (!cloudAuthorized) return "signed-out";
+  return reads && writes ? "open" : "unsupported";
 }
 
 /**
  * How one artifact is shared outside its task, asked of the host that serves
- * the task. The answer is the account's own, so only a confirmed sign-in asks.
+ * the task. An answer older than `staleTime` is asked again when a hidden
+ * window is shown again.
  */
 export function useEpicArtifactShareQuery(input: {
   readonly epicId: string;
@@ -67,44 +86,54 @@ export function useEpicArtifactShareQuery(input: {
 }): SingleHostQueryResult<GetArtifactShareResponse> {
   const client = useEpicSessionHostClient();
   const viewerUserId = useCloudChatViewerId();
-  const supported = useArtifactShareSupported();
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
+  const access = useArtifactShareAccess();
   return useHostQuery({
     ...artifactShareQueryScope(input.epicId, input.artifactId, viewerUserId),
     client,
     preflight: cloudVerdictPreflight("epic.getArtifactShare"),
     options: {
-      enabled: input.enabled && supported && cloudAuthorized,
+      enabled: input.enabled && access === "open",
       staleTime: input.staleTime,
+      refetchOnWindowFocus: true,
     },
   });
 }
 
+export interface ArtifactShareOffer {
+  /** `null` while no answer says either way. */
+  readonly offered: boolean | null;
+  /** Why it is not offered, where that can be told. */
+  readonly reason: string | null;
+}
+
+const NOT_OFFERED: ArtifactShareOffer = { offered: false, reason: null };
+
 /**
- * Whether the person is offered sharing for an artifact: `null` until the
- * first answer. `ask` sends the question; without it only an answer already
- * held counts. A read that failed for a passing reason still offers it, and
- * opening it says what went wrong.
+ * Whether the person is offered sharing for an artifact: only on an answer
+ * that names who it can be shared with. `ask` sends the question; without it
+ * only an answer already held counts.
  */
 export function useArtifactShareOffer(input: {
   readonly epicId: string;
   readonly artifactId: string;
   readonly ask: boolean;
-}): boolean | null {
-  const supported = useArtifactShareSupported();
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
+}): ArtifactShareOffer {
+  const access = useArtifactShareAccess();
   const { data, error } = useEpicArtifactShareQuery({
     epicId: input.epicId,
     artifactId: input.artifactId,
     enabled: input.ask,
     staleTime: ARTIFACT_SHARE_OFFER_STALE_MS,
   });
-  if (!supported || !cloudAuthorized || lastingHostRefusal(error) !== null)
-    return false;
-  if (data !== undefined) return data.audience !== "none";
-  return error === null ? null : true;
+  if (access !== "open") return NOT_OFFERED;
+  if (error !== null && lastingHostRefusal(error) !== null)
+    return { offered: false, reason: artifactShareReadFailure(error) };
+  if (data !== undefined)
+    return data.audience === "none"
+      ? { offered: false, reason: ARTIFACT_SHARE_REFUSALS[data.reason] }
+      : { offered: true, reason: null };
+  return {
+    offered: null,
+    reason: error === null ? null : artifactShareReadFailure(error),
+  };
 }

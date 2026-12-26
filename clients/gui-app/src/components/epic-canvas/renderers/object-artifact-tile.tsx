@@ -4,7 +4,7 @@ import {
 } from "../document-preview/file-comment-context";
 import { FileArtifactViewer } from "./file-artifact-viewer";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
-import { ArtifactShareButton } from "@/components/epic-canvas/artifact-share/artifact-share-button";
+import { ArtifactShareAction } from "@/components/epic-canvas/artifact-share/artifact-share-action";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -104,15 +104,43 @@ export function ObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
 }) {
+  const { node, epicId } = props;
   const indexed = useArtifactIndexDisplaySession() !== null;
-  if (indexed && props.node.type === "html")
-    return <IndexedHtmlTile node={props.node} epicId={props.epicId} />;
-  if (indexed && props.node.type === "file")
-    return <IndexedFileTile node={props.node} epicId={props.epicId} />;
-  if (indexed && props.node.type === "canvas")
-    return <IndexedCanvasTile node={props.node} epicId={props.epicId} />;
+  if (node.type === "file")
+    // Outside the viewer, which starts over with each version of the file.
+    return (
+      <ArtifactShareAction
+        epicId={epicId}
+        artifactId={node.id}
+        appearance="text"
+      >
+        {(shareButton) =>
+          indexed ? (
+            <IndexedFileTile
+              node={node}
+              epicId={epicId}
+              shareButton={shareButton}
+            />
+          ) : (
+            <ProjectedObjectArtifactTile
+              node={node}
+              epicId={epicId}
+              shareButton={shareButton}
+            />
+          )
+        }
+      </ArtifactShareAction>
+    );
+  if (indexed && node.type === "html")
+    return <IndexedHtmlTile node={node} epicId={epicId} />;
+  if (indexed && node.type === "canvas")
+    return <IndexedCanvasTile node={node} epicId={epicId} />;
   return (
-    <ProjectedObjectArtifactTile node={props.node} epicId={props.epicId} />
+    <ProjectedObjectArtifactTile
+      node={node}
+      epicId={epicId}
+      shareButton={null}
+    />
   );
 }
 
@@ -147,6 +175,7 @@ function useCanvasPlatform(): {
 function ProjectedObjectArtifactTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
@@ -220,11 +249,10 @@ function ProjectedObjectArtifactTile(props: {
           readSpan={readSpan}
           guard={null}
           toolbarControls={
-            <FileToolbarControls
-              epicId={props.epicId}
-              artifactId={artifact.id}
-              version={fileVersion}
-            />
+            <>
+              <FileArtifactVersionPicker version={fileVersion} />
+              {props.shareButton}
+            </>
           }
         />
       </FileCommentContext>
@@ -484,6 +512,7 @@ function IndexedHtmlTile(props: {
 function IndexedFileTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId } = props;
   const tabHostId = useTabHostId();
@@ -543,31 +572,13 @@ function IndexedFileTile(props: {
         readSpan={viewed.readSpan}
         guard={viewed.guard}
         toolbarControls={
-          <FileToolbarControls
-            epicId={epicId}
-            artifactId={node.id}
-            version={fileVersion}
-          />
+          <>
+            <FileArtifactVersionPicker version={fileVersion} />
+            {props.shareButton}
+          </>
         }
       />
     </FileCommentContext>
-  );
-}
-
-function FileToolbarControls(props: {
-  readonly epicId: string;
-  readonly artifactId: string;
-  readonly version: FileArtifactVersionState;
-}) {
-  return (
-    <>
-      <FileArtifactVersionPicker version={props.version} />
-      <ArtifactShareButton
-        epicId={props.epicId}
-        artifactId={props.artifactId}
-        appearance="text"
-      />
-    </>
   );
 }
 

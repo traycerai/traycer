@@ -57,10 +57,10 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
-  personalShare,
   serveArtifactShare,
   SHARE_METHODS,
 } from "@/components/epic-canvas/artifact-share/__tests__/artifact-share-rig";
+import { createArtifactShareServer } from "@/components/epic-canvas/artifact-share/test-support/artifact-share-server";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -271,6 +271,7 @@ describe("SwitcherRowActions chat delete", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        artifactType={null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -302,6 +303,7 @@ describe("SwitcherRowActions chat controls when the owner's computer cannot take
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        artifactType={null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -461,6 +463,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -534,6 +537,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -567,6 +571,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -596,6 +601,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -618,6 +624,7 @@ describe("artifact export", () => {
         kind="chat"
         nodeId={NODE_ID}
         name="Shared agent"
+        artifactType={null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -649,6 +656,7 @@ describe("artifact export", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -682,6 +690,7 @@ describe("artifact export", () => {
           kind="artifact"
           nodeId={ARTIFACT_NODE_ID}
           name="Artifact One"
+          artifactType={kind}
           pressHandle={null}
         />,
         { wrapper: Wrapper },
@@ -710,11 +719,12 @@ describe("artifact share", () => {
 
   function openMenu(kind: "artifact" | "chat", nodeId: string): void {
     seedArtifact(artifactProjection({ id: ARTIFACT_NODE_ID, kind: "spec" }));
+    const server = createArtifactShareServer({});
     const host = serveArtifactShare({
       handle,
       methods: SHARE_METHODS,
-      read: () => personalShare({}),
-      update: () => personalShare({}),
+      read: server.read,
+      update: server.update,
     });
     render(
       <SwitcherRowActions
@@ -723,6 +733,7 @@ describe("artifact share", () => {
         kind={kind}
         nodeId={nodeId}
         name="Row"
+        artifactType={kind === "artifact" ? "spec" : null}
         pressHandle={null}
       />,
       { wrapper: host.Wrapper },
@@ -777,6 +788,7 @@ describe("artifact rename while the field becomes busy", () => {
         kind="artifact"
         nodeId={ARTIFACT_NODE_ID}
         name="Artifact One"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -910,6 +922,7 @@ describe("delete disclosure", () => {
         kind={kind}
         nodeId={nodeId}
         name="Row"
+        artifactType={kind === "artifact" ? "spec" : null}
         pressHandle={null}
       />,
       { wrapper: Wrapper },
@@ -1122,6 +1135,7 @@ it("submits the switcher delete witness for a pool parent with a moved child", a
             kind="artifact"
             nodeId={ARTIFACT_NODE_ID}
             name="Original artifact title"
+            artifactType="spec"
             pressHandle={null}
           />
         </EpicSessionContext.Provider>

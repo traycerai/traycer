@@ -1,10 +1,7 @@
 import type { ReactNode } from "react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type {
-  PersonalArtifactShare,
-  UpdateArtifactShareRequest,
-} from "@traycer/protocol/host/epic/unary-schemas";
+import { createArtifactShareServer } from "@/components/epic-canvas/artifact-share/test-support/artifact-share-server";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
@@ -77,44 +74,17 @@ recordNegotiatedHostMethods(HOST_ID, [
   "epic.updateArtifactShare",
 ]);
 
-let minted = 0;
-function mintUrl(): string {
-  minted += 1;
-  return `https://example.com/shared/launch-plan-${String(minted)}`;
-}
-
-let share: PersonalArtifactShare = {
-  audience: "personal",
-  publicLinkAvailable: true,
-  publicUrl: LINK_ON ? mintUrl() : null,
-  commentingEnabled: false,
-  invites: LINK_ON ? [{ email: "reviewer@example.com", invitedAt: NOW }] : [],
+const server = createArtifactShareServer(
+  LINK_ON
+    ? {
+        publicUrl: "https://example.com/s/first",
+        invites: [{ email: "reviewer@example.com", invitedAt: NOW }],
+      }
+    : {},
+);
+window.__artifactShareProbe = {
+  publicUrl: () => server.current().publicUrl,
 };
-window.__artifactShareProbe = { publicUrl: () => share.publicUrl };
-
-function nextUrl(change: UpdateArtifactShareRequest["publicLink"]) {
-  if (change === "on") return share.publicUrl ?? mintUrl();
-  if (change === "off") return null;
-  if (change === "rotate" && share.publicUrl !== null) return mintUrl();
-  return share.publicUrl;
-}
-
-function updateShare(
-  request: UpdateArtifactShareRequest,
-): PersonalArtifactShare {
-  const kept = share.invites.filter(
-    (invite) => !request.removeInvites.includes(invite.email),
-  );
-  share = {
-    ...share,
-    publicUrl: nextUrl(request.publicLink),
-    invites: [
-      ...kept,
-      ...request.addInvites.map((email) => ({ email, invitedAt: NOW })),
-    ],
-  };
-  return share;
-}
 
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
@@ -128,8 +98,8 @@ const SESSION_HOST_CLIENT = createFixtureSessionHostClient({
   requestId: () => `artifact-share-session-${String(++sessionRequests)}`,
   bearerToken: "tok-1",
   handlers: {
-    "epic.getArtifactShare": () => share,
-    "epic.updateArtifactShare": updateShare,
+    "epic.getArtifactShare": server.read,
+    "epic.updateArtifactShare": server.update,
   },
 });
 

@@ -1,15 +1,17 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import type { UpdateArtifactShareRequest } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { artifactShareQueryKey } from "@/hooks/epic/use-epic-artifact-share-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import {
-  captureEpicCollaboratorsCacheOwner,
-  type EpicCollaboratorsCacheOwner,
-} from "@/hooks/epics/epic-collaborators-query-key";
+import { captureEpicCollaboratorsCacheOwner } from "@/hooks/epics/epic-collaborators-query-key";
 import { useHostMutation } from "@/hooks/host/use-host-query";
+import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { ARTIFACT_SHARE_REFUSALS } from "@/lib/artifacts/artifact-share-copy";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { cloudReadRefusedWithoutVerdict } from "@/lib/host/cloud-verdict-preflight";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { epicMutationKeys } from "@/lib/query-keys";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import {
   authorizesCloudCapability,
@@ -31,33 +33,47 @@ function shareFailureMessage(error: HostRpcError): string {
   }
 }
 
+/** What to change of an artifact's sharing; whatever is left out stays. */
+export type ArtifactShareChange = Partial<
+  Omit<UpdateArtifactShareRequest, "epicId" | "artifactId">
+>;
+
+export interface ArtifactShareTarget {
+  readonly epicId: string;
+  readonly artifactId: string;
+}
+
 /**
- * Changes one artifact's sharing on the host that serves the task. Its answer
- * replaces what the panel shows. Any other end (a refusal, or a change that
- * may have gone through) reads the sharing again.
+ * Changes one artifact's sharing on the host that serves the task.
+ *
+ * What a change answers is as old as the change: by the time it arrives,
+ * another window or computer can have changed the sharing again. So the answer
+ * is never shown as the artifact's sharing. However a change ends, the sharing
+ * is read again, and the change is pending until that read is done. The
+ * artifact's changes run one after another, whichever dialog sent them.
  */
-export function useEpicUpdateArtifactShare() {
+export function useEpicUpdateArtifactShare(target: ArtifactShareTarget) {
+  const { epicId, artifactId } = target;
   const client = useEpicSessionHostClient();
   const queryClient = useQueryClient();
-  const shareEntry = (
-    owner: EpicCollaboratorsCacheOwner | undefined,
-    target: { readonly epicId: string; readonly artifactId: string },
-  ) =>
-    owner === undefined || owner.hostId === null
-      ? null
-      : {
-          queryKey: artifactShareQueryKey({
-            hostId: owner.hostId,
-            viewerUserId: owner.viewerUserId,
-            epicId: target.epicId,
-            artifactId: target.artifactId,
-          }),
-          exact: true,
-        };
+  const mutationKey = epicMutationKeys.changeArtifactSharing(
+    epicId,
+    artifactId,
+  );
   return useHostMutation({
     client,
     method: "epic.updateArtifactShare",
-    mapVariables: (variables) => variables,
+    mapVariables: (
+      change: ArtifactShareChange,
+    ): UpdateArtifactShareRequest => ({
+      publicLink: null,
+      commentingEnabled: null,
+      addInvites: [],
+      removeInvites: [],
+      ...change,
+      epicId,
+      artifactId,
+    }),
     // The panel can outlast the sign-in it was opened on.
     prepareRequest: (request) =>
       authorizesCloudCapability(useAuthStore.getState().status)
@@ -66,23 +82,46 @@ export function useEpicUpdateArtifactShare() {
             cloudReadRefusedWithoutVerdict("epic.updateArtifactShare"),
           ),
     options: {
+      mutationKey,
+      scope: { id: mutationKey.join(":") },
       onMutate: () => captureEpicCollaboratorsCacheOwner(client),
-      onSuccess: async (data, variables, owner) => {
-        const entry = shareEntry(owner, variables);
-        if (entry === null) return;
-        // A read sent before the change would put the old sharing back.
-        await queryClient.cancelQueries(entry, { revert: true });
-        if (data.audience === "personal")
-          queryClient.setQueryData(entry.queryKey, data);
-        else await queryClient.invalidateQueries(entry);
+      onSuccess: (data) => {
+        if (data.audience === "none")
+          toast.error("Sharing wasn't changed.", {
+            description: ARTIFACT_SHARE_REFUSALS[data.reason],
+          });
       },
-      onError: (error, variables, owner) => {
+      onError: (error, _change, owner) => {
         if (hostWriteFailureOutcome(error, owner?.hostId ?? null) === "unknown")
           toastIndeterminateHostWrite();
         else toastFromHostError(error, shareFailureMessage(error));
-        const entry = shareEntry(owner, variables);
-        if (entry !== null) void queryClient.invalidateQueries(entry);
+      },
+      onSettled: async (_data, _error, _change, owner) => {
+        if (owner === undefined || owner.hostId === null) return;
+        // Also ends a read sent before the change, whose answer is too old.
+        await queryClient.invalidateQueries({
+          queryKey: artifactShareQueryKey({
+            hostId: owner.hostId,
+            viewerUserId: owner.viewerUserId,
+            epicId,
+            artifactId,
+          }),
+          exact: true,
+        });
       },
     },
   });
+}
+
+/** Whether any change to an artifact's sharing is pending, whoever sent it. */
+export function useArtifactShareChanging(target: ArtifactShareTarget): boolean {
+  return (
+    useIsMutatingOf({
+      mutationKey: epicMutationKeys.changeArtifactSharing(
+        target.epicId,
+        target.artifactId,
+      ),
+      exact: true,
+    }) > 0
+  );
 }

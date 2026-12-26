@@ -25,7 +25,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { ArtifactShareButton } from "@/components/epic-canvas/artifact-share/artifact-share-button";
+import { ArtifactShareAction } from "@/components/epic-canvas/artifact-share/artifact-share-action";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ArtifactVersionHistoryErrorBoundary } from "@/components/epic-canvas/renderers/artifact-version-history-error-boundary";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -366,11 +366,13 @@ function ArtifactVersionHistoryEntryPointContent(props: {
         className="pointer-events-none absolute top-2 right-2 z-10 flex items-center"
       >
         <span className="pointer-events-auto flex shrink-0 items-center rounded-md border border-border/60 bg-canvas px-0.5 shadow-sm empty:hidden">
-          <ArtifactShareButton
+          <ArtifactShareAction
             epicId={openEpicHandle.epicId}
             artifactId={props.artifactId}
             appearance="icon"
-          />
+          >
+            {(shareButton) => shareButton}
+          </ArtifactShareAction>
           {availability === "hidden" ? null : (
             <TooltipWrapper
               label="Version history"

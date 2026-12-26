@@ -34,8 +34,7 @@ export interface ArtifactRowMenuInput {
   readonly nodeName: string;
   /** The row is a Markdown artifact, the only kind a document export takes. */
   readonly markdown: boolean;
-  /** The row is of a kind that can be shared on its own. */
-  readonly shareable: boolean;
+  readonly artifactType: string;
   readonly canMutate: boolean;
   /** A rename is in flight: Rename waits for it. */
   readonly renameBusy: boolean;
@@ -98,7 +97,7 @@ function useArtifactRowMenuEntries(
   const shareEntries = useArtifactShareMenuEntry({
     epicId: input.epicId,
     artifactId: nodeId,
-    shareable: input.shareable,
+    artifactType: input.artifactType,
     menuOpen: useContext(RowMenuOpenContext),
     testIdPrefix: "epic-sidebar",
     onShare: input.onShare,

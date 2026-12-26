@@ -30,14 +30,15 @@ export function useInviteQueue(input: {
       current.filter((invite) => !inviteKeys.has(inviteKey(invite))),
     );
   };
+  const invited = new Set(
+    invitedEmails.map((email) =>
+      inviteKey({ identifier: email, identifierType: "email" }),
+    ),
+  );
+  // An invite can be stored without its send saying so (no reply came back).
+  if (queued.some((invite) => invited.has(inviteKey(invite)))) drop(invited);
   const parsed = acceptedInvite(typed, identifiers);
-  const alreadyInvited =
-    parsed !== null &&
-    invitedEmails.some(
-      (email) =>
-        inviteKey({ identifier: email, identifierType: "email" }) ===
-        inviteKey(parsed),
-    );
+  const alreadyInvited = parsed !== null && invited.has(inviteKey(parsed));
   const { inputError, canAddInvite } = alreadyInvited
     ? { inputError: "Already invited.", canAddInvite: false }
     : validateInviteInput({

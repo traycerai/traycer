@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { boxOf, fixture } from "./support/fixtures.ts";
+import { longPress } from "./support/touch.ts";
 
 // The path from an artifact row's menu to a public link on the real clipboard
 // and back off again, which needs real input, focus and clipboard permission.
@@ -20,16 +21,16 @@ async function openShare(
 ): Promise<void> {
   await page.goto(`${fixture("artifact-share")}${query}`);
   // Under a finger the row draws no menu button: a long press opens the menu.
+  const share = page.getByRole("menuitem", { name: "Share" });
   if (menu === "press") {
-    await page
-      .getByRole("treeitem", { name: /Launch plan/ })
-      .click({ button: "right" });
+    await longPress(page, page.getByText("Launch plan"), share);
+    await share.tap();
   } else {
     await page
       .getByRole("button", { name: "Artifact actions for Launch plan" })
       .click();
+    await share.click();
   }
-  await page.getByRole("menuitem", { name: "Share" }).click();
   await expect(
     page.getByRole("dialog", { name: "Share artifact" }),
   ).toBeVisible();

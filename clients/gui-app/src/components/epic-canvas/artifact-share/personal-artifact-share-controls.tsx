@@ -3,7 +3,7 @@ import { useId, useState } from "react";
 import { toast } from "sonner";
 import type {
   PersonalArtifactShare,
-  UpdateArtifactShareRequest,
+  UpdateArtifactShareResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { InviteCard } from "@/components/epic-canvas/panels/epic-sharing/invite-card";
 import { useInviteQueue } from "@/components/epic-canvas/panels/epic-sharing/use-invite-queue";
@@ -12,62 +12,55 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { useEpicUpdateArtifactShare } from "@/hooks/epic/use-epic-update-artifact-share-mutation";
+import type { ArtifactShareChange } from "@/hooks/epic/use-epic-update-artifact-share-mutation";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { inviteKey, type QueuedInvite } from "@/lib/epic-invites";
 import { CopyShareLinkButton } from "./copy-share-link-button";
 
-type ArtifactShareChange = Partial<
-  Omit<UpdateArtifactShareRequest, "epicId" | "artifactId">
->;
-
 const NO_INVITE_KEYS: ReadonlySet<string> = new Set();
+
+const emailInviteKey = (email: string): string =>
+  inviteKey({ identifier: email, identifierType: "email" });
 
 /** The task owner's controls: a public link, and people invited by email. */
 export function PersonalArtifactShareControls(props: {
   readonly epicId: string;
-  readonly artifactId: string;
   readonly share: PersonalArtifactShare;
+  /** Whether `share` may no longer be how the artifact is shared. */
+  readonly locked: boolean;
+  /** The change these controls are waiting for. */
+  readonly pending: ArtifactShareChange | null;
+  /** `null` where the change failed, which the person has been told. */
+  readonly onChange: (
+    change: ArtifactShareChange,
+  ) => Promise<UpdateArtifactShareResponse | null>;
 }) {
-  const { epicId, artifactId, share } = props;
+  const { epicId, share, pending, onChange } = props;
   // A moving task's sharing is read-only until the move ends.
   const moving = useTaskMoveFreeze(epicId) !== null;
-  const update = useEpicUpdateArtifactShare();
-  const pending = update.isPending ? update.variables : null;
-  const changeOf = (
-    change: ArtifactShareChange,
-  ): UpdateArtifactShareRequest => ({
-    epicId,
-    artifactId,
-    publicLink: null,
-    commentingEnabled: null,
-    addInvites: [],
-    removeInvites: [],
-    ...change,
-  });
+  const locked = moving || props.locked;
   const sendInvites = async (
     queued: ReadonlyArray<QueuedInvite>,
   ): Promise<ReadonlySet<string>> => {
-    try {
-      await update.mutateAsync(
-        changeOf({ addInvites: queued.map((invite) => invite.identifier) }),
-      );
-    } catch {
-      return NO_INVITE_KEYS;
-    }
-    toast.success(
-      queued.length === 1
-        ? "Invited 1 person"
-        : `Invited ${queued.length} people`,
+    const result = await onChange({
+      addInvites: queued.map((invite) => invite.identifier),
+    });
+    if (result === null || result.audience === "none") return NO_INVITE_KEYS;
+    const stored = new Set(
+      result.invites.map(({ email }) => emailInviteKey(email)),
     );
-    return new Set(queued.map(inviteKey));
+    const invited = queued.map(inviteKey).filter((key) => stored.has(key));
+    if (invited.length > 0)
+      toast.success(
+        invitedMessage(invited.length, result.invitesNotEmailed ?? 0),
+      );
+    return new Set(invited);
   };
-  const locked = moving || update.isPending;
   const inviteCardProps = useInviteQueue({
     identifiers: "email",
     invitedEmails: share.invites.map((invite) => invite.email),
     canInvite: !locked,
-    isPending: pending !== null && pending.addInvites.length > 0,
+    isPending: pending?.addInvites !== undefined,
     onSend: sendInvites,
   });
 
@@ -82,8 +75,8 @@ export function PersonalArtifactShareControls(props: {
         <PublicLinkControls
           url={share.publicUrl}
           locked={locked}
-          pending={pending !== null && pending.publicLink !== null}
-          onChange={(publicLink) => update.mutate(changeOf({ publicLink }))}
+          pending={pending?.publicLink !== undefined}
+          onChange={(publicLink) => void onChange({ publicLink })}
         />
       ) : null}
       <section className="flex flex-col gap-3">
@@ -106,10 +99,8 @@ export function PersonalArtifactShareControls(props: {
                 key={email}
                 email={email}
                 locked={locked}
-                removing={pending?.removeInvites.includes(email) === true}
-                onRemove={() =>
-                  update.mutate(changeOf({ removeInvites: [email] }))
-                }
+                removing={pending?.removeInvites?.includes(email) === true}
+                onRemove={() => void onChange({ removeInvites: [email] })}
               />
             ))}
           </ul>
@@ -117,6 +108,16 @@ export function PersonalArtifactShareControls(props: {
       </section>
     </>
   );
+}
+
+function invitedMessage(invited: number, notEmailed: number): string {
+  const people = invited === 1 ? "1 person" : `${invited} people`;
+  if (notEmailed === 0) return `Invited ${people}`;
+  if (invited === 1)
+    return "Invited 1 person. They weren't emailed because of today's email limit.";
+  return notEmailed === 1
+    ? `Invited ${people}. 1 of them wasn't emailed because of today's email limit.`
+    : `Invited ${people}. ${notEmailed} of them weren't emailed because of today's email limit.`;
 }
 
 function PublicLinkControls(props: {
@@ -129,6 +130,8 @@ function PublicLinkControls(props: {
   const switchId = useId();
   const hintId = useId();
   const [confirmReplace, setConfirmReplace] = useState(false);
+  // What the person was asked about is no longer known to be the live link.
+  if (confirmReplace && locked) setConfirmReplace(false);
   return (
     <section className="flex flex-col gap-3">
       <div className="flex items-start justify-between gap-3">
@@ -160,7 +163,7 @@ function PublicLinkControls(props: {
       </div>
       {url === null ? null : (
         <div className="flex flex-wrap items-center gap-2">
-          <CopyShareLinkButton key={url} url={url} />
+          <CopyShareLinkButton key={url} url={url} disabled={locked} />
           <Button
             type="button"
             variant="ghost"

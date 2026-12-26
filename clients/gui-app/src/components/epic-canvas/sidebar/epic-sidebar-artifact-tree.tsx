@@ -12,7 +12,6 @@ import {
   FILE_ARTIFACT_VIEWER_ICONS,
   isCreatableArtifactKind,
   isMarkdownArtifactKind,
-  isShareableArtifactKind,
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
 import { ArtifactShareDialog } from "@/components/epic-canvas/artifact-share/artifact-share-dialog";
@@ -1515,7 +1514,9 @@ function ArtifactNodeShellContent(
     onToggleSelection,
     exportArtifacts,
   } = props;
+  const row = useRef<HTMLDivElement | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  const [shareOpener, setShareOpener] = useState<HTMLElement | null>(null);
   // The dialog lives in this row, which the list unmounts when it scrolls away.
   useOverlayAnchorHold(shareOpen);
   const menuInput: ArtifactRowMenuInput = {
@@ -1523,12 +1524,18 @@ function ArtifactNodeShellContent(
     nodeId,
     nodeName,
     markdown: isMarkdownArtifactKind(artifactType),
-    shareable: isShareableArtifactKind(artifactType),
+    artifactType,
     canMutate,
     renameBusy,
     exportPending: exportArtifacts.isPending,
     onExport: exportArtifacts.mutate,
-    onShare: () => setShareOpen(true),
+    onShare: () => {
+      setShareOpener(
+        row.current?.querySelector<HTMLElement>("[data-row-menu-trigger]") ??
+          null,
+      );
+      setShareOpen(true);
+    },
     onStartRename,
     onPerformDelete,
   };
@@ -1536,6 +1543,7 @@ function ArtifactNodeShellContent(
 
   return (
     <div
+      ref={row}
       role="treeitem"
       aria-level={depth + 1}
       aria-posinset={posInSet}
@@ -1627,7 +1635,7 @@ function ArtifactNodeShellContent(
           title={nodeName}
           open={shareOpen}
           onOpenChange={setShareOpen}
-          returnFocusTo={null}
+          returnFocusTo={shareOpener}
         />
       </SidebarDialogMount>
       {renderDeleteDialog ? (

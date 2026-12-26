@@ -7,7 +7,12 @@ const toastCopyFailed = (): void => {
   toast.error("Couldn't copy the link.");
 };
 
-export function CopyShareLinkButton(props: { readonly url: string }) {
+export function CopyShareLinkButton(props: {
+  readonly url: string;
+  /** Whether the link may be about to change, which a copy of it can't follow. */
+  readonly disabled: boolean;
+}) {
+  const { url, disabled } = props;
   const { copied, copy } = useClipboardCopy({
     resetMs: 2_000,
     onSuccess: null,
@@ -18,10 +23,11 @@ export function CopyShareLinkButton(props: { readonly url: string }) {
       type="button"
       variant="outline"
       size="sm"
-      onClick={() => copy(props.url)}
+      disabled={disabled}
+      onClick={() => copy(url)}
     >
-      {copied ? <CheckIcon /> : <LinkIcon />}
-      {copied ? "Copied" : "Copy link"}
+      {copied && !disabled ? <CheckIcon /> : <LinkIcon />}
+      {copied && !disabled ? "Copied" : "Copy link"}
     </Button>
   );
 }
