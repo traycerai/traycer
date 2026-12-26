@@ -15,6 +15,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => TEST_HOST_ID,
@@ -64,6 +65,20 @@ function tilesOf(tabId: string): ReadonlyArray<EpicCanvasTileRef | undefined> {
   );
 }
 
+function selectedInstanceIds(tabId: string): ReadonlyArray<string | null> {
+  const root = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null;
+  return collectPanes(root).map((pane) => pane.activeTabId);
+}
+
+const SAVED_COPY = makePublishedChatTileRef({
+  taskId: TASK_ID,
+  chatId: "their-bot",
+  ownerUserId: "teammate",
+  ownerHostId: "their-host",
+  name: "Their bot",
+  hostId: TEST_HOST_ID,
+});
+
 beforeEach(() => {
   settleProcessHostRpcTierPlan(poolEntry);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -75,17 +90,7 @@ describe("useOpenCloudTaskChat", () => {
   it("keeps one tab for a bot pressed before and after its first copy is published", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab(TASK_ID, "Task");
-    store.openBotsPaneTileInTab(
-      tabId,
-      makePublishedChatTileRef({
-        taskId: TASK_ID,
-        chatId: "their-bot",
-        ownerUserId: "teammate",
-        ownerHostId: "their-host",
-        name: "Their bot",
-        hostId: TEST_HOST_ID,
-      }),
-    );
+    store.openBotsPaneTileInTab(tabId, SAVED_COPY);
 
     pressRow(UNPUBLISHED_BOT);
     const [opened] = tilesOf(tabId);
@@ -98,5 +103,28 @@ describe("useOpenCloudTaskChat", () => {
     expect(tilesOf(tabId).filter((tile) => tile?.id === "their-bot")).toEqual([
       { ...opened, ownerUserId: "teammate", chatMark: undefined },
     ]);
+  });
+
+  it("keeps the older chat tab of a layout that also holds the bot's copy", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(TASK_ID, "Task");
+    store.openBotsPaneTileInTab(tabId, SAVED_COPY);
+    store.openBotsPaneTileInTab(tabId, {
+      id: "their-bot",
+      instanceId: "pre-head",
+      type: "chat",
+      name: "Their bot",
+      hostId: "their-host",
+    });
+    store.openBotsPaneTileInTab(tabId, CHAT_A);
+    expect(tilesOf(tabId)).toHaveLength(3);
+
+    pressRow(PUBLISHED_BOT);
+
+    expect(tilesOf(tabId)).toMatchObject([
+      { instanceId: "pre-head", ownerUserId: "teammate" },
+      { id: CHAT_A.id },
+    ]);
+    expect(selectedInstanceIds(tabId)).toEqual(["pre-head"]);
   });
 });

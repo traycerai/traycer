@@ -135,6 +135,34 @@ describe("usePublishedChatLiveConversion while the owner's computer is away", ()
     ).toMatchObject({ type: "chat", id: COPY.chatId });
   });
 
+  it("gives way to the chat's own tab when that was opened before the copy existed", () => {
+    const tabId = openTaskWithCopy();
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(
+      tabId,
+      makeOpenableNodeRef({
+        id: COPY.chatId,
+        instanceId: "pre-head",
+        type: "chat",
+        name: "Their bot",
+        hostId: COPY.ownerHostId,
+      }),
+    );
+    store.openTileInTab(tabId, COPY);
+
+    expect(
+      tabsAfterRender(tabId, {
+        poolState: "offline",
+        isTeammateCloudCopy: true,
+        ownerRefusesStore: false,
+      }),
+    ).toEqual(["chat"]);
+    expect(useEpicCanvasStore.getState().canvasByTabId[tabId]).toMatchObject({
+      root: { tabInstanceIds: ["pre-head"], activeTabId: "pre-head" },
+      tilesByInstanceId: { "pre-head": { ownerUserId: COPY.ownerUserId } },
+    });
+  });
+
   it.each([
     {
       name: "the owner's computer cannot open the task",

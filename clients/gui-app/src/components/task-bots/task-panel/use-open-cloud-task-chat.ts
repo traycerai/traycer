@@ -20,13 +20,9 @@ import {
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
 import { replaceCopiesOfListedChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
-import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
 import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
-import {
-  tagRecordedChatTile,
-  useEpicCanvasStore,
-} from "@/stores/epics/canvas/store";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHostBinding } from "@/lib/host";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -65,39 +61,17 @@ export function useOpenCloudTaskChat(
           ),
           sessionHostId,
         });
-      replaceCopiesOfListedChat(epicId, ref, chat.identity.ownerUserId);
-      tagTabsOpenedBeforeTheirCopy(epicId, ref);
+      const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(epicId);
+      if (tabId !== null) {
+        tagTabsOpenedBeforeTheirCopy(epicId, tabId, ref);
+        replaceCopiesOfListedChat(tabId, ref, chat.identity.ownerUserId);
+      }
       if (openInMobileTile(epicId, ref, mobileTarget)) return;
       if (pane === "bots") openInBotsPane(epicId, ref);
       else openInSidePane(epicId, ref);
     },
     [directory, epicId, mobileTarget, sessionHostId],
   );
-}
-
-/**
- * Gives the tab of a chat opened before it had a copy in Traycer cloud, which
- * names no owner, the owner `node` names now. The open would not find it
- * otherwise and would add a second one.
- */
-function tagTabsOpenedBeforeTheirCopy(
-  epicId: string,
-  node: EpicCanvasTileRef,
-): void {
-  if (node.type !== "chat" || node.ownerUserId === undefined) return;
-  const address = { epicId, chatId: node.id, hostId: node.hostId };
-  // An open by address tags the tiles it expects by its own proof.
-  if (readChatOpenExpectation(address) !== null) return;
-  const store = useEpicCanvasStore.getState();
-  const tabId = store.resolveTabIdForEpic(epicId);
-  const canvas = tabId === null ? undefined : store.canvasByTabId[tabId];
-  // Only an untagged chat tile at this address takes the owner.
-  for (const instanceId of Object.keys(canvas?.tilesByInstanceId ?? {}))
-    tagRecordedChatTile({
-      address,
-      instanceId,
-      ownerUserId: node.ownerUserId,
-    });
 }
 
 /** A teammate's row's words, and whether the chat opens read-only. */

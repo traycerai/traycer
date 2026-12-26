@@ -31,17 +31,15 @@ export function replacePublishedCopyTabs(
 
 /**
  * {@link replacePublishedCopyTabs} for a chat of `ownerUserId` opened from its
- * row in the task `epicId`. The tile of a chat with nothing in Traycer cloud
- * names no owner, so its row does.
+ * row. The tile of a chat with nothing in Traycer cloud names no owner, so its
+ * row does.
  */
 export function replaceCopiesOfListedChat(
-  epicId: string,
+  tabId: string,
   node: EpicCanvasTileRef,
   ownerUserId: string,
 ): void {
   if (node.type !== "chat") return;
-  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(epicId);
-  if (tabId === null) return;
   replaceCopiesOf(tabId, node, { userId: ownerUserId, hostId: node.hostId });
 }
 

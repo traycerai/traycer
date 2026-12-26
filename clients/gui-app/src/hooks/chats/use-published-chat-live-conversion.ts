@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { HostReachabilityStatus } from "@/hooks/agent/use-host-reachability";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
+import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import {
   useChatOwnerPoolState,
@@ -103,24 +104,24 @@ export function usePublishedChatLiveConversion(input: {
   useEffect(() => {
     if (!converts || converted.current) return;
     converted.current = true;
-    useEpicCanvasStore.getState().replacePublishedChatTileInTab(
-      viewTabId,
-      paneId,
-      node.instanceId,
-      makeChatOpenTileRef({
-        taskId: node.taskId,
-        chatId: node.chatId,
-        name: node.name,
-        ownerHostId,
-        ownerUserId: node.ownerUserId,
-        ownerIsUnreachable: false,
-        ownerRefusesStore: false,
-        sessionHostId: node.hostId,
-        ownerPoolState: refPoolState,
-      }),
-    );
+    const chat = makeChatOpenTileRef({
+      taskId: node.taskId,
+      chatId: node.chatId,
+      name: node.name,
+      ownerHostId,
+      ownerUserId: node.ownerUserId,
+      ownerIsUnreachable: false,
+      ownerRefusesStore: false,
+      sessionHostId: node.hostId,
+      ownerPoolState: refPoolState,
+    });
+    tagTabsOpenedBeforeTheirCopy(epicId, viewTabId, chat);
+    useEpicCanvasStore
+      .getState()
+      .replacePublishedChatTileInTab(viewTabId, paneId, node.instanceId, chat);
   }, [
     converts,
+    epicId,
     ownerHostId,
     viewTabId,
     paneId,
