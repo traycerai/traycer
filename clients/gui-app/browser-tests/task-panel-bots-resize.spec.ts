@@ -2407,10 +2407,15 @@ test("the same scrolled bot is under the pointer in every picture on return", as
       point,
     ),
   ).toBe(id);
+  // Schedule the virtualizer’s idle read while visible, then keep it
+  // covered through that read even on a high refresh rate display.
+  await page.clock.install();
   await port.evaluate((el) => {
+    el.dispatchEvent(new Event("scroll"));
     el.style.display = "none";
   });
   await nextFrames(page, 5);
+  await page.clock.fastForward(200);
   const pictures = await port.evaluate(async (el, { x, y }) => {
     el.style.display = "";
     const frames = [];
