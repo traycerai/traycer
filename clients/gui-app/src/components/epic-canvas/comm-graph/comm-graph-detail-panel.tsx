@@ -48,6 +48,7 @@ import {
 } from "@/stores/epics/comm-graph-panel-store";
 import { useCommGraphJumps } from "@/stores/epics/comm-graph-timeline-store";
 import { cn } from "@/lib/utils";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 
 export interface CommGraphDetailPanelProps {
   readonly title: ReactNode;
@@ -231,7 +232,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     testId,
     title,
   } = props;
-  const panelWidthPx = useCommGraphPanelWidthPx();
+  const { panelWidthPx } = usePanelWidth();
   const eventListRef = useRef<HTMLDivElement | null>(null);
   const { closeRef, panelRef } = useCommGraphPanelFocus();
   // A short panel (`styles/comm-graph.css`) has no room for a header above the
@@ -281,8 +282,8 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
       // User-adjustable width (drag the left edge), persisted across tiles;
       // the `50%` cap mirrors the handle's live-drag cap so the canvas always
       // keeps space on a narrow tile. Where that half is too narrow for the
-      // canvas's controls, the panel covers the canvas and leaves the notice
-      // above it in view (`styles/comm-graph.css`).
+      // canvas's controls or for a message, the panel covers the canvas and
+      // leaves the notice above it in view (`styles/comm-graph.css`).
       className="relative flex max-w-[50%] min-w-0 shrink-0 flex-col border-l border-border bg-background [container:comm-graph-panel/size] comm-graph-narrow:absolute comm-graph-narrow:inset-0 comm-graph-narrow:w-auto! comm-graph-narrow:max-w-none comm-graph-narrow:border-l-0 comm-graph-narrow:peer-has-[[data-comm-graph-notice]]/comm-graph-frame:top-7"
       style={{ width: panelWidthPx }}
     >
@@ -374,6 +375,29 @@ interface PanelDragState {
 }
 
 /**
+ * What a message needs of the panel's width, in rem. `styles/comm-graph.css`
+ * adds it up, and gives a panel beside the canvas at least as much.
+ */
+const COMM_GRAPH_PANEL_ROW_REM = 17.5;
+
+/** The panel's width as set, but never too narrow for a message. */
+function usePanelWidth(): {
+  readonly panelWidthPx: number;
+  readonly minWidthPx: number;
+} {
+  // The interface font size is the root's.
+  const remPx = useSettingsStore((state) => state.uiFontSize);
+  const minWidthPx = Math.max(
+    MIN_COMM_GRAPH_PANEL_WIDTH_PX,
+    COMM_GRAPH_PANEL_ROW_REM * remPx,
+  );
+  return {
+    panelWidthPx: Math.max(minWidthPx, useCommGraphPanelWidthPx()),
+    minWidthPx,
+  };
+}
+
+/**
  * Live drag additionally caps the panel at half the tile so the canvas always
  * keeps space; the shell's render-time `max-w-[50%]` mirrors it.
  */
@@ -395,7 +419,7 @@ function isDetailPanelElement(element: Element | null): element is HTMLElement {
  * store commit on release, double-click resets to the default width.
  */
 function CommGraphPanelResizeHandle() {
-  const panelWidthPx = useCommGraphPanelWidthPx();
+  const { minWidthPx, panelWidthPx } = usePanelWidth();
   const setPanelWidthPx = useCommGraphPanelStore((s) => s.setPanelWidthPx);
   const dragRef = useRef<PanelDragState | null>(null);
 
@@ -428,7 +452,7 @@ function CommGraphPanelResizeHandle() {
       // Right-docked: the pointer moving LEFT (negative delta) grows the panel.
       const nextWidth = Math.min(
         drag.maxWidth,
-        Math.max(MIN_COMM_GRAPH_PANEL_WIDTH_PX, drag.startWidth - deltaPx),
+        Math.max(minWidthPx, drag.startWidth - deltaPx),
       );
       drag.latestWidth = nextWidth;
       // Direct DOM mutation - zero React renders while the pointer moves.
@@ -451,7 +475,12 @@ function CommGraphPanelResizeHandle() {
     },
     onKeyNudge: (nudgeDirection) => {
       // Mirrored axis: ArrowRight (direction 1) SHRINKS a right-docked panel.
-      setPanelWidthPx(panelWidthPx - nudgeDirection * KEYBOARD_RESIZE_STEP_PX);
+      setPanelWidthPx(
+        Math.max(
+          minWidthPx,
+          panelWidthPx - nudgeDirection * KEYBOARD_RESIZE_STEP_PX,
+        ),
+      );
     },
   });
 
@@ -459,7 +488,7 @@ function CommGraphPanelResizeHandle() {
     <div
       {...sliderProps}
       aria-valuenow={panelWidthPx}
-      aria-valuemin={MIN_COMM_GRAPH_PANEL_WIDTH_PX}
+      aria-valuemin={minWidthPx}
       aria-valuemax={MAX_COMM_GRAPH_PANEL_WIDTH_PX}
       aria-label="Resize details panel"
       data-testid="comm-graph-detail-resize-handle"

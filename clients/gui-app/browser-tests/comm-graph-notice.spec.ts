@@ -432,10 +432,12 @@ test.describe("every control of a graph tile with its bar", () => {
         await expectWhole(page, [...bar, ...PANEL_CONTROLS]);
       });
 
-      test(`of a 600x500 ${mode} with a ${String(font)}px font is whole, in the full form, with the panel closed and beside`, async ({
+      // Wide enough for the panel to lie beside the canvas.
+      const wide = font === 16 ? 600 : 700;
+      test(`of a ${String(wide)}x500 ${mode} with a ${String(font)}px font is whole, in the full form, with the panel closed and beside`, async ({
         page,
       }) => {
-        await openTile(page, { mode, width: 600, height: 500, font });
+        await openTile(page, { mode, width: wide, height: 500, font });
         const controls = [
           "Try again",
           ...BAR_CONTROLS,
@@ -484,14 +486,23 @@ test.describe("the limits of the graph's forms", () => {
     });
   }
 
-  for (const { width, lies } of [
-    { width: 319, lies: "covers" },
-    { width: 321, lies: "beside" },
+  // At 35rem the panel has room beside the canvas.
+  for (const { width, font, lies } of [
+    { width: 559, font: 16, lies: "covers" },
+    { width: 560, font: 16, lies: "beside" },
+    { width: 699, font: 20, lies: "covers" },
+    { width: 700, font: 20, lies: "beside" },
   ] as const) {
-    test(`a panel in a ${String(width)}px tile ${lies === "covers" ? "covers the canvas" : "lies beside the canvas"}`, async ({
+    test(`a panel in a ${String(width)}px tile with a ${String(font)}px font ${lies === "covers" ? "covers the canvas" : "lies beside the canvas"}`, async ({
       page,
     }) => {
-      await page.goto(`${fixture("comm-graph-notice")}?width=${String(width)}`);
+      await page.goto(
+        `${fixture("comm-graph-notice")}?width=${String(width)}&font=${String(font)}`,
+      );
+      await expect(page.locator("html")).toHaveCSS(
+        "font-size",
+        `${String(font)}px`,
+      );
 
       await openPanel(page, "office");
 
@@ -1130,4 +1141,157 @@ test.describe("a notice cut off at the end of its line", () => {
 
     await expect(text(page)).not.toBeFocused();
   });
+});
+
+test.describe("a message row in a narrow panel", () => {
+  // The longest clock: "12:00:08 AM".
+  test.use({ locale: "en-US", timezoneId: "UTC" });
+
+  /**
+   * That a pointer at the middle of `control` and at both its ends hits it, and
+   * that it lies wholly inside `holder`.
+   */
+  async function expectHit(control: Locator, holder: Locator): Promise<void> {
+    expectInside(await boxOf(control), await boxOf(holder));
+    expect(
+      await control.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const y = box.top + box.height / 2;
+        return [box.left + 2, box.left + box.width / 2, box.right - 2].map(
+          (x) => element.contains(document.elementFromPoint(x, y)),
+        );
+      }),
+    ).toEqual([true, true, true]);
+  }
+
+  /** The row of the newest message, which can be expanded. */
+  async function expectRowReadable(
+    page: Page,
+    letters: "Re" | "Rele",
+  ): Promise<void> {
+    const row = list(page).locator('[data-collapsible="true"]');
+    await expect(row).toHaveCount(1);
+    await expect(row.locator("time")).toHaveText("12:00:08 AM");
+    const links = [row.getByTestId(/-sender$/), row.getByTestId(/-receiver$/)];
+    const toggle = row.getByTestId(/-toggle-/);
+    for (const control of [...links, toggle]) {
+      await control.scrollIntoViewIfNeeded();
+      await expectHit(control, list(page));
+    }
+    for (const link of links) {
+      const { room, needed, spill } = await link.evaluate((element, start) => {
+        const name = element.querySelector("span");
+        const context = document.createElement("canvas").getContext("2d");
+        if (name === null || context === null) throw new Error("no name");
+        context.font = getComputedStyle(name).font;
+        const edge = element.getBoundingClientRect().right;
+        return {
+          room: name.clientWidth,
+          needed: context.measureText(`${start}\u2026`).width,
+          // How far the link's words and arrow run past it.
+          spill: Math.max(
+            ...[...element.children].map(
+              (child) => child.getBoundingClientRect().right - edge,
+            ),
+          ),
+        };
+      }, letters);
+      expect(room).toBeGreaterThanOrEqual(needed);
+      expect(spill).toBeLessThanOrEqual(0.5);
+    }
+    const parts = [...links, row.locator("time"), toggle];
+    const boxes = await Promise.all(parts.map((part) => boxOf(part)));
+    for (const [index, box] of boxes.entries()) {
+      for (const other of boxes.slice(index + 1)) {
+        expect(overlaps(box, other)).toBe(false);
+      }
+    }
+  }
+
+  for (const font of [16, 20]) {
+    // The widest tile the panel covers is one less than the limit.
+    const limit = 35 * font;
+    for (const { width, lies } of [
+      { width: 320, lies: "covers" },
+      { width: 321, lies: "covers" },
+      { width: limit, lies: "beside" },
+    ] as const) {
+      // A panel is low under 8.75rem.
+      for (const { height, form } of [
+        { height: 500, form: "full" },
+        { height: font === 16 ? 136 : 170, form: "low" },
+      ] as const) {
+        test(`of a ${String(width)}px tile with a ${String(font)}px font, in the panel's ${form} form, has both names and its button whole`, async ({
+          page,
+        }) => {
+          await page.goto(
+            `${fixture("comm-graph-notice")}?width=${String(width)}&height=${String(height)}&font=${String(font)}&messages&long-names`,
+          );
+          await expect(page.locator("html")).toHaveCSS(
+            "font-size",
+            `${String(font)}px`,
+          );
+          await openPanel(page, "office");
+          await expectPanel(page, "office", lies);
+          await expect(listNote(page)).toHaveCount(form === "low" ? 1 : 0);
+
+          // Four letters of each name are promised where the panel lies
+          // beside the canvas; a narrower tile still shows its start.
+          await expectRowReadable(page, lies === "beside" ? "Rele" : "Re");
+          if (lies === "beside") {
+            for (const mode of ["office", "graph"] as const) {
+              await expectHit(modeButton(page, mode), areaOf(page, "office"));
+            }
+          }
+        });
+      }
+    }
+  }
+});
+
+test.describe("the panel's handle", () => {
+  const handle = (page: Page) =>
+    page.getByTestId("comm-graph-detail-resize-handle");
+  const panelWidth = async (page: Page): Promise<number> =>
+    (await boxOf(panel(page))).width;
+
+  // A row needs 17.5rem, and no panel is narrower than 280px.
+  for (const { font, least } of [
+    { font: 16, least: 280 },
+    { font: 20, least: 350 },
+  ]) {
+    test(`with a ${String(font)}px font makes the panel no narrower than ${String(least)}px`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `${fixture("comm-graph-notice")}?width=1000&height=500&font=${String(font)}`,
+      );
+      await expect(page.locator("html")).toHaveCSS(
+        "font-size",
+        `${String(font)}px`,
+      );
+      await openPanel(page, "office");
+      await expect(handle(page)).toHaveAttribute(
+        "aria-valuemin",
+        String(least),
+      );
+
+      await tabTo(page, handle(page));
+      // More presses than take it from its widest to its narrowest.
+      for (let press = 0; press < 20; press += 1) {
+        await page.keyboard.press("ArrowRight");
+      }
+      expect(await panelWidth(page)).toBeCloseTo(least, 0);
+      // One step back widens it at once.
+      await page.keyboard.press("ArrowLeft");
+      expect(await panelWidth(page)).toBeCloseTo(least + 24, 0);
+
+      await pointAt(page, await boxOf(handle(page)));
+      await page.mouse.down();
+      await page.mouse.move(990, 200, { steps: 10 });
+      expect(await panelWidth(page)).toBeCloseTo(least, 0);
+      await page.mouse.up();
+      expect(await panelWidth(page)).toBeCloseTo(least, 0);
+    });
+  }
 });

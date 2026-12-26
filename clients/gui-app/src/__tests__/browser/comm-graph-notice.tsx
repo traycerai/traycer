@@ -39,7 +39,8 @@ import "@/index.css";
  * `?width=` and `?height=` set the size of the tile in pixels, `?font=` the
  * interface font size, and `?bar` adds the transport bar below the canvas.
  * `?view=mission-control` puts the office in that view, and `?messages` gives
- * the two agents messages to read, the newest a long one. A button outside the
+ * the two agents messages to read, the newest a long one, and `?long-names`
+ * gives the two names too long for a narrow row. A button outside the
  * tile takes Bot a off the canvas, the task keeping it.
  *
  * It also shows the camera the canvas last asked to keep, and which directions
@@ -79,10 +80,15 @@ const session = openFixtureSession({
 });
 handleHostIds.set(session, HOST_ID);
 
+const query = new URLSearchParams(window.location.search);
+
 const AGENTS: ReadonlyArray<CommGraphAgentNode> = ["a", "b"].map((id) => ({
   id,
   kind: "chat",
-  name: `Bot ${id}`,
+  // `?long-names` gives them names too long for a narrow row.
+  name: query.has("long-names")
+    ? `Release ${id === "a" ? "coordinator" : "reviewer"}`
+    : `Bot ${id}`,
   hostId: HOST_ID,
   parentId: null,
   harnessId: null,
@@ -93,7 +99,6 @@ const AGENTS: ReadonlyArray<CommGraphAgentNode> = ["a", "b"].map((id) => ({
 }));
 const AGENT_IDS: ReadonlySet<string> = new Set(AGENTS.map(({ id }) => id));
 
-const query = new URLSearchParams(window.location.search);
 const mode = query.get("mode") === "graph" ? "graph" : "office";
 const width = Number(query.get("width") ?? "800");
 const height = Number(query.get("height") ?? "384");
@@ -101,7 +106,13 @@ const hasBar = query.has("bar");
 const view =
   query.get("view") === "mission-control" ? "mission-control" : "floor";
 const font = query.get("font");
-if (font !== null) useSettingsStore.getState().setUiFontSize(Number(font));
+if (font !== null) {
+  useSettingsStore.getState().setUiFontSize(Number(font));
+  // Set before the tile mounts, as the app has it by then: Chrome does not
+  // measure a container again for a `rem` that changed before it was first
+  // laid out.
+  document.documentElement.style.fontSize = `${font}px`;
+}
 
 const LINES = Array.from(
   { length: 12 },

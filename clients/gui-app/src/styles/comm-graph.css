@@ -22,14 +22,31 @@
 /* Room for the full notice on the canvas, between the controls in its corners. */
 @custom-variant comm-graph-roomy (@container comm-graph-canvas ((width >= max(17.5rem, 280px)) and (height >= max(9.25rem, 148px))) or ((width >= max(13rem, 208px)) and (height >= max(11.25rem, 180px))));
 
-/* A tile whose half cannot hold the canvas's controls, so that an open detail
-   panel, which leaves the canvas at least half, covers it instead. The widest of
-   them is the mode toggle with its names: 8.75rem, and 0.5rem to each edge. */
-@custom-variant comm-graph-narrow (@container comm-graph-tile (width < 20rem));
+/* A tile whose half is too narrow for the canvas's controls or for a message in
+   the detail panel, so that an open panel, which leaves the canvas at least
+   half, covers it instead.
+
+   The canvas needs 9.75rem: the mode toggle with its names, 8.75rem, and 0.5rem
+   to each edge.
+
+   A message needs 17.5rem, from left to right:
+   - its two agents, each with four letters of its name, the ellipsis and the
+     arrow of a link: 3rem, twice
+   - the arrow between them: 0.8rem, and the gaps round it: 0.5rem
+   - the clock at its longest, as in "12:00:00 a.m.": 4rem, and the gap before
+     it: 0.5rem
+   - the button that opens the message: 1.65rem
+   - its padding: 1.25rem
+   - the panel's buttons beside the list of a low panel: 2rem
+   - the panel's border and a thin scroll bar: 12px
+
+   So a half of 17.5rem does for both. The panel is never dragged narrower than
+   that either (`COMM_GRAPH_PANEL_ROW_REM`). */
+@custom-variant comm-graph-narrow (@container comm-graph-tile (width < 35rem));
 
 /* Inside a canvas that such a panel covers. */
 @custom-variant comm-graph-covered {
-  @container comm-graph-tile (width < 20rem) {
+  @container comm-graph-tile (width < 35rem) {
     &:is([data-comm-graph-frame]:has(~ [data-comm-graph-detail-panel]) *) {
       @slot;
     }
