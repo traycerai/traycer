@@ -30,6 +30,7 @@ import {
   CanvasCommentsControl,
 } from "./canvas-comments";
 import { useHtmlCommentedSurface } from "./canvas-commented-surface";
+import { commentedOnPage, useCommentedInPage } from "./commented-in-page";
 import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -96,10 +97,8 @@ const PAGE = "iframe, .react-flow, [data-canvas-drawing-layer]";
 
 /**
  * The element a comment is on, on the page as this view now shows it. `null`
- * for a drawn item, which draws its own outline, and where another element can
- * stand in its place since: only an element's own id outlasts a change made by
- * someone else, and of a page it does not show, as another artifact's, the view
- * cannot tell whether there was one.
+ * for a drawn item, which draws its own outline, and where the view cannot tell
+ * it from another, as on a page it does not show or another artifact's.
  */
 function commentedElement(
   { artifactId, selection }: AnchoredCommentDraft,
@@ -108,12 +107,12 @@ function commentedElement(
     readonly registry: CanvasFrameRegistry;
   },
 ): CanvasSelection | null {
-  if (selection === null || selection.element.tid !== null) return selection;
-  const shown =
+  if (selection === null) return null;
+  const page =
     artifactId === view.artifactId
-      ? view.registry.get(selection.boardPath).sha256
-      : null;
-  return shown === null ? null : followInsertedIds(selection, shown);
+      ? view.registry.get(selection.boardPath)
+      : { sha256: null };
+  return commentedOnPage(selection, page);
 }
 
 /**
@@ -286,17 +285,32 @@ export function CanvasSelectionProvider(
     [artifactId, queryClient, registry, revisions],
   );
   const keepInView = useCallback(
-    ({ selection }: AnchoredCommentDraft): void => {
-      if (selection === null) return;
-      const locator = frameLocator(selection.element);
+    (draft: AnchoredCommentDraft): void => {
+      const commented = commentedElement(draft, { artifactId, registry });
+      if (commented === null) return;
+      const locator = frameLocator(commented.element);
       if (locator !== null)
         void registry
-          .get(selection.boardPath)
+          .get(commented.boardPath)
           .bridge?.keepElementInView(locator);
     },
-    [registry],
+    [artifactId, registry],
   );
-  const htmlSurface = useHtmlCommentedSurface(registry, root, keepInView);
+  const commentedInPage = useCommentedInPage(
+    registry,
+    useAnchoredDraftStore((state) => {
+      const draft = state.byEpicId[epicId];
+      return ownsAnchoredDraft(draft, owner) && draft.artifactId === artifactId
+        ? draft.selection
+        : null;
+    }),
+  );
+  const htmlSurface = useHtmlCommentedSurface(
+    registry,
+    root,
+    commentedInPage,
+    keepInView,
+  );
   const [errorAttachment, setErrorAttachment] = useState<{
     path: string;
     error: CanvasPageError;
@@ -465,6 +479,7 @@ export function CanvasSelectionProvider(
     () => ({
       ...parent,
       commentsEnabled,
+      commentedInPage,
       onCanvasView: (view) => {
         // The Comments control turns the mode off through the view, so it
         // passes the same gate as the canvas's own keys.
@@ -838,6 +853,7 @@ export function CanvasSelectionProvider(
       revisions,
       stamper,
       keepInView,
+      commentedInPage,
       htmlSurface,
       props.viewOnly,
       hostClient,

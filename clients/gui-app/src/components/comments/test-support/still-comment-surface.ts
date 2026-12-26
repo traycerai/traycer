@@ -6,7 +6,7 @@ import type { CommentedSurface } from "@/components/comments/commented-surface";
  */
 export const STILL_COMMENT_SURFACE: CommentedSurface = {
   pane: () => null,
-  locate: () => null,
+  locate: () => "covered",
   onMove: () => () => undefined,
   boardName: () => null,
   bringIntoView: () => undefined,

@@ -7,6 +7,12 @@ import {
 } from "@playwright/test";
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 
+import {
+  COVERED,
+  expectPointing,
+  IN_VIEW,
+  lineSays,
+} from "./support/comment-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import { atRest, dragFinger } from "./support/phone-artifact.ts";
 
@@ -1286,30 +1292,97 @@ async function offElement(page: Page, title: string): Promise<number> {
   return Math.abs(box.y - (frame.y + bottom + 8));
 }
 
+/** Scrolls the card's page, which `?tall` gives the room. */
+async function scrollPage(
+  page: Page,
+  title: string,
+  to: number,
+): Promise<void> {
+  await pageFrame(page, title)
+    .locator("body")
+    .evaluate((_, top) => scrollTo(0, top), to);
+}
+
 // A raised card's page is drawn over the window: the box is placed by where the
 // page is drawn, not by the card's row, which has no height left.
-test("a comment's box in a raised card stands under its element", async ({
+test("a comment's box in a raised card follows its element, and says when that is out of view", async ({
   page,
 }) => {
-  await open(page);
+  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
   await bringIntoView(page, CARD_A);
   await raiseCard(page, CARD_A);
-
   await openDraft(page, CARD_A, "#known", "typed words");
+  await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+
+  // Part of the element is still in view.
+  await scrollPage(page, CARD_A, 20);
 
   await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+
+  await scrollPage(page, CARD_A, 1200);
+
+  await expectPointing(draftBox(page), 0);
+
+  await draftBox(page).locator(":scope > button").first().click();
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+  await expect(draftText(page)).toBeFocused();
 });
 
-test("a parked draft's box stands under its element when the card is raised again", async ({
+test("a parked draft's box stands under its element when the card is raised again, and as the page scrolls", async ({
   page,
 }) => {
-  await open(page);
+  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
   await parkDraftInA(page, "unsent words");
 
   await expandCard(page, CARD_A);
 
   await expect(draftText(page)).toHaveText("unsent words");
   await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+
+  await scrollPage(page, CARD_A, 20);
+
+  await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+});
+
+/** Picks a version from the raised card's history. */
+async function pickVersion(
+  page: Page,
+  title: string,
+  version: RegExp,
+): Promise<void> {
+  await raisedCard(page, title)
+    .getByRole("button", { name: /^HTML version history/ })
+    .click();
+  await page.getByRole("menuitemradio", { name: version }).click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+}
+
+// A card holding an older version takes no comments, and keeps the box.
+test("a comment's box on a card says out of view, with no arrow, while the card shows an older version", async ({
+  page,
+}) => {
+  recordConfirms(page);
+  await open(page);
+  await bringIntoView(page, CARD_A);
+  await raiseCard(page, CARD_A);
+  // The card's capture is now the older of two versions.
+  await advanceHead(page, "report-a");
+  await expectLatestVersionNotice(page, CARD_A);
+  await pickVersion(page, CARD_A, /Latest/);
+  await openDraft(page, CARD_A, "#known", "typed words");
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+
+  await pickVersion(page, CARD_A, /^Version 1/);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(COVERED);
+  await expect(draftText(page)).toHaveText("typed words");
+
+  await pickVersion(page, CARD_A, /Latest/);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
 });
 
 test("an empty parked draft is replaced without a question", async ({

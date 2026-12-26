@@ -111,6 +111,7 @@ import { isRelayedGuestFramePress } from "@/lib/guest-frame-press-relay";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import type { CommentedSurface } from "@/components/comments/commented-surface";
 import { useCanvasCommentedSurface } from "./canvas-commented-surface";
+import { NO_COMMENTED_PAGES } from "./commented-in-page";
 import { useKeepCommentedSpotInView } from "./use-keep-commented-spot-in-view";
 import { CanvasPhoneControls } from "./canvas-phone-controls";
 import { finishCanvasTyping } from "./finish-canvas-typing";
@@ -1521,6 +1522,7 @@ function CanvasEditorSurface({
     fullscreenBoard: activeFullscreen,
     revealBoard: revealCommentBoard,
     revealPoint: revealCanvasPin,
+    inPage: frameEvents?.commentedInPage ?? NO_COMMENTED_PAGES,
   });
   const commentSurfaces = canvasCommentSurfaces({
     events: frameEvents,

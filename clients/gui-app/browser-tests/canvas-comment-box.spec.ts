@@ -1,17 +1,23 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
+  board,
+  boxOnBoard,
   commentsToggle,
   openCanvas,
   openTwoPanes,
   pointOnBoard,
   type ProbeWindow,
+  waitForSettle,
 } from "./support/canvas-play.ts";
 import {
-  ELSEWHERE,
+  ANOTHER_PAGE,
+  COVERED,
   expectPointing,
   IN_VIEW,
   lineSays,
+  NOT_FOUND,
+  recordNotices,
 } from "./support/comment-line.ts";
 import {
   boxOf,
@@ -33,6 +39,7 @@ const GAP = 8;
 const BOX = '[data-slot="anchored-draft-popover"]';
 const WORDS = "words";
 const BOARD_A_FRAME = 'iframe[title="A"]';
+const NAME = '[data-tid="name"]';
 /** A sticky below the boards, clear of both. */
 const STICKY = {
   type: "sticky",
@@ -172,6 +179,95 @@ async function pan(
   );
   await boardArrives(within, from, x, y);
   await nextFrames(page, 2);
+}
+
+/** The box and `on`, as one painted frame has them. */
+interface Frame {
+  readonly box: Point;
+  readonly on: Box;
+}
+
+interface FrameWindow extends Window {
+  __stopFrames?: () => readonly Frame[];
+}
+
+/** Records from now until the answer is called. */
+async function recordFrames(
+  page: Page,
+  beside: string,
+): Promise<() => Promise<readonly Frame[]>> {
+  await page.evaluate(
+    ([boxSelector, onSelector]) => {
+      const frames: Frame[] = [];
+      let stopped = false;
+      const rect = (selector: string): DOMRect => {
+        const found = document.querySelector(selector);
+        if (found === null) throw new Error(`nothing at ${selector}`);
+        return found.getBoundingClientRect();
+      };
+      const read = (): void => {
+        const box = rect(boxSelector);
+        const on = rect(onSelector);
+        frames.push({
+          box: { x: box.x, y: box.y },
+          on: { x: on.x, y: on.y, width: on.width, height: on.height },
+        });
+        if (!stopped) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      (window as FrameWindow).__stopFrames = () => {
+        stopped = true;
+        return frames;
+      };
+    },
+    [BOX, beside] as const,
+  );
+  return () =>
+    page.evaluate(() => (window as FrameWindow).__stopFrames?.() ?? []);
+}
+
+/** How far the box is from standing under an element of board A, as drawn. */
+async function offElement(
+  within: Page | Locator,
+  selector: string,
+): Promise<number> {
+  const box = await boxOf(within.locator(BOX));
+  const on = await boxOnBoard(within, "A", selector);
+  return Math.max(
+    Math.abs(box.x - on.x),
+    Math.abs(box.y - (on.y + on.height + GAP)),
+  );
+}
+
+/** Scrolls board A's page in `within` to `top`, giving it room to if it has none. */
+async function scrollBoardA(
+  within: Page | Locator,
+  top: number,
+): Promise<void> {
+  await board(within, "A")
+    .locator("body")
+    .evaluate((body, to) => {
+      if (body.querySelector("[data-room]") === null)
+        body.insertAdjacentHTML(
+          "beforeend",
+          '<i data-room style="position:absolute;top:900px;width:1px;height:1px"></i>',
+        );
+      scrollTo(0, to);
+    }, top);
+}
+
+/** Takes the name out of board A's page, and answers how to put it back. */
+async function takeNameOut(page: Page): Promise<() => Promise<void>> {
+  const removed = await board(page, "A")
+    .locator(NAME)
+    .evaluateHandle((element) => {
+      const { parentElement, nextSibling } = element;
+      element.remove();
+      return () => {
+        parentElement?.insertBefore(element, nextSibling);
+      };
+    });
+  return () => removed.evaluate((putBack) => putBack());
 }
 
 /** A ctrl + wheel zoom in at the mouse. */
@@ -437,6 +533,34 @@ test.describe("the box and its pane", () => {
     return writing;
   }
 
+  test("takes its place from its own pane's copy of a board scrolled differently in each", async ({
+    page,
+  }) => {
+    const writing = await commentInFirstPane(page);
+    const beside = page.locator("[data-fixture-pane]").nth(1);
+    await expect.poll(() => offElement(writing, NAME)).toBeLessThanOrEqual(1);
+    const rest = await boxOf(commentBox(page));
+    const stop = await recordFrames(page, BOARD_A_FRAME);
+
+    // A step at a time over more than a second, so that the other view is
+    // still reporting its copy long after this one last looked at its own.
+    for (let step = 1; step <= 25; step += 1) {
+      await scrollBoardA(beside, step * 10);
+      await page.waitForTimeout(40);
+    }
+
+    const frames = await stop();
+    expect(frames.length).toBeGreaterThan(20);
+    expect(
+      frames.filter(({ box }) => box.x !== rest.x || box.y !== rest.y),
+    ).toEqual([]);
+
+    await scrollBoardA(writing, 60);
+
+    await expect.poll(() => offElement(writing, NAME)).toBeLessThanOrEqual(1);
+    expect((await boxOf(commentBox(page))).y).toBeLessThan(rest.y - 20);
+  });
+
   test("stays inside its own pane when the canvas is in two", async ({
     page,
   }) => {
@@ -551,7 +675,7 @@ test.describe("the box's label", () => {
     const shown = page.getByRole("button", { name: "Choose board" });
     await page.getByRole("button", { name: "Play B fullscreen" }).click();
     await expect(shown).toHaveText("B");
-    await expect.poll(() => lineSays(commentBox(page))).toEqual(ELSEWHERE);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(COVERED);
 
     await label(page).click();
 
@@ -561,29 +685,296 @@ test.describe("the box's label", () => {
     await expect(field(page)).toBeFocused();
   });
 
-  test("says out of view, with no arrow, on another page of the canvas, and pressed turns back", async ({
+  test("says it is on another page, with no arrow, on another page of the canvas, and pressed turns back", async ({
     page,
   }) => {
     await openCanvas(page, "");
     // From the select tool, so that the pages menu is there.
-    const name = await pointOnBoard(page, "A", '[data-tid="name"]');
+    const name = await pointOnBoard(page, "A", NAME);
     await page.mouse.click(name.x, name.y);
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await writeWords(page);
-    const place = await boardPlace(page, await underOutline(page));
     const pages = page.getByRole("button", { name: "Pages", exact: true });
     await pages.click();
     await page.getByRole("button", { name: "New page" }).click();
     // The closed menu hands the keyboard to its button from a timer. A press
     // before that could have the button take it back from the box.
     await expect(pages).toBeFocused();
-    await expect.poll(() => lineSays(commentBox(page))).toEqual(ELSEWHERE);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
+
+    const stop = await recordNotices(page);
 
     await label(page).click();
+
+    // By the element: the page is drawn anew, with its name elsewhere in it.
+    await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
+    expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
+    await expect(field(page)).toBeFocused();
+    // A board still loading does not say that it has lost the element.
+    expect(
+      (await stop()).filter(
+        (says) => says !== "" && says !== "On another page",
+      ),
+    ).toEqual([]);
+  });
+
+  test("is beside its element where the page has it now, reopened by Edit after a scroll", async ({
+    page,
+  }) => {
+    await openCanvas(page, "?savesInBackground");
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
+    );
+    const sidebar = page.getByRole("complementary", {
+      name: "Comments sidebar",
+    });
+    await expect(sidebar).toBeVisible();
+    await commentsToggle(page).click();
+    await clickName(page, page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.refuseNextCreate(),
+    );
+    await commentBox(page)
+      .getByRole("button", { name: "Comment", exact: true })
+      .click();
+    // The box closes at the press, and the refused comment waits in its card.
+    await expect(commentBox(page)).toHaveCount(0);
+    const edit = sidebar.getByRole("button", { name: "Edit" });
+    await expect(edit).toBeVisible();
+    const pressed = await boxOnBoard(page, "A", NAME);
+    await scrollBoardA(page, 60);
+
+    await edit.click();
+
+    await expect(field(page)).toHaveText(WORDS);
+    await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
+    expect((await boxOnBoard(page, "A", NAME)).y).toBeLessThan(pressed.y - 20);
+    expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
+  });
+
+  // The mark, the arrow and a notice's words take room that is there anyway.
+  test("starts its text at the same place, at the same size, in view and in every notice", async ({
+    page,
+  }) => {
+    await openCanvas(page, "");
+    // From the select tool, so that the pages menu is there.
+    const name = await pointOnBoard(page, "A", NAME);
+    await page.mouse.click(name.x, name.y);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    /** Where the line's text starts in it, and the size the line is. */
+    const shape = async (): Promise<readonly number[]> => {
+      const line = await boxOf(label(page));
+      const text = await boxOf(
+        label(page).locator("span").filter({ visible: true }).first(),
+      );
+      return [text.x - line.x, line.width, line.height];
+    };
+    const inView = await shape();
+
+    const putBack = await takeNameOut(page);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_FOUND);
+    expect(await shape()).toEqual(inView);
+    await putBack();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+
+    await page.mouse.move(700, 600);
+    await pan(page, page, -900, 0);
+    await expectPointing(commentBox(page), -90);
+    expect(await shape()).toEqual(inView);
+    await label(page).click();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+
+    const pages = page.getByRole("button", { name: "Pages", exact: true });
+    await pages.click();
+    await page.getByRole("button", { name: "New page" }).click();
+    await expect(pages).toBeFocused();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
+    expect(await shape()).toEqual(inView);
+    await label(page).click();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+
+    await page.getByRole("button", { name: "Play B fullscreen" }).click();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(COVERED);
+    expect(await shape()).toEqual(inView);
+  });
+
+  test("says a pin under the canvas's top bar is out of view, and pressed brings it out", async ({
+    page,
+  }) => {
+    await openCanvas(page, "");
+    await commentsToggle(page).click();
+    await page.mouse.click(700, 700);
+    await writeWords(page);
+    await page.mouse.move(1200, 500);
+
+    // The pin is left 20px under the top of the pane, where the view bar is.
+    await pan(page, page, 0, -680);
+
+    expect(await barsEnd(page)).toBeGreaterThan(20);
+    await expectPointing(commentBox(page), -60);
+
+    await label(page).click();
+
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+    // The box is under its pin again, and the pin below the bars.
+    expect((await boxOf(commentBox(page))).y - GAP).toBeGreaterThan(
+      await barsEnd(page),
+    );
+    await expect(field(page)).toBeFocused();
+  });
+
+  test("is pressed by Space, which does not pan the canvas", async ({
+    page,
+  }) => {
+    await openCanvas(page, "");
+    // From the select tool, in an editable canvas, where Space pans.
+    const name = await pointOnBoard(page, "A", NAME);
+    await page.mouse.click(name.x, name.y);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    const place = await boardPlace(page, await underOutline(page));
+    await page.mouse.move(700, 600);
+    await pan(page, page, -900, 0);
+    await expectPointing(commentBox(page), -90);
+    await label(page).focus();
+
+    await page.keyboard.press("Space");
 
     await expectUnder(page, place);
     expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
     await expect(field(page)).toBeFocused();
+  });
+});
+
+test.describe("a comment on what can no longer be found", () => {
+  /** The box says so, and keeps its place, its words and the keyboard. */
+  async function expectNotFound(page: Page, at: Box): Promise<void> {
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_FOUND);
+    const now = await boxOf(commentBox(page));
+    expect([now.x, now.y]).toEqual([at.x, at.y]);
+    await expect(field(page)).toHaveText(WORDS);
+    await expect(field(page)).toBeFocused();
+  }
+
+  /** The line is quiet, and the box is under the element it is on again. */
+  async function expectFound(page: Page, selector: string): Promise<void> {
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+    await expect.poll(() => offElement(page, selector)).toBeLessThanOrEqual(1);
+  }
+
+  test("says so of a deleted drawing, its box where it was, until the drawing is back", async ({
+    page,
+  }) => {
+    await openCanvas(page, "");
+    const draw = (): Promise<void> =>
+      page.evaluate(
+        (note) => (window as ProbeWindow).__playProbe?.addNote("sticky", note),
+        STICKY,
+      );
+    await draw();
+    await commentsToggle(page).click();
+    const sticky = page.locator(STICKY_NODE);
+    const note = await boxOf(sticky);
+    await page.mouse.click(note.x + 20, note.y + 30);
+    await writeWords(page);
+    const before = await boxOf(commentBox(page));
+    const offNote = [before.x - note.x, before.y - note.y];
+
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.removeNote("sticky"),
+    );
+
+    await expect(sticky).toHaveCount(0);
+    await expectNotFound(page, before);
+    await page.mouse.move(1200, 500);
+    await pan(page, page, 60, 40);
+    await expectNotFound(page, before);
+
+    await draw();
+
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+    await expect
+      .poll(async () => {
+        const box = await boxOf(commentBox(page));
+        const on = await boxOf(sticky);
+        return Math.hypot(box.x - on.x - offNote[0], box.y - on.y - offNote[1]);
+      })
+      .toBeLessThanOrEqual(1);
+  });
+
+  test("says so of an element taken out of its board, until it is put back", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const before = await boxOf(commentBox(page));
+
+    const putBack = await takeNameOut(page);
+
+    await expectNotFound(page, before);
+
+    await putBack();
+
+    await expectFound(page, NAME);
+  });
+
+  test("says so of an element with no id once its board is written anew", async ({
+    page,
+  }) => {
+    await openCanvas(page, "");
+    await commentsToggle(page).click();
+    const at = await pointOnBoard(page, "A", "#unmarked");
+    await page.mouse.click(at.x, at.y);
+    await writeWords(page);
+    const before = await boxOf(commentBox(page));
+
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+    );
+
+    await expect(board(page, "A").locator(NAME)).toHaveText("A2");
+    await expectNotFound(page, before);
+  });
+
+  test("finds an element with an id in a board written anew, and never says it cannot", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const stop = await recordNotices(page);
+
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+    );
+
+    await expect(board(page, "A").locator(NAME)).toHaveText("A2");
+    await expectFound(page, NAME);
+    const frames = await stop();
+    expect(frames.length).toBeGreaterThan(2);
+    expect(frames.filter((says) => says !== "")).toEqual([]);
+  });
+
+  // Out of sight a page draws nothing, which says nothing of what is on it.
+  test("never says so of a view hidden for a while and shown again", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const stop = await recordNotices(page);
+    const view = page.locator("[data-canvas-surface]").locator("..");
+
+    await view.evaluate((element) => {
+      element.style.display = "none";
+    });
+    // Four of the looks the box takes at its page, which nothing answers to.
+    await page.waitForTimeout(1_000);
+    await view.evaluate((element) => {
+      element.style.display = "";
+    });
+    await page.waitForTimeout(1_000);
+
+    const frames = await stop();
+    expect(frames.length).toBeGreaterThan(2);
+    expect(frames.filter((says) => says !== "")).toEqual([]);
+    await expectFound(page, NAME);
   });
 });
 
@@ -732,49 +1123,6 @@ test.describe("the box while the view moves under it", () => {
 // The box and what it is beside, read together in every frame the browser
 // draws: a box placed a frame late is off by one step of the move.
 test.describe("the box in every frame of a move", () => {
-  interface Frame {
-    readonly box: Point;
-    readonly on: Box;
-  }
-  interface FrameWindow extends Window {
-    __stopFrames?: () => readonly Frame[];
-  }
-
-  /** Records from now until the answer is called. */
-  async function recordFrames(
-    page: Page,
-    beside: string,
-  ): Promise<() => Promise<readonly Frame[]>> {
-    await page.evaluate(
-      ([boxSelector, onSelector]) => {
-        const frames: Frame[] = [];
-        let stopped = false;
-        const rect = (selector: string): DOMRect => {
-          const found = document.querySelector(selector);
-          if (found === null) throw new Error(`nothing at ${selector}`);
-          return found.getBoundingClientRect();
-        };
-        const read = (): void => {
-          const box = rect(boxSelector);
-          const on = rect(onSelector);
-          frames.push({
-            box: { x: box.x, y: box.y },
-            on: { x: on.x, y: on.y, width: on.width, height: on.height },
-          });
-          if (!stopped) requestAnimationFrame(read);
-        };
-        requestAnimationFrame(read);
-        (window as FrameWindow).__stopFrames = () => {
-          stopped = true;
-          return frames;
-        };
-      },
-      [BOX, beside] as const,
-    );
-    return () =>
-      page.evaluate(() => (window as FrameWindow).__stopFrames?.() ?? []);
-  }
-
   /** How far the box is from its place beside `on`, at its furthest. */
   function furthest(frames: readonly Frame[], place: BoardPlace): number {
     return Math.max(
@@ -843,7 +1191,8 @@ test.describe("the box in every frame of a move", () => {
     );
     await page.keyboard.up("Control");
     // Past the hand over from the stretched picture to the drawn zoom.
-    await nextFrames(page, 60);
+    await waitForSettle(page);
+    await nextFrames(page, 2);
 
     const frames = await stop();
     const first = placeOn(frames[0].on, place);

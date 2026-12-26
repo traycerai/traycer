@@ -971,6 +971,10 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       const element = locate(params);
       return {
         box: element === null ? null : boxOf(element.getBoundingClientRect()),
+        // What a closed fold holds keeps a rectangle, with nothing drawn there.
+        drawn:
+          element !== null &&
+          (!("checkVisibility" in element) || element.checkVisibility()),
       };
     },
     "traycer/canvas/reveal-element": revealElement,

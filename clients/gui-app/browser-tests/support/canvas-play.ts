@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { boxOf, fixture } from "./fixtures.ts";
+import { boxOf, fixture, type Box } from "./fixtures.ts";
 
 // The `canvas-play` fixture: two boards on one canvas, their pages served by
 // the spec's own page.
@@ -21,6 +21,8 @@ export interface PlayProbe {
   readonly addPointThread: () => void;
   readonly addItemThread: (noteId: string, threadId: string) => void;
   readonly draftAnchor: () => unknown;
+  readonly removeNote: (noteId: string) => void;
+  readonly refuseNextCreate: () => void;
   readonly addNote: (
     noteId: string,
     note: Readonly<Record<string, string | number>>,
@@ -111,30 +113,47 @@ export async function openTwoPanes(page: Page): Promise<Locator> {
   return page.locator("[data-fixture-pane]");
 }
 
+/** An element of a board's page, where the canvas draws it. */
+export async function boxOnBoard(
+  within: Page | Locator,
+  title: string,
+  selector: string,
+): Promise<Box> {
+  const frameBox = await boxOf(within.locator(`iframe[title="${title}"]`));
+  const inBoard = await board(within, title)
+    .locator(selector)
+    .evaluate((element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x, y, width, height, viewportWidth: innerWidth };
+    });
+  const scale = frameBox.width / inBoard.viewportWidth;
+  return {
+    x: frameBox.x + inBoard.x * scale,
+    y: frameBox.y + inBoard.y * scale,
+    width: inBoard.width * scale,
+    height: inBoard.height * scale,
+  };
+}
+
 /** The centre of an element of a board's page, where the canvas draws it. */
 export async function pointOnBoard(
   within: Page | Locator,
   title: string,
   selector: string,
 ): Promise<{ readonly x: number; readonly y: number }> {
-  const frameBox = await boxOf(within.locator(`iframe[title="${title}"]`));
-  const inBoard = await board(within, title)
-    .locator(selector)
-    .evaluate((element) => {
-      const rect = element.getBoundingClientRect();
-      return {
-        x: rect.x + rect.width / 2,
-        y: rect.y + rect.height / 2,
-        viewportWidth: innerWidth,
-      };
-    });
-  const scale = frameBox.width / inBoard.viewportWidth;
-  return {
-    x: frameBox.x + inBoard.x * scale,
-    y: frameBox.y + inBoard.y * scale,
-  };
+  const { x, y, width, height } = await boxOnBoard(within, title, selector);
+  return { x: x + width / 2, y: y + height / 2 };
 }
 
 export function commentsToggle(page: Page) {
   return page.getByRole("button", { name: "Comments" });
+}
+
+/** React Flow has the zoom once the pane no longer carries the stretch. */
+export async function waitForSettle(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () =>
+      document.querySelector<HTMLElement>(".react-flow__pane")?.style
+        .transform === "",
+  );
 }

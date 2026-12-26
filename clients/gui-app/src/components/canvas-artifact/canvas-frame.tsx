@@ -41,6 +41,7 @@ import type {
   CanvasTextSelection,
 } from "@/lib/sandbox/canvas-bridge";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import type { CommentedInPage } from "./commented-in-page";
 
 /** Selection and editing compose through these seams outside the opaque frame. */
 export interface CanvasFrameEvents {
@@ -69,6 +70,8 @@ export interface CanvasFrameEvents {
     readonly page: string;
     readonly on: CommentedNote | null;
   }) => void;
+  /** Where the boards have what this view's open comment is on. */
+  readonly commentedInPage?: CommentedInPage;
   /** The canvas-space comment pins laid over the page, outside every board.
    * `notes` is the page's drawn items by id: a pin on one goes where it goes. */
   readonly renderCanvasPins?: (

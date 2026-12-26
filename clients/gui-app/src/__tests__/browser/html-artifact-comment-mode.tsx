@@ -141,11 +141,15 @@ function pageDocument(body: string): string {
   return `<!doctype html><html><head><meta charset="utf-8">${PAGE_STYLE}</head><body>${body}${PAGE_BEHAVIOR}</body></html>`;
 }
 
-const PAGE_HTML = pageDocument(
-  `<p id="top" data-tid="top">On the entry page.</p>${PAGE_CONTROLS}${sections}<div id="tall"></div>`,
-);
+function entryPage(above: string): string {
+  return pageDocument(
+    `${above}<p id="top" data-tid="top">On the entry page.</p>${PAGE_CONTROLS}${sections}<div id="tall"></div>`,
+  );
+}
+
+const PAGE_HTML = entryPage("");
 const DETAIL_HTML = pageDocument(
-  `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p>`,
+  `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p><div id="tall"></div><p id="far" data-tid="far">Far down the detail page.</p>`,
 );
 
 interface ServedFile {
@@ -158,10 +162,11 @@ interface CommentModeProbe {
   /** What the comments panel calls: select the thread, then ask its editor to reveal it. */
   readonly revealThread: (threadId: string) => void;
   readonly lastThreadId: () => string | null;
-  /** Writes the entry page anew, as somebody else does: it loads again. */
+  /**
+   * Writes the entry page anew, as somebody else does: it loads again, with a
+   * paragraph added at its top, so that all below it has moved.
+   */
   readonly changePage: () => void;
-  /** Says whether the page on show is the artifact's current version. */
-  readonly showVersion: (version: "current" | "older") => void;
 }
 interface ProbeWindow extends Window {
   __commentModeProbe?: CommentModeProbe;
@@ -341,11 +346,7 @@ class FixtureArtifactBridge implements SandboxArtifactBridge {
   }
 }
 const artifactBridge = new FixtureArtifactBridge();
-const versionListeners = new Set<(current: boolean) => void>();
 probeWindow.__commentModeProbe = {
-  showVersion: (version) => {
-    for (const listener of versionListeners) listener(version === "current");
-  },
   serve: (url) => artifactBridge.serve(url),
   revealThread: (threadId) => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
@@ -354,7 +355,9 @@ probeWindow.__commentModeProbe = {
   lastThreadId: () => lastCreatedThreadId,
   changePage: () => {
     const sha256 = "f".repeat(64);
-    const bytes = new TextEncoder().encode(`${PAGE_HTML}<!-- anew -->`);
+    const bytes = new TextEncoder().encode(
+      entryPage("<p>Added by somebody else.</p>"),
+    );
     bytesBySha.set(sha256, bytes);
     publishManifest({
       files: {
@@ -738,13 +741,10 @@ function Placement(props: { readonly children: ReactNode }): ReactNode {
 
 export function CommentModeFixture(): ReactNode {
   const [manifest, setManifest] = useState(currentManifest);
-  const [isCurrentVersion, setCurrentVersion] = useState(true);
   useEffect(() => {
     manifestListeners.add(setManifest);
-    versionListeners.add(setCurrentVersion);
     return () => {
       manifestListeners.delete(setManifest);
-      versionListeners.delete(setCurrentVersion);
     };
   }, []);
   return (
@@ -791,7 +791,7 @@ export function CommentModeFixture(): ReactNode {
                         toolbarControls={null}
                         menuItems={null}
                         raiseToComment={CHAT_ROW}
-                        commentable={isCurrentVersion}
+                        commentable
                       />
                     </Placement>
                   </TooltipProvider>

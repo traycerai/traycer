@@ -1,4 +1,4 @@
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, Locate } from "lucide-react";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import type { CommentedSurface } from "./commented-surface";
 import { useShortKeyboardViewport } from "@/hooks/ui/use-keyboard-focus-layout";
@@ -16,8 +16,8 @@ export function DraftTargetLine(props: { readonly label: string }) {
 
 /**
  * What the comment is on and the board that is on. Pressed, it brings that back
- * into view, which a docked box does by itself. While it is out of view the
- * line says so and points to it, in the room the arrow has in either state.
+ * into view, which a docked box does by itself. While it cannot be seen the
+ * line says why, and an arrow that points to it takes the place of its mark.
  */
 export function DraftTarget(props: {
   readonly draft: AnchoredCommentDraft;
@@ -34,18 +34,28 @@ export function DraftTarget(props: {
   return (
     <button
       type="button"
-      className="mb-1.5 flex w-full min-w-0 cursor-pointer items-center gap-1 rounded-sm border border-transparent px-1 py-0.5 text-left text-ui-xs text-muted-foreground transition-colors group-data-out-of-view/comment-box:border-info/30 group-data-out-of-view/comment-box:bg-info/10 group-data-out-of-view/comment-box:text-info-foreground"
+      className="mb-1.5 flex w-full min-w-0 cursor-pointer items-center gap-1 rounded-sm border border-transparent px-1 py-0.5 text-left text-ui-xs text-muted-foreground transition-colors group-data-subject/comment-box:border-info/50 group-data-subject/comment-box:bg-info/20 group-data-subject/comment-box:text-info-foreground"
       onClick={() => {
         surface.bringIntoView(draft);
         props.focusComment();
       }}
     >
+      <Locate
+        aria-hidden
+        className="size-4 shrink-0 group-data-[subject=out-of-view]/comment-box:hidden"
+      />
       <ArrowUp
         aria-hidden
-        className="size-3 shrink-0 rotate-(--toward-subject) opacity-0 group-data-[out-of-view=pointed-to]/comment-box:opacity-100"
+        className="hidden size-4 shrink-0 rotate-(--toward-subject) group-data-[subject=out-of-view]/comment-box:block"
       />
-      <span className="hidden shrink-0 group-data-out-of-view/comment-box:inline">
+      <span className="hidden shrink-0 group-data-[subject=covered]/comment-box:inline group-data-[subject=out-of-view]/comment-box:inline">
         Out of view ·
+      </span>
+      <span className="hidden shrink-0 group-data-[subject=another-page]/comment-box:inline">
+        On another page ·
+      </span>
+      <span className="hidden shrink-0 group-data-[subject=not-found]/comment-box:inline">
+        Not found ·
       </span>
       <span className="truncate">{label}</span>
       {boardName === null ? null : (

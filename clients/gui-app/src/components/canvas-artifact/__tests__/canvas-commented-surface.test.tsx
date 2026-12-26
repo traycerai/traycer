@@ -10,7 +10,7 @@ import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-stor
 import { useCanvasCommentedSurface } from "../canvas-commented-surface";
 import { noteFrame } from "../canvas-model";
 import type { CanvasFlowNode } from "../canvas-node-context";
-import { useCanvasSelectionStore } from "../canvas-selection-store";
+import { NO_COMMENTED_PAGES, type CommentedInPage } from "../commented-in-page";
 import { textSelection } from "./canvas-edit-test-support";
 import { BOARD, layout, NOTE } from "./canvas-peer-test-support";
 
@@ -27,7 +27,7 @@ interface Drawn {
   readonly nodes: readonly CanvasFlowNode[];
 }
 
-function surfaceOver(drawn: Drawn) {
+function surfaceOver(drawn: Drawn, inPage: CommentedInPage) {
   const stageRef = { current: null };
   return renderHook(
     ({ snapshot, nodes }: Drawn) =>
@@ -40,6 +40,7 @@ function surfaceOver(drawn: Drawn) {
         fullscreenBoard: null,
         revealBoard: revealNothing,
         revealPoint: revealNothing,
+        inPage,
       }),
     { initialProps: drawn },
   );
@@ -47,7 +48,6 @@ function surfaceOver(drawn: Drawn) {
 
 afterEach(() => {
   cleanup();
-  useCanvasSelectionStore.getState().clear();
 });
 
 describe("a comment on an element that has changed shape", () => {
@@ -84,17 +84,13 @@ describe("a comment on an element that has changed shape", () => {
         selection,
         rect: { ...press },
       });
-      const { result } = surfaceOver({
-        snapshot: layout({}, BOARD),
-        nodes: [],
-      });
+      // The page now has the element at `now`.
+      const { result } = surfaceOver(
+        { snapshot: layout({}, BOARD), nodes: [] },
+        { boxOf: () => now, subscribe: () => () => undefined },
+      );
 
-      useCanvasSelectionStore.getState().select({
-        ...selection,
-        element: { ...selection.element, box: now },
-      });
-
-      expect(result.current.locate(draft)).toEqual({
+      expect(result.current.locate(draft)).toMatchObject({
         pressed: spot,
         whole: spot,
       });
@@ -143,30 +139,30 @@ describe("a comment on a drawn item that has moved since the press", () => {
 
   it("is on the item where a save has put it", () => {
     const draft = pressOnItem();
-    const { result, rerender } = surfaceOver({
-      snapshot: itemSavedAt(PRESSED_AT),
-      nodes: [],
-    });
-    expect(result.current.locate(draft)).toEqual({
+    const { result, rerender } = surfaceOver(
+      { snapshot: itemSavedAt(PRESSED_AT), nodes: [] },
+      NO_COMMENTED_PAGES,
+    );
+    expect(result.current.locate(draft)).toMatchObject({
       pressed: draft.rect,
       whole: wholeAt(PRESSED_AT),
     });
 
     rerender({ snapshot: itemSavedAt(MOVED_TO), nodes: [] });
 
-    expect(result.current.locate(draft)).toEqual(onItemAtItsNewPlace);
+    expect(result.current.locate(draft)).toMatchObject(onItemAtItsNewPlace);
   });
 
   // A new surface would have the box choose its side again.
   it("is on the item where a drag has it, and says so without being made anew", () => {
     const draft = pressOnItem();
     const snapshot = itemSavedAt(PRESSED_AT);
-    const { result, rerender } = surfaceOver({
-      snapshot,
-      nodes: [itemDrawnAt(PRESSED_AT)],
-    });
+    const { result, rerender } = surfaceOver(
+      { snapshot, nodes: [itemDrawnAt(PRESSED_AT)] },
+      NO_COMMENTED_PAGES,
+    );
     const surface = result.current;
-    expect(surface.locate(draft)).toEqual({
+    expect(surface.locate(draft)).toMatchObject({
       pressed: draft.rect,
       whole: wholeAt(PRESSED_AT),
     });
@@ -176,7 +172,7 @@ describe("a comment on a drawn item that has moved since the press", () => {
     rerender({ snapshot, nodes: [itemDrawnAt(MOVED_TO)] });
 
     expect(moved).toHaveBeenCalledOnce();
-    expect(surface.locate(draft)).toEqual(onItemAtItsNewPlace);
+    expect(surface.locate(draft)).toMatchObject(onItemAtItsNewPlace);
     expect(result.current).toBe(surface);
   });
 });
@@ -202,7 +198,13 @@ describe("the box of a comment whose page of the canvas is not shown", () => {
 
   it("is in the middle of the pane, not where the comment before it was", () => {
     const { stageRef, boxRef } = paneAndBox();
-    const snapshot = layout({}, {});
+    const snapshot: CanvasLayoutSnapshot = {
+      ...layout({}, {}),
+      pages: [
+        { id: "shown", name: "Shown", pos: "a0" },
+        { id: "turned-away", name: "Turned away", pos: "a1" },
+      ],
+    };
     const { rerender } = renderHook(
       (draft: AnchoredCommentDraft) => {
         const surface = useCanvasCommentedSurface({
@@ -214,6 +216,7 @@ describe("the box of a comment whose page of the canvas is not shown", () => {
           fullscreenBoard: null,
           revealBoard: revealNothing,
           revealPoint: revealNothing,
+          inPage: NO_COMMENTED_PAGES,
         });
         useBoxBesideSpot({
           boxRef,

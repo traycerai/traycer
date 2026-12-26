@@ -712,7 +712,11 @@ describe("the canvas bootstrap in a running page", () => {
     loaded(page);
     page.deliver(request(1, "element-box", {}));
     expect(page.canvasPosts()).toEqual([
-      { jsonrpc: "2.0", id: 1, result: { box: null, nonce: NONCE } },
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        result: { box: null, drawn: false, nonce: NONCE },
+      },
     ]);
   });
 
@@ -772,14 +776,22 @@ describe("the canvas bootstrap in a running page", () => {
     expect(parseCanvasBox(page.canvasPosts()[0].result?.box)).not.toBeNull();
 
     page.deliver(request(6, "element-box", { marker: 12345 }));
-    expect(page.canvasPosts()[1].result).toEqual({ box: null, nonce: NONCE });
+    expect(page.canvasPosts()[1].result).toEqual({
+      box: null,
+      drawn: false,
+      nonce: NONCE,
+    });
 
     // Two elements claiming one marker cannot be told apart, so neither is.
     const twin = page.window.document.createElement("i");
     twin.setAttribute(STAMP, "0");
     page.window.document.body.append(twin);
     page.deliver(request(7, "element-box", { marker: 0 }));
-    expect(page.canvasPosts()[2].result).toEqual({ box: null, nonce: NONCE });
+    expect(page.canvasPosts()[2].result).toEqual({
+      box: null,
+      drawn: false,
+      nonce: NONCE,
+    });
   });
 
   it("scrolls the located element to the centre and answers whether it found one", () => {

@@ -282,9 +282,9 @@ export function isCanvasTextInput(
   // React portals bubble through the surface, but their controls own focus.
   if (!surface.contains(target)) return true;
   const control = target.closest(
-    "input,textarea,select,[contenteditable=true],[role=textbox],[role=menu],[role=dialog],[data-canvas-note-controls]",
+    "input,textarea,select,[contenteditable=true],[role=textbox],[role=menu],[role=dialog],dialog,[data-canvas-note-controls]",
   );
-  // A settings dialog containing the whole canvas is not a canvas input.
+  // A dialog containing the whole canvas is not a canvas input.
   return control !== null && surface.contains(control);
 }
 export function noteDimensions(note: CanvasNote): {

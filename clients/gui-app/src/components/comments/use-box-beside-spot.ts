@@ -11,7 +11,11 @@ import {
   turnToward,
   type BoxSide,
 } from "./box-place";
-import type { CommentedSurface } from "./commented-surface";
+import type {
+  CommentedAway,
+  CommentedSurface,
+  CommentedWhere,
+} from "./commented-surface";
 import type { NewCommentBoxPlace } from "./new-comment-box-place";
 
 /** Whole device pixels, so the text in the box stays sharp. */
@@ -34,35 +38,46 @@ function scrollsInBox(target: EventTarget | null, box: HTMLElement): boolean {
   return false;
 }
 
+type Press = AnchoredCommentDraft["rect"] | string;
+
 /**
- * Tells the box's look whether its subject can be seen in the pane, and which
- * way it is from the box. `subject` is in the pane's coordinates, or `null`
- * where the view shows something else in its place.
+ * What tells one press from the next. A page reports the text a comment is on
+ * again each time it lays out anew, and that is no press.
  */
-function markOutOfView(
+function pressOf({ draftId, anchor, rect }: AnchoredCommentDraft): Press {
+  return anchor.kind === "text"
+    ? `${draftId} ${anchor.startOffset}-${anchor.endOffset}`
+    : rect;
+}
+
+function onScreen(inPane: CanvasBox, pane: DOMRect): CanvasBox {
+  return { ...inPane, x: pane.x + inPane.x, y: pane.y + inPane.y };
+}
+
+/**
+ * Tells the box's look what became of its subject while that cannot be seen,
+ * and which way it is from the box `at`, both on screen.
+ */
+function markSubject(
   box: HTMLElement,
   at: CanvasBox,
-  subject: CanvasBox | null,
-  pane: DOMRect,
+  subject: CanvasBox | CommentedAway,
+  shown: CanvasBox,
 ): void {
-  if (subject === null) {
-    box.dataset.outOfView = "elsewhere";
-    return;
+  if (typeof subject === "string") box.dataset.subject = subject;
+  else if (isSeen(subject, shown)) delete box.dataset.subject;
+  else {
+    box.dataset.subject = "out-of-view";
+    box.style.setProperty("--toward-subject", `${turnToward(at, subject)}deg`);
   }
-  const there = { ...subject, x: pane.x + subject.x, y: pane.y + subject.y };
-  if (isSeen(there, pane)) {
-    delete box.dataset.outOfView;
-    return;
-  }
-  box.dataset.outOfView = "pointed-to";
-  box.style.setProperty("--toward-subject", `${turnToward(at, there)}deg`);
 }
 
 /**
  * Keeps a comment's box beside what the comment is on, in the frame that moves
  * it, and at the edge of its pane while that place is out of view. A box at
  * rest can lie beside something else that looks the same, so the box carries
- * whether its own subject is out of view, and where to, for its look.
+ * what became of its own subject, for its look. Of one that is gone it keeps
+ * the last place.
  */
 export function useBoxBesideSpot({
   boxRef,
@@ -76,11 +91,11 @@ export function useBoxBesideSpot({
   readonly place: Pick<NewCommentBoxPlace, "docked" | "container">;
 }): void {
   const insets = useSafeAreaCollisionPadding();
-  const locate = useEffectEvent(() =>
-    draft === null ? null : surface.locate(draft),
+  const locate = useEffectEvent((): CommentedWhere =>
+    draft === null ? "covered" : surface.locate(draft),
   );
   const kept = useRef<{
-    readonly press: AnchoredCommentDraft["rect"];
+    readonly press: Press;
     /**
      * Chosen once for a press: a box that changed sides as the canvas moves
      * would jump over what it is on.
@@ -92,7 +107,7 @@ export function useBoxBesideSpot({
      */
     spot: CanvasBox | null;
   } | null>(null);
-  const press = draft?.rect ?? null;
+  const press = draft === null ? null : pressOf(draft);
   useLayoutEffect(() => {
     const box = boxRef.current;
     const pane = surface.pane();
@@ -107,22 +122,32 @@ export function useBoxBesideSpot({
       if (kept.current?.press !== press)
         kept.current = { press, side: null, spot: null };
       const held = kept.current;
-      const located = locate();
-      held.spot = located?.pressed ?? held.spot;
+      const where = locate();
+      const found = typeof where === "string" ? null : where;
+      held.spot = found?.pressed ?? held.spot;
       const spot = held.spot ?? {
         x: around.width / 2,
         y: around.height / 2,
         width: 0,
         height: 0,
       };
-      const at = { ...spot, x: around.x + spot.x, y: around.y + spot.y };
+      const at = onScreen(spot, around);
       const side = held.side ?? sideWithRoom(at, size, room);
       // Before its text field is in, the box has not its height yet.
-      if (box.querySelector("[data-slot=comment-composer]") !== null)
+      if (
+        found !== null &&
+        found.asPressed !== true &&
+        box.querySelector("[data-slot=comment-composer]") !== null
+      )
         held.side = side;
       const { x, y } = placeBeside(at, side, size, room);
       box.style.transform = `translate3d(${sharp(x)}px, ${sharp(y)}px, 0)`;
-      markOutOfView(box, { x, y, ...size }, located?.whole ?? null, around);
+      markSubject(
+        box,
+        { x, y, ...size },
+        typeof where === "string" ? where : onScreen(where.whole, around),
+        surface.controlsHide === true ? room : around,
+      );
     };
     const measure = (): void => {
       const bounds = pane.getBoundingClientRect();

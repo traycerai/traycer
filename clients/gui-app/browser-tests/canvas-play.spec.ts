@@ -10,6 +10,7 @@ import {
   pointOnBoard,
   serveBoardsFromPage,
   type ProbeWindow,
+  waitForSettle,
 } from "./support/canvas-play.ts";
 import { expectTypingAtCaret, typeAndStepBack } from "./support/comment-box.ts";
 import {
@@ -1269,15 +1270,6 @@ function sampleDuringWheelZoom(
     }
     return sample();
   }, deltaY);
-}
-
-/** React Flow has the zoom once the pane no longer carries the stretch. */
-async function waitForSettle(page: Page): Promise<void> {
-  await page.waitForFunction(
-    () =>
-      document.querySelector<HTMLElement>(".react-flow__pane")?.style
-        .transform === "",
-  );
 }
 
 /** What the header, the dots and the readout show for a zoom the reader sees:

@@ -704,6 +704,13 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** Where the page draws an element, `null` also for one it does not draw. */
+  drawnElementBox(locator: CanvasElementLocator): Promise<CanvasBox | null> {
+    return this.canvasRequest("element-box", locator).then((result) =>
+      result?.drawn === true ? parseCanvasBox(result.box) : null,
+    );
+  }
+
   revealElement(locator: CanvasElementLocator): Promise<boolean> {
     return this.canvasRequest("reveal-element", locator).then(
       (result) => result?.revealed === true,

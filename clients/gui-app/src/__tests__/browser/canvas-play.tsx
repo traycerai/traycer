@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { useStore } from "zustand";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
@@ -27,6 +29,9 @@ import type {
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { CommentSidebarPanel } from "@/components/comments";
+import { FileCommentContext } from "@/components/epic-canvas/document-preview/file-comment-context";
+import PdfPreview from "@/components/epic-canvas/pdf-preview/pdf-preview";
+import PptxPreview from "@/components/epic-canvas/pptx-preview/pptx-preview";
 import {
   DEFAULT_LEFT_PANEL_ID,
   useLeftPanelStore,
@@ -64,6 +69,9 @@ import { createAppQueryClient } from "@/lib/query-client";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
+  getOpenEpicRegistry,
+  handleHostClients,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -73,6 +81,7 @@ import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
+import { buildDeck, buildPdf } from "./harbour-documents";
 import "@/index.css";
 
 /**
@@ -213,6 +222,8 @@ interface PlayProbe {
   readonly addItemThread: (noteId: string, threadId: string) => void;
   /** What the open new-comment box is anchored to, or null with none open. */
   readonly draftAnchor: () => unknown;
+  readonly removeNote: (noteId: string) => void;
+  readonly refuseNextCreate: () => void;
   /** Puts an item on the canvas, as an agent's write of one does. */
   readonly addNote: (noteId: string, note: CanvasNote) => void;
   /** A comment, on a drawn item or board A's element, with no answer yet. */
@@ -281,6 +292,7 @@ const bytesBySha = new Map<string, Uint8Array>([
 ]);
 let stampCount = 0;
 let createdCount = 0;
+let refusesNextCreate = false;
 let pendingStamp: {
   readonly path: string;
   readonly sha256: string;
@@ -508,8 +520,13 @@ epicHandle.store.setState({
 // `epic.createCommentThread` at `@1.2` - and a canvas-point draft (a click
 // on empty canvas) posts only at `@1.3`. A real handshake records it, and
 // this fixture's mock messenger never does, so it is recorded directly.
+// With `?savesInBackground` it posts at `@1.4`, where the box closes at the
+// press and a comment that is refused is edited from its card.
+const SAVES_IN_BACKGROUND = new URLSearchParams(location.search).has(
+  "savesInBackground",
+);
 recordNegotiatedHostManifest(HOST_ID, {
-  "epic.createCommentThread": { major: 1, minor: 3 },
+  "epic.createCommentThread": { major: 1, minor: SAVES_IN_BACKGROUND ? 4 : 3 },
 });
 
 const queryClient = createAppQueryClient();
@@ -740,6 +757,19 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         ],
       }),
       "epic.createCommentThread": (request: CreateCommentThreadRequest) => {
+        if (refusesNextCreate) {
+          refusesNextCreate = false;
+          const refusal = new HostRpcError({
+            code: "E_INVALID_ARGUMENT",
+            message: "The comment could not be saved.",
+            requestId: "refused",
+            method: "epic.createCommentThread",
+            fatalDetails: null,
+          });
+          // The computer's own answer: nothing was saved.
+          markTargetAnswer(refusal);
+          throw refusal;
+        }
         createdCount += 1;
         const threadId =
           createdCount === 1
@@ -847,6 +877,10 @@ probeWindow.__playProbe = {
   draftAnchor: () =>
     useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor ?? null,
   addNote: (noteId, note) => canvasStore.addNote(noteId, note),
+  removeNote: (noteId) => canvasStore.removeNotes([noteId]),
+  refuseNextCreate: () => {
+    refusesNextCreate = true;
+  },
   addSavingComment: (threadId, on) => {
     const anchor =
       "noteId" in on
@@ -1100,6 +1134,15 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();
   const sessionHostClient = useHostClientForHostId(HOST_ID);
   const [ready, setReady] = useState(false);
+  // A comment saved in the background goes out through the task's registered
+  // session, with its own client.
+  useEffect(() => {
+    if (!SAVES_IN_BACKGROUND || !ready || sessionHostClient === null) return;
+    getOpenEpicRegistry().acquireMounted(EPIC_ID, () => epicHandle);
+    handleHostIds.set(epicHandle, HOST_ID);
+    handleHostClients.set(epicHandle, sessionHostClient);
+    epicHandle.store.setState({ hostTransportStatus: "open" });
+  }, [ready, sessionHostClient]);
   useEffect(() => {
     if (ready || binding === null) return;
     const unsubscribe = binding.hostClient.onChange(() => setReady(true));
@@ -1171,6 +1214,44 @@ function CanvasTile({
   );
 }
 
+// `?document=pdf` or `pptx` shows that viewer in place of the canvas, over a
+// document of three pages that takes comments.
+const DOCUMENT_VIEWERS = {
+  pdf: { Viewer: PdfPreview, build: buildPdf },
+  pptx: { Viewer: PptxPreview, build: buildDeck },
+};
+const DOCUMENT_LINES = [
+  "A harbour by the wall.",
+  "Nothing to see here.",
+  "The last harbour.",
+];
+
+function DocumentTile(props: { readonly kind: "pdf" | "pptx" }): ReactNode {
+  const { Viewer, build } = DOCUMENT_VIEWERS[props.kind];
+  const [url] = useState(() =>
+    URL.createObjectURL(new Blob([build(DOCUMENT_LINES).slice().buffer])),
+  );
+  return (
+    <FileCommentContext
+      value={{
+        epicId: EPIC_ID,
+        artifactId: ARTIFACT_ID,
+        viewTabId: VIEW_TAB_ID,
+        tileId: "play-tile",
+        sha256: "c".repeat(64),
+      }}
+    >
+      <Viewer
+        url={url}
+        fileName={`harbour.${props.kind}`}
+        compact={false}
+        toolbarActions={null}
+        onRenderFailure={() => undefined}
+      />
+    </FileCommentContext>
+  );
+}
+
 function CanvasOrEmptyPane(props: SplitPaneComponentProps): ReactNode {
   return props.pane.id === canvasPaneId ? (
     <CanvasTile draftOwner="play-tile" />
@@ -1182,6 +1263,9 @@ function CanvasStage(): ReactNode {
   const canvas = useEpicCanvasStore(
     (state) => state.canvasByTabId[VIEW_TAB_ID],
   );
+  const documentKind = query.get("document");
+  if (documentKind === "pdf" || documentKind === "pptx")
+    return <DocumentTile kind={documentKind} />;
   if (canvas === undefined) return <CanvasTile draftOwner="play-tile" />;
   return (
     <SplitContainer
