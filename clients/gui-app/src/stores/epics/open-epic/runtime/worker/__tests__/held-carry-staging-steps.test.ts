@@ -209,6 +209,45 @@ it("reports a carry the candidate cannot hold as unplaced, and an extension with
   );
 });
 
+it.each([false, true])(
+  "keeps the authored line after a skipped deletion (split after backspace: %s)",
+  (split) => {
+    const { carries } = heldCarries(2, ["<", " held"]);
+    const seed = withParagraph(
+      doc(rebuiltSeedClient, null),
+      "peer published words",
+    );
+    const candidate = new Y.Doc({ guid: "served" });
+    Y.applyUpdate(candidate, Y.encodeStateAsUpdate(seed));
+    const authority = Y.snapshot(seed);
+    const batch = new BodyCarryBatch(
+      artifactId,
+      {
+        candidate,
+        authority,
+        attempt: new BodyCarryAttempt(),
+        records: NO_SESSION_RECORDS,
+      },
+      inspectBodyCarrySources(
+        artifactId,
+        carries.map(({ source }) => source),
+      ).intervals,
+      authority,
+    );
+    if (split) {
+      batch.stage([carries[0]]);
+      expect(batch.extends([carries[1]])).toBe(true);
+      batch.stage([carries[1]]);
+    } else batch.stage(carries);
+    const result = batch.result();
+    expect(result.placedCarries).toHaveLength(2);
+    if (result.update !== null) Y.applyUpdate(seed, result.update);
+    expect(seed.getXmlFragment(bodyName).toJSON()).toBe(
+      "<paragraph>peer published words</paragraph><paragraph>published word held</paragraph>",
+    );
+  },
+);
+
 it("starts over where the next key deletes a held one no server told of", () => {
   const { carries } = heldCarries(3, ["a", "b", "<"]);
   const [a, b, backspace] = carries;
