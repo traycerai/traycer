@@ -60,9 +60,10 @@ import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
 import { withEnvironmentArmGraphEvents } from "@/lib/comm-graph/compose-comm-graph-events";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
 
+/** With the two facts of {@link useCommGraphComposition}. */
 export interface CommGraphTaskSnapshot extends CommGraphSnapshot {
-  /** See {@link useCommGraphComposition}. */
   readonly isWhole: boolean;
+  readonly isComplete: boolean;
 }
 
 export function useCommGraphSnapshot(
@@ -70,12 +71,15 @@ export function useCommGraphSnapshot(
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
 ): CommGraphTaskSnapshot {
-  const { isWhole, snapshot } = useCommGraphComposition(
+  const { isComplete, isWhole, snapshot } = useCommGraphComposition(
     epicId,
     hostIds,
     tabHostId,
   );
-  return useMemo(() => ({ ...snapshot, isWhole }), [isWhole, snapshot]);
+  return useMemo(
+    () => ({ ...snapshot, isComplete, isWhole }),
+    [isComplete, isWhole, snapshot],
+  );
 }
 
 /**
@@ -178,6 +182,8 @@ export function useCommGraphComposition(
    * also while nobody can bring what has come since.
    */
   readonly isWhole: boolean;
+  /** No event is on its way that is not here yet. */
+  readonly isComplete: boolean;
 } {
   // Stable for this component's lifetime, and reads every host dependency live
   // on each dial - but only while this component is mounted to keep refreshing
@@ -338,7 +344,6 @@ export function useCommGraphComposition(
     [arm.events, cloudSnapshot],
   );
   const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
-  // No row is on its way that is not here yet.
   const isComplete = caughtUp && !arm.pending;
   const isWhole = historyRead && arm.historySettled && !arm.pending;
   useEffect(() => {
@@ -375,8 +380,8 @@ export function useCommGraphComposition(
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
   return useMemo(
-    () => ({ snapshot, history, isWhole }),
-    [history, isWhole, snapshot],
+    () => ({ snapshot, history, isComplete, isWhole }),
+    [history, isComplete, isWhole, snapshot],
   );
 }
 

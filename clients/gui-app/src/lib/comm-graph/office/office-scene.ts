@@ -54,6 +54,10 @@ import { OfficeSeatBook } from "@/lib/comm-graph/office/office-seat-book";
 import type { OfficeSeatWant } from "@/lib/comm-graph/office/office-seat-book";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import {
+  NO_SPARE_DESKS,
+  type OfficeSpareDesks,
+} from "@/lib/comm-graph/office/office-spare-desks";
+import {
   officeTruncateLabel,
   OFFICE_MAX_LABEL_CHARS,
 } from "@/lib/comm-graph/office/office-label-text";
@@ -1384,6 +1388,7 @@ function deskStateKey(state: OfficeDeskState): string {
     state.harnessId ?? "",
     state.modelTier,
     state.accentId ?? "",
+    state.saysReserve === true ? "1" : "0",
   ].join("|");
 }
 
@@ -1495,6 +1500,18 @@ const EMPTY_SEAT_STATE: OfficeDeskState = {
   modelTier: "medium",
   accentId: null,
 };
+/** The one empty desk of a row that says so in words. */
+const RESERVE_SEAT_STATE: OfficeDeskState = {
+  ...EMPTY_SEAT_STATE,
+  saysReserve: true,
+};
+
+/** Which desks stand empty, and what that was worked out from. */
+interface SpareDesksHere {
+  readonly layout: OfficeLayout;
+  readonly partition: OfficePopulation;
+  readonly desks: OfficeSpareDesks;
+}
 
 /** What a scene with no layout answers with: a frame of nothing, at no size. */
 function emptyFrame(): OfficeFrame {
@@ -1600,13 +1617,10 @@ export class OfficeScene {
    */
   private readonly seats = new OfficeSeatBook();
   /**
-   * The seats a plan has had to spare, which are furniture whoever has them
-   * now. Any other is drawn only with its holder at it, so what is drawn at a
-   * position goes by who is there. It is not remembered who has been seen at a
-   * desk before: a plan also gives out desks to people still to come, and some
-   * have been left by people whose messages the picture has gone past.
+   * The desks that stand empty at this position, for the plan in force and the
+   * people it is about. Any other is drawn only with its holder at it.
    */
-  private readonly spareSeatIds = new Set<string>();
+  private spare: SpareDesksHere | null = null;
   private partition: OfficePopulation | null = null;
   private activityById: ReadonlyMap<string, number> = new Map<string, number>();
   private viewport: OfficeSize = { width: 0, height: 0 };
@@ -1894,6 +1908,9 @@ export class OfficeScene {
     }
 
     const arrived = this.hasArrival(input.agents);
+    // Before the plan, which goes round every claimed seat: a claim made at a
+    // later position would keep people here from the desks they have.
+    const unclaimed = rewound ? this.seats.dropClaims() : NO_IDS;
     this.adoptLayout(input.agents, arrived, settling);
     // A NEW history source that is still behind re-arms the settle latch, so
     // its catch-up re-plans the provisional floor it forced. Extracted so the
@@ -1919,7 +1936,7 @@ export class OfficeScene {
     // painted occupancy, the effective seat and the as-of state agree, so a
     // scrub back off a reserve ends at the cubby rather than on a seat the
     // agent no longer holds.
-    this.rehomeCharacters(reclaimed);
+    this.rehomeCharacters([...unclaimed, ...reclaimed]);
     // RECEPTION, THEN ROOMS, THEN DESKS, and the order is the contract's.
     //
     // The counter goes first because `attention` is the one status that still
@@ -3529,6 +3546,7 @@ export class OfficeScene {
       (this.view.owesPlan?.(inForce, facts) ?? false);
     if (!replan) {
       this.redressLayout(facts);
+      this.countSpareDesks(facts);
       return;
     }
     this.planned = new Map(
@@ -3583,7 +3601,7 @@ export class OfficeScene {
       agents.map((agent) => agent.id),
       settling ? "fresh" : "keep",
     );
-    this.takeUpSpareSeats(planned, settling ? null : inForce);
+    this.countSpareDesks(facts);
     // Before reconciling, so a newly spawned walker is not immediately
     // re-pathed to the destination it was just given. On a STABLE layout the
     // moved set is empty by construction and this walks nobody.
@@ -3592,26 +3610,15 @@ export class OfficeScene {
     );
   }
 
-  /**
-   * Takes up the seats a new plan has to spare: the ones it adds and gives to
-   * nobody, and the ones it sets aside for a team. A seat it has free because
-   * its holder left is neither. A floor that is packed anew starts over: it uses
-   * the ids for other desks.
-   */
-  private takeUpSpareSeats(
-    planned: OfficeLayout,
-    before: OfficeLayout | null,
-  ): void {
-    const grownFrom = planned.stable ? before : null;
-    if (grownFrom === null) this.spareSeatIds.clear();
-    const given = new Set<string>();
-    for (const desk of planned.desks.values()) given.add(desk.seatId);
-    for (const [seatId, seat] of planned.seats) {
-      const isAdded = grownFrom === null || !grownFrom.seats.has(seatId);
-      if (seat.isTeamSpare === true || (isAdded && !given.has(seatId))) {
-        this.spareSeatIds.add(seatId);
-      }
-    }
+  /** Asks the view which desks stand empty, where the answer can have changed. */
+  private countSpareDesks(facts: OfficeFacts): void {
+    const layout = this.currentLayout;
+    const { partition } = facts;
+    const here = this.spare;
+    if (here?.layout === layout && here.partition === partition) return;
+    const desks = this.view.spareDesks?.(layout, facts) ?? NO_SPARE_DESKS;
+    this.spare = { layout, partition, desks };
+    this.seats.noteSpareDesks(desks.seatIds);
   }
 
   /**
@@ -5822,7 +5829,7 @@ export class OfficeScene {
    * The seats the rect touches, with the agent in each.
    *
    * One with nobody at it is furniture where it is to spare ({@link
-   * spareSeatIds}), and a view draws it faintly. Any other is the desk of
+   * standsEmpty}), and a view draws it faintly. Any other is the desk of
    * somebody who is still to come or has gone, and drawing that would say more
    * than the messages here do. An empty CUBBY is only a free slot of the quiet
    * stack, with no front to draw.
@@ -5954,9 +5961,12 @@ export class OfficeScene {
     return assignee;
   }
 
-  /** Whether a seat is drawn with nobody at it. */
+  /** Whether a seat is drawn with nobody at it: a bed or a chair always is. */
   private standsEmpty(seat: OfficeSeat): boolean {
-    return seat.kind !== "cubby" && this.spareSeatIds.has(seat.seatId);
+    return (
+      seat.civicRoomId !== null ||
+      this.spare?.desks.seatIds.has(seat.seatId) === true
+    );
   }
 
   /** A seat's projected box - what the rect test and the hit region both use. */
@@ -6040,7 +6050,12 @@ export class OfficeScene {
     const agentId = seated.agentId;
     // An empty desk: the painter draws the furniture and nothing personal.
     // Everything below reads off an occupant, so there is nothing to compute.
-    if (agentId === null) return EMPTY_SEAT_STATE;
+    if (agentId === null) {
+      const { seatId } = seated.seat;
+      return this.spare?.desks.letteredSeatIds.has(seatId) === true
+        ? RESERVE_SEAT_STATE
+        : EMPTY_SEAT_STATE;
+    }
     const agent = this.agentById.get(agentId);
     const status = this.statusOf(agentId);
     const character = this.characters.get(agentId);

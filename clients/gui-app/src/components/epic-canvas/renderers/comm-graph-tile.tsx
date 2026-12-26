@@ -621,6 +621,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
         epicId={node.epicId}
         events={snapshot.events}
         isWhole={snapshot.isWhole}
+        isComplete={snapshot.isComplete}
       />
     </div>
   );

@@ -486,11 +486,6 @@ export interface OfficeSeat {
   readonly civicRoomId: string | null;
   /** Alpha of the seated occupant's actor while idle at lod 1 and 2; absent means 1. */
   readonly idleAlpha?: number;
-  /**
-   * The plan has set it aside for the next of a team, whoever had it before;
-   * absent means it has not.
-   */
-  readonly isTeamSpare?: boolean;
 }
 
 /** A seat the plan handed to an agent: the INITIAL assignment, not the truth. */

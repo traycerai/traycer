@@ -31,7 +31,6 @@ import {
   AISLE_EVERY,
   frozenOf,
   isMissionControlFrozen,
-  missionControlLettersReserve,
   TIER_BASE_SEATS,
   TIER_SEAT_GROWTH,
   tierSeatCount,
@@ -2637,16 +2636,8 @@ describe("mission-control cold review: one hall for every host", () => {
   });
 });
 
-/**
- * Rule 4, mission control's own version (see
- * `MissionControlFrozen.reserveLabelSeatIds`'s own doc comment): `paintSeat`
- * used to letter `reserve` under every empty console, which on a full bank
- * was several identical grey words in a row. `missionControlLettersReserve`
- * now names one seat a TIER - mirroring the oblique views' per-storey rule,
- * `obliqueReserveLabelSeatId` - and only that seat's empty console draws the
- * label.
- */
-describe("mission control painters: fixup 6 rule 4 - one reserve label per tier, not one per empty console", () => {
+/** A bank of empty consoles would otherwise say the same word once each. */
+describe("mission control: one empty console of a tier says reserve", () => {
   const EMPTY_CONSOLE_STATE: OfficeDeskState = {
     agentId: null,
     name: null,
@@ -2659,78 +2650,74 @@ describe("mission control painters: fixup 6 rule 4 - one reserve label per tier,
     accentId: null,
   };
 
-  /**
-   * GROUPED BY ROW, not by a re-derived tier index: every console on one
-   * tier shares its `deskTile.row` by construction (`buildSlots`'s
-   * `consoleRow = TIERS_ORIGIN_ROW + tier * ROWS_PER_TIER` depends only on
-   * the tier, never on a seat's position within it - the same fact
-   * `aisleIndexOf` above already leans on), so distinct rows among console
-   * seats already are distinct tiers.
-   */
-  function consoleSeatsByRow(
-    layout: OfficeLayout,
-  ): ReadonlyMap<number, OfficeSeat[]> {
-    const byRow = new Map<number, OfficeSeat[]>();
-    for (const seat of layout.seats.values()) {
-      if (seat.kind !== "console") continue;
-      const bucket = byRow.get(seat.deskTile.row);
-      if (bucket === undefined) byRow.set(seat.deskTile.row, [seat]);
-      else bucket.push(seat);
+  function officeWithSpares() {
+    const epic = makeTestEpic("triage", 309, 1);
+    const { layout, input } = planFresh(epic, VIEWPORT_WIDE);
+    if (MISSION_CONTROL_VIEW.spareDesks === null) {
+      throw new Error("expected Mission control to draw empty consoles");
     }
-    return byRow;
+    const spare = MISSION_CONTROL_VIEW.spareDesks(layout, input);
+    const drawnEmpty = [...layout.seats.values()].filter(
+      (seat) => seat.kind === "console" && spare.seatIds.has(seat.seatId),
+    );
+    /** What the painter draws at a console the scene shows as empty. */
+    const propsOf = (seat: OfficeSeat) =>
+      MISSION_CONTROL_VIEW.painter.seatProps(
+        layout,
+        seat,
+        {
+          ...EMPTY_CONSOLE_STATE,
+          saysReserve: spare.letteredSeatIds.has(seat.seatId),
+        },
+        2,
+      );
+    return { layout, spare, drawnEmpty, propsOf };
   }
 
-  it("letters at most one console a tier, and exactly one on a tier with a free console", () => {
-    const epic = makeTestEpic("triage", 309, 1);
-    const { layout } = planFresh(epic, VIEWPORT_WIDE);
-    const assignedSeatIds = new Set(
-      [...layout.desks.values()].map((desk) => desk.seatId),
-    );
-    const byRow = consoleSeatsByRow(layout);
-    // Multiple tiers really are in play here, not one lucky bank.
-    expect(byRow.size).toBeGreaterThan(1);
-    let tiersWithFreeConsole = 0;
-    let tiersWithExactlyOneLabel = 0;
-    for (const seatsInTier of byRow.values()) {
-      const free = seatsInTier.filter(
-        (seat) => !assignedSeatIds.has(seat.seatId),
-      );
-      const labelled = seatsInTier.filter((seat) =>
-        missionControlLettersReserve(layout, seat.seatId),
-      );
-      // AT MOST ONE, whether or not the tier has any vacancy at all.
-      expect(labelled.length).toBeLessThanOrEqual(1);
-      if (free.length === 0) {
-        // A FULL tier has nothing to nominate a spokesman for.
-        expect(labelled.length).toBe(0);
-        continue;
-      }
-      tiersWithFreeConsole += 1;
-      // EXACTLY ONE: a tier with any vacancy always nominates a spokesman.
-      expect(labelled.length).toBe(1);
-      if (labelled.length === 1) tiersWithExactlyOneLabel += 1;
-    }
-    // Not vacuous: at least one tier actually had a vacancy, and every one
-    // that did was counted as exactly one above rather than the loop finding
-    // nothing to walk.
-    expect(tiersWithFreeConsole).toBeGreaterThan(0);
-    expect(tiersWithExactlyOneLabel).toBe(tiersWithFreeConsole);
+  it("offers no podium while somebody heads the hall", () => {
+    const { layout, spare } = officeWithSpares();
+    const podium = [...layout.desks.values()].find((desk) => desk.manager);
+    if (podium === undefined) throw new Error("expected somebody heading it");
+
+    expect(spare.seatIds).not.toContain(podium.seatId);
   });
 
-  it("letters the reserve label clear of the console's own bottom edge, not across its face (feedback round 1: labels were unreadable on the console art)", () => {
-    const epic = makeTestEpic("triage", 309, 1);
-    const { layout } = planFresh(epic, VIEWPORT_WIDE);
-    const painter = MISSION_CONTROL_VIEW.painter;
-    const assignedSeatIds = new Set(
-      [...layout.desks.values()].map((desk) => desk.seatId),
+  // Every console of one tier shares its desk tile's row.
+  it("letters on each tier the drawn console nearest the hall's centre", () => {
+    const { layout, spare, drawnEmpty, propsOf } = officeWithSpares();
+    const { centerCol } = requireFrozen(layout);
+    const rows = new Set(drawnEmpty.map((seat) => seat.deskTile.row));
+    expect(rows.size).toBeGreaterThan(1);
+    const offset = (seat: OfficeSeat) =>
+      Math.abs(seat.deskTile.col - centerCol);
+    const nearest = [...rows].map((row) => {
+      const [first] = drawnEmpty
+        .filter((seat) => seat.deskTile.row === row)
+        .sort(
+          (one, other) =>
+            offset(one) - offset(other) ||
+            one.deskTile.col - other.deskTile.col,
+        );
+      return first.seatId;
+    });
+    const lettered = drawnEmpty.filter((seat) =>
+      propsOf(seat).some(
+        (item) =>
+          item.drawable.kind === "label" && item.drawable.text === "reserve",
+      ),
     );
+
+    expect([...spare.letteredSeatIds].sort()).toEqual(nearest.sort());
+    expect(lettered.map((seat) => seat.seatId).sort()).toEqual(nearest.sort());
+  });
+
+  it("letters below the console's own bottom edge, not across its face", () => {
+    const { spare, drawnEmpty, propsOf } = officeWithSpares();
     const consoleHeight = officeSpriteSize({ name: "console" }).height;
     let checked = 0;
-    for (const seat of layout.seats.values()) {
-      if (seat.kind !== "console") continue;
-      if (assignedSeatIds.has(seat.seatId)) continue;
-      if (!missionControlLettersReserve(layout, seat.seatId)) continue;
-      const props = painter.seatProps(layout, seat, EMPTY_CONSOLE_STATE, 2);
+    for (const seat of drawnEmpty) {
+      if (!spare.letteredSeatIds.has(seat.seatId)) continue;
+      const props = propsOf(seat);
       const consoleSprite = props.find(
         (item) =>
           item.drawable.kind === "sprite" &&
@@ -2744,27 +2731,21 @@ describe("mission control painters: fixup 6 rule 4 - one reserve label per tier,
         consoleSprite === undefined ||
         consoleSprite.drawable.kind !== "sprite"
       ) {
-        throw new Error("expected this tier's spokesman to draw a console");
+        throw new Error("expected the lettered console to draw a console");
       }
       if (label === undefined || label.drawable.kind !== "label") {
-        throw new Error("expected this tier's spokesman to carry the label");
+        throw new Error("expected the lettered console to carry the label");
       }
       expect(consoleSprite.drawable.y).toBe(seat.deskTile.row * OFFICE_TILE);
       const consoleBottom = consoleSprite.drawable.y + consoleHeight;
-      // ON THE FLOOR UNDER THE CHAIR - the seated agents' own name-tag line,
-      // read straight off the seat's own chair-tile geometry - not the
-      // console's bottom edge, which is where `deskY + OFFICE_TILE` used to
-      // land it (grey-on-grey, unreadable against the
-      // console art).
+      // On the floor under the chair, where a seated agent's name tag is, and
+      // not on the console art.
       expect(label.drawable.y).toBe(
         (seat.chairTile.row + 1) * OFFICE_TILE + OFFICE_LABEL_GAP,
       );
-      // CLEAR OF THE FURNITURE either way: at or below the console sprite's
-      // own bottom edge.
       expect(label.drawable.y).toBeGreaterThanOrEqual(consoleBottom);
       checked += 1;
     }
-    // Not vacuous: at least one tier's spokesman seat was actually walked.
     expect(checked).toBeGreaterThan(0);
   });
 });

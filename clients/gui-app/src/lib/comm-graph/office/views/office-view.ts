@@ -19,6 +19,7 @@
  */
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/foundation";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
+import type { OfficeSpareDesks } from "@/lib/comm-graph/office/office-spare-desks";
 import {
   TOWERS_VIEW,
   BUILDING_VIEW,
@@ -144,6 +145,11 @@ export interface OfficeDeskState {
    * Floor, whose rooms ARE the teams, does not.
    */
   readonly accentId: string | null;
+  /**
+   * An empty desk that says so in words, for the others of its row as well;
+   * absent means it does not.
+   */
+  readonly saysReserve?: boolean;
 }
 
 /**
@@ -255,6 +261,14 @@ export interface OfficeView {
    * tile; the very layout it was given when it already says them.
    */
   readonly redress: (layout: OfficeLayout, facts: OfficeFacts) => OfficeLayout;
+  /**
+   * The desks to draw with nobody at them: what the plan would have to spare for
+   * whoever is here now, however large the office has grown. `null` for a view
+   * whose plan gives every desk to somebody.
+   */
+  readonly spareDesks:
+    | ((layout: OfficeLayout, facts: OfficeFacts) => OfficeSpareDesks)
+    | null;
   readonly measure: OfficeMeasureFn;
   readonly painter: OfficePainter;
 }
@@ -280,6 +294,7 @@ export const OFFICE_VIEWS: Readonly<Record<OfficeViewId, OfficeView>> = {
     plan: planFloor,
     owesPlan: null,
     redress: redressFloor,
+    spareDesks: null,
     measure: measureFloor,
     painter: floorPainter,
   },

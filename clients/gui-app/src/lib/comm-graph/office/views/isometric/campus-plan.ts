@@ -1133,6 +1133,7 @@ export const CAMPUS_VIEW: OfficeView = {
   plan: planCampus,
   owesPlan: null,
   redress: letterCampus,
+  spareDesks: null,
   measure: measureCampus,
   painter: ISO_PAINTER,
 };

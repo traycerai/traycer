@@ -624,7 +624,11 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
       (listener) => feed.manager.subscribe(listener),
       () => feed.manager.getSnapshot(),
     );
-    const transport = useCommGraphTransport(EPIC, snapshot.events, true);
+    const transport = useCommGraphTransport(EPIC, {
+      events: snapshot.events,
+      isWhole: true,
+      isComplete: true,
+    });
     const projection = useCommGraphTimelineProjection(
       EPIC,
       snapshot.events,

@@ -43,8 +43,10 @@ import {
   OFFICE_LABEL_GAP,
   OFFICE_TILE,
 } from "@/lib/comm-graph/office/office-types";
+import type { OfficeSpareDesks } from "@/lib/comm-graph/office/office-spare-desks";
 import type {
   OfficeDeskState,
+  OfficeFacts,
   OfficePainter,
   OfficePlanInput,
 } from "../office-view";
@@ -53,7 +55,6 @@ import {
   measureBuilding,
   measureTowers,
   obliqueIsPlaza,
-  obliqueReserveLabelSeatId,
   planBuilding,
   planTowers,
   TOWERS_VIEW,
@@ -1684,108 +1685,91 @@ describe("oblique plates: fixup 6 rule 2 - plates fit their pods and never overl
   });
 });
 
-/**
- * Rule 4 (finding L4): `seatProps` used to draw a `reserve` label
- * under EVERY empty desk at close-up, so a vacant fifteen-desk storey painted
- * the same word fifteen times and competed with the name tags close-up exists
- * to show. `obliqueReserveLabelSeatId` now names one seat per storey - the one
- * nearest its own centre - and only that seat's empty desk draws the label.
- */
-describe("oblique painters: fixup 6 rule 4 - one reserve label per storey, not one per empty desk", () => {
-  it("paints at most one reserve label per storey while dozens of desks sit empty, on two-hosts/400 Building", () => {
-    const epic = makeTestEpic("two-hosts", 400, 1);
-    const layout = planBuilding(initialInput(epic, VIEWPORTS[0]));
-    const painter = BUILDING_VIEW.painter;
-    const assignedSeatIds = new Set(
-      [...layout.desks.values()].map((desk) => desk.seatId),
+/** Which desks `BUILDING_VIEW` draws with nobody at them, for these facts. */
+function spareDesksOf(
+  layout: OfficeLayout,
+  facts: OfficeFacts,
+): OfficeSpareDesks {
+  if (BUILDING_VIEW.spareDesks === null) {
+    throw new Error("expected Building to draw empty desks");
+  }
+  return BUILDING_VIEW.spareDesks(layout, facts);
+}
+
+/** Nine empty desks on a storey would otherwise say the same word nine times. */
+describe("oblique views: one empty desk of a storey says reserve", () => {
+  const input = initialInput(makeTestEpic("two-hosts", 400, 1), VIEWPORTS[0]);
+
+  function officeWithSpares() {
+    const layout = planBuilding(input);
+    const spare = spareDesksOf(layout, input);
+    const desks = [...layout.seats.values()].filter(
+      (seat) => seat.kind === "desk",
     );
-    let emptyDeskSeats = 0;
-    const labelCountByFloor = new Map<number, number>();
-    for (const seat of layout.seats.values()) {
-      if (seat.kind !== "desk" || assignedSeatIds.has(seat.seatId)) continue;
-      emptyDeskSeats += 1;
-      const props = painter.seatProps(layout, seat, idleDeskState(null), 2);
-      const hasLabel = props.some(
+    const drawnEmpty = desks.filter((seat) => spare.seatIds.has(seat.seatId));
+    /** What the painter draws at a desk the scene shows as empty. */
+    const propsOf = (seat: OfficeSeat) =>
+      BUILDING_VIEW.painter.seatProps(
+        layout,
+        seat,
+        {
+          ...idleDeskState(null),
+          saysReserve: spare.letteredSeatIds.has(seat.seatId),
+        },
+        2,
+      );
+    return { spare, desks, drawnEmpty, propsOf };
+  }
+
+  it("letters one drawn desk of each storey that has any, on two-hosts/400 Building", () => {
+    const { spare, drawnEmpty, propsOf } = officeWithSpares();
+    const storeys = new Set(drawnEmpty.map((seat) => seat.floorIndex));
+    const lettered = drawnEmpty.filter((seat) =>
+      propsOf(seat).some(
         (item) =>
           item.drawable.kind === "label" && item.drawable.text === "reserve",
-      );
-      if (hasLabel) {
-        labelCountByFloor.set(
-          seat.floorIndex,
-          (labelCountByFloor.get(seat.floorIndex) ?? 0) + 1,
-        );
-      }
-    }
-    // DOZENS of empty desks - the noise L4 measured - not a handful, and a
-    // double-figure count of storeys that DO carry a label, so the case is
-    // not vacuously true of a population with nothing empty to label. Said as
-    // floors rather than as this packing's exact 97 and 15: the property is
-    // "one a storey however many are empty", and a packing change that moves
-    // those two numbers is not a regression of it.
-    expect(emptyDeskSeats).toBeGreaterThan(50);
-    expect(labelCountByFloor.size).toBeGreaterThan(9);
-    // EVERY labelled storey got EXACTLY one - never the fifteen identical
-    // "reserve"s a per-cubby label used to paint across one vacant storey.
-    expect([...labelCountByFloor.values()].every((count) => count === 1)).toBe(
-      true,
+      ),
+    );
+
+    expect(storeys.size).toBeGreaterThan(9);
+    expect(drawnEmpty.length).toBeGreaterThan(50);
+    expect(lettered.map((seat) => seat.seatId).sort()).toEqual(
+      [...spare.letteredSeatIds].sort(),
+    );
+    expect(lettered.map((seat) => seat.floorIndex).sort()).toEqual(
+      [...storeys].sort(),
     );
   });
 
-  it("names the empty seat nearest the storey's own centre column, not a fixed slot index", () => {
-    const epic = makeTestEpic("two-hosts", 400, 1);
-    const layout = planBuilding(initialInput(epic, VIEWPORTS[0]));
-    const assignedSeatIds = new Set(
-      [...layout.desks.values()].map((desk) => desk.seatId),
-    );
-    const deskSeatsByFloor = new Map<number, OfficeSeat[]>();
-    for (const seat of layout.seats.values()) {
-      if (seat.kind !== "desk") continue;
-      const bucket = deskSeatsByFloor.get(seat.floorIndex);
-      if (bucket === undefined) deskSeatsByFloor.set(seat.floorIndex, [seat]);
-      else bucket.push(seat);
-    }
-    let floorsChecked = 0;
-    for (const [floorIndex, seats] of deskSeatsByFloor) {
-      const empty = seats.filter((seat) => !assignedSeatIds.has(seat.seatId));
-      if (empty.length === 0) continue;
-      const cols = seats.map((seat) => seat.deskTile.col);
+  it("letters the drawn desk nearest the storey's own centre column", () => {
+    const { spare, desks, drawnEmpty } = officeWithSpares();
+    for (const floorIndex of new Set(
+      drawnEmpty.map((seat) => seat.floorIndex),
+    )) {
+      const cols = desks
+        .filter((seat) => seat.floorIndex === floorIndex)
+        .map((seat) => seat.deskTile.col);
       const centre = (Math.min(...cols) + Math.max(...cols)) / 2;
-      // The SAME rule `reserveLabelSeats` (`oblique-plan.ts`) applies: nearest
-      // to the centre column, ties broken by the first encountered in
-      // ascending column order - which is also this storey's own slot order.
-      const nearest = [...empty]
-        .sort((a, b) => a.deskTile.col - b.deskTile.col)
-        .reduce<OfficeSeat | null>((closest, candidate) => {
-          if (closest === null) return candidate;
-          const candidateDistance = Math.abs(candidate.deskTile.col - centre);
-          const closestDistance = Math.abs(closest.deskTile.col - centre);
-          return candidateDistance < closestDistance ? candidate : closest;
-        }, null);
-      if (nearest === null) continue;
-      floorsChecked += 1;
-      expect(obliqueReserveLabelSeatId(layout, floorIndex)).toBe(
-        nearest.seatId,
-      );
+      const [nearest] = drawnEmpty
+        .filter((seat) => seat.floorIndex === floorIndex)
+        .sort(
+          (one, other) =>
+            Math.abs(one.deskTile.col - centre) -
+              Math.abs(other.deskTile.col - centre) ||
+            one.deskTile.col - other.deskTile.col,
+        );
+
+      expect(spare.letteredSeatIds).toContain(nearest.seatId);
     }
-    // Not vacuous: at least one storey with an empty desk was actually
-    // checked.
-    expect(floorsChecked).toBeGreaterThan(0);
   });
 
-  it("letters the reserve label clear of the desk-front sprite's own bottom edge, not across its face (feedback round 1: labels were cut in half)", () => {
-    const epic = makeTestEpic("two-hosts", 400, 1);
-    const layout = planBuilding(initialInput(epic, VIEWPORTS[0]));
-    const painter = BUILDING_VIEW.painter;
-    const assignedSeatIds = new Set(
-      [...layout.desks.values()].map((desk) => desk.seatId),
-    );
+  it("letters below the desk front's own bottom edge, not across its face", () => {
+    const { spare, drawnEmpty, propsOf } = officeWithSpares();
     const deskFrontHeight = officeSpriteSize({ name: "desk-front" }).height;
     let checked = 0;
-    for (const seat of layout.seats.values()) {
-      if (seat.kind !== "desk" || assignedSeatIds.has(seat.seatId)) continue;
-      if (obliqueReserveLabelSeatId(layout, seat.floorIndex) !== seat.seatId)
-        continue;
-      const props = painter.seatProps(layout, seat, idleDeskState(null), 2);
+    for (const seat of drawnEmpty) {
+      if (!spare.letteredSeatIds.has(seat.seatId)) continue;
+      const props = propsOf(seat);
       const deskFront = props.find(
         (item) =>
           item.drawable.kind === "sprite" &&
@@ -1796,41 +1780,24 @@ describe("oblique painters: fixup 6 rule 4 - one reserve label per storey, not o
           item.drawable.kind === "label" && item.drawable.text === "reserve",
       );
       if (deskFront === undefined || deskFront.drawable.kind !== "sprite") {
-        throw new Error(
-          "expected this storey's spokesman to draw a desk-front",
-        );
+        throw new Error("expected the lettered desk to draw a desk-front");
       }
       if (label === undefined || label.drawable.kind !== "label") {
-        throw new Error("expected this storey's spokesman to carry the label");
+        throw new Error("expected the lettered desk to carry the label");
       }
-      // The desk-front's own tile row, read off THIS SAME call rather than
-      // re-derived: `seatProps` starts every desk sprite at the tile the
-      // seat's own geometry names.
       expect(deskFront.drawable.y).toBeGreaterThanOrEqual(
         seat.deskTile.row * OFFICE_TILE,
       );
-      const deskFrontBottom = deskFront.drawable.y + deskFrontHeight;
-      // EXACTLY THE LINE A NAME TAG LANDS ON, which is the rule the fix is
-      // actually about: the scene letters a seated agent at
-      // `foot + OFFICE_LABEL_GAP` (`buildActors`, where a character is
-      // `OFFICE_CHARACTER_HEIGHT` tall with its feet on `foot`), and `foot` is
-      // the bottom of the chair tile. An empty desk has to letter on the same
-      // line as the occupied desk beside it or the shared gap buys nothing.
+      // The line a seated agent's name tag lands on, so an empty desk letters
+      // level with the occupied one beside it.
       expect(label.drawable.y).toBe(
         (seat.chairTile.row + 1) * OFFICE_TILE + OFFICE_LABEL_GAP,
       );
-      // CLEAR OF THE FURNITURE: at or below the sprite's own bottom edge -
-      // which for this geometry is the same line, since the desk-front ends
-      // where the chair tile does. Asserted against the desk-front THIS SAME
-      // call drew rather than a re-typed offset, so moving the desk cannot
-      // leave the lettering behind on its face. `y + 34` used to land
-      // mid-sprite, which is the exact bug filed ("lower half
-      // of labels on some agents are cut out").
-      expect(label.drawable.y).toBeGreaterThanOrEqual(deskFrontBottom);
+      expect(label.drawable.y).toBeGreaterThanOrEqual(
+        deskFront.drawable.y + deskFrontHeight,
+      );
       checked += 1;
     }
-    // Not vacuous: at least one storey's spokesman seat was actually walked -
-    // otherwise every assertion above passed by never running.
     expect(checked).toBeGreaterThan(0);
   });
 });
@@ -2413,10 +2380,7 @@ describe("oblique plans: whoever comes back", () => {
   ) {
     return agents.map((one) => deskOf(layout, one).seatId);
   }
-  /**
-   * The desks of the room `agent` is in, those of them nobody has, and those a
-   * later plan marks as set aside. A first plan marks none.
-   */
+  /** The desks of the room `agent` is in, and those of them nobody has. */
   function roomOf(layout: OfficeLayout, agent: OfficeAgentInput) {
     const { roomId } = deskOf(layout, agent);
     const seats = [...layout.seats.values()].filter(
@@ -2427,9 +2391,6 @@ describe("oblique plans: whoever comes back", () => {
       desks: seats.map((seat) => seat.seatId).sort(),
       free: seats.flatMap((seat) =>
         held.has(seat.seatId) ? [] : [seat.seatId],
-      ),
-      spares: seats.flatMap((seat) =>
-        seat.isTeamSpare === true ? [seat.seatId] : [],
       ),
     };
   }
@@ -2455,7 +2416,16 @@ describe("oblique plans: whoever comes back", () => {
     const room = roomOf(before, c[0]);
     expect(room.free).toHaveLength(1);
     expect(roomOf(after, c[0]).desks).toEqual(room.desks);
-    expect(roomOf(after, c[0]).spares).toEqual(room.free);
+    expect(roomOf(after, c[0]).free).toEqual(room.free);
+    const drawn = spareDesksOf(after, {
+      agents: there,
+      partition: shownOfficePopulation({
+        agents: there,
+        namedAgentIds: new Set(idsOf([...b, ...c])),
+      }),
+      activityById: new Map(),
+    }).seatIds;
+    expect(drawn).toContain(room.free[0]);
   });
 
   const s1 = solo("s1", 11);
@@ -2465,11 +2435,15 @@ describe("oblique plans: whoever comes back", () => {
   const solos = [HQ, s1, s2, s3, s4];
 
   it.each([
-    { others: "nobody else at a desk", stay: [] },
-    { others: "another still in a room with a free desk", stay: [s2] },
+    { others: "nobody else at a desk", stay: [], room: [s3, s4] },
+    {
+      others: "another still in a room with a free desk",
+      stay: [s2],
+      room: [s1, s2, s3, s4],
+    },
   ])(
     "gives two in no team their own desks in Building, with $others",
-    ({ stay }) => {
+    ({ stay, room }) => {
       const [before, , after] = planned(planBuilding, [
         all(...solos),
         { there: solos, named: stay },
@@ -2478,7 +2452,10 @@ describe("oblique plans: whoever comes back", () => {
 
       expect(seatsOf(after, [s3, s4])).toEqual(seatsOf(before, [s3, s4]));
       expect(deskOf(after, s3).roomId).toBe(deskOf(after, s4).roomId);
-      expect(roomOf(after, s3).spares).toEqual([]);
+      // No desk is set aside beside them for a next one.
+      expect(roomOf(after, s3).desks).toEqual(
+        [...seatsOf(before, room)].sort(),
+      );
     },
   );
 
@@ -2549,7 +2526,7 @@ describe("oblique plans: whoever comes back", () => {
       all(HQ, ...d, ninth),
     ]);
     const desk = deskOf(before, ninth).seatId;
-    expect(roomOf(after, d[0]).spares).toEqual([desk]);
+    expect(roomOf(after, d[0]).free).toEqual([desk]);
 
     expect(deskOf(after, ninth).seatId).not.toBe(desk);
   });
@@ -2591,6 +2568,26 @@ describe("oblique plans: whoever comes back", () => {
     expectNobodyShares(after);
   });
 
+  it("gives somebody their own desk back though it was an earlier team's spare", () => {
+    const a = team("a", 3, 10);
+    // Enough to fill the free desks ahead of the team's, and its four after them.
+    const crowd = Array.from({ length: 12 }, (_unused, index) =>
+      solo(`n${index}`, 40 + index),
+    );
+    const last = crowd[11];
+    const report = under(last.id, "r", 90);
+    const [before, crowded, , after] = planned(planBuilding, [
+      all(HQ, ...a),
+      { there: [HQ, ...a, ...crowd], named: crowd },
+      { there: [HQ, ...a, last], named: [] },
+      all(HQ, ...a, last, report),
+    ]);
+    expect(roomOf(before, a[0]).free).toEqual([deskOf(crowded, last).seatId]);
+
+    expect(deskOf(after, last).seatId).toBe(deskOf(crowded, last).seatId);
+    expectNobodyShares(after);
+  });
+
   it("takes no desk that somebody came back to in the same plan for a room's spare", () => {
     const a = team("a", 3, 10);
     // Enough to fill the free desks ahead of the team's, and its four after them.
@@ -2609,8 +2606,42 @@ describe("oblique plans: whoever comes back", () => {
 
     expect(seatsOf(after, a)).toEqual(seatsOf(before, a));
     expect(deskOf(after, last).seatId).toBe(spare[0]);
-    expect(roomOf(after, a[0]).spares).toEqual([]);
+    expect(roomOf(after, a[0]).free).toEqual([]);
     expectNobodyShares(after);
+  });
+
+  it("draws the desk beside a team empty before any built earlier", () => {
+    // Enough rooms that the late team's is built after many free desks.
+    const early = Array.from({ length: 10 }, (_unused, index) =>
+      team(`e${index}`, 4, 100 + index * 10),
+    ).flat();
+    // Arriving with the late team and ahead of it, these fill the desks that
+    // were free.
+    const ahead = [
+      ...team("w", 7, 240),
+      ...["x", "y", "z", "v"].flatMap((id, index) =>
+        team(id, 8, 250 + index * 10),
+      ),
+    ];
+    const late = team("late", 3, 300);
+    const [, grown] = planned(planBuilding, [
+      all(HQ, ...early),
+      all(HQ, ...early, ...ahead, ...late),
+    ]);
+    const there = [HQ, ...late];
+    const beside = roomOf(grown, late[0]).free;
+
+    const drawn = spareDesksOf(grown, {
+      agents: there,
+      partition: shownOfficePopulation({
+        agents: there,
+        namedAgentIds: new Set(idsOf(there)),
+      }),
+      activityById: new Map(),
+    }).seatIds;
+
+    expect(beside).toHaveLength(1);
+    expect(drawn).toContain(beside[0]);
   });
 
   it("gives whoever goes back to the quiet stack their own cubby, ahead of somebody new there", () => {

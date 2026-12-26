@@ -174,12 +174,17 @@ function openApp(mountFirst: boolean) {
   } = { positionId: undefined, pending: null, isWhole: null };
   const publish = (rendered: typeof latest) => Object.assign(latest, rendered);
   function Graph() {
-    const { snapshot, isWhole } = useCommGraphComposition(
+    const { snapshot, isComplete, isWhole } = useCommGraphComposition(
       EPIC,
       ["origin-a"],
       null,
     );
-    const { position } = useCommGraphTransport(EPIC, snapshot.events, isWhole);
+    const { events } = snapshot;
+    const { position } = useCommGraphTransport(EPIC, {
+      events,
+      isComplete,
+      isWhole,
+    });
     const { pending } = useEnvironmentArmGraphEvents(EPIC);
     publish({ positionId: position?.eventId, pending, isWhole });
     return null;

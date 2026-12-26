@@ -99,6 +99,10 @@ import type {
   OfficePlanInput,
   OfficeView,
 } from "@/lib/comm-graph/office/views/office-view";
+import {
+  chooseSpareDesks,
+  type OfficeSpareDesks,
+} from "@/lib/comm-graph/office/office-spare-desks";
 
 /** A lot: the building's tile, and the doorway under it. */
 const LOT_ROWS = 2;
@@ -544,8 +548,10 @@ function needsFor(host: OfficeHostPopulation): ReadonlyArray<CityBlockNeed> {
   return needs;
 }
 
-function districtWork(input: OfficePlanInput): ReadonlyArray<CityDistrictWork> {
-  const work: CityDistrictWork[] = input.partition.hosts.map((host) => ({
+function districtWork({
+  partition,
+}: OfficeFacts): ReadonlyArray<CityDistrictWork> {
+  const work: CityDistrictWork[] = partition.hosts.map((host) => ({
     hostKey: isoHostKey(host.hostId),
     hostId: host.hostId,
     hqAgentId: host.hqAgentId,
@@ -1610,6 +1616,39 @@ function redressCity(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
   return { ...lettered, seats, desks, frozen: { ...frozen, ...skyline } };
 }
 
+/** How many lots a new city for whoever is here now would have, HQs aside. */
+function lotsToBuild(facts: OfficeFacts): ReadonlyMap<string | null, number> {
+  return new Map(
+    districtWork(facts).map((work) => {
+      const widthBudget = widthBudgetFor(work);
+      const lots = work.needs
+        .filter((need) => need.kind !== "hq")
+        .map((need) => {
+          const members = need.memberAgentIds.length;
+          const grid = lotGridFor(members, need.reserve, widthBudget);
+          return grid.perRow * grid.lotRows;
+        });
+      return [work.hostId, lots.reduce((sum, count) => sum + count, 0)];
+    }),
+  );
+}
+
+/** The lots to spare. An HQ's lot is for its HQ alone and never stands empty. */
+function spareLots(layout: OfficeLayout, facts: OfficeFacts): OfficeSpareDesks {
+  const spare = chooseSpareDesks(layout, facts.partition, {
+    desks: [...layout.seats.values()].filter(
+      (seat) => seat.civicRoomId === null && !seat.manager,
+    ),
+    plannedByBuilding: lotsToBuild(facts),
+    buildingOf: (desk) => desk.hostId,
+    isBeside: (desk, peopled) => peopled.has(desk.roomId),
+  });
+  return {
+    seatIds: new Set(spare.map((desk) => desk.seatId)),
+    letteredSeatIds: new Set(),
+  };
+}
+
 export function measureCity(input: OfficePlanInput): OfficeSize {
   const pack = packCity(input);
   return {
@@ -1629,6 +1668,7 @@ export const CITY_VIEW: OfficeView = {
   plan: planCity,
   owesPlan: cityOwesPlan,
   redress: redressCity,
+  spareDesks: spareLots,
   measure: measureCity,
   painter: ISO_PAINTER,
 };

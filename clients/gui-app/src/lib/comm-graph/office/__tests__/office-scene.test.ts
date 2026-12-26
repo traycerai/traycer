@@ -34,7 +34,6 @@ import {
   type OfficeTestEpic,
 } from "@/lib/comm-graph/office/office-test-epic";
 import { floorPainter } from "@/lib/comm-graph/office/views/floor/floor-painter";
-import { obliqueReserveLabelSeatId } from "@/lib/comm-graph/office/views/oblique/oblique-plan";
 import {
   OFFICE_VIEW_IDS,
   OFFICE_VIEWS,
@@ -5376,21 +5375,15 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
       // one instead of near-invisible.
       expect(front.drawable.alpha).toBe(0.72);
       if (lod === 2) {
-        // ONE `reserve` A STOREY, not one an empty desk: the storey nominates
-        // the seat that says the word, and this reserve carries it only if it
-        // was the one nominated. What marks it as free either way is the dark,
-        // half-alpha desk front asserted just above.
+        // ONE `reserve` A STOREY, not one an empty desk: this one carries the
+        // word only if it is the one told to say it. What marks it as free
+        // either way is the dark, half-alpha desk front asserted just above.
         const label = call.props.find(
           (entry) =>
             entry.drawable.kind === "label" &&
             entry.drawable.text === "reserve",
         );
-        const spokesman = obliqueReserveLabelSeatId(
-          layoutOf(scene),
-          reserve.floorIndex,
-        );
-        expect(spokesman).not.toBeNull();
-        expect(label !== undefined).toBe(spokesman === reserve.seatId);
+        expect(label !== undefined).toBe(call.state.saysReserve === true);
       }
     }
     seatPropsSpy.mockRestore();
@@ -12669,16 +12662,28 @@ describe("OfficeScene fixup 1 - F8 unoccupied reserves reach the painter", () =>
     };
   }
 
-  it("delivers an unoccupied reserve at lod 1/2 with agentId null, keeps a future agent's desk hidden, and stays silent at lod 0 (D27)", () => {
+  it("delivers a desk that stands empty at lod 1/2 with agentId null, keeps a future agent's desk hidden, and stays silent at lod 0 (D27)", () => {
     const { layout, reserveSeatId, futureSeatId } = reservesLayout();
-    const calls: Array<{ seatId: string; agentId: string | null }> = [];
+    const calls: Array<{
+      seatId: string;
+      agentId: string | null;
+      saysReserve: boolean;
+    }> = [];
     const view: OfficeView = {
       ...OFFICE_VIEWS.floor,
       plan: () => layout,
+      spareDesks: () => ({
+        seatIds: new Set([reserveSeatId]),
+        letteredSeatIds: new Set([reserveSeatId]),
+      }),
       painter: {
         ...OFFICE_VIEWS.floor.painter,
         seatProps: (planLayout, seat, state, lod) => {
-          calls.push({ seatId: seat.seatId, agentId: state.agentId });
+          calls.push({
+            seatId: seat.seatId,
+            agentId: state.agentId,
+            saysReserve: state.saysReserve === true,
+          });
           return OFFICE_VIEWS.floor.painter.seatProps(
             planLayout,
             seat,
@@ -12703,7 +12708,11 @@ describe("OfficeScene fixup 1 - F8 unoccupied reserves reach the painter", () =>
       calls.length = 0;
       scene.frame(lod, WHOLE_WORLD);
       const reserveCall = calls.find((call) => call.seatId === reserveSeatId);
-      expect(reserveCall).toEqual({ seatId: reserveSeatId, agentId: null });
+      expect(reserveCall).toEqual({
+        seatId: reserveSeatId,
+        agentId: null,
+        saysReserve: true,
+      });
       expect(calls.some((call) => call.seatId === futureSeatId)).toBe(false);
     }
   });

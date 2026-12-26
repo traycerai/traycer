@@ -20,6 +20,12 @@ import {
   type OfficePlateSpan,
   type OfficeRoomSeating,
 } from "@/lib/comm-graph/office/office-room-plates";
+import {
+  chooseSpareDesks,
+  nearestTheMiddle,
+  NO_SPARE_DESKS,
+  type OfficeSpareDesks,
+} from "@/lib/comm-graph/office/office-spare-desks";
 import { OFFICE_TILE } from "@/lib/comm-graph/office/office-types";
 import type {
   OfficeAgentInput,
@@ -61,8 +67,6 @@ interface Slot {
   readonly col: number;
   readonly room: string | null;
   readonly manager: boolean;
-  /** Set aside for the next of its room; absent means it is not. */
-  readonly isTeamSpare?: boolean;
 }
 interface Storey {
   readonly id: number;
@@ -88,6 +92,8 @@ interface IndexedObliqueProp {
 /** No previous layout is retained: a fresh, private recipe is copied each run. */
 class ObliquePacking {
   readonly mode: ObliqueMode;
+  /** The canvas the office was laid out for, which is read once. */
+  readonly viewport: OfficeSize;
   readonly propsByTile: Map<string, IndexedObliqueProp[]>;
   propMargin: OfficeSize;
   readonly buildings: Building[];
@@ -102,17 +108,9 @@ class ObliquePacking {
   readonly deskBefore: Map<string, string>;
   readonly cubbyBefore: Map<string, string>;
   shift: number;
-  /**
-   * Which seat speaks for each storey's empty desks, built on first ask.
-   *
-   * Derived from `assignment`, which is settled by the time anything can ask:
-   * a packing is frozen into the layout it produced, and growth clones it into
-   * a fresh one rather than editing this. Cached because the question is put
-   * once per empty desk on screen and its answer is a fact about the storey.
-   */
-  reserveLabels: Map<number, string> | null;
-  constructor(mode: ObliqueMode) {
+  constructor(mode: ObliqueMode, viewport: OfficeSize) {
     this.mode = mode;
+    this.viewport = viewport;
     this.propsByTile = new Map();
     this.propMargin = { width: 0, height: 0 };
     this.buildings = [];
@@ -122,7 +120,6 @@ class ObliquePacking {
     this.deskBefore = new Map();
     this.cubbyBefore = new Map();
     this.shift = 0;
-    this.reserveLabels = null;
   }
 }
 
@@ -192,6 +189,8 @@ export function obliquePropsIn(
     .sort((left, right) => left.order - right.order)
     .map((item) => item.prop);
 }
+/** Desks on a storey of rooms, whether or not the rooms use them all. */
+const STOREY_DESKS = 9;
 function wingStep(mode: ObliqueMode): number {
   return mode === "towers" ? 26 : 23;
 }
@@ -261,7 +260,8 @@ function packRooms(rooms: ReadonlyArray<RoomRun>): RoomRun[][] {
     const available = bins.find(
       (bin) =>
         bin.length < 4 &&
-        bin.reduce((sum, item) => sum + item.capacity, 0) + room.capacity <= 9,
+        bin.reduce((sum, item) => sum + item.capacity, 0) + room.capacity <=
+          STOREY_DESKS,
     );
     if (available === undefined) bins.push([room]);
     else available.push(room);
@@ -311,6 +311,44 @@ function chooseWings(mode: ObliqueMode, sizing: WingSizing): number {
   }
   return best;
 }
+/** What a new building for a host holds, and how wide it is. */
+interface BuildingSize {
+  readonly bins: ReadonlyArray<ReadonlyArray<RoomRun>>;
+  readonly quiet: ReadonlyArray<string>;
+  readonly wings: number;
+}
+/** `previousWings`: of the building before it, which none is wider than. */
+function sizeBuilding(
+  mode: ObliqueMode,
+  host: OfficeHostPopulation,
+  viewport: OfficeSize,
+  previousWings: number | null,
+): BuildingSize {
+  const bins = packRooms(initialRooms(host, mode));
+  const quiet = quietIds(host, mode);
+  const maxWings =
+    mode === "towers" ? Math.max(1, Math.ceil(Math.sqrt(bins.length + 1))) : 4;
+  const wings = chooseWings(mode, {
+    bins: bins.length,
+    quiet: quiet.length,
+    viewport,
+    maxWings:
+      previousWings === null ? maxWings : Math.min(maxWings, previousWings),
+  });
+  return { bins, quiet, wings };
+}
+/** Levels of rooms: what they need, and one more for whoever comes. */
+function levelsFor({ bins, wings }: BuildingSize): number {
+  return Math.ceil(bins.length / wings) + 1;
+}
+/** Whom to build for: an office with nobody in it is one building. */
+function hostsToBuildFor(
+  partition: OfficePopulation,
+): ReadonlyArray<OfficeHostPopulation> {
+  return partition.hosts.length > 0
+    ? partition.hosts
+    : [{ hostId: null, hqAgentId: null, teams: [], solos: [] }];
+}
 interface StoreyPlacement {
   readonly wing: number;
   readonly row: number;
@@ -355,7 +393,7 @@ function addStorey(
   }
   // Unused seats keep their original coordinates when later assigned.
   if (rooms.length > 0) col -= 1;
-  while (slotIndex < 9) {
+  while (slotIndex < STOREY_DESKS) {
     const id = `${hostKey(building.hostId)}/${storey.id}/seat/${slotIndex}`;
     storey.slots.push({ id, col, room: null, manager: false });
     col += 2;
@@ -402,23 +440,15 @@ function addBuilding(
   host: OfficeHostPopulation,
   input: OfficePlanInput,
 ): void {
-  const bins = packRooms(initialRooms(host, packing.mode));
-  const quiet = quietIds(host, packing.mode);
   const previousBuilding = packing.buildings.at(-1);
-  const maxWings =
-    packing.mode === "towers"
-      ? Math.max(1, Math.ceil(Math.sqrt(bins.length + 1)))
-      : 4;
-  const wings = chooseWings(packing.mode, {
-    bins: bins.length,
-    quiet: quiet.length,
-    viewport: input.viewport,
-    maxWings:
-      previousBuilding === undefined
-        ? maxWings
-        : Math.min(maxWings, previousBuilding.wings),
-  });
-  const levels = Math.ceil(bins.length / wings) + 1;
+  const size = sizeBuilding(
+    packing.mode,
+    host,
+    input.viewport,
+    previousBuilding?.wings ?? null,
+  );
+  const { bins, quiet, wings } = size;
+  const levels = levelsFor(size);
   const topOffset =
     (packing.storeys.find((storey) => storey.kind === "hq")?.row ?? 2) - 2;
   const building: Building = {
@@ -492,7 +522,7 @@ function fillInitialStoreys(
   }
 }
 function copyPacking(previous: ObliquePacking): ObliquePacking {
-  const next = new ObliquePacking(previous.mode);
+  const next = new ObliquePacking(previous.mode, previous.viewport);
   next.buildings.push(
     ...previous.buildings.map((building) => ({ ...building })),
   );
@@ -529,6 +559,12 @@ interface ArrivalSeat {
   readonly slotIndex: number;
   readonly slot: Slot;
   taken: boolean;
+}
+
+/** A room opened for people who are back, and the last desk of theirs in it. */
+interface OpenedRoom {
+  readonly room: Room;
+  last: ArrivalSeat;
 }
 
 /** Whether `next` is the desk after `seat` on one storey. */
@@ -602,27 +638,15 @@ class ArrivalSeats {
   }
 
   /**
-   * Gives those whose old desk is still free that desk again, and one room to
-   * those of them who sat side by side. Answers who is left standing.
+   * Gives those of each group whose old desk is still free that desk again, and
+   * then one free desk beside them to the teams that have a room again. Answers
+   * who is left standing, group by group.
    */
-  seatBack(agentIds: ReadonlyArray<string>): ReadonlyArray<string> {
-    const opened: { readonly room: Room; last: ArrivalSeat }[] = [];
-    const standing = agentIds.filter((agentId) => {
-      const seat = this.freeDeskBefore(agentId);
-      if (seat === undefined) return true;
-      this.sit(agentId, seat);
-      if (seat.slot.room !== null) return false;
-      const beside = opened.at(-1);
-      if (beside !== undefined && isNextTo(beside.last, seat)) {
-        this.putIn(beside.room, seat);
-        beside.last = seat;
-        return false;
-      }
-      const room = this.addRoom(seat, agentId);
-      this.putIn(room, seat);
-      opened.push({ room, last: seat });
-      return false;
-    });
+  seatBack(
+    groups: ReadonlyArray<ReadonlyArray<string>>,
+  ): ReadonlyArray<ReadonlyArray<string>> {
+    const opened: OpenedRoom[] = [];
+    const standing = groups.map((group) => this.seatGroupBack(group, opened));
     if (roomReserve(this.packing.mode) === 0) return standing;
     for (const { room, last } of opened) {
       const next = last.storey.slots.at(last.slotIndex + 1);
@@ -633,6 +657,30 @@ class ArrivalSeats {
       this.setAside(room, seat);
     }
     return standing;
+  }
+
+  /** Those of the group who sat side by side get one room, noted in `opened`. */
+  private seatGroupBack(
+    agentIds: ReadonlyArray<string>,
+    opened: OpenedRoom[],
+  ): ReadonlyArray<string> {
+    let beside: OpenedRoom | null = null;
+    return agentIds.filter((agentId) => {
+      const seat = this.freeDeskBefore(agentId);
+      if (seat === undefined) return true;
+      this.sit(agentId, seat);
+      if (seat.slot.room !== null) return false;
+      if (beside !== null && isNextTo(beside.last, seat)) {
+        this.putIn(beside.room, seat);
+        beside.last = seat;
+        return false;
+      }
+      const room = this.addRoom(seat, agentId);
+      this.putIn(room, seat);
+      beside = { room, last: seat };
+      opened.push(beside);
+      return false;
+    });
   }
 
   /**
@@ -709,9 +757,9 @@ class ArrivalSeats {
 
   /** Keeps a free desk for the next of a room, and no longer for anybody. */
   private setAside(room: Room, seat: ArrivalSeat): void {
-    const slot = { ...seat.slot, room: room.id, isTeamSpare: true };
-    seat.storey.slots[seat.slotIndex] = slot;
+    this.putIn(room, seat);
     this.take(seat);
+    const slot = seat.storey.slots[seat.slotIndex];
     this.indexSlot(seat.storey, seat.slotIndex, slot);
   }
 
@@ -961,11 +1009,9 @@ function growHost(
   const arrivals = new ArrivalSeats(packing, input, index);
   const teams = host.teams.map((team) => team.memberAgentIds);
   const solos = host.solos.map((member) => member.agentId);
-  const [standingSolos, ...standingTeams] = [solos, ...teams].map((group) => {
-    const standing = group.filter(isStanding);
-    for (const agentId of standing) packing.cubby.set(agentId, false);
-    return arrivals.seatBack(standing);
-  });
+  const standing = [solos, ...teams].map((group) => group.filter(isStanding));
+  for (const agentId of standing.flat()) packing.cubby.set(agentId, false);
+  const [standingSolos, ...standingTeams] = arrivals.seatBack(standing);
   for (const team of standingTeams) arrivals.assignTeam(team);
   for (const agentId of standingSolos) arrivals.assignTeam([agentId]);
   const shortage = input.needsCapacity.filter(
@@ -980,12 +1026,10 @@ function recipe(input: OfficePlanInput, mode: ObliqueMode): ObliquePacking {
     growPacking(packing, input);
     return packing;
   }
-  const packing = new ObliquePacking(mode);
-  const hosts =
-    input.partition.hosts.length > 0
-      ? input.partition.hosts
-      : [{ hostId: null, hqAgentId: null, teams: [], solos: [] }];
-  for (const host of hosts) addBuilding(packing, host, input);
+  const packing = new ObliquePacking(mode, input.viewport);
+  for (const host of hostsToBuildFor(input.partition)) {
+    addBuilding(packing, host, input);
+  }
   return packing;
 }
 function dimensions(packing: ObliquePacking): OfficeSize {
@@ -1780,7 +1824,6 @@ function materializeSeats(
       manager: slot.manager,
       // Desks and cubbies only, until K2 plans this view's bays and lounge.
       civicRoomId: null,
-      isTeamSpare: slot.isTeamSpare,
     };
     if (agentId !== undefined && agents.has(agentId)) {
       const desk = { ...seat, agentId };
@@ -2166,6 +2209,57 @@ function redressOblique(
     dimmedSeats(packing, facts.partition, plates),
   );
 }
+/**
+ * How many desks each building would have if it were built for whoever is here
+ * now: a corner storey in every wing, a storey for each run of rooms, and the
+ * empty level on top.
+ */
+function desksToBuild(
+  packing: ObliquePacking,
+  partition: OfficePopulation,
+): ReadonlyMap<string | null, number> {
+  const desks = new Map<string | null, number>();
+  let previousWings: number | null = null;
+  for (const host of hostsToBuildFor(partition)) {
+    const { bins, wings } = sizeBuilding(
+      packing.mode,
+      host,
+      packing.viewport,
+      previousWings,
+    );
+    desks.set(host.hostId, STOREY_DESKS * (2 * wings + bins.length));
+    previousWings = wings;
+  }
+  return desks;
+}
+/**
+ * ONE DESK A STOREY SAYS `reserve`, nearest the storey's own centre. A vacant
+ * storey is nine empty desks, and nine copies of the same word across one floor
+ * is not nine facts. The desks themselves - drawn dark, at less than full alpha -
+ * carry the rest of the reading.
+ */
+function spareDesksOblique(
+  layout: OfficeLayout,
+  facts: OfficeFacts,
+): OfficeSpareDesks {
+  const packing = layout.frozen;
+  if (!(packing instanceof ObliquePacking)) return NO_SPARE_DESKS;
+  const { partition } = facts;
+  const spare = chooseSpareDesks(layout, partition, {
+    desks: [...layout.seats.values()].filter((seat) => seat.kind === "desk"),
+    plannedByBuilding: desksToBuild(packing, partition),
+    buildingOf: (desk) => desk.hostId,
+    isBeside: (desk, peopled) =>
+      desk.roomId !== null && peopled.has(desk.roomId),
+  });
+  return {
+    seatIds: new Set(spare.map((desk) => desk.seatId)),
+    letteredSeatIds: nearestTheMiddle(spare, ({ floorIndex }) => {
+      const { slots } = packing.storeys[floorIndex];
+      return (slots[0].col + slots[slots.length - 1].col) / 2;
+    }),
+  };
+}
 function withDimmedSeats(
   layout: OfficeLayout,
   dimmed: ReadonlySet<string>,
@@ -2206,28 +2300,13 @@ function measure(input: OfficePlanInput, mode: ObliqueMode): OfficeSize {
   let width = 0;
   let height = 0;
   let previousWings: number | null = null;
-  const hosts =
-    input.partition.hosts.length > 0
-      ? input.partition.hosts
-      : [{ hostId: null, hqAgentId: null, teams: [], solos: [] }];
-  for (const host of hosts) {
-    const bins = packRooms(initialRooms(host, mode)).length;
-    const quiet = quietIds(host, mode).length;
-    const maximum =
-      mode === "towers" ? Math.max(1, Math.ceil(Math.sqrt(bins + 1))) : 4;
-    const wings = chooseWings(mode, {
-      bins: bins,
-      quiet: quiet,
-      viewport: input.viewport,
-      maxWings:
-        previousWings === null ? maximum : Math.min(maximum, previousWings),
-    });
+  for (const host of hostsToBuildFor(input.partition)) {
+    const size = sizeBuilding(mode, host, input.viewport, previousWings);
+    const { quiet, wings } = size;
     width += buildingWidth(mode, wings) + (previousWings === null ? 0 : 4);
     height = Math.max(
       height,
-      12 +
-        4 * (Math.ceil(bins / wings) + 1) +
-        2 * Math.ceil(quiet / (22 * wings)),
+      12 + 4 * levelsFor(size) + 2 * Math.ceil(quiet.length / (22 * wings)),
     );
     previousWings = wings;
   }
@@ -2246,6 +2325,7 @@ export const TOWERS_VIEW: OfficeView = {
   plan: planTowers,
   owesPlan: towersOwePlan,
   redress: redressOblique,
+  spareDesks: spareDesksOblique,
   measure: measureTowers,
   painter: OBLIQUE_PAINTER,
 };
@@ -2256,59 +2336,11 @@ export const BUILDING_VIEW: OfficeView = {
   plan: planBuilding,
   owesPlan: buildingOwesPlan,
   redress: redressOblique,
+  spareDesks: spareDesksOblique,
   measure: measureBuilding,
   painter: OBLIQUE_PAINTER,
 };
 
-/**
- * ONE SEAT PER STOREY SAYS `reserve`, and this is the one - `null` where the
- * storey plans no empty desk at all.
- *
- * A vacant storey is fifteen empty desks, and fifteen copies of the same word
- * across one floor is not fifteen facts: it is one fact said fifteen times,
- * over the name tags that close-up exists to show. The storey says it once,
- * nearest its own centre, and the empty desks themselves - drawn dark, at less
- * than half alpha - carry the rest of the reading.
- *
- * The seat is chosen from the PLAN's own assignment rather than from who is
- * sitting there at the cursor, because a painter is asked about one seat at a
- * time and its answer is cached per seat: a choice that depended on the other
- * desks' occupants would have to be re-made for the whole storey every time
- * one of them lit up. The cost is a storey whose spokesman has since been
- * woken into saying nothing, which is a label fewer, never a label more.
- */
-export function obliqueReserveLabelSeatId(
-  layout: OfficeLayout,
-  floorIndex: number,
-): string | null {
-  const packing = layout.frozen;
-  if (!(packing instanceof ObliquePacking)) return null;
-  if (packing.reserveLabels === null) {
-    packing.reserveLabels = reserveLabelSeats(packing);
-  }
-  return packing.reserveLabels.get(floorIndex) ?? null;
-}
-function reserveLabelSeats(packing: ObliquePacking): Map<number, string> {
-  const taken = new Set(packing.assignment.values());
-  const out = new Map<number, string>();
-  for (const storey of packing.storeys) {
-    if (storey.slots.length === 0) continue;
-    const centre =
-      (storey.slots[0].col + storey.slots[storey.slots.length - 1].col) / 2;
-    let chosen: Slot | null = null;
-    for (const slot of storey.slots) {
-      if (taken.has(slot.id)) continue;
-      if (
-        chosen === null ||
-        Math.abs(slot.col - centre) < Math.abs(chosen.col - centre)
-      ) {
-        chosen = slot;
-      }
-    }
-    if (chosen !== null) out.set(storey.id, chosen.id);
-  }
-  return out;
-}
 /** Storey identity comes from the recipe, independently of its painted bounds. */
 export function obliqueIsPlaza(
   layout: OfficeLayout,

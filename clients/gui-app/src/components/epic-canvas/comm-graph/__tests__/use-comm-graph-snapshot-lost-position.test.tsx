@@ -24,7 +24,10 @@ import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-c
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
-import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import type {
+  CommGraphCloudSubscriptionHandlers,
+  CommGraphCloudSubscriptionRequest,
+} from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
@@ -114,7 +117,7 @@ async function openFeedOf(
   const requests = captureSubscriptions(closes);
   const view = renderHook(() => {
     const snapshot = useCommGraphSnapshot(EPIC, ["origin-a"], null);
-    return useCommGraphTransport(EPIC, snapshot.events, snapshot.isWhole);
+    return useCommGraphTransport(EPIC, snapshot);
   });
   await waitFor(() => expect(requests).toHaveLength(1));
   const { handlers } = requests[0];
@@ -484,15 +487,131 @@ describe("play and a held position while the feed is closed", () => {
     expect(held()).toEqual(LIVE);
   });
 
-  it("waits on the last row where the history was never read to its end", async () => {
-    const { closes } = await openFeed();
-    await closeFeed(closes[0]);
+  /** The next stream, once the sign-in is vouched for again. */
+  function reopenFeed(
+    requests: ReadonlyArray<CommGraphCloudSubscriptionRequest>,
+  ) {
+    act(() => useAuthStore.setState({ status: "signed-in" }));
+    expect(requests).toHaveLength(2);
+    return requests[1].handlers;
+  }
 
-    playFromLastButOne();
+  function playTicks(count: number): void {
+    for (let tick = 0; tick < count; tick += 1) {
+      act(() => {
+        vi.advanceTimersByTime(commGraphPlaybackPace(1).tickMs + 1);
+      });
+    }
+  }
 
-    expect(held().cursor?.eventId).toBe("row-2");
-    expect(held().playing).toBe(true);
-  });
+  it.each([
+    {
+      arrival: "a message",
+      arrive: (handlers: CommGraphCloudSubscriptionHandlers) =>
+        handlers.onSnapshot([cloudRow("row-3", 3, 3_000)], 3, null),
+      after: { eventId: "row-3", playing: true },
+    },
+    {
+      arrival: "the end of the history",
+      arrive: (handlers: CommGraphCloudSubscriptionHandlers) => {
+        handlers.onSnapshot([], HEAD.ingestVersion, null);
+        handlers.onCaughtUp(HEAD, HEAD.ingestVersion);
+      },
+      after: { eventId: undefined, playing: false },
+    },
+  ])(
+    "waits on the last row where the history was never read to its end, and goes on for $arrival",
+    async ({ arrive, after }) => {
+      const { closes, requests } = await openFeed();
+      await closeFeed(closes[0]);
+
+      playFromLastButOne();
+
+      expect(held().cursor?.eventId).toBe("row-2");
+      expect(held().playing).toBe(true);
+
+      const resumed = reopenFeed(requests);
+      act(() => {
+        resumed.onAvailability("available");
+        arrive(resumed);
+      });
+      playTicks(1);
+
+      expect({
+        eventId: held().cursor?.eventId,
+        playing: held().playing,
+      }).toEqual(after);
+    },
+  );
+
+  /** The position held on row-1, the oldest message. */
+  const ON_OLDEST: CommGraphTimeCursor = {
+    timestamp: 1_000,
+    hostId: "origin-a",
+    id: 1,
+    eventId: "row-1",
+  };
+
+  /**
+   * Holds the oldest message of a feed read to its end, then reopens the feed
+   * on a first snapshot that no longer has it, with more still to come.
+   */
+  async function reopenWithoutOldest(playing: boolean) {
+    const { view, finish, closes, requests } = await openFeed();
+    finish();
+    vi.useFakeTimers();
+    hold(ON_OLDEST);
+    act(() => {
+      useCommGraphTimelineStore.getState().setPlaying(EPIC, playing);
+    });
+    act(() => useAuthStore.setState({ status: "unverified" }));
+    expect(closes[0]).toHaveBeenCalled();
+    const resumed = reopenFeed(requests);
+    act(() => {
+      resumed.onAvailability("available");
+      resumed.onSnapshot([], 3, 2);
+    });
+
+    playTicks(3);
+    act(() => view.result.current.stepForward());
+    act(() => view.result.current.stepBackward());
+    playTicks(3);
+
+    expect(held()).toEqual({ cursor: ON_OLDEST, playing });
+    return { view, resumed };
+  }
+
+  const WHILE = [
+    { state: "playing", playing: true, then: "row-2" },
+    { state: "paused", playing: false, then: "row-1" },
+  ];
+
+  it.each(WHILE)(
+    "keeps a missing message while it may still come, and goes on from it, $state",
+    async ({ playing, then }) => {
+      const { resumed } = await reopenWithoutOldest(playing);
+
+      act(() => {
+        resumed.onEvent({ ...ROWS[0], ingestVersion: 3 });
+        resumed.onCaughtUp({ ingestVersion: 3, eventId: "row-1" }, 3);
+      });
+      playTicks(1);
+
+      expect(held().cursor?.eventId).toBe(then);
+      expect(held().playing).toBe(playing);
+    },
+  );
+
+  it.each(WHILE)(
+    "lets a missing message go once all is in without it, $state",
+    async ({ playing }) => {
+      const { resumed } = await reopenWithoutOldest(playing);
+
+      act(() => resumed.onCaughtUp(HEAD, 3));
+
+      expect(held()).toEqual(LIVE);
+    },
+  );
 
   it("keeps a position with no message before it until the feed is back and caught up", async () => {
     const { finish, closes, requests } = await openFeed();

@@ -2716,16 +2716,25 @@ describe("CommGraphTile", () => {
     act(() => {
       relayHandlers.current?.onSnapshot(rows, rows[2].ingestVersion, null);
     });
-    const between = { timestamp: 20, hostId: HOST_A, id: 99 };
+    const between = { timestamp: 20, hostId: HOST_A, id: 99, eventId: "gone" };
     act(() => {
       useCommGraphTimelineStore.getState().setCursor(EPIC_ID, between);
     });
 
-    fireEvent.keyDown(screen.getByTestId("comm-graph-transport-track"), {
-      key: "ArrowRight",
-    });
+    const track = screen.getByTestId("comm-graph-transport-track");
+    fireEvent.keyDown(track, { key: "ArrowRight" });
 
     expect(readCommGraphTimelineEpicState(EPIC_ID).cursor).toEqual(between);
+
+    // The history is in, so the message is gone and the next one is known.
+    act(() => {
+      relayHandlers.current?.onCaughtUp(null, rows[2].ingestVersion);
+    });
+    fireEvent.keyDown(track, { key: "ArrowRight" });
+
+    expect(readCommGraphTimelineEpicState(EPIC_ID).cursor?.eventId).toBe(
+      rows[1].eventId,
+    );
   });
 
   describe("an explicit view draws while the feed is behind (fixup 8, H1)", () => {

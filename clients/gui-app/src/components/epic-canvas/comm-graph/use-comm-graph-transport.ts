@@ -85,11 +85,21 @@ export interface CommGraphTransport {
   readonly stepBackward: () => void;
 }
 
-/** `isWhole`: `events` run to the end of the history, as it was last read. */
+/** The messages here, and what is known about the ones that are not. */
+export interface CommGraphHeldRows {
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  /**
+   * They run to the end of the history, as it was last read: also while nobody
+   * can bring what has come since.
+   */
+  readonly isWhole: boolean;
+  /** None is on its way that is not here yet, so one that is missing is gone. */
+  readonly isComplete: boolean;
+}
+
 export function useCommGraphTransport(
   epicId: string,
-  events: ReadonlyArray<CommGraphEvent>,
-  isWhole: boolean,
+  { events, isComplete, isWhole }: CommGraphHeldRows,
 ): CommGraphTransport {
   const cursor = useCommGraphCursor(epicId);
   const playing = useCommGraphPlaying(epicId);
@@ -100,14 +110,12 @@ export function useCommGraphTransport(
   // array it reads is reached through a ref and kept out of the effect's
   // dependencies. Only the cursor moving, a next row becoming known, the speed
   // changing, or play/pause reschedules a tick.
-  const eventsRef = useRef(events);
-  const isWholeRef = useRef(isWhole);
+  const rowsRef = useRef({ events, isComplete, isWhole });
   useEffect(() => {
-    eventsRef.current = events;
-    isWholeRef.current = isWhole;
-  }, [events, isWhole]);
+    rowsRef.current = { events, isComplete, isWhole };
+  }, [events, isComplete, isWhole]);
   // Play that waits for rows goes on by itself once they are here.
-  const canPlayOn = isWhole || isNextKnown(events, cursor);
+  const canPlayOn = isNextKnown({ events, isComplete, isWhole }, cursor);
 
   // Held before every row while history loads: the track has no place there.
   const cursorIndex = useMemo(
@@ -131,9 +139,8 @@ export function useCommGraphTransport(
       const store = useCommGraphTimelineStore.getState();
       let landed = readCommGraphTimelineEpicState(epicId).cursor;
       for (let row = 0; row < pace.rowsPerTick; row += 1) {
-        const next = nextCommGraphTimelineEvent(eventsRef.current, landed);
-        // The rows here end, but more are on their way. Live is the end anyhow.
-        if (next === null && landed !== null && !isWholeRef.current) break;
+        if (!isNextKnown(rowsRef.current, landed)) break;
+        const next = nextCommGraphTimelineEvent(rowsRef.current.events, landed);
         if (next === null) {
           // Caught up: playback re-attaches to live rather than parking on the
           // last row, so the graph keeps evolving instead of freezing one event
@@ -186,7 +193,7 @@ export function useCommGraphTransport(
       // Landing on the newest row IS live. Setting a cursor there instead would
       // pin the playhead to the right edge and then quietly refuse to advance
       // when the next row arrived.
-      if (commGraphCursorAtEnd(eventsRef.current, next)) {
+      if (commGraphCursorAtEnd(rowsRef.current.events, next)) {
         store.jumpToCursor(epicId, null);
         return;
       }
@@ -197,13 +204,15 @@ export function useCommGraphTransport(
 
   const stepBy = useCallback(
     (delta: number) => {
-      const all = eventsRef.current;
+      const { events: all } = rowsRef.current;
       if (all.length === 0) return;
       const { cursor: from } = readCommGraphTimelineEpicState(epicId);
-      const isKnown =
-        from === null || isWholeRef.current || commGraphIsHeld(all, from);
-      if (delta > 0 && !isKnown) return;
-      const nextIndex = commGraphCursorIndex(all, from) + delta;
+      const index = commGraphCursorIndex(all, from);
+      // Neither key leaves a row that may still come for one after it.
+      if (isStillToCome(rowsRef.current, from) && (delta > 0 || index < 0)) {
+        return;
+      }
+      const nextIndex = index + delta;
       if (nextIndex <= 0) {
         seekToEvent(all[0]);
         return;
@@ -228,7 +237,7 @@ export function useCommGraphTransport(
       store.setPlaying(epicId, false);
       return;
     }
-    const all = eventsRef.current;
+    const { events: all } = rowsRef.current;
     // Play from live replays the session from the beginning; play while
     // detached resumes from where the cursor sits.
     if (current.cursor === null && all.length > 0) {
@@ -254,18 +263,25 @@ export function useCommGraphTransport(
   };
 }
 
+/** Whether the cursor's own row is not here and may still come. */
+function isStillToCome(
+  { events, isComplete }: CommGraphHeldRows,
+  cursor: CommGraphTimeCursor | null,
+): boolean {
+  return cursor !== null && !isComplete && !commGraphIsHeld(events, cursor);
+}
+
 /**
- * Whether the row after the cursor's own is known while more are on their way:
- * both have to be here, or one still to come may belong between them.
+ * Whether it is known which row follows the cursor's own, or that none does. One
+ * still to come may belong between that row and the next one here.
  */
 function isNextKnown(
-  events: ReadonlyArray<CommGraphEvent>,
+  rows: CommGraphHeldRows,
   cursor: CommGraphTimeCursor | null,
 ): boolean {
   if (cursor === null) return true;
-  return (
-    commGraphIsHeld(events, cursor) && !commGraphCursorAtEnd(events, cursor)
-  );
+  if (isStillToCome(rows, cursor)) return false;
+  return rows.isWhole || !commGraphCursorAtEnd(rows.events, cursor);
 }
 
 function commGraphCursorKey(cursor: CommGraphTimeCursor): string {

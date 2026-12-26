@@ -176,6 +176,8 @@ export class OfficeSeatBook {
    * is what keeps the two from drifting apart.
    */
   private seatIdsInOrder: ReadonlyArray<string> = [];
+  /** The desks that are drawn with nobody at them. */
+  private spareSeatIds: ReadonlySet<string> = new Set();
   /** Every agent the last `adopt` was told about, in canonical order. */
   private known: ReadonlyArray<string> = [];
   /** Where an agent LIVES: its desk or its cubby. */
@@ -339,6 +341,11 @@ export class OfficeSeatBook {
     return this.known;
   }
 
+  /** Notes the desks that are drawn with nobody at them. */
+  noteSpareDesks(seatIds: ReadonlySet<string>): void {
+    this.spareSeatIds = seatIds;
+  }
+
   /**
    * Take a reserve seat: the first free one in the agent's own room, else the
    * first in its floor's bullpen, else the first anywhere, in seat-id order so
@@ -484,6 +491,15 @@ export class OfficeSeatBook {
     this.refresh();
   }
 
+  /** Lets go of every claim at once. Answers who had one. */
+  dropClaims(): ReadonlyArray<string> {
+    const claimants = [...this.claims.keys()];
+    this.claims.clear();
+    this.claimShortfall.clear();
+    this.refresh();
+    return claimants;
+  }
+
   /** The character is out of the seat it was releasing: the seat is free now. */
   vacated(agentId: string): void {
     const claim = this.claims.get(agentId);
@@ -504,9 +520,7 @@ export class OfficeSeatBook {
     statusById: ReadonlyMap<string, OfficeAgentStatus>,
     order: ReadonlyArray<string>,
   ): void {
-    this.claims.clear();
-    this.claimShortfall.clear();
-    this.refresh();
+    this.dropClaims();
     // CIVIC FIRST, and in the caller's order, for the same reason the scene
     // runs its civic pass before its wake pass: a crashed agent wants a bed
     // rather than a reserve desk, and a bed handed out after the desks would
@@ -738,7 +752,8 @@ export class OfficeSeatBook {
   /**
    * The seat a wake should take: the agent's own room first, then its floor's
    * bullpen, then anywhere ON ITS OWN HOST, in seat-id order so two runs of
-   * the same wake agree.
+   * the same wake agree - and of those a desk that is drawn empty before one
+   * that is not drawn.
    *
    * "Anywhere" stops at the host. Hosts are separate buildings with no walkable
    * route between them, so a free desk in another one is not a seat this agent
@@ -806,6 +821,15 @@ export class OfficeSeatBook {
         seat.roomId === null && seat.floorIndex === preference.floorIndex,
     );
     if (inBullpen !== undefined) return inBullpen;
-    return free[0] ?? null;
+    return this.drawnFirst(free);
+  }
+
+  /** The first that is drawn with nobody at it, else the first of all. */
+  private drawnFirst(free: ReadonlyArray<OfficeSeat>): OfficeSeat | null {
+    return (
+      free.find((seat) => this.spareSeatIds.has(seat.seatId)) ??
+      free.at(0) ??
+      null
+    );
   }
 }
