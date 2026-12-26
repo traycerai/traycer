@@ -3,9 +3,10 @@ import {
   draftWithBoxBelow,
   editorNodeSize,
 } from "@/components/chat/composer/draft-with-box-below";
-import { contentHasInput } from "@/lib/composer/composer-content";
+import { contentHasInput } from "@/lib/composer/composer-blocks";
 import {
-  joinTypedText,
+  composerWords,
+  joinWords,
   textChanges,
   type JoinStep,
 } from "@/lib/editor/join-typed-text";
@@ -55,41 +56,32 @@ function width({ node, letter }: Unit): number {
 
 /** A sent draft is gone, including all unchanged words and attachments. */
 function additions(base: string[], local: string[]): JoinStep[] {
-  const words = (letters: string[]) =>
-    letters
-      .join("")
-      .match(/\s*[^\s\u{f0000}-\u{ffffd}]+|[\u{f0000}-\u{ffffd}]|\s+/gu) ?? [];
-  const original = words(base);
-  const ours = words(local);
+  const original = composerWords(base.join(""));
+  const ours = composerWords(local.join(""));
   const offsets = [0];
   for (const word of ours)
     offsets.push(offsets[offsets.length - 1] + Array.from(word).length);
   const runs: JoinStep[] = [];
   for (const change of textChanges(original, ours)) {
-    const start = offsets[change.from];
-    const before = Array.from(
-      original.slice(change.baseFrom, change.baseTo).join(""),
-    );
-    const after = local.slice(start, offsets[change.to]);
-    const edits = textChanges(before, after);
-    // Keep a replacement whole, including shared letters (Monday → Tuesday).
-    // For an extension or a deletion keep only the characters actually added.
-    const replaced =
-      edits.some((h) => h.baseTo > h.baseFrom) &&
-      edits.some((h) => h.to > h.from);
-    let fromWord = 0;
-    while (
-      replaced &&
-      before[fromWord] === after[fromWord] &&
-      fromWord < after.length &&
-      /\s/u.test(after[fromWord])
-    )
-      fromWord++;
-    for (const { from, to } of replaced
-      ? [{ from: fromWord, to: after.length }]
-      : edits)
-      for (let index = from; index < to; index++)
-        runs.push({ kind: "add", local: start + index });
+    const prior = original.slice(change.baseFrom, change.baseTo);
+    for (let at = change.from; at < change.to; at++) {
+      const start = offsets[at];
+      const after = local.slice(start, offsets[at + 1]);
+      // Never align letters across a word boundary. A replaced word stays
+      // whole, while an extension contributes only the inserted characters.
+      const before = prior.length === 1 ? prior[0] : undefined;
+      const edits =
+        before === undefined ? [] : textChanges(Array.from(before), after);
+      const keepWhole =
+        before === undefined ||
+        (edits.some((h) => h.baseFrom < h.baseTo) &&
+          edits.some((h) => h.from < h.to));
+      for (const { from, to } of keepWhole
+        ? [{ from: 0, to: after.length }]
+        : edits)
+        for (let index = from; index < to; index++)
+          runs.push({ kind: "add", local: start + index });
+    }
   }
   // A new paragraph's leading boundary follows a paragraph that was sent.
   const first = runs.findIndex(
@@ -220,13 +212,168 @@ function joinLetters(
     before.every((c, i) => ours[i] === c)
   ) {
     return [
-      ...joinTypedText(before, before, theirs),
+      ...joinWords(before, before, theirs, composerWords),
       ...ours
         .slice(at)
         .map<JoinStep>((_, i) => ({ kind: "add", local: at + i })),
     ];
   }
-  return joinTypedText(before, ours, theirs);
+  return joinWords(before, ours, theirs, composerWords);
+}
+
+function joinAlignedBlock(
+  block: JsonContent,
+  mine: JsonContent,
+  peer: JsonContent,
+  caret: DraftSelection | null,
+) {
+  const doc = (part: JsonContent) => ({ type: "doc", content: [part] });
+  const paragraph =
+    block.type === "paragraph" &&
+    mine.type === "paragraph" &&
+    peer.type === "paragraph";
+  if (
+    !paragraph &&
+    (!jsonValuesEqual(block, mine) || !jsonValuesEqual(block, peer))
+  )
+    return null;
+  return paragraph
+    ? joinComposerEdits(doc(block), doc(mine), caret, doc(peer))
+    : { content: doc(block), selection: caret };
+}
+// Diff only the text between unchanged rich blocks. Each block has two
+// boundary positions, and a selection can start and end in different ones.
+function joinAlignedBlocks(
+  base: JsonContent,
+  local: JsonContent,
+  selection: DraftSelection | null,
+  saved: JsonContent,
+) {
+  const before = base.content ?? [];
+  const ours = local.content ?? [];
+  const theirs = saved.content ?? [];
+  if (before.length !== ours.length || before.length !== theirs.length)
+    return null;
+  const blocks: JsonContent[] = [];
+  let original = 0;
+  let mapped = 0;
+  const mappedSelection = selection && { ...selection };
+  for (const [index, block] of before.entries()) {
+    const mine = ours[index];
+    const peer = theirs[index];
+    const size = editorNodeSize(mine);
+    const relative = (at: number) =>
+      Math.max(1, Math.min(size - 1, at - original));
+    const caret = selection && {
+      from: relative(selection.from),
+      to: relative(selection.to),
+    };
+    const joined = joinAlignedBlock(block, mine, peer, caret);
+    if (!joined) return null;
+    const next = joined.content.content ?? [];
+    const span = next.reduce((sum, node) => sum + editorNodeSize(node), 0);
+    const remap = (pos: number, key: "from" | "to") => {
+      if (pos <= original || pos >= original + size) return undefined;
+      return (
+        mapped + (joined.selection?.[key] ?? Math.min(relative(pos), span - 1))
+      );
+    };
+    if (mappedSelection) {
+      mappedSelection.from =
+        remap(selection.from, "from") ?? mappedSelection.from;
+      mappedSelection.to = remap(selection.to, "to") ?? mappedSelection.to;
+    }
+    blocks.push(...next);
+    original += size;
+    mapped += span;
+  }
+  return {
+    content: { ...saved, content: blocks },
+    selection: mappedSelection,
+  };
+}
+
+// A long plain paste has no marks or atom boundaries to map. Find the
+// replacement in UTF-16 directly, without allocating a Unit per character.
+function plain(doc: JsonContent) {
+  if (!contentHasInput(doc)) return "";
+  const paragraph = doc.content?.[0];
+  const node = paragraph?.content?.[0];
+  if (
+    doc.content?.length === 1 &&
+    paragraph?.type === "paragraph" &&
+    paragraph.content?.length === 1 &&
+    node?.type === "text" &&
+    !node.marks?.length
+  )
+    return node.text ?? "";
+  return null;
+}
+
+function changedSpan(before: string, after: string) {
+  let left = 0;
+  const limit = Math.min(before.length, after.length);
+  while (left < limit && before.charCodeAt(left) === after.charCodeAt(left))
+    left++;
+  let tail = 0;
+  while (
+    tail < limit - left &&
+    before.charCodeAt(before.length - tail - 1) ===
+      after.charCodeAt(after.length - tail - 1)
+  )
+    tail++;
+  // Neither boundary may split a surrogate pair.
+  if (left && /[\uD800-\uDBFF]/u.test(before.charAt(left - 1))) left--;
+  if (tail && /[\uDC00-\uDFFF]/u.test(before.charAt(before.length - tail)))
+    tail--;
+  return {
+    from: left,
+    to: before.length - tail,
+    inserted: after.slice(left, after.length - tail),
+  };
+}
+
+function joinLongText(
+  before: string,
+  ours: string,
+  theirs: string,
+  selection: DraftSelection | null,
+) {
+  const mine = changedSpan(before, ours);
+  const other = changedSpan(before, theirs);
+  const shift = theirs.length - before.length;
+  const ahead = mine.to <= other.from && mine.from !== other.from;
+  const behind = mine.from >= other.to;
+  // Ambiguous overlap retains both insertions. A remote delete leaves only
+  // the local replacement, never the unchanged draft around it.
+  let at = other.from + other.inserted.length;
+  if (ahead) at = mine.from;
+  else if (behind) at = mine.from + shift;
+  const cut = ahead || behind ? mine.to - mine.from : 0;
+  const text = theirs.slice(0, at) + mine.inserted + theirs.slice(at + cut);
+  const map = (pos: number) => {
+    const offset = pos - 1;
+    if (offset >= mine.from && offset <= mine.from + mine.inserted.length)
+      return 1 + at + offset - mine.from;
+    return Math.max(
+      1,
+      Math.min(text.length + 1, pos + (offset >= other.to ? shift : 0)),
+    );
+  };
+  return {
+    content: {
+      type: "doc",
+      content: [
+        text
+          ? { type: "paragraph", content: [{ type: "text", text }] }
+          : { type: "paragraph" },
+      ],
+    },
+    selection: selection && {
+      from: map(selection.from),
+      to: map(selection.to),
+    },
+  };
 }
 
 export function joinComposerEdits(
@@ -239,12 +386,25 @@ export function joinComposerEdits(
     return { content: local, selection };
   if (jsonValuesEqual(local, base)) return { content: saved, selection: null };
   if (!base) return draftWithBoxBelow(saved, local, selection);
+  const documents = [base, local, saved];
+  const large = documents.some((doc) => editorNodeSize(doc) > 1024);
+  if (large) {
+    const [before, ours, theirs] = documents.map(plain);
+    if (before !== null && ours !== null && theirs !== null)
+      return joinLongText(before, ours, theirs, selection);
+  }
   if (
-    [base, local, saved].some((doc) =>
+    large ||
+    documents.some((doc) =>
       doc.content?.some((block) => block.type !== "paragraph"),
     )
-  )
+  ) {
+    if (documents.every((doc) => (doc.content?.length ?? 0) > 1)) {
+      const aligned = joinAlignedBlocks(base, local, selection, saved);
+      if (aligned) return aligned;
+    }
     return joinBlocks(base, local, selection, saved);
+  }
   const atoms = new Map<string, string>();
   const original = units(base, atoms);
   const ours = units(local, atoms);

@@ -3,7 +3,7 @@ import {
   useChatDraftComposition,
 } from "../composer-composition";
 import { useMemo, useState } from "react";
-import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
+import { recordComposerTransaction } from "@/stores/composer/composer-draft-store";
 import { useChatComposerDraft } from "../use-chat-composer-draft";
 import { ComposerPromptEditor } from "../composer-prompt-editor";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
@@ -71,8 +71,8 @@ export function ComposerDraftEditorHarness(
       ingestPastedComposerImages={null}
       stabilizeImageAttachmentCaret={false}
       onDocumentChange={draft.handleDocumentChange}
-      onAuthoredDocumentChange={() => {
-        recordComposerAuthoredEdit({ epicId, chatId });
+      onAuthoredDocumentChange={(before) => {
+        recordComposerTransaction({ epicId, chatId }, before);
       }}
       onSelectionChange={(selection, documentChanged) => {
         selectionRef.current = selection;

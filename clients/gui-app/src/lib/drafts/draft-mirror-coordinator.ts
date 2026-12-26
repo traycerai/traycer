@@ -2266,17 +2266,16 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       supersedesRevision: draft.supersedesRevision,
       notOpenHere: boundTo === undefined,
       composerEditId: draft.draftEditId,
-      claimComposerSave: () => {
-        if (!desktopLandingSends() || !draft.draftEditId || !draft.draftId)
-          return undefined;
+      claimComposerSave: (revision, cloud) => {
+        if (!desktopLandingSends() || !draft.draftId) return undefined;
         const owner = currentDraftBlobOwnerId();
         return owner === null
           ? "stale"
           : claimDesktopComposerSave(
               owner,
               chatDraftKey(address),
-              draft.draftId,
-              draft.draftEditId,
+              { draftId: draft.draftId, editId: draft.draftEditId ?? null },
+              { hostId, revision, cloud },
             );
       },
       composerGeneration: () => {

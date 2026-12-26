@@ -91,10 +91,13 @@ export interface DraftDirtyWrite {
   readonly notOpenHere?: boolean;
   readonly composerGeneration?: () => number | null;
   readonly composerEditId?: string | undefined;
-  readonly claimComposerSave?: () =>
+  readonly claimComposerSave?: (
+    revision: number,
+    cloud: boolean,
+  ) =>
     | "busy"
     | "stale"
-    | (() => void)
+    | ((acceptedRevision: number | null) => void)
     | undefined;
 }
 
@@ -523,10 +526,13 @@ export class DraftMirrorSession {
     }
   >();
 
-  private readonly composerSaves = new Map<string, () => void>();
+  private readonly composerSaves = new Map<
+    string,
+    (acceptedRevision: number | null) => void
+  >();
 
   composerClosed(draftId: string): void {
-    this.composerSaves.get(draftId)?.();
+    this.composerSaves.get(draftId)?.(null);
     this.composerSaves.delete(draftId);
   }
 
@@ -2398,18 +2404,42 @@ export class DraftMirrorSession {
     checkedStoreId: string | null,
   ) {
     const { draftId } = prepared;
-    const claim = entry.claimComposerSave?.();
+    const claim = entry.claimComposerSave?.(
+      prepared.revision,
+      this.keptInCloud(),
+    );
     if (claim === "stale") return null;
     if (claim === "busy") {
       this.scheduleRetry(draftId);
       return null;
     }
     if (claim) this.composerSaves.set(draftId, claim);
+    const store = this.listedStoreId;
+    let accepted: number | null = null;
     try {
-      return await this.savePrepared(entry, prepared, signal, checkedStoreId);
+      const response = await this.savePrepared(
+        entry,
+        prepared,
+        signal,
+        checkedStoreId,
+      );
+      const saved = response.draft;
+      if (
+        claim &&
+        this.isCurrentWrite(signal) &&
+        store === this.listedStoreId &&
+        saved.kind === "chat-composer" &&
+        saved.draftId === draftId &&
+        saved.ownerHostId === this.hostId &&
+        saved.origin === "own"
+      )
+        accepted = saved.revision;
+      return response;
     } finally {
-      if (claim && this.composerSaves.get(draftId) === claim)
-        this.composerClosed(draftId);
+      if (claim && this.composerSaves.get(draftId) === claim) {
+        this.composerSaves.delete(draftId);
+        claim(accepted);
+      }
     }
   }
 
@@ -2628,6 +2658,24 @@ export class DraftMirrorSession {
     this.scheduleRetry(draftId);
   }
 
+  private async acceptSpentSave(
+    entry: CollectedWrite,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { draftId } = entry.write;
+    this.clearTimer(draftId);
+    if (entry.composerGeneration) {
+      await this.sink.reconcileComposer?.(draftId, null, this.hostId, {
+        stillCurrent: () =>
+          this.isCurrentWrite(signal) && !this.writeIsRetired(draftId),
+        settled: () => this.checkedComposers.delete(draftId),
+      });
+      return;
+    }
+    const copy = this.sink.copySpentDraft(draftId);
+    if (copy !== null) this.noteDirty(copy);
+  }
+
   private async acceptSaveRefusal(
     entry: CollectedWrite,
     refusal: DraftSaveRefusal,
@@ -2640,20 +2688,17 @@ export class DraftMirrorSession {
         await this.acceptConflict(draftId, refusal.stored, signal);
         return;
       }
-      case "spent": {
-        this.clearTimer(draftId);
-        if (entry.composerGeneration) {
-          await this.sink.reconcileComposer?.(draftId, null, this.hostId, {
-            stillCurrent: () =>
-              this.isCurrentWrite(signal) && !this.writeIsRetired(draftId),
-            settled: () => this.checkedComposers.delete(draftId),
-          });
+      case "missing":
+        // A missing positive revision proves deletion only on the store
+        // that supplied it. A restored store may never have held this id.
+        if (this.installedRevisions.get(draftId) !== entry.write.revision) {
+          this.countFrom(draftId, 0);
+          this.scheduleRetry(draftId);
           return;
         }
-        const copy = this.sink.copySpentDraft(draftId);
-        if (copy !== null) this.noteDirty(copy);
-        return;
-      }
+        return this.acceptSpentSave(entry, signal);
+      case "spent":
+        return this.acceptSpentSave(entry, signal);
       case "unavailable":
         this.retryComposerRead(draftId);
         return;

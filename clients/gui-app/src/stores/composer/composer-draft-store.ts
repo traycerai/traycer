@@ -1,3 +1,4 @@
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { draftsDeleteCheckedRequestSchema } from "@traycer/protocol/host/drafts/schemas";
 import { isMobileApp } from "@/lib/mobile-app";
 import {
@@ -45,6 +46,7 @@ import {
   desktopDraftDeliverySchema,
   parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
+  type PendingComposerSave,
   type ChatDraftRestoreClaim,
   type DraftRestoreExpectation,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -57,6 +59,7 @@ import {
   routedRecordStorage,
 } from "@/lib/persist/routed-persist";
 import {
+  pendingDesktopComposerSaves,
   desktopLandingDraftAdmission,
   desktopAllowedDraftIds,
   desktopLandingSends,
@@ -166,6 +169,7 @@ export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 const EDIT_BASE = Symbol("composerEditBase");
 // What the box had when this window began to type. That can be text of another
 // window, newer than the base. A save of exactly it is in the box already.
+const TYPED_ON = Symbol("composerBefore");
 const EDIT_START = Symbol("composerEditStart");
 // A sibling can receive the save first. It needs the writer's starting
 // text to join that echo, but its own next edit starts on the visible box.
@@ -191,6 +195,7 @@ function savedEditBase(content: JsonContent): JsonContent {
 
 export interface DraftState {
   readonly [EDIT_BASE]?: JsonContent | undefined;
+  readonly [TYPED_ON]?: JsonContent | undefined;
   readonly [EDIT_START]?: JsonContent | undefined;
   readonly [PROJECTED_START]?: JsonContent | undefined;
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
@@ -1500,21 +1505,55 @@ export function composerDraftTakeSource(address: ChatDraftAddress) {
 }
 
 export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
+  recordComposerTransaction(address, () => undefined);
+}
+
+// React can have received a projection before the editor draws it. Use
+// the editor transaction's document even on the next key before paint.
+export function recordComposerTransaction(
+  address: ChatDraftAddress,
+  readBefore: () => JsonContent | undefined,
+): void {
+  if (!desktopLandingSends()) return;
   const key = chatDraftKey(address);
   const draft = readComposerDraftSnapshot(address);
   const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
-  const draftEditId = authoredDesktopDraft(
+  const before = readBefore() ?? draft[TYPED_ON];
+  const authored = authoredDesktopDraft(
     { kind: "chat-composer", key },
     draft.draftId,
     row,
+    before && savedEditBase(before),
   );
-  if (draftEditId !== null)
-    useComposerDraftStore.setState((state) => ({
-      drafts: {
-        ...state.drafts,
-        [key]: { ...draft, draftEditId },
-      },
-    }));
+  if (!authored) return;
+  const joined =
+    authored.joined &&
+    parsePersistedComposerDrafts({
+      [key]: parseMirroredDraftRow(authored.joined),
+    })[key];
+  const next = {
+    ...draft,
+    ...(joined && {
+      ...editFrom(undefined),
+      ...joined,
+      generation: draft.generation,
+      syncedGeneration: draft.syncedGeneration,
+      browserAnnotations: draft.browserAnnotations,
+      resetEpoch:
+        draft.resetEpoch +
+        Number(!jsonValuesEqual(draft.content, joined.content)),
+      revision: draft.revision + 1,
+    }),
+    draftEditId: authored.draftEditId,
+    [TYPED_ON]: undefined,
+    ...(isJsonContent(authored.saving, 0) && {
+      [EDIT_START]: authored.saving,
+      [PROJECTED_START]: undefined,
+    }),
+  };
+  useComposerDraftStore.setState((state) => ({
+    drafts: { ...state.drafts, [key]: next },
+  }));
 }
 
 /**
@@ -1921,11 +1960,21 @@ function replacementRows(
     if (
       next === undefined ||
       current === undefined ||
-      next.resetEpoch > current.resetEpoch ||
-      JSON.stringify(next.content) === JSON.stringify(current.content)
+      (next.draftId !== current.draftId && next.resetEpoch > current.resetEpoch)
     )
       continue;
-    rows[key] = { ...next, resetEpoch: current.resetEpoch + 1 };
+    if (
+      next.draftId === current.draftId &&
+      next.draftEditId === current.draftEditId &&
+      jsonValuesEqual(next.content, current.content)
+    ) {
+      rows[key] = { ...next, resetEpoch: current.resetEpoch };
+    } else if (
+      next.resetEpoch <= current.resetEpoch &&
+      !jsonValuesEqual(next.content, current.content)
+    ) {
+      rows[key] = { ...next, resetEpoch: current.resetEpoch + 1 };
+    }
   }
   return rows;
 }
@@ -2337,6 +2386,7 @@ function forkedDraft(
   return {
     ...current,
     draftId,
+    [TYPED_ON]: draftHome.kind === "desktop" ? current.content : undefined,
     draftEditId: undefined,
     hostRevision: 0,
     ownerHostId: null,
@@ -2415,6 +2465,8 @@ function touchLocalComposerDraft(
           [key]: {
             ...current,
             ...started,
+            [TYPED_ON]:
+              draftHome.kind === "desktop" ? current.content : undefined,
             content: patch.content,
             selection: patch.selection,
             draftId,
@@ -2451,6 +2503,128 @@ function touchLocalComposerDraft(
   return draftId;
 }
 
+// A host revision after an outstanding save can already build on it.
+// Wait for the acknowledged base, never for typing. A closed renderer
+// has no further notices, so also check the claim's lifetime independently.
+const delayedJoins = new Map<string, () => void>();
+function deferComposerJoin(
+  address: ChatDraftAddress,
+  draftId: string,
+  saved: SavedComposer | null,
+  revision: number,
+) {
+  let queued = false;
+  const resume = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      if (delayedJoins.get(draftId) !== cancel) return;
+      cancel();
+      reconcileComposerDraft(address, draftId, saved);
+    });
+  };
+  const unsubscribe = useComposerDraftStore.subscribe(() => {
+    const current = readComposerDraftSnapshot(address);
+    if (current.draftId !== draftId || current.hostRevision !== revision)
+      resume();
+  });
+  const timer = setTimeout(resume, 250);
+  function cancel() {
+    unsubscribe();
+    clearTimeout(timer);
+    delayedJoins.delete(draftId);
+  }
+  delayedJoins.set(draftId, cancel);
+}
+type SavedComposer = Extract<DraftDocument, { kind: "chat-composer" }> &
+  DraftNumbering;
+
+function rowForReconciliation(
+  key: string,
+  visible: DraftState,
+  serialized: string | null,
+) {
+  const shared =
+    serialized &&
+    parsePersistedComposerDrafts({ [key]: parseMirroredDraftRow(serialized) })[
+      key
+    ];
+  // A sibling may already have advanced the base without the projection
+  // being delivered here. Never reconcile a stale view over that proof.
+  return shared &&
+    shared.draftId === visible.draftId &&
+    shared.hostRevision > visible.hostRevision &&
+    continuesComposerLine(visible, shared)
+    ? {
+        ...shared,
+        resetEpoch: visible.resetEpoch,
+        browserAnnotations: visible.browserAnnotations,
+        ...editFrom(
+          shared.generation === shared.syncedGeneration
+            ? shared.content
+            : shared[EDIT_BASE],
+        ),
+      }
+    : visible;
+}
+
+function pendingJoin(
+  row: DraftState,
+  saved: SavedComposer | null,
+  pending: readonly PendingComposerSave[],
+) {
+  const relevant = pending.filter(
+    (save) =>
+      save.revision >= row.hostRevision &&
+      (saved
+        ? save.hostId === saved.ownerHostId &&
+          save.cloud === (saved.numberedBy === "cloud")
+        : !row.ownerHostId || row.ownerHostId === save.hostId),
+  );
+  const echo =
+    saved &&
+    relevant.some(
+      (save) =>
+        save.revision + 1 === saved.revision &&
+        isJsonContent(save.content, 0) &&
+        sameDraftHostContent(save.content, saved.portable.content),
+    );
+  if (echo) return "echo";
+  return relevant.some((save) => !saved || saved.revision > save.revision + 1)
+    ? "wait"
+    : "ready";
+}
+
+function reconcileWithSaves(
+  key: string,
+  address: ChatDraftAddress,
+  visible: DraftState,
+  saved: SavedComposer | null,
+) {
+  const draftId = visible.draftId;
+  if (!draftId) return null;
+  const owner = desktopLandingSends() ? currentDraftOwner() : null;
+  const status = owner
+    ? pendingDesktopComposerSaves(owner, key, draftId)
+    : null;
+  const row = rowForReconciliation(key, visible, status?.row ?? null);
+  if (
+    saved &&
+    sameDraftNumbering(row, saved) &&
+    row.ownerHostId === saved.ownerHostId &&
+    row.hostRevision >= saved.revision
+  )
+    return null;
+  delayedJoins.get(draftId)?.();
+  const outcome = pendingJoin(row, saved, status?.saves ?? []);
+  if (outcome === "wait") {
+    deferComposerJoin(address, draftId, saved, row.hostRevision);
+    return null;
+  }
+  const joined = joinedComposerRow(row, saved, outcome === "echo");
+  return { joined, row };
+}
+
 export function reconcileComposerDraft(
   address: ChatDraftAddress,
   draftId: string,
@@ -2461,17 +2635,15 @@ export function reconcileComposerDraft(
   const key = writableChatDraftKey(address);
   if (key === null || composerDraftWriteIsRetired(draftId)) return;
   const { drafts } = useComposerDraftStore.getState();
-  const row = drafts[key];
+  const visible = drafts[key];
   if (
-    row?.draftId !== draftId ||
-    row.generation <= row.syncedGeneration ||
-    (saved &&
-      sameDraftNumbering(row, saved) &&
-      row.ownerHostId === saved.ownerHostId &&
-      row.hostRevision >= saved.revision)
+    visible?.draftId !== draftId ||
+    visible.generation <= visible.syncedGeneration
   )
     return;
-  const joined = joinedComposerRow(row, saved);
+  const result = reconcileWithSaves(key, address, visible, saved);
+  if (!result) return;
+  const { row, joined } = result;
   const next =
     desktopLandingSends() && row.draftEditId
       ? shareJoinedComposer(key, row, joined, draftId)
@@ -2501,13 +2673,17 @@ function shareJoinedComposer(
       ? { ...joined, draftEditId: undefined }
       : null;
   }
-  const expected = observedDraftSlot(key);
+  const expected = {
+    kind: "row" as const,
+    draftId,
+    editId: row.draftEditId ?? null,
+  };
   const { returnedDraftDeliveries: _debts, ...payload } =
     persistedDraftRow(joined);
   const answer = restoredDesktopDraft(
     { kind: "chat-composer", key },
     { ...payload, draftId: joined.draftId },
-    expected.kind === "row" && joined.draftId !== draftId
+    joined.draftId !== draftId
       ? { ...expected, replaceDeleted: true }
       : expected,
     null,
@@ -2550,13 +2726,18 @@ function joinedComposerRow(
   saved:
     | (Extract<DraftDocument, { kind: "chat-composer" }> & DraftNumbering)
     | null,
+  echo: boolean,
 ): DraftState {
   const incoming = saved?.portable.content ?? EMPTY_COMPOSER_CONTENT;
   const start = row[EDIT_START] ?? row[PROJECTED_START];
   const startedOnSaved =
     saved !== null &&
-    start !== undefined &&
-    sameDraftHostContent(start, incoming);
+    (echo ||
+      (start !== undefined &&
+        (draftHome.kind !== "desktop" ||
+          (row.hostRevision + 1 === saved.revision &&
+            continuesComposerLine(row, saved))) &&
+        sameDraftHostContent(start, incoming)));
   const joined = joinComposerEdits(
     startedOnSaved ? incoming : row[EDIT_BASE],
     row.content,

@@ -1,3 +1,4 @@
+import type { PendingComposerSave } from "@traycer-clients/shared/landing-send-operations";
 import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
 import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import {
@@ -1168,9 +1169,9 @@ export class DesktopStateService {
       const old = parseMirroredDraftRow(previous?.[key]);
       const row = parseMirroredDraftRow(next?.[key]);
       if (
-        old?.draftEditId &&
-        row?.draftEditId === old.draftEditId &&
-        row.draftId === old.draftId &&
+        old?.draftId &&
+        row?.draftId === old.draftId &&
+        (row.draftEditId ?? null) === (old.draftEditId ?? null) &&
         old.generation !== old.syncedGeneration &&
         (row.generation === row.syncedGeneration ||
           row.hostRevision !== old.hostRevision)
@@ -4419,7 +4420,22 @@ export class DesktopStateService {
       this.landingStagingRetirements?.retiredState(edit.draftId) === "retired"
     )
       return null;
-    const slot = admitAuthoredDraftEdit(edit, current);
+    const released =
+      current === null &&
+      edit.address.kind === "chat-composer" &&
+      this.draftSlotReleased(address, edit.draftId);
+    const slot = admitAuthoredDraftEdit(
+      edit,
+      released
+        ? {
+            draftId: crypto.randomUUID(),
+            used: false,
+            leased: true,
+            editId: null,
+            row: null,
+          }
+        : current,
+    );
     if (slot === null) return null;
     if (slot.draftId !== edit.draftId)
       this.takenDraftAddresses.set(edit.draftId, address);
@@ -4479,19 +4495,70 @@ export class DesktopStateService {
     return slot === null ? null : { kind: "admit", slot };
   }
 
+  composerSlotRow(address: DraftTakeAddress, draftId: string): string | null {
+    const slot = this.draftTakeSlot(address);
+    if (slot?.draftId !== draftId || !slot.row) return null;
+    return JSON.stringify({
+      ...parseMirroredDraftRow(slot.row),
+      draftEditId: slot.editId,
+    });
+  }
+
+  // The answering window may itself be several edits behind. Only the
+  // slot can advance the shared base without undoing those later edits.
+  acceptComposerSave(
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string | null,
+    save: PendingComposerSave,
+    revision: number,
+  ): void {
+    const slot = this.draftTakeSlot(address);
+    if (slot?.draftId !== draftId || this.draftSlotReleased(address, draftId))
+      return;
+    const row = parseMirroredDraftRow(slot.row);
+    if (
+      !row ||
+      typeof row.hostRevision !== "number" ||
+      row.hostRevision >= revision ||
+      (row.ownerHostId && row.ownerHostId !== save.hostId) ||
+      (row.hostRevision > 0 && (row.numberedBy === "cloud") !== save.cloud)
+    )
+      return;
+    const same =
+      slot.editId === editId && jsonValuesEqual(row.content, save.content);
+    this.installDraftTakeSlot(
+      address,
+      {
+        ...slot,
+        row: JSON.stringify({
+          ...row,
+          ownerHostId: save.hostId,
+          origin: "own",
+          hostRevision: revision,
+          numberedBy: save.cloud ? "cloud" : undefined,
+          syncedGeneration: same ? row.generation : row.syncedGeneration,
+          desktopEditBase: same ? undefined : save.content,
+          desktopEditStart: undefined,
+        }),
+      },
+      null,
+    );
+  }
+
   pendingComposerEdit(
     address: DraftTakeAddress,
     draftId: string,
-    editId: string,
-  ): boolean {
+    editId: string | null,
+  ): Readonly<Record<string, unknown>> | null {
     const slot = this.draftTakeSlot(address);
-    if (slot?.draftId !== draftId || slot.editId !== editId) return false;
+    if (slot?.draftId !== draftId || slot.editId !== editId) return null;
     const row = parseMirroredDraftRow(slot.row);
-    return (
-      typeof row?.generation === "number" &&
+    return typeof row?.generation === "number" &&
       typeof row.syncedGeneration === "number" &&
       row.generation > row.syncedGeneration
-    );
+      ? row
+      : null;
   }
 
   /** The id the address's edits resolve onto now, if it holds one. */
@@ -4586,7 +4653,16 @@ export class DesktopStateService {
   ): void {
     if (clearRevision !== this.clearRevision) return;
     const slotKey = draftTakeSlotKey(address);
-    const resolved = this.draftTakeSlot(address)?.draftId;
+    const live = this.draftTakeSlot(address);
+    const resolved = live?.draftId;
+    if (
+      !clearSharedEdit &&
+      address.kind === "chat-composer" &&
+      live?.draftId === draftId
+    ) {
+      const row = parseMirroredDraftRow(live.row);
+      if (row && row.generation !== row.syncedGeneration) return;
+    }
     // No row write stands on the deleted id's edits any more, whether or not
     // the cleared row has already landed.
     if (this.draftTakeSlots.get(slotKey)?.draftId === draftId) {
@@ -5049,9 +5125,9 @@ export class DesktopStateService {
         // write. Do not undo the newer base main carried into that edit.
         if (
           kind === "chat-composer" &&
-          current?.draftEditId &&
-          current.draftEditId === row?.draftEditId &&
-          current.draftId === row.draftId &&
+          current &&
+          current.draftId === row?.draftId &&
+          (current.draftEditId ?? null) === (row.draftEditId ?? null) &&
           behindComposerSave(row, current) &&
           !jsonValuesEqual(current.desktopEditBase, row.desktopEditBase) &&
           jsonValuesEqual(current.content, row.content)

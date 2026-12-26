@@ -230,3 +230,44 @@ describe("joinComposerEdits", () => {
     },
   );
 });
+
+it.each(["see you Monday", "red green"])(
+  "joins a paragraph below an unchanged list: %s",
+  (text) => {
+    const list = "<ul><li><p>task</p></li></ul>";
+    const changed = text === "red green" ? "blue green" : "see you Tuesday";
+    const before = doc(list + "<p>" + text + "</p>");
+    const after = doc(list + "<p>" + text + "!</p>");
+    const end = caret(editor.state.doc.content.size - 1);
+    const result = joinComposerEdits(
+      before,
+      after,
+      end,
+      doc(list + "<p>" + changed + "</p>"),
+    );
+    expect(result.content).toEqual(doc(list + "<p>" + changed + "!</p>"));
+    expect(result.selection).toEqual(caret(editor.state.doc.content.size - 1));
+  },
+);
+it("preserves typing at the end of a replaced paste without walking a character diff", () => {
+  const pasted = "a".repeat(4096);
+  const saved = "b".repeat(4096);
+  const result = joinComposerEdits(
+    doc(pasted),
+    doc(pasted + "!"),
+    caret(pasted.length + 2),
+    doc(saved),
+  );
+  expect(plainText(result.content)).toBe(saved + "!");
+  expect(result.selection).toEqual(caret(saved.length + 2));
+});
+
+it("never splices matching letters across words after a send", () => {
+  const joined = joinComposerEdits(
+    doc("d01 d02"),
+    doc("d04 d01 d02c05"),
+    null,
+    doc("<p></p>"),
+  );
+  expect(plainText(joined.content)).toBe("d04 c05");
+});

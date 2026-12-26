@@ -194,7 +194,8 @@ export function authoredDesktopDraft(
   address: DraftTakeAddress,
   draftId: string | null,
   row: Readonly<Record<string, unknown>>,
-): string | null {
+  before: unknown,
+) {
   if (draftId === null || !desktopLandingSends()) return null;
   const accountId = takeOwnerId();
   if (accountId === null) return null;
@@ -208,14 +209,22 @@ export function authoredDesktopDraft(
     sequence: nextEdit,
     clearRevision: preferenceStorage.editClearRevision(),
     row: JSON.stringify(row),
+    before: JSON.stringify(before),
   };
-  const admittedId = authorDesktopDraft(edit, accountId);
+  const answer = authorDesktopDraft(edit, accountId);
+  const admittedId = answer?.draftId ?? null;
   lastEdits.set(JSON.stringify(stamped), {
     edit,
     admittedId,
     baseEditId: typeof row.draftEditId === "string" ? row.draftEditId : null,
   });
-  return admittedId === draftId ? authoredDraftEditId(edit) : null;
+  return admittedId === draftId || answer?.joined
+    ? {
+        draftEditId: authoredDraftEditId(edit),
+        saving: answer?.saving,
+        joined: answer?.joined,
+      }
+    : null;
 }
 
 function remappedEdit(

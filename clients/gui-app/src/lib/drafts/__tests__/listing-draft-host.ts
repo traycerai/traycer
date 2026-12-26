@@ -207,9 +207,10 @@ export function mirrorComputer(
     }),
   );
   const listed = Promise.withResolvers<void>();
+  const stream = drivenDraftStreamClient(() => listed.resolve());
   const session = mirror.acquireDraftMirrorSession({
     hostId,
-    streamClient: drivenDraftStreamClient(() => listed.resolve()).client,
+    streamClient: stream.client,
     client: host.createRequester(entry),
     timing: computer.timing,
   });
@@ -224,5 +225,10 @@ export function mirrorComputer(
     close();
   };
   onTestFinished(release);
-  return { session, listed: listed.promise, release };
+  return {
+    session,
+    listed: listed.promise,
+    release,
+    emitFrame: stream.emitFrame,
+  };
 }

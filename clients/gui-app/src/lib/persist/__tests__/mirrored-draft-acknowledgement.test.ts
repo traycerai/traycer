@@ -169,3 +169,68 @@ it("carries a save into typing that overtook the window’s acknowledgement noti
   await saveTwo();
   expectSavedIn([one, three], 1, " locally");
 });
+
+it.each(["answered", "closed"])(
+  "reconsiders a remote send when the outstanding save is %s",
+  async (mode) => {
+    const {
+      main,
+      one,
+      two,
+      first,
+      second,
+      computer,
+      saveOneUnanswered,
+      saveTwo,
+      saved,
+    } = await openTwoWindows(lines("base"));
+    typeInWindow(one, lines("new base"));
+    const answer = await saveOneUnanswered();
+    try {
+      typeInWindow(two, lines("new base local"));
+      await main.flush();
+      if (mode === "closed") first.release();
+      const { draftId } = two.composer.readComposerDraftSnapshot(address);
+      if (!draftId) throw new Error("missing shared draft");
+      computer.rows.delete(draftId);
+      second.emitFrame({
+        kind: "delete",
+        draftId,
+        hasBinaryPayload: false,
+        revision: 3,
+        storeSeq: 4,
+      });
+      await main.flush();
+    } finally {
+      await answer();
+    }
+    await saveTwo();
+    // If the writer died, only the earlier base is known to have been sent.
+    expect(saved()).toEqual([
+      lines(mode === "closed" ? "new  local" : " local"),
+    ]);
+  },
+);
+
+it("applies a remote replacement to the accepted save even if the answer follows the replacement", async () => {
+  const { main, one, two, computer, saveOneUnanswered, saveTwo, saved } =
+    await openTwoWindows(lines("base"));
+  typeInWindow(one, lines("new base"));
+  const answer = await saveOneUnanswered();
+  try {
+    typeInWindow(two, lines("new base local"));
+    await main.flush();
+    const [row] = computer.rows.values();
+    if (row.kind !== "chat-composer") throw new Error("missing shared draft");
+    computer.rows.set(row.draftId, {
+      ...row,
+      revision: 3,
+      portable: { ...row.portable, content: lines("new remote") },
+    });
+    await saveTwo();
+  } finally {
+    await answer();
+  }
+  await saveTwo();
+  expect(saved()).toEqual([lines("new remote local")]);
+});
