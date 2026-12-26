@@ -2,12 +2,14 @@ import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
 import { useState, type ReactNode } from "react";
 import { useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { AppErrorScreen } from "@/components/errors/app-error-screen";
+import { returnToStartPage } from "@/components/errors/return-to-start-page";
 import { EndRunningCall } from "@/components/layout/voice/end-running-call";
 import { appLogger } from "@/lib/logger";
 import {
   captureReportIssueError,
   type ReportIssueErrorCapture,
 } from "@/lib/report-issue-error-capture";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
 type RouteErrorComponentProps = Omit<ErrorComponentProps, "error"> & {
   readonly error: unknown;
@@ -58,6 +60,7 @@ export function RouteErrorComponent(
   props: RouteErrorComponentProps,
 ): ReactNode {
   const router = useRouter();
+  const hasLocalHost = useRunnerHostOrNull()?.hasLocalHost ?? true;
   const [capture] = useState(() => captureRouteError(props));
   return (
     <AppErrorScreen
@@ -65,7 +68,7 @@ export function RouteErrorComponent(
       capture={capture}
       onRefresh={reloadRendererWindow}
       onReturnToStart={() => {
-        void router.navigate({ to: "/" });
+        returnToStartPage(router, hasLocalHost);
       }}
     />
   );
