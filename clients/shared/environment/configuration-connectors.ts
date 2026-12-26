@@ -37,6 +37,7 @@ import {
   type GithubConnectorAccount,
   type GithubPersonLink,
 } from "@traycer/protocol/environment/connector-installs";
+import { telegramPersonLinkAnswerReaderSchema } from "@traycer/protocol/environment/connector-telegram";
 import {
   slackServiceResponseReaderSchema,
   type SlackServiceResponse,
@@ -484,6 +485,25 @@ async function sendRemoval(
     );
   }
   return answer;
+}
+
+/**
+ * The link into a bot's Telegram chat for the signed-in person, whose Start
+ * there tells the bot who they are.
+ */
+export async function startTelegramPersonLink(
+  cloud: EnvironmentCloud,
+  installKey: string,
+): Promise<string> {
+  return parseSettings(
+    await sendSettings(
+      cloud,
+      "POST",
+      "/api/connector-installs/telegram/person-link/start",
+      { installKey },
+    ),
+    telegramPersonLinkAnswerReaderSchema,
+  ).url;
 }
 
 /** Direct installs are scoped to the environment and do not change the MCP list. */

@@ -73,6 +73,7 @@ import {
   githubRow,
   releasedGithubRow,
   confirmDisconnect,
+  pageReadsUnderWay,
 } from "./environment-connectors-support";
 import {
   LAUNCH_PATH,
@@ -1754,7 +1755,7 @@ describe("the Teams row's add-to-team link", () => {
     cleanup();
     fireEvent.focus(window);
 
-    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(pageReadsUnderWay(harness)).toBe(0);
     await settled(harness);
     expect(serviceReads(harness)).toBe(reads);
   });

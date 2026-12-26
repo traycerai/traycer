@@ -71,8 +71,8 @@ function mountPeople(server: Server): void {
         <EpicSessionContext
           value={__getOpenEpicRegistryForTests().peek(BOT.taskId)}
         >
-          <BotServiceAudience bot={BOT} provider="gitlab" />
-          <BotKnownPeople bot={BOT} provider="gitlab" />
+          <BotServiceAudience bot={BOT} provider="gitlab" locked={false} />
+          <BotKnownPeople bot={BOT} provider="gitlab" locked={false} />
         </EpicSessionContext>
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>,

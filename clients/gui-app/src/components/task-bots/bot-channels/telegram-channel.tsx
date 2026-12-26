@@ -1,110 +1,80 @@
-import { useId, type ReactNode } from "react";
-import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
-import { LinkQrCode } from "@/components/settings/panels/link-phone-qr-tile";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
-import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
-import { useOpenLink } from "@/lib/links/open-link";
-import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
-import type { BotChannelsForm } from "./use-bot-channels-form";
+import type { ReactNode } from "react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import {
+  useBotTelegram,
+  type BotTelegram,
+} from "@/hooks/bot-connectors/use-bot-telegram";
+import { useTelegramCodePress } from "@/hooks/bot-connectors/use-telegram-code-press";
+import type { AddableService } from "./add-services";
+import { TelegramRow } from "./telegram-row";
 
-export function TelegramChannel(props: {
-  readonly form: BotChannelsForm;
-  readonly entry: BotChannel;
+/** Telegram in a bot's Channels: its row, or the tile that adds it. */
+export interface TelegramChannel {
+  /** Null while the bot has nothing in Telegram. */
+  readonly row: ReactNode;
+  /** Null once it has, and for someone who can't add it. */
+  readonly tile: AddableService | null;
+  /** The bot is there, also while it is switched off. */
+  readonly connected: boolean;
+  readonly unread: BotTelegram["unread"];
+}
+
+export function useTelegramChannel(args: {
+  readonly bot: ConnectorBotKey;
+  readonly botName: string;
+  readonly canEdit: boolean;
+  /** Something else about the bot is being saved. */
   readonly locked: boolean;
-  readonly switchLocked: boolean;
-}): ReactNode {
-  const { form, entry, locked } = props;
-  const dmId = useId();
-  const phone = useBotEditorSheet();
-  const openLink = useOpenLink();
-  const clipboard = useClipboardCopy({
-    resetMs: 2000,
-    onSuccess: null,
-    onError: null,
+  /** Its computer is gone: what is connected can still be stopped. */
+  readonly removalsOnly: boolean;
+  /** Runs `then` once the panel that is open lets go. */
+  readonly leave: (then: () => void) => void;
+}): TelegramChannel {
+  const { leave, locked, removalsOnly } = args;
+  // Its own read says whether the server offers it: the channels list has no
+  // answer for a teammate who can't edit the bot.
+  const telegram = useBotTelegram({
+    bot: args.bot,
+    offered: true,
+    canEdit: args.canEdit,
+    listedLook: undefined,
   });
-  if (entry.state === "connected" && entry.provider === "telegram") {
-    const handle = entry.handle.replace(/^@/u, "");
-    return (
-      <>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="min-w-0 truncate">@{handle}</span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => clipboard.copy(`https://t.me/${handle}`)}
-          >
-            {clipboard.copied ? "Copied" : "Copy link"}
-          </Button>
-        </div>
-        <label
-          htmlFor={dmId}
-          className="flex items-center justify-between gap-3"
-        >
-          Direct messages
-          <Switch
-            id={dmId}
-            checked={form.installs.telegram?.enabled ?? entry.enabled}
-            disabled={props.switchLocked}
-            onCheckedChange={(enabled) =>
-              form.setInstall(entry, {
-                provider: "telegram",
-                installKey: entry.installKey,
-                enabled,
-              })
-            }
-          />
-        </label>
-      </>
-    );
+  const press = useTelegramCodePress(telegram);
+  const { standing, unread } = telegram;
+  const connected = standing?.kind === "connected";
+  if (standing === null) return { row: null, tile: null, connected, unread };
+  if (standing.kind === "none") {
+    const adds = telegram.canEdit && !removalsOnly;
+    return {
+      row: null,
+      tile: adds
+        ? {
+            provider: "telegram",
+            disabled: locked || telegram.busy,
+            onPress: () => leave(() => press.press(false)),
+          }
+        : null,
+      connected,
+      unread,
+    };
   }
-  const url = form.claimUrl;
-  if (url !== null)
-    return (
-      <div className="flex flex-col items-center gap-3">
-        {!phone ? (
-          <div className="relative aspect-square w-1/2">
-            <LinkQrCode url={url} label="Open Telegram QR code" />
-          </div>
-        ) : null}
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => void openLink(url, "auth", null)}
-        >
-          Open Telegram
-        </Button>
-        <span role="status" className="text-ui-xs text-muted-foreground">
-          Waiting for Telegram
-        </span>
-      </div>
-    );
-  return (
-    <>
-      <Button
-        type="button"
-        size="sm"
-        className="self-start"
-        disabled={locked}
-        aria-disabled={form.claimPending}
-        onClick={form.pressTelegram}
-      >
-        Create bot
-        {form.claimPending ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-          />
-        ) : null}
-      </Button>
-      {form.claimFailed ? (
-        <p role="alert" className="text-ui-xs text-destructive">
-          Couldn’t create bot. Try again.
-        </p>
-      ) : null}
-    </>
-  );
+  if (removalsOnly && !connected)
+    return { row: null, tile: null, connected, unread };
+  return {
+    row: (
+      <TelegramRow
+        bot={args.bot}
+        botName={args.botName}
+        telegram={telegram}
+        standing={standing}
+        press={press}
+        locked={locked}
+        removalsOnly={removalsOnly}
+        leave={leave}
+      />
+    ),
+    tile: null,
+    connected,
+    unread,
+  };
 }

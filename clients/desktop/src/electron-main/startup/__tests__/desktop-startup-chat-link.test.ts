@@ -64,6 +64,22 @@ it.each(APP_LINKS)(
   },
 );
 
+it("keeps a place the website opens for the window that asks for it", async () => {
+  const { RunnerIpcBridge } = await import("../../ipc/runner-ipc-bridge");
+  const { ConnectorAppLinkInbox } =
+    await import("../../ipc/connector-app-link-ipc");
+  const deliver = vi.spyOn(RunnerIpcBridge.prototype, "deliverAppLink");
+  const receive = vi.spyOn(ConnectorAppLinkInbox.prototype, "receive");
+  shell.launchAppLink = { kind: "telegram-settings" };
+
+  const { window } = await bootOneWindow([]);
+  await listen(window);
+
+  expect(receive.mock.calls).toEqual([[{ kind: "telegram-settings" }]]);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(linksSentTo(window)).toEqual([]);
+});
+
 it.each(APP_LINKS)(
   "reopens a window for $name that arrives with none live",
   async ({ link }) => {

@@ -1,74 +1,136 @@
-import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
-import { postsIn24h } from "@/components/chat/external-sender-label";
-import type { PlacesProvider } from "@/hooks/bot-connectors/use-bot-places";
-import {
-  CHANNEL_LEVELS,
-  LINEAR_LEVELS,
-  type ServiceLevels,
-} from "./listening-levels";
-import { threadPlace } from "./listening-names";
+import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 
-/** How one service's list of what a bot hears speaks. */
-export interface ListeningWords extends ServiceLevels {
-  /** The panel's own title. Null: "Listening in <service>". */
-  readonly title: string | null;
+type LevelNames = Readonly<Record<ListeningLevel, string>>;
+
+/** How the app speaks of one chat service: its places, and what a bot hears there. */
+export interface ListeningWords {
+  /** Heads the panel of the places. */
+  readonly title: string;
+  /** A place's levels. */
+  readonly levels: LevelNames;
+  readonly threadLevels: LevelNames;
+  /** What the bot hears where nobody set a level. */
+  readonly unset: string;
+  readonly places: string;
+  readonly search: { readonly placeholder: string; readonly label: string };
+  /** A conversation with one person. */
+  readonly direct: string;
+  /** One message of it. */
+  readonly directMessage: string;
+  /** Between a place and the chat it was given to. */
+  readonly givenTo: string;
+  /**
+   * Between a place and a thread of it, where threads have names. Null where a
+   * thread is known by the words that began it.
+   */
+  readonly threadOf: string | null;
   /** A thread's title is its first message, so it is quoted. */
   readonly quotesThreads: boolean;
   /** A thread the service gave no title. */
   readonly unnamedThread: string;
-  /** The receiver of a thread that has a Traycer thread of its own. */
-  readonly traycerThread: string;
-  /** What a row shows after its receiver. */
-  readonly besideReceiver: (row: ConnectorPlaceRow) => string | null;
-  /** A row says who set its level. */
-  readonly namesSetter: boolean;
-  /** What the bot hears wherever nobody set a level. */
-  readonly elsewhere: string;
+  /** The thread of the bot's that gets what a thread there brings. */
+  readonly receiverThread: string;
+  /**
+   * What a row says after its receiver. `posts`: where a thread is, else what
+   * came in, with who set the level on a line of its own. `setter`: who set the
+   * level, as one line has no room for a count as well. `today`: what came in.
+   */
+  readonly beside: "posts" | "setter" | "today";
   /** The last row names the bot, as the rows over it name their receivers. */
-  readonly elsewhereNamesBot: boolean;
+  readonly unsetNamesBot: boolean;
   /** Under the places: how many there are in all, and the way to them. */
   readonly countsAll: boolean;
 }
 
-function counted({ posts }: ConnectorPlaceRow): string | null {
-  return posts === null
-    ? null
-    : `${posts.count.toLocaleString()}${posts.more ? "+" : ""}`;
-}
+const LEVELS: LevelNames = {
+  everything: "Everything",
+  replies: "People’s replies",
+  mentions: "Mentions",
+};
 
-const CHANNEL_WORDS: ListeningWords = {
-  title: null,
-  ...CHANNEL_LEVELS,
+const COMMON: Omit<ListeningWords, "title"> = {
+  levels: LEVELS,
+  threadLevels: LEVELS,
+  unset: "Mentions, direct messages, threads it follows",
+  places: "Channels",
+  search: { placeholder: "Search", label: "Search channels and threads" },
+  direct: "direct message",
+  directMessage: "a direct message",
+  givenTo: "→",
+  threadOf: null,
   quotesThreads: true,
   unnamedThread: "a thread",
-  traycerThread: "A Traycer thread",
-  besideReceiver: (row) => {
-    const inPlace = threadPlace(row);
-    if (inPlace !== null) return `in ${inPlace}`;
-    return row.posts === null ? null : postsIn24h(row.posts);
-  },
-  namesSetter: true,
-  elsewhere: "Mentions, direct messages, threads it follows",
-  elsewhereNamesBot: false,
+  receiverThread: "A Traycer thread",
+  beside: "posts",
+  unsetNamesBot: false,
   countsAll: true,
 };
 
-const LINEAR_WORDS: ListeningWords = {
+const TELEGRAM_LEVELS: LevelNames = {
+  everything: "All messages",
+  replies: "Every reply",
+  mentions: "Mentions only",
+};
+
+const TELEGRAM: ListeningWords = {
+  ...COMMON,
+  title: "Telegram",
+  levels: TELEGRAM_LEVELS,
+  threadLevels: TELEGRAM_LEVELS,
+  unset: "Mentions, direct messages, replies",
+  places: "Groups",
+  search: { placeholder: "Search groups", label: "Search groups" },
+  direct: "private chat",
+  directMessage: "a message in a private chat",
+  givenTo: "›",
+  threadOf: "›",
+  receiverThread: "Its own thread",
+  beside: "setter",
+};
+
+const LINEAR: ListeningWords = {
+  ...COMMON,
   title: "Linear",
-  ...LINEAR_LEVELS,
+  levels: {
+    everything: "All comments",
+    replies: "Every reply",
+    mentions: "Mentions and replies",
+  },
+  threadLevels: {
+    everything: "All comments",
+    replies: "Every reply",
+    mentions: "Mentions only",
+  },
+  unset: "Mentions and replies",
   quotesThreads: false,
   unnamedThread: "an issue",
-  traycerThread: "Its own thread",
-  besideReceiver: (row) => {
-    const posts = counted(row);
-    return posts === null ? null : `${posts} today`;
-  },
-  namesSetter: false,
-  elsewhere: "Mentions and replies",
-  elsewhereNamesBot: true,
+  receiverThread: "Its own thread",
+  beside: "today",
+  unsetNamesBot: true,
   countsAll: false,
 };
 
-export function listeningWords(provider: PlacesProvider): ListeningWords {
-  return provider === "linear" ? LINEAR_WORDS : CHANNEL_WORDS;
+export function listeningWords(provider: string): ListeningWords {
+  switch (provider) {
+    case "telegram":
+      return TELEGRAM;
+    case "linear":
+      return LINEAR;
+    default:
+      return {
+        ...COMMON,
+        title: `Listening in ${connectorProviderLabel(provider)}`,
+      };
+  }
+}
+
+/** A place's or a thread's level, as its service says it. */
+export function levelLabel(
+  provider: string,
+  at: { readonly thread: string | null },
+  level: ListeningLevel,
+): string {
+  const { levels, threadLevels } = listeningWords(provider);
+  return (at.thread === null ? levels : threadLevels)[level];
 }

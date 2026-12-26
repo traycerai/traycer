@@ -26,10 +26,14 @@ export function DiscordChoiceDialog(props: {
   /** In place of the list until its choices are read. */
   readonly unread: ReactNode;
   readonly choices: readonly DiscordChoice[];
+  /** Holds the choices, for a lock that came on while it was open. */
+  readonly locked: boolean;
   readonly other: {
     readonly name: string;
     /** Goes on in the browser. */
     readonly external: boolean;
+    /** False for one that only leads elsewhere. */
+    readonly locked: boolean;
     readonly onPick: () => void;
   };
 }): ReactNode {
@@ -55,6 +59,7 @@ export function DiscordChoiceDialog(props: {
                   mark={choice.mark}
                   name={choice.name}
                   end={<ChevronRight aria-hidden />}
+                  disabled={props.locked}
                   onPick={pick(choice.onPick)}
                 />
               </li>
@@ -64,6 +69,7 @@ export function DiscordChoiceDialog(props: {
                 mark={<Plus aria-hidden />}
                 name={other.name}
                 end={other.external ? <ArrowUpRight aria-hidden /> : null}
+                disabled={other.locked}
                 onPick={pick(other.onPick)}
               />
             </li>
@@ -85,12 +91,14 @@ function ChoiceRow(props: {
   readonly mark: ReactNode;
   readonly name: string;
   readonly end: ReactNode;
+  readonly disabled: boolean;
   readonly onPick: () => void;
 }): ReactNode {
   return (
     <button
       type="button"
-      className="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left text-ui-sm font-medium text-foreground outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
+      className="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left text-ui-sm font-medium text-foreground outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-50 [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
+      disabled={props.disabled}
       onClick={props.onPick}
     >
       <span
@@ -111,6 +119,7 @@ export function DiscordServerDialog(props: {
   readonly onOpenChange: (open: boolean) => void;
   readonly returnFocusTo: HTMLElement | null;
   readonly servers: readonly DiscordServer[];
+  readonly locked: boolean;
   /** Null for a server that is not connected yet. */
   readonly onPick: (server: DiscordServer | null) => void;
 }): ReactNode {
@@ -121,6 +130,7 @@ export function DiscordServerDialog(props: {
       title="Which server?"
       returnFocusTo={props.returnFocusTo}
       unread={null}
+      locked={props.locked}
       choices={props.servers.map((server) => ({
         key: server.serverId,
         mark: <ServerInitial name={server.name} />,
@@ -130,6 +140,7 @@ export function DiscordServerDialog(props: {
       other={{
         name: "Another server",
         external: true,
+        locked: props.locked,
         onPick: () => props.onPick(null),
       }}
     />

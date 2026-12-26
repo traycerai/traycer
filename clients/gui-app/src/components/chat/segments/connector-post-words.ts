@@ -3,10 +3,16 @@ import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outs
 import { capitalized } from "@/components/chat/external-sender-label";
 import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
 
-/** Where a post went, as its line names it: the service, for a place it gave no name. */
+/**
+ * Where a post went, as its line names it: the service, for a place it gave no
+ * name and for a private chat in Telegram.
+ */
 export function postPlaceName({ place, provider }: ConnectorPostStamp): string {
   const name = place.threadKey ?? place.name;
-  return name.length === 0 ? connectorProviderLabel(provider) : name;
+  return name.length === 0 ||
+    (provider === "telegram" && place.kind === "direct")
+    ? connectorProviderLabel(provider)
+    : name;
 }
 
 /** Nobody adds a bot to a team in Linear. A place with no name can have its id there. */

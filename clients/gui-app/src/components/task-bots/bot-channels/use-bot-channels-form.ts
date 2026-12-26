@@ -1,9 +1,6 @@
-import { useTelegramClaimMutation } from "@/hooks/bot-connectors/use-telegram-claim-mutation";
-import { useWriteSlot } from "@/hooks/use-write-slot";
-import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import type { BotBindingsList } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { bindingWrite } from "@/hooks/bot-triggers/bot-trigger-model";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   useQueryClient,
   type QueryClient,
@@ -29,6 +26,7 @@ import {
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
+  botConnectorRefusal,
   refreshBotConnectorReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
@@ -54,6 +52,7 @@ import {
   useMayChangeBotChannels,
   type BotChannelsRead,
 } from "@/hooks/bot-connectors/use-bot-channels-query";
+import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
 import {
   useSlackChannelOptionsQuery,
@@ -163,7 +162,6 @@ export interface BotChannelsForm {
     entry: ConnectedBotChannel,
     edit: BotChannelUpdate | null,
   ) => void;
-  readonly claimUrl: string | null;
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
   /** The bot is the person's to edit, whatever the server lets them connect. */
@@ -177,14 +175,6 @@ export interface BotChannelsForm {
     readonly name: string;
     readonly description: string | null;
   };
-  /**
-   * Telegram's Connect was pressed in this window for this bot and sign-in:
-   * the channels read is sent again every few seconds until Telegram reads
-   * connected, or the settings close.
-   */
-  readonly pressTelegram: () => void;
-  readonly claimPending: boolean;
-  readonly claimFailed: boolean;
   readonly options: UseQueryResult<SlackChannelOptions>;
   /** The handle field's text: the person's edit, else Slack's, else the prefill. */
   readonly handleText: string;
@@ -338,10 +328,12 @@ export function useBotChannelsForm(args: {
   const viewer = useBotConnectorViewer();
   const mayChange = useMayChangeBotChannels(bot);
   const editsBot = mayEdit(args.canEdit, viewer);
-  const canEdit = editsBot && mayChange;
   const queryClient = useQueryClient();
   const stamp = botDraftStamp(bot, viewer);
-  const claim = useClaimableChannels(bot, stamp, viewer, canEdit);
+  const offered = useBotChannelsQuery(bot);
+  // The server answers not found to someone who can't edit the bot.
+  const canEdit =
+    editsBot && mayChange && botConnectorRefusal(offered.error) !== "not_found";
   // Nothing that turns a service off or on takes a picture's use away.
   const sendPicture = (saved: SavedBotLook): Promise<void> =>
     sendBotPicture({ viewer, bot, saved, wanted: () => true });
@@ -351,7 +343,7 @@ export function useBotChannelsForm(args: {
     botName: args.botName,
     stamp,
     canEdit,
-    channels: claim.channels.data,
+    channels: offered.data,
     connectPicture,
   });
   const teamsApp = useBotTeamsApp({
@@ -360,10 +352,15 @@ export function useBotChannelsForm(args: {
     canEdit,
     connectPicture,
   });
-  const channels = withoutOwnSlack(claim.channels, slackApp);
+  const channels = withoutOwnSlack(offered, slackApp);
   const slack = connectedSlack(channels.data);
   const installKey = slack?.installKey ?? null;
   const bindings = useSlackChannelBindingsQuery(bot, installKey);
+  // Not found offers no Retry, so coming back is what reads them again.
+  useReadOnReturn(
+    bindings.refetch,
+    botConnectorRefusal(bindings.error) === "not_found",
+  );
   const options = useSlackChannelOptionsQuery(bot, installKey);
 
   const {
@@ -406,14 +403,13 @@ export function useBotChannelsForm(args: {
       handleOfInput(handle.text),
       installMutation.mutateAsync,
     ),
-    writing: claim.claimPending || channelUpdatePending,
+    writing: channelUpdatePending,
   });
 
   return {
     bot,
     canEdit,
     editsBot,
-    ...claim,
     channels,
     slackApp,
     teamsApp,
@@ -1257,79 +1253,6 @@ function addedChannelCalls(
   return calls;
 }
 
-const TELEGRAM_CLAIM_LIFETIME_MS = 10 * 60 * 1000;
-
-function useClaimableChannels(
-  bot: ConnectorBotKey,
-  stamp: string,
-  viewer: BotConnectorViewer,
-  canEdit: boolean,
-) {
-  const [telegram, setTelegram] = useState<{
-    stamp: string;
-    client: BotConnectorSettingsClient;
-    url: string;
-    expiresAt: number;
-  } | null>(null);
-  useEffect(() => {
-    if (telegram === null) return;
-    const timer = window.setTimeout(
-      () => setTelegram((current) => (current === telegram ? null : current)),
-      Math.max(0, telegram.expiresAt - Date.now()),
-    );
-    return () => window.clearTimeout(timer);
-  }, [telegram]);
-  const claimUrl =
-    telegram?.stamp === stamp && telegram.client === viewer.client
-      ? telegram.url
-      : null;
-  if (telegram !== null && claimUrl === null) setTelegram(null);
-  const channels = useBotChannelsQuery(bot, claimUrl !== null);
-  if (
-    claimUrl !== null &&
-    channels.data?.some(
-      (entry) => entry.provider === "telegram" && entry.state === "connected",
-    )
-  )
-    setTelegram(null);
-  const mayClaim = useLiveFlag(
-    canEdit &&
-      claimUrl === null &&
-      channels.isSuccess &&
-      channels.data.some(
-        (entry) =>
-          entry.provider === "telegram" && entry.state === "not_connected",
-      ),
-  );
-  const claim = useTelegramClaimMutation(
-    bot,
-    (url, startedAt) =>
-      setTelegram({
-        stamp,
-        client: viewer.client,
-        url,
-        expiresAt: startedAt + TELEGRAM_CLAIM_LIFETIME_MS,
-      }),
-    mayClaim,
-  );
-  const slot = useWriteSlot<"claim">();
-  return {
-    channels,
-    claimUrl,
-    claimPending: slot.holder !== null,
-    claimFailed: claim.isError,
-    pressTelegram: () => {
-      if (!mayClaim()) return;
-      const release = slot.take("claim");
-      if (release === null) return;
-      void claim
-        .mutateAsync(undefined)
-        .catch(() => undefined)
-        .finally(release);
-    },
-  };
-}
-
 // A disabled install can retain active rules. A previous workspace's
 // cached list cannot tell us what re-enabling this one would start.
 function slackRulesReady(context: WriteContext, installKey: string): boolean {
@@ -1466,10 +1389,7 @@ function reconcilePanel(
     (provider === "slack" && draft.unavailable.includes(provider))
   )
     return { ...draft, panel: null };
-  if (entry.state === "not_connected")
-    return provider === "telegram" && installKey === null
-      ? draft
-      : { ...draft, panel: null };
+  if (entry.state === "not_connected") return { ...draft, panel: null };
   if (installKey === null)
     return { ...draft, panel: { provider, installKey: entry.installKey } };
   return installKey === entry.installKey ? draft : { ...draft, panel: null };

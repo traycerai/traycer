@@ -273,50 +273,44 @@ describe("ConnectorProposalLive", () => {
     expectNoUrlOrReason();
   });
 
-  it.each([
-    ["telegram", "Telegram"],
-    ["webhook", "Webhook"],
-  ])(
-    "hides the bot-scoped %s proposal while pending and even when listed",
-    async (catalogueId, name) => {
-      const response = deferred<EnvironmentConnectorsResponse>();
-      harness.servicesRoute = () => heldBody(response);
-      renderLive({
-        catalogueId,
-        peerBlockId: "slack-peer",
-        peerCatalogueId: "slack",
-        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-        connect: vi.fn(),
-        dismiss: vi.fn(),
-      });
+  it("hides the bot-scoped webhook proposal while pending and even when listed", async () => {
+    const response = deferred<EnvironmentConnectorsResponse>();
+    harness.servicesRoute = () => heldBody(response);
+    renderLive({
+      catalogueId: "webhook",
+      peerBlockId: "slack-peer",
+      peerCatalogueId: "slack",
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
 
-      await waitFor(() =>
-        expect(harness.servicesCalls).toEqual([ENVIRONMENT_ID]),
-      );
-      expect(
-        await screen.findByText(markedLine("Connect Slack to Personal")),
-      ).toBeTruthy();
-      expect.soft(screen.queryByText(name)).toBeNull();
+    await waitFor(() =>
+      expect(harness.servicesCalls).toEqual([ENVIRONMENT_ID]),
+    );
+    expect(
+      await screen.findByText(markedLine("Connect Slack to Personal")),
+    ).toBeTruthy();
+    expect.soft(screen.queryByText("Webhook")).toBeNull();
 
-      await act(async () => {
-        response.resolve({
-          connectors: [
-            ...listed("slack", "connected").connectors,
-            {
-              catalogueId,
-              tools: null,
-              events: { status: "disconnected", installs: [] },
-              actionSnapshot: { tools: null, install: null },
-            },
-          ],
-        });
-        await response.promise;
+    await act(async () => {
+      response.resolve({
+        connectors: [
+          ...listed("slack", "connected").connectors,
+          {
+            catalogueId: "webhook",
+            tools: null,
+            events: { status: "disconnected", installs: [] },
+            actionSnapshot: { tools: null, install: null },
+          },
+        ],
       });
-      expect(await screen.findByText("Connected")).toBeTruthy();
-      expect(screen.queryAllByTestId("connector-proposal")).toHaveLength(1);
-      expect(screen.queryByText(name)).toBeNull();
-    },
-  );
+      await response.promise;
+    });
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    expect(screen.queryAllByTestId("connector-proposal")).toHaveLength(1);
+    expect(screen.queryByText("Webhook")).toBeNull();
+  });
 
   it("shows Connected and does not call connect when tools are connected", async () => {
     const connect = vi.fn<UnifiedConnectorConnect>();

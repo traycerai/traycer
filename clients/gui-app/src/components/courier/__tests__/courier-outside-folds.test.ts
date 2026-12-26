@@ -135,6 +135,34 @@ describe("foldOutsideExchanges: a shared divider", () => {
     expect(shape(drawn.rows)).toEqual([`first [${ONE}]`, `second [${label}]`]);
   });
 
+  it("does not join one writer's messages in two Telegram topics of a group", () => {
+    const inTopic = (
+      message: Outside,
+      thread: string,
+      threadTitle: string,
+    ): Outside => ({
+      ...message,
+      provider: "telegram",
+      place: { ...ENG, name: "Support", kind: "group", thread, threadTitle },
+    });
+
+    const drawn = draw(
+      [
+        outsideRow(inTopic(first, "7", "Exports")),
+        firstTurn,
+        outsideRow(inTopic(second, "8", "Imports")),
+        secondTurn(second.at),
+      ],
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual([
+      "first [Priya Shah · Support › Exports · 1]",
+      "second [Priya Shah · Support › Imports · 1]",
+    ]);
+  });
+
   it("does not join an exchange that posted", () => {
     const drawn = draw(
       [
@@ -367,6 +395,18 @@ describe("foldOutsideExchanges: what waits for the person", () => {
         connectorProposal: {
           ...connectorProposal,
           channel: { state: "added" as const, name: "Reviewer", url: null },
+        },
+        answersEvent: { messageId: "ask" },
+      },
+      asked: true,
+    },
+    {
+      holds: "a place the bot was added to",
+      block: {
+        ...call("placed", at),
+        connectorProposal: {
+          ...connectorProposal,
+          place: { state: "added" as const, name: "Launch team" },
         },
         answersEvent: { messageId: "ask" },
       },

@@ -29,6 +29,7 @@ import {
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { refreshConnectorReturns } from "@/components/settings/environment/connector-return-broker";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { connectorServicesViewerFilter } from "@/hooks/environment/use-connector-services";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   WIRE_LAUNCH_NONCE,
@@ -73,6 +74,7 @@ import {
   type HeldAnswer,
 } from "./environment-connectors-plain-row-support";
 import {
+  TEAM_TEST_VIEWER,
   recordAppLoggerCalls,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
@@ -601,6 +603,13 @@ describe("Sentry's row while its admin has to approve", () => {
   });
 });
 
+/** The reads of the list of connectors that are out now. */
+function listReads({ queryClient }: TeamPageHarness): number {
+  return queryClient.isFetching(
+    connectorServicesViewerFilter(TEAM_TEST_VIEWER),
+  );
+}
+
 describe("Sentry's row while the person is away", () => {
   it.each(["sentry_admin_requested", "sentry_admin_link_ended"] as const)(
     "reads the list again on a return to the window and offers Connect once approved (%s)",
@@ -706,7 +715,7 @@ describe("Sentry's row while the person is away", () => {
 
       fireEvent.focus(window);
 
-      expect(harness.queryClient.isFetching()).toBe(0);
+      expect(listReads(harness)).toBe(0);
       change(
         waiting("sentry_admin_approved", {
           url: null,
@@ -736,10 +745,10 @@ describe("Sentry's row while the person is away", () => {
     const reads = requestsOf(harness, SERVICES_READ);
 
     resume(true);
-    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(listReads(harness)).toBe(0);
     resume(false);
 
-    expect(harness.queryClient.isFetching()).toBe(1);
+    expect(listReads(harness)).toBe(1);
     await settled(harness);
     expect(requestsOf(harness, SERVICES_READ)).toBe(reads + 1);
   });

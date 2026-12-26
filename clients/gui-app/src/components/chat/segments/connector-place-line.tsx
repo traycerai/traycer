@@ -10,6 +10,7 @@ import type { CourierPlace } from "@/components/courier/courier-places";
 import { openBotListening } from "@/components/task-bots/bot-settings-dialog-store";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { Button } from "@/components/ui/button";
+import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import { displayTitle } from "@/lib/display-title";
 
 /**
@@ -30,10 +31,11 @@ export function ConnectorPlaceLine(props: {
       <ExternalProviderMark provider={line.provider} />
       <span className="min-w-0 truncate">
         {receiver === null ? (
-          <>Mentions, all of {heardPlace(place)}</>
+          <>Mentions, all of {heardPlace(place, line.provider)}</>
         ) : (
           <>
-            {heardPlaceFirst(place)} <span aria-label="to">→</span>{" "}
+            {heardPlaceFirst(place, line.provider)}{" "}
+            <span aria-label="to">{listeningWords(line.provider).givenTo}</span>{" "}
             {displayTitle(receiver.name, "agent")}
           </>
         )}

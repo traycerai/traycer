@@ -6,8 +6,8 @@
  * launches that predate the listener. Capacitor can report a launch through
  * both paths and return it again when the WebView is recreated.
  *
- * Connector returns, chat links and the address of Webhook share this one
- * launch read. Each has its own `LinkTaker`.
+ * Connector returns, links to a place in this app and the address of Webhook
+ * share this one launch read. Each has its own `LinkTaker`.
  * Sign-in input is parsed by the shared `parseLinkLoginInput`, never by
  * hand: it already owns every accepted payload shape, and it is what makes a
  * non-payload URL fall out silently. That silence is deliberate — this flow is
