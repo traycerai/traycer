@@ -172,7 +172,7 @@ index b6c7481603f4119495551b3e4c1c071984c144af..508df789a90e20ae626084f00818feda
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react-native.web.js b/react-native.web.js
-index ea0348877ff08eb9962ff97efebf2cc19cffad11..b2db9bb10993507d2fdf0c8bb3f8ce65560c5b76 100644
+index ea0348877ff08eb9962ff97efebf2cc19cffad11..6d1041137c047505e8b3d6e4f50e0ca0234a1c9d 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -519,12 +519,11 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..b2db9bb10993507d2fdf0c8bb3f8ce65
 +  anchor.rowSize = at.rect.height;
 +  return true;
 +}
-+// Patched: whether a re-measured row is still the one the record was taken
-+// in at the edge: it crossed the edge at the size it had before this layout
-+// (`rowSize`). Its reflow may have moved the reader's element, which is what
-+// the shift corrects; a row that had already left the edge, with no report
-+// to replace its record, supplies none. The row's size now is kept for the
-+// next layout.
++// Check the edge against the layout before the resize. A header change
++// still owed to the reader has already moved the row's box. Undo it for
++// this check, or the last pixels of the row can appear to have left the
++// viewport and the list will anchor on the next row. The scroll adjustment
++// still accounts for the header once.
 +function claimEdgeAnchorRow(ctx, anchor) {
 +  const at = getEdgeAnchorRowRect(ctx, anchor);
 +  if (at === void 0) {
@@ -532,7 +531,8 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..b2db9bb10993507d2fdf0c8bb3f8ce65
 +  }
 +  const sizeBefore = anchor.rowSize !== void 0 ? anchor.rowSize : at.rect.height;
 +  anchor.rowSize = at.rect.height;
-+  return at.rect.top < at.edgeY && at.rect.top + sizeBefore > at.edgeY;
++  const topBefore = at.rect.top - (ctx.state.readerAnchorOwedHeader || 0);
++  return topBefore < at.edgeY && topBefore + sizeBefore > at.edgeY;
 +}
 +// Patched: whether the element at the view's top edge now is the one the
 +// record holds. A reader's scroll inside a long row moves the edge to
@@ -3710,7 +3710,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..b2db9bb10993507d2fdf0c8bb3f8ce65
      };
    }, [state]);
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345be154d77f66c26ea42cea15a18e22f5dfa..60f87b760f88ff6c098a1f152adc1d77a3fa329d 100644
+index c96345be154d77f66c26ea42cea15a18e22f5dfa..d7a57f749fc236e8c343410fd47459573d6c8c4a 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -4057,12 +4057,11 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..60f87b760f88ff6c098a1f152adc1d77
 +  anchor.rowSize = at.rect.height;
 +  return true;
 +}
-+// Patched: whether a re-measured row is still the one the record was taken
-+// in at the edge: it crossed the edge at the size it had before this layout
-+// (`rowSize`). Its reflow may have moved the reader's element, which is what
-+// the shift corrects; a row that had already left the edge, with no report
-+// to replace its record, supplies none. The row's size now is kept for the
-+// next layout.
++// Check the edge against the layout before the resize. A header change
++// still owed to the reader has already moved the row's box. Undo it for
++// this check, or the last pixels of the row can appear to have left the
++// viewport and the list will anchor on the next row. The scroll adjustment
++// still accounts for the header once.
 +function claimEdgeAnchorRow(ctx, anchor) {
 +  const at = getEdgeAnchorRowRect(ctx, anchor);
 +  if (at === void 0) {
@@ -4070,7 +4069,8 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..60f87b760f88ff6c098a1f152adc1d77
 +  }
 +  const sizeBefore = anchor.rowSize !== void 0 ? anchor.rowSize : at.rect.height;
 +  anchor.rowSize = at.rect.height;
-+  return at.rect.top < at.edgeY && at.rect.top + sizeBefore > at.edgeY;
++  const topBefore = at.rect.top - (ctx.state.readerAnchorOwedHeader || 0);
++  return topBefore < at.edgeY && topBefore + sizeBefore > at.edgeY;
 +}
 +// Patched: whether the element at the view's top edge now is the one the
 +// record holds. A reader's scroll inside a long row moves the edge to
@@ -7429,7 +7429,7 @@ index b6c7481603f4119495551b3e4c1c071984c144af..c6d2f59dc526eb3377c7aadd523aca15
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react.js b/react.js
-index ea0348877ff08eb9962ff97efebf2cc19cffad11..0a017140fe95c24f31c3e950f7c3dbf206267e7d 100644
+index ea0348877ff08eb9962ff97efebf2cc19cffad11..a8536fc3394fe17a7a00541515682f7a7b410321 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -7898,12 +7898,11 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..0a017140fe95c24f31c3e950f7c3dbf2
 +  anchor.rowSize = at.rect.height;
 +  return true;
 +}
-+// Patched: whether a re-measured row is still the one the record was taken
-+// in at the edge: it crossed the edge at the size it had before this layout
-+// (`rowSize`). Its reflow may have moved the reader's element, which is what
-+// the shift corrects; a row that had already left the edge, with no report
-+// to replace its record, supplies none. The row's size now is kept for the
-+// next layout.
++// Check the edge against the layout before the resize. A header change
++// still owed to the reader has already moved the row's box. Undo it for
++// this check, or the last pixels of the row can appear to have left the
++// viewport and the list will anchor on the next row. The scroll adjustment
++// still accounts for the header once.
 +function claimEdgeAnchorRow(ctx, anchor) {
 +  const at = getEdgeAnchorRowRect(ctx, anchor);
 +  if (at === void 0) {
@@ -7911,7 +7910,8 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..0a017140fe95c24f31c3e950f7c3dbf2
 +  }
 +  const sizeBefore = anchor.rowSize !== void 0 ? anchor.rowSize : at.rect.height;
 +  anchor.rowSize = at.rect.height;
-+  return at.rect.top < at.edgeY && at.rect.top + sizeBefore > at.edgeY;
++  const topBefore = at.rect.top - (ctx.state.readerAnchorOwedHeader || 0);
++  return topBefore < at.edgeY && topBefore + sizeBefore > at.edgeY;
 +}
 +// Patched: whether the element at the view's top edge now is the one the
 +// record holds. A reader's scroll inside a long row moves the edge to
@@ -11304,7 +11304,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..0a017140fe95c24f31c3e950f7c3dbf2
      };
    }, [state]);
 diff --git a/react.mjs b/react.mjs
-index c96345be154d77f66c26ea42cea15a18e22f5dfa..6b936e0b5849c720e8ba921f24cbc26caa34e92a 100644
+index c96345be154d77f66c26ea42cea15a18e22f5dfa..9c9c86b09b08f0dc4e8765717324a217d6b60b1d 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -11773,12 +11773,11 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..6b936e0b5849c720e8ba921f24cbc26c
 +  anchor.rowSize = at.rect.height;
 +  return true;
 +}
-+// Patched: whether a re-measured row is still the one the record was taken
-+// in at the edge: it crossed the edge at the size it had before this layout
-+// (`rowSize`). Its reflow may have moved the reader's element, which is what
-+// the shift corrects; a row that had already left the edge, with no report
-+// to replace its record, supplies none. The row's size now is kept for the
-+// next layout.
++// Check the edge against the layout before the resize. A header change
++// still owed to the reader has already moved the row's box. Undo it for
++// this check, or the last pixels of the row can appear to have left the
++// viewport and the list will anchor on the next row. The scroll adjustment
++// still accounts for the header once.
 +function claimEdgeAnchorRow(ctx, anchor) {
 +  const at = getEdgeAnchorRowRect(ctx, anchor);
 +  if (at === void 0) {
@@ -11786,7 +11785,8 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..6b936e0b5849c720e8ba921f24cbc26c
 +  }
 +  const sizeBefore = anchor.rowSize !== void 0 ? anchor.rowSize : at.rect.height;
 +  anchor.rowSize = at.rect.height;
-+  return at.rect.top < at.edgeY && at.rect.top + sizeBefore > at.edgeY;
++  const topBefore = at.rect.top - (ctx.state.readerAnchorOwedHeader || 0);
++  return topBefore < at.edgeY && topBefore + sizeBefore > at.edgeY;
 +}
 +// Patched: whether the element at the view's top edge now is the one the
 +// record holds. A reader's scroll inside a long row moves the edge to

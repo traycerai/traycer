@@ -35,6 +35,7 @@ import {
   hostNotificationHooksRemovedPayloadSchema,
   hostNotificationFeedbackDraftPayloadSchema,
   hostNotificationAgentRequestPayloadSchema,
+  hostNotificationBotServicePayloadSchema,
   hostNotificationCollabInvitedPayloadSchema,
   hostNotificationCollabRoleChangedPayloadSchema,
   hostNotificationCollabRevokedPayloadSchema,
@@ -47,6 +48,9 @@ import {
   hostNotificationTaskMoveRequestedPayloadSchema,
   hostNotificationSetupImageFailedPayloadSchema,
   hostNotificationSetupProposalSentPayloadSchema,
+  hostNotificationBotToldPayloadSchema,
+  hostNotificationConnectorApprovedPayloadSchema,
+  hostNotificationConnectorRequestEndedPayloadSchema,
   hostNotificationTaskMoveEndedPayloadSchema,
   hostNotificationTeamPolicyAuthorityExpiredPayloadSchema,
   hostNotificationTeamPolicyUnappliedPayloadSchema,
@@ -105,6 +109,7 @@ const LIVE_PAYLOAD_SCHEMAS: Record<
   notification_hooks_removed: hostNotificationHooksRemovedPayloadSchema,
   feedback_draft: hostNotificationFeedbackDraftPayloadSchema,
   agent_request: hostNotificationAgentRequestPayloadSchema,
+  bot_service: hostNotificationBotServicePayloadSchema,
   collab_invited: hostNotificationCollabInvitedPayloadSchema,
   collab_role_changed: hostNotificationCollabRoleChangedPayloadSchema,
   collab_revoked: hostNotificationCollabRevokedPayloadSchema,
@@ -118,6 +123,9 @@ const LIVE_PAYLOAD_SCHEMAS: Record<
   task_move_ended: hostNotificationTaskMoveEndedPayloadSchema,
   setup_image_failed: hostNotificationSetupImageFailedPayloadSchema,
   setup_proposal_sent: hostNotificationSetupProposalSentPayloadSchema,
+  bot_told: hostNotificationBotToldPayloadSchema,
+  connector_approved: hostNotificationConnectorApprovedPayloadSchema,
+  connector_request_ended: hostNotificationConnectorRequestEndedPayloadSchema,
 };
 
 const KINDS = [
@@ -154,6 +162,7 @@ const KINDS = [
   "notification_hooks_removed",
   "feedback_draft",
   "agent_request",
+  "bot_service",
   "collab_invited",
   "collab_role_changed",
   "collab_revoked",
@@ -167,6 +176,9 @@ const KINDS = [
   "task_move_ended",
   "setup_image_failed",
   "setup_proposal_sent",
+  "bot_told",
+  "connector_approved",
+  "connector_request_ended",
 ] as const satisfies readonly HostNotificationKnownPayloadKind[];
 
 describe("host notification payload additivity", () => {

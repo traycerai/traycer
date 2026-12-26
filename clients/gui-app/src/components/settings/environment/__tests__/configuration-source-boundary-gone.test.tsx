@@ -549,7 +549,7 @@ describe("a team the environment list no longer carries", () => {
     expect(document.body.textContent).not.toContain("You're no longer in");
   });
 
-  it("raises nothing for a team it never read the name of", async () => {
+  it("says once that the person isn't in a team it never read the name of", async () => {
     const { rerenderList } = mountFrame({
       section: "secrets",
       environments: () => [PERSONAL],
@@ -562,9 +562,12 @@ describe("a team the environment list no longer carries", () => {
         PERSONAL_PICK,
       ),
     );
-    // A pick made on another computer: the selection still moves, because no
-    // page can read it, but no removal is claimed from a team never seen.
-    expect(hoisted.toasts).toEqual([]);
+    // A pick made on another computer, or a link's: the person may never have
+    // been in that team, so no removal from it is claimed.
+    await rerenderList();
+    expect(hoisted.toasts.map(({ message }) => message)).toEqual([
+      "You're not in that environment.",
+    ]);
   });
 
   it("moves a team the list no longer carries to Personal on a page outside the Environment group", async () => {

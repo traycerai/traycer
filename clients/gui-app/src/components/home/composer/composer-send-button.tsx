@@ -13,6 +13,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { OpeningBotBoxContext } from "@/components/layout/voice/composer-call-context";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -159,7 +160,10 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
         touchSlop={touchSlop}
       />
     );
-  if (!touchSlop) return button;
+  // A new bot's first Send already leaves the space Stop will need. Its
+  // actual hit area only grows once the turn starts.
+  const opening = use(OpeningBotBoxContext);
+  if (!touchSlop && !(phone && opening === "draft")) return button;
   return <span className={TOUCH_SLOP_CLEARANCE_CLASS_NAME}>{button}</span>;
 }
 

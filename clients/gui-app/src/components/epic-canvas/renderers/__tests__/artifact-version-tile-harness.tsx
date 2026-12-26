@@ -366,6 +366,7 @@ export function versionTileHarness(state: VersionTileState) {
   }
 
   return {
+    handle: (): OpenedStoreForTest => session().handle,
     mountTile,
     mountTileIn,
     setArtifact,

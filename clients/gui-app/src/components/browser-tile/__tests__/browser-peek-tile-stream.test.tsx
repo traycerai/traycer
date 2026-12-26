@@ -15,6 +15,8 @@ import { browserTabId } from "@/lib/browser-tab-identity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   emitDialogOpened,
+  CURRENT_SCREENCAST_LINE,
+  ScreencastLineStreamClient,
   FakeStreamClient,
   runnerOpenExternalLinkModule,
   type FakeStreamSession,
@@ -3612,6 +3614,63 @@ describe("BrowserPeekTile quiet stream status", () => {
         ).toBeTruthy();
       },
     );
+  });
+
+  it("keeps a refused-character notice through loading and navigation on the same stream", () => {
+    hookState.streamClient = new ScreencastLineStreamClient(
+      true,
+      CURRENT_SCREENCAST_LINE,
+    );
+    renderPeekTile(tile(true, 1));
+    expect(screen.getByTestId("screencast-connecting")).toBeTruthy();
+    const stream = liveStream();
+    armPeekTile(stream);
+    emitNavState(stream, "https://typing.test/loading", true);
+    const ime = imeInput();
+    fireEvent.keyDown(ime, { key: "k", code: "KeyK" });
+    fireEvent(
+      ime,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "k",
+      }),
+    );
+    const character = framesOfKind(stream, "keyboard").findLast(
+      (frame) => frame.type === "char",
+    );
+    if (
+      character === undefined ||
+      typeof character.armEpoch !== "number" ||
+      typeof character.seq !== "number"
+    )
+      throw new Error("expected a sent character frame");
+
+    act(() => {
+      stream.emit(
+        {
+          kind: "typingRefused",
+          hasBinaryPayload: false,
+          armEpoch: character.armEpoch,
+          seq: character.seq,
+        },
+        null,
+      );
+    });
+    expect(
+      screen.getByText("The field changed. Some typing wasn’t sent."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Not sent yet:/)).toBeNull();
+
+    emitNavState(stream, "https://typing.test/loading", false);
+    expect(liveStream()).toBe(stream);
+    receiveJpeg();
+    fireEvent.load(screen.getByAltText("Browser screencast"));
+    expect(screen.queryByTestId("screencast-connecting")).toBeNull();
+    expect(
+      screen.getByText("The field changed. Some typing wasn’t sent."),
+    ).toBeTruthy();
   });
 
   it("makes the page, keyboard and toolbar unavailable during an ordinary reconnect without consuming keys, then recovers without replay", () => {

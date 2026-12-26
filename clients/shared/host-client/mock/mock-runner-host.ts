@@ -88,9 +88,12 @@ import {
   type TeamChatAutoArchiveWriteResult,
 } from "../team-chat-auto-archive";
 import {
+  voiceSessionsAnswerViaHttp,
   voiceSessionsAvailabilityViaHttp,
   voiceSessionsEndViaHttp,
   voiceSessionsMintViaHttp,
+  type VoiceAnswerFetchResult,
+  type VoiceAnswerRequest,
   type VoiceAvailabilityFetchResult,
   type VoiceSessionEndFetchResult,
   type VoiceSessionIndicator,
@@ -679,6 +682,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly linkCodeScanner = null;
   readonly deviceDescriber = null;
   readonly linkLoginDeepLinks = null;
+  readonly webhookLinks = null;
 
   async verifyStepUpChallenge(
     bearerToken: string,
@@ -986,6 +990,20 @@ export class MockRunnerHost implements IRunnerHost {
     );
   }
 
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult> {
+    return voiceSessionsAnswerViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      voiceSessionId,
+      request,
+    );
+  }
+
   endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
@@ -1215,6 +1233,14 @@ export class MockRunnerHost implements IRunnerHost {
   readonly connectorReturnStore = null;
 
   onConnectorReturn(): Disposable {
+    return { dispose: () => undefined };
+  }
+
+  onConnectorLink(): Disposable {
+    return { dispose: () => undefined };
+  }
+
+  onConnectorAppLink(): Disposable {
     return { dispose: () => undefined };
   }
 

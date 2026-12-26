@@ -7,7 +7,7 @@ import {
 } from "./support/fixtures";
 
 /**
- * A chat's text is seen in the first frame its rows are there, and it stands
+ * A chat's text is seen as soon as the waiting picture leaves, and it stands
  * in that frame where it stays. The list builds the rows, finds the place to
  * show and only then uncovers them, so a chat can be blank although its rows
  * are built, or show them at one place and move them in the next frame.
@@ -21,6 +21,8 @@ import {
 interface OpeningFrame {
   /** There are rows, and they can be seen: no transparent or hidden element around them. */
   readonly seen: boolean;
+  /** The initial loading label is still on screen over an inert chat. */
+  readonly preparing: boolean;
   /** The top of every built row in the view's own coordinates, by the row's key. */
   readonly tops: Readonly<Record<string, number>>;
   /** The keys of the rows in view, from the first one down. */
@@ -72,6 +74,7 @@ function watchOpening(selector: string): void {
   window.__firstOpen = opening;
   const empty: OpeningFrame = {
     seen: false,
+    preparing: false,
     tops: {},
     inView: [],
     uncovered: Infinity,
@@ -136,8 +139,22 @@ function watchOpening(selector: string): void {
         }),
       );
     if (seen) building.disconnect();
+    const label = scroller
+      .closest('[data-testid="chat-tile"][inert]')
+      ?.parentElement?.querySelector('[data-testid="chat-tile-preparing"]');
+    const preparing =
+      label?.textContent === "Loading conversation…" &&
+      label.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      }) &&
+      document.elementFromPoint(
+        view.left + view.width / 2,
+        view.top + view.height / 2,
+      ) === label;
     opening.frames.push({
       seen,
+      preparing,
       tops: Object.fromEntries(
         built.map(({ key, box }) => [key, box.top - view.top]),
       ),
@@ -179,11 +196,16 @@ async function framesOfOpening(
   });
 }
 
-/** From the first frame with rows on, no frame is without the text. */
+/** Only the initial measurement can show the loading label. Threads have
+ * no such label. A blank frame or a return to loading always fails. */
 function expectNoBlankFrame(frames: readonly OpeningFrame[]): void {
+  const first = frames.findIndex((frame) => frame.seen);
+  expect(first).toBeGreaterThanOrEqual(0);
   expect(
-    frames.flatMap((frame, index) => (frame.seen ? [] : [index])),
-    "frames after the first rows in which no text could be seen",
+    frames.flatMap((frame, index) =>
+      frame.seen || (index < first && frame.preparing) ? [] : [index],
+    ),
+    "frames without visible text or the initial loading label",
   ).toEqual([]);
 }
 

@@ -13,6 +13,7 @@ import {
   sandboxSettingsReadiness,
 } from "@/lib/sandboxes/sandbox-readiness";
 import {
+  matchQuery,
   MutationObserver as QueryMutationObserver,
   type QueryClient,
 } from "@tanstack/react-query";
@@ -1720,11 +1721,13 @@ function wokeWithin(
   return age >= 0 && age < windowMs;
 }
 
+type PollReason = "host" | "waiting" | "settings";
+
 /** The pause after each of one wait's rounds: short at first once awake. */
 function roundPause(
   surfaceKey: string,
   deps: StagedSandboxRunDeps,
-): (round: "waiting" | "settings") => Promise<void> {
+): (round: PollReason) => Promise<void> {
   let awakeRounds = 0;
   return (round) => {
     const now = deps.now();
@@ -1746,6 +1749,64 @@ function roundPause(
 }
 
 /**
+ * A refresh driven by the row can finish before the round starts waiting.
+ * Once we reached settings, that check owns its bounded registration retries.
+ */
+function watchForReturn({ started, deps }: SandboxSettlement) {
+  const { hostId } = started;
+  const epoch = setup.readHostRegistrationEpoch(hostId);
+  const offline = setup.setupFor(hostId)?.proof === null;
+  return (reason: PollReason) =>
+    reason === "host" &&
+    ((offline && !!setup.setupFor(hostId)?.proof) ||
+      (setup.readHostRegistrationEpoch(hostId) !== epoch &&
+        dialableHostEndpoint(deps.directory.findById(hostId)) !== null));
+}
+
+/**
+ * A directory refresh or a mounted reader can see progress between polls.
+ * Use it only to bring forward the next round. The run still needs its own
+ * current row and settings receipt on the same registration.
+ */
+async function waitForProgress(
+  { started, deps }: SandboxSettlement,
+  poll: Promise<void>,
+): Promise<void> {
+  const { hostId, sandboxId } = started;
+  const progress = Promise.withResolvers<void>();
+  const unregister = setup.subscribeHostRegistration(hostId, () => {
+    if (dialableHostEndpoint(deps.directory.findById(hostId)) !== null)
+      progress.resolve();
+  });
+  const stopSetup = setup.useSetupAfter.subscribe((current, previous) => {
+    const before = previous.get(hostId);
+    const after = current.get(hostId);
+    if (
+      (before?.proof === null && after?.proof) ||
+      (after?.report?.id === sandboxId && after.stamp !== before?.stamp)
+    )
+      progress.resolve();
+  });
+  const queryKey = hostQueryKeys.methodScope(hostId, "environment.status");
+  const stopSettings = deps.queryClient.getQueryCache().subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.action.type === "success" &&
+      event.query.getObserversCount() > 0 &&
+      matchQuery({ queryKey }, event.query)
+    )
+      progress.resolve();
+  });
+  try {
+    await Promise.race([poll, progress.promise]);
+  } finally {
+    unregister();
+    stopSetup();
+    stopSettings();
+  }
+}
+
+/**
  * Waits for the sandbox to be ready for the handoff, reporting each step.
  * Cancellation ends the wait, and its budget ends with a failure on the line.
  */
@@ -1764,8 +1825,10 @@ async function settle(
   // Read on each turn: a late catalogue answer can raise the budget.
   let from = resumingWake ? deps.now() : budgetFrom;
   const pause = roundPause(surfaceKey, deps);
+  setup.observeHostDirectory(deps.directory);
   while (deps.now() < from + budget.ms) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
+    const returned = watchForReturn(input);
     const row = await readRow(deps, started, surfaceKey);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if (renew?.(row)) {
@@ -1773,7 +1836,8 @@ async function settle(
     }
     const settled = await settleRow(input, row, savedWake);
     if (settled === "finished") return;
-    await pause(settled);
+    if (returned(settled)) continue;
+    await waitForProgress(input, pause(settled));
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
@@ -1822,7 +1886,7 @@ async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
   savedWake: string | null | undefined,
-): Promise<"waiting" | "settings" | "finished"> {
+): Promise<PollReason | "finished"> {
   const { surfaceKey, started, deps } = input;
   if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
     return "finished";
@@ -1852,7 +1916,7 @@ async function settleRow(
     return awake ? "waiting" : "finished";
   }
   const verdict = row === undefined ? null : settleVerdict(row);
-  if (verdict === null) return "waiting";
+  if (verdict === null) return "host";
   if (verdict.kind === "failure") {
     fail(surfaceKey, verdict.failure);
     return "finished";
@@ -1861,7 +1925,7 @@ async function settleRow(
   refreshDirectoryPaced(deps.directory, deps.now());
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
-    return "waiting";
+    return "host";
   }
   return settleSettings(input, initialEntry);
 }
@@ -1888,7 +1952,6 @@ async function settleSettings(
   initialEntry: HostDirectoryEntry | null,
 ): Promise<"waiting" | "settings" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
-  setup.observeHostDirectory(deps.directory);
   let entry = initialEntry;
   for (
     let attempt = 0;

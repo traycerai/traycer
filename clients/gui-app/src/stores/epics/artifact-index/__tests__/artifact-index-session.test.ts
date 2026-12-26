@@ -1,3 +1,4 @@
+import { awaitingLandingIndex } from "../use-artifact-index-root-total";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   EPIC_INDEX_MAX_LEVELS,
@@ -773,6 +774,45 @@ describe("artifact index session: coverage", () => {
         reason: { reason: "budget", budget: "levels" },
       });
     }
+
+    it("keeps the first visit pending until admission and its one immediate rewatch are spent", () => {
+      const r = openRig(rootEntries(1));
+      r.lane.mode = "queued";
+      r.session.holdLevel(
+        levelKey({ kind: "root" }, { field: "updated", direction: "desc" }),
+      );
+      const pending = () =>
+        awaitingLandingIndex(r.session.store.getState(), null);
+      expect(pending()).toBe(true);
+      r.settle();
+      expect(pending()).toBe(true);
+      refuseLatestWatch(r);
+      expect(pending()).toBe(true);
+      r.settle();
+      refuseLatestWatch(r);
+      expect(pending()).toBe(false);
+    });
+
+    it("waits for a new remembered pin with the root known, only until its budget decision", () => {
+      const r = openRig(rootEntries(1));
+      r.session.holdLevel(
+        levelKey({ kind: "root" }, { field: "updated", direction: "desc" }),
+      );
+      for (let i = 0; i < EPIC_INDEX_MAX_PINS; i++)
+        r.session.acquirePin("other-" + i, "row");
+      r.settle();
+      expect(awaitingLandingIndex(r.session.store.getState(), null)).toBe(
+        false,
+      );
+      r.session.acquirePin("remembered", "row");
+      expect(
+        awaitingLandingIndex(r.session.store.getState(), "remembered"),
+      ).toBe(true);
+      r.settle();
+      expect(
+        awaitingLandingIndex(r.session.store.getState(), "remembered"),
+      ).toBe(false);
+    });
 
     it("is covered again once, and then waits", () => {
       const r = openRig(rootEntries(3));

@@ -3,11 +3,17 @@ import {
   CONNECTOR_GUEST_REFUSAL,
   guestVisibleUrl,
 } from "@traycer/protocol/host/browser/connector-guest-policy";
+import {
+  compareNativePicture,
+  type NativePictureCheck,
+} from "./manager/native-picture";
+import { observeEmbedResize, resizeTarget } from "./manager/resized-embeds";
 import { config } from "../../config";
 import { createHash } from "node:crypto";
 import { inheritInputDeadline } from "./manager/browser-input-turn";
 import type { BrowserWindowConstructorOptions, Point } from "electron";
 import type {
+  BrowserResizedEmbeds,
   BrowserCdpCommand,
   BrowserCdpResult,
   BrowserStorageState,
@@ -37,6 +43,7 @@ import type {
   PipCaptureStartInput,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../ipc-contracts/pip-capture-types";
+import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/cdp-contracts";
 import { READ_TAP_TEXT_FOCUS } from "@traycer/protocol/host/browser/document-observer";
 import { registrableDomainForUrl } from "@traycer/protocol/host/browser/registrable-domain";
 import { noteHeldGuestFocus } from "../app/held-guest-focus";
@@ -724,6 +731,7 @@ export class BrowserViewManager {
       },
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       observeNavigation: (entry, event) => {
+        this.viewport.abandonReadingPlace(entry);
         this.nativeCapture.observeNavigation(entry, event);
         if (event === "commit") this.viewport.noteDocumentReplaced(entry);
       },
@@ -1087,13 +1095,21 @@ export class BrowserViewManager {
   }
 
   applyElectronTabViewport(
-    input: BrowserViewElectronViewport,
+    input: BrowserViewElectronViewport & {
+      readonly reportResize?: (notice: BrowserResizedEmbeds) => void;
+    },
   ): Promise<BrowserViewportGeometry> {
     const entry = this.findExactNativeEntry(input);
     if (entry === null)
       return Promise.reject(new Error("The browser tab is unavailable."));
+    const landed = observeEmbedResize(
+      entry,
+      input.revision,
+      input.reportResize,
+    );
     return this.userActivation.whileDriven(entry, "viewport", () =>
-      this.viewport.apply(entry, input).then((applied) => {
+      this.viewport.apply(entry, input).then(async (applied) => {
+        if (landed) await landed().catch(() => {});
         this.emitStatus(entry);
         return applied;
       }),
@@ -1342,6 +1358,67 @@ export class BrowserViewManager {
     return closing.map(nativeCapabilityOf);
   }
 
+  private readonly comparingPictures = new WeakSet<BrowserViewEntry>();
+
+  async checkNativePicture(
+    input: BrowserViewNativeTabCapability,
+    proof: NativePictureCheck["proof"],
+    signal: AbortSignal,
+  ): Promise<(() => boolean) | null> {
+    const entry = this.findExactNativeEntry(input);
+    if (!entry || this.comparingPictures.has(entry)) return null;
+    const guest = entry.webContents;
+    const root = guest.mainFrame;
+    const scale = this.viewport.effectiveSurfaceScale(entry);
+    const size = this.viewport.landedSize(entry);
+    const debug = entry.debugSession;
+    const reset = debug?.inputResetCount();
+    const childRevision = entry.pictureChildRevision;
+    const target =
+      proof.kind === "touch" && proof.resizeRevision !== undefined
+        ? resizeTarget(entry, proof.resizeRevision, proof.x, proof.y)
+        : null;
+    const documentToken = proof.kind === "typing" ? proof.documentToken : null;
+    const targetToken = proof.kind === "typing" ? proof.targetToken : null;
+    const current = (): boolean => {
+      if (
+        this.findExactNativeEntry(input) !== entry ||
+        guest.isDestroyed() ||
+        !root ||
+        root.detached ||
+        guest.mainFrame !== root ||
+        entry.pictureChildRevision !== childRevision ||
+        (target !== null && !target()) ||
+        this.viewport.isRescaling(entry) ||
+        this.viewport.effectiveSurfaceScale(entry) !== scale ||
+        this.viewport.landedSize(entry) !== size ||
+        entry.debugSession !== debug ||
+        debug?.inputResetCount() !== reset
+      )
+        return false;
+      if (targetToken === null) return true;
+      const field = debug?.fieldReports.now();
+      return (
+        field?.mode === "mirrored" &&
+        field.documentToken === documentToken &&
+        field.targetToken === targetToken
+      );
+    };
+    if (!current()) return null;
+    this.comparingPictures.add(entry);
+    try {
+      return (await compareNativePicture(
+        proof,
+        () => guest.capturePage(undefined, { stayHidden: true }),
+        signal,
+      )) && current()
+        ? current
+        : null;
+    } finally {
+      this.comparingPictures.delete(entry);
+    }
+  }
+
   async dispatchElectronTabCdp(
     input: BrowserViewElectronTabCdpDispatch,
   ): Promise<BrowserCdpResult> {
@@ -1394,15 +1471,27 @@ export class BrowserViewManager {
       };
     }
     const command = input.command;
+    if (isBrowserCdpInputCommand(command))
+      this.viewport.abandonReadingPlace(entry);
     const debugSession = this.debugSessions.ensure(entry);
     // Read before the first wait: an input still waiting when the host resets
     // the tab's input is not sent after the reset.
     const issuedAt = debugSession.inputResetCount();
+    let inputRefusal = input.refusal;
     // Also before it: a busy page holds a step back long after the finger moved.
     if (
       command.kind === "cdpDispatchTouchEvent" &&
       input.target.kind === "root"
     ) {
+      if (command.type === "touchStart") {
+        const touchDocument = this.nativeCapture.touchDocument(entry);
+        inputRefusal = () =>
+          touchDocument === null ||
+          this.nativeCapture.touchDocument(entry) !== touchDocument
+            ? NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE
+            : input.refusal();
+        inheritInputDeadline(input.refusal, inputRefusal);
+      }
       debugSession.touchArrived(command, input.sendsFingerPairs);
     }
     if (
@@ -1471,6 +1560,8 @@ export class BrowserViewManager {
             ? debugSession.takeRefusedTap()
             : null;
         if (tap !== null) {
+          const clickRefusal = (): string | null => tap.refusal() ?? refusal();
+          inheritInputDeadline(tap.refusal, clickRefusal);
           await this.clickPage(
             entry,
             debugSession,
@@ -1478,12 +1569,12 @@ export class BrowserViewManager {
             tap.x,
             tap.y,
             tap.issuedAt,
-            refusal,
+            clickRefusal,
           );
         }
         return result;
       };
-      if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
+      if (!waitsForGuestFrame(command)) return dispatch(inputRefusal);
       // Input still unsent when its drawing ends would land on a parked guest
       // that may never draw the frame it waits on.
       return this.guestDrawing.drawWhile(entry, (drawing) => {

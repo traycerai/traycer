@@ -111,6 +111,7 @@ function bundleCjs({
   sourcemap,
   charset,
   minifyWhitespace,
+  target = "node24",
 }) {
   ensureDir(path.dirname(outfile));
 
@@ -118,7 +119,7 @@ function bundleCjs({
     entryPoints: [entry],
     bundle: true,
     platform: "node",
-    target: "node24",
+    target,
     format: "cjs",
     outfile,
     external: externals,
@@ -277,6 +278,16 @@ const OFFICIAL_NODE_TARBALL_SHA256 = {
   // in CI `setup-node` supplies a fuse-bearing Node, so even there the
   // download path is skipped. The case it exists for is a dev box whose
   // `node` is a shared build.
+  "v24.24.0": {
+    "darwin-arm64":
+      "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+    "darwin-x64":
+      "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
+    "linux-arm64":
+      "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
+    "linux-x64":
+      "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+  },
   "v24.20.0": {
     "darwin-arm64":
       "40e5607e5ecb3db9192723776da2d75d966260fc74a7a9e731c1bd67dda96bc8",

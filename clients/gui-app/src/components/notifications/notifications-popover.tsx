@@ -25,6 +25,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { NotificationFilterMenu } from "@/components/notifications/notification-filter-menu";
 import {
   NeedsYouFeedWindow,
+  type NeedsYouDismissOf,
   NotificationFeedWindow,
   type NotificationFeedWindowBindings,
 } from "@/components/notifications/notification-feed-window";
@@ -74,6 +75,10 @@ import {
   type BellSkillReviewRows,
   type SkillReviewRow,
 } from "@/stores/notifications/skill-review-requests-store";
+import {
+  useNeedsYouConversations,
+  type NeedsYouConversation,
+} from "@/components/layout/tabs/side-strip/task-needs-you-counts";
 import {
   useNeedsYouItems,
   type NeedsYouItem as NeedsYouItemData,
@@ -151,11 +156,9 @@ const VARIANT_CHROME: Readonly<
 
 interface NotificationsPopoverProps {
   /**
-   * `center` is the bell's notification center, with no Needs you group: its
-   * prompts stay among the rows below. `inbox` is the strip's Notifications
-   * drawer: titled "Notifications", filling the drawer's height, with the
-   * prompts in the Needs you group on top and their rows left out of the
-   * sections below.
+   * Both list the prompts in the Needs you group on top and leave their rows
+   * out of the sections below. `center` is the bell's notification center.
+   * `inbox` is the strip's Notifications drawer, filling the drawer's height.
    */
   readonly variant: "center" | "inbox";
   readonly onNavigate: () => void;
@@ -406,7 +409,6 @@ export function NotificationsPopover(
     shellStyle,
     onFilterMenuOpenChange,
   } = props;
-  const inbox = variant === "inbox";
   const chrome = VARIANT_CHROME[variant];
   const unreadOnly = useNotificationsPopoverStore((state) => state.unreadOnly);
   const severities = useNotificationsPopoverStore((state) => state.severities);
@@ -424,11 +426,20 @@ export function NotificationsPopover(
     (state) => state.resetFilters,
   );
   const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
-  const allNeedsYouItems = useNeedsYouItems(inbox ? "all" : null);
+  // The bell's number is this list's length (`useNotificationsNeedsYouCount`),
+  // so Unread only leaves it whole: a read request still waits.
+  const allNeedsYou = useNeedsYouConversations(useNeedsYouItems("all"));
+  const needsYou = useMemo(
+    () => filterNeedsYouConversations(allNeedsYou, severities, categories),
+    [allNeedsYou, severities, categories],
+  );
   const needsYouItems = useMemo(
-    () =>
-      filterNeedsYouItems(allNeedsYouItems, severities, categories, unreadOnly),
-    [allNeedsYouItems, severities, categories, unreadOnly],
+    () => needsYou.map((conversation) => conversation.item),
+    [needsYou],
+  );
+  const needsYouRows = useMemo(
+    () => needsYou.flatMap((conversation) => conversation.items),
+    [needsYou],
   );
   // No notification row stands for a skill request: its rows are placed by
   // time among Recent activity's notifications, as one of them would be.
@@ -436,14 +447,31 @@ export function NotificationsPopover(
   const skillChangeLines = useSkillChangeLines();
   const allAttentionIds = useAttentionNotificationIds();
   const allRecentIds = useRecentNotificationIds();
-  const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouItems);
+  const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouRows);
   const attentionItems = useAttentionFeedItems(attentionIds);
-  const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouItems);
+  const recentIds = useWithoutNeedsYouRows(allRecentIds, needsYouRows);
   const unreadCount = useMergedNotificationUnreadCount();
   // What Mark all can act on: every unread row the list shows.
   const listedUnread = useListedNotificationUnreadCounts();
   const cloudModeHostUnread = useCloudModeHostUnreadCount();
   const actions = useMergedNotificationsActions();
+  const { clear } = actions;
+  // The feed removes one request only from the cloud's copy, so a row with a
+  // request held anywhere else has no tick.
+  const needsYouDismissOf = useMemo((): NeedsYouDismissOf => {
+    const requestsByRow = new Map(
+      needsYou.map((conversation) => [conversation.item, conversation.items]),
+    );
+    const dismiss = (item: NeedsYouItemData): void => {
+      for (const request of requestsByRow.get(item) ?? []) clear(request.row);
+    };
+    return (item) =>
+      (requestsByRow.get(item) ?? []).every(
+        (request) => request.row.source === "cloud",
+      )
+        ? dismiss
+        : null;
+  }, [needsYou, clear]);
   const [clearAllConfirmation, setClearAllConfirmation] =
     useState<ClearAllConfirmation | null>(null);
   const hostState = useNotificationCenterHostState();
@@ -1013,6 +1041,7 @@ export function NotificationsPopover(
                   items={needsYouItems}
                   bindings={feedWindow}
                   onActivate={handleActivate}
+                  dismissOf={needsYouDismissOf}
                 />
               }
               attentionLabel={chrome.attentionLabel}
@@ -1612,17 +1641,14 @@ function skillReviewRowTime(row: SkillReviewRow): TimedFeedRow {
   return { feedId: skillReviewRowFeedId(row), at: skillReviewRowAt(row) };
 }
 
-function filterNeedsYouItems(
-  items: ReadonlyArray<NeedsYouItemData>,
+function filterNeedsYouConversations(
+  conversations: ReadonlyArray<NeedsYouConversation>,
   severities: ReadonlySet<HostNotificationSeverity>,
   categories: ReadonlySet<NotificationCategory>,
-  unreadOnly: boolean,
-): ReadonlyArray<NeedsYouItemData> {
-  return items.filter(
-    (item) =>
-      severities.has(item.row.severity) &&
-      categories.has(item.row.category) &&
-      (!unreadOnly || item.row.readAt === null),
+): ReadonlyArray<NeedsYouConversation> {
+  return conversations.filter(
+    ({ item }) =>
+      severities.has(item.row.severity) && categories.has(item.row.category),
   );
 }
 
@@ -1779,7 +1805,7 @@ function headerActionDisabled(
   return notificationsDisabled && !skillNewsLeftToRead;
 }
 
-/** A section's ids without the rows the Needs you group already shows. */
+/** A section's ids without the requests the Needs you group's rows stand for. */
 function useWithoutNeedsYouRows(
   feedIds: ReadonlyArray<string>,
   items: ReadonlyArray<NeedsYouItemData>,
@@ -1803,13 +1829,13 @@ function skillsEnvironmentOf(
 }
 
 /**
- * The first group, in the Notifications drawer only: every prompt waiting on
- * the person. Not drawn while nothing waits.
+ * The first group: every bot or thread waiting on the person, read or not. Not drawn while nothing waits.
  */
 function NeedsYouGroup(props: {
   readonly items: ReadonlyArray<NeedsYouItemData>;
   readonly bindings: NotificationFeedWindowBindings;
   readonly onActivate: (row: MergedNotificationRow) => void;
+  readonly dismissOf: NeedsYouDismissOf;
 }): ReactNode {
   const count = props.items.length;
   if (count === 0) return null;
@@ -1822,6 +1848,7 @@ function NeedsYouGroup(props: {
         items={props.items}
         bindings={props.bindings}
         onActivate={props.onActivate}
+        dismissOf={props.dismissOf}
       />
     </section>
   );

@@ -225,12 +225,12 @@ describe("useRequestedChat", () => {
 
   it("wants the chat no longer once the request has gone", async () => {
     computer.answer = () => rowsAnswer({ undecided: ["chat-1"] });
-    noteChatListAnswered(session, STAMP, true);
+    noteChatListAnswered(session, STAMP, []);
     const hook = renderRequest(request({}));
     await advance(0);
     hook.unmount();
 
-    noteChatListAnswered(session, { ...STAMP, revision: 4 }, false);
+    noteChatListAnswered(session, { ...STAMP, revision: 4 }, null);
     await advance(0);
 
     expect(computer.asked()).toHaveLength(1);
@@ -282,14 +282,14 @@ describe("useRequestedChat", () => {
 
   it("does not wait again when undecided is read again", async () => {
     computer.answer = () => rowsAnswer({ undecided: ["chat-1"] });
-    noteChatListAnswered(session, STAMP, true);
+    noteChatListAnswered(session, STAMP, []);
     const hook = renderRequest(request({}));
     await advance(0);
     expect(hook.result.current).toBe(false);
     holdAnswers();
 
     await act(async () => {
-      noteChatListAnswered(session, { ...STAMP, revision: 4 }, false);
+      noteChatListAnswered(session, { ...STAMP, revision: 4 }, null);
       await vi.advanceTimersByTimeAsync(0);
     });
 

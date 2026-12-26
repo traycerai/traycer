@@ -1225,7 +1225,9 @@ describe("Connector sign-in", () => {
     }
 
     function linearConnect(): HTMLElement {
-      return screen.getByRole("button", { name: "Connect Linear" });
+      return within(connectorNamed("Linear")).getByRole("button", {
+        name: "Connect Linear",
+      });
     }
 
     it("adds a token to the created row once its list read returns", async () => {
@@ -1503,6 +1505,7 @@ describe("Connector sign-in", () => {
         visit={{
           environmentId: "env-a",
           catalogueId: "linear",
+          claimStart: () => false,
           onReturn: () => undefined,
         }}
       />,

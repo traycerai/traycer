@@ -113,7 +113,7 @@ describe("One write for each press of the custom connector form", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     gate.resolve();
     // The save's answer is in: the page has read the new connector.
-    await screen.findByRole("button", { name: "More for Acme" });
+    await screen.findByRole("button", { name: "More for Acme", hidden: true });
     await idle(fake);
     await waitFor(() => expect(fake.harness.queryClient.isFetching()).toBe(0));
 

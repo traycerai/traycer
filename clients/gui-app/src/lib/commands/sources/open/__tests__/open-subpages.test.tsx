@@ -497,10 +497,9 @@ const activityMock = vi.hoisted<{
   current: {
     working: ReadonlySet<string>;
     turn: ReadonlySet<string>;
-    doing: ReadonlyMap<string, string>;
   };
 }>(() => ({
-  current: { working: new Set(), turn: new Set(), doing: new Map() },
+  current: { working: new Set(), turn: new Set() },
 }));
 vi.mock("@/stores/agent-activity-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/stores/agent-activity-store")>()),
@@ -1151,7 +1150,6 @@ afterEach(() => {
   activityMock.current = {
     working: new Set(),
     turn: new Set(),
-    doing: new Map(),
   };
   directoryRowsMock.current = {};
   poolMock.built = false;
@@ -1392,17 +1390,17 @@ describe("Bots opener sub-page", () => {
     activityMock.current = {
       working: new Set(["c1", "c:colon"]),
       turn: new Set(["c1"]),
-      doing: new Map(),
     };
     const items = renderItems(useBotsOpenerItems);
     expect(chatMeta(items, "open:chats:c1").activity).toBe("turn");
     expect(chatMeta(items, "open:chats:c:colon").activity).toBe("background");
   });
 
-  it("labels a teammate's bot by collaborator name, never a raw id", () => {
+  it("labels a teammate's bot by collaborator name, never a raw id or an email address", () => {
     collaboratorsMock.current = [
       { userId: "collab-named", displayName: "Casey Rivers" },
       { userId: "collab-unnamed", displayName: "collab-unnamed" },
+      { userId: "collab-address", displayName: "someone@example.com" },
     ];
     activeEpicProjectionMock.current = projectionOf(
       [
@@ -1427,6 +1425,11 @@ describe("Bots opener sub-page", () => {
           userId: "env_team",
           ownedByViewer: false,
         }),
+        localChat("address", {
+          createdAt: 6,
+          userId: "collab-address",
+          ownedByViewer: false,
+        }),
       ],
       EMPTY_PROJECTION.artifacts,
     );
@@ -1438,8 +1441,11 @@ describe("Bots opener sub-page", () => {
     expect(chatMeta(items, "open:chats:machine").ownerLabel).toBe(
       "Team computer",
     );
+    expect(chatMeta(items, "open:chats:address").ownerLabel).toBe("Teammate");
     for (const item of items) {
-      expect(item.keywords.join(" ")).not.toMatch(/collab-|env_team/);
+      expect(item.keywords.join(" ")).not.toMatch(
+        /collab-|env_team|someone@example\.com/,
+      );
     }
   });
 
@@ -2228,7 +2234,6 @@ describe("Workers opener sub-page", () => {
     activityMock.current = {
       working: new Set(["c2", "c3"]),
       turn: new Set(["c2"]),
-      doing: new Map(),
     };
     const items = renderItems(useAgentsOpenerItems);
     expect(chatMeta(items, "open:chats:c2").activity).toBe("turn");

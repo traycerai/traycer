@@ -54,13 +54,13 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
         environmentIdByTeamId: new Map([[FIRST_TEAM, FIRST_ENVIRONMENT]]),
         supported: new Set(["environment.communicationGraph.subscribe"]),
       },
-      false,
+      "ready",
       false,
     );
   });
 
   afterEach(() => {
-    publishEnvironmentArmScope(null, false, false);
+    publishEnvironmentArmScope(null, "ready", false);
     resetHostConnectionRegistryForTest();
   });
 
@@ -258,19 +258,19 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
   });
 
   it("is pending exactly while the published scope says which arms there are is unknown", () => {
-    publishEnvironmentArmScope(null, false, false);
+    publishEnvironmentArmScope(null, "ready", false);
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
     expect(view.result.current.pending).toBe(false);
 
-    act(() => publishEnvironmentArmScope(null, false, true));
+    act(() => publishEnvironmentArmScope(null, "ready", true));
     expect(view.result.current.pending).toBe(true);
 
-    act(() => publishEnvironmentArmScope(null, false, false));
+    act(() => publishEnvironmentArmScope(null, "ready", false));
     expect(view.result.current.pending).toBe(false);
   });
 
   it("is settled with no arm to read", () => {
-    publishEnvironmentArmScope(null, false, false);
+    publishEnvironmentArmScope(null, "ready", false);
 
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
 

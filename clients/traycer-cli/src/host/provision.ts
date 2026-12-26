@@ -1527,18 +1527,27 @@ async function runServiceRegister(
   ) {
     throw updateShutdownDeferred();
   }
-  await installHostServiceWithAttempt(
-    capability,
-    contenderOptions,
-    opts.lifecycleOrigin,
-    controller,
-    {
-      label,
-      cli,
-      enableLinger: opts.enableLinger,
-      windowsBootRunLevel: null,
-    },
+  const report = await withServiceInstallReport(() =>
+    installHostServiceWithAttempt(
+      capability,
+      contenderOptions,
+      opts.lifecycleOrigin,
+      controller,
+      {
+        label,
+        cli,
+        enableLinger: opts.enableLinger,
+        windowsBootRunLevel: null,
+      },
+    ),
   );
+  if (report.keptDisabled) {
+    throw serviceRegistrationDisabledError(
+      opts.runtime.environment,
+      label,
+      "Registration kept the task disabled",
+    );
+  }
   const post = await readProvisionState(controller, label, opts.runtime);
   const installGeneration = await attestedGenerationFromCurrentRecord(
     opts.runtime.environment,

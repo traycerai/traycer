@@ -14,7 +14,10 @@ import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { useArtifactIndexRootTotal } from "@/stores/epics/artifact-index/use-artifact-index-root-total";
+import {
+  awaitingLandingIndex,
+  useArtifactIndexRootTotal,
+} from "@/stores/epics/artifact-index/use-artifact-index-root-total";
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
@@ -36,6 +39,7 @@ export interface LandingIndexArtifacts {
   readonly persistedFocusPending: boolean;
   /** Whether the task holds any artifact: its root level's total, once known. */
   readonly hasArtifacts: boolean;
+  readonly awaitingIndex: boolean;
 }
 
 /**
@@ -65,6 +69,15 @@ export function useLandingIndexArtifacts(args: {
 
   const rootTotal = useArtifactIndexRootTotal(session);
 
+  const awaitingIndex = useSyncExternalStore(
+    session === null ? NO_SUBSCRIPTION : session.store.subscribe,
+    () =>
+      session !== null &&
+      awaitingLandingIndex(
+        session.store.getState(),
+        persistedPin?.state === "pending" ? persistedFocus : null,
+      ),
+  );
   const pinnedRecords = useMemo(() => {
     const live = [requestPin, persistedPin].flatMap((pin) =>
       pin?.state === "live" ? [landingRecord(pin.row.artifact, hostId)] : [],
@@ -81,6 +94,7 @@ export function useLandingIndexArtifacts(args: {
     records: pinnedRecords,
     requestedArtifactPending: requestPin?.state === "pending",
     persistedFocusPending: persistedPin?.state === "pending",
+    awaitingIndex,
     hasArtifacts: rootTotal !== null && rootTotal > 0,
   };
 }
@@ -88,6 +102,7 @@ export function useLandingIndexArtifacts(args: {
 /** What a landing may first take of the first openable artifact. */
 export interface LandingFirstOpenableOffer {
   /** The answer on offer, or `null` while there is none to take. */
+  readonly fetching: boolean;
   readonly offered: AutoOpenFirstOpenable | null;
   /**
    * The index confirmation in force (`epicIndexConfirmationOf`): an answer
@@ -116,7 +131,7 @@ export function useLandingFirstOpenable(args: {
     session === null ? NO_SUBSCRIPTION : session.store.subscribe,
     () => (session === null ? null : epicIndexConfirmationOf(session)),
   );
-  const question = useEpicIndexFirstOpenable({
+  const { result: question, recovering } = useEpicIndexFirstOpenable({
     session,
     client: useEpicSessionHostClient(),
     epicId: args.epicId,
@@ -144,7 +159,15 @@ export function useLandingFirstOpenable(args: {
           },
     [answer, hostId],
   );
-  return { offered, confirmation };
+  return {
+    offered,
+    confirmation,
+    fetching:
+      recovering ||
+      (question.isEnabled &&
+        question.isFetching &&
+        question.failureCount === 0),
+  };
 }
 
 /** The host the task's own records name: the session's. */

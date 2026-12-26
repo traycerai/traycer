@@ -1571,6 +1571,168 @@ describe("createElectronTabs", () => {
     expect(unaimed()).toBeNull();
   });
 
+  it("preflights native pictures against the live capture and one stamped input", async () => {
+    const recorder = createTabRecorder();
+    const dispatched: BrowserViewElectronTabCdpDispatch[] = [];
+    const preflights: Array<[string, string]> = [];
+    let touchMatches = true;
+    let typingFieldMatches = true;
+    const h = setupWithNativeCapture(
+      {
+        ...recorder.port,
+        checkNativePicture: async (capability, proof) => {
+          preflights.push([capability.registrationId, proof.kind]);
+          return () =>
+            proof.kind === "touch" ? touchMatches : typingFieldMatches;
+        },
+        dispatchElectronTabCdp: (input) => {
+          dispatched.push(input);
+          return input.command.kind === "cdpDispatchNativeKeyEvent"
+            ? Promise.resolve({ kind: "cdpDispatchNativeKeyEvent", ok: true })
+            : Promise.resolve({ kind: "cdpDispatchTouchEvent", ok: true });
+        },
+      },
+      () => "connection-1",
+      () => true,
+      undefined,
+    );
+    h.electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    h.electronTabs.handleFrame(acceptedFrame("registration-1"));
+    h.electronTabs.handleFrame({
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      captureGeneration: 4,
+      captureToken: "capture-token-0004",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    });
+    h.setSettled(7);
+    h.setNewestView(2);
+    const frameDocument = {
+      captureGeneration: 4,
+      navigationGeneration: 7,
+      viewGeneration: 2,
+    };
+    const checkPicture = (
+      requestId: string,
+      proof: Extract<
+        BrowserSessionsServerFrame,
+        { kind: "checkNativePicture" }
+      >["proof"],
+    ): void => {
+      h.electronTabs.handleFrame({
+        kind: "checkNativePicture",
+        hasBinaryPayload: false,
+        requestId,
+        registrationId: "registration-1",
+        tabId: "tab-1",
+        frameDocument,
+        remainingMs: 300,
+        proof,
+      });
+    };
+    const send = (
+      requestId: string,
+      pictureStamp: string,
+      command: CdpRequestFrame["command"],
+    ): void => {
+      h.electronTabs.handleFrame({
+        kind: "cdpRequest",
+        hasBinaryPayload: false,
+        requestId,
+        tabId: "tab-1",
+        registrationId: "registration-1",
+        target: { kind: "root" },
+        command,
+        pictureStamp,
+      });
+    };
+
+    checkPicture("picture-touch", {
+      kind: "touch",
+      bytes: "AQID",
+      stripBytes: 1,
+      x: 0.5,
+      y: 0.5,
+      displayHeight: 400,
+      seq: 1,
+    });
+    await vi.waitFor(() =>
+      expect(h.sent).toContainEqual({
+        kind: "nativePictureResult",
+        hasBinaryPayload: false,
+        requestId: "picture-touch",
+        matched: true,
+      }),
+    );
+    expect(preflights).toEqual([["registration-1", "touch"]]);
+
+    const touchStart: CdpRequestFrame["command"] = {
+      kind: "cdpDispatchTouchEvent",
+      type: "touchStart",
+      touchPoints: [{ x: 12, y: 24, id: 1 }],
+      modifiers: null,
+      timestamp: null,
+      frameDocument,
+    };
+    send("touch-first", "picture-touch", touchStart);
+    await vi.waitFor(() => expect(dispatched).toHaveLength(1));
+    expect(dispatched[0]?.refusal()).toBeNull();
+    send("touch-second", "picture-touch", touchStart);
+    await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+    expect(dispatched[1]?.refusal()).toBe(
+      NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+    );
+    touchMatches = false;
+    expect(dispatched[0]?.refusal()).toBe(
+      NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+    );
+
+    checkPicture("picture-typing", {
+      kind: "typing",
+      miniature: "AQID",
+      documentToken: "document-1",
+      targetToken: "target-1",
+    });
+    await vi.waitFor(() =>
+      expect(h.sent).toContainEqual({
+        kind: "nativePictureResult",
+        hasBinaryPayload: false,
+        requestId: "picture-typing",
+        matched: true,
+      }),
+    );
+    const nativeKey: CdpRequestFrame["command"] = {
+      kind: "cdpDispatchNativeKeyEvent",
+      type: "keyDown",
+      key: "a",
+      code: "KeyA",
+      text: "a",
+      modifiers: 0,
+      unmodifiedText: "a",
+      windowsVirtualKeyCode: 65,
+      location: 0,
+      isKeypad: false,
+      autoRepeat: false,
+      commands: null,
+      frameDocument,
+    };
+    send("typing", "picture-typing", nativeKey);
+    await vi.waitFor(() => expect(dispatched).toHaveLength(3));
+    expect(dispatched[2]?.refusal()).toBeNull();
+    typingFieldMatches = false;
+    expect(dispatched[2]?.refusal()).toBe(
+      NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+    );
+  });
+
   it("keeps both fingers through a view change and refuses a changed document", async () => {
     const recorder = createTabRecorder();
     const inputs: BrowserViewElectronTabCdpDispatch[] = [];
@@ -1652,7 +1814,7 @@ describe("createElectronTabs", () => {
     ]);
   });
 
-  it("sends a touch while the next page loads but refuses a mouse press and a key, and every one of them from the commit", async () => {
+  it("sends a touch and a key while the next page loads but refuses a mouse press, and every one of them from the commit", async () => {
     const recorder = createTabRecorder();
     const inputs: BrowserViewElectronTabCdpDispatch[] = [];
     const h = setupWithNativeCapture(
@@ -1757,7 +1919,7 @@ describe("createElectronTabs", () => {
     expect(refusals()).toEqual([
       ["cdpDispatchTouchEvent", null],
       ["cdpDispatchPointerEvent", NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE],
-      ["cdpDispatchNativeKeyEvent", NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE],
+      ["cdpDispatchNativeKeyEvent", null],
     ]);
 
     h.commitNavigation();
@@ -1854,6 +2016,42 @@ describe("createElectronTabs", () => {
       const tab = await capturingTab();
       const control = 2;
       await tab.send([aimed("mouseWheel", 0), aimed("mouseWheel", control)]);
+
+      tab.h.startNavigation();
+      expect(tab.refusals()).toEqual([null, null]);
+
+      tab.h.commitNavigation();
+      expect(tab.refusals()).toEqual([
+        NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+        NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      ]);
+    });
+
+    it("sends a key and text until the commit and refuses them from then", async () => {
+      const tab = await capturingTab();
+      const frameDocument = {
+        captureGeneration: 4,
+        navigationGeneration: 7,
+        viewGeneration: null,
+      };
+      await tab.send([
+        {
+          kind: "cdpDispatchNativeKeyEvent",
+          type: "keyDown",
+          key: "a",
+          code: "KeyA",
+          text: "a",
+          modifiers: 0,
+          unmodifiedText: "a",
+          windowsVirtualKeyCode: 65,
+          location: 0,
+          isKeypad: false,
+          autoRepeat: false,
+          commands: null,
+          frameDocument,
+        },
+        { kind: "cdpInsertNativeText", text: "a", frameDocument },
+      ]);
 
       tab.h.startNavigation();
       expect(tab.refusals()).toEqual([null, null]);

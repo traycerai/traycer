@@ -1,3 +1,7 @@
+import { useFirstLanding } from "./first-landing-state";
+import { FirstLandingWait } from "./first-landing";
+import { FirstChatScope, TaskWait } from "./first-chat-wait";
+import { FirstCanvasFallback } from "./first-canvas-fallback";
 /**
  * Canvas-only since the sidebar hoist: the left sidebar is ONE app-level
  * instance mounted by the `/epics` layout route (`epic-sidebar-column.tsx`),
@@ -10,16 +14,25 @@ import { DashboardDraftedRequests } from "@/components/factory-dashboard/changes
 import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usage-entry-point";
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  mayActivateTilePane,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { use, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import {
+  use,
+  useRef,
+  type MouseEvent,
+  type PointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import { OnActiveEpicSurface } from "@/components/epic-tabs/epic-surface-route";
 import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import { displayTaskStore } from "@/lib/perf/open-timing";
-import {
-  RestoredCanvasGeometry,
-  TileCanvas,
-} from "@/components/epic-canvas/canvas/tile-canvas";
+import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
 import { WorkspaceFileIconSpriteSheet } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
 import { EpicConnectionToasts } from "@/components/epic-canvas/panels/epic-connection-toasts";
@@ -30,7 +43,7 @@ import {
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
+
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
@@ -87,6 +100,7 @@ export function EpicShell(props: EpicShellProps) {
   const presentation = use(EpicSessionPresentationContext);
   const { failure, successor, readOnly } = epicShellPresentation(presentation);
   // A restart can take the entire canvas out through the session gate.
+  const press = useSavedTabPress(tabId);
   const [editorFocusScope] = useState(createEditorFocusScope);
   useEffect(() => editorFocusScope.clear, [editorFocusScope]);
   const snapshotLoaded = useMaybeEpicStore(
@@ -121,51 +135,63 @@ export function EpicShell(props: EpicShellProps) {
   });
   const openingHostId = useOpeningLocalHost(sessionReady, presentation);
   const prewarms = !snapshotFailed && failure === null && !hasActiveHandoff;
+  const mayWaitForSavedChat =
+    prewarms && successor === null && firstChatId === null && !holdsOpening;
 
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
       data-testid="epic-shell"
+      {...press}
       data-epic-shell-root="true"
       data-epic-id={epicId}
       data-session-ready={sessionReady ? "true" : "false"}
     >
-      <WorkspaceFileIconSpriteSheet />
-      {prewarms ? (
-        <EpicShellPrewarm
-          epicId={epicId}
-          tabId={tabId}
-          sessionReady={sessionReady}
-          snapshotLoaded={snapshotLoaded}
-          openingHostId={openingHostId}
-        />
-      ) : null}
-      {/* A first open or a move can keep trying past its deadline. Keep the
+      <FirstChatScope
+        epicId={epicId}
+        tabId={tabId}
+        enabled={mayWaitForSavedChat}
+      >
+        <WorkspaceFileIconSpriteSheet />
+        {prewarms ? (
+          <EpicShellPrewarm
+            epicId={epicId}
+            tabId={tabId}
+            sessionReady={sessionReady}
+            snapshotLoaded={snapshotLoaded}
+            openingHostId={openingHostId}
+          />
+        ) : null}
+        {/* A first open or a move can keep trying past its deadline. Keep the
           editor reachable beside the delay and recovery actions. A failure
           overlays the mounted body so Retry preserves every tile's draft,
           editor state and scroll position. The full-bleed fallback handles
           an ordinary open that has no session body to preserve. */}
-      {sessionReady || (openingFirstChat && failure === null) ? (
-        <>
-          <EpicShellSessionBody
-            editorFocusScope={editorFocusScope}
-            epicId={epicId}
+        {sessionReady || (openingFirstChat && failure === null) ? (
+          <>
+            <EpicShellSessionBody
+              editorFocusScope={editorFocusScope}
+              epicId={epicId}
+              tabId={tabId}
+              readOnly={readOnly}
+              blockAll={failure !== null}
+              sessionReady={sessionReady}
+            />
+            <EpicRepointOverlays successor={successor} failure={failure} />
+          </>
+        ) : (
+          <EpicShellFallback
             tabId={tabId}
-            readOnly={readOnly}
-            blockAll={failure !== null}
-            sessionReady={sessionReady}
+            awaitingServer={
+              presentation?.kind === "establishing" &&
+              presentation.targetHostId === null
+            }
+            failure={failure}
+            successor={successor}
           />
-          <EpicRepointOverlays successor={successor} failure={failure} />
-        </>
-      ) : (
-        <EpicShellFallback
-          epicId={epicId}
-          tabId={tabId}
-          failure={failure}
-          successor={successor}
-        />
-      )}
-      <DisplayedTaskStore tabId={tabId} />
+        )}
+        <DisplayedTaskStore tabId={tabId} />
+      </FirstChatScope>
     </div>
   );
 }
@@ -329,24 +355,28 @@ function EpicShellServices(props: EpicShellProps) {
   );
 }
 
-function EpicShellFallback(
-  props: Pick<EpicShellProps, "epicId" | "tabId"> & {
-    readonly failure: Extract<
-      EpicSessionPresentation,
-      { kind: "failed" }
-    > | null;
-    readonly successor: Extract<
-      EpicSessionPresentation,
-      { kind: "failed" }
-    > | null;
-  },
-) {
-  const { epicId, tabId, failure, successor } = props;
-  const restored = use(SelectedRestoredChatDraftContext);
-  const retainsGeometry =
-    restored?.tile.epicId === epicId && restored.tile.viewTabId === tabId;
-  if (failure !== null && !retainsGeometry)
-    return <EpicRepointFailure presentation={failure} />;
+function EpicShellFallback(props: {
+  readonly tabId: string;
+  readonly awaitingServer: boolean;
+  readonly failure: Extract<EpicSessionPresentation, { kind: "failed" }> | null;
+  readonly successor: Extract<
+    EpicSessionPresentation,
+    { kind: "failed" }
+  > | null;
+}) {
+  const { failure, successor } = props;
+  const landing = useFirstLanding();
+  const active = useEpicSurfaceActive();
+  // Once the saved tabs have appeared, closing the last one must not
+  // take the task back to the launch animation.
+  const hasTabs = useEpicCanvasStore((state) => {
+    const canvas = state.canvasByTabId[props.tabId];
+    return !!canvas?.root && Object.keys(canvas.tilesByInstanceId).length > 0;
+  });
+  const [hadTabs, setHadTabs] = useState(hasTabs);
+  if (hasTabs && !hadTabs) setHadTabs(true);
+  if (failure !== null) return <EpicRepointFailure presentation={failure} />;
+  const fallback = landing ? <FirstLandingWait /> : <FirstCanvasFallback />;
   return (
     <>
       <CanvasColumn
@@ -356,11 +386,16 @@ function EpicShellFallback(
             className="canvas-token-scope relative h-full min-h-0 w-full overflow-hidden bg-canvas text-canvas-foreground"
             data-testid="tile-canvas-loading"
           >
-            <RestoredCanvasGeometry epicId={epicId} tabId={tabId} />
-            {failure === null ? null : (
-              <div className="pointer-events-none absolute inset-0 flex">
-                <EpicRepointFailure presentation={failure} />
+            {!landing &&
+            active &&
+            props.awaitingServer &&
+            !hadTabs &&
+            !hasTabs ? (
+              <div className="flex h-full items-center justify-center">
+                <TaskWait />
               </div>
+            ) : (
+              fallback
             )}
           </div>
         }
@@ -583,4 +618,76 @@ function EpicOlderHostCard(props: {
       </div>
     </div>
   );
+}
+
+// A replacement strip can mount between pointerdown and pointerup. Browsers
+// then omit the click. Transfer only a stationary press on the very same
+// control, in this shell, when the original control has been removed.
+function useSavedTabPress(tabId: string) {
+  // A pane claims the pointer before its tab takes focus and handles the
+  // click. A refused save must consume all three, even if the strip remounts.
+  const refused = useRef(false);
+  function consumeRefusedClick(event: MouseEvent<HTMLDivElement>) {
+    if (!refused.current || event.detail === 0) return;
+    refused.current = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  const press = useRef<{
+    node: HTMLElement;
+    pointer: number;
+    x: number;
+    y: number;
+    id: string;
+    close: boolean;
+  } | null>(null);
+  return {
+    onClickCapture: consumeRefusedClick,
+    onAuxClickCapture: consumeRefusedClick,
+    onPointerDownCapture(event: PointerEvent<HTMLDivElement>) {
+      press.current = null;
+      refused.current = false;
+      if (!(event.target instanceof Element)) return;
+      const group =
+        event.target.closest<HTMLElement>("[data-group-id]")?.dataset.groupId;
+      if (group && !mayActivateTilePane(tabId, group)) {
+        refused.current = true;
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (event.button !== 0) return;
+      const node = event.target.closest<HTMLElement>("[data-saved-tab]");
+      const id = node?.dataset.tabId;
+      if (node && id)
+        press.current = {
+          node,
+          id,
+          pointer: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          close: !!event.target.closest("button"),
+        };
+    },
+    onPointerCancelCapture() {
+      refused.current = false;
+      press.current = null;
+    },
+    onPointerUpCapture(event: PointerEvent<HTMLDivElement>) {
+      const down = press.current;
+      press.current = null;
+      if (
+        !down ||
+        down.pointer !== event.pointerId ||
+        down.node.isConnected ||
+        Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4 ||
+        !(event.target instanceof Element)
+      )
+        return;
+      const node = event.target.closest<HTMLElement>("[data-tab-id]");
+      const close = event.target.closest("button");
+      if (node?.dataset.tabId === down.id && down.close === !!close)
+        (close ?? node).click();
+    },
+  };
 }

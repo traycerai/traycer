@@ -1,3 +1,4 @@
+import { holdPlaceScript } from "@traycer/protocol/host/browser/viewport";
 import { randomUUID } from "node:crypto";
 import type { MouseInputEvent, Point, Rectangle, WebFrameMain } from "electron";
 import {
@@ -11,6 +12,7 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import {
   GUEST_FRAMES_KEY,
+  GUEST_READING_PLACE_KEY,
   PRELOAD_WORLD_ID,
 } from "../../../ipc-contracts/guest-frames";
 import type { GuestFramePress } from "../../../ipc-contracts/guest-frame-press-channel";
@@ -46,6 +48,7 @@ import {
   type MouseSender,
 } from "./browser-view-mouse-aim";
 
+const VIEWPORT_TIMEOUT_MS = 4_000;
 const DENSITY_EPSILON = 1e-6;
 const DPR_READBACK_TOLERANCE = 1e-3;
 
@@ -195,6 +198,32 @@ interface AskedPress {
 
 /** Orders native metrics with the persistent renderer guest's intrinsic size. */
 export class BrowserViewViewport {
+  private readonly reading = new WeakMap<BrowserViewEntry, string>();
+
+  private async tellGuest(
+    entry: BrowserViewEntry,
+    call: string,
+  ): Promise<void> {
+    // A busy, navigating or destroyed guest must never delay the viewport.
+    if (entry.webContents.isDestroyed()) return;
+    try {
+      await entry.webContents.executeJavaScriptInIsolatedWorld(
+        PRELOAD_WORLD_ID,
+        [{ code: `globalThis.${GUEST_READING_PLACE_KEY}?.${call}` }],
+        false,
+      );
+    } catch {
+      /* The frame can disappear with a pending viewport change. */
+    }
+  }
+
+  abandonReadingPlace(entry: BrowserViewEntry): void {
+    const id = this.reading.get(entry);
+    if (id === undefined) return;
+    this.reading.delete(entry);
+    void this.tellGuest(entry, `cancel("${id}")`);
+  }
+
   private readonly states = new Map<BrowserViewEntry, ViewportEntry>();
   private readonly pending = new Map<string, PendingPresentation>();
   private phoneDensity: BrowserViewPhoneDensityOptions | null = null;
@@ -455,6 +484,7 @@ export class BrowserViewViewport {
     mouse: MouseInputEvent,
     pressSender: MouseSender | null,
   ): MouseSender | "taken" {
+    if (mouse.type === "mouseDown") this.abandonReadingPlace(entry);
     const aim = this.states.get(entry)?.mouseAim;
     if (aim === undefined || this.phoneDensity === null) return "other";
     // The press that guards the agent's focus is nobody's, wherever it lands.
@@ -618,6 +648,7 @@ export class BrowserViewViewport {
       if (!isButtonEvent(mouse) || !WINDOW_BUTTONS.has(buttonOf(mouse))) return;
       for (const [entry, { mouseAim }] of this.states) {
         if (entry.identity.lifecycleWindowId !== windowId) continue;
+        if (mouse.type === "mouseDown") this.abandonReadingPlace(entry);
         if (mouse.type === "mouseUp") mouseAim.takeWindowRelease(mouse);
         else
           mouseAim.takeWindowPress(mouse, () => this.askWindow(entry, mouse));
@@ -1038,11 +1069,27 @@ export class BrowserViewViewport {
         new Error("A newer viewport request already exists."),
       );
     }
+    this.abandonReadingPlace(entry);
     state.latest = input;
     this.states.set(entry, state);
     this.readWindowMouse(entry.identity.lifecycleWindowId);
     const applied = state.work.then(async () => {
       this.requireCurrent(entry, state, input);
+      const previous = state.confirmed;
+      if (
+        previous !== null &&
+        previous.remoteHolder !== input.remoteHolder &&
+        !state.unconfirmedAfterFailure &&
+        !entry.debugSession?.isTouchBusy() &&
+        !entry.debugSession?.isPageChanging()
+      ) {
+        const id = randomUUID();
+        this.reading.set(entry, id);
+        void this.tellGuest(
+          entry,
+          `begin("${id}", ${Date.now() + VIEWPORT_TIMEOUT_MS}, ${previous.geometry.width}, ${holdPlaceScript({ desktop: true })})`,
+        );
+      }
       if (
         isLocalFitResize(state.confirmed, state.unconfirmedAfterFailure, input)
       ) {
@@ -1082,6 +1129,15 @@ export class BrowserViewViewport {
         }
         this.releaseUnusedDensityLease(state);
         this.requireCurrent(entry, state, input);
+        const id = this.reading.get(entry);
+        if (id !== undefined) {
+          if (
+            entry.debugSession?.isTouchBusy() ||
+            entry.debugSession?.isPageChanging()
+          )
+            this.abandonReadingPlace(entry);
+          else void this.tellGuest(entry, `finish("${id}", ${geometry.width})`);
+        }
         state.confirmed = { ...input, geometry, touch: appliedTouch };
         state.requestedDpr = input.geometry.dpr;
         state.refusedChanges = 0;
@@ -1091,6 +1147,7 @@ export class BrowserViewViewport {
         this.refreshDensity(entry, state);
         return geometry;
       } catch (error) {
+        this.abandonReadingPlace(entry);
         if (
           input.intent.mode === "fit" &&
           !input.remoteHolder &&
@@ -1292,6 +1349,7 @@ export class BrowserViewViewport {
 
   forget(entry: BrowserViewEntry): void {
     const state = this.states.get(entry);
+    this.abandonReadingPlace(entry);
     this.states.delete(entry);
     if (state !== undefined) {
       forgetPersonMouse(state);
@@ -1749,7 +1807,7 @@ export class BrowserViewViewport {
             "The browser did not confirm its viewport in time.",
           ),
         );
-      }, 4_000);
+      }, VIEWPORT_TIMEOUT_MS);
       onAbort = (): void => {
         if (!this.pending.delete(requestId)) return;
         clearTimeout(timer);
@@ -1919,7 +1977,7 @@ function withinViewportDeadline<T>(
       const error = timedOut();
       controller.abort(error);
       reject(error);
-    }, 4_000);
+    }, VIEWPORT_TIMEOUT_MS);
   });
   return Promise.race([work(controller.signal), timeout]).finally(() => {
     if (timer !== null) clearTimeout(timer);

@@ -1,7 +1,9 @@
+import { displayedIds } from "./drawn-screen";
 import {
   imageResolutionEntriesEqual,
   type ImageWitnessStore,
 } from "@/stores/chats/image-witness-store";
+import type { OpenChatWindowedSnapshot } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatIndexChange,
   OpenChatRangeResponse,
@@ -20,6 +22,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import {
   assistantRowId,
+  assistantSliceRowId,
   assistantRowTurnKey,
   autoJudgeNoticeRowId,
   autoJudgeUnattendedDenialRowId,
@@ -298,6 +301,10 @@ export function transcriptIndexOf(
 }
 
 export interface TranscriptWindow {
+  /** Display-only ownership, shared across rebases within this session. */
+  readonly screenScope?: object | undefined;
+  /** Changes for a new index stream, even in the same epoch. */
+  readonly screenStream?: object | undefined;
   /**
    * The rule the host built this window's index by when it is the Focused
    * index: only the rows Focused lists, with reduced bodies. `null` for the
@@ -489,9 +496,9 @@ export interface TranscriptWindow {
    * alone, so nothing a carried entry claims can validate a placement. Only an
    * authoritative `skeleton` ever fills it, so a synthetic key cannot enter it.
    *
-   * Written at the void - the outgoing skeleton when it names any row,
-   * otherwise the carry already held, so a second void during recovery cannot
-   * replace a useful carry with an empty one; a zero-row authority clears it.
+   * A replacement prefix cannot take the place of the last complete list.
+   * Before the first complete index we keep the first available prefix.
+   * A zero-row authority clears it.
    * Retired by authority: the moment `skeletonComplete` becomes true.
    */
   readonly carriedSkeleton: readonly (RowSkeletonEntry | undefined)[];
@@ -716,6 +723,7 @@ export const SPAN_MERGE_MAX_BYTES = 1024 * 1024;
  * rather than render an empty chat that has rows in it.
  */
 export const EAGER_TAIL_ROW_COUNT = 20;
+export const MAX_HISTORY_READ_ROWS = 80;
 
 /**
  * How many row-less live events the window keeps.
@@ -731,6 +739,8 @@ const NO_EXCHANGE_PEER_IDS: ExchangePeerIds = new Set<string>();
 
 export function emptyTranscriptWindow(): TranscriptWindow {
   return {
+    screenScope: {},
+    screenStream: {},
     focused: null,
     exchangePeers: NO_EXCHANGE_PEER_IDS,
     epoch: 0,
@@ -3477,12 +3487,12 @@ export function windowInIndex(
  * re-broadcast (a queue change, an approval) cheap - it must not throw away a
  * scrollback the reader is looking at.
  *
- * A CHANGED epoch is the opposite case and drops everything: ordinals under
- * the new epoch name different rows, so every held body is unaddressable and
- * every skeleton entry is stale.
+ * A changed epoch discards positional authority unless the host proves
+ * a prefix against this subscription's complete index. That suffix snapshot
+ * also completes the replacement index. No final chunk follows it.
  */
 export function applyWindowedSnapshot(
-  window: TranscriptWindow,
+  previous: TranscriptWindow,
   input: {
     readonly epoch: number;
     readonly rowCount: number;
@@ -3492,6 +3502,7 @@ export function applyWindowedSnapshot(
      * compare. See the field's doc on the wire schema.
      */
     readonly indexRevision: number | null;
+    readonly indexSuffix?: OpenChatWindowedSnapshot["indexSuffix"];
     readonly tail: OpenChatTranscriptWindow;
     readonly interviewAuthority?: SnapshotInterviewSeatAuthority | undefined;
   },
@@ -3511,9 +3522,91 @@ export function applyWindowedSnapshot(
    */
   witnesses: ImageWitnessStore | null,
 ): TranscriptWindow {
-  if (isStaleSnapshotEpoch(window.epoch, input.epoch, input.indexRevision)) {
-    return window;
+  const suffix = input.indexSuffix;
+  if (isStaleSnapshotEpoch(previous.epoch, input.epoch, input.indexRevision)) {
+    return previous;
   }
+  if (suffix !== undefined && suffix.base !== null) {
+    // Check the pre-snapshot coordinate. In particular the first revision
+    // after an unnumbered restream cannot vouch for an untouched prefix.
+    if (input.epoch <= previous.epoch) return previous;
+    if (rejectsIndexSuffix(previous, input, suffix)) {
+      return voidedTranscriptWindow(previous, {
+        epoch: input.epoch,
+        rowCount: input.rowCount,
+        indexRevision: input.indexRevision ?? 0,
+      });
+    }
+    // A live acceptance the old index placed is history. Make that
+    // decision before replacing the only evidence that it had a seat.
+    const carried = carryIndexedSends(previous);
+    const window = replaceIndexSuffix(carried, suffix, input.epoch);
+    const seated = seatWindowSnapshot(window, input, activeTurnId, witnesses);
+    // There is no final skeleton chunk, even when the tail was omitted.
+    return retireUnnamedStaleSpans(finishIndexedBodySeats(seated, true));
+  }
+  return seatWindowSnapshot(previous, input, activeTurnId, witnesses);
+}
+
+type SnapshotInput = Parameters<typeof applyWindowedSnapshot>[1];
+type IndexSuffix = NonNullable<OpenChatWindowedSnapshot["indexSuffix"]>;
+
+function rejectsIndexSuffix(
+  previous: TranscriptWindow,
+  input: SnapshotInput,
+  suffix: IndexSuffix,
+): boolean {
+  return (
+    suffix.base === null ||
+    previous.invalidated ||
+    !previous.skeletonComplete ||
+    previous.skeletonStreamCoveredThrough !== previous.rowCount ||
+    previous.indexRevisionRebuilding ||
+    previous.epoch !== suffix.base.epoch ||
+    previous.indexRevision !== suffix.base.indexRevision ||
+    suffix.fromOrdinal > previous.rowCount ||
+    suffix.fromOrdinal + suffix.entries.length !== input.rowCount ||
+    input.indexRevision !== suffix.indexRevision ||
+    !validPrefixUpdates(previous, suffix)
+  );
+}
+
+function validPrefixUpdates(
+  window: TranscriptWindow,
+  suffix: IndexSuffix,
+): boolean {
+  const seen = new Set<number>();
+  for (const { ordinal, entry } of suffix.updated ?? []) {
+    if (
+      ordinal >= suffix.fromOrdinal ||
+      seen.has(ordinal) ||
+      window.skeleton[ordinal]?.rowId !== entry.rowId
+    )
+      return false;
+    seen.add(ordinal);
+  }
+  return true;
+}
+
+/** Shared by retained spans and requests still waiting for their answers. */
+export function changedPrefixBodies(
+  window: TranscriptWindow,
+  suffix: IndexSuffix,
+): readonly number[] {
+  const changed = (suffix.updated ?? [])
+    .filter(
+      ({ ordinal, entry }) => !classedOnly(window.skeleton[ordinal], entry),
+    )
+    .map(({ ordinal }) => ordinal);
+  return recordSharingOrdinals(window, changed);
+}
+
+function seatWindowSnapshot(
+  window: TranscriptWindow,
+  input: SnapshotInput,
+  activeTurnId: string | null,
+  witnesses: ImageWitnessStore | null,
+): TranscriptWindow {
   const rebased = input.epoch !== window.epoch;
   const clock = window.clock + 1;
   // A same-epoch snapshot whose revision RAN AHEAD of this client's is proof
@@ -3629,6 +3722,7 @@ export function applyWindowedSnapshot(
     rebased || missedDeltas
       ? {
           ...emptyTranscriptWindow(),
+          screenScope: scopeForRows(reconciledWindow, input.rowCount),
           focused: window.focused,
           exchangePeers: window.exchangePeers,
           // A settling turn is frozen into an unplaced live record before the
@@ -3728,6 +3822,9 @@ export function applyWindowedSnapshot(
           // trade); what goes is the CLAIM that they are a complete delivery.
           // `skeletonStreamCoveredThrough` below is what re-establishes it, and
           // the completion watchdog is what recovers a stream that never comes.
+          // A same-epoch stream overwrites the old array a chunk at a time.
+          // Save the complete order before the first chunk can displace a row.
+          ...orderBeforeRestream(reconciledWindow, input),
           skeletonComplete:
             input.indexRevision !== null &&
             reconciledWindow.skeletonComplete &&
@@ -3786,9 +3883,12 @@ export function applyWindowedSnapshot(
   // necessarily fires. Bound the retained coordinate data now: otherwise old
   // ordinals beyond the new end make final-skeleton completeness impossible,
   // and a deleted transient can survive every rebuild.
-  const boundedBase = beginRetainedBodyRestream(
-    boundWindowToRowCount(snapshotBase, input.rowCount),
-    input.indexRevision,
+  const boundedBase = primeIndexTail(
+    input,
+    beginRetainedBodyRestream(
+      boundWindowToRowCount(snapshotBase, input.rowCount),
+      input.indexRevision,
+    ),
   );
   const tailRowIds = tailRowIdsFor(boundedBase, input);
   if (tailRowIds === null) {
@@ -3805,7 +3905,7 @@ export function applyWindowedSnapshot(
     // row for as long as the session lives. Drop what overlaps the omitted
     // region so the planner sees the gap and fetches the authoritative body.
     return input.rowCount - input.tail.fromOrdinal > 0
-      ? dropSpansOverlappingFrom(boundedBase, input.tail.fromOrdinal)
+      ? keepSpansBefore(boundedBase, input.tail.fromOrdinal)
       : boundedBase;
   }
   // Keyed by row id exactly as a range's is, so a tail seated on the
@@ -3843,6 +3943,98 @@ export function applyWindowedSnapshot(
       input.indexRevision !== null && boundedBase.skeletonComplete,
     interviewAuthority: input.interviewAuthority,
   });
+}
+
+function primeIndexTail(
+  input: SnapshotInput,
+  boundedBase: TranscriptWindow,
+): TranscriptWindow {
+  const suffix = input.indexSuffix;
+  if (
+    suffix?.base === null &&
+    input.indexRevision === null &&
+    suffix.fromOrdinal + suffix.entries.length === input.rowCount
+  ) {
+    // The stream still has to prove every position, starting at zero.
+    // Never write over the skeleton used to prove a resume claim.
+    const display = boundedBase.carriedSkeleton.slice(0, input.rowCount);
+    for (const [i, entry] of suffix.entries.entries())
+      display[suffix.fromOrdinal + i] = entry;
+    return {
+      ...boundedBase,
+      carriedSkeleton: display,
+      indexRevision: suffix.indexRevision,
+      indexRevisionRebuilding: false,
+    };
+  }
+  return boundedBase;
+}
+
+/** A fence follows its row across a move. A deleted row has no fence. */
+function suffixBodyFences(
+  window: TranscriptWindow,
+  suffix: IndexSuffix,
+): ReadonlyMap<number, string> {
+  if (window.passiveFollowBodyFences.size === 0)
+    return window.passiveFollowBodyFences;
+  const fences = new Map<number, string>();
+  const moved = new Set<string>();
+  for (const [ordinal, rowId] of window.passiveFollowBodyFences) {
+    if (ordinal < suffix.fromOrdinal) fences.set(ordinal, rowId);
+    else moved.add(rowId);
+  }
+  for (const [offset, entry] of suffix.entries.entries()) {
+    if (moved.has(entry.rowId))
+      fences.set(suffix.fromOrdinal + offset, entry.rowId);
+  }
+  return fences;
+}
+
+/** Keep the exact prefix, including the front of a span crossing the cut. */
+function replaceIndexSuffix(
+  window: TranscriptWindow,
+  suffix: NonNullable<OpenChatWindowedSnapshot["indexSuffix"]>,
+  epoch: number,
+): TranscriptWindow {
+  const tiers: { kept: HydratedSpan[]; dropped: HydratedSpan[] } = {
+    kept: [],
+    dropped: [],
+  };
+  const changed = new Set(changedPrefixBodies(window, suffix));
+  for (const span of window.spans) {
+    partitionSpanRows(
+      window,
+      span,
+      (i) =>
+        span.fromOrdinal + i >= suffix.fromOrdinal ||
+        changed.has(span.fromOrdinal + i),
+      tiers,
+    );
+  }
+  const skeleton = window.skeleton.slice(0, suffix.fromOrdinal);
+  for (const { ordinal, entry } of suffix.updated ?? [])
+    skeleton[ordinal] = entry;
+  for (const entry of suffix.entries) skeleton.push(entry);
+  return {
+    ...demoteHydratedSpans(window, tiers.kept, tiers.dropped),
+    epoch,
+    epochStartedAfter: window.clock,
+    passiveFollowBodyFences: suffixBodyFences(window, suffix),
+    rowCount: skeleton.length,
+    skeleton,
+    indexRevision: suffix.indexRevision,
+    skeletonStreamCoveredThrough: skeleton.length,
+    skeletonRevision: window.skeletonRevision + 1,
+    positionalIndexUpdates: undefined,
+    retainedBodyRestream: null,
+    interruptedSendOrdinals: null,
+    carriedSkeleton: [],
+    visibleOrdinals:
+      window.visibleOrdinals &&
+      window.visibleOrdinals.toOrdinal <= suffix.fromOrdinal
+        ? window.visibleOrdinals
+        : null,
+  };
 }
 
 /** Keep the old prefix drawable while new positional rows await their IDs. */
@@ -4136,7 +4328,7 @@ function seatNonConflictingTailRuns(
     events,
     input.tail.rowIds !== undefined,
   );
-  let next = dropSpansOverlappingFrom(input.base, input.tail.fromOrdinal);
+  let next = keepSpansBefore(input.base, input.tail.fromOrdinal);
   let runStart = -1;
   for (let index = 0; index <= input.rowIds.length; index += 1) {
     const atEnd = index === input.rowIds.length;
@@ -4196,7 +4388,7 @@ function boundWindowToRowCount(
   rowCount: number,
 ): TranscriptWindow {
   const skeleton = window.skeleton.slice(0, rowCount);
-  const spans = window.spans.filter((span) => spanEnd(span) <= rowCount);
+  const spans = spansBefore(window, rowCount);
   // Zero rows is authority about the ROWS, not the coordinates: nothing the
   // stale bodies describe exists any more, whatever ordinals they carried.
   // A nonzero shrink keeps them - their rows may simply have been renumbered,
@@ -4204,7 +4396,7 @@ function boundWindowToRowCount(
   const staleSpans = rowCount === 0 ? [] : window.staleSpans;
   const changed =
     skeleton.length !== window.skeleton.length ||
-    spans.length !== window.spans.length ||
+    spans !== window.spans ||
     staleSpans.length !== window.staleSpans.length;
   if (!changed) return window;
   return pruneUnreferencedRecords({
@@ -4228,21 +4420,35 @@ function boundWindowToRowCount(
 }
 
 /**
- * Drop every span reaching at or past `fromOrdinal`.
- *
- * Whole spans, including one that only PARTIALLY overlaps. A span is the
- * smallest unit this module adds or reclaims - eviction drops whole spans, and
- * so does the skeleton's contradiction check - and splitting one here would
- * make this the only operation in the file that can produce a span the host
- * never sent. The rows below the boundary are re-fetched, which costs a round
- * trip; keeping a stale row costs a body that never corrects itself.
+ * Keep the prefix even when its last span also holds rows past the cut.
+ * A span's records are shared across its rows, so split by their ownership
+ * before pruning references to the omitted or deleted rows.
  */
-function dropSpansOverlappingFrom(
+function spansBefore(
+  window: TranscriptWindow,
+  fromOrdinal: number,
+): readonly HydratedSpan[] {
+  const first = window.spans.findIndex((span) => spanEnd(span) > fromOrdinal);
+  if (first < 0) return window.spans;
+  const kept = window.spans.slice(0, first);
+  const crossing = window.spans[first];
+  if (crossing.fromOrdinal < fromOrdinal) {
+    const runs = provedSpanRuns(
+      window,
+      crossing,
+      (offset) => crossing.fromOrdinal + offset >= fromOrdinal,
+    );
+    if (runs) kept.push(runs[0]);
+  }
+  return kept;
+}
+
+function keepSpansBefore(
   window: TranscriptWindow,
   fromOrdinal: number,
 ): TranscriptWindow {
-  const kept = window.spans.filter((span) => spanEnd(span) <= fromOrdinal);
-  if (kept.length === window.spans.length) return window;
+  const kept = spansBefore(window, fromOrdinal);
+  if (kept === window.spans) return window;
   return pruneUnreferencedRecords({
     ...window,
     spans: kept,
@@ -4365,6 +4571,12 @@ export function applySkeletonChunk(
     const ordinal = chunk.fromOrdinal + index;
     namesNewRow ||= namesDifferentRow(skeleton[ordinal], chunk.entries[index]);
     skeleton[ordinal] = chunk.entries[index];
+  }
+  // A restream often leaves every name where it was. Reuse the position
+  // lookup, but never inherit its claim of stream coverage.
+  if (!namesNewRow && skeleton.length === window.skeleton.length) {
+    const previous = skeletonOrdinalCache.get(window.skeleton);
+    if (previous) skeletonOrdinalCache.set(skeleton, previous);
   }
   const complete = chunk.isFinal;
   // How far THIS stream has reached, contiguously from ordinal 0.
@@ -5154,6 +5366,64 @@ function retireCarriedSkeleton(window: TranscriptWindow): TranscriptWindow {
     : window;
 }
 
+/** A steer can rename an assistant row while retaining the same turn. */
+export function replacementOrdinal(
+  positions: ReadonlyMap<string, number>,
+  id: string,
+): number | undefined {
+  const direct = positions.get(id);
+  if (direct !== undefined) return direct;
+  const turn = assistantRowTurnKey(id);
+  if (turn === null) return undefined;
+  const whole = assistantRowId(turn);
+  const first = assistantSliceRowId(turn, 0, true);
+  if (id === whole) return positions.get(first);
+  return id === first ? positions.get(whole) : undefined;
+}
+
+function heldThroughSplit(
+  window: TranscriptWindow,
+  named: ReadonlyMap<string, number>,
+): (id: string) => boolean {
+  const visible = displayedIds(window);
+  return (id) => {
+    if (!visible?.has(id)) return false;
+    const at = replacementOrdinal(named, id);
+    return (
+      at !== undefined &&
+      !isOrdinalSeated(window, at) &&
+      !window.unavailableRowOrdinals.includes(at)
+    );
+  };
+}
+
+function scopeForRows(window: TranscriptWindow, rowCount: number) {
+  return rowCount ? window.screenScope : {};
+}
+
+function orderBeforeRestream(
+  window: TranscriptWindow,
+  input: { indexRevision: number | null; rowCount: number },
+) {
+  // An accepted empty snapshot retires the display even if the epoch
+  // stayed the same and the previous reset already emptied all spans.
+  if (input.rowCount === 0)
+    return {
+      screenScope: {},
+      screenStream: {},
+      carriedSkeleton: [],
+      interruptedSendOrdinals: null,
+    };
+  const rebuilding = input.indexRevision === null;
+  return {
+    screenStream: rebuilding ? {} : window.screenStream,
+    carriedSkeleton:
+      rebuilding && window.skeletonComplete
+        ? window.skeleton
+        : window.carriedSkeleton,
+  };
+}
+
 /**
  * Once a replacement skeleton is COMPLETE, it is authority on which rows
  * exist: a stale span none of whose rows it names describes history that is
@@ -5176,8 +5446,9 @@ function retireUnnamedStaleSpans(window: TranscriptWindow): TranscriptWindow {
     return window;
   }
   const named = skeletonOrdinalByRowId(window.skeleton);
+  const awaiting = heldThroughSplit(window, named);
   const kept = window.staleSpans.flatMap((span) =>
-    span.rowIds.some((rowId) => named.has(rowId))
+    span.rowIds.some((rowId) => named.has(rowId) || awaiting(rowId))
       ? [retireUnnamedSetupOwners(span, named)]
       : [],
   );
@@ -5254,7 +5525,10 @@ export function skeletonOrdinalByRowId(
   if (cached !== undefined) return cached;
   const ordinals = new Map<string, number>();
   skeleton.forEach((entry, ordinal) => {
-    if (entry !== undefined) ordinals.set(entry.rowId, ordinal);
+    // The prefix just received takes precedence over an inherited copy
+    // still standing in the suffix of a same-epoch restream.
+    if (entry !== undefined && !ordinals.has(entry.rowId))
+      ordinals.set(entry.rowId, ordinal);
   });
   skeletonOrdinalCache.set(skeleton, ordinals);
   return ordinals;
@@ -6236,10 +6510,17 @@ function boundedStaleSpans(
   // where today it survives. Contributing only ever admits more, and the
   // budget still bounds the total.
   const ownerOf = staleRowOwners(after, candidates);
-  const drawsViewport =
+  const drawsReported =
     after.visibleOrdinals === null
       ? (): boolean => false
       : staleSpanVisibleIn(after, candidates, after.visibleOrdinals);
+  // A prefix can occupy the old seat before naming the moved row. Protect
+  // what the list actually drew independently of the current read request.
+  const screen = displayedIds(after);
+  const drawsViewport = (span: HydratedSpan): boolean =>
+    drawsReported(span) ||
+    (screen !== null &&
+      span.rowIds.some((id) => screen.has(id) && ownerOf.get(id) === span));
   const coveredRowIds = new Set<string>();
   const carried: HydratedSpan[] = [];
   // The stale charge is stale-EXCLUSIVE: a record the surviving fresh tier
@@ -6351,11 +6632,13 @@ function retireCoveredStaleSpans(window: TranscriptWindow): TranscriptWindow {
   const named = window.skeletonComplete
     ? skeletonOrdinalByRowId(window.skeleton)
     : null;
+  const awaiting = named && heldThroughSplit(window, named);
   const uncovered = window.staleSpans.filter((span) =>
     span.rowIds.some((rowId) =>
       rowId === ""
         ? named === null
-        : !fresh.has(rowId) && (named === null || named.has(rowId)),
+        : !fresh.has(rowId) &&
+          (named === null || named.has(rowId) || awaiting?.(rowId)),
     ),
   );
   // Rebalanced against the bytes the fresh spans NOW hold, not only bounded
@@ -6568,6 +6851,7 @@ function voidedTranscriptWindow(
   const records = retainLedgerForSpans(window.records, carriedStaleSpans);
   return {
     ...emptyTranscriptWindow(),
+    screenScope: scopeForRows(window, input.rowCount),
     focused: window.focused,
     exchangePeers: window.exchangePeers,
     epoch: input.epoch,
@@ -6620,11 +6904,9 @@ function voidedTranscriptWindow(
 }
 
 /**
- * What a fold that empties the skeleton carries into
- * {@link TranscriptWindow.carriedSkeleton}: the outgoing skeleton when it
- * names any row. One with no entry is itself a void still recovering, so it
- * keeps the carry already held rather than replacing it with nothing. A
- * zero-row authority means the rows are gone, so nothing is carried.
+ * Retain the display index through consecutive interruptions. A replacement
+ * prefix can stop thousands of rows before the reader. It cannot supply keys
+ * for those rows even though their records still live in the ledger.
  *
  * Both such folds call it - {@link voidedTranscriptWindow} and the rebase in
  * {@link applyWindowedSnapshot} - because the host's frames for one epoch bump
@@ -6637,9 +6919,10 @@ function displayCarryAcrossVoid(
 ): Pick<TranscriptWindow, "carriedSkeleton" | "interruptedSendOrdinals"> {
   if (rowCount === 0)
     return { carriedSkeleton: [], interruptedSendOrdinals: null };
-  const carriedSkeleton = window.skeleton.some((entry) => entry !== undefined)
-    ? window.skeleton
-    : window.carriedSkeleton;
+  const carriedSkeleton =
+    window.skeletonComplete || window.carriedSkeleton.length === 0
+      ? window.skeleton
+      : window.carriedSkeleton;
   if (window.skeletonComplete || records.messages.size === 0)
     return { carriedSkeleton, interruptedSendOrdinals: null };
 
@@ -6647,7 +6930,7 @@ function displayCarryAcrossVoid(
   // Keep only seats belonging to records we still hold. A later inline
   // tail can place a row even before the first skeleton chunk arrives.
   let interruptedSendOrdinals: Map<string, InterruptedSeat> | null = null;
-  const current = skeletonOrdinalByRowId(window.skeleton);
+  const current = skeletonOrdinalByRowId(carriedSkeleton);
   const turns = new Set<string>();
   for (const { record } of records.messages.values()) {
     if (record.role === "assistant") turns.add(assistantTurnKey(record));
@@ -6666,13 +6949,15 @@ function displayCarryAcrossVoid(
   if (window.interruptedSendOrdinals !== null) {
     for (const [id, seat] of window.interruptedSendOrdinals) remember(id, seat);
   }
-  if (carriedSkeleton !== window.carriedSkeleton) {
-    for (const [id, ordinal] of skeletonOrdinalByRowId(
-      window.carriedSkeleton,
-    )) {
+  const interrupted =
+    carriedSkeleton === window.carriedSkeleton
+      ? window.skeleton
+      : window.carriedSkeleton;
+  if (interrupted.length > 0) {
+    for (const [id, ordinal] of skeletonOrdinalByRowId(interrupted)) {
       remember(id, {
         ordinal,
-        createdAt: window.carriedSkeleton[ordinal]?.createdAt ?? null,
+        createdAt: interrupted[ordinal]?.createdAt ?? null,
       });
     }
   }
@@ -7013,7 +7298,10 @@ function reconcileUpdatedBodies(
   if (other.length === 0) return retired;
   const affected = recordSharingOrdinals(retired, other);
   if (retired.skeletonComplete)
-    return dropSpansForUpdatedOrdinals(retired, affected);
+    return dropSpansForUpdatedOrdinals(
+      separateRewrittenRows(retired, affected),
+      affected,
+    );
   // Before the index is complete a hole can also hide a sibling whose
   // range already landed. Retire that span by the same rule as a late read.
   const shares = partialRewriteMatcher(retired, other);
@@ -7135,15 +7423,64 @@ export function refreshSeatedRows(
 }
 
 /**
- * Drop every span containing a rewritten row - and every span holding a COPY of
- * what those spans held.
- *
- * The whole span, not the row - and that is forced, not lazy. A span's records
- * are a DEDUPLICATED union across its rows, so there is no client-side way to
- * say which records belong to the row that changed: the attribution lives in
- * the host's `rowRecordIds`, which needs the row's projection source. Keeping
- * the span and dropping "the row" would mean guessing, and a wrong guess
- * leaves a stale body rendered as current.
+ * A Focused snapshot can merge the new tail with its unchanged neighbours before
+ * the corresponding update arrives. Separate the rewritten rows first so
+ * only their records seed invalidation. If a projection cannot account for
+ * every record, keep the span together for the conservative drop.
+ */
+function separateRewrittenRows(
+  window: TranscriptWindow,
+  ordinals: readonly number[],
+): TranscriptWindow {
+  if (window.focused === null) return window;
+  const changed = new Set(ordinals);
+  const spans = window.spans.flatMap((span) => {
+    if (
+      span.rowIds.length < 2 ||
+      !ordinals.some(
+        (ordinal) => ordinal >= span.fromOrdinal && ordinal < spanEnd(span),
+      )
+    )
+      return [span];
+    return (
+      provedSpanRuns(window, span, (index) =>
+        changed.has(span.fromOrdinal + index),
+      ) ?? [span]
+    );
+  });
+  return { ...window, spans };
+}
+
+/**
+ * A positional serve still owns all its records together. A provider rename
+ * can also leave a named row without a matching projection. In either case
+ * the original span must be retired as a unit.
+ */
+function provedSpanRuns(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+  changedAt: (index: number) => boolean,
+): HydratedSpan[] | null {
+  if (
+    span.positionalServesByOrdinal ||
+    span.pendingSetupServesByOrdinal ||
+    span.rowIds.includes("")
+  )
+    return null;
+  const runs: HydratedSpan[] = [];
+  const projected = splitRetainedBodySpan(window, span, changedAt, (run) =>
+    runs.push(run),
+  );
+  if (!projected) return null;
+  const ids = referencedRecordIds([runs]);
+  return ids.messageIds.size === span.messageIds.length &&
+    ids.eventIds.size === span.eventIds.length
+    ? runs
+    : null;
+}
+
+/**
+ * Drop each affected span and any other span sharing its records.
  *
  * ## Geometry alone is not enough, and this is where that is paid for
  *
@@ -7291,7 +7628,8 @@ function splitRetainedBodySpan(
   span: HydratedSpan,
   changedAt: (index: number) => boolean,
   onRun: (span: HydratedSpan, stale: boolean) => void,
-): void {
+): boolean {
+  let projected = true;
   const events = spanEvents(window, span);
   const projections = projectRangeRecordRows(
     spanMessages(window, span),
@@ -7401,7 +7739,10 @@ function splitRetainedBodySpan(
       if (pending !== undefined)
         pendingSetupServesByOrdinal.set(ordinal, pending);
       const records = recordsForRow(rowId, pending);
-      if (records === undefined) continue;
+      if (records === undefined) {
+        if (!isRowLeftOut(window, ordinal)) projected = false;
+        continue;
+      }
       if (records.messageIds.length > 0) messageGroups.add(records.messageIds);
       if (records.eventIds.length > 0) eventGroups.add(records.eventIds);
     }
@@ -7438,6 +7779,7 @@ function splitRetainedBodySpan(
     onRun(run, stale);
     runStart = index;
   }
+  return projected;
 }
 
 function ordinalEvidenceInRange<T>(
@@ -8487,8 +8829,68 @@ export interface ProvenRange {
   readonly writing: number;
 }
 
+/** Names proved by this stream, excluding inherited or out-of-order entries. */
+export function receivedOrdinals(
+  window: TranscriptWindow,
+): ReadonlyMap<string, number> {
+  const { skeleton, skeletonStreamCoveredThrough: through } = window;
+  if (window.skeletonComplete || through >= skeleton.length)
+    return skeletonOrdinalByRowId(skeleton);
+  const known = prefixOrdinals.get(skeleton);
+  if (known && known.through === through) return known.ordinals;
+  const ordinals = skeletonOrdinalByRowId(skeleton.slice(0, through));
+  prefixOrdinals.set(skeleton, { through, ordinals });
+  return ordinals;
+}
+const prefixOrdinals = new WeakMap<
+  TranscriptWindow["skeleton"],
+  { through: number; ordinals: ReadonlyMap<string, number> }
+>();
+
+/** A range can carry records for a turn much longer than the range. Wait
+ * for its last peer and the following entry before running the digest proof.
+ * Project each waiting answer once, even when a long rebuild takes many chunks.
+ */
+const answerPeers = new WeakMap<OpenChatRangeResponse, readonly string[]>();
+export function rangeCoveredByPrefix(
+  window: TranscriptWindow,
+  answer: OpenChatRangeResponse,
+): boolean {
+  // Reject an unreached answer without slicing and indexing a growing
+  // prefix on each chunk. The complete proof still sees only this stream.
+  const known = skeletonOrdinalByRowId(window.skeleton);
+  const through = window.skeletonStreamCoveredThrough;
+  if (!answer.rowIds.every((id) => (known.get(id) ?? Infinity) < through))
+    return false;
+  const positions = receivedOrdinals(window);
+  if (
+    positions.size !== window.skeletonStreamCoveredThrough ||
+    !answer.rowIds.every((id) => positions.has(id))
+  )
+    return false;
+  let peers = answerPeers.get(answer);
+  if (!peers) {
+    peers = projectRangeRecordRows(answer.messages, answer.events).flatMap(
+      (row) =>
+        row.source.kind === "assistant-slice" || row.source.kind === "steer"
+          ? [row.rowId]
+          : [],
+    );
+    answerPeers.set(answer, peers);
+  }
+  return peers.every((id) => {
+    const at = positions.get(id);
+    return (
+      at !== undefined &&
+      Math.min(window.rowCount, at + 2) <= window.skeletonStreamCoveredThrough
+    );
+  });
+}
+
 /**
- * The part of an answer the window's complete index describes as current.
+ * The part of an answer this stream has proved current. A same-epoch
+ * restart leaves populated entries beyond the received prefix. Those entries
+ * can neither vouch for a row nor rule out another slice of the same turn.
  *
  * A rebuilt index moves rows and forgets what was in flight, so neither the
  * answer's ordinals nor its request say which of its rows still hold. Each row
@@ -8506,8 +8908,13 @@ export function provenRangePart(
   writingTurnId: string | null,
 ): ProvenRange {
   const answer = withSeatedMessages(window, response);
-  const ordinals = skeletonOrdinalByRowId(window.skeleton);
-  const isProven = rowProof(window, answer, ordinals, null);
+  const ordinals = receivedOrdinals(window);
+  const isProven = rowProof(
+    window,
+    answer,
+    ordinals,
+    window.skeletonComplete ? null : heldAssistantIds(window, [answer]),
+  );
   let seated = 0;
   let writing = 0;
   let best = { from: 0, to: 0 };
@@ -8758,6 +9165,8 @@ function rowProof(
     return (
       digest !== undefined &&
       ordinal !== undefined &&
+      (window.skeletonComplete ||
+        ordinal < window.skeletonStreamCoveredThrough) &&
       window.skeleton[ordinal]?.bodyDigest === digest
     );
   };
@@ -8785,6 +9194,7 @@ function rowProof(
         rowId,
         ordinal,
         servedRowsOnly: false,
+        allowPrefix: true,
       });
       provenTurns.set(turnKey, proven);
     }
@@ -8889,9 +9299,10 @@ function servedTurnMatchesIndex(
     readonly rowId: string;
     readonly ordinal: number;
     readonly servedRowsOnly: boolean;
+    readonly allowPrefix?: boolean;
   },
 ): boolean {
-  if (!window.skeletonComplete) return false;
+  if (!window.skeletonComplete && !turn.allowPrefix) return false;
   const { turnRows, rowId, ordinal, servedRowsOnly } = turn;
   const recordIds = new Set(
     turnRows.flatMap((row) => rowRecordIds(row.source).messageIds),
@@ -8908,6 +9319,14 @@ function servedTurnMatchesIndex(
   const fromOrdinal =
     ordinal - turnRows.findIndex((row) => row.rowId === rowId);
   const toOrdinal = fromOrdinal + turnRows.length;
+  // Read the neighbour too. Otherwise an unseen continuation of a turn
+  // could share the same records and invalidate every preceding slice.
+  if (
+    !window.skeletonComplete &&
+    Math.min(window.rowCount, toOrdinal + 1) >
+      window.skeletonStreamCoveredThrough
+  )
+    return false;
   // Seating part of a turn too large for one frame stops a later answer from
   // seating all of it, and every row left out downloads the turn again.
   if (
@@ -11166,7 +11585,11 @@ function evictTranscriptWindowWithRecordOverhead(
       ? window
       : { ...window, evictionTerminal: "none" };
   }
+  const screen = displayedIds(window);
   const isProtected = (span: HydratedSpan): boolean => {
+    // A fresh answer can move a reply before the next viewport report.
+    // Keep its charged span until the newly drawn screen takes over.
+    if (screen && span.rowIds.some((id) => screen.has(id))) return true;
     if (spanEnd(span) >= window.rowCount && window.rowCount > 0) return true;
     if (
       required.some(
@@ -11434,6 +11857,7 @@ function transcriptWindowProtectedBytesWithRecordOverhead(
   required: readonly number[],
   recordOverheadBytes: number,
 ): readonly ProtectedBytes[] {
+  const screen = displayedIds(window);
   const byKind = new Map<ProtectedRegionKind, HydratedSpan[]>();
   const classify = (span: HydratedSpan): ProtectedRegionKind | null => {
     if (spanEnd(span) >= window.rowCount && window.rowCount > 0) return "tail";
@@ -11451,6 +11875,7 @@ function transcriptWindowProtectedBytesWithRecordOverhead(
     ) {
       return "visible";
     }
+    if (screen && span.rowIds.some((id) => screen.has(id))) return "visible";
     return null;
   };
   for (const span of window.spans) {

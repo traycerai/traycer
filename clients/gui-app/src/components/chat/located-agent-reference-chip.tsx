@@ -3,6 +3,7 @@ import { useCallback, type MouseEvent, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
 import {
   locatedAgentFromLookup,
   useAgentReferenceQuery,
@@ -22,7 +23,9 @@ import { useAgentAddressOpen } from "./use-agent-address-open";
  *
  * The click checks with the host again and opens by address
  * ({@link useAgentAddressOpen}). A chip the host answered never opens on the
- * owner alone, and never with no host to check against.
+ * owner alone, and never with no host to check against. So an agent of the open
+ * task with no public id has its row read, which draws the listed chat's chip
+ * in place of this one.
  */
 export function LocatedAgentReferenceChip(props: {
   readonly publicId: string;
@@ -44,6 +47,9 @@ export function LocatedAgentReferenceChip(props: {
     isError: lookup.isError,
     data: lookup.data,
   });
+  const opensByRow =
+    agent?.publicId === null && agent.identity.taskId === taskId;
+  useHoldChat(opensByRow ? agent.identity.chatId : null);
   if (taskId === null || agent === null) {
     return props.fallback;
   }

@@ -63,6 +63,7 @@ import {
 } from "@/components/courier/courier-worker-lists";
 import { PROVIDER_ICON_CONFIG } from "@/components/home/data/harness-icon-map";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -83,6 +84,7 @@ import {
   useWorkerListOpen,
   type WorkerList,
 } from "@/stores/task-bots/working-agents-open-store";
+import { useListensIn } from "@/stores/task-bots/listening-agents-store";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import {
   courierWorkerSections,
@@ -1381,6 +1383,15 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
   const { epicId, worker, list, index, measure, stopTarget } = props;
   const { model, hostName } = props;
   const name = displayTitle(worker.title, "agent");
+  const listensIn = useListensIn(worker.id);
+  const title = (
+    <>
+      {listensIn === null ? null : (
+        <ExternalProviderMark provider={listensIn} />
+      )}
+      <span className="truncate">{name}</span>
+    </>
+  );
   const press = useRowPress();
   const drag = useTaskChatNameDrag({
     chatId: worker.id,
@@ -1474,14 +1485,14 @@ const CourierWorkerRow = memo(function CourierWorkerRow(props: {
               className="flex max-w-full min-w-0 shrink-0"
               data-testid="courier-worker-pending-title"
             >
-              {workerTitleButton(name, true, null, () => {
+              {workerTitleButton(title, true, null, () => {
                 props.onOpenWorker(worker);
               })}
             </span>
           ) : (
             // The button itself, not a component around it: the tooltip's
             // trigger hands its hover and focus handlers to this element.
-            workerTitleButton(name, false, drag.cursorClass, () => {
+            workerTitleButton(title, false, drag.cursorClass, () => {
               props.onOpenWorker(worker);
             })
           )}
@@ -1536,7 +1547,7 @@ function WorkerStopCell(props: {
  * screen reader reads.
  */
 function workerTitleButton(
-  name: string,
+  title: ReactNode,
   disabled: boolean,
   cursorClass: string | null,
   onOpen: () => void,
@@ -1551,7 +1562,7 @@ function workerTitleButton(
       onClick={onOpen}
       data-worker-open=""
     >
-      <span className="truncate">{name}</span>
+      {title}
     </Button>
   );
 }

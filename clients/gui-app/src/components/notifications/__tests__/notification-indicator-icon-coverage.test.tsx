@@ -68,7 +68,7 @@ describe("<NotificationIndicatorIcon /> activityCoverage", () => {
     renderIcon({ ...CLEAN_STATE, pendingApproval: true }, false, "unserved");
 
     expect(
-      screen.getByRole("status", { name: "Task waiting for your approval" }),
+      screen.getByRole("status", { name: "Task waiting for you" }),
     ).toBeDefined();
     expect(
       screen.queryByTestId("indicator-unknown-activity-subject-1"),

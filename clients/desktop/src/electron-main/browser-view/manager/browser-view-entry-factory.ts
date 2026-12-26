@@ -378,6 +378,7 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
+          if (!isMainFrame) entry.pictureChildRevision = Symbol();
           this.throttling.pageArrived(entry);
           this.agentFocus.frameCommitted(
             entry,
@@ -410,6 +411,7 @@ export class BrowserViewEntryFactory {
           routingId: number,
         ): void => {
           if (isSameDocument) return;
+          if (!isMainFrame) entry.pictureChildRevision = Symbol();
           this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
           if (isMainFrame) this.observeNavigation(entry, "ready");
         },
@@ -427,6 +429,7 @@ export class BrowserViewEntryFactory {
           isInPlace: boolean,
           isMainFrame: boolean,
         ): void => {
+          if (!isMainFrame && !isInPlace) entry.pictureChildRevision = Symbol();
           if (isMainFrame && !isInPlace) {
             cancelPress();
             this.agentFocus.navigationStarted(entry);
@@ -448,6 +451,7 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
+          if (!isMainFrame) entry.pictureChildRevision = Symbol();
           this.throttling.pageArrived(entry);
           this.agentFocus.frameCommitted(
             entry,

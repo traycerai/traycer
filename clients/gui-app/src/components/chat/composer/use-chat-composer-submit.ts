@@ -139,7 +139,7 @@ interface UseChatComposerSubmitArgs {
   readonly draftAddress: ChatDraftAddress;
   /**
    * Whether the draft is kept in the store at `draftAddress`: not while the
-   * box waits for its chat (`restoredDraft`), whose accepted send clears only
+   * box waits for its chat (`openingDraft`), whose accepted send clears only
    * the editor.
    */
   readonly draftStored: boolean;

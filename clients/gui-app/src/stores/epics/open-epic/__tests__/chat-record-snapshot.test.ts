@@ -60,6 +60,8 @@ function snapshotOf(
     refsIssuedAtSeq: null,
     publicIdStated: true,
     askedForViewer: VIEWER,
+    kept: [],
+    ended: [],
     ...overrides,
   };
 }

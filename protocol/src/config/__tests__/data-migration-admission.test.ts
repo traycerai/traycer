@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -258,7 +259,9 @@ function writeEntry(
     generation: null,
     admittedAt: "2026-10-16T00:00:00.000Z",
   };
-  writeFileSync(entryPath(fixture, entryId), `${JSON.stringify(entry)}\n`);
+  writeFileSync(entryPath(fixture, entryId), `${JSON.stringify(entry)}\n`, {
+    mode: 0o600,
+  });
   return entryId;
 }
 
@@ -589,6 +592,26 @@ describe("admitProcess", () => {
     const after = await admit(f, probe, 1_000);
     expect(after.kind).toBe("refused");
   });
+
+  it.skipIf(process.getuid === undefined)(
+    "reaps dead admissions after admitting and keeps its own entry",
+    async () => {
+      const f = bootstrapFixture();
+      const probe = new FakeProbe();
+      probe.verdicts.set(900_000_000, "dead");
+      const staleId = writeEntry(f, {
+        pid: 900_000_000,
+        startIdentity: null,
+        handshake: currentComponentHandshake("cli", "1.0.0"),
+      });
+      const own = await mustAdmit(f, probe, 1_000);
+
+      await vi.waitFor(() => {
+        expect(existsSync(entryPath(f, staleId))).toBe(false);
+      });
+      expect(existsSync(entryPath(f, own.entryId))).toBe(true);
+    },
+  );
 });
 
 describe("assertMigrationAdmissionOpen", () => {
@@ -1656,5 +1679,247 @@ describe("fixup regressions", () => {
       platform: "posix",
       processResolution,
     });
+  });
+});
+
+async function sweep(
+  bootstrapDir: string,
+  probe: ProcessIncarnationProbe,
+): Promise<void> {
+  const { reapStaleAdmissions: reap } =
+    await import("../data-migration-admission-entries");
+  await reap({
+    bootstrapDir,
+    platform: "posix",
+    probe,
+    ownEntryId: randomUUID(),
+    ownStartIdentity: await probe.ownStartIdentity(),
+  });
+}
+
+describe.skipIf(process.getuid === undefined)("reapStaleAdmissions", () => {
+  const write = (
+    f: Fixture,
+    pid: number,
+    startIdentity: string | null,
+  ): string =>
+    writeEntry(f, {
+      pid,
+      startIdentity,
+      handshake: currentComponentHandshake("cli", "1.0.0"),
+    });
+
+  it.runIf(process.platform === "linux")(
+    "keeps dead host admissions from this boot or an unknown boot",
+    async () => {
+      const f = bootstrapFixture();
+      const probe = new FakeProbe();
+      probe.own = "linux:current 456";
+      const currentBootPid = 900_000_061;
+      const unknownBootPid = 900_000_062;
+      const previousBootPid = 900_000_063;
+      probe.verdicts.set(currentBootPid, "dead");
+      probe.verdicts.set(unknownBootPid, "dead");
+      probe.verdicts.set(previousBootPid, "dead");
+      const registerHost = (
+        pid: number,
+        startIdentity: string | null,
+      ): string =>
+        writeEntry(f, { pid, startIdentity, handshake: HOST_HANDSHAKE });
+      const currentBoot = registerHost(currentBootPid, "linux:current 123");
+      const unknownBoot = registerHost(unknownBootPid, null);
+      registerHost(previousBootPid, "linux:previous 123");
+
+      await sweep(f.bootstrapDir, probe);
+
+      // Recovery lists the remaining host entries and reads their boot stamps.
+      const hosts = entryFiles(f)
+        .map((name) => readEntry(join(f.bootstrapDir, name)))
+        .filter((entry) => entry.handshake.component === "host");
+      expect(
+        hosts.map(({ entryId, startIdentity }) => [entryId, startIdentity]),
+      ).toEqual(
+        expect.arrayContaining([
+          [currentBoot, "linux:current 123"],
+          [unknownBoot, null],
+        ]),
+      );
+      expect(hosts).toHaveLength(2);
+    },
+  );
+
+  it("removes dead and recycled entries while keeping live and indeterminate ones", async () => {
+    const f = bootstrapFixture();
+    const probe = new FakeProbe();
+    const dead = 900_000_001;
+    const recycled = 900_000_002;
+    const live = 900_000_003;
+    const unknown = 900_000_004;
+    probe.verdicts.set(dead, "dead");
+    probe.verdicts.set(recycled, "alive-different");
+    probe.verdicts.set(live, "alive-same");
+    probe.verdicts.set(unknown, "indeterminate");
+    const ids = [
+      write(f, dead, "linux:boot 123"),
+      write(f, recycled, "linux:boot 123"),
+      write(f, live, "linux:boot 123"),
+      write(f, unknown, null),
+    ];
+
+    await sweep(f.bootstrapDir, probe);
+
+    expect(ids.map((id) => existsSync(entryPath(f, id)))).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  it("leaves mismatched filenames and malformed entries in place", async () => {
+    const f = bootstrapFixture();
+    const probe = new FakeProbe();
+    const id = write(f, 900_000_011, "linux:boot 123");
+    const mismatchPath = entryPath(f, randomUUID());
+    renameSync(entryPath(f, id), mismatchPath);
+    probe.verdicts.set(900_000_011, "dead");
+    const malformedId = randomUUID();
+    writeFileSync(entryPath(f, malformedId), "not json", { mode: 0o600 });
+
+    await sweep(f.bootstrapDir, probe);
+
+    expect(existsSync(mismatchPath)).toBe(true);
+    expect(existsSync(entryPath(f, malformedId))).toBe(true);
+  });
+
+  it("removes only old valid dead atomic-write temps", async () => {
+    const f = bootstrapFixture();
+    const probe = new FakeProbe();
+    const oldDeadPid = 900_000_021;
+    const recentPid = 900_000_022;
+    const livePid = 900_000_023;
+    probe.verdicts.set(oldDeadPid, "dead");
+    probe.verdicts.set(recentPid, "dead");
+    probe.verdicts.set(livePid, "alive-same");
+    const temp = (pid: number): string => {
+      const path = entryPath(f, write(f, pid, "linux:boot 123"));
+      const tmp = path + "." + randomUUID() + ".tmp";
+      renameSync(path, tmp);
+      return tmp;
+    };
+    const oldPath = temp(oldDeadPid);
+    const recentPath = temp(recentPid);
+    const livePath = temp(livePid);
+    const emptyPath = temp(oldDeadPid);
+    writeFileSync(emptyPath, "");
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1_000);
+    for (const path of [oldPath, livePath, emptyPath])
+      utimesSync(path, old, old);
+
+    await sweep(f.bootstrapDir, probe);
+
+    expect(existsSync(oldPath)).toBe(false);
+    expect([recentPath, livePath, emptyPath].map(existsSync)).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it("keeps a replacement entry created while the original is being probed", async () => {
+    const f = bootstrapFixture();
+    const probe = new FakeProbe();
+    const entryId = write(f, 900_000_031, "linux:boot 123");
+    probe.verdict = (pid) => {
+      if (pid === 900_000_031) {
+        const path = entryPath(f, entryId);
+        const replacement = path + "." + randomUUID() + ".tmp";
+        writeFileSync(
+          replacement,
+          JSON.stringify({
+            ...readEntry(path),
+            pid: 900_000_032,
+            startIdentity: "linux:boot 456",
+          }),
+          { mode: 0o600 },
+        );
+        renameSync(replacement, path);
+        return Promise.resolve("dead");
+      }
+      return Promise.resolve("alive-same");
+    };
+    await sweep(f.bootstrapDir, probe);
+    expect(existsSync(entryPath(f, entryId))).toBe(true);
+  });
+
+  it("allows concurrent cleaners and continues after one entry probe fails", async () => {
+    const f = bootstrapFixture();
+    const failedPid = 900_000_041;
+    const deadPid = 900_000_042;
+    const probe = new FakeProbe();
+    const failedId = write(f, failedPid, "linux:boot 123");
+    const deadId = write(f, deadPid, "linux:boot 123");
+    probe.verdict = async (pid) => {
+      if (pid === failedPid) throw new Error("probe unavailable");
+      return "dead";
+    };
+
+    await Promise.all([
+      sweep(f.bootstrapDir, probe),
+      sweep(f.bootstrapDir, probe),
+    ]);
+
+    expect(existsSync(entryPath(f, failedId))).toBe(true);
+    expect(existsSync(entryPath(f, deadId))).toBe(false);
+  });
+});
+
+describe("Windows admission cleanup ownership", () => {
+  it("reaps only entries whose ACL owner matches the current user", async () => {
+    const f = bootstrapFixture();
+    const probe = new FakeProbe();
+    const removableId = writeEntry(f, {
+      pid: 900_000_051,
+      startIdentity: "linux:boot 123",
+      handshake: currentComponentHandshake("cli", "1.0.0"),
+    });
+    const foreignId = writeEntry(f, {
+      pid: 900_000_052,
+      startIdentity: "linux:boot 123",
+      handshake: currentComponentHandshake("cli", "1.0.0"),
+    });
+    probe.verdicts.set(900_000_051, "dead");
+    probe.verdicts.set(900_000_052, "dead");
+    const target = await import("../data-root-target");
+    const currentUserSid = "S-1-5-21-1111-2222-3333-1001";
+    const run = vi
+      .spyOn(target, "runWindowsPowerShell")
+      .mockImplementation(async (_script, path) =>
+        JSON.stringify({
+          currentUserSid,
+          ownerSid:
+            path === entryPath(f, foreignId)
+              ? "S-1-5-21-1111-2222-3333-1002"
+              : currentUserSid,
+          protectedFromInheritance: true,
+          rules: [],
+          childProbes: [],
+        }),
+      );
+    try {
+      const { reapStaleAdmissions: reap } =
+        await import("../data-migration-admission-entries");
+      await reap({
+        bootstrapDir: f.bootstrapDir,
+        platform: "win32",
+        probe,
+        ownEntryId: randomUUID(),
+        ownStartIdentity: await probe.ownStartIdentity(),
+      });
+    } finally {
+      run.mockRestore();
+    }
+    expect(existsSync(entryPath(f, removableId))).toBe(false);
+    expect(existsSync(entryPath(f, foreignId))).toBe(true);
   });
 });

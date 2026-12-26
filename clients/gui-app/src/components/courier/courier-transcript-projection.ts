@@ -1,5 +1,6 @@
 import {
   isRecoveryReply,
+  isReplyBubble,
   isReplySend,
 } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { replaceEqualDeep } from "@tanstack/react-query";
@@ -10,6 +11,7 @@ import { focusedSandboxCard } from "@traycer/protocol/persistence/chat-transcrip
 import {
   isSendToPerson,
   personMessageOf,
+  type PersonMessage,
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
@@ -28,7 +30,9 @@ import type {
   ToolCallQuotedPersonMessage,
   ToolCallSkillChange,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
+import { pastEventsOf } from "@/components/chat/segments/past-events";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { agentSkillChange } from "@/components/chat/segments/worker-skills";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
@@ -48,12 +52,27 @@ import {
   markCourierDocuments,
   withDocumentChanges,
 } from "@/components/courier/courier-documents";
+import {
+  courierConnectorLineOf,
+  drawnConnectorLine,
+  markCourierConnectorLine,
+  type DrawnConnectorLine,
+} from "@/components/courier/courier-connector-lines";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
+import {
+  courierPlaceOf,
+  drawnPlaceLine,
+  markCourierPlace,
+} from "@/components/courier/courier-places";
 import {
   courierSkillChangesOf,
   joinedSkillChanges,
   markCourierSkillChanges,
 } from "@/components/courier/courier-skills";
+import {
+  stampedEvent,
+  unpostedOutsideTexts,
+} from "@/components/courier/outside-events";
 import type {
   ApprovalSegment,
   ArtifactOperationSegment,
@@ -91,6 +110,13 @@ export interface CourierTranscriptInput {
  *   requests (the message Traycer delivered each answer in);
  * - each send the agent or one of its subagents addressed to the person that
  *   finished cleanly, as a text segment under the send's own segment id;
+ * - each message the agent or one of its subagents posted into a service
+ *   outside, whatever became of it, as a text segment under the call's own id
+ *   carrying its stamp;
+ * - its last words on a message from outside it is done with and posted
+ *   nothing for, which nobody there got (`unpostedOutsideTexts`);
+ * - each place outside the agent gave to a worker or a thread, as a quiet line
+ *   (`courierPlaceOf`);
  * - each send the agent made to a bot or a thread of the task that went out
  *   or is known not to have arrived, as a copy of its segment marked with the
  *   chat its line names (`courierExchangeOf`) and whether it arrived, timed
@@ -115,6 +141,13 @@ export interface CourierTranscriptInput {
  *   segment (a copy, timed by that change, marked with every change:
  *   `courierSkillChangesOf`); across turns, and what draws nothing, as the
  *   documents line;
+ * - a call the host stamped with a line about one of the bot's services (a
+ *   change it made without asking, what it listens to, who gets its events),
+ *   as that line (a copy of its segment marked with it:
+ *   `courierConnectorLineOf`), one each; a change that asked first draws its
+ *   line in the question's card, and the last two stand under the message that
+ *   tells of them ({@link triggerLinesUnderMessages}), or that was saved with
+ *   one ({@link lineOnMessage});
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
@@ -132,6 +165,7 @@ export interface CourierTranscriptInput {
  *   lifted from subagents, with the live cards' original identities;
  * - connector and trigger proposals, including settled ones and those under
  *   a subagent, as requests at their original position;
+ * - a call that lists past events for the person, those under a subagent too;
  * - a call that answered a dashboard request with a preview, for the card with
  *   its Keep and Discard, those under a subagent too;
  * - a tool call stamped with a request (a question raised for the person),
@@ -142,7 +176,7 @@ export interface CourierTranscriptInput {
  * notice of its own: the bot's empty start is drawn in its place, and the
  * error stays in the Detailed view. A warning that a command ran unchecked is kept.
  *
- * Dropped: everything else, including plain text with no external reply stamp,
+ * Dropped: everything else, including the rest of the agent's plain text,
  * reasoning, subagent cards, every other tool call, a question or an approval
  * still open (the lower surface draws those), an approval still with the
  * judge, and messages workers and Traycer sent this chat. An assistant row left with
@@ -163,15 +197,19 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
 ) => {
   const { exchangePeers } = input;
   const judging = input.judgingApprovalIds;
+  const unpostedTexts = unpostedOutsideTexts(input.messages);
   const projectedRows = projectedRowsFor(exchangePeers);
   const projected: ChatMessage[] = [];
   let inGreetingTurn = false;
   for (const row of input.messages) {
     if (row.role === "user") inGreetingTurn = isBotGreetingRow(row);
-    const decisionKey = rowDecisionKey(row, judging);
+    const decisionKey = rowDecisionKey(row, judging, unpostedTexts);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
-      entry = { row: projectRow(row, { judging, exchangePeers }), decisionKey };
+      entry = {
+        row: projectRow(row, { judging, exchangePeers, unpostedTexts }),
+        decisionKey,
+      };
       projectedRows.set(row, entry);
     }
     if (entry.row === null) continue;
@@ -806,12 +844,14 @@ export function withoutRowsLeftOut(
 interface RowDecision {
   readonly judging: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
+  readonly unpostedTexts: ReadonlySet<string>;
 }
 
 /**
  * Rendered rows are immutable and an unchanged row keeps its identity across
  * renders. A row's projection reads that row, which of its approvals the
- * judge holds, and the chats its sends' lines name, so it is decided once
+ * judge holds, which of its texts an outside message was left with, and the
+ * chats its sends' lines name, so it is decided once
  * per row, decision and set of chats: each set of chats has its cache, kept
  * while that set is, so a reader with none (a thread's reply count) and the
  * list never evict each other's rows. A streamed token then re-projects only
@@ -841,10 +881,17 @@ function projectedRowsFor(
 function rowDecisionKey(
   row: ChatMessage,
   judging: ReadonlySet<string>,
+  unpostedTexts: ReadonlySet<string>,
 ): string {
-  if (judging.size === 0 || row.role !== "assistant") return "";
+  if (judging.size + unpostedTexts.size === 0 || row.role !== "assistant") {
+    return "";
+  }
   const held = row.segments
-    .filter((segment) => segment.kind === "approval" && judging.has(segment.id))
+    .filter(
+      ({ kind, id }) =>
+        (kind === "approval" && judging.has(id)) ||
+        (kind === "text" && unpostedTexts.has(id)),
+    )
     .map((segment) => segment.id);
   return held.length === 0 ? "" : JSON.stringify(held);
 }
@@ -929,11 +976,13 @@ function projectRow(
         );
   }
   if (row.role === "system") return isUnsettledSetupLine(row) ? row : null;
-  const segments = joinedExchangeLines(
-    skillLines(
-      documentLines(
-        row.segments.flatMap((segment) =>
-          projectSegment(segment, row, decision.exchangePeers),
+  const segments = triggerLinesUnderMessages(
+    joinedExchangeLines(
+      skillLines(
+        documentLines(
+          row.segments.flatMap((segment) =>
+            projectSegment(segment, row, decision),
+          ),
         ),
       ),
     ),
@@ -974,7 +1023,7 @@ function isUnsettledSetupLine(row: ChatMessage): boolean {
  * open the bot is waiting, not typing, so its turn is drawn as not running.
  * An approval the judge still holds is the bot's own wait.
  */
-function waitsOnPerson(
+export function waitsOnPerson(
   segment: MessageSegment,
   judging: ReadonlySet<string>,
 ): boolean {
@@ -1083,17 +1132,17 @@ function skillLines(
 function projectSegment(
   segment: MessageSegment,
   row: ChatMessage,
-  exchangePeers: CourierExchangePeers,
+  decision: RowDecision,
 ): ReadonlyArray<MessageSegment> {
   switch (segment.kind) {
     case "tool":
-      return projectToolSegment(segment, exchangePeers);
+      return projectToolSegment(segment, decision.exchangePeers);
     case "artifact_operation":
       return [segment];
     case "subagent":
       return nestedKeptCalls(segment.children, segment.id);
     case "text":
-      return projectStampedRecoveryText(segment);
+      return projectText(segment, decision.unpostedTexts);
     case "interview":
       return isSettledQuestion(segment) ? [segment] : [];
     case "approval":
@@ -1109,6 +1158,42 @@ function projectSegment(
     default:
       return [];
   }
+}
+
+/**
+ * A line about what the bot listens to stands under the message that tells of
+ * it, the next one the turn sends the person: the bot sets a trigger first and
+ * writes after it. With no such message it stays where its call is. A line
+ * saved on a message is under it already.
+ */
+function triggerLinesUnderMessages(
+  segments: ReadonlyArray<MessageSegment>,
+): ReadonlyArray<MessageSegment> {
+  const lastMessage = segments.findLastIndex(({ kind }) => kind === "text");
+  if (!segments.slice(0, Math.max(lastMessage, 0)).some(waitsForMessage)) {
+    return segments;
+  }
+  const placed: MessageSegment[] = [];
+  let waiting: MessageSegment[] = [];
+  segments.forEach((segment, index) => {
+    if (index < lastMessage && waitsForMessage(segment)) {
+      waiting.push(segment);
+      return;
+    }
+    placed.push(segment);
+    if (segment.kind === "text") {
+      placed.push(...waiting);
+      waiting = [];
+    }
+  });
+  return placed;
+}
+
+/** A line about a trigger that is not saved on a message. */
+function waitsForMessage(segment: MessageSegment): boolean {
+  if (linesOnMessages.has(segment)) return false;
+  const kind = courierConnectorLineOf(segment)?.kind;
+  return kind === "watching" || kind === "receiver";
 }
 
 /**
@@ -1128,13 +1213,17 @@ function isDecidedApproval(segment: ApprovalSegment): boolean {
 }
 
 /**
- * The agent's own prose stays out of Courier. A recovery stamp stays, at the
- * block's own time, so a later status does not move the bubble.
+ * The agent's own prose stays out of Courier, but for a recovery stamp and the
+ * words an outside message was left with. Each stands at the block's own time,
+ * so a later status does not move the bubble.
  */
-function projectStampedRecoveryText(
+function projectText(
   segment: TextSegment,
+  unpostedTexts: ReadonlySet<string>,
 ): ReadonlyArray<MessageSegment> {
-  if (!isRecoveryReply(segment)) return [];
+  if (!isRecoveryReply(segment) && !unpostedTexts.has(segment.id)) {
+    return [];
+  }
   return segment.sentAt === undefined
     ? [segment]
     : [timed(segment, segment.sentAt)];
@@ -1182,34 +1271,78 @@ function projectToolSegment(
       : [];
   }
   const message = personMessageOf(segment);
-  if (message !== null) {
-    return isReplySend(message, false)
-      ? [
-          quoting(
-            timed(
-              {
-                id: segment.id,
-                kind: "text",
-                markdown: message.text,
-                isStreaming: false,
-                ...(message.externalReply === undefined
-                  ? {}
-                  : { externalReply: message.externalReply }),
-                ...(message.nextSteps === undefined
-                  ? {}
-                  : { nextSteps: message.nextSteps }),
-              },
-              segment.startedAt,
-            ),
-            message.quote,
-          ),
-        ]
-      : [];
+  if (message !== null) return projectPersonSend(segment, message);
+  const line = stampedLine(segment);
+  if (line !== null) return [line];
+  return outsideCall(segment) ?? projectToolCard(segment, false);
+}
+
+/**
+ * A message to the person that reached them, as its bubble, with the line the
+ * call carries itself under it.
+ */
+function projectPersonSend(
+  segment: ToolSegment,
+  message: PersonMessage,
+): ReadonlyArray<MessageSegment> {
+  if (!isReplySend(message, false)) return [];
+  const sent = answering(
+    quoting(
+      timed(
+        {
+          id: segment.id,
+          kind: "text",
+          markdown: message.text,
+          isStreaming: false,
+          ...(message.externalReply === undefined
+            ? {}
+            : { externalReply: message.externalReply }),
+          ...(message.nextSteps === undefined
+            ? {}
+            : { nextSteps: message.nextSteps }),
+        },
+        segment.startedAt,
+      ),
+      message.quote,
+    ),
+    segment,
+  );
+  personSends.add(sent);
+  const line = drawnConnectorLine(segment.connectorLine);
+  return line === null ? [sent] : [sent, lineOnMessage(segment, line)];
+}
+
+/** What a call that posted into a service, or gave a place there away, draws; `null` for any other. */
+function outsideCall(
+  segment: ToolSegment,
+): ReadonlyArray<MessageSegment> | null {
+  if (segment.connectorPost !== undefined) {
+    return [postedText(segment, segment.connectorPost)];
   }
-  if (segment.skillChange !== undefined) {
-    return [skillLine(segment, segment.skillChange)];
-  }
-  return projectToolCard(segment, false);
+  const place = drawnPlaceLine(segment.connectorLine);
+  return place === null
+    ? null
+    : [timed(markCourierPlace({ ...segment }, place), segment.startedAt)];
+}
+
+/** A message the bot posted, as the text a person reads there, at its call's start. */
+function postedText(
+  segment: ToolSegment,
+  connectorPost: ConnectorPostStamp,
+): TextSegment {
+  return answering(
+    timed(
+      {
+        id: segment.id,
+        kind: "text",
+        markdown: connectorPost.text ?? "",
+        isStreaming: false,
+        connectorPost,
+      },
+      segment.startedAt,
+    ),
+    segment,
+  );
 }
 
 function projectToolCard(
@@ -1221,8 +1354,10 @@ function projectToolCard(
   if (
     unclaimed &&
     (segment.deferredTriggerProposal !== undefined ||
+      segment.webhook !== undefined ||
       segment.triggerProposal !== undefined ||
       segment.connectorProposal !== undefined ||
+      pastEventsOf(segment) !== null ||
       dashboardPreviewCall(segment) !== null)
   ) {
     return [timed(segment, segment.startedAt)];
@@ -1233,6 +1368,15 @@ function projectToolCard(
   )
     return [];
   return [nested ? segment : timed(segment, segment.startedAt)];
+}
+
+/** The line a call draws for what the host stamped it changed, or `null`. */
+function stampedLine(segment: ToolSegment): ToolSegment | null {
+  if (segment.skillChange !== undefined) {
+    return skillLine(segment, segment.skillChange);
+  }
+  const line = drawnConnectorLine(segment.connectorLine);
+  return line === null ? null : connectorLine(segment, line);
 }
 
 /**
@@ -1249,6 +1393,42 @@ function skillLine(
     ]),
     segment.startedAt,
   );
+}
+
+/** A copy of a call's segment, marked to draw as its line, at its start. */
+function connectorLine(
+  segment: ToolSegment,
+  line: DrawnConnectorLine,
+): ToolSegment {
+  return timed(
+    markCourierConnectorLine({ ...segment }, line),
+    segment.startedAt,
+  );
+}
+
+/** The lines a message to the person carries itself. */
+const linesOnMessages = new WeakSet<MessageSegment>();
+
+/**
+ * The line saved on a message to the person, as a segment of its own under
+ * that message. What the message shows or answers is the message's alone.
+ */
+function lineOnMessage(
+  segment: ToolSegment,
+  line: DrawnConnectorLine,
+): ToolSegment {
+  const onMessage = connectorLine(
+    {
+      ...segment,
+      id: `${segment.id}:line`,
+      agentMessageSend: null,
+      externalReply: undefined,
+      answersEvent: undefined,
+    },
+    line,
+  );
+  linesOnMessages.add(onMessage);
+  return onMessage;
 }
 
 /**
@@ -1383,6 +1563,44 @@ function quoting<T extends MessageSegment>(
   return segment;
 }
 
+/** The outside message the call of each projected text answers, where it names one. */
+const answeredEvents = new WeakMap<MessageSegment, string>();
+
+/** The id of the outside message a segment answers, or `null` when it names none. */
+export function courierAnsweredEvent(segment: MessageSegment): string | null {
+  return answeredEvents.get(segment) ?? stampedEvent(segment);
+}
+
+function answering<T extends MessageSegment>(segment: T, call: ToolSegment): T {
+  const event = stampedEvent(call);
+  if (event !== null) answeredEvents.set(segment, event);
+  return segment;
+}
+
+/** The projected texts the bot sent to the person, in Traycer. */
+const personSends = new WeakSet<MessageSegment>();
+
+/**
+ * Whether the bot sent this text to the person, unlike a post into a service
+ * and its own words nobody outside got.
+ */
+export function isCourierPersonSend(segment: MessageSegment): boolean {
+  return personSends.has(segment);
+}
+
+/**
+ * A reply to the person uses its send time even when the displayed clock
+ * has moved on. Posts and unsent words are visible but carry no unread mark.
+ */
+export function courierReplyTime(
+  segment: MessageSegment,
+  row: ChatMessage,
+): number | null {
+  if (segment.kind !== "text" || !isReplyBubble(segment)) return null;
+  if (!isCourierPersonSend(segment) && !isRecoveryReply(segment)) return null;
+  return courierSegmentTime(segment) ?? courierRowTime(row);
+}
+
 function sameData<T>(a: T, b: T): boolean {
   return a === b || replaceEqualDeep(a, b) === a;
 }
@@ -1392,11 +1610,15 @@ const KEPT_BESIDE_SEGMENT: ReadonlyArray<(segment: MessageSegment) => unknown> =
   [
     courierSegmentTime,
     courierSegmentQuote,
+    courierAnsweredEvent,
+    isCourierPersonSend,
     courierLiftedSendCard,
     courierLineOpensRun,
     courierExchangeOf,
     courierDocumentsOf,
     courierSkillChangesOf,
+    courierConnectorLineOf,
+    courierPlaceOf,
   ];
 
 /**
@@ -1416,7 +1638,7 @@ export function sameProjectedSegment(
 }
 
 /**
- * For each send to the person a subagent made, the id of the turn's own
+ * For each send to the person or post outside a subagent made, the id of the turn's own
  * subagent card it was lifted out of: the card the full transcript draws it
  * in, the outermost one when subagents nest.
  */
@@ -1432,8 +1654,9 @@ export function courierLiftedSendCard(segment: MessageSegment): string | null {
 
 /**
  * A subagent's artifact calls, proposals, dashboard previews, sandbox cards,
- * skill cards and clean sends to the person, at any depth, in block order, each send as
- * the text the person reads.
+ * skill cards, lines about a service, clean sends to the person and posts into
+ * a service, at any depth, in block order, each message as the text the person
+ * reads.
  * The subagent's card is dropped; these are the only part of it the person
  * sees. `cardId` is the turn's own subagent card they all sit under.
  */
@@ -1451,8 +1674,14 @@ function nestedKeptCalls(
       for (const send of sends) liftedSendCards.set(send, cardId);
       return sends;
     }
-    if (child.skillChange !== undefined) {
-      return [skillLine(child, child.skillChange)];
+    const line = stampedLine(child);
+    if (line !== null) return [line];
+    if (child.request === undefined) {
+      const outside = outsideCall(child);
+      if (outside !== null) {
+        for (const post of outside) liftedSendCards.set(post, cardId);
+        return outside;
+      }
     }
     return projectToolCard(child, true);
   });
