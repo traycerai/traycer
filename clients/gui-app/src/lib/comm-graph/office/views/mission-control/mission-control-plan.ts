@@ -13,7 +13,11 @@ import {
 } from "@/lib/comm-graph/office/office-layout";
 import { OFFICE_TILE } from "@/lib/comm-graph/office/office-types";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
-import type { OfficePlanInput } from "@/lib/comm-graph/office/views/office-view";
+import { withOfficeLettering } from "@/lib/comm-graph/office/office-room-plates";
+import type {
+  OfficeFacts,
+  OfficePlanInput,
+} from "@/lib/comm-graph/office/views/office-view";
 import type {
   OfficeAgentInput,
   OfficeAmenity,
@@ -754,12 +758,15 @@ function copyPreviousEmptyHosts(
   }
 }
 
+/** Keeps free the console each team that is here has beside it for its next member. */
 function restoreTeamReserves(
   previous: MissionControlFrozen,
+  partition: OfficePopulation,
   fills: SlotFill[],
 ): Map<string, number> {
   const reserveByTeam = new Map<string, number>();
   for (const entry of previous.teamReserveSeatIds) {
+    if (partition.teamOf(entry.teamId) === null) continue;
     const index = consoleIndexFromSeatId(entry.seatId);
     if (index === null || index >= fills.length) continue;
     reserveByTeam.set(entry.teamId, index);
@@ -1097,7 +1104,7 @@ function packFromPrevious(
   const fills = emptyFills(slots.length);
   const takenAgents = pinConsoles(input, hqId, fills);
   const arrivals = collectArrivals(input, takenAgents);
-  const reserveByTeam = restoreTeamReserves(previous, fills);
+  const reserveByTeam = restoreTeamReserves(previous, input.partition, fills);
   copyPreviousEmptyHosts(input.previous, fills);
   const established = establishedTeamIds(input, previous);
   seatArrivals({
@@ -1663,11 +1670,11 @@ function tierRunAt(packing: Packing, index: number, teamId: string): TierRun {
 
 function buildSigns(
   packing: Packing,
-  input: OfficePlanInput,
+  facts: OfficeFacts,
   byId: ReadonlyMap<string, OfficeAgentInput>,
 ): ReadonlyArray<OfficeSign> {
   const signs: OfficeSign[] = [];
-  const agentIds = input.agents.map((agent) => agent.id);
+  const agentIds = facts.agents.map((agent) => agent.id);
   const hq = packing.hqId === null ? null : byId.get(packing.hqId);
   signs.push({
     kind: "hq-board",
@@ -1677,16 +1684,6 @@ function buildSigns(
     ownerAgentId: packing.hqId,
     hostId: hq === undefined || hq === null ? null : hq.hostId,
     agentIds,
-    civicRoomId: null,
-  });
-  signs.push({
-    kind: "area",
-    tile: { col: packing.loungeOriginCol, row: 0 },
-    widthTiles: ROOM_SIGN_WIDTH_TILES,
-    text: "Lounge",
-    ownerAgentId: null,
-    hostId: null,
-    agentIds: [],
     civicRoomId: null,
   });
   // A PLATE IS ITS OWN ARC SEGMENT WIDE, and hangs over it rather than beside
@@ -1747,7 +1744,6 @@ function podBoundsOf(tiles: ReadonlyArray<OfficeTilePos>): OfficeTileRect {
 
 function flushTeamRun(request: {
   readonly packing: Packing;
-  readonly byId: ReadonlyMap<string, OfficeAgentInput>;
   readonly teamId: string;
   readonly start: number;
   readonly end: number;
@@ -1762,10 +1758,8 @@ function flushTeamRun(request: {
     tiles.push(slot.deskTile, slot.chairTile);
   }
   const bounds = podBoundsOf(tiles);
-  const lead = request.byId.get(request.teamId);
   request.pods.push({
     leadAgentId: request.teamId,
-    name: lead === undefined ? request.teamId : lead.name,
     depth: 1,
     bounds,
     plateTile: { col: bounds.col - 1, row: bounds.row + 1 },
@@ -1787,10 +1781,7 @@ function teamTintOf(
   return tint;
 }
 
-function teamPods(
-  packing: Packing,
-  byId: ReadonlyMap<string, OfficeAgentInput>,
-): OfficeRoom["pods"] {
+function teamPods(packing: Packing): OfficeRoom["pods"] {
   const pods: OfficeRoom["pods"][number][] = [];
   const tintFor = new Map<string, "cool" | "warm">();
   const tintIndex = { value: 0 };
@@ -1807,7 +1798,6 @@ function teamPods(
       const tint = teamTintOf(tintFor, runTeam, tintIndex);
       flushTeamRun({
         packing,
-        byId,
         teamId: runTeam,
         start: runStart,
         end: i,
@@ -2336,12 +2326,20 @@ export function planMissionControl(input: OfficePlanInput): OfficeLayout {
     ...consoles,
     ...civic.seats.map((seat) => [seat.seatId, seat] as const),
   ]);
-  const signs = [...buildSigns(packing, input, byId), ...civic.signs];
+  const loungeSign: OfficeSign = {
+    kind: "area",
+    tile: { col: packing.loungeOriginCol, row: 0 },
+    widthTiles: ROOM_SIGN_WIDTH_TILES,
+    text: "Lounge",
+    ownerAgentId: null,
+    hostId: null,
+    agentIds: [],
+    civicRoomId: null,
+  };
   const visitTile = visitTileOf(packing, walkable);
-  const hq = packing.hqId === null ? null : byId.get(packing.hqId);
   const room: OfficeRoom = {
     rootAgentId: ROOM_ID,
-    name: hq === undefined || hq === null ? "Mission control" : hq.name,
+    name: "",
     bounds: {
       col: 0,
       row: 0,
@@ -2350,10 +2348,9 @@ export function planMissionControl(input: OfficePlanInput): OfficeLayout {
     },
     doorTile,
     signTile: { col: packing.boardOriginCol, row: 0 },
-    pods: teamPods(packing, byId),
+    pods: [],
     visitTile,
   };
-  const pods = room.pods;
   const areaSigns: ReadonlyArray<OfficeAreaSign> = [
     { name: "Lounge", signTile: { col: packing.loungeOriginCol, row: 0 } },
   ];
@@ -2390,16 +2387,16 @@ export function planMissionControl(input: OfficePlanInput): OfficeLayout {
     teamReserveSeatIds: packing.teamReserves,
     hostBands,
     bandByTile: bandByTileOf(hostBands),
-    podByTile: podByTileOf(pods),
+    podByTile: {},
     reserveLabelSeatIds: reserveLabelSeatIdsOf(packing),
   };
-  return {
+  const layout: OfficeLayout = {
     view: VIEW_ID,
     cols: packing.cols,
     rows: packing.rows,
     desks,
     seats,
-    signs,
+    signs: [loungeSign, ...civic.signs],
     rooms: [room],
     floors: [floor],
     doorTile,
@@ -2410,6 +2407,62 @@ export function planMissionControl(input: OfficePlanInput): OfficeLayout {
     shiftFromPrevious: null,
     stable: true,
   };
+  return redressMissionControl(layout, input);
+}
+
+/** Whether the podium is now somebody else's than whoever stands on it. */
+export function missionControlOwesPlan(
+  layout: OfficeLayout,
+  facts: OfficeFacts,
+): boolean {
+  const hqId = podiumAgentId(facts.partition, agentsById(facts.agents));
+  return hqId !== null && layout.desks.get(hqId)?.seatId !== podiumSeatId();
+}
+
+/**
+ * The same hall with every team's band, plate and spare console where its
+ * people sit now.
+ */
+export function redressMissionControl(
+  layout: OfficeLayout,
+  facts: OfficeFacts,
+): OfficeLayout {
+  const frozen = frozenOf(layout);
+  if (frozen === null) return layout;
+  const { partition } = facts;
+  const slots = buildSlots(frozen.tierSeatCounts, frozen.centerCol);
+  const fills = emptyFills(slots.length);
+  for (const { agentId, seatId } of layout.desks.values()) {
+    const index = consoleIndexFromSeatId(seatId);
+    const member = partition.members.get(agentId);
+    if (index === null || member === undefined) continue;
+    const { hostId, teamId } = member;
+    fills[index] = { agentId, teamId, hostId, reserveForTeamId: null };
+  }
+  restoreTeamReserves(frozen, partition, fills);
+  const byId = agentsById(facts.agents);
+  const hqId = podiumAgentId(partition, byId);
+  const packing = finishPacking({
+    tierCounts: frozen.tierSeatCounts,
+    centerCol: frozen.centerCol,
+    cols: layout.cols,
+    rows: layout.rows,
+    slots,
+    fills,
+    hqId,
+  });
+  const pods = teamPods(packing);
+  const name = hqId === null ? undefined : byId.get(hqId)?.name;
+  const lettered = withOfficeLettering(layout, {
+    rooms: layout.rooms.map((room) => ({
+      ...room,
+      name: name ?? "Mission control",
+      pods,
+    })),
+    signs: buildSigns(packing, facts, byId),
+  });
+  if (lettered === layout) return layout;
+  return { ...lettered, frozen: { ...frozen, podByTile: podByTileOf(pods) } };
 }
 
 export function measureMissionControl(input: OfficePlanInput): OfficeSize {

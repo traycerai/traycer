@@ -301,8 +301,6 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
             epicAgents={agents}
             placedEvents={[]}
             asOfEvents={[]}
-            asOfMs={null}
-            cursorIndex={null}
             agentIds={new Set(agents.map((entry) => entry.id))}
             events={[]}
             hosts={[]}

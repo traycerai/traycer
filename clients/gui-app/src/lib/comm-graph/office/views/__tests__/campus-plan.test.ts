@@ -356,6 +356,7 @@ function sceneInputFor(
   const visibleAgentIds = new Set(agents.map((agent) => agent.id));
   return {
     agents,
+    recordedAgents: agents,
     visibleAgentIds,
     statusById,
     partition: partitionOfficePopulation({
@@ -369,7 +370,6 @@ function sceneInputFor(
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
-    cursorIndex: null,
     clockMs: 0,
     // Idle wandering is a LIVE, PAUSED-PLAYBACK behaviour: `errandMustEnd`
     // and `updateErrandStarts` both refuse to run one while `playing` is
@@ -1385,7 +1385,9 @@ describe("planCampus", () => {
     const bruteRooms = new Set(
       layout.rooms.filter((room) => isoRectsOverlap(room.bounds, window)),
     );
-    expect(new Set(rooms)).toEqual(bruteRooms);
+    expect(new Set(rooms.map((room) => room.rootAgentId))).toEqual(
+      new Set([...bruteRooms].map((room) => room.rootAgentId)),
+    );
     // Measured: 9 of the 32 rooms overlap this window - 12 before the
     // courtyard's bench row became the waiting room and took sixteen tiles
     // instead of two, which pushes three cabins out of a window anchored at the

@@ -19,7 +19,16 @@
  *   agent set: the Floor re-packs from scratch every time, which is exactly
  *   what `stable: false` says about it.
  */
-import { layoutOffice } from "@/lib/comm-graph/office/office-layout";
-import type { OfficePlanFn } from "@/lib/comm-graph/office/views/office-view";
+import {
+  layoutOffice,
+  letterOfficeFloor,
+} from "@/lib/comm-graph/office/office-layout";
+import type {
+  OfficePlanFn,
+  OfficeView,
+} from "@/lib/comm-graph/office/views/office-view";
 
 export const planFloor: OfficePlanFn = (input) => layoutOffice(input.agents);
+
+export const redressFloor: OfficeView["redress"] = (layout, facts) =>
+  letterOfficeFloor(layout, facts.agents);

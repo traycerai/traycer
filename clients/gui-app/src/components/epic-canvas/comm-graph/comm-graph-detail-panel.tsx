@@ -24,8 +24,9 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphCursorForEvent,
   commGraphEventKey,
-  commGraphRowIndex,
+  commGraphUpperBoundIndex,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
@@ -104,50 +105,42 @@ function newestKey(events: ReadonlyArray<CommGraphEvent>): string | null {
   return newest === undefined ? null : commGraphEventKey(newest);
 }
 
-/**
- * Where the row at `index` of `held` stands in `next`, or -1 once it has left.
- * A play step only adds newer rows, so most are where they were.
- */
-function indexNow(
-  held: ReadonlyArray<CommGraphEvent>,
-  next: ReadonlyArray<CommGraphEvent>,
-  index: number,
+/** Where `event` stands in `events`, or -1 once it has left them. */
+function rowIndex(
+  events: ReadonlyArray<CommGraphEvent>,
+  event: CommGraphEvent,
 ): number {
-  const row = held[index];
-  const there = next.at(index);
-  return there !== undefined &&
-    commGraphEventKey(there) === commGraphEventKey(row)
+  const index =
+    commGraphUpperBoundIndex(events, commGraphCursorForEvent(event)) - 1;
+  if (index < 0) return -1;
+  return commGraphEventKey(events[index]) === commGraphEventKey(event)
     ? index
-    : commGraphRowIndex(next, row);
+    : -1;
 }
 
 /**
  * The drawn rows as they stand in the changed `events`: from the first one
- * left to the last. With none left, the place after the row that came before
- * them.
+ * left to the last. With none left, the place in the order where they were.
  */
 function drawnRowsLeft(
   held: DrawnRows,
   events: ReadonlyArray<CommGraphEvent>,
 ): { readonly start: number; readonly end: number } {
-  const last = held.end - 1;
-  let first = held.start;
-  while (first <= last && indexNow(held.events, events, first) === -1) {
-    first += 1;
-  }
-  if (first <= last) {
-    let newest = last;
-    while (indexNow(held.events, events, newest) === -1) newest -= 1;
+  const drawn = held.events.slice(held.start, held.end);
+  const isLeft = (event: CommGraphEvent) => rowIndex(events, event) !== -1;
+  const oldest = drawn.find(isLeft);
+  const newest = drawn.findLast(isLeft);
+  if (oldest !== undefined && newest !== undefined) {
     return {
-      start: indexNow(held.events, events, first),
-      end: indexNow(held.events, events, newest) + 1,
+      start: rowIndex(events, oldest),
+      end: rowIndex(events, newest) + 1,
     };
   }
-  let before = held.start - 1;
-  while (before >= 0 && indexNow(held.events, events, before) === -1) {
-    before -= 1;
-  }
-  const place = before < 0 ? 0 : indexNow(held.events, events, before) + 1;
+  const gone = drawn.at(0);
+  const place =
+    gone === undefined
+      ? 0
+      : commGraphUpperBoundIndex(events, commGraphCursorForEvent(gone));
   return { start: place, end: place };
 }
 

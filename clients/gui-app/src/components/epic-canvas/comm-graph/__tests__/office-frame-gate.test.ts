@@ -402,6 +402,7 @@ function input(
 ): OfficeSceneInput {
   return {
     agents,
+    recordedAgents: agents,
     statusById: statuses,
     partition: partitionOfficePopulation({
       agents,
@@ -415,7 +416,6 @@ function input(
     pulseKey: null,
     stepMs: 0,
     cursorMs: null,
-    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion,

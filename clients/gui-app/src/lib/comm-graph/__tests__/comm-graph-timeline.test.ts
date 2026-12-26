@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  compareCommGraphEvents,
   mergeCommGraphEvents,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
@@ -45,17 +46,6 @@ describe("commGraphEventsAsOfCursor", () => {
       a2a({ id: 2, timestamp: 20 }),
     ];
     expect(commGraphEventsAsOfCursor(events, null)).toBe(events);
-  });
-
-  it("returns the whole array for a cursor on its last row", () => {
-    const events = [
-      a2a({ id: 1, timestamp: 10 }),
-      a2a({ id: 2, timestamp: 20 }),
-    ];
-
-    expect(
-      commGraphEventsAsOfCursor(events, commGraphCursorForEvent(events[1])),
-    ).toBe(events);
   });
 
   it("includes the cursor row and everything before it", () => {
@@ -109,27 +99,17 @@ describe("commGraphEventsAsOfCursor", () => {
     expect(asOf[asOf.length - 1].id).toBe(2);
   });
 
-  it("ends at the cursor's row in the array's order, whatever the rows' times", () => {
+  it("orders the same way the merged array is sorted", () => {
     const events = [
-      a2a({ id: 1, timestamp: 30 }),
-      a2a({ id: 2, timestamp: 10 }),
-      a2a({ id: 3, timestamp: 20 }),
-    ];
+      a2a({ id: 2, timestamp: 20, hostId: "host-b" }),
+      a2a({ id: 9, timestamp: 20, hostId: "host-a" }),
+    ].sort(compareCommGraphEvents);
     const asOf = commGraphEventsAsOfCursor(
       events,
-      commGraphCursorForEvent(events[1]),
+      commGraphCursorForEvent(events[0]),
     );
-    expect(asOf.map((event) => event.id)).toEqual([1, 2]);
-  });
-
-  it("returns every row while the cursor's row is not among them", () => {
-    const events = [
-      a2a({ id: 1, timestamp: 10 }),
-      a2a({ id: 3, timestamp: 30 }),
-    ];
-    const absent = commGraphCursorForEvent(a2a({ id: 2, timestamp: 20 }));
-
-    expect(commGraphEventsAsOfCursor(events, absent)).toBe(events);
+    expect(asOf).toHaveLength(1);
+    expect(asOf[0]).toBe(events[0]);
   });
 });
 
@@ -153,24 +133,17 @@ describe("nextCommGraphTimelineEvent", () => {
     ).toBeNull();
   });
 
-  it("steps in the array's order onto an older row", () => {
+  it("steps over a row that was merged in behind the cursor", () => {
     const events = [
       a2a({ id: 1, timestamp: 10 }),
-      a2a({ id: 2, timestamp: 30 }),
-      a2a({ id: 3, timestamp: 20 }),
+      a2a({ id: 2, timestamp: 20 }),
+      a2a({ id: 3, timestamp: 30 }),
     ];
     const next = nextCommGraphTimelineEvent(
       events,
       commGraphCursorForEvent(events[1]),
     );
     expect(next?.id).toBe(3);
-  });
-
-  it("has no step while the cursor's row is not there", () => {
-    const events = [a2a({ id: 1, timestamp: 10 })];
-    const absent = commGraphCursorForEvent(a2a({ id: 2, timestamp: 5 }));
-
-    expect(nextCommGraphTimelineEvent(events, absent)).toBeNull();
   });
 });
 

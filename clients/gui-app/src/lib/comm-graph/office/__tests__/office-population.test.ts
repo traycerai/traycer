@@ -4,44 +4,13 @@ import {
   type OfficePopulation,
   type OfficePopulationInput,
 } from "@/lib/comm-graph/office/office-population";
+import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { isOfficeHotStatus } from "@/lib/comm-graph/office/office-status";
 import {
   makeTestEpic,
   type OfficeTestEpicShape,
 } from "@/lib/comm-graph/office/office-test-epic";
-import type {
-  OfficeAgentInput,
-  OfficeAppearance,
-} from "@/lib/comm-graph/office/office-types";
-
-const APPEARANCE: OfficeAppearance = {
-  skin: "#e0b08a",
-  hair: "#3a2a1a",
-  hairStyle: 0,
-  shirt: "#3b6fd6",
-  pants: "#22262b",
-  accent: "#7fd6ff",
-};
-
-/** Same shape as the factory at the top of `office-layout.test.ts`. */
-function agent(
-  overrides: Partial<OfficeAgentInput> & { readonly id: string },
-): OfficeAgentInput {
-  return {
-    name: overrides.id,
-    kind: "chat",
-    hostId: null,
-    archivedAt: null,
-    modelTier: "medium",
-    harnessId: null,
-    model: null,
-    parentId: null,
-    archived: false,
-    createdAt: 0,
-    appearance: APPEARANCE,
-    ...overrides,
-  };
-}
+import type { OfficeAgentInput } from "@/lib/comm-graph/office/office-types";
 
 /**
  * `HQ + Σ team members + solos` per host equals that host's agent count, and
@@ -240,12 +209,12 @@ describe("partitionOfficePopulation", () => {
 
   it("makes the host's first-created true root HQ, its children with children team leads, and its direct leaves solos", () => {
     const partition = partitionUnnamed([
-      agent({ id: "later-root", createdAt: 9 }),
-      agent({ id: "root", createdAt: 0 }),
-      agent({ id: "lead", parentId: "root", createdAt: 1 }),
-      agent({ id: "member", parentId: "lead", createdAt: 2 }),
-      agent({ id: "grandchild", parentId: "member", createdAt: 3 }),
-      agent({ id: "leaf", parentId: "root", createdAt: 4 }),
+      officeAgent({ id: "later-root", createdAt: 9 }),
+      officeAgent({ id: "root", createdAt: 0 }),
+      officeAgent({ id: "lead", parentId: "root", createdAt: 1 }),
+      officeAgent({ id: "member", parentId: "lead", createdAt: 2 }),
+      officeAgent({ id: "grandchild", parentId: "member", createdAt: 3 }),
+      officeAgent({ id: "leaf", parentId: "root", createdAt: 4 }),
     ]);
 
     expect(partition.hosts[0].hqAgentId).toBe("root");
@@ -263,9 +232,9 @@ describe("partitionOfficePopulation", () => {
 
   it("makes a later true root with children the lead of its own team", () => {
     const partition = partitionUnnamed([
-      agent({ id: "root", createdAt: 0 }),
-      agent({ id: "second", createdAt: 1 }),
-      agent({ id: "second-child", parentId: "second", createdAt: 2 }),
+      officeAgent({ id: "root", createdAt: 0 }),
+      officeAgent({ id: "second", createdAt: 1 }),
+      officeAgent({ id: "second-child", parentId: "second", createdAt: 2 }),
     ]);
 
     expect(partition.hosts[0].hqAgentId).toBe("root");
@@ -276,12 +245,12 @@ describe("partitionOfficePopulation", () => {
 
   it("lists teams in their leads' creation order, each led by its lead, whatever their members' ages", () => {
     const partition = partitionUnnamed([
-      agent({ id: "root", createdAt: 0 }),
-      agent({ id: "young-lead", parentId: "root", createdAt: 20 }),
-      agent({ id: "old-lead", parentId: "root", createdAt: 10 }),
+      officeAgent({ id: "root", createdAt: 0 }),
+      officeAgent({ id: "young-lead", parentId: "root", createdAt: 20 }),
+      officeAgent({ id: "old-lead", parentId: "root", createdAt: 10 }),
       // Both older than either lead.
-      agent({ id: "young-member", parentId: "young-lead", createdAt: 1 }),
-      agent({ id: "old-member", parentId: "old-lead", createdAt: 2 }),
+      officeAgent({ id: "young-member", parentId: "young-lead", createdAt: 1 }),
+      officeAgent({ id: "old-member", parentId: "old-lead", createdAt: 2 }),
     ]);
 
     expect(rostersOf(partition, 0)).toEqual([
@@ -292,10 +261,25 @@ describe("partitionOfficePopulation", () => {
 
   it("strands a member whose lead is on another host as a solo there, with the team's id", () => {
     const partition = partitionUnnamed([
-      agent({ id: "root", hostId: "host-a", createdAt: 0 }),
-      agent({ id: "lead", parentId: "root", hostId: "host-a", createdAt: 1 }),
-      agent({ id: "local", parentId: "lead", hostId: "host-a", createdAt: 2 }),
-      agent({ id: "away", parentId: "lead", hostId: "host-b", createdAt: 3 }),
+      officeAgent({ id: "root", hostId: "host-a", createdAt: 0 }),
+      officeAgent({
+        id: "lead",
+        parentId: "root",
+        hostId: "host-a",
+        createdAt: 1,
+      }),
+      officeAgent({
+        id: "local",
+        parentId: "lead",
+        hostId: "host-a",
+        createdAt: 2,
+      }),
+      officeAgent({
+        id: "away",
+        parentId: "lead",
+        hostId: "host-b",
+        createdAt: 3,
+      }),
     ]);
 
     expect(partition.hosts.map((host) => host.hostId)).toEqual([
@@ -312,9 +296,9 @@ describe("partitionOfficePopulation", () => {
 
   it("stacks hosts in id order with the hostless group last", () => {
     const partition = partitionUnnamed([
-      agent({ id: "nowhere", hostId: null, createdAt: 0 }),
-      agent({ id: "on-b", hostId: "host-b", createdAt: 1 }),
-      agent({ id: "on-a", hostId: "host-a", createdAt: 2 }),
+      officeAgent({ id: "nowhere", hostId: null, createdAt: 0 }),
+      officeAgent({ id: "on-b", hostId: "host-b", createdAt: 1 }),
+      officeAgent({ id: "on-a", hostId: "host-a", createdAt: 2 }),
     ]);
 
     expect(
@@ -328,16 +312,16 @@ describe("partitionOfficePopulation", () => {
 
   it("keeps an orphan and everyone under it out of HQ and out of teams", () => {
     const partition = partitionUnnamed([
-      agent({ id: "orphan", parentId: "gone", createdAt: 0 }),
-      agent({ id: "orphan-child", parentId: "orphan", createdAt: 1 }),
-      agent({
+      officeAgent({ id: "orphan", parentId: "gone", createdAt: 0 }),
+      officeAgent({ id: "orphan-child", parentId: "orphan", createdAt: 1 }),
+      officeAgent({
         id: "orphan-grandchild",
         parentId: "orphan-child",
         createdAt: 2,
       }),
-      agent({ id: "own-parent", parentId: "own-parent", createdAt: 3 }),
-      agent({ id: "own-child", parentId: "own-parent", createdAt: 4 }),
-      agent({ id: "root", createdAt: 5 }),
+      officeAgent({ id: "own-parent", parentId: "own-parent", createdAt: 3 }),
+      officeAgent({ id: "own-child", parentId: "own-parent", createdAt: 4 }),
+      officeAgent({ id: "root", createdAt: 5 }),
     ]);
 
     expect(partition.hosts[0].hqAgentId).toBe("root");
@@ -353,8 +337,8 @@ describe("partitionOfficePopulation", () => {
 
   it("makes solos of a cycle that no root reaches", () => {
     const partition = partitionUnnamed([
-      agent({ id: "first", parentId: "second", createdAt: 0 }),
-      agent({ id: "second", parentId: "first", createdAt: 1 }),
+      officeAgent({ id: "first", parentId: "second", createdAt: 0 }),
+      officeAgent({ id: "second", parentId: "first", createdAt: 1 }),
     ]);
 
     expect(partition.hosts[0].hqAgentId).toBeNull();
@@ -365,12 +349,12 @@ describe("partitionOfficePopulation", () => {
   it("says who a message names, and makes a team live when one of its members is", () => {
     const partition = partitionVerified({
       agents: [
-        agent({ id: "root", createdAt: 0 }),
-        agent({ id: "talking", parentId: "root", createdAt: 1 }),
-        agent({ id: "talker", parentId: "talking", createdAt: 2 }),
-        agent({ id: "quiet", parentId: "root", createdAt: 3 }),
-        agent({ id: "silent", parentId: "quiet", createdAt: 4 }),
-        agent({ id: "leaf", parentId: "root", createdAt: 5 }),
+        officeAgent({ id: "root", createdAt: 0 }),
+        officeAgent({ id: "talking", parentId: "root", createdAt: 1 }),
+        officeAgent({ id: "talker", parentId: "talking", createdAt: 2 }),
+        officeAgent({ id: "quiet", parentId: "root", createdAt: 3 }),
+        officeAgent({ id: "silent", parentId: "quiet", createdAt: 4 }),
+        officeAgent({ id: "leaf", parentId: "root", createdAt: 5 }),
       ],
       namedAgentIds: new Set(["root", "talker", "leaf", "stranger"]),
     });
@@ -421,16 +405,21 @@ describe("partitionOfficePopulation", () => {
 
     function scanPool(tree: ScanTree): ReadonlyArray<OfficeAgentInput> {
       return [
-        agent({ id: "R", createdAt: 0, hostId: tree.home }),
-        agent({
+        officeAgent({ id: "R", createdAt: 0, hostId: tree.home }),
+        officeAgent({
           id: "L",
           parentId: tree.laterRoot ? null : "R",
           createdAt: 1,
           hostId: tree.home,
         }),
-        agent({ id: "M", parentId: "L", createdAt: 2, hostId: tree.home }),
-        agent({ id: "S", parentId: "L", createdAt: 3, hostId: "host-b" }),
-        agent({ id: "Q", createdAt: 5, hostId: tree.home }),
+        officeAgent({
+          id: "M",
+          parentId: "L",
+          createdAt: 2,
+          hostId: tree.home,
+        }),
+        officeAgent({ id: "S", parentId: "L", createdAt: 3, hostId: "host-b" }),
+        officeAgent({ id: "Q", createdAt: 5, hostId: tree.home }),
       ];
     }
 
@@ -439,7 +428,7 @@ describe("partitionOfficePopulation", () => {
         const pool = scanPool(tree);
         const arrivals = [null, "R", "L", "M", "S"].flatMap((parentId) =>
           [tree.home, "host-b"].map((hostId) =>
-            agent({ id: "N", parentId, createdAt: 6, hostId }),
+            officeAgent({ id: "N", parentId, createdAt: 6, hostId }),
           ),
         );
         return Array.from({ length: SCAN_SUBSETS }, (_unused, bits) =>

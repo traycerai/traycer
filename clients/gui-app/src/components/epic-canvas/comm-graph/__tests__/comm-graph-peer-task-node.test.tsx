@@ -162,8 +162,6 @@ function renderCanvasOf(
           events={events}
           placedEvents={events}
           asOfEvents={events}
-          asOfMs={null}
-          cursorIndex={null}
           hosts={[]}
           initialHistoryCaughtUp={false}
           playing={false}

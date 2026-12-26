@@ -211,6 +211,7 @@ function sceneInputFor(args: {
   const { agents, statusById } = args;
   return {
     agents,
+    recordedAgents: agents,
     visibleAgentIds: new Set(agents.map((agent) => agent.id)),
     statusById,
     partition: partitionOfficePopulation({
@@ -224,7 +225,6 @@ function sceneInputFor(args: {
     pulseKey: null,
     stepMs: 0,
     cursorMs: null,
-    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion: true,

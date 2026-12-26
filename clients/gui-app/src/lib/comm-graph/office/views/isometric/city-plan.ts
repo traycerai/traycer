@@ -25,7 +25,6 @@
  */
 import {
   OFFICE_CHARACTER_HEIGHT,
-  type OfficeAgentInput,
   type OfficeCivicRoom,
   type OfficeDesk,
   type OfficeFloor,
@@ -62,6 +61,7 @@ import {
   isoFloorOf,
   isoHostKey,
   isoHostSign,
+  isoLetterRooms,
   isoNearSquareWidth,
   isoPaintDistrict,
   isoShelfPack,
@@ -1351,11 +1351,7 @@ function buildCityCivic(args: CityCivicArgs): CityCivic {
   return { rooms, seats, props, blocked, signs, road };
 }
 
-function buildDistrict(
-  district: PlacedDistrict,
-  pack: CityPack,
-  agentById: ReadonlyMap<string, OfficeAgentInput>,
-): CityBuild {
+function buildDistrict(district: PlacedDistrict, pack: CityPack): CityBuild {
   const floorIndex = district.districtIndex;
   const park = district.blocks.find((block) => block.kind === "park");
   const cafeBlock = district.blocks.find((block) => block.kind === "cafe");
@@ -1388,7 +1384,6 @@ function buildDistrict(
   const desks: OfficeDesk[] = [];
   const seats: OfficeSeat[] = [];
   const blocked: OfficeTilePos[] = [];
-  const signs: OfficeSign[] = [];
   for (const block of district.blocks) {
     if (block.capacity === 0) continue;
     let visitTile: OfficeTilePos | null = null;
@@ -1419,13 +1414,6 @@ function buildDistrict(
       // block, and the pavement outside it is where you wait.
       if (visitTile === null) visitTile = cityLotAisle(block, index);
     }
-    // An HQ block nobody has the corner office of any more names nobody.
-    const vacated =
-      block.kind === "hq" && block.ownerAgentId !== district.work.hqAgentId;
-    const ownerAgent =
-      block.ownerAgentId === null || vacated
-        ? undefined
-        : agentById.get(block.ownerAgentId);
     const signTile: OfficeTilePos = {
       col: block.rect.col,
       row: block.rect.row,
@@ -1434,27 +1422,13 @@ function buildDistrict(
       // A block is named by its own id rather than by a lead: a solos block and
       // an annex have no lead, and `roomId` still has to resolve to a room.
       rootAgentId: block.blockId,
-      name: ownerAgent?.name ?? "Solo lots",
+      name: "",
       bounds: block.rect,
       doorTile: cityLotAisle(block, 0),
       signTile,
       pods: [],
       visitTile,
     });
-    if (ownerAgent !== undefined) {
-      signs.push({
-        kind: "plate",
-        tile: signTile,
-        widthTiles: ISO_SIGN_WIDTH_TILES,
-        text: ownerAgent.name,
-        ownerAgentId: ownerAgent.id,
-        hostId: block.hostId,
-        // A plate names its lead. `agentIds` belongs to the BOARDS that
-        // summarise a block's statuses, which this change does not hang.
-        agentIds: [],
-        civicRoomId: null,
-      });
-    }
   }
 
   const bands = cityCivicBandsOf(district);
@@ -1484,7 +1458,7 @@ function buildDistrict(
     props: [...courtyard.props, ...cafe.props, ...civic.props],
     blocked: [...blocked, ...civic.blocked],
     spots: [],
-    signs: [...signs, ...civic.signs],
+    signs: civic.signs,
     civic: civic.rooms,
     road: civic.road,
   };
@@ -1493,9 +1467,8 @@ function buildDistrict(
 
 export function planCity(input: OfficePlanInput): OfficeLayout {
   const pack = packCity(input);
-  const agentById = new Map(input.agents.map((agent) => [agent.id, agent]));
   const builds = pack.districts.map((district) =>
-    buildDistrict(district, pack, agentById),
+    buildDistrict(district, pack),
   );
   const grid: IsoGrid = isoBlankGrid(pack.cols, pack.rows);
   for (const built of builds) isoPaintDistrict(grid, built.build);
@@ -1548,7 +1521,7 @@ export function planCity(input: OfficePlanInput): OfficeLayout {
     stackHeight: CITY_STACK_HEIGHT,
   };
 
-  return {
+  const layout: OfficeLayout = {
     view: "city",
     cols: pack.cols,
     rows: pack.rows,
@@ -1567,16 +1540,44 @@ export function planCity(input: OfficePlanInput): OfficeLayout {
     shiftFromPrevious: null,
     stable: true,
   };
+  return letterCity(layout, frozen, input);
 }
 
 /**
- * The same city with every building as tall as the picture says NOW, and the
- * spire on whoever has the corner office. Nobody moves and nothing is laid out
- * again, so this answers the layout it was given when no height changed.
+ * Names every block after whoever has a lot on it now. Solo lots have no plate:
+ * a street of them is not a group anybody leads.
+ */
+function letterCity(
+  layout: OfficeLayout,
+  frozen: CityFrozen,
+  facts: OfficeFacts,
+): OfficeLayout {
+  return isoLetterRooms(layout, facts, {
+    plannedFor: new Map(
+      frozen.blocks.map((block) => [block.blockId, block.ownerAgentId]),
+    ),
+    soloRoomName: () => "Solo lots",
+    platesSolos: false,
+  });
+}
+
+/** Whether a district's HQ now belongs in its corner office. */
+function cityOwesPlan(layout: OfficeLayout, facts: OfficeFacts): boolean {
+  return facts.partition.hosts.some(
+    ({ hqAgentId }) =>
+      hqAgentId !== null && layout.desks.get(hqAgentId)?.manager !== true,
+  );
+}
+
+/**
+ * The same city with every block named and every building as tall as the
+ * picture says NOW, and the spire on whoever has the corner office. Nobody
+ * moves and nothing is laid out again.
  */
 function redressCity(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
   const frozen = readCityFrozen(layout);
   if (frozen === null) return layout;
+  const lettered = letterCity(layout, frozen, facts);
   const ownerBySeatId = new Map(
     Array.from(frozen.seatIdByAgentId, ([agentId, seatId]) => [
       seatId,
@@ -1593,7 +1594,7 @@ function redressCity(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
       storeys !== frozen.storeysBySeatId.get(seatId) ||
       skyline.spireSeatIds.has(seatId) !== frozen.spireSeatIds.has(seatId),
   );
-  if (changed.length === 0) return layout;
+  if (changed.length === 0) return lettered;
   const origin = originOf(layout);
   const seats = new Map(layout.seats);
   const desks = new Map(layout.desks);
@@ -1606,7 +1607,7 @@ function redressCity(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
     const agentId = ownerBySeatId.get(seatId);
     if (agentId !== undefined) desks.set(agentId, { ...seat, hitBox, agentId });
   }
-  return { ...layout, seats, desks, frozen: { ...frozen, ...skyline } };
+  return { ...lettered, seats, desks, frozen: { ...frozen, ...skyline } };
 }
 
 export function measureCity(input: OfficePlanInput): OfficeSize {
@@ -1626,7 +1627,7 @@ export const CITY_VIEW: OfficeView = {
   description:
     "A team is a city block and an agent is a building; height is how busy it has been, and lit windows are status.",
   plan: planCity,
-  owesPlan: null,
+  owesPlan: cityOwesPlan,
   redress: redressCity,
   measure: measureCity,
   painter: ISO_PAINTER,

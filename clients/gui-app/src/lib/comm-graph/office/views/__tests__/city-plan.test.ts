@@ -257,6 +257,7 @@ function sceneInputFor(
   const visibleAgentIds = new Set(agents.map((agent) => agent.id));
   return {
     agents,
+    recordedAgents: agents,
     visibleAgentIds,
     statusById,
     partition: partitionOfficePopulation({
@@ -270,7 +271,6 @@ function sceneInputFor(
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
-    cursorIndex: null,
     clockMs: 0,
     // Idle wandering is a LIVE, PAUSED-PLAYBACK behaviour: `errandMustEnd`
     // and `updateErrandStarts` both refuse to run one while `playing` is
@@ -2267,7 +2267,9 @@ describe("planCity", () => {
     const bruteRooms = new Set(
       layout.rooms.filter((room) => isoRectsOverlap(room.bounds, window)),
     );
-    expect(new Set(rooms)).toEqual(bruteRooms);
+    expect(new Set(rooms.map((room) => room.rootAgentId))).toEqual(
+      new Set([...bruteRooms].map((room) => room.rootAgentId)),
+    );
     // Asserting the count is smaller than the whole roster is what stops a
     // lookup that just returns everything from passing this case by
     // accident. Measured on this fixture.

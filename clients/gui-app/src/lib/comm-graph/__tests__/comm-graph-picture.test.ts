@@ -1,12 +1,20 @@
-import { describe, expect, it } from "vitest";
+import { cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphNamedAgentIds,
   commGraphPictureBounds,
-  commGraphPictureTime,
   commGraphShownAgentIds,
   type CommGraphPictureBounds,
 } from "@/lib/comm-graph/comm-graph-picture";
+import {
+  commGraphCreationCursorByAgentId,
+  commGraphCursorForEvent,
+  type CommGraphTimeCursor,
+} from "@/lib/comm-graph/comm-graph-timeline";
+import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 
 /** A message `from` sent `to`, whose id ends in the random part `part`. */
 function row(
@@ -180,18 +188,6 @@ describe("commGraphPictureBounds", () => {
   });
 });
 
-describe("commGraphPictureTime", () => {
-  it("stands at the newest time drawn, not at a late upload's", () => {
-    const drawn = [
-      row(1, HIGH, { timestamp: 5_000 }),
-      row(2, HIGH, { timestamp: 9_000 }),
-      row(3, HIGH, { timestamp: 1_000 }),
-    ];
-
-    expect(commGraphPictureTime(drawn)).toBe(9_000);
-  });
-});
-
 describe("commGraphNamedAgentIds", () => {
   it("names both ends, and nobody for an end a row lacks", () => {
     const named = commGraphNamedAgentIds([
@@ -225,28 +221,29 @@ describe("commGraphShownAgentIds", () => {
       receiverAgentId: "receiver-worker",
     }),
   ];
-  const AHEAD = [
-    row(2, HIGH, { senderAgentId: "ahead-worker", receiverAgentId: "bot" }),
-  ];
+  /** The position of a message sent at `timestamp`. */
+  function at(timestamp: number) {
+    return commGraphCursorForEvent(row(0, HIGH, { timestamp }));
+  }
 
   function shown(
     drawn: ReadonlyArray<CommGraphEvent>,
-    ahead: ReadonlyArray<CommGraphEvent>,
-    asOfMs: number | null,
+    created: ReadonlyArray<CommGraphEvent>,
+    cursor: CommGraphTimeCursor | null,
   ): ReadonlyArray<string> {
     return [
       ...commGraphShownAgentIds({
         agents: AGENTS,
         workerIds: WORKERS,
         drawn,
-        ahead,
-        asOfMs,
+        cursor,
+        creationCursorByAgentId: commGraphCreationCursorByAgentId(created),
       }),
     ];
   }
 
   it("shows a worker only while a drawn message names it, and a silent bot or thread from its creation", () => {
-    expect(shown(DRAWN, AHEAD, 100)).toEqual([
+    expect(shown(DRAWN, [], at(100))).toEqual([
       "bot",
       "thread",
       "sender-worker",
@@ -264,32 +261,100 @@ describe("commGraphShownAgentIds", () => {
     ]);
   });
 
-  it("holds back a thread whose creating message is still ahead", () => {
-    const creation = row(2, HIGH, {
+  /** `bot` creating `receiverAgentId` at `timestamp`. */
+  function creationOf(receiverAgentId: string, timestamp: number) {
+    return row(1, HIGH, {
       kind: "agent_created",
+      timestamp,
       senderAgentId: "bot",
-      receiverAgentId: "thread",
+      receiverAgentId,
     });
+  }
 
-    expect(shown([], [creation], 100)).toEqual(["bot"]);
+  it("holds back a thread until its creating message, though its record is older", () => {
+    const creation = creationOf("thread", 200);
+
+    expect(shown([], [creation], at(100))).not.toContain("thread");
+    expect(shown([], [creation], at(300))).toContain("thread");
   });
 
-  it("shows an agent its creating message names, whatever its record's date", () => {
-    const creation = row(1, HIGH, {
-      kind: "agent_created",
-      senderAgentId: "bot",
-      receiverAgentId: "later-thread",
+  it("shows a thread from its creating message on, though its record is newer", () => {
+    const creation = creationOf("later-thread", 50);
+
+    expect(shown([], [creation], at(100))).toContain("later-thread");
+    expect(shown([], [creation], at(20))).not.toContain("later-thread");
+  });
+
+  it("shows a thread a drawn message names at an earlier time than its creating message", () => {
+    // Two computers whose clocks disagree.
+    const creation = creationOf("later-thread", 200);
+    const message = row(2, HIGH, {
+      timestamp: 50,
+      senderAgentId: "later-thread",
+      receiverAgentId: "bot",
     });
 
-    expect(shown([creation], [], 100)).toEqual([
-      "bot",
-      "thread",
-      "later-thread",
-    ]);
+    expect(shown([message], [creation], at(100))).toContain("later-thread");
+    expect(shown([], [creation], at(100))).not.toContain("later-thread");
   });
 
   it("shows a thread at the very time of its record", () => {
-    expect(shown([], [], 500)).toContain("later-thread");
-    expect(shown([], [], 499)).not.toContain("later-thread");
+    expect(shown([], [], at(500))).toContain("later-thread");
+    expect(shown([], [], at(499))).not.toContain("later-thread");
+  });
+});
+
+describe("the agents shown at the newest message", () => {
+  const EPIC = "epic-picture-newest";
+  const EVENTS = [
+    row(1, HIGH, { timestamp: 1_000 }),
+    row(2, HIGH, { timestamp: 2_000 }),
+  ];
+  // Nobody names either of the two silent ones, and both records are newer
+  // than the newest message.
+  const AGENTS = {
+    nodes: ["a", "b", "silent-bot", "silent-worker"].map(
+      (id): CommGraphAgentNode => ({
+        id,
+        kind: "chat",
+        name: id,
+        hostId: "host-a",
+        parentId: null,
+        harnessId: null,
+        model: null,
+        archived: false,
+        archivedAt: null,
+        createdAt: 5_000,
+      }),
+    ),
+    workerIds: new Set(["silent-worker"]),
+  };
+
+  afterEach(() => {
+    cleanup();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  it.each([
+    { where: "live", position: null, shown: ["a", "b", "silent-bot"] },
+    {
+      where: "paused on it",
+      position: EVENTS[1],
+      shown: ["a", "b", "silent-bot"],
+    },
+    { where: "paused before it", position: EVENTS[0], shown: ["a", "b"] },
+  ])("are these, $where", ({ position, shown }) => {
+    useCommGraphTimelineStore
+      .getState()
+      .setCursor(
+        EPIC,
+        position === null ? null : commGraphCursorForEvent(position),
+      );
+
+    const view = renderHook(() =>
+      useCommGraphTimelineProjection(EPIC, EVENTS, AGENTS, null),
+    );
+
+    expect([...view.result.current.visibleAgentIds]).toEqual(shown);
   });
 });

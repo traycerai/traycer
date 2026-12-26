@@ -9,9 +9,9 @@
  * the header: it restated what every row already says, and the counts are
  * readable off the rows themselves.
  *
- * Interleaving is free: the rows arrive in the merged array's order, so a reply
- * always sits after the request it answers. They are every held row of the pair
- * up to the cursor, also the ones older than what the graph draws.
+ * Interleaving is free: the rows arrive in the merged array's order. They are
+ * every held row of the pair up to the cursor, also the ones older than what the
+ * graph draws.
  */
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphAgentLabel } from "@/lib/comm-graph/comm-graph-labels";

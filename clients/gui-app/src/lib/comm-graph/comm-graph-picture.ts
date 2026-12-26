@@ -6,13 +6,19 @@
  * before. So one position shows the same agents, lines, counts and marks
  * however it was reached.
  *
- * Messages are counted in play order. The picture is drawn from the ones
- * between its START and the position, and whoever is named up to its END, a
- * little ahead of the position, already has a place, so that playing on does
- * not push the others aside.
+ * Messages are counted in the order they were sent. The picture is drawn from
+ * the ones between its START and the position, and whoever is named up to its
+ * END, a little ahead of the position, already has a place, so that playing on
+ * does not push the others aside.
  */
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import { commGraphEventKey } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  compareCommGraphSortKeys,
+  type CommGraphEvent,
+} from "@/lib/comm-graph/comm-graph-events";
+import {
+  commGraphEventKey,
+  type CommGraphTimeCursor,
+} from "@/lib/comm-graph/comm-graph-timeline";
 
 /** The most messages a picture is drawn from. */
 const PICTURE_MESSAGES = 2_000;
@@ -89,18 +95,6 @@ export function commGraphNamedAgentIds(
   return named;
 }
 
-/** The time the picture stands at: that of the newest message drawn. */
-export function commGraphPictureTime(
-  drawn: ReadonlyArray<CommGraphEvent>,
-): number {
-  // Not the position's own message: one that was uploaded late is older than
-  // the messages before it, and must not take the task back to that day.
-  return drawn.reduce(
-    (latest, event) => Math.max(latest, event.timestamp),
-    Number.NEGATIVE_INFINITY,
-  );
-}
-
 interface CommGraphShownAgentsArgs {
   readonly agents: ReadonlyArray<{
     readonly id: string;
@@ -109,34 +103,38 @@ interface CommGraphShownAgentsArgs {
   readonly workerIds: ReadonlySet<string>;
   /** The messages the picture is drawn from. */
   readonly drawn: ReadonlyArray<CommGraphEvent>;
-  /** The messages between the position and the picture's end. */
-  readonly ahead: ReadonlyArray<CommGraphEvent>;
-  /** The time the picture stands at, or `null` while live. */
-  readonly asOfMs: number | null;
+  /** The position, or `null` at the newest message, paused there or live. */
+  readonly cursor: CommGraphTimeCursor | null;
+  readonly creationCursorByAgentId: ReadonlyMap<string, CommGraphTimeCursor>;
 }
 
 /**
- * The agents the picture shows. A worker is there while a message drawn names
- * it. A bot or a thread is there from its creation on, which the message that
- * created it dates exactly and its record's own date does otherwise.
+ * The agents the picture shows: whoever a message drawn names, and the bots and
+ * the threads there are by then, which no message has to name. One is there from
+ * the message that created it on. Older histories may have no such message, and
+ * then its record's own date says since when.
  */
 export function commGraphShownAgentIds(
   args: CommGraphShownAgentsArgs,
 ): ReadonlySet<string> {
-  const { agents, ahead, asOfMs, drawn, workerIds } = args;
+  const { agents, creationCursorByAgentId, cursor, drawn, workerIds } = args;
   const named = commGraphNamedAgentIds(drawn);
-  const createdAhead = new Set(
-    ahead
-      .filter((event) => event.kind === "agent_created")
-      .map((event) => event.receiverAgentId),
-  );
-  const isShown = (agent: {
+  const isThere = (agent: {
     readonly id: string;
     readonly createdAt: number;
-  }) =>
-    named.has(agent.id) ||
-    (!workerIds.has(agent.id) &&
-      (asOfMs === null ||
-        (!createdAhead.has(agent.id) && agent.createdAt <= asOfMs)));
-  return new Set(agents.filter(isShown).map((agent) => agent.id));
+  }) => {
+    if (cursor === null) return true;
+    const created = creationCursorByAgentId.get(agent.id);
+    return created === undefined
+      ? agent.createdAt <= cursor.timestamp
+      : compareCommGraphSortKeys(created, cursor) <= 0;
+  };
+  return new Set(
+    agents
+      .filter(
+        (agent) =>
+          named.has(agent.id) || (!workerIds.has(agent.id) && isThere(agent)),
+      )
+      .map((agent) => agent.id),
+  );
 }

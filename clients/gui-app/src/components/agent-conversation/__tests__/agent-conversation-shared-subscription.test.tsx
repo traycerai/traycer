@@ -66,8 +66,6 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-timeline", () => ({
     drawnEvents: [],
     placedEvents: [],
     placedAgents: [],
-    asOfMs: null,
-    cursorIndex: null,
     playing: false,
     pulse: null,
     pulseEventKey: null,

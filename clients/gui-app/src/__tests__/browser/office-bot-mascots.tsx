@@ -331,8 +331,6 @@ export function OfficeBotMascotsFixture(): ReactNode {
                       epicAgents={AGENTS}
                       placedEvents={[]}
                       asOfEvents={[]}
-                      asOfMs={null}
-                      cursorIndex={null}
                       agentIds={AGENT_IDS}
                       events={[]}
                       hosts={[]}

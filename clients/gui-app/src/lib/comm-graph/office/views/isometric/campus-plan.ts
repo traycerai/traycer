@@ -33,6 +33,7 @@
  * visible. The plate hangs on the back wall.
  */
 import type { OfficeHostPopulation } from "@/lib/comm-graph/office/office-population";
+import type { OfficeGroupId } from "@/lib/comm-graph/office/office-room-plates";
 import {
   ARCHIVE_SIGN_WIDTH_TILES,
   civicCapacityFor,
@@ -73,6 +74,7 @@ import {
   districtLane,
   isoBlankGrid,
   isoFixtureProps,
+  isoLetterRooms,
   isoFloorOf,
   isoHostKey,
   isoHostSign,
@@ -99,6 +101,7 @@ import {
   type IsoPlanIndex,
 } from "@/lib/comm-graph/office/views/isometric/iso-plan-core";
 import type {
+  OfficeFacts,
   OfficePlanInput,
   OfficeView,
 } from "@/lib/comm-graph/office/views/office-view";
@@ -176,7 +179,7 @@ function amenityBlocksFor(chairs: number): ReadonlyArray<IsoBlockSpec> {
 }
 
 /**
- * What Campus puts in `frozen`, which is only ever the painter's index.
+ * What Campus puts in `frozen`: the painter's index, and whom each room is for.
  *
  * A `kind` because `frozen` is `unknown` by contract and every reader of it
  * has to prove what it is holding before it reads one.
@@ -184,6 +187,8 @@ function amenityBlocksFor(chairs: number): ReadonlyArray<IsoBlockSpec> {
 interface CampusFrozen {
   readonly kind: "campus";
   readonly index: IsoPlanIndex;
+  /** The group each room was laid out for, by the room's id. */
+  readonly plannedFor: ReadonlyMap<string, OfficeGroupId>;
 }
 
 /** A room, planned before it is placed. */
@@ -198,8 +203,6 @@ interface CampusRoomPlan extends IsoBlockSpec {
    * `<host>/bullpen` name the ROOM; whoever leads it is on the plate.
    */
   readonly roomId: string;
-  /** The plate's text: the lead's name, or what a bullpen holds. */
-  readonly name: string;
   /**
    * The lead this room is named FOR, or `null` in a bullpen, which has none.
    * This is the real agent; `roomId` is not, and the two must not be confused.
@@ -222,7 +225,6 @@ function chunks<T>(
 
 function roomPlanFor(
   roomId: string,
-  name: string,
   leadAgentId: string | null,
   occupants: ReadonlyArray<OfficeAgentInput>,
 ): CampusRoomPlan {
@@ -231,7 +233,6 @@ function roomPlanFor(
   return {
     blockId: roomId,
     roomId,
-    name,
     leadAgentId,
     occupants,
     perRow,
@@ -272,17 +273,15 @@ function roomPlansFor(
   if (hqId !== null) {
     const hq = take([hqId]);
     if (hq.length > 0) {
-      plans.push(roomPlanFor(`${hqId}/hq`, hq[0].name, hqId, hq));
+      plans.push(roomPlanFor(`${hqId}/hq`, hqId, hq));
     }
   }
   for (const team of host.teams) {
     const members = take(team.memberAgentIds);
-    const leadName = byId.get(team.leadAgentId)?.name ?? "Team";
     for (const [index, occupants] of chunks(members, ROOM_SPLIT).entries()) {
       plans.push(
         roomPlanFor(
           `${team.teamId}/room/${index}`,
-          leadName,
           team.leadAgentId,
           occupants,
         ),
@@ -297,12 +296,7 @@ function roomPlansFor(
   ];
   if (bullpen.length > 0) {
     plans.push(
-      roomPlanFor(
-        `${isoHostKey(host.hostId)}/bullpen`,
-        `Bullpen · ${bullpen.length} solos`,
-        null,
-        bullpen,
-      ),
+      roomPlanFor(`${isoHostKey(host.hostId)}/bullpen`, null, bullpen),
     );
   }
   return plans;
@@ -429,12 +423,11 @@ interface RoomBuild {
   readonly blocked: ReadonlyArray<OfficeTilePos>;
   readonly spots: ReadonlyArray<OfficeErrandSpot>;
   readonly props: ReadonlyArray<OfficeProp>;
-  readonly sign: OfficeSign;
 }
 
 /**
- * One room's interior: desks in slot order, the two back walls, the lead's
- * plant, and the plate that names it.
+ * One room's interior: desks in slot order, the two back walls and the lead's
+ * plant. What names it is lettered afterwards (`letterCampus`).
  *
  * The chair is blocked in the general grid exactly as the Floor blocks one - a
  * chair belongs to one agent, and the path finder grants the exception for its
@@ -550,7 +543,7 @@ function buildRoom(args: RoomBuildArgs): RoomBuild {
     room: {
       // A room id, not an agent id: every desk's `roomId` resolves here.
       rootAgentId: plan.roomId,
-      name: plan.name,
+      name: "",
       bounds,
       doorTile,
       signTile,
@@ -561,21 +554,6 @@ function buildRoom(args: RoomBuildArgs): RoomBuild {
     blocked,
     spots,
     props: isoFixtureProps(spots),
-    sign: {
-      kind: "plate",
-      tile: signTile,
-      widthTiles: ISO_SIGN_WIDTH_TILES,
-      text: plan.name,
-      // The REAL lead, which `rootAgentId` deliberately is not. A bullpen has
-      // none, and says so rather than promoting its first solo.
-      ownerAgentId: plan.leadAgentId,
-      hostId,
-      // A plate names its lead; `agentIds` is for the BOARDS that summarise a
-      // room's statuses, and carrying a thousand ids on a nameplate is a
-      // thousand ids the renderer would never read.
-      agentIds: [],
-      civicRoomId: null,
-    },
   };
 }
 
@@ -938,7 +916,6 @@ function buildDistrict(
   const props: OfficeProp[] = [...courtyard.props, ...cafe.props];
   const blocked: OfficeTilePos[] = [];
   const spots: OfficeErrandSpot[] = [];
-  const signs: OfficeSign[] = [];
   for (const roomPlan of plan.rooms) {
     const placed = byId.get(roomPlan.blockId);
     if (placed === undefined) continue;
@@ -954,7 +931,6 @@ function buildDistrict(
     blocked.push(...built.blocked);
     spots.push(...built.spots);
     props.push(...built.props);
-    signs.push(built.sign);
   }
 
   // A district is as tall as its own content. The rows below a short one are
@@ -998,7 +974,7 @@ function buildDistrict(
     props: [...props, ...civic.props],
     blocked: [...blocked, ...civic.blocked],
     spots,
-    signs: [...signs, ...civic.signs],
+    signs: civic.signs,
     civic: civic.rooms,
     road: civic.road,
   };
@@ -1076,7 +1052,7 @@ export function planCampus(input: OfficePlanInput): OfficeLayout {
     }
   }
 
-  return {
+  const layout: OfficeLayout = {
     view: "campus",
     cols: world.cols,
     rows: world.rows,
@@ -1089,9 +1065,8 @@ export function planCampus(input: OfficePlanInput): OfficeLayout {
     lobbyTile: floors[0].lobbyTile,
     props,
     walkable: grid.walkable,
-    // NOT a packing: Campus carries nothing from one plan to the next, and
-    // never reads its own `frozen` back. What is in there is the painter's
-    // lookup, built from the layout this call just finished.
+    // NOT a packing: Campus carries nothing from one plan to the next. What is
+    // in there is about the layout this call just finished.
     frozen: {
       kind: "campus",
       index: buildIsoIndex({
@@ -1100,10 +1075,37 @@ export function planCampus(input: OfficePlanInput): OfficeLayout {
         floors,
         spots: floors.flatMap((floor) => floor.errandSpots),
       }),
+      plannedFor: new Map(
+        world.districts.flatMap((district) =>
+          district.rooms.map((room) => [room.roomId, room.leadAgentId]),
+        ),
+      ),
     } satisfies CampusFrozen,
     shiftFromPrevious: null,
     stable: false,
   };
+  return letterCampus(layout, input);
+}
+
+function isCampusFrozen(value: unknown): value is CampusFrozen {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "kind" in value &&
+    value.kind === "campus"
+  );
+}
+
+/** Names every cabin after whoever is in it now. */
+function letterCampus(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
+  const { frozen } = layout;
+  if (!isCampusFrozen(frozen)) return layout;
+  return isoLetterRooms(layout, facts, {
+    plannedFor: frozen.plannedFor,
+    soloRoomName: (solos) =>
+      solos === 0 ? "Bullpen" : `Bullpen · ${solos} solos`,
+    platesSolos: true,
+  });
 }
 
 export function measureCampus(input: OfficePlanInput): OfficeSize {
@@ -1130,7 +1132,7 @@ export const CAMPUS_VIEW: OfficeView = {
     "A cabin per team, low on grass and seen from the corner; the desks inside are drawn, and a team too big for one cabin takes a second.",
   plan: planCampus,
   owesPlan: null,
-  redress: null,
+  redress: letterCampus,
   measure: measureCampus,
   painter: ISO_PAINTER,
 };

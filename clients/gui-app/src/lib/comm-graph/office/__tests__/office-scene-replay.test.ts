@@ -79,6 +79,7 @@ function sceneInput(
   const agents = overrides.agents;
   const statusById =
     overrides.statusById ?? new Map<string, OfficeAgentStatus>();
+  const recordedAgents = overrides.recordedAgents ?? agents;
   return {
     statusById,
     partition: partitionOfficePopulation({
@@ -92,12 +93,12 @@ function sceneInput(
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
-    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion: false,
     feedSettled: false,
     ...overrides,
+    recordedAgents,
   };
 }
 
@@ -135,7 +136,6 @@ describe("OfficeScene replay", () => {
         agents: family,
         visibleAgentIds: new Set(["alpha"]),
         cursorMs: 5,
-        cursorIndex: 5,
       }),
     );
 
@@ -149,7 +149,6 @@ describe("OfficeScene replay", () => {
         agents: family,
         visibleAgentIds: new Set(["alpha"]),
         cursorMs: 5,
-        cursorIndex: 5,
       }),
     );
 
@@ -177,7 +176,6 @@ describe("OfficeScene replay", () => {
         agents: family,
         visibleAgentIds: midCursorIds,
         cursorMs: 200,
-        cursorIndex: 200,
       }),
     );
 
@@ -191,7 +189,6 @@ describe("OfficeScene replay", () => {
         agents: family,
         visibleAgentIds: midCursorIds,
         cursorMs: 200,
-        cursorIndex: 200,
       }),
     );
 
@@ -216,7 +213,6 @@ describe("OfficeScene replay", () => {
         agents: family,
         visibleAgentIds: new Set<string>(),
         cursorMs: 0,
-        cursorIndex: 0,
       }),
     );
 

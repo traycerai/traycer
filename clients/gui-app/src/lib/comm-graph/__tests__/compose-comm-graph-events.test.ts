@@ -100,20 +100,6 @@ describe("withEnvironmentArmGraphEvents", () => {
     expect(composed.hosts).toBe(snapshot.hosts);
   });
 
-  it("puts arm events in by time without reordering the viewer feed's rows", () => {
-    const snapshot = snapshotOf([viewerEvent("a", 30), viewerEvent("c", 10)]);
-
-    const composed = withEnvironmentArmGraphEvents(snapshot, [
-      armEvent("b", 20),
-    ]);
-
-    expect(composed.events.map((event) => event.eventId)).toEqual([
-      "b",
-      "a",
-      "c",
-    ]);
-  });
-
   it("leaves the viewer feed's readiness as it is when the viewer feed has not caught up", () => {
     const snapshot = { ...snapshotOf([]), initialHistoryCaughtUp: false };
 

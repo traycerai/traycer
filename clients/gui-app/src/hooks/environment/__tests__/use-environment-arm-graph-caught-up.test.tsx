@@ -228,8 +228,8 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
       );
     });
     expect(eventIds(view.result.current.events)).toEqual([
-      "second-1",
       "first-1",
+      "second-1",
     ]);
     expect(view.result.current.historySettled).toBe(false);
 
@@ -245,9 +245,9 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
       );
     });
     expect(eventIds(view.result.current.events)).toEqual([
-      "second-1",
       "first-1",
       "first-2",
+      "second-1",
     ]);
     expect(view.result.current.historySettled).toBe(true);
   });

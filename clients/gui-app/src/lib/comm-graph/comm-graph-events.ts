@@ -16,7 +16,10 @@ export type CommGraphEvent = EpicCommunicationGraphEvent & {
   readonly hostId: string;
   /** Canonical cloud identity. Absent only on the host-local plane. */
   readonly eventId?: string;
-  /** The cloud's own order within a feed, which is the order it plays in. */
+  /**
+   * The order rows reached the cloud, which is for keeping up with its feed.
+   * People see the rows by capture time.
+   */
   readonly ingestVersion?: number;
   /** Backlog rows render normally but never drive a live arrival pulse. */
   readonly historicalUpload?: boolean;
@@ -133,9 +136,7 @@ export interface CommGraphHostState {
 
 export interface CommGraphSnapshot {
   /**
-   * Every captured event across every subscribed host, in play order: the order
-   * each feed's rows reached the cloud. A row keeps its own capture time, which
-   * can be earlier than that of the row before it.
+   * Every captured event across every subscribed host, ordered by timestamp.
    *
    * RAW AND UNCOLLAPSED. Two rows that look alike are two rows: the log is an
    * append-only record of what the host observed, and nothing here may collapse
@@ -182,11 +183,7 @@ export const EMPTY_COMM_GRAPH_SNAPSHOT: CommGraphSnapshot = {
  *   evidence and break the timeline's no-coalescing invariant. If you are here
  *   to "fix" duplicate rows: don't.
  *
- * Ordering is stable and total: timestamp, then hostId, then the host's row id.
- * The hostId tiebreak only ever separates events from DIFFERENT hosts, which
- * are causally unrelated by construction (both ends of a conversation live on
- * one host), so it cannot misorder a conversation - it just keeps the sort
- * deterministic under cross-host clock skew.
+ * The order is stable and total; see {@link compareCommGraphSortKeys}.
  */
 export function mergeCommGraphEvents(
   byHost: ReadonlyArray<ReadonlyArray<CommGraphEvent>>,
@@ -200,44 +197,52 @@ export function mergeCommGraphEvents(
 }
 
 /**
- * Several feeds of one task as one list, by capture time, with every feed's
- * rows left in that feed's own order. Two feeds' versions cannot be compared,
- * so a sort of all the rows would lose the order each feed came in.
+ * The array's total order, as a standalone key so a TIME CURSOR can be compared
+ * against rows without being one. The timeline's cursor is exactly this key
+ * (see `comm-graph-timeline.ts`) - keeping one comparator is what guarantees
+ * "everything at or before the cursor" and "the display order" can never
+ * disagree.
  */
-export function interleaveCommGraphFeeds<Row>(
-  feeds: ReadonlyArray<ReadonlyArray<Row>>,
-  capturedAt: (row: Row) => number,
-): ReadonlyArray<Row> {
-  return feeds.reduce<ReadonlyArray<Row>>((merged, feed) => {
-    if (merged.length === 0) return feed;
-    if (feed.length === 0) return merged;
-    const rows: Row[] = [];
-    let taken = 0;
-    for (const row of merged) {
-      const before = capturedAt(row);
-      while (taken < feed.length && capturedAt(feed[taken]) < before) {
-        rows.push(feed[taken]);
-        taken += 1;
-      }
-      rows.push(row);
-    }
-    return rows.concat(feed.slice(taken));
-  }, []);
+export interface CommGraphSortKey {
+  readonly timestamp: number;
+  readonly hostId: string;
+  readonly id: number;
+  /** Present for cloud rows, whose origin sequence can legally be reused. */
+  readonly eventId?: string;
 }
 
 /**
- * By capture time: the order a conversation reads in, and the only one a
- * host's own log has. The graph plays in the cloud's order instead.
+ * By capture time. Within one millisecond:
+ *
+ * - Cloud rows go by event id and by nothing else. The cloud cuts its pages in
+ *   this order, so a tie across two pages has to be drawn in it too. The host
+ *   and its row id cannot say more: the receiving computer's copy of a message
+ *   carries the sender's host with a row id of its own.
+ * - Rows that never went through the cloud go by host, then by that host's row
+ *   id. Two hosts' rows are unrelated there.
+ * - A row without an event id comes before every cloud row, which keeps the order
+ *   total. The graph's own rows are all cloud rows; what meets them is a cursor
+ *   saved before rows had event ids.
  */
+export function compareCommGraphSortKeys(
+  a: CommGraphSortKey,
+  b: CommGraphSortKey,
+): number {
+  if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+  if (a.eventId !== undefined || b.eventId !== undefined) {
+    return compareText(a.eventId ?? "", b.eventId ?? "");
+  }
+  return compareText(a.hostId, b.hostId) || a.id - b.id;
+}
+
+function compareText(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 export function compareCommGraphEvents(
   a: CommGraphEvent,
   b: CommGraphEvent,
 ): number {
-  if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
-  if (a.hostId !== b.hostId) return a.hostId < b.hostId ? -1 : 1;
-  if (a.id !== b.id) return a.id - b.id;
-  const aEventId = a.eventId ?? "";
-  const bEventId = b.eventId ?? "";
-  if (aEventId === bEventId) return 0;
-  return aEventId < bEventId ? -1 : 1;
+  return compareCommGraphSortKeys(a, b);
 }

@@ -2,10 +2,11 @@ import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
-import type {
-  CommGraphEvent,
-  CommGraphHostStatus,
-  CommGraphSnapshot,
+import {
+  compareCommGraphEvents,
+  type CommGraphEvent,
+  type CommGraphHostStatus,
+  type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
   CommGraphCloudRelay,
@@ -277,8 +278,10 @@ export class CommGraphCloudSubscriptionManager {
       this.historyBoundary = headVersion;
       this.historyBoundaryInitialized = true;
     }
-    // `accept` lets only later rows through, so appending keeps cloud order.
-    if (accepted.length > 0) this.events = this.events.concat(accepted);
+    if (accepted.length > 0) {
+      this.events = this.events.concat(accepted);
+      this.events.sort(compareCommGraphEvents);
+    }
     // A PRUNE PUBLISHES NOW. `onRowsPruned` has already reset the timeline
     // cursor and the open rows in their stores, synchronously, and those
     // stores render in this same task. Holding the snapshot for the window
@@ -331,6 +334,12 @@ export class CommGraphCloudSubscriptionManager {
     if (
       this.historyBoundary !== null &&
       (row.ingestVersion ?? 0) <= this.historyBoundary
+    ) {
+      return;
+    }
+    if (
+      this.lastArrival !== null &&
+      compareCommGraphEvents(row, this.lastArrival) <= 0
     ) {
       return;
     }

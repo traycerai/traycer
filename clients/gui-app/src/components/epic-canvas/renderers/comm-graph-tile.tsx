@@ -560,8 +560,6 @@ export function CommGraphTile(props: CommGraphTileProps) {
     events: projection.drawnEvents,
     placedEvents: projection.placedEvents,
     asOfEvents: projection.asOfEvents,
-    asOfMs: projection.asOfMs,
-    cursorIndex: projection.cursorIndex,
     hosts: snapshot.hosts,
     initialHistoryCaughtUp: feedSettled,
     playing: projection.playing,

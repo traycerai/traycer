@@ -1,8 +1,5 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import {
-  compareCommGraphEvents,
-  type CommGraphEvent,
-} from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 /**
@@ -40,10 +37,9 @@ const rowByEvent = new WeakMap<CommGraphEvent, ChatMessage>();
 
 /**
  * The messages `sides` sent each other, from the task's communication log:
- * every delivered message from one side to the other, oldest first by when it
- * was sent, whatever order the log holds them in. `previous` is handed back
- * when the rows are the same, so a log that grew elsewhere redraws nothing
- * here.
+ * every delivered message from one side to the other, in the log's order,
+ * which is oldest first. `previous` is handed back when the rows are the
+ * same, so a log that grew elsewhere redraws nothing here.
  */
 export function agentConversation(
   events: ReadonlyArray<CommGraphEvent>,
@@ -53,10 +49,8 @@ export function agentConversation(
   const rows: ChatMessage[] = [];
   const authors = new Map<string, string>();
   const rowByMessageId = new Map<string, string>();
-  const messages = events
-    .filter((event) => isConversationMessage(sides, event))
-    .sort(compareCommGraphEvents);
-  for (const event of messages) {
+  for (const event of events) {
+    if (!isConversationMessage(sides, event)) continue;
     const { senderAgentId } = event;
     if (senderAgentId === null) continue;
     let row = rowByEvent.get(event);

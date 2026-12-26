@@ -56,6 +56,7 @@ import {
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphPairId,
+  commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
@@ -136,8 +137,6 @@ function graphCanvas(
       events={graph.events}
       placedEvents={graph.placedEvents}
       asOfEvents={graph.asOfEvents}
-      asOfMs={null}
-      cursorIndex={null}
       hosts={[]}
       initialHistoryCaughtUp={false}
       playing={options.playing}
@@ -815,8 +814,6 @@ describe("CommGraphCanvas panels past the picture", () => {
             events={next.events}
             placedEvents={next.placedEvents}
             asOfEvents={next.asOfEvents}
-            asOfMs={null}
-            cursorIndex={null}
             hosts={[]}
             initialHistoryCaughtUp
             playing={false}
@@ -886,6 +883,77 @@ describe("CommGraphCanvas panels past the picture", () => {
     ]);
   });
 
+  it("leaves a reader of a pair's older messages there when many newer ones arrive", () => {
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(720);
+    const all = Array.from({ length: 270 }, (_unused, index) =>
+      message(index + 1, "a", "b"),
+    );
+    const held = all.slice(0, 150);
+    const drawCanvas = (next: CanvasGraph) => panelCanvas(next, vi.fn());
+    const result = render(drawCanvas(stepGraph(held, held)));
+    const data = drawnEdges().get(commGraphPairId("agent:a", "agent:b"))?.data;
+    if (data === undefined) throw new Error("Expected the pair's edge");
+    act(() => data.onSelect(data.edgeId));
+    const list = screen.getByTestId("comm-graph-thread-panel-events");
+    list.scrollTop = 240;
+
+    result.rerender(drawCanvas(stepGraph(all, all)));
+
+    const listed = listedRows();
+    expect([listed.at(0), listed.at(-1)]).toEqual([
+      "comm-graph-detail-row-host-1-51",
+      "comm-graph-detail-row-host-1-250",
+    ]);
+    expect(list.scrollTop).toBe(240);
+  });
+
+  it("lists every held message with another task, also one older than the picture", () => {
+    const left = { ...CROSS_TASK_MESSAGE, id: 1, timestamp: 10 };
+    render(
+      panelCanvas(
+        {
+          ...stepGraph([CROSS_TASK_MESSAGE], [CROSS_TASK_MESSAGE]),
+          asOfEvents: [left, CROSS_TASK_MESSAGE],
+        },
+        vi.fn(),
+      ),
+    );
+    const data = drawnEdges().get(
+      commGraphPairId("agent:a", FOREIGN_NODE_ID),
+    )?.data;
+    if (data === undefined) throw new Error("Expected the stand-in's edge");
+
+    act(() => data.onSelect(data.edgeId));
+
+    expect(listedRows()).toEqual([
+      "comm-graph-detail-row-host-1-1",
+      "comm-graph-detail-row-host-1-9",
+    ]);
+  });
+
+  it("keeps another task's name on its panel once the graph lets its stand-in go", () => {
+    const shown = stepGraph([CROSS_TASK_MESSAGE], [CROSS_TASK_MESSAGE]);
+    const drawCanvas = (next: CanvasGraph) => panelCanvas(next, vi.fn());
+    const result = render(drawCanvas(shown));
+    const data = drawnEdges().get(
+      commGraphPairId("agent:a", FOREIGN_NODE_ID),
+    )?.data;
+    if (data === undefined) throw new Error("Expected the stand-in's edge");
+    act(() => data.onSelect(data.edgeId));
+
+    result.rerender(
+      drawCanvas({
+        ...stepGraph([older], [older]),
+        asOfEvents: [CROSS_TASK_MESSAGE, older],
+      }),
+    );
+
+    expect(drawnNodes().has(FOREIGN_NODE_ID)).toBe(false);
+    expect(screen.getByTestId("comm-graph-thread-panel").textContent).toContain(
+      `a ⇄ ${commGraphPeerTaskFallbackLabel("epic-peer")}`,
+    );
+  });
+
   it("keeps a pair's panel once the picture lets one end go, and opens that agent from it", () => {
     const onOpenAgent = vi.fn<(agent: CommGraphAgentNode) => void>();
     const shownAll = stepGraph([older, fromWorker], [older, fromWorker]);
@@ -898,6 +966,9 @@ describe("CommGraphCanvas panels past the picture", () => {
     result.rerender(drawCanvas(graph));
 
     expect(drawnNodes().has("agent:c")).toBe(false);
+    expect(screen.getByTestId("comm-graph-thread-panel").textContent).toContain(
+      "a ⇄ c",
+    );
     expect(listedRows()).toEqual(["comm-graph-detail-row-host-1-2"]);
     fireEvent.click(screen.getByTestId("comm-graph-detail-host-1-2-sender"));
     expect(onOpenAgent).toHaveBeenCalledWith(

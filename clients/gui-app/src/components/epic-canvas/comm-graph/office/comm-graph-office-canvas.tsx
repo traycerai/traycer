@@ -51,7 +51,10 @@ import {
   type SurfaceNotificationIndicators,
   type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
-import { useCommGraphSpeed } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  useCommGraphCursor,
+  useCommGraphSpeed,
+} from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphCanvasProps } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import {
   aggregateCommGraphEdges,
@@ -2739,12 +2742,10 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     agentIds,
     agents,
     asOfEvents,
-    asOfMs,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     canOpenAgentForEvent,
-    cursorIndex,
     epicAgents,
     epicId,
     events,
@@ -2852,6 +2853,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const { resolvedTheme } = useResolvedTheme();
   const themeRevision = useThemeRevision();
   const speed = useCommGraphSpeed(epicId);
+  // The cursor's capture time decides which agents read as archived AS OF the
+  // floor being shown, and what the wall clock says during replay.
+  const cursorMs = useCommGraphCursor(epicId)?.timestamp ?? null;
   const activityTiers = useEpicAgentActivityTiers();
   const reducedMotion = usePrefersReducedMotion();
 
@@ -3032,7 +3036,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         agents: officeAgents,
         // The cursor, so a scrub back BEFORE an agent was archived reads it as
         // live - which is the desk the scene draws it at.
-        cursorMs: asOfMs,
+        cursorMs,
         events,
         visibleAgentIds: agentIds,
         activityTiers,
@@ -3042,9 +3046,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     [
       activityTiers,
       agentIds,
-      asOfMs,
       attentionAgentIds,
       benchStatusById,
+      cursorMs,
       events,
       failureAgentIds,
       officeAgents,
@@ -3087,6 +3091,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const sceneInput = useMemo<OfficeSceneInput>(
     () => ({
       agents: officeAgents,
+      recordedAgents: epicAgents,
       visibleAgentIds: agentIds,
       statusById,
       activityById,
@@ -3104,13 +3109,12 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       // rows on it, and a scene told the shorter number would time its motion
       // to a step the cursor is no longer taking.
       stepMs: commGraphPlaybackPace(speed).tickMs,
-      cursorMs: asOfMs,
-      cursorIndex,
+      cursorMs,
       // A PLACEHOLDER while live: reading a clock during render is impure, so
       // the sync effect below stamps the real time and the frame loop advances
       // it once a second. During replay the cursor's own time is the answer
       // and never ticks.
-      clockMs: asOfMs ?? 0,
+      clockMs: cursorMs ?? 0,
       openRequestsByReceiver,
       playing,
       reducedMotion,
@@ -3124,8 +3128,8 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     [
       activityById,
       agentIds,
-      asOfMs,
-      cursorIndex,
+      cursorMs,
+      epicAgents,
       initialHistoryCaughtUp,
       officeAgents,
       partition,

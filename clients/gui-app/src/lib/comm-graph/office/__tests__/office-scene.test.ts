@@ -256,6 +256,7 @@ function sceneInput(
   // spreading an optional over a concrete one leaves the result optional -
   // which `OfficeSceneInput` does not accept for a required boolean.
   const feedSettled = overrides.feedSettled ?? false;
+  const recordedAgents = overrides.recordedAgents ?? agents;
   return {
     statusById,
     partition: partitionOfficePopulation({
@@ -270,11 +271,11 @@ function sceneInput(
     // 800ms steps put the envelope's clamped flight at 600ms.
     stepMs: 800,
     cursorMs: null,
-    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion: false,
     ...overrides,
+    recordedAgents,
     feedSettled,
   };
 }
@@ -850,7 +851,7 @@ describe("OfficeScene", () => {
     // Same pulse key, so nothing replays - only the cursor moves, from live
     // into a historical moment. Whatever was mid-flight has not happened on
     // this prefix, so it is dropped rather than delivered.
-    scene.sync({ ...withPulse, cursorMs: 5, cursorIndex: 5 });
+    scene.sync({ ...withPulse, cursorMs: 5 });
 
     const rewound = frameOf(scene);
     expect(envelopes(rewound)).toHaveLength(0);
@@ -872,23 +873,13 @@ describe("OfficeScene", () => {
       pulse: REQUEST_PULSE,
       pulseKey: "row-1",
       cursorMs: 5,
-      cursorIndex: 5,
     });
     forwardScene.sync(forwardWithPulse);
     forwardScene.tick(50);
     expect(envelopes(frameOf(forwardScene))).toHaveLength(1);
 
-    // The same row again is no step at all.
-    forwardScene.sync({ ...forwardWithPulse, clockMs: 1 });
+    forwardScene.sync({ ...forwardWithPulse, cursorMs: 10 });
     expect(envelopes(frameOf(forwardScene))).toHaveLength(1);
-
-    // The next row can carry an earlier time: rows play in arrival order.
-    forwardScene.sync({ ...forwardWithPulse, cursorMs: 2, cursorIndex: 6 });
-    expect(envelopes(frameOf(forwardScene))).toHaveLength(1);
-
-    // And a row of the same time can be a step back.
-    forwardScene.sync({ ...forwardWithPulse, cursorMs: 2, cursorIndex: 5 });
-    expect(envelopes(frameOf(forwardScene))).toHaveLength(0);
   });
 
   it("freezes ambient motion under a paused historical cursor, and recalls an errand already under way", () => {
@@ -898,7 +889,6 @@ describe("OfficeScene", () => {
         agents: IDLE_CREW,
         visibleAgentIds: CREW_IDS,
         cursorMs: 5,
-        cursorIndex: 5,
       }),
     );
 
@@ -941,7 +931,6 @@ describe("OfficeScene", () => {
         agents: IDLE_CREW,
         visibleAgentIds: CREW_IDS,
         cursorMs: 5,
-        cursorIndex: 5,
         reducedMotion: true,
       }),
     );
@@ -2869,7 +2858,6 @@ describe("OfficeScene", () => {
       agents: [leaver, BETA],
       visibleAgentIds: BOTH,
       cursorMs: 100,
-      cursorIndex: 100,
     });
     const scene = new OfficeScene(testView(layoutOffice), null);
     scene.sync(live);
@@ -2880,7 +2868,6 @@ describe("OfficeScene", () => {
         agents: [leaver, BETA],
         visibleAgentIds: BOTH,
         cursorMs: 900,
-        cursorIndex: 900,
       }),
     );
     // On its feet and heading for the door, not simply switched off in place.
@@ -2904,7 +2891,6 @@ describe("OfficeScene", () => {
         agents: [leaver, BETA],
         visibleAgentIds: BOTH,
         cursorMs: 100,
-        cursorIndex: 100,
       }),
     );
     const returning = frameOf(scene);
@@ -2933,7 +2919,6 @@ describe("OfficeScene", () => {
         agents: [leaver, BETA],
         visibleAgentIds: BOTH,
         cursorMs: 100,
-        cursorIndex: 100,
         reducedMotion: true,
       }),
     );
@@ -2942,7 +2927,6 @@ describe("OfficeScene", () => {
         agents: [leaver, BETA],
         visibleAgentIds: BOTH,
         cursorMs: 900,
-        cursorIndex: 900,
         reducedMotion: true,
       }),
     );
@@ -2960,7 +2944,6 @@ describe("OfficeScene", () => {
         agents: [later, BETA],
         visibleAgentIds: BOTH,
         cursorMs: 1_000,
-        cursorIndex: 1_000,
       }),
     );
 
@@ -4731,7 +4714,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         agents: [leaver, BETA],
         visibleAgentIds: BOTH,
         cursorMs: 100,
-        cursorIndex: 100,
       }),
     );
     scene.sync(
@@ -4739,7 +4721,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         agents: [leaver, BETA],
         visibleAgentIds: BOTH,
         cursorMs: 900,
-        cursorIndex: 900,
       }),
     );
 
@@ -4784,7 +4765,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         agents: AGENTS,
         visibleAgentIds: ALPHA_ONLY,
         cursorMs: 100,
-        cursorIndex: 100,
       }),
     );
     reachesCursor.sync(
@@ -7389,7 +7369,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         agents: [leaver, BETA],
         visibleAgentIds: BOTH,
         cursorMs: 100,
-        cursorIndex: 100,
       }),
     );
     const layout = layoutOf(scene);
@@ -7406,7 +7385,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         agents: [leaver, BETA],
         visibleAgentIds: BOTH,
         cursorMs: 900,
-        cursorIndex: 900,
       }),
     );
     if (path === null) throw new Error("expected a path to the archive door");
@@ -7497,7 +7475,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         visibleAgentIds: BOTH,
         statusById: statuses,
         cursorMs: 100,
-        cursorIndex: 100,
         reducedMotion,
       }),
     );
@@ -7511,7 +7488,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         visibleAgentIds: BOTH,
         statusById: statuses,
         cursorMs: 900,
-        cursorIndex: 900,
         reducedMotion,
       }),
     );
@@ -7705,7 +7681,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
           visibleAgentIds: visible,
           statusById,
           cursorMs,
-          cursorIndex: cursorMs,
           reducedMotion: true,
         }),
       );
@@ -7719,7 +7694,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         visibleAgentIds: visible,
         statusById: outbreak[0],
         cursorMs: 1000,
-        cursorIndex: 1000,
         reducedMotion: true,
       }),
     );
@@ -7731,7 +7705,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         visibleAgentIds: visible,
         statusById: idle,
         cursorMs: 100,
-        cursorIndex: 100,
         reducedMotion: true,
       }),
     );
@@ -7743,7 +7716,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         visibleAgentIds: visible,
         statusById: outbreak[0],
         cursorMs: 1000,
-        cursorIndex: 1000,
         reducedMotion: true,
       }),
     );
@@ -7769,7 +7741,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
         visibleAgentIds: visible,
         statusById: outbreak[0],
         cursorMs: 1000,
-        cursorIndex: 1000,
         playing: true,
       }),
     );
@@ -9978,7 +9949,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
         agents: AGENTS,
         visibleAgentIds: BOTH,
         cursorMs: 5000,
-        cursorIndex: 5000,
         statusById: failures("beta"),
       }),
     );
@@ -10172,7 +10142,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
         agents: AGENTS,
         visibleAgentIds: BOTH,
         cursorMs: 1000,
-        cursorIndex: 1000,
         statusById: ATTENTION_BETA(),
       }),
     );
@@ -10215,7 +10184,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
         agents: AGENTS,
         visibleAgentIds: BOTH,
         cursorMs: 5000,
-        cursorIndex: 5000,
         statusById: ATTENTION_BETA(),
       }),
     );
@@ -10644,7 +10612,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
         agents: AGENTS,
         visibleAgentIds: BOTH,
         cursorMs: 3000,
-        cursorIndex: 3000,
         statusById: ATTENTION_BETA(),
       }),
     );
@@ -12116,7 +12083,6 @@ describe("OfficeScene fixup 1 - F3 scrub-back reconciliation", () => {
         visibleAgentIds: new Set(["a"]),
         statusById: new Map<string, OfficeAgentStatus>([["a", "working"]]),
         cursorMs: null,
-        cursorIndex: null,
       }),
     );
 
@@ -12138,7 +12104,6 @@ describe("OfficeScene fixup 1 - F3 scrub-back reconciliation", () => {
         visibleAgentIds: new Set(["a"]),
         statusById: new Map<string, OfficeAgentStatus>([["a", "idle"]]),
         cursorMs: 100,
-        cursorIndex: 100,
       }),
     );
     for (let step = 0; step < 100; step += 1) scene.tick(100);
@@ -12547,7 +12512,6 @@ describe("OfficeScene fixup 1 - F7 reserve claim lifecycle", () => {
         visibleAgentIds: new Set(["a"]),
         statusById: new Map<string, OfficeAgentStatus>([["a", "idle"]]),
         cursorMs: 100,
-        cursorIndex: 100,
       }),
     );
     scene.sync(
@@ -12556,7 +12520,6 @@ describe("OfficeScene fixup 1 - F7 reserve claim lifecycle", () => {
         visibleAgentIds: new Set(["a"]),
         statusById: new Map<string, OfficeAgentStatus>([["a", "working"]]),
         cursorMs: 200,
-        cursorIndex: 200,
       }),
     );
     for (let step = 0; step < 300; step += 1) scene.tick(100);
@@ -12568,7 +12531,6 @@ describe("OfficeScene fixup 1 - F7 reserve claim lifecycle", () => {
         visibleAgentIds: new Set(["a"]),
         statusById: new Map<string, OfficeAgentStatus>(),
         cursorMs: 900,
-        cursorIndex: 900,
       }),
     );
     let gone = false;
@@ -12588,7 +12550,6 @@ describe("OfficeScene fixup 1 - F7 reserve claim lifecycle", () => {
         visibleAgentIds: new Set(["a", "c"]),
         statusById: new Map<string, OfficeAgentStatus>(),
         cursorMs: 900,
-        cursorIndex: 900,
       }),
     );
     expect(replanned).toBe(true);
@@ -15265,7 +15226,6 @@ describe("OfficeScene fixup 8e - the instant-seating gate, and the tile it seats
         visibleAgentIds,
         statusById: waiting,
         cursorMs: 100,
-        cursorIndex: 100,
       }),
     );
 
@@ -16798,7 +16758,6 @@ describe("OfficeScene finding 3b - a civic rehome is settled when motion stills"
         statusById: floor.waiting,
         feedSettled: true,
         cursorMs: 100,
-        cursorIndex: 100,
         playing: false,
       }),
     );
@@ -16960,7 +16919,6 @@ describe("OfficeScene finding 3c - a civic arrival spawned into suppression is s
           ["beta", "idle"],
         ]),
         cursorMs: 1000,
-        cursorIndex: 1000,
         playing: false,
         reducedMotion: false,
       }),
@@ -16983,7 +16941,6 @@ describe("OfficeScene finding 3c - a civic arrival spawned into suppression is s
           ["beta", "idle"],
         ]),
         cursorMs,
-        cursorIndex: cursorMs,
         playing,
         reducedMotion: false,
       }),

@@ -504,7 +504,7 @@ export interface OfficeProp {
  */
 export interface OfficeRoom {
   readonly rootAgentId: string;
-  /** The root agent's name, drawn on the wall sign. */
+  /** What its wall sign says: whose people have their desks in it now. */
   readonly name: string;
   /** Outer bounds INCLUDING the cabin's own walls, in tiles. */
   readonly bounds: OfficeTileRect;
@@ -533,7 +533,6 @@ export interface OfficeRoom {
  */
 export interface OfficePod {
   readonly leadAgentId: string;
-  readonly name: string;
   /** 1 for a child of the cabin's root, 2 for a grandchild's pod, and so on. */
   readonly depth: number;
   /** Interior tiles of the pod, excluding the glass outline. */
@@ -603,23 +602,11 @@ export interface OfficeCivicRoom {
    * bounds are the extent of FURNITURE standing in a larger space - a reception
    * counter, a row of benches on a lawn, a door in somebody else's wall.
    *
-   * A PAINTER CANNOT WORK THIS OUT FROM THE TILES, which is why it is a field.
-   * Walkability answers "where is the gap in this wall", not "is there a wall":
-   * a counter's tiles are blocked because a counter is solid, exactly as a
-   * wall's are, and a painter reading blockedness alone draws wall pieces round
-   * an open desk. Measured, that is not an edge case - it is what happened.
+   * Only the view knows. A counter's tiles are blocked just as a wall's are, and
+   * the same kind of room is walled in one view and open in another.
    *
-   * NOR CAN THE KIND ANSWER IT. At 309 agents the perimeter blockedness of the
-   * SAME kind is opposite in two views: `waiting-room` is 17/17 across its top
-   * row and 7/7 down its left on the Floor - a walled room - and 0/16 in
-   * Campus, a bench row on open lawn. `infirmary` is 17/17 in Campus and 10/10
-   * on the Floor but 0/16 in Mission control, whose ward is an area in one
-   * hall. Three of the four kinds differ by view, so only the view knows.
-   *
-   * One direction of this is pinned across every view: a room that says
-   * `"walled"` has its first bounds row fully blocked. The reverse is not
-   * pinnable and must not be asserted - an open room's perimeter is blocked by
-   * its own furniture, which is the confusion this field exists to end.
+   * A `"walled"` room's first bounds row is fully blocked. An open room's can be
+   * too, by its own furniture.
    */
   readonly enclosure: "walled" | "open";
   /** The way in; for the archive, where the walk-out ends. */
@@ -1017,6 +1004,12 @@ export interface OfficeAgentInput {
   readonly appearance: OfficeAppearance;
 }
 
+/** What an agent's place in the office depends on. */
+export type OfficePlaceFacts = Pick<
+  OfficeAgentInput,
+  "id" | "parentId" | "createdAt" | "hostId"
+>;
+
 /**
  * What the character is doing, in precedence order (highest first):
  *
@@ -1042,6 +1035,8 @@ export type OfficeAgentStatus =
 export interface OfficeSceneInput {
   /** Every agent with a place; the layout runs over the full set. */
   readonly agents: ReadonlyArray<OfficeAgentInput>;
+  /** Every agent the task has, also the ones without a place. */
+  readonly recordedAgents: ReadonlyArray<OfficePlaceFacts>;
   /** The ones shown as of the cursor; only these have a character. */
   readonly visibleAgentIds: ReadonlySet<string>;
   readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
@@ -1068,16 +1063,10 @@ export interface OfficeSceneInput {
   /** Milliseconds one playback step lasts at the current speed; envelopes fit inside it. */
   readonly stepMs: number;
   /**
-   * The time the picture stands at, or `null` while live. Decides which agents
+   * The cursor row's capture time, or `null` while live. Decides which agents
    * count as archived AS OF the floor being shown; live compares against now.
    */
   readonly cursorMs: number | null;
-  /**
-   * The cursor's place among the rows in play order, or `null` while live. What
-   * tells a step forward from a step back, which times cannot: rows play in the
-   * order they reached the cloud.
-   */
-  readonly cursorIndex: number | null;
   /** What the wall clock shows: the cursor time during replay, local time while live. */
   readonly clockMs: number;
   /**

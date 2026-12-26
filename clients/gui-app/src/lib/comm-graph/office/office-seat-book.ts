@@ -765,6 +765,8 @@ export class OfficeSeatBook {
     for (const seatId of this.seatIdsInOrder) {
       const seat = layout.seats.get(seatId);
       if (seat === undefined || seat.kind === "cubby") continue;
+      // A manager's desk is the head's or a lead's own, and never lent.
+      if (seat.manager) continue;
       // The want is the first filter, so a wake can never be handed a bed and a
       // crash can never be handed a desk - whatever the room and floor rules
       // below would have preferred.

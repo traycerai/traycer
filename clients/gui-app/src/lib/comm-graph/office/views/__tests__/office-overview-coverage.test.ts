@@ -76,6 +76,7 @@ function sceneInputFor(
 ): OfficeSceneInput {
   return {
     agents,
+    recordedAgents: agents,
     visibleAgentIds: new Set(agents.map((agent) => agent.id)),
     statusById,
     partition: partitionOfficePopulation({
@@ -89,7 +90,6 @@ function sceneInputFor(
     pulseKey: null,
     stepMs: 0,
     cursorMs: null,
-    cursorIndex: null,
     clockMs: 0,
     playing: false,
     reducedMotion: true,
@@ -524,7 +524,7 @@ const OFF_MAP_OVERVIEW_RECT: OfficeRect = {
 
 describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
   for (const view of VIEWS) {
-    it(`${view.id}: reuses the scalar through status changes, recomputes once per growth, keeps it through status changes and departures, and drops it on suspend`, () => {
+    it(`${view.id}: reuses the scalar through status changes, recomputes once per growth, keeps it through status changes, and drops it on suspend`, () => {
       const roomCounter: RoomReadCounter = { reads: 0 };
       const overhangCounter: OverhangRecomputeCounter = { recomputes: 0 };
       const countedView = withCountedRooms(view, roomCounter, overhangCounter);
@@ -579,17 +579,18 @@ describe("the block-overhang memo's own invalidation (H2 fixup)", () => {
       }
       expect(roomReadsByPopulation).toEqual([0, 0]);
 
-      // Most of them leave: nobody arrives, so the plan and its scalar stand.
+      // Most of them leave: nobody arrives, so nothing is planned again. The
+      // rooms' lettering changes, which the floor's version carries.
       const stayed = manyRootsAgents(10);
       const layoutBeforeDeparture = scene.layout();
       const callsBeforeDeparture = overhangCounter.recomputes;
       const currentInput = sceneInputFor(stayed.agents, stayed.statusById);
       scene.sync(currentInput);
-      expect(scene.layout()).toBe(layoutBeforeDeparture);
-      expect(scene.frame(0, OFF_MAP_OVERVIEW_RECT).staticVersion).toBe(
-        versionBefore,
-      );
-      expect(overhangCounter.recomputes).toBe(callsBeforeDeparture);
+      expect(scene.layout()?.seats).toEqual(layoutBeforeDeparture?.seats);
+      const departed = scene.frame(0, OFF_MAP_OVERVIEW_RECT);
+      expect(departed.staticVersion).toBe(versionBefore + 1);
+      expect(overhangCounter.recomputes).toBe(callsBeforeDeparture + 1);
+      versionBefore = departed.staticVersion;
 
       // `suspend()` drops the cache but touches no layout: the next frame
       // recomputes, exactly once, and the version is untouched.

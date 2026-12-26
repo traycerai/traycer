@@ -2487,6 +2487,12 @@ describe("CommGraphTile", () => {
       },
       "owner",
     );
+    // A jump is offered only towards a host that is up to date.
+    const listed = hostDirectoryMock.findById;
+    vi.spyOn(hostDirectoryMock, "findById").mockImplementation((hostId) => ({
+      ...listed(hostId),
+      version: "999.0.0",
+    }));
     const office = vi.spyOn(officeCanvasModule, "CommGraphOfficeCanvas");
     await renderSeededOffice(DEFAULT_COMM_GRAPH_VIEW);
     // The worker talks once, before anything the picture reaches back to.
@@ -2514,10 +2520,13 @@ describe("CommGraphTile", () => {
       openedByHost.get(HOST_A)?.onSnapshot(events, events.length);
     });
 
+    const delivered = office.mock.calls.at(-1)?.[0].asOfEvents.at(2_150);
+    if (delivered === undefined) throw new Error("the rows never arrived");
+
     act(() => {
       useCommGraphTimelineStore
         .getState()
-        .setCursor(EPIC_ID, commGraphCursorForEvent(events[2_150]));
+        .setCursor(EPIC_ID, commGraphCursorForEvent(delivered));
     });
 
     const props = office.mock.calls.at(-1)?.[0];
@@ -2525,10 +2534,10 @@ describe("CommGraphTile", () => {
     expect(props.asOfEvents).toHaveLength(2_151);
     expect(props.events).toHaveLength(2_000);
     expect(props.placedEvents).toHaveLength(2_149);
-    expect(props.asOfMs).toBe(21_510);
-    expect(props.cursorIndex).toBe(2_150);
     expect(props.epicAgents.map((agent) => agent.id)).toContain(WORKER_ID);
     expect(props.agents.map((agent) => agent.id)).not.toContain(WORKER_ID);
+    // Its message can still be followed back to it.
+    expect(props.canJumpToSender(events[0])).toBe(true);
   });
 
   describe("an explicit view draws while the feed is behind (fixup 8, H1)", () => {

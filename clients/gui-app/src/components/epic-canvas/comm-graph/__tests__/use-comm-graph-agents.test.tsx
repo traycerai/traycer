@@ -114,6 +114,21 @@ afterEach(() => {
   cleanup();
 });
 
+/** Says what a chat the session holds is, as a later record of it would. */
+function setChatKind(chatId: string, chatKind: "agent" | "thread"): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("the session did not open");
+  handle.store.setState((state) => ({
+    chats: {
+      ...state.chats,
+      byId: {
+        ...state.chats.byId,
+        [chatId]: { ...state.chats.byId[chatId], chatKind },
+      },
+    },
+  }));
+}
+
 /**
  * The office draws a harness logo on every desk and names the model on hover,
  * so both have to reach the canvas as facts about the AGENT. A chat's
@@ -171,5 +186,14 @@ describe("useCommGraphAgents workers", () => {
       );
     });
     expect(result.current.workerIds).toBe(workers);
+
+    // One worker for another: as many as before.
+    act(() => {
+      setChatKind(WORKER_CHAT_ID, "thread");
+      setChatKind(BARE_CHAT_ID, "agent");
+    });
+    await waitFor(() => {
+      expect([...result.current.workerIds]).toEqual([BARE_CHAT_ID]);
+    });
   });
 });

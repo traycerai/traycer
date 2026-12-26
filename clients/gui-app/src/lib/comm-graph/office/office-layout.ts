@@ -57,6 +57,7 @@ import type {
   OfficeTilePos,
   OfficeTileRect,
 } from "@/lib/comm-graph/office/office-types";
+import { withOfficeLettering } from "@/lib/comm-graph/office/office-room-plates";
 
 /** Slot footprint: desk + plant space across, desk / chair / aisle down. */
 const SLOT_COLS = 5;
@@ -1513,7 +1514,6 @@ interface PlacedDesk {
 /** A cabin, as packed. The decoration adds the tile a visitor stands on. */
 interface PlacedRoom {
   readonly rootAgentId: string;
-  readonly name: string;
   readonly bounds: OfficeTileRect;
   readonly doorTile: OfficeTilePos;
   readonly signTile: OfficeTilePos;
@@ -2687,7 +2687,6 @@ function placeBlock(request: PlaceBlockRequest, out: PlacedBlocks): void {
         };
         out.pods.push({
           leadAgentId: child.agent.id,
-          name: child.agent.name,
           depth: depth + 1,
           bounds: {
             col: inner.col,
@@ -2738,7 +2737,6 @@ function collectCabins(
       );
       rooms.push({
         rootAgentId: cabin.root.id,
-        name: cabin.root.name,
         pods: placed.pods,
         bounds: {
           col: cabin.col,
@@ -3619,44 +3617,13 @@ function civicSignWidthTiles(room: OfficeCivicRoom): number {
 }
 
 /**
- * Every piece of lettering the floor carries, in the order the prop pass emits
- * it today: each cabin's sign and its pods' plates, then the amenity signs.
- *
- * A cabin sign and a pod plate NAME somebody, so they carry an owner and the
- * renderer hides them until that agent exists at the cursor - which is what the
- * prop pass checks for itself today. An amenity is nobody's, so its sign has no
- * owner and is always drawn.
+ * The lettering that names a PLACE: the amenities and the civic rooms. It is
+ * nobody's, so it has no owner and is always drawn.
  */
 function floorSigns(
-  rooms: ReadonlyArray<PlacedRoom>,
   floors: ReadonlyArray<PlacedFloor>,
 ): ReadonlyArray<OfficeSign> {
   const signs: OfficeSign[] = [];
-  for (const room of rooms) {
-    const hostId = floors[floorIndexOfRow(floors, room.bounds.row)].hostId;
-    signs.push({
-      kind: "room",
-      tile: room.signTile,
-      widthTiles: ROOM_SIGN_WIDTH_TILES,
-      text: room.name,
-      ownerAgentId: room.rootAgentId,
-      hostId,
-      agentIds: [],
-      civicRoomId: null,
-    });
-    for (const pod of room.pods) {
-      signs.push({
-        kind: "pod",
-        tile: pod.plateTile,
-        widthTiles: POD_PLATE_WIDTH_TILES,
-        text: pod.name,
-        ownerAgentId: pod.leadAgentId,
-        hostId,
-        agentIds: [],
-        civicRoomId: null,
-      });
-    }
-  }
   for (const floor of floors) {
     for (const sign of floor.areaSigns) {
       signs.push({
@@ -3687,6 +3654,97 @@ function floorSigns(
     }
   }
   return signs;
+}
+
+/** Who leads whom among the agents of one storey, as the packing reads it. */
+interface OfficeFamilies {
+  /** Whose cabin each agent belongs in. */
+  readonly rootByAgentId: ReadonlyMap<string, string>;
+  /** Everybody with somebody under them. */
+  readonly leadIds: ReadonlySet<string>;
+}
+
+function officeFamilies(
+  agents: ReadonlyArray<OfficeAgentInput>,
+): OfficeFamilies {
+  const rootByAgentId = new Map<string, string>();
+  const leadIds = new Set<string>();
+  const collect = (block: BlockPlan, rootId: string): void => {
+    rootByAgentId.set(block.agent.id, rootId);
+    if (block.isPod) leadIds.add(block.agent.id);
+    for (const child of block.children) collect(child, rootId);
+  };
+  for (const group of groupByHost(agents)) {
+    const forest = buildForest(group.agents);
+    for (const { block, root } of cabinPlans(forest, group.agents)) {
+      collect(block, root.id);
+    }
+  }
+  return { rootByAgentId, leadIds };
+}
+
+/**
+ * The same floor with its cabins and pods named after whoever leads the people
+ * at their desks now. The walls and the outlines are furniture: they stay where
+ * the plan put them, also around a team that has gone.
+ *
+ * A cabin's sign names the family it was built for while any of it is there,
+ * and the first one at its desks otherwise. Every other family has its sign at
+ * its lead's own pod or desk, and a lead inside a family has the pod's plate.
+ */
+export function letterOfficeFloor(
+  layout: OfficeLayout,
+  agents: ReadonlyArray<OfficeAgentInput>,
+): OfficeLayout {
+  const { leadIds, rootByAgentId } = officeFamilies(agents);
+  const names = new Map(agents.map((agent) => [agent.id, agent.name]));
+  const nameOf = (agentId: string): string => names.get(agentId) ?? "";
+  const rootsByRoom = new Map<string | null, Set<string>>();
+  for (const { agentId, roomId } of layout.desks.values()) {
+    const rootId = rootByAgentId.get(agentId);
+    if (rootId === undefined) continue;
+    const roots = rootsByRoom.get(roomId);
+    if (roots === undefined) rootsByRoom.set(roomId, new Set([rootId]));
+    else roots.add(rootId);
+  }
+  const rooms: OfficeRoom[] = [];
+  const signs: OfficeSign[] = [];
+  for (const room of layout.rooms) {
+    const roots = rootsByRoom.get(room.rootAgentId) ?? new Set<string>();
+    // The lead it was built for has its first desk.
+    const title = [...roots].at(0);
+    rooms.push({ ...room, name: title === undefined ? "" : nameOf(title) });
+    const plateTiles = new Map(
+      room.pods.map((pod) => [pod.leadAgentId, pod.plateTile]),
+    );
+    const sign = (
+      kind: "room" | "pod",
+      agentId: string,
+      tile: OfficeTilePos,
+    ): void => {
+      signs.push({
+        kind,
+        tile,
+        widthTiles:
+          kind === "room" ? ROOM_SIGN_WIDTH_TILES : POD_PLATE_WIDTH_TILES,
+        text: nameOf(agentId),
+        ownerAgentId: agentId,
+        hostId: layout.desks.get(agentId)?.hostId ?? null,
+        agentIds: [],
+        civicRoomId: null,
+      });
+    };
+    for (const rootId of roots) {
+      const own = plateTiles.get(rootId) ?? layout.desks.get(rootId)?.deskTile;
+      const tile = rootId === title ? room.signTile : own;
+      if (tile !== undefined) sign("room", rootId, tile);
+    }
+    for (const [leadId, plateTile] of plateTiles) {
+      if (roots.has(leadId) || !leadIds.has(leadId)) continue;
+      sign("pod", leadId, plateTile);
+    }
+  }
+  return withOfficeLettering(layout, { rooms, signs });
 }
 
 interface DecorationRequest {
@@ -3724,6 +3782,7 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
   }
   const rooms: ReadonlyArray<OfficeRoom> = request.placedRooms.map((room) => ({
     ...room,
+    name: "",
     visitTile: visitTileOf(room, desks, walkable),
   }));
   const floors: ReadonlyArray<OfficeFloor> = request.placedFloors.map(
@@ -3758,7 +3817,7 @@ function decorateFloorLayout(request: DecorationRequest): OfficeLayout {
     rows,
     desks,
     seats,
-    signs: floorSigns(request.placedRooms, request.placedFloors),
+    signs: floorSigns(request.placedFloors),
     rooms,
     floors,
     // The FIRST storey's entrance is the building's, so everything that only
@@ -3840,7 +3899,7 @@ export function layoutOffice(
     fitFloor({ context, build, doorCol, multiFloor, rooms, floorIndex }),
   );
 
-  return decorateFloorLayout({
+  const layout = decorateFloorLayout({
     cols,
     rows,
     placedDesks: desks,
@@ -3849,4 +3908,5 @@ export function layoutOffice(
     props: context.props,
     walkable,
   });
+  return letterOfficeFloor(layout, agents);
 }

@@ -410,7 +410,8 @@ function pairRows(
         : { agentAId: receiver, agentBId: sender };
     rows.push(event);
   }
-  return ends === null ? null : { id: pairId, ...ends, events: rows };
+  if (ends === null) return null;
+  return { id: pairId, ...ends, events: rows };
 }
 
 /**

@@ -340,8 +340,6 @@ function officeElement(
       epicAgents={overrides.agents ?? [ORCHESTRATOR, REVIEWER]}
       placedEvents={options.events}
       asOfEvents={options.events}
-      asOfMs={null}
-      cursorIndex={null}
       agentIds={visibleIds}
       events={options.events}
       hosts={[]}
@@ -580,6 +578,7 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
   const statusById = new Map<string, OfficeAgentStatus>();
   const base: OfficeSceneInput = {
     agents,
+    recordedAgents: agents,
     visibleAgentIds: visibleIds,
     statusById,
     partition: partitionOfficePopulation({
@@ -598,7 +597,6 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
     // parallel scene stays the identical question if the base step changes.
     stepMs: BASE_STEP_MS / 1,
     cursorMs: null,
-    cursorIndex: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
@@ -633,6 +631,7 @@ function sceneWhereabouts(
   const ids = new Set(agents.map((agent) => agent.id));
   scene.sync({
     agents,
+    recordedAgents: agents,
     visibleAgentIds: ids,
     statusById,
     partition: partitionOfficePopulation({
@@ -645,7 +644,6 @@ function sceneWhereabouts(
     pulseKey: null,
     stepMs: BASE_STEP_MS / 1,
     cursorMs: null,
-    cursorIndex: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
@@ -1090,17 +1088,22 @@ describe("CommGraphOfficeCanvas", () => {
           officeElement(
             new Set([ORCHESTRATOR.id, REVIEWER.id]),
             { ...STATIC_OFFICE, playing },
-            // Detached from live, as of an earlier row.
-            { asOfMs: 1_000, cursorIndex: 0 },
+            {},
           ),
         ),
       );
+      act(() => {
+        useCommGraphTimelineStore
+          .getState()
+          .setCursor("epic-1", { timestamp: 1_000, hostId: "host-1", id: 1 });
+      });
+
       expect(screen.queryByTestId("comm-graph-office-cursor-chip")).toBeNull();
       expect(screen.queryByText(/paused at/i)).toBeNull();
       expect(screen.queryByText(/replaying/i)).toBeNull();
       // ANTI-VACUITY: the canvas really mounted with a cursor set, so "no
       // chip" is a fact about this floor and not about a render that never
-      // happened.
+      // reached the state the chip needed.
       expect(screen.getByTestId("comm-graph-office-zoom-in")).toBeDefined();
       cleanup();
     }
@@ -2486,6 +2489,7 @@ describe("CommGraphOfficeCanvas", () => {
     ]);
     scene.sync({
       agents,
+      recordedAgents: agents,
       visibleAgentIds: ids,
       statusById,
       partition: partitionOfficePopulation({
@@ -2498,7 +2502,6 @@ describe("CommGraphOfficeCanvas", () => {
       pulseKey: null,
       stepMs: BASE_STEP_MS,
       cursorMs: null,
-      cursorIndex: null,
       clockMs: 0,
       openRequestsByReceiver: new Map(),
       playing: false,
@@ -3066,16 +3069,19 @@ describe("CommGraphOfficeCanvas", () => {
     expect(screen.queryByTestId("comm-graph-thread-panel")).toBeNull();
   });
 
-  it("plans from the placed messages and stands the floor at the position it is given", () => {
+  it("plans from the placed messages and stands the floor at the cursor's time", () => {
     const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor("epic-1", { timestamp: 5_000, hostId: "host-1", id: 1 });
+    });
     render(
       withQueryClient(
         officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
           agents: [ORCHESTRATOR],
           epicAgents: [ORCHESTRATOR, REVIEWER],
           placedEvents: [REQUEST_EVENT],
-          asOfMs: 5_000,
-          cursorIndex: 3,
         }),
       ),
     );
@@ -3083,8 +3089,8 @@ describe("CommGraphOfficeCanvas", () => {
 
     const input = syncSpy.mock.lastCall?.[0];
     expect(input?.partition.members.get(ORCHESTRATOR.id)?.named).toBe(true);
+    expect(input?.recordedAgents).toEqual([ORCHESTRATOR, REVIEWER]);
     expect(input?.cursorMs).toBe(5_000);
-    expect(input?.cursorIndex).toBe(3);
     expect(input?.clockMs).toBe(5_000);
   });
 
@@ -4832,8 +4838,6 @@ function officeElementWithView(
       epicAgents={agents}
       placedEvents={[]}
       asOfEvents={[]}
-      asOfMs={null}
-      cursorIndex={null}
       hosts={[]}
       initialHistoryCaughtUp={false}
       playing={false}
@@ -5239,6 +5243,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     const view: OfficeView = {
       ...OFFICE_VIEWS.floor,
       plan: () => layout,
+      // The hand-made board is the case's own, not one the Floor letters.
+      redress: (held) => held,
       painter: {
         ...OFFICE_VIEWS.floor.painter,
         projector: () => ({
@@ -5492,6 +5498,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     }): OfficeSceneInput {
       return {
         agents: args.agents,
+        recordedAgents: args.agents,
         visibleAgentIds: args.ids,
         statusById: new Map(),
         partition: partitionOfficePopulation({
@@ -5504,7 +5511,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         pulseKey: null,
         stepMs: BASE_STEP_MS,
         cursorMs: null,
-        cursorIndex: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: args.playing,
@@ -6454,6 +6460,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       const probeStatusById = new Map<string, OfficeAgentStatus>();
       probe.sync({
         agents,
+        recordedAgents: agents,
         visibleAgentIds: ids,
         statusById: probeStatusById,
         partition: partitionOfficePopulation({
@@ -6466,7 +6473,6 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         pulseKey: null,
         stepMs: BASE_STEP_MS,
         cursorMs: null,
-        cursorIndex: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: false,
@@ -7154,6 +7160,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
     const scene = new OfficeScene(OFFICE_VIEWS.towers, null);
     scene.sync({
       agents,
+      recordedAgents: agents,
       visibleAgentIds: new Set(agents.map((person) => person.id)),
       statusById,
       partition: partitionOfficePopulation({
@@ -7166,7 +7173,6 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       pulseKey: null,
       stepMs: BASE_STEP_MS,
       cursorMs: null,
-      cursorIndex: null,
       clockMs: 0,
       openRequestsByReceiver: new Map(),
       playing: false,
@@ -7412,6 +7418,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       const scene = new OfficeScene(OFFICE_VIEWS.towers, null);
       scene.sync({
         agents,
+        recordedAgents: agents,
         visibleAgentIds: new Set(agents.map((person) => person.id)),
         statusById,
         partition: partitionOfficePopulation({
@@ -7424,7 +7431,6 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
         pulseKey: null,
         stepMs: BASE_STEP_MS,
         cursorMs: null,
-        cursorIndex: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: false,

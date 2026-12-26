@@ -6,9 +6,8 @@
  *
  * The graph is rendered AS OF THE EPIC'S TIME CURSOR: it receives the picture at
  * the cursor (`comm-graph-picture.ts`), and which element the cursor event should
- * pulse. Nothing below reads a clock - "now" is
- * just the cursor being live. The transport that MOVES the cursor is docked at
- * the bottom of this canvas.
+ * pulse. Nothing below reads a clock - "now" is just the cursor being live. The
+ * transport that MOVES the cursor is docked at the bottom of this canvas.
  */
 import {
   useCallback,
@@ -165,10 +164,6 @@ export interface CommGraphCanvasProps {
   readonly placedEvents: ReadonlyArray<CommGraphEvent>;
   /** Every held row up to the cursor, which the detail panels list. */
   readonly asOfEvents: ReadonlyArray<CommGraphEvent>;
-  /** The time the picture stands at, or `null` while live. */
-  readonly asOfMs: number | null;
-  /** The cursor's place among the rows, or `null` while live. */
-  readonly cursorIndex: number | null;
   readonly hosts: ReadonlyArray<CommGraphHostState>;
   /** Every source has delivered its initial bounded history. */
   readonly initialHistoryCaughtUp: boolean;

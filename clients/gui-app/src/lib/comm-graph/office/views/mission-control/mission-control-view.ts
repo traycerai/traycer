@@ -3,7 +3,9 @@
  */
 import {
   measureMissionControl,
+  missionControlOwesPlan,
   planMissionControl,
+  redressMissionControl,
 } from "@/lib/comm-graph/office/views/mission-control/mission-control-plan";
 import { MISSION_CONTROL_PAINTER } from "@/lib/comm-graph/office/views/mission-control/mission-control-painter";
 import type { OfficeView } from "@/lib/comm-graph/office/views/office-view";
@@ -14,8 +16,8 @@ export const MISSION_CONTROL_VIEW: OfficeView = {
   description:
     "Consoles in tiers facing the orchestrator at the podium; a team is a contiguous section with its lead on the aisle.",
   plan: planMissionControl,
-  owesPlan: null,
-  redress: null,
+  owesPlan: missionControlOwesPlan,
+  redress: redressMissionControl,
   measure: measureMissionControl,
   painter: MISSION_CONTROL_PAINTER,
 };
