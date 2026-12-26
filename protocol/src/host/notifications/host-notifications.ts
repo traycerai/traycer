@@ -2845,13 +2845,40 @@ export type HostNotificationsIndicatorStateResponseV12 = z.infer<
 >;
 
 /** `@1.3`: `@1.2`'s answer with each entity's `unreadWorthReading`. */
-export const hostNotificationsIndicatorStateResponseSchema = lazySchema(() =>
+const hostNotificationsIndicatorStateResponseSchemaV13 = lazySchema(() =>
   z.object({
     epics: z.record(z.string(), hostNotificationsIndicatorStateSchema),
     chats: z.record(z.string(), hostNotificationsIndicatorStateSchema),
     complete: z.boolean().nullable(),
   }),
 );
+/** Only callers projecting unread rows ask for archive state. Older hosts
+ * omit the answer, so a missing record never hides a message. */
+export const hostNotificationsIndicatorStateRequestSchemaV14 = lazySchema(() =>
+  hostNotificationsIndicatorStateRequestSchemaV11.extend({
+    includeArchived: z.literal(true).optional(),
+  }),
+);
+export type HostNotificationsIndicatorStateRequestV14 = z.infer<
+  typeof hostNotificationsIndicatorStateRequestSchemaV14
+>;
+export const hostNotificationsIndicatorStateResponseSchema = lazySchema(() =>
+  hostNotificationsIndicatorStateResponseSchemaV13.extend({
+    archivedChatIds: z
+      .array(z.string())
+      .max(HOST_NOTIFICATIONS_INDICATOR_BATCH_CAP)
+      .optional(),
+  }),
+);
+
+/** Only terminal outcomes are subject to archive. Prompts and counts are independent. */
+export function unreadCountsForTask(
+  chatId: string | null | undefined,
+  archived: ReadonlySet<string> | undefined,
+): boolean {
+  return chatId == null || !archived?.has(chatId);
+}
+
 export type HostNotificationsIndicatorStateResponse = z.infer<
   typeof hostNotificationsIndicatorStateResponseSchema
 >;
@@ -4456,7 +4483,24 @@ export const hostNotificationsIndicatorStateV13 = defineRpcContract({
   method: "host.notifications.indicatorState",
   schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: hostNotificationsIndicatorStateRequestSchemaV11,
+  responseSchema: hostNotificationsIndicatorStateResponseSchemaV13,
+});
+
+export const hostNotificationsIndicatorStateV14 = defineRpcContract({
+  method: "host.notifications.indicatorState",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: hostNotificationsIndicatorStateRequestSchemaV14,
   responseSchema: hostNotificationsIndicatorStateResponseSchema,
+});
+
+export const hostNotificationsIndicatorStateUpgradeV13ToV14 = defineUpgradePath<
+  typeof hostNotificationsIndicatorStateV13,
+  typeof hostNotificationsIndicatorStateV14
+>({
+  from: hostNotificationsIndicatorStateV13.schemaVersion,
+  to: hostNotificationsIndicatorStateV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 /**
@@ -4467,7 +4511,7 @@ export const hostNotificationsIndicatorStateV13 = defineRpcContract({
  * registry's `typeof` entries would then disagree about which is canonical.
  */
 export const hostNotificationsIndicatorState =
-  hostNotificationsIndicatorStateV13;
+  hostNotificationsIndicatorStateV14;
 
 /**
  * A v1.0 peer predates fork indicators. Default the new pending-class flag to

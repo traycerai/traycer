@@ -5,7 +5,8 @@
  * Activity view draws. The strip's items are plain data: the hook reads five
  * controller fields and nothing else.
  */
-import { createElement, type ReactNode } from "react";
+import { ArchivedNotificationChatsContext } from "@/stores/notifications/archived-notification-chats";
+import { createElement, useContext, useMemo, type ReactNode } from "react";
 import {
   act,
   cleanup,
@@ -14,9 +15,15 @@ import {
 } from "@testing-library/react";
 import { outdatedTimeout } from "y-protocols/awareness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
+  useFleetNotificationIndicators: vi.fn(),
+}));
 import type { HostNotificationsIndicatorState } from "@traycer/protocol/host/notifications/contracts";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
+import { useFleetNotificationIndicators } from "@/hooks/notifications/use-fleet-notification-indicators";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { ArchivedNotificationChatsProvider } from "@/providers/archived-notification-chats-provider";
 import {
   __getChatSessionRegistryForTests,
   disposeAllChatSessions,
@@ -33,6 +40,7 @@ import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { selectCloudNotificationIndicatorProjection } from "@/stores/notifications/notification-indicator-state";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
   groupNeedsYouByEpic,
@@ -51,6 +59,29 @@ import {
   tabItem,
 } from "./strip-sections-fixture";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
+
+let coldArchivedChatIds: ReadonlySet<string> = new Set();
+
+vi.mocked(useFleetNotificationIndicators).mockImplementation(({ scopes }) =>
+  scopes.map((scope) => ({
+    hostId: scope.hostId,
+    chatIds: scope.chatIds,
+    dead: false,
+    reachable: true,
+    asked: true,
+    data: {
+      epics: {},
+      chats: {},
+      complete: true,
+      archivedChatIds: scope.chatIds.filter((chatId) =>
+        coldArchivedChatIds.has(chatId),
+      ),
+    },
+    hasAnswer: true,
+    isPending: false,
+    error: null,
+  })),
+);
 
 const NO_FLAGS: HostNotificationsIndicatorState = {
   pendingApproval: false,
@@ -116,6 +147,40 @@ function wrapperOf(
   };
 }
 
+function archiveAwareWrapperOf(
+  epicIds: readonly string[],
+  chatIds: readonly string[],
+) {
+  const withRow = new Set(epicIds);
+  function CloudIndicators({ children }: { children: ReactNode }) {
+    const rows = useCloudNotificationsStore((state) => state.rows);
+    const archived = useContext(ArchivedNotificationChatsContext);
+    const indicators = useMemo(
+      () =>
+        selectCloudNotificationIndicatorProjection(
+          rows,
+          { epicIds, archived },
+          chatIds,
+        ).aggregate,
+      [rows, archived],
+    );
+    return (
+      <NotificationIndicatorsProvider indicators={indicators}>
+        <NeedsYouReads withRow={withRow}>{children}</NeedsYouReads>
+      </NotificationIndicatorsProvider>
+    );
+  }
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <NotificationFeedModeContext.Provider value="cloud">
+        <ArchivedNotificationChatsProvider>
+          <CloudIndicators>{children}</CloudIndicators>
+        </ArchivedNotificationChatsProvider>
+      </NotificationFeedModeContext.Provider>
+    );
+  };
+}
+
 /** The entry's key: a strip item's id, or the feed row of a task without one. */
 function keyOf(entry: StripSectionEntry): string {
   return entry.kind === "tabs"
@@ -172,6 +237,7 @@ function setChatApproval(
 }
 
 beforeEach(() => {
+  coldArchivedChatIds = new Set();
   useCloudNotificationsStore.getState().reset();
 });
 
@@ -181,6 +247,8 @@ afterEach(() => {
   coolAllEpics();
   __resetAgentActivityStoreForTests();
   useCloudNotificationsStore.getState().reset();
+  coldArchivedChatIds = new Set();
+  vi.mocked(useFleetNotificationIndicators).mockClear();
   useLayoutStore.setState(useLayoutStore.getInitialState(), true);
 });
 
@@ -577,6 +645,184 @@ describe("useStripSections", () => {
     expect(reviewTimes()).toEqual([1_000, 3_000]);
     highlight("all");
     expect(reviewTimes()).toEqual([2_000, 4_000]);
+  });
+
+  it("filters archived chat outcomes from task rows but keeps chat flags and prompts", () => {
+    const approval = epicTab("approval-task");
+    const done = epicTab("done-task");
+    const failed = epicTab("failed-task");
+    const doneSiblings = epicTab("done-siblings");
+    const failedSiblings = epicTab("failed-siblings");
+    const cold = epicTab("cold-task");
+    const tabs = [approval, done, failed, doneSiblings, failedSiblings, cold];
+    const layoutItems = tabs.map(tabItem);
+    warmEpic("approval-task", [
+      chatProjection("chat-approval", { chatKind: "agent" }),
+    ]);
+    warmEpic("done-task", [
+      chatProjection("done-parent", { chatKind: "bot" }),
+      chatProjection("chat-done-child", {
+        chatKind: "agent",
+        parentId: "done-parent",
+      }),
+    ]);
+    warmEpic("failed-task", [
+      chatProjection("chat-failed", { chatKind: "agent" }),
+    ]);
+    warmEpic("done-siblings", [
+      chatProjection("chat-done-old", { chatKind: "agent" }),
+      chatProjection("chat-done-live", { chatKind: "agent" }),
+    ]);
+    warmEpic("failed-siblings", [
+      chatProjection("chat-failed-old", { chatKind: "agent" }),
+      chatProjection("chat-failed-live", { chatKind: "agent" }),
+    ]);
+    coldArchivedChatIds = new Set(["chat-cold"]);
+    const terminal = (
+      epicId: string,
+      at: number,
+      chatId: string,
+      failed: boolean,
+    ) =>
+      cloudRow({
+        entryId: chatId,
+        epicId,
+        at,
+        chatId,
+        entry: { kind: "agent.stopped", failed },
+      });
+    const rows = [
+      terminal("approval-task", 900, "chat-approval", false),
+      cloudRow({
+        entryId: "approval-request",
+        epicId: "approval-task",
+        at: 901,
+        chatId: "chat-approval",
+        entry: { kind: "approval.requested", agentTitle: "Approval" },
+      }),
+      cloudRow({
+        entryId: "interview-request",
+        epicId: "approval-task",
+        at: 902,
+        chatId: "chat-approval",
+        entry: { kind: "interview.requested", agentTitle: "Question" },
+      }),
+      terminal("done-task", 1_000, "chat-done-child", false),
+      terminal("failed-task", 1_100, "chat-failed", true),
+      terminal("done-siblings", 2_000, "chat-done-old", false),
+      terminal("done-siblings", 1_300, "chat-done-live", false),
+      terminal("failed-siblings", 2_500, "chat-failed-old", true),
+      terminal("failed-siblings", 1_500, "chat-failed-live", true),
+      terminal("cold-task", 1_600, "chat-cold", false),
+    ];
+    act(() => {
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows,
+        summary: {
+          totalCount: rows.length,
+          unreadCount: rows.length,
+          attentionCount: 2,
+        },
+        version: 1,
+      });
+    });
+    const { result } = renderHook(
+      () =>
+        useStripSections({
+          headerItemIds: layoutItems.map((item) => item.id),
+          layoutItems,
+          tabs,
+        }),
+      {
+        wrapper: archiveAwareWrapperOf(
+          tabs.map((tab) => (tab.kind === "epic" ? tab.epicId : tab.id)),
+          rows.flatMap((row) => (row.entry.chatId ? [row.entry.chatId] : [])),
+        ),
+      },
+    );
+    const key = (tab: HeaderTab) => tabItemId(refOf(tab));
+    const review = () =>
+      result.current
+        .flatMap(({ entries }) => entries)
+        .flatMap((entry) =>
+          entry.kind === "tabs"
+            ? entry.members.flatMap(({ row }) =>
+                row.section === "to-review"
+                  ? [{ id: entry.itemId, outcome: row.outcome, at: row.at }]
+                  : [],
+              )
+            : [],
+        );
+    const archive = (
+      epicId: string,
+      chatId: string,
+      archivedAt: number | null,
+    ) => {
+      const handle = __getOpenEpicRegistryForTests().peek(epicId);
+      if (handle === null) throw new Error(epicId + " is not open");
+      act(() =>
+        handle.store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            byId: {
+              ...state.chats.byId,
+              [chatId]: { ...state.chats.byId[chatId], archivedAt },
+            },
+          },
+        })),
+      );
+    };
+    expect(review()).toEqual([
+      { id: key(done), outcome: "done", at: 1_000 },
+      { id: key(failed), outcome: "failed", at: 1_100 },
+      { id: key(doneSiblings), outcome: "done", at: 2_000 },
+      { id: key(failedSiblings), outcome: "failed", at: 2_500 },
+    ]);
+    archive("approval-task", "chat-approval", 3_000);
+    archive("done-task", "done-parent", 3_001);
+    archive("failed-task", "chat-failed", 3_002);
+    archive("done-siblings", "chat-done-old", 3_003);
+    archive("failed-siblings", "chat-failed-old", 3_004);
+    expect(
+      result.current.map(({ section, entries }) => [
+        section,
+        entries.map(keyOf),
+      ]),
+    ).toEqual([
+      ["needs-you", [key(approval)]],
+      ["to-review", [key(doneSiblings), key(failedSiblings)]],
+      ["idle", [key(done), key(failed), key(cold)]],
+    ]);
+    expect(review()).toEqual([
+      { id: key(doneSiblings), outcome: "done", at: 1_300 },
+      { id: key(failedSiblings), outcome: "failed", at: 1_500 },
+    ]);
+    archive("done-task", "done-parent", null);
+    archive("failed-task", "chat-failed", null);
+    archive("done-siblings", "chat-done-old", null);
+    archive("failed-siblings", "chat-failed-old", null);
+    expect(review()).toEqual([
+      { id: key(done), outcome: "done", at: 1_000 },
+      { id: key(failed), outcome: "failed", at: 1_100 },
+      { id: key(doneSiblings), outcome: "done", at: 2_000 },
+      { id: key(failedSiblings), outcome: "failed", at: 2_500 },
+    ]);
+    const exact = selectCloudNotificationIndicatorProjection(
+      useCloudNotificationsStore.getState().rows,
+      [],
+      ["chat-approval", "chat-done-child", "chat-failed"],
+    ).aggregate.chats;
+    expect(exact["chat-approval"]).toMatchObject({
+      pendingApproval: true,
+      pendingInterview: true,
+      unreadDone: true,
+    });
+    expect(exact["chat-failed"]).toMatchObject({ unreadFailure: true });
+    expect(
+      Object.values(useCloudNotificationsStore.getState().rows).every(
+        (row) => row?.entry.readAt === null,
+      ),
+    ).toBe(true);
   });
 
   it("keeps a skippable row's time where Important only cannot rule it out", () => {

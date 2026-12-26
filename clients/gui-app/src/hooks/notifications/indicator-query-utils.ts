@@ -24,6 +24,13 @@ export function mergeIndicatorResponses(
       answered.map((response) => response.chats),
     ),
     complete: combinedCompleteness(responses),
+    ...(answered.some((answer) => answer.archivedChatIds !== undefined)
+      ? {
+          archivedChatIds: answered.flatMap(
+            (answer) => answer.archivedChatIds ?? [],
+          ),
+        }
+      : {}),
   };
 }
 

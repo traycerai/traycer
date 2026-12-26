@@ -50,6 +50,20 @@ export function invalidateNotificationIndicatorsForEntities(
   );
 }
 
+export function refreshTaskOutcomes(
+  queryClient: QueryClient,
+  epicId: string | null,
+): void {
+  invalidateMatchingNotificationIndicators(
+    queryClient,
+    {
+      predicate: (query) =>
+        notificationsQueryKeys.readsTaskOutcomes(query.queryKey, epicId),
+    },
+    null,
+  );
+}
+
 function invalidateMatchingNotificationIndicators(
   queryClient: QueryClient,
   filters: QueryFilters,

@@ -1418,10 +1418,12 @@ import {
   hostNotificationsIndicatorStateUpgradeV10ToV11,
   hostNotificationsIndicatorStateUpgradeV11ToV12,
   hostNotificationsIndicatorStateUpgradeV12ToV13,
+  hostNotificationsIndicatorStateUpgradeV13ToV14,
   hostNotificationsIndicatorStateV10,
   hostNotificationsIndicatorStateV11,
   hostNotificationsIndicatorStateV12,
   hostNotificationsIndicatorStateV13,
+  hostNotificationsIndicatorStateV14,
   hostNotificationsListUpgradeV10ToV20,
   hostNotificationsListUpgradeV20ToV21,
   hostNotificationsListUpgradeV21ToV22,
@@ -13750,7 +13752,7 @@ const HOST_RPC_NOTIFICATION_METHODS = {
   "host.notifications.indicatorState": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: hostNotificationsIndicatorStateV10,
@@ -13770,6 +13772,11 @@ const HOST_RPC_NOTIFICATION_METHODS = {
           contract: hostNotificationsIndicatorStateV13,
           upgradeFromPreviousVersion:
             hostNotificationsIndicatorStateUpgradeV12ToV13,
+        },
+        4: {
+          contract: hostNotificationsIndicatorStateV14,
+          upgradeFromPreviousVersion:
+            hostNotificationsIndicatorStateUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},
@@ -16696,7 +16703,7 @@ type HostRpcNotificationMethodMap = {
   readonly "host.notifications.indicatorState": {
     readonly degrade: { readonly kind: "unsupported" };
     readonly 1: {
-      readonly latestMinor: 3;
+      readonly latestMinor: 4;
       readonly versions: {
         readonly 0: {
           readonly contract: typeof hostNotificationsIndicatorStateV10;
@@ -16713,6 +16720,10 @@ type HostRpcNotificationMethodMap = {
         readonly 3: {
           readonly contract: typeof hostNotificationsIndicatorStateV13;
           readonly upgradeFromPreviousVersion: typeof hostNotificationsIndicatorStateUpgradeV12ToV13;
+        };
+        readonly 4: {
+          readonly contract: typeof hostNotificationsIndicatorStateV14;
+          readonly upgradeFromPreviousVersion: typeof hostNotificationsIndicatorStateUpgradeV13ToV14;
         };
       };
       readonly downgradePathsFromLatest: Record<never, never>;

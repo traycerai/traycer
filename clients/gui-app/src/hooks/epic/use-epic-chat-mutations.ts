@@ -1,3 +1,4 @@
+import { refreshTaskOutcomes } from "@/lib/notifications/notification-indicator-cache";
 import { toast } from "sonner";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -1135,6 +1136,7 @@ function useEpicArchiveChatMutation(
         servingHostId: route.servingHostId(variables),
       }),
       onSuccess: async (data, variables, ctx) => {
+        refreshTaskOutcomes(queryClient, variables.epicId);
         // Every follow-up below is keyed to the host whose record changed.
         const ownerHostId = enactedOwnerHostId(data, ctx);
         const handle = getOpenEpicRegistry().peek(variables.epicId);

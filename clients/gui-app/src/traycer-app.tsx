@@ -63,6 +63,7 @@ import { HarnessCatalogPrefetcher } from "@/providers/harness-catalog-prefetcher
 import { HistoryPruneProvider } from "@/providers/history-prune-provider";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { NotificationsSessionProvider } from "@/providers/notifications-session-provider";
+import { ArchivedNotificationChatsProvider } from "@/providers/archived-notification-chats-provider";
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { WorktreeChangedStreamMount } from "@/providers/worktree-changed-stream-mount";
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
@@ -400,9 +401,13 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                           <NotificationsSessionProvider
                             navigate={props.router.navigate}
                           >
-                            <ChatServingWitnessProvider>
-                              <TraycerAppRuntimeSurface router={props.router} />
-                            </ChatServingWitnessProvider>
+                            <ArchivedNotificationChatsProvider>
+                              <ChatServingWitnessProvider>
+                                <TraycerAppRuntimeSurface
+                                  router={props.router}
+                                />
+                              </ChatServingWitnessProvider>
+                            </ArchivedNotificationChatsProvider>
                           </NotificationsSessionProvider>
                         </AccountPreferencesGate>
                       </ReadingPositionPersistLifecycleBridge>

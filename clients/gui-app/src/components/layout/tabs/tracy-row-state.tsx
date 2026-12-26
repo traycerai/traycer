@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { ArchivedNotificationChatsContext } from "@/stores/notifications/archived-notification-chats";
+import { useContext, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -43,8 +44,15 @@ export function useTracyRowState(epicId: string): TracyRowState {
     chatIds: NO_CHAT_IDS,
     enabled: true,
   });
+  const archived = useContext(ArchivedNotificationChatsContext);
   const localFailures = useAppLocalNotificationsStore(
-    useShallow((state) => selectUnreadLocalFailures(state, { epicId }, null)),
+    useShallow((state) =>
+      selectUnreadLocalFailures(
+        { byId: state.byId, archived },
+        { epicId },
+        null,
+      ),
+    ),
   );
   const indicator = withWaitingIndicator(
     notificationIndicatorStateOf(localFailures, { epicId }, null, {

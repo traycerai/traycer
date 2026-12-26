@@ -1,3 +1,4 @@
+import { refreshTaskOutcomes } from "@/lib/notifications/notification-indicator-cache";
 import { useEffect, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -199,6 +200,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       // needs that edge even when there is no epic session to route into.
       const userId = useAuthStore.getState().contextMetadata?.userId;
       if ((userId ?? null) !== answeredForViewer) return;
+      refreshTaskOutcomes(queryClient, epicId);
       if (userId !== undefined) {
         for (const delta of deltas) noteHistory(userId, delta);
       }
@@ -284,6 +286,7 @@ export function ChatRecordsStreamMount(): ReactNode {
           onConnectionStatus: (status, reason) => {
             if (currentClient !== client) return;
             if (status === "open") {
+              refreshTaskOutcomes(queryClient, null);
               openedAtMs = Date.now();
               return;
             }

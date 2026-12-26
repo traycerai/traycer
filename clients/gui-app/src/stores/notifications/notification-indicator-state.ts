@@ -1,3 +1,7 @@
+import {
+  taskIncludesOutcome,
+  type ArchivedNotificationChats,
+} from "./archived-notification-chats";
 import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import {
   isSkippableReply,
@@ -126,6 +130,7 @@ export function indicatorHasUnread(
 export interface IndicatorReading {
   readonly indicators: SurfaceNotificationIndicators;
   readonly highlightUnread: HighlightUnread;
+  readonly archived?: ArchivedNotificationChats;
 }
 
 export function selectNotificationIndicatorState(
@@ -135,7 +140,11 @@ export function selectNotificationIndicatorState(
   reading: IndicatorReading,
 ): NotificationIndicatorState {
   return notificationIndicatorStateOf(
-    selectUnreadLocalFailures(state, entity, originHostId),
+    selectUnreadLocalFailures(
+      { byId: state.byId, archived: reading.archived },
+      entity,
+      originHostId,
+    ),
     entity,
     originHostId,
     reading,
@@ -306,7 +315,9 @@ function hostChatKey(
  * answer changes.
  */
 export function selectUnreadLocalFailures(
-  state: Pick<AppLocalNotificationsState, "byId">,
+  state: Pick<AppLocalNotificationsState, "byId"> & {
+    archived?: ArchivedNotificationChats | undefined;
+  },
   entity: HostNotificationsEntityRef,
   originHostId: string | null,
 ): UnreadLocalFailures {
@@ -320,6 +331,16 @@ export function selectUnreadLocalFailures(
         ? notificationPayloadBelongsToEpic(entry.payload, entity.epicId)
         : notificationPayloadBelongsToEntity(entry.payload, entity));
     if (!matchesEntity) continue;
+    if (
+      entity.chatId === undefined &&
+      !taskIncludesOutcome(
+        state.archived,
+        entity.epicId,
+        notificationEntityFromPayload(entry.payload)?.chatId,
+        entry,
+      )
+    )
+      continue;
     if (entry.kind === "terminal.closed" || entry.kind === "terminal.crashed") {
       unreadLocalTerminalFailure = true;
     } else {
@@ -412,9 +433,13 @@ function heldIdSet(ids: ReadonlyArray<string>): ReadonlySet<string> {
 
 export function selectCloudNotificationIndicatorProjection(
   rows: Readonly<Partial<Record<string, CloudIndicatorRow>>>,
-  epicIds: ReadonlyArray<string>,
+  tasks:
+    | ReadonlyArray<string>
+    | { epicIds: ReadonlyArray<string>; archived: ArchivedNotificationChats },
   chatIds: ReadonlyArray<string>,
 ): CloudNotificationIndicatorProjection {
+  const epicIds = "epicIds" in tasks ? tasks.epicIds : tasks;
+  const archived = "archived" in tasks ? tasks.archived : undefined;
   const entries = Object.values(rows);
   if (entries.length === 0 || (epicIds.length === 0 && chatIds.length === 0)) {
     return EMPTY_INDICATOR_PROJECTION;
@@ -433,14 +458,21 @@ export function selectCloudNotificationIndicatorProjection(
     ) {
       continue;
     }
-    collectCloudIndicatorEntry(accumulator, row);
+    const { epicId, chatId, payload } = row.entry;
+    const includeOutcome =
+      epicId === null ||
+      taskIncludesOutcome(archived, epicId, chatId, {
+        originHostId: row.originHostId,
+        payload,
+      });
+    collectCloudIndicatorEntry(accumulator, row, includeOutcome);
     const originAccumulator =
       originAccumulators.get(row.originHostId) ??
       createCloudIndicatorAccumulator(wantedEpicIds, wantedChatIds);
     if (!originAccumulators.has(row.originHostId)) {
       originAccumulators.set(row.originHostId, originAccumulator);
     }
-    collectCloudIndicatorEntry(originAccumulator, row);
+    collectCloudIndicatorEntry(originAccumulator, row, includeOutcome);
   }
   const byOriginHostId: Record<string, NotificationIndicatorRecords> = {};
   for (const [originHostId, originAccumulator] of originAccumulators) {
@@ -521,6 +553,7 @@ type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
 function collectCloudIndicatorEntry(
   accumulator: CloudIndicatorAccumulator,
   row: CloudIndicatorRow,
+  includeOutcome: boolean,
 ): void {
   const { entry, originHostId } = row;
   const contribution = mergeOptionalIndicatorFlags(
@@ -539,13 +572,17 @@ function collectCloudIndicatorEntry(
         contribution,
       );
     }
-    retainLatestTerminal({
-      winners: terminalWinnersForEpic(accumulator.epicTerminalWinners, epicId),
-      entityId: chatId === null ? "epic" : `chat:${chatId}`,
-      originHostId,
-      entryId: row.entryId,
-      candidate: entry,
-    });
+    if (includeOutcome)
+      retainLatestTerminal({
+        winners: terminalWinnersForEpic(
+          accumulator.epicTerminalWinners,
+          epicId,
+        ),
+        entityId: chatId === null ? "epic" : `chat:${chatId}`,
+        originHostId,
+        entryId: row.entryId,
+        candidate: entry,
+      });
   }
   if (chatId !== null && accumulator.wantedChatIds.has(chatId)) {
     if (contribution !== null) {

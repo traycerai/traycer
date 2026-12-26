@@ -12,6 +12,10 @@ import {
   hostNotificationsIndicatorStateV10,
   hostNotificationsIndicatorStateV11,
   hostNotificationsIndicatorStateV12,
+  hostNotificationsIndicatorStateV13,
+  hostNotificationsIndicatorStateV14,
+  hostNotificationsIndicatorStateRequestSchemaV14,
+  hostNotificationsIndicatorStateResponseSchema,
   hostNotificationsListV10,
   hostNotificationsListV20,
   hostNotificationsListRequestSchema,
@@ -1250,7 +1254,56 @@ describe("host.notifications registry membership", () => {
     expect(
       hostRpcRegistry["host.notifications.indicatorState"][1].versions[3]
         .contract,
-    ).toBe(hostNotificationsIndicatorState);
+    ).toBe(hostNotificationsIndicatorStateV13);
+    expect(
+      hostRpcRegistry["host.notifications.indicatorState"][1].versions[4]
+        .contract,
+    ).toBe(hostNotificationsIndicatorStateV14);
+    expect(hostNotificationsIndicatorState).toBe(
+      hostNotificationsIndicatorStateV14,
+    );
+  });
+
+  it("asks for archived chat ids only on @1.4 and keeps the answer optional", () => {
+    const request = {
+      epicIds: [],
+      chatIds: ["chat-1"],
+      chatEpicIds: { "chat-1": "epic-1" },
+      includeArchived: true,
+    };
+    expect(
+      hostNotificationsIndicatorStateRequestSchemaV14.parse(request),
+    ).toEqual(request);
+    expect(
+      hostNotificationsIndicatorStateRequestSchemaV14.safeParse({
+        ...request,
+        includeArchived: false,
+      }).success,
+    ).toBe(false);
+
+    const response = {
+      epics: {},
+      chats: {},
+      complete: false,
+      archivedChatIds: ["chat-1"],
+    };
+    expect(
+      hostNotificationsIndicatorStateResponseSchema.parse(response),
+    ).toEqual(response);
+    expect(
+      hostNotificationsIndicatorStateV13.responseSchema.parse(response),
+    ).toEqual({
+      epics: {},
+      chats: {},
+      complete: false,
+    });
+    expect(
+      hostNotificationsIndicatorStateResponseSchema.parse({
+        epics: {},
+        chats: {},
+        complete: false,
+      }),
+    ).toEqual({ epics: {}, chats: {}, complete: false });
   });
 
   it("keeps the released feed stream canonical and advertises cloud feed as an optional method", () => {

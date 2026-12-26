@@ -1,4 +1,8 @@
-import { useEffect, useMemo } from "react";
+import {
+  ArchivedNotificationChatsContext,
+  type ArchivedNotificationChats,
+} from "@/stores/notifications/archived-notification-chats";
+import { useContext, useEffect, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useNotificationFeedMode,
@@ -126,6 +130,7 @@ function useNotificationIndicatorsBase(
   readonly hostPositiveIndicators: SurfaceNotificationIndicators;
   readonly hostId: string | null;
 } {
+  const archived = useContext(ArchivedNotificationChatsContext);
   const feedMode = useNotificationFeedMode();
   const isMixed = feedMode === "cloud";
   // A held `cloud` whose host is re-negotiating sends no `home: "local"`
@@ -164,15 +169,20 @@ function useNotificationIndicatorsBase(
   const readHostId = hostIndicators.hostId;
   const cloudIndicators = useMemo<SurfaceNotificationIndicators>(() => {
     if (!isMixed || !args.enabled) return EMPTY_INDICATOR_STATE_RESPONSE;
-    return projectIndicators(cloudRows, args.epicIds, args.chatIds);
-  }, [isMixed, args.enabled, cloudRows, args.epicIds, args.chatIds]);
+    return projectIndicators(cloudRows, args.epicIds, args.chatIds, archived);
+  }, [isMixed, args.enabled, cloudRows, args.epicIds, args.chatIds, archived]);
   // The named host's copy-delta rows alone, which its stream attests while
   // the copy beside them is stale (`cloudFresh` is false through the outage).
   const deltaIndicators = useMemo<SurfaceNotificationIndicators>(() => {
     if (!isMixed || !args.enabled || !servesDeltaTo(deltaHostIds, readHostId)) {
       return NO_SURFACE_INDICATORS;
     }
-    const projected = projectIndicators(deltaRows, args.epicIds, args.chatIds);
+    const projected = projectIndicators(
+      deltaRows,
+      args.epicIds,
+      args.chatIds,
+      archived,
+    );
     return scopeIndicatorsToOrigin(
       projected.byOriginHostId?.[readHostId] ?? EMPTY_INDICATOR_STATE_RESPONSE,
       readHostId,
@@ -183,6 +193,7 @@ function useNotificationIndicatorsBase(
     deltaHostIds,
     readHostId,
     deltaRows,
+    archived,
     args.epicIds,
     args.chatIds,
   ]);
@@ -312,10 +323,11 @@ function projectIndicators(
   rows: Parameters<typeof selectCloudNotificationIndicatorProjection>[0],
   epicIds: ReadonlyArray<string>,
   chatIds: ReadonlyArray<string>,
+  archived: ArchivedNotificationChats,
 ): SurfaceNotificationIndicators {
   const projection = selectCloudNotificationIndicatorProjection(
     rows,
-    epicIds,
+    { epicIds, archived },
     chatIds,
   );
   return {

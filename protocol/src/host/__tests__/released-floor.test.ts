@@ -39,7 +39,7 @@ describe("released floor production module", () => {
       // whole origin.
       "host.notifications.clearAll": { major: 1, minor: 1 },
       // `@1.3`: whether an entity's unread completions are worth reading.
-      "host.notifications.indicatorState": { major: 1, minor: 3 },
+      "host.notifications.indicatorState": { major: 1, minor: 4 },
     });
     expect(
       hostRpcRegistry["host.notifications.list"][1].versions[0],

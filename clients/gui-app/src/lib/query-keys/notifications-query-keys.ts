@@ -4,6 +4,31 @@ import type { HostNotificationsEntityRef } from "@traycer/protocol/host/notifica
 const INDICATOR_METHOD = "host.notifications.indicatorState";
 
 export const notificationsQueryKeys = {
+  archiveScope: ["notification-archives"] as const,
+  readsTaskOutcomes: (key: readonly unknown[], epicId: string | null) => {
+    if (key[0] !== "host") return false;
+    if (
+      key[2] === "operation" &&
+      key[3] === notificationsQueryKeys.archiveScope[0]
+    ) {
+      const params = key[5];
+      return (
+        epicId === null ||
+        (isRecord(params) &&
+          isRecord(params.chatEpicIds) &&
+          Object.values(params.chatEpicIds).includes(epicId))
+      );
+    }
+    const params = key[3];
+    return (
+      key[2] === INDICATOR_METHOD &&
+      isRecord(params) &&
+      Array.isArray(params.epicIds) &&
+      (epicId === null
+        ? params.epicIds.length > 0
+        : params.epicIds.includes(epicId))
+    );
+  },
   indicatorScope: (hostId: string | null) =>
     hostQueryKeys.methodScope(hostId, INDICATOR_METHOD),
   indicatorIdentity: (userId: string) =>

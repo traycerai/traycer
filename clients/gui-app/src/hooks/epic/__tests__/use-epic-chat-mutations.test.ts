@@ -250,7 +250,7 @@ import {
   HostTransportFailureError,
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, notificationsQueryKeys } from "@/lib/query-keys";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import type {
   CreateChatResponse,
@@ -1894,6 +1894,60 @@ describe("useEpicArchiveChat", () => {
       queryKey: hostQueryKeys.methodScope("host-test", "epic.listChatRecords"),
     });
   });
+
+  it.each([true, false])(
+    "invalidates the task outcome indicator query after %s archive",
+    async (archived) => {
+      const { wrapper, queryClient } = makeWrapperWithClient();
+      const method = "host.notifications.indicatorState";
+      const { epicId, chatId, hostId } = ARCHIVE_INPUT;
+      const local = [
+        ...hostQueryKeys.methodScope(hostId, method),
+        { epicIds: [epicId], chatIds: [] },
+      ];
+      const archives = [
+        ...hostQueryKeys.scope(hostId),
+        "operation",
+        ...notificationsQueryKeys.archiveScope,
+        method,
+        {
+          epicIds: [],
+          chatIds: [chatId],
+          chatEpicIds: { [chatId]: epicId },
+          includeArchived: true,
+          home: "local",
+        },
+      ];
+      queryClient.setQueryData(local, { epics: {}, chats: {}, complete: true });
+      queryClient.setQueryData(archives, {
+        epics: {},
+        chats: {},
+        complete: false,
+        archivedChatIds: [],
+      });
+      renderHook(() => useEpicArchiveChat(), { wrapper });
+      const opts = getCapturedMutation("epic.setChatArchived").options as {
+        onMutate: (variables: ArchiveChatMutationInput) => ArchiveChatContext;
+        onSuccess: (
+          data: SetChatArchivedResponse,
+          variables: ArchiveChatMutationInput,
+          ctx: ArchiveChatContext,
+          mutationContext: MutationFunctionContext,
+        ) => Promise<void>;
+      };
+      const variables = { ...ARCHIVE_INPUT, archived };
+      const ctx = opts.onMutate(variables);
+      await opts.onSuccess(
+        { updated: true, outcome: "applied" },
+        variables,
+        ctx,
+        { client: queryClient, meta: undefined },
+      );
+
+      expect(queryClient.getQueryState(local)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(archives)?.isInvalidated).toBe(true);
+    },
+  );
 
   it("says the owning host is unreachable, not a generic transport toast, when archive never reached it", () => {
     renderHook(() => useEpicArchiveChat(), { wrapper: makeWrapper() });

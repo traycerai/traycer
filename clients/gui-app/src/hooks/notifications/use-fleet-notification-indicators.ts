@@ -70,7 +70,7 @@ interface SpecInput {
   readonly userId: string | null;
   readonly enabled: boolean;
   readonly isCloud: boolean;
-  readonly freshnessMode: IndicatorFreshnessMode;
+  readonly freshnessMode: IndicatorFreshnessMode | "archive";
 }
 function usePerHostMemo<Input, Output>(
   items: ReadonlyArray<{ readonly hostId: string; readonly input: Input }>,
@@ -279,7 +279,7 @@ export function useFleetNotificationIndicators(input: {
   /** The scoped hosts no request goes to. */
   readonly unaskedHostIds: ReadonlySet<string>;
   readonly chatEpicIds: Readonly<Record<string, string>> | undefined;
-  readonly freshnessMode: IndicatorFreshnessMode;
+  readonly freshnessMode: IndicatorFreshnessMode | "archive";
   readonly isCloud: boolean;
   readonly enabled: boolean;
 }) {
@@ -567,13 +567,21 @@ export function useFleetNotificationIndicators(input: {
         isCloud,
         freshnessMode,
       } = item;
+      const scoped =
+        freshnessMode === "archive"
+          ? requests.map((request) => ({
+              ...request,
+              params: { ...request.params, includeArchived: true as const },
+              operationScope: notificationsQueryKeys.archiveScope,
+            }))
+          : requests;
       const args: UseHostQueriesWithResponseMapOptions<
         HostRpcRegistry,
         "host.notifications.indicatorState",
         HostNotificationsIndicatorStateResponse
       > = {
         client,
-        requests,
+        requests: scoped,
         cacheKeyIdentity:
           userId === null
             ? undefined
@@ -604,7 +612,15 @@ export function useFleetNotificationIndicators(input: {
             : null,
         mapResponse: ({ response }) => response,
       };
-      return { scope, dead, reachable, asked, requests, args, readiness };
+      return {
+        scope,
+        dead,
+        reachable,
+        asked,
+        requests: scoped,
+        args,
+        readiness,
+      };
     },
     (a, b) =>
       a.scope.chatIds === b.scope.chatIds &&

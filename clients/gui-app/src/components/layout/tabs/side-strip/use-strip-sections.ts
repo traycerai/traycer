@@ -1,3 +1,8 @@
+import {
+  ArchivedNotificationChatsContext,
+  taskIncludesOutcome,
+  type ArchivedNotificationChats,
+} from "@/stores/notifications/archived-notification-chats";
 import { useFixedSystemItems } from "./fixed-system-items";
 import { useContext, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -62,6 +67,7 @@ function latestUnreadTimesOf(
   rows: ReadonlyArray<MergedNotificationRow>,
   highlightUnread: HighlightUnread,
   epicIndicators: SurfaceNotificationIndicators["epics"],
+  archived: ArchivedNotificationChats,
 ): Readonly<Record<ReviewOutcome, ReadonlyMap<string, number>>> {
   const latest: Record<ReviewOutcome, Map<string, number>> = {
     done: new Map(),
@@ -69,10 +75,12 @@ function latestUnreadTimesOf(
   };
   for (const row of rows) {
     const outcome = OUTCOME_OF_SEVERITY[row.severity];
-    const epicId = notificationEntityFromPayload(row.payload)?.epicId;
+    const entity = notificationEntityFromPayload(row.payload);
+    const epicId = entity?.epicId;
     if (row.readAt !== null || outcome === undefined || epicId === undefined) {
       continue;
     }
+    if (!taskIncludesOutcome(archived, epicId, entity?.chatId, row)) continue;
     if (
       highlightUnread === "worth-reading" &&
       outcome === "done" &&
@@ -110,6 +118,7 @@ export function useStripSections(
   const { headerItemIds, layoutItems, tabs } = controller;
   const { byEpic, rowless } = useContext(StripNeedsYouContext);
   const indicators = useNotificationIndicatorsSnapshot();
+  const archived = useContext(ArchivedNotificationChatsContext);
   const highlightUnread = useArrangementValue("highlightUnread");
   const localRows = useAppLocalNotificationsStore((state) => state.byId);
   const coverage = useAccountActivityCoverage();
@@ -141,8 +150,13 @@ export function useStripSections(
   const waitingByEpic = useEpicWaitingReasons(epicIds);
   const unreadTimes = useMemo(
     () =>
-      latestUnreadTimesOf(notificationRows, highlightUnread, indicators.epics),
-    [notificationRows, highlightUnread, indicators.epics],
+      latestUnreadTimesOf(
+        notificationRows,
+        highlightUnread,
+        indicators.epics,
+        archived,
+      ),
+    [notificationRows, highlightUnread, indicators.epics, archived],
   );
   return useMemo(() => {
     const entries = stripItems.map((item): StripTabEntry => {
@@ -159,7 +173,7 @@ export function useStripSections(
                 { byId: localRows },
                 { epicId: epicId ?? tab.id },
                 null,
-                { indicators, highlightUnread },
+                { indicators, highlightUnread, archived },
               ),
               epicId === null ? null : (waitingByEpic.get(epicId) ?? null),
             ),
@@ -195,6 +209,7 @@ export function useStripSections(
     stripItems,
     localRows,
     indicators,
+    archived,
     highlightUnread,
     activityByEpic,
     waitingByEpic,

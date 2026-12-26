@@ -65,6 +65,7 @@ export function cloudRow(input: {
   readonly entryId: string;
   readonly at: number;
   readonly epicId: string;
+  readonly chatId?: string;
   readonly entry:
     | {
         readonly kind: "approval.requested" | "interview.requested";
@@ -73,7 +74,7 @@ export function cloudRow(input: {
     | { readonly kind: "agent.stopped"; readonly failed: boolean };
 }): HostNotificationsCloudFeedRowV17 {
   const { entryId, at, epicId, entry } = input;
-  const chatId = `chat-${entryId}`;
+  const chatId = input.chatId ?? `chat-${entryId}`;
   const base = {
     id: entryId,
     updatedAt: at,

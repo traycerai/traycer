@@ -1,3 +1,4 @@
+import { ArchivedNotificationChatsContext } from "@/stores/notifications/archived-notification-chats";
 import { createContext, useCallback, useContext, useMemo } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -72,17 +73,18 @@ export function useSurfaceNotificationIndicatorState(
   originHostId: string | null,
 ): NotificationIndicatorState {
   const { epicId, chatId } = entity;
+  const archived = useContext(ArchivedNotificationChatsContext);
   const highlightUnread = useArrangementValue("highlightUnread");
   // This entity's unread app-local failures alone, not every app-local row:
   // a terminal closing elsewhere re-renders no other row.
   const selectLocalFailures = useCallback(
     (state: AppLocalNotificationsState) =>
       selectUnreadLocalFailures(
-        state,
+        { byId: state.byId, archived },
         entityRefOf(epicId, chatId),
         originHostId,
       ),
-    [epicId, chatId, originHostId],
+    [epicId, chatId, originHostId, archived],
   );
   const localFailures = useAppLocalNotificationsStore(
     useShallow(selectLocalFailures),
