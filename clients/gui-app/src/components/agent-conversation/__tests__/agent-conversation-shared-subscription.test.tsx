@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
@@ -19,6 +19,12 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
+import {
+  advanceLegendListTime,
+  installLegendListTestClock,
+  restoreLegendListTestClock,
+} from "@/components/chat/__tests__/legend-list-test-environment";
 
 const PROFILE = {
   userId: "viewer",
@@ -28,7 +34,16 @@ const PROFILE = {
 const AUTH_CONTEXT = { userId: "viewer", username: "Viewer" };
 const EPIC_ID = "conversation-shared-graph";
 const openerCalls = vi.hoisted(
-  (): { calls: CommGraphCloudSubscriptionRequest[] } => ({ calls: [] }),
+  (): {
+    calls: CommGraphCloudSubscriptionRequest[];
+    /** Resolves when the first feed is opened. */
+    opened: Promise<void>;
+    onOpened: () => void;
+  } => ({
+    calls: [],
+    opened: Promise.resolve(),
+    onOpened: () => undefined,
+  }),
 );
 const conversationRows = vi.hoisted(
   (): { current: ReadonlyArray<ChatMessage> } => ({ current: [] }),
@@ -165,17 +180,22 @@ function meta(): EarlyMetaEpic {
 
 beforeEach(() => {
   openerCalls.calls = [];
+  openerCalls.opened = new Promise<void>((resolve) => {
+    openerCalls.onOpened = resolve;
+  });
   conversationRows.current = [];
   useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []);
   __resetCommGraphCloudRegistryForTests();
   __setCommGraphCloudSubscriptionOpenerForTests((request) => {
     openerCalls.calls.push(request);
+    openerCalls.onOpened();
     return { close: vi.fn() };
   });
 });
 
 afterEach(() => {
   cleanup();
+  restoreLegendListTestClock();
   __setCommGraphCloudSubscriptionOpenerForTests(null);
   __resetCommGraphCloudRegistryForTests();
   useAuthStore.getState().setSignedOut();
@@ -217,6 +237,8 @@ describe("agent conversation shared graph subscription", () => {
       name: "Launch ⇄ Changelog",
     });
     const graph = makeCommGraphTileRef(EPIC_ID);
+    // The registry publishes a feed's rows a commit window after its status.
+    installLegendListTestClock();
     render(
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext value={handle}>
@@ -234,23 +256,23 @@ describe("agent conversation shared graph subscription", () => {
       </QueryClientProvider>,
     );
 
-    await waitFor(() => expect(openerCalls.calls).toHaveLength(1));
+    await act(() => openerCalls.opened);
+    expect(openerCalls.calls).toHaveLength(1);
     const request = openerCalls.calls.at(0);
     if (request === undefined) throw new Error("cloud subscription missing");
     act(() => {
       request.handlers.onAvailability("available");
       request.handlers.onSnapshot([cloudEvent()], 1, 1);
     });
-    await waitFor(() => {
-      const messages = conversationRows.current.flatMap((row) =>
-        row.segments.flatMap((segment) => {
-          if (segment.kind !== "tool" || segment.agentMessageSend === null) {
-            return [];
-          }
-          return [segment.agentMessageSend.message];
-        }),
-      );
-      expect(messages).toContain("shared conversation message");
-    });
+    await advanceLegendListTime(commGraphDataCommitWindowMs());
+    const messages = conversationRows.current.flatMap((row) =>
+      row.segments.flatMap((segment) => {
+        if (segment.kind !== "tool" || segment.agentMessageSend === null) {
+          return [];
+        }
+        return [segment.agentMessageSend.message];
+      }),
+    );
+    expect(messages).toContain("shared conversation message");
   });
 });

@@ -449,22 +449,25 @@ describe("CommGraphCloudSubscriptionManager", () => {
     expect(manager.getAvailability()).toBe("unsupported");
   });
 
-  it("fails over a replacement relay without losing established cloud authority", () => {
-    const recorded = recordedOpener();
-    const manager = synchronousManager(
-      "epic-1",
-      recorded.opener,
-      () => undefined,
-    );
-    manager.setRelayHostIds(["relay-a", "relay-b"]);
-    manager.attach();
-    recorded.requests[0].handlers.onAvailability("available");
-    recorded.requests[0].handlers.onStatus("unreachable");
+  it.each(["unreachable", "denied"] as const)(
+    "fails over a %s relay without losing established cloud authority",
+    (status) => {
+      const recorded = recordedOpener();
+      const manager = synchronousManager(
+        "epic-1",
+        recorded.opener,
+        () => undefined,
+      );
+      manager.setRelayHostIds(["relay-a", "relay-b"]);
+      manager.attach();
+      recorded.requests[0].handlers.onAvailability("available");
+      recorded.requests[0].handlers.onStatus(status);
 
-    expect(manager.getAvailability()).toBe("available");
-    expect(recorded.requests).toHaveLength(2);
-    expect(recorded.requests[1].hostId).toBe("relay-b");
-  });
+      expect(manager.getAvailability()).toBe("available");
+      expect(recorded.requests).toHaveLength(2);
+      expect(recorded.requests[1].hostId).toBe("relay-b");
+    },
+  );
 
   it("fails over when a relay remains reconnecting past the bounded deadline", () => {
     vi.useFakeTimers();
@@ -537,6 +540,24 @@ describe("CommGraphCloudSubscriptionManager", () => {
       expect.objectContaining({ hostId: "origin-a", status: "reconnecting" }),
       expect.objectContaining({ hostId: "origin-b", status: "reconnecting" }),
     ]);
+  });
+
+  it("publishes a denied last relay as unreachable", () => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+    );
+    manager.setOriginHostIds(["origin-a"]);
+    manager.setRelayHostIds(["relay-a"]);
+    manager.attach();
+    recorded.requests[0].handlers.onStatus("denied");
+
+    expect(manager.getSnapshot().hosts).toEqual([
+      expect.objectContaining({ hostId: "origin-a", status: "unreachable" }),
+    ]);
+    expect(recorded.requests).toHaveLength(1);
   });
 
   it("keeps duplicate cloud origin sequences independently addressable in playback", () => {

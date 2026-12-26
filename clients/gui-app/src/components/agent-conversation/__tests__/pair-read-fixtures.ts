@@ -41,11 +41,13 @@ export function pairEvent(input: {
   };
 }
 
-export function deferred<T>(): {
+export interface Deferred<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
   readonly reject: (reason: Error) => void;
-} {
+}
+
+export function deferred<T>(): Deferred<T> {
   let resolvePromise: (value: T) => void = () => {
     throw new Error("deferred promise is not initialized");
   };

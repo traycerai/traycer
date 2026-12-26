@@ -6,7 +6,6 @@ import {
   fireEvent,
   render,
   screen,
-  waitFor,
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,8 +45,7 @@ const graph = vi.hoisted(() => ({
   events: [] as ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
   /** The newest messages never come back. */
   pending: false,
-  /** How often the whole feed was read, and who to tell that it grew. */
-  feedReads: 0,
+  /** Who to tell that the whole feed grew. */
   feedListeners: new Set<() => void>(),
   feeds: [] as CommGraphCloudSubscriptionRequest[],
   scrollRequests: [] as Array<unknown>,
@@ -55,6 +53,11 @@ const graph = vi.hoisted(() => ({
   instanceIds: [] as Array<string>,
   visible: [] as Array<boolean>,
   closeCalls: [] as Array<string>,
+  /** Resolves when the pair read is first asked for. */
+  asked: Promise.resolve(),
+  onAsked: (): void => undefined,
+  /** Whether the whole feed was read. */
+  fed: false,
 }));
 
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
@@ -62,11 +65,9 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-read-relay", () => {
   const relay = {
-    relayHostId: "host-a",
+    attempt: { hostId: "host-a", fail: () => undefined },
     missing: false,
     failed: false,
-    reject: () => undefined,
-    retry: () => undefined,
   };
   return { useCommGraphReadRelay: () => relay };
 });
@@ -82,6 +83,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
         };
       },
     ) => {
+      graph.onAsked();
       if (graph.read === "feed") {
         return Promise.resolve({
           result: "unavailable" as const,
@@ -118,7 +120,7 @@ vi.mock(
     };
     return {
       useCommGraphComposition: () => {
-        graph.feedReads += 1;
+        graph.fed = true;
         const rows = useSyncExternalStore(subscribe, () => graph.events);
         const snapshot = useMemo(
           () => ({ events: rows.map(normalize) }),
@@ -246,9 +248,10 @@ function conversationEvent(
   });
 }
 
-/** Resolves once the list was last handed `count` messages. */
+/** Applies what the pair read answered, then checks what the list was handed. */
 async function drawnMessages(count: number): Promise<void> {
-  await waitFor(() => expect(graph.messages.at(-1)).toHaveLength(count));
+  await act(() => graph.asked);
+  expect(graph.messages.at(-1)).toHaveLength(count);
 }
 
 /** A message arriving: over the pair's live feed, or into the whole feed. */
@@ -330,6 +333,9 @@ function baseOptions(node: typeof TILE): TileHarnessOptions {
 }
 
 beforeEach(() => {
+  graph.asked = new Promise<void>((resolve) => {
+    graph.onAsked = resolve;
+  });
   useAuthStore
     .getState()
     .setSignedIn(
@@ -350,7 +356,7 @@ afterEach(() => {
   useAuthStore.getState().setSignedOut();
   graph.events = [];
   graph.pending = false;
-  graph.feedReads = 0;
+  graph.fed = false;
   graph.feeds = [];
   graph.scrollRequests = [];
   graph.messages = [];
@@ -450,10 +456,10 @@ describe.each(["pair", "feed"] as const)(
         </>,
       );
 
-      await waitFor(() =>
-        expect(new Set(graph.instanceIds)).toEqual(
-          new Set([TILE.instanceId, second.instanceId]),
-        ),
+      await act(() => graph.asked);
+
+      expect(new Set(graph.instanceIds)).toEqual(
+        new Set([TILE.instanceId, second.instanceId]),
       );
       expect(graph.visible.at(-1)).toBe(true);
     });
@@ -638,9 +644,8 @@ describe.each(["pair", "feed"] as const)(
         chats: [BASE_CHATS[0]],
         snapshotLoaded: false,
       });
-      if (read === "feed") {
-        await waitFor(() => expect(graph.feedReads).toBeGreaterThan(0));
-      }
+      await act(() => graph.asked);
+      expect(graph.fed).toBe(read === "feed");
       expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
       expect(
         screen.queryByText(

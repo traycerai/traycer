@@ -1,19 +1,12 @@
 import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
@@ -80,6 +73,26 @@ const feedConfiguration = vi.hoisted(
     openerThrows: false,
   }),
 );
+/** Resolves waiters as the things a test owns are asked for. */
+const arrivals = vi.hoisted(() => {
+  return () => {
+    let waiting: Array<{ count: number; resolve: () => void }> = [];
+    return {
+      reached: (count: number): void => {
+        for (const waiter of waiting) {
+          if (waiter.count <= count) waiter.resolve();
+        }
+        waiting = waiting.filter((waiter) => waiter.count > count);
+      },
+      until: (count: number, have: number): Promise<void> =>
+        have >= count
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              waiting.push({ count, resolve });
+            }),
+    };
+  };
+});
 const openerCalls = vi.hoisted(
   (): { calls: CommGraphCloudSubscriptionRequest[] } => ({ calls: [] }),
 );
@@ -107,6 +120,12 @@ interface PairReadUnavailableFixture {
   readonly reason: "server-unsupported" | "too-many-pairs";
 }
 type PairReadAnswerFixture = PairReadPageFixture | PairReadUnavailableFixture;
+/** `fail` is a read that throws, `denied` one the cloud forbids. */
+type PairReadQueued =
+  | PairReadAnswerFixture
+  | Promise<PairReadAnswerFixture>
+  | "fail"
+  | "denied";
 interface PairReadRequestFixture {
   readonly before: HostCommunicationGraphCloudFeedCursor | null;
 }
@@ -116,16 +135,16 @@ interface PairReadClientFixture {
     params: PairReadRequestFixture,
   ) => Promise<PairReadAnswerFixture>;
 }
-/** `fail` is a read that throws; with nothing queued every read does. */
+/** With nothing queued every read fails. */
 const pairReadFixture = vi.hoisted(() => {
   const fixture: {
-    pages: Array<
-      PairReadAnswerFixture | Promise<PairReadAnswerFixture> | "fail"
-    >;
+    pages: PairReadQueued[];
     requests: PairReadRequestFixture[];
     askedHosts: string[];
     clientAvailable: boolean;
     clientFor: (hostId: string) => PairReadClientFixture;
+    /** Resolves once the `count`th read of this test has been sent. */
+    asked: (count: number) => Promise<void>;
   } = {
     pages: [],
     requests: [],
@@ -139,7 +158,9 @@ const pairReadFixture = vi.hoisted(() => {
         requestWithSignal: (_method, params) => {
           fixture.requests.push(params);
           fixture.askedHosts.push(hostId);
+          reads.reached(fixture.requests.length);
           const response = fixture.pages.shift();
+          if (response === "denied") return Promise.reject(forbidden());
           return response === undefined || response === "fail"
             ? Promise.reject(new Error("pair read unavailable"))
             : Promise.resolve(response);
@@ -148,10 +169,23 @@ const pairReadFixture = vi.hoisted(() => {
       clients.set(hostId, client);
       return client;
     },
+    asked: (count) => reads.until(count, fixture.requests.length),
   };
+  const reads = arrivals();
   const clients = new Map<string, PairReadClientFixture>();
   return fixture;
 });
+const feedArrivals = vi.hoisted(() => arrivals());
+
+function forbidden(): HostRpcError {
+  return new HostRpcError({
+    code: "FORBIDDEN",
+    message: "not allowed",
+    requestId: "pair-read-forbidden",
+    method: "host.communicationGraph.readPairPage",
+    fatalDetails: null,
+  });
+}
 
 vi.mock("@/lib/sandbox/sandbox-document", () => ({
   buildDocument: () => "",
@@ -328,20 +362,44 @@ function setupWithThreads(count: number): void {
   addThreads(handle, count);
   render(tile(handle));
 }
+/**
+ * Waits for the tile's first `count` reads and applies their answers. One at a
+ * time: a read that follows an answer is sent only once that answer has applied.
+ */
+async function reads(count: number): Promise<void> {
+  for (let next = 1; next <= count; next += 1) {
+    await act(() => pairReadFixture.asked(next));
+  }
+  await settleLegendList();
+}
 /** The `index`th feed the tile opened, once it has. */
 async function openedFeed(
   index: number,
 ): Promise<CommGraphCloudSubscriptionRequest> {
-  await waitFor(() => expect(openerCalls.calls.length).toBeGreaterThan(index));
+  await act(() => feedArrivals.until(index + 1, openerCalls.calls.length));
   const request = openerCalls.calls.at(index);
   if (request === undefined) throw new Error("cloud feed was not opened");
   return request;
 }
-/** The feed the whole-feed body opened, once the cloud can serve it. */
-async function wholeFeed(): Promise<CommGraphCloudSubscriptionRequest> {
-  const request = await openedFeed(0);
+/** The `index`th feed, once the cloud can serve it. */
+async function wholeFeed(
+  index: number,
+): Promise<CommGraphCloudSubscriptionRequest> {
+  const request = await openedFeed(index);
   act(() => request.handlers.onAvailability("available"));
   return request;
+}
+/** The whole feed of a tile whose pair read the cloud answered `unavailable`. */
+async function refusedToFeed(): Promise<CommGraphCloudSubscriptionRequest> {
+  pairReadFixture.pages = [REFUSED_PAIRS];
+  setup(true, true);
+  await reads(1);
+  return wholeFeed(0);
+}
+/** Lets the feed's rows reach the list. */
+async function publish(): Promise<void> {
+  await advanceLegendListTime(commGraphDataCommitWindowMs());
+  await settleLegendList();
 }
 /** A complete history holding `events`, published to the tile. */
 async function deliver(
@@ -352,20 +410,13 @@ async function deliver(
     request.handlers.onSnapshot(events, events.length, events.length);
     request.handlers.onCaughtUp(null, events.length);
   });
-  await advanceLegendListTime(commGraphDataCommitWindowMs());
-  await settleLegendList();
+  await publish();
 }
 function expectNotice(text: string): void {
   const tileElement = screen.getByTestId("agent-conversation-tile");
   const region = within(tileElement).getAllByRole("status").at(0);
   if (region === undefined) throw new Error("expected the status region");
   expect(region.textContent).toBe(text);
-}
-function retryButton(): HTMLElement | null {
-  return screen.queryByRole("button", { name: "Try again" });
-}
-function pressRetry(): void {
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 }
 /** The newest page holding one message and nothing older. */
 function onlyPage(messageText: string): PairReadPageFixture {
@@ -390,6 +441,15 @@ const EMPTY_PAGE: PairReadPageFixture = {
   before: null,
   resumeCursor: null,
 };
+/** A page holding no message, with older ones still to read. */
+function emptyPageBefore(id: number): PairReadPageFixture {
+  return {
+    result: "page",
+    events: [],
+    before: pairCursor(id),
+    resumeCursor: null,
+  };
+}
 function liveMessage(
   messageText: string,
 ): HostCommunicationGraphCloudFeedEvent {
@@ -406,12 +466,11 @@ const REFUSED_PAIRS: PairReadUnavailableFixture = {
   reason: "too-many-pairs",
 };
 const UNAVAILABLE_NOTICE = "Messages can't be loaded right now.";
-function expectUnavailable(withRetry: boolean): void {
+function expectUnavailable(): void {
   const region = within(
     screen.getByTestId("agent-conversation-tile"),
   ).getByTestId("agent-conversation-notice");
   expect(region.textContent).toBe(UNAVAILABLE_NOTICE);
-  expect(retryButton() !== null).toBe(withRetry);
 }
 function expectBubble(text: string): void {
   const bubble = document.querySelector("[data-courier-bubble]");
@@ -439,6 +498,7 @@ beforeEach(() => {
   __setCommGraphCloudSubscriptionOpenerForTests((request) => {
     if (feedConfiguration.openerThrows) throw new Error("relay unavailable");
     openerCalls.calls.push(request);
+    feedArrivals.reached(openerCalls.calls.length);
     return { close: vi.fn() };
   });
   installLegendListViewportMetrics();
@@ -478,8 +538,9 @@ describe("agent conversation history states", () => {
       },
     ];
     setup(true, true);
+    await reads(1);
 
-    await waitFor(() => expectBubble("Pair page row"));
+    expectBubble("Pair page row");
     expectNotice("");
     expect(screen.queryByText("Loading this task's messages…")).toBeNull();
   });
@@ -497,7 +558,7 @@ describe("agent conversation history states", () => {
       await newest.promise;
     });
 
-    await waitFor(() => expectNotice("No messages between them yet."));
+    expectNotice("No messages between them yet.");
   });
 
   it("reads older pages until a pending landing target arrives", async () => {
@@ -533,11 +594,9 @@ describe("agent conversation history states", () => {
       },
     ];
     setup(true, true);
+    await reads(2);
 
-    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
-    await waitFor(() =>
-      expect(screen.getByText("Older landing target")).toBeTruthy(),
-    );
+    expect(screen.getByText("Older landing target")).toBeTruthy();
     expect(pairReadFixture.requests.map((request) => request.before)).toEqual([
       null,
       pairCursor(100),
@@ -588,10 +647,9 @@ describe("agent conversation history states", () => {
       },
     ];
     setup(true, true);
+    await reads(2);
 
-    await waitFor(() =>
-      expect(screen.getByText("Saved position row")).toBeTruthy(),
-    );
+    expect(screen.getByText("Saved position row")).toBeTruthy();
     expect(pairReadFixture.requests.map((request) => request.before)).toEqual([
       null,
       pairCursor(100),
@@ -624,24 +682,28 @@ describe("agent conversation history states", () => {
         resumeCursor: pairCursor(104),
       },
     ];
+    // No list to report its start in view: only the saved position could ask.
+    chatMessagesFixture.captureCallbacks = true;
     setup(true, true);
+    await reads(1);
 
-    await waitFor(() =>
-      expect(screen.getByText("Following-end newest row")).toBeTruthy(),
-    );
+    expect(chatMessagesFixture.drawnRows).toBe(1);
     expect(pairReadFixture.requests).toHaveLength(1);
     expect(pairReadFixture.requests[0]?.before).toBeNull();
+    // Older messages left to read are no reason to call the tab loading.
+    expectNotice("");
   });
 
   it("keeps drawn rows while no host can relay, and follows them again once one can", async () => {
     pairReadFixture.pages = [onlyPage("Held row")];
     const { handle, view } = setup(true, true);
+    await reads(1);
     await openedFeed(0);
-    await waitFor(() => expectBubble("Held row"));
+    expectBubble("Held row");
 
     configureFeed([], [], "host-a", false);
     view.rerender(tile(handle));
-    expectUnavailable(false);
+    expectUnavailable();
     expectBubble("Held row");
 
     configureFeed(["host-a"], ["host-a"], "host-a", false);
@@ -654,15 +716,16 @@ describe("agent conversation history states", () => {
   it("reads only while the cloud vouches for the session, keeping drawn rows", async () => {
     pairReadFixture.pages = [onlyPage("Authorized pair page")];
     setup(true, false);
-    expectUnavailable(false);
+    expectUnavailable();
     expect(pairReadFixture.requests).toHaveLength(0);
 
     act(() => useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []));
-    await waitFor(() => expectBubble("Authorized pair page"));
+    await reads(1);
+    expectBubble("Authorized pair page");
     expectNotice("");
 
     act(() => useAuthStore.getState().setSignedOut());
-    expectUnavailable(false);
+    expectUnavailable();
     expectBubble("Authorized pair page");
   });
 
@@ -674,12 +737,13 @@ describe("agent conversation history states", () => {
 
     configureFeed([], [], "host-a", false);
     view.rerender(tile(handle));
-    expectUnavailable(false);
+    expectUnavailable();
     expect(pairReadFixture.requests).toHaveLength(0);
 
     configureFeed(["host-a"], ["host-a"], "host-a", false);
     view.rerender(tile(handle));
-    await waitFor(() => expectBubble("Directory-resolved pair row"));
+    await reads(1);
+    expectBubble("Directory-resolved pair row");
   });
 
   it("stops saved-anchor paging after the reader moves during an older read", async () => {
@@ -726,7 +790,7 @@ describe("agent conversation history states", () => {
     ];
     chatMessagesFixture.captureCallbacks = true;
     setup(true, true);
-    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+    await reads(2);
     const readerMoved = chatMessagesFixture.readerMoved;
     if (readerMoved === null)
       throw new Error("reader movement callback missing");
@@ -788,9 +852,8 @@ describe("agent conversation history states", () => {
     ];
     chatMessagesFixture.captureCallbacks = true;
     const { handle, view } = setup(true, true);
-    await waitFor(() =>
-      expect(chatMessagesFixture.drawnRows).toBeGreaterThan(0),
-    );
+    await reads(1);
+    expect(chatMessagesFixture.drawnRows).toBe(1);
     pairReadFixture.clientAvailable = false;
     view.rerender(tile(handle));
     const onStartVisibleChange = chatMessagesFixture.onListStartVisibleChange;
@@ -802,11 +865,11 @@ describe("agent conversation history states", () => {
 
     pairReadFixture.clientAvailable = true;
     view.rerender(tile(handle));
-    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+    await reads(2);
     expect(pairReadFixture.requests[1]?.before).toEqual(pairCursor(100));
   });
 
-  it("retries a pending landing when its relay returns after the directory was pending", async () => {
+  it("asks for a pending landing's page again once its relay returns, dropping the late one", async () => {
     useAgentConversationFocus
       .getState()
       .focus(NODE.id, "receipt-pending-target");
@@ -845,7 +908,7 @@ describe("agent conversation history states", () => {
     ];
     chatMessagesFixture.captureCallbacks = true;
     const { handle, view } = setup(true, true);
-    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+    await reads(2);
 
     configureFeed([], undefined, "host-a", false);
     pairReadFixture.clientAvailable = false;
@@ -867,58 +930,29 @@ describe("agent conversation history states", () => {
       });
       await intermediatePage.promise;
     });
-    await waitFor(() =>
-      expect(screen.queryByTestId("agent-conversation-older")).toBeNull(),
-    );
+    expect(screen.queryByTestId("agent-conversation-older")).toBeNull();
     expect(pairReadFixture.requests).toHaveLength(2);
 
     configureFeed(["host-a"], ["host-a"], "host-a", false);
     pairReadFixture.clientAvailable = true;
     view.rerender(tile(handle));
 
-    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(3));
-    expect(pairReadFixture.requests[2]?.before).toEqual(pairCursor(25));
-    await waitFor(() =>
-      expect(screen.queryByTestId("agent-conversation-older")).toBeNull(),
-    );
-  });
-
-  it("moves off a pool that cannot relay once a computer can", async () => {
-    pairReadFixture.pages = [EMPTY_PAGE];
-    configureFeed([], [], POOL_HOST_ID, false);
-    const { handle, view } = setup(true, true);
-    const pool = await openedFeed(0);
-    expect(pool.hostId).toBe(POOL_HOST_ID);
-    act(() => pool.handlers.onStatus("unsupported"));
-    expectUnavailable(true);
-    expect(openerCalls.calls).toHaveLength(1);
-
-    configureFeed(["host-a"], ["host-a"], POOL_HOST_ID, false);
-    view.rerender(tile(handle));
-    const computer = await openedFeed(1);
-    expect(computer.hostId).toBe("host-a");
-    act(() => computer.handlers.onEvent(liveMessage("Recovered row")));
-    await waitFor(() => expectBubble("Recovered row"));
-    expectNotice("");
-  });
-
-  it("offers a retry when no feed can be opened", async () => {
-    pairReadFixture.pages = [EMPTY_PAGE];
-    configureFeed([], [], POOL_HOST_ID, true);
-    setup(true, true);
-
-    await waitFor(() => expectUnavailable(true));
+    await reads(3);
+    expect(pairReadFixture.requests[2]?.before).toEqual(pairCursor(50));
+    expect(screen.queryByTestId("agent-conversation-older")).toBeNull();
   });
 
   it("shows the first live message after an empty page without reopening", async () => {
     pairReadFixture.pages = [EMPTY_PAGE];
     setup(true, true);
+    await reads(1);
     const feed = await openedFeed(0);
     expectNotice("No messages between them yet.");
 
     act(() => feed.handlers.onEvent(liveMessage("First live row")));
+    await settleLegendList();
 
-    await waitFor(() => expectBubble("First live row"));
+    expectBubble("First live row");
     expectNotice("");
     expect(openerCalls.calls).toHaveLength(1);
   });
@@ -927,43 +961,104 @@ describe("agent conversation history states", () => {
     configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
     pairReadFixture.pages = ["fail", onlyPage("Failover row")];
     setup(true, true);
+    await reads(2);
 
-    await waitFor(() => expectBubble("Failover row"));
+    expectBubble("Failover row");
     expectNotice("");
     expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b"]);
   });
 
-  it("keeps the drawn rows and offers a retry once every host's feed has failed", async () => {
+  it("draws the whole feed's messages once every host has failed the pair read", async () => {
+    pairReadFixture.pages = ["fail"];
+    setup(true, true);
+    await reads(1);
+
+    await deliver(await wholeFeed(0), [liveMessage("Whole feed row")]);
+
+    expectBubble("Whole feed row");
+    expectNotice("");
+  });
+
+  it("keeps the drawn rows while the whole feed loads after every host's feed has failed", async () => {
     configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
     pairReadFixture.pages = [onlyPage("Drawn row")];
     setup(true, true);
+    await reads(1);
     const first = await openedFeed(0);
     act(() => first.handlers.onStatus("unreachable"));
     const second = await openedFeed(1);
     expect(second.hostId).toBe("host-b");
 
     act(() => second.handlers.onStatus("failed"));
-    expectUnavailable(true);
+    const whole = await wholeFeed(2);
+    await publish();
+    expectNotice("Loading this task's messages…");
     expectBubble("Drawn row");
 
-    pressRetry();
-    const again = await openedFeed(2);
-    expect(again.hostId).toBe("host-a");
+    await deliver(whole, [liveMessage("Whole feed row")]);
+
     expectNotice("");
-    expect(retryButton()).toBeNull();
+    expect(screen.getByText("Whole feed row")).toBeTruthy();
+    expect(screen.queryByText("Drawn row")).toBeNull();
   });
 
-  it("loads the messages on a retry after every host's read has failed", async () => {
-    pairReadFixture.pages = ["fail"];
+  it("asks no other host and opens no feed once the cloud forbids the read", async () => {
+    configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
+    pairReadFixture.pages = ["denied"];
     setup(true, true);
-    await waitFor(() => expectUnavailable(true));
+    await reads(1);
 
-    pairReadFixture.pages = [onlyPage("Retried row")];
-    pressRetry();
+    expectUnavailable();
+    expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
+    expect(openerCalls.calls).toHaveLength(0);
+  });
 
-    await waitFor(() => expectBubble("Retried row"));
-    expectNotice("");
-    expect(retryButton()).toBeNull();
+  it("stays off the whole feed when the forbidding host leaves after one failed", async () => {
+    configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
+    pairReadFixture.pages = ["fail", "denied"];
+    const { handle, view } = setup(true, true);
+    await reads(2);
+    expectUnavailable();
+
+    configureFeed(["host-a"], ["host-a"], "host-a", false);
+    view.rerender(tile(handle));
+
+    expectUnavailable();
+    expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b"]);
+    expect(openerCalls.calls).toHaveLength(0);
+  });
+
+  it("follows empty pages without a scroll to the first message", async () => {
+    pairReadFixture.pages = [
+      emptyPageBefore(300),
+      emptyPageBefore(200),
+      onlyPage("First message"),
+    ];
+    setup(true, true);
+    await reads(3);
+
+    expectBubble("First message");
+    expect(pairReadFixture.requests.map((request) => request.before)).toEqual([
+      null,
+      pairCursor(300),
+      pairCursor(200),
+    ]);
+  });
+
+  it("follows empty pages without a scroll to the end", async () => {
+    const last = deferred<PairReadPageFixture>();
+    pairReadFixture.pages = [emptyPageBefore(300), last.promise];
+    setup(true, true);
+    await reads(2);
+    expectNotice("Loading this task's messages…");
+
+    await act(async () => {
+      last.resolve(EMPTY_PAGE);
+      await last.promise;
+    });
+
+    expectNotice("No messages between them yet.");
+    expect(pairReadFixture.requests).toHaveLength(2);
   });
 
   it("asks no other host after an unavailable answer", async () => {
@@ -971,16 +1066,14 @@ describe("agent conversation history states", () => {
     pairReadFixture.pages = [REFUSED_PAIRS];
     setup(true, true);
 
+    await reads(1);
     await openedFeed(0);
 
     expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
   });
 
   it("shows the whole feed's messages when the cloud refuses the pairs", async () => {
-    pairReadFixture.pages = [REFUSED_PAIRS];
-    setup(true, true);
-
-    await deliver(await wholeFeed(), [liveMessage("Whole feed row")]);
+    await deliver(await refusedToFeed(), [liveMessage("Whole feed row")]);
 
     expectBubble("Whole feed row");
     expectNotice("");
@@ -991,10 +1084,11 @@ describe("agent conversation history states", () => {
       onlyPage("Pair page row"),
     );
     setupWithThreads(9);
+    await reads(4);
 
     const feed = await openedFeed(0);
 
-    await waitFor(() => expectBubble("Pair page row"));
+    expectBubble("Pair page row");
     expect(pairReadFixture.requests).toHaveLength(4);
     // The pair's own tail, from where its pages left it.
     expect(feed.readSinceCursor()).toEqual(pairCursor(101));
@@ -1004,7 +1098,7 @@ describe("agent conversation history states", () => {
   it("shows the whole feed's messages for eleven chats a side, sending no pair read", async () => {
     setupWithThreads(10);
 
-    await deliver(await wholeFeed(), [liveMessage("Whole feed row")]);
+    await deliver(await wholeFeed(0), [liveMessage("Whole feed row")]);
 
     expectBubble("Whole feed row");
     expect(pairReadFixture.requests).toHaveLength(0);
@@ -1013,7 +1107,8 @@ describe("agent conversation history states", () => {
   it("stays on the whole feed when a thread is found later", async () => {
     pairReadFixture.pages = [REFUSED_PAIRS];
     const { handle } = setup(true, true);
-    const feed = await wholeFeed();
+    await reads(1);
+    const feed = await wholeFeed(0);
 
     act(() => addThreads(handle, 1));
     await deliver(feed, [
@@ -1030,33 +1125,98 @@ describe("agent conversation history states", () => {
     expect(pairReadFixture.requests).toHaveLength(1);
   });
 
-  it("keeps the feed body's loading, empty and unavailable notices", async () => {
-    pairReadFixture.pages = [REFUSED_PAIRS];
-    setup(true, true);
-    const feed = await wholeFeed();
+  it("returns to the empty notice when a reconnecting empty feed goes live", async () => {
+    const feed = await refusedToFeed();
     expectNotice("Loading this task's messages…");
 
     await deliver(feed, []);
     expectNotice("No messages between them yet.");
 
     act(() => feed.handlers.onStatus("reconnecting"));
-    expectUnavailable(false);
+    expectUnavailable();
+    act(() => feed.handlers.onStatus("live"));
+    expectNotice("No messages between them yet.");
+  });
+
+  it("keeps caught-up rows visible through relay loss and recovery", async () => {
+    const feed = await refusedToFeed();
+    await deliver(feed, [liveMessage("Existing row")]);
+    expectNotice("");
+    expectBubble("Existing row");
+
+    act(() => feed.handlers.onStatus("reconnecting"));
+    expectUnavailable();
+    expectBubble("Existing row");
+    act(() => feed.handlers.onStatus("live"));
+    expectNotice("");
+    expectBubble("Existing row");
+  });
+
+  it("moves from loading through reconnecting and live to caught-up rows", async () => {
+    const feed = await refusedToFeed();
+    act(() => feed.handlers.onSnapshot([liveMessage("Arriving row")], 1, 1));
+    await publish();
+    expectNotice("Loading this task's messages…");
+    act(() => feed.handlers.onStatus("reconnecting"));
+    expectUnavailable();
+    act(() => feed.handlers.onStatus("live"));
+    expectNotice("Loading this task's messages…");
+    act(() => feed.handlers.onCaughtUp(null, 1));
+    await publish();
+    expectNotice("");
+    expectBubble("Arriving row");
+  });
+
+  it("shows caught-up rows after an unreachable relay fails over", async () => {
+    configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
+    const first = await refusedToFeed();
+    act(() => first.handlers.onStatus("unreachable"));
+    const failover = await wholeFeed(1);
+    expect(failover.hostId).toBe("host-b");
+    act(() => failover.handlers.onStatus("live"));
+    await deliver(failover, [liveMessage("Failover row")]);
+
+    expectNotice("");
+    expectBubble("Failover row");
+  });
+
+  it("shows the first live message after an empty catch-up without reopening", async () => {
+    const feed = await refusedToFeed();
+    await deliver(feed, []);
+    expectNotice("No messages between them yet.");
+
+    act(() => feed.handlers.onEvent(liveMessage("First live row")));
+    await publish();
+
+    expectNotice("");
+    expectBubble("First live row");
+    expect(openerCalls.calls).toHaveLength(1);
+  });
+
+  it("keeps the generic chat empty state absent while an empty snapshot loads", async () => {
+    const feed = await refusedToFeed();
+    act(() => feed.handlers.onSnapshot([], 0, 0));
+    await publish();
+
+    expectNotice("Loading this task's messages…");
+    expect(screen.queryByText("Start the conversation")).toBeNull();
+    expect(screen.queryByText("Send a message to get started.")).toBeNull();
   });
 
   it("moves the whole feed off a pool that cannot relay once a computer can", async () => {
     pairReadFixture.pages = [REFUSED_PAIRS];
     configureFeed([], [], POOL_HOST_ID, false);
     const { handle, view } = setup(true, true);
-    const pool = await wholeFeed();
+    await reads(1);
+    const pool = await wholeFeed(0);
     expect(pool.hostId).toBe(POOL_HOST_ID);
     act(() => pool.handlers.onStatus("unsupported"));
-    expectUnavailable(false);
+    expectUnavailable();
     expect(openerCalls.calls).toHaveLength(1);
 
     configureFeed(["host-a"], ["host-a"], "host-a", false);
     view.rerender(tile(handle));
-    const computer = await openedFeed(1);
-    act(() => computer.handlers.onAvailability("available"));
+    const computer = await wholeFeed(1);
     act(() => computer.handlers.onStatus("live"));
     await deliver(computer, [liveMessage("Recovered row")]);
 
@@ -1068,7 +1228,8 @@ describe("agent conversation history states", () => {
     pairReadFixture.pages = [REFUSED_PAIRS];
     configureFeed([], [], POOL_HOST_ID, true);
     setup(true, true);
+    await reads(1);
 
-    await waitFor(() => expectUnavailable(false));
+    expectUnavailable();
   });
 });

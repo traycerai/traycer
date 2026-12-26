@@ -333,22 +333,24 @@ function fixtureContent(): ReactNode {
       visible
       conversation={CONVERSATION}
       history="complete"
-      onRetry={null}
       landing={LANDING}
       older={ALL_READ}
     />
   );
 }
 
+/** One turn for the life of the page: a new object would be a new turn. */
+const PAIR_RELAY = { hostId: HOST_ID, fail: () => undefined };
+const PAIR_FEED = () => ({ close: () => undefined });
+
 function PairConversationBrowserFixture(): ReactNode {
   const [selected, setSelected] = useState(true);
   const pair = usePairConversation({
     epicId: EPIC_ID,
     sides: SIDES,
-    relayHostId: HOST_ID,
-    rejectRelay: () => undefined,
+    relay: PAIR_RELAY,
     client: pairBrowserClient,
-    opener: () => ({ close: () => undefined }),
+    opener: PAIR_FEED,
     visible: selected,
   });
   const conversation = agentConversation(pair.events, SIDES, null);
@@ -358,7 +360,7 @@ function PairConversationBrowserFixture(): ReactNode {
   }, [pair.loadOlder]);
   useEffect(() => {
     window.__pairPageRequests = pairPageRequests;
-    window.__pairPageLoadOlder = () => loadOlderRef.current();
+    window.__pairPageLoadOlder = () => loadOlderRef.current?.();
     window.__pairPageSelect = setSelected;
     return () => {
       delete window.__pairPageRequests;
@@ -382,7 +384,6 @@ function PairConversationBrowserFixture(): ReactNode {
           visible={selected}
           conversation={conversation}
           history={pair.status === "ready" ? "complete" : "loading"}
-          onRetry={null}
           landing={LANDING}
           older={{
             loading: pair.loadingOlder,

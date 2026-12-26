@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { fixture } from "./support/fixtures.ts";
+import { waitForStableBox } from "./support/layout-editor/waits.ts";
 
 declare global {
   interface Window {
@@ -11,6 +12,28 @@ declare global {
       readonly eventId: string;
     } | null>;
   }
+}
+
+/** The selector of the transcript row holding `text`. */
+async function rowSelectorOf(text: Locator): Promise<string> {
+  const key = await text.evaluate(
+    (element) =>
+      element.closest("[data-row-key]")?.getAttribute("data-row-key") ?? null,
+  );
+  if (key === null) throw new Error("the message is in no transcript row");
+  return `[data-row-key="${key}"]`;
+}
+
+/** Resolves once no row move is waiting and the row has stopped moving. */
+async function atRest(page: Page, rowSelector: string): Promise<void> {
+  await expect(page.getByTestId("chat-messages-scroll")).not.toHaveAttribute(
+    "data-row-slice-rest-wait",
+  );
+  await waitForStableBox(page, rowSelector, 10);
+}
+
+function scrollHeightOf(scroller: Locator): Promise<number> {
+  return scroller.evaluate((element) => element.scrollHeight);
 }
 
 test.describe("read-only agent conversation tab paging", () => {
@@ -37,6 +60,9 @@ test.describe("read-only agent conversation tab paging", () => {
       .getByText(anchorText, { exact: true })
       .locator("xpath=ancestor::*[@data-courier-bubble][1]");
     await expect(anchor).toBeVisible();
+    const anchorRow = await rowSelectorOf(anchor);
+    await atRest(page, anchorRow);
+    const newestHeight = await scrollHeightOf(scroller);
     const initialBox = await anchor.boundingBox();
     if (initialBox === null)
       throw new Error("visible anchor has no browser box");
@@ -52,7 +78,7 @@ test.describe("read-only agent conversation tab paging", () => {
       eventId: "018f2e34-1234-7abc-8def-000000000050",
     });
     await expect(page.getByTestId("agent-conversation-older")).toBeVisible();
-    await nextFrames(page, 2);
+    await atRest(page, anchorRow);
     const loadingBox = await anchor.boundingBox();
     if (loadingBox === null)
       throw new Error("anchor moved outside the viewport while loading");
@@ -64,7 +90,10 @@ test.describe("read-only agent conversation tab paging", () => {
       "100 rows",
     );
     await expect(page.getByTestId("agent-conversation-older")).toHaveCount(0);
-    await nextFrames(page, 2);
+    await expect
+      .poll(() => scrollHeightOf(scroller))
+      .toBeGreaterThan(newestHeight);
+    await atRest(page, anchorRow);
     const settledBox = await anchor.boundingBox();
     if (settledBox === null)
       throw new Error("anchor moved outside the viewport after loading");
@@ -85,7 +114,9 @@ test.describe("read-only agent conversation tab paging", () => {
       element.scrollTop = 12;
     });
     const text = page.getByText("Pair browser row 51", { exact: true });
-    await nextFrames(page, 2);
+    const textRow = await rowSelectorOf(text);
+    await atRest(page, textRow);
+    const newestHeight = await scrollHeightOf(scroller);
     const left = await text.boundingBox();
     if (left === null) throw new Error("the first message is not in view");
 
@@ -97,7 +128,10 @@ test.describe("read-only agent conversation tab paging", () => {
     await expect(rowCount).toHaveText("100 rows");
     await page.evaluate(() => window.__pairPageSelect?.(true));
     await expect(scroller).toBeVisible();
-    await nextFrames(page, 10);
+    await expect
+      .poll(() => scrollHeightOf(scroller))
+      .toBeGreaterThan(newestHeight);
+    await atRest(page, textRow);
 
     const returned = await text.boundingBox();
     if (returned === null) throw new Error("the first message left the view");

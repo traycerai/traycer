@@ -24,6 +24,12 @@ export interface CommGraphRelayReconciliation {
   readonly readinessKeys: ReadonlyMap<string, string>;
 }
 
+/**
+ * What a cloud stream reports: its host's status, or `denied`, the cloud's
+ * answer that this person may not read the task, whichever host asks.
+ */
+export type CommGraphCloudStreamStatus = CommGraphHostStatus | "denied";
+
 export interface CommGraphCloudSubscriptionHandlers {
   readonly onAvailability: (availability: "available") => void;
   readonly onSnapshot: (
@@ -36,7 +42,7 @@ export interface CommGraphCloudSubscriptionHandlers {
     cursor: HostCommunicationGraphCloudFeedCursor | null,
     headVersion: number,
   ) => void;
-  readonly onStatus: (status: CommGraphHostStatus) => void;
+  readonly onStatus: (status: CommGraphCloudStreamStatus) => void;
 }
 
 export interface CommGraphCloudSubscriptionRequest {
@@ -402,7 +408,11 @@ export class CommGraphCloudSubscriptionManager {
           },
           onStatus: (status) => {
             if (!isCurrent()) return;
-            this.applyStatus(hostId, status);
+            // The graph draws a denied feed as it draws any that ended.
+            this.applyStatus(
+              hostId,
+              status === "denied" ? "unreachable" : status,
+            );
           },
         },
       });
