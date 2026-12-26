@@ -7,8 +7,14 @@ import {
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  chatLookupRevision,
+  chatMayArrive,
+  subscribeChatLookups,
+} from "@/lib/chats/ensure-chats-held";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
+import type { ChatRecordRefs } from "@/stores/epics/open-epic/chat-record-refs";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
   ChatProjection,
@@ -125,8 +131,14 @@ export function shownInPanel(
 /** A task's chats: what a request's conversation is found from. */
 interface TaskAncestry {
   readonly chats: ChatsSlice;
-  /** Whether the task's chat list has answered, so a chat it lacks is not one of its own. */
+  /** Whether the task's chat list has answered. */
   readonly chatsListed: boolean;
+  /** With {@link TaskAncestry.lookups}, what {@link TaskAncestry.mayArrive} reads. */
+  readonly references: ChatRecordRefs["byKey"];
+  /** {@link chatLookupRevision}. */
+  readonly lookups: string;
+  /** {@link chatMayArrive}, of a chat {@link TaskAncestry.chats} lacks. */
+  readonly mayArrive: (chatId: string) => boolean;
   /** The open task's census, as its panel reads its chats. */
   readonly census: TaskChatCensus;
 }
@@ -141,11 +153,14 @@ const ancestryByHandle = new WeakMap<OpenEpicStoreHandle, TaskAncestry>();
 function readTaskAncestry(handle: OpenEpicStoreHandle): TaskAncestry {
   const state = handle.store.getState();
   const census = taskChatCensus(state);
+  const lookups = chatLookupRevision(handle);
   const cached = ancestryByHandle.get(handle);
   if (
     cached !== undefined &&
     cached.chats === state.chats &&
     cached.chatsListed === state.chatRecordListAuthoritative &&
+    cached.references === state.chatRecordRefs.byKey &&
+    cached.lookups === lookups &&
     cached.census === census
   ) {
     return cached;
@@ -153,6 +168,9 @@ function readTaskAncestry(handle: OpenEpicStoreHandle): TaskAncestry {
   const ancestry: TaskAncestry = {
     chats: state.chats,
     chatsListed: state.chatRecordListAuthoritative,
+    references: state.chatRecordRefs.byKey,
+    lookups,
+    mayArrive: (chatId) => chatMayArrive(handle, chatId),
     census,
   };
   ancestryByHandle.set(handle, ancestry);
@@ -178,7 +196,7 @@ export function useOpenTaskAncestries(
       const resync = (): void => {
         reconcileStoreSubscriptions(readHandles(), subscriptions, (handle) => {
           let previous = readTaskAncestry(handle);
-          return handle.store.subscribe(() => {
+          return subscribeChatLookups(handle, () => {
             const ancestry = readTaskAncestry(handle);
             if (ancestry === previous) return;
             previous = ancestry;
@@ -214,9 +232,10 @@ export function useOpenTaskAncestries(
  * counts once however many requests it holds. In an open task a request from
  * an agent a bot or thread started counts as that conversation's, and one the
  * panel lists no conversation for (an archived bot's) counts for nothing. A
- * request whose chat is not placed yet (the task is not open in this window,
- * or still loading) counts its chat once: a near count, as a worker not yet
- * placed under its bot counts apart from it. A task with a filed request is
+ * request whose chat is not placed yet (the task is not open in this window or
+ * still loading, or nothing has said yet whether the chat is one of its own)
+ * counts its chat once: a near count, as a worker not yet placed under its bot
+ * counts apart from it. A task with a filed request is
  * counted even when none of its requests waits (each answered by its own
  * chat's live session): a known zero, which no indicator flag overrides.
  */
@@ -282,7 +301,7 @@ function placeOf(
       ? { kind: "conversation", id }
       : HIDDEN;
   }
-  return ancestry.chatsListed ? HIDDEN : UNPLACED;
+  return ancestry.chatsListed && !ancestry.mayArrive(id) ? HIDDEN : UNPLACED;
 }
 
 /**

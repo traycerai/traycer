@@ -5,6 +5,7 @@ import type {
 import {
   SUPERSEDED_BODY_GRANT,
   type ConfirmedChatMutation,
+  type UnlistedChatRows,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * {@link EpicRuntimeCorePorts} over a composed {@link EpicReplicaRuntime}.
@@ -211,6 +212,7 @@ export interface EpicRuntimeCorePortSource {
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyUnlistedChatRows(change: UnlistedChatRows): void;
   markChatRecordListAuthoritative(): void;
   markChatRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
@@ -1070,6 +1072,7 @@ type RecordPlaneCommand = Extract<
       | "apply-chat-record-touches"
       | "apply-chat-record-deltas"
       | "apply-confirmed-chat-mutation"
+      | "apply-unlisted-chat-rows"
       | "mark-chat-records-authoritative"
       | "mark-chat-records-not-authoritative";
   }
@@ -1110,6 +1113,7 @@ function isRecordPlaneCommand(
     case "apply-chat-records":
     case "apply-chat-record-touches":
     case "apply-confirmed-chat-mutation":
+    case "apply-unlisted-chat-rows":
     case "apply-chat-record-deltas":
     case "mark-chat-records-authoritative":
     case "mark-chat-records-not-authoritative":
@@ -1148,6 +1152,9 @@ function applyRecordPlaneCommand(
       return;
     case "apply-confirmed-chat-mutation":
       source.applyConfirmedChatMutation(command.payload.mutation);
+      return;
+    case "apply-unlisted-chat-rows":
+      source.applyUnlistedChatRows(command.payload.change);
       return;
     case "apply-chat-record-deltas":
       source.applyChatRecordDeltas(command.payload.deltas);

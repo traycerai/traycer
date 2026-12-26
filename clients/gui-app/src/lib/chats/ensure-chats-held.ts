@@ -1,3 +1,4 @@
+import type { ChatRowIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   RequiredHostMethodVersion,
@@ -16,6 +17,10 @@ import type { RecordListStamp } from "@traycer/protocol/host/epic/record-list-re
 import { readHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
+import {
+  recordStreamOpens,
+  subscribeRecordStream,
+} from "@/lib/chats/record-stream-coverage";
 import type { HostRpcRegistry } from "@/lib/host";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { queryClient } from "@/lib/query-client";
@@ -24,6 +29,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatRecordRefs } from "@/stores/epics/open-epic/chat-record-refs";
+import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -88,6 +94,8 @@ interface LookupAuthority {
 
 interface SentBatch {
   readonly ids: readonly string[];
+  /** Those of `ids` whose row was held when it left. */
+  readonly again: readonly string[];
   readonly sender: ChatLookupSender;
   readonly abort: AbortController;
   /** The reference counter when it left: a removal after it is newer. */
@@ -102,6 +110,12 @@ interface SentBatch {
   /** What the session stood at when it left: see {@link ChatLookupReader}. */
   readonly listPosition: string | null;
   readonly connections: number;
+  /**
+   * Whether the session has missed a change since it left, so that its answer
+   * may be from before that change: it ends, replaces and settles nothing, and
+   * its ids are read again.
+   */
+  outdated: boolean;
 }
 
 /** Chats somebody wants read, and the computer they are named on. */
@@ -110,11 +124,56 @@ interface ChatWant {
   readonly hostId: string;
 }
 
+/** A held row the task's list does not hold. */
+interface UnlistedRow {
+  readonly row: ChatRowIdentity;
+  /** Its reference's counter: a stream frame that names the row moves it. */
+  readonly deltaSeq: number | null;
+  /** Whether a read by id brought it, and not only an earlier list. */
+  readonly readById: boolean;
+}
+
+/** What a list answer leaves of the rows it does not name. */
+export interface RowsBesideList {
+  /** Held rows the answer leaves out that something wants. */
+  readonly kept: readonly ChatRowIdentity[];
+  /** Rows no list held, and that nothing wants any more. */
+  readonly ended: readonly ChatRowIdentity[];
+}
+
+/** Where the session stood when a list request left. */
+export interface ListRequestMark {
+  /** {@link chatWantSeq}. */
+  readonly wantSeq: number;
+  /** The counter of the chat references. */
+  readonly refsSeq: number;
+}
+
 interface ChatLookupReader {
   readonly session: ChatLookupSession;
   /** The senders attached. The latest sends. */
   readonly senders: ChatLookupSender[];
   readonly wants: Set<ChatWant>;
+  /** Advanced each time a want ends. */
+  wantSeq: number;
+  /** Where {@link wantSeq} stood when the last want of an id ended. */
+  readonly unwantedAt: Map<string, number>;
+  /**
+   * The rows held beside the list, by `chatRecordKey`: a read by id brought
+   * them, or a list answer left them out while something wanted them. No list
+   * answer restates one, so it is read again, and it goes once nothing wants
+   * it: see {@link rowsBesideList}.
+   */
+  readonly unlisted: Map<string, UnlistedRow>;
+  /**
+   * The ids to read again, each with a row in {@link unlisted}. One leaves with
+   * its request.
+   */
+  readonly owed: Set<string>;
+  /** Those whose last such read failed: the next waits for a list answer. */
+  readonly owedLater: Set<string>;
+  /** The ids whose row a read brought and the task's records do not show yet. */
+  readonly landing: Set<string>;
   readonly settled: Map<string, SettledChat>;
   /** The ids whose row a landing list overtook: the next row is taken. */
   readonly overtaken: Set<string>;
@@ -126,6 +185,8 @@ interface ChatLookupReader {
   listsTaken: number;
   /** Counts the times the task's connection came back. */
   connections: number;
+  /** {@link recordStreamOpens} of the session's computer, as last seen. */
+  streamOpens: number | null;
   revision: number;
 }
 
@@ -144,6 +205,12 @@ function readerOf(session: ChatLookupSession): ChatLookupReader {
     session,
     senders: [],
     wants: new Set(),
+    wantSeq: 0,
+    unwantedAt: new Map(),
+    unlisted: new Map(),
+    owed: new Set(),
+    owedLater: new Set(),
+    landing: new Set(),
     settled: new Map(),
     overtaken: new Set(),
     listeners: new Set(),
@@ -152,6 +219,7 @@ function readerOf(session: ChatLookupSession): ChatLookupReader {
     listPosition: null,
     listsTaken: 0,
     connections: 0,
+    streamOpens: null,
     revision: 0,
   };
   session.store.subscribe((state, previous) => {
@@ -160,7 +228,11 @@ function readerOf(session: ChatLookupSession): ChatLookupReader {
     const rowsMoved =
       state.chats !== previous.chats ||
       state.chatRecordRefs.byKey !== previous.chatRecordRefs.byKey;
-    if (rowsMoved) forgetArrived(reader, state);
+    if (rowsMoved) {
+      forgetArrived(reader, state, previous);
+      forgetListed(reader, state);
+      forgetLanded(reader, state);
+    }
     if (state.chatRetractions !== previous.chatRetractions) tell(reader);
     const reopened =
       state.hostTransportStatus === "open" &&
@@ -206,30 +278,34 @@ function syncAuthority(reader: ChatLookupReader, state: OpenEpicState): void {
   reader.authority = now;
   reader.inFlight?.abort.abort();
   reader.inFlight = null;
+  reader.unlisted.clear();
+  reader.owed.clear();
+  reader.owedLater.clear();
+  reader.landing.clear();
   reader.settled.clear();
   reader.overtaken.clear();
   reader.listPosition = null;
   tell(reader);
 }
 
-const listedIdsByTable = new WeakMap<
+const heldIdsByTable = new WeakMap<
   ChatRecordRefs["byKey"],
   ReadonlySet<string>
 >();
 
-/** The chat ids any owner's listed row names. */
-function listedIds(byKey: ChatRecordRefs["byKey"]): ReadonlySet<string> {
-  const held = listedIdsByTable.get(byKey);
+/** The chat ids any owner's held row names. */
+function heldIds(byKey: ChatRecordRefs["byKey"]): ReadonlySet<string> {
+  const held = heldIdsByTable.get(byKey);
   if (held !== undefined) return held;
   const ids = new Set(Object.values(byKey).map((ref) => ref.chatId));
-  listedIdsByTable.set(byKey, ids);
+  heldIdsByTable.set(byKey, ids);
   return ids;
 }
 
 function holdsChat(state: OpenEpicState, chatId: string): boolean {
   return (
     Object.hasOwn(state.chats.byId, chatId) ||
-    listedIds(state.chatRecordRefs.byKey).has(chatId)
+    heldIds(state.chatRecordRefs.byKey).has(chatId)
   );
 }
 
@@ -239,11 +315,95 @@ function noteRemovals(sent: SentBatch, state: OpenEpicState): void {
   }
 }
 
-/** Ends what was settled about each id whose row has arrived. */
-function forgetArrived(reader: ChatLookupReader, state: OpenEpicState): void {
+/**
+ * Ends what was settled about each id whose row has arrived. One settled as
+ * its row goes keeps that: the row leaves the task's records a moment later.
+ */
+function forgetArrived(
+  reader: ChatLookupReader,
+  state: OpenEpicState,
+  previous: OpenEpicState,
+): void {
+  if (reader.settled.size === 0) return;
+  const refs = heldIds(state.chatRecordRefs.byKey);
+  const refsBefore = heldIds(previous.chatRecordRefs.byKey);
   for (const id of [...reader.settled.keys()]) {
-    if (holdsChat(state, id)) reader.settled.delete(id);
+    const arrived =
+      (refs.has(id) && !refsBefore.has(id)) ||
+      (Object.hasOwn(state.chats.byId, id) &&
+        !Object.hasOwn(previous.chats.byId, id));
+    if (arrived) reader.settled.delete(id);
   }
+}
+
+/**
+ * Takes each row that has gone, or that the list or the stream has named, out
+ * of the unlisted ones.
+ */
+function forgetListed(reader: ChatLookupReader, state: OpenEpicState): void {
+  const { byKey } = state.chatRecordRefs;
+  let left = false;
+  for (const [key, { deltaSeq }] of [...reader.unlisted]) {
+    if (!Object.hasOwn(byKey, key) || byKey[key].deltaSeq !== deltaSeq) {
+      reader.unlisted.delete(key);
+      left = true;
+    }
+  }
+  if (left) forgetOwed(reader);
+}
+
+/** Ends the reads owed to ids that no row beside the list has any more. */
+function forgetOwed(reader: ChatLookupReader): void {
+  const beside = idsBesideList(reader);
+  for (const owed of [reader.owed, reader.owedLater]) {
+    for (const id of [...owed]) if (!beside.has(id)) owed.delete(id);
+  }
+}
+
+function idsBesideList(reader: ChatLookupReader): ReadonlySet<string> {
+  return new Set([...reader.unlisted.values()].map(({ row }) => row.chatId));
+}
+
+function forgetLanded(reader: ChatLookupReader, state: OpenEpicState): void {
+  for (const id of [...reader.landing]) {
+    const shown = Object.hasOwn(state.chats.byId, id);
+    if (shown || !holdsChat(state, id)) reader.landing.delete(id);
+  }
+}
+
+/**
+ * Counts `rows`, held by the session, as beside the list. `readKeys` names
+ * those a read by id brought, by `chatRecordKey`.
+ */
+function noteUnlisted(
+  reader: ChatLookupReader,
+  rows: readonly ChatRowIdentity[],
+  readKeys: ReadonlySet<string>,
+): void {
+  const { byKey } = reader.session.store.getState().chatRecordRefs;
+  for (const row of rows) {
+    const { ownerUserId, originHostId, chatId } = row;
+    const key = rowKey(row);
+    if (!Object.hasOwn(byKey, key)) continue;
+    reader.unlisted.set(key, {
+      row: { ownerUserId, originHostId, chatId },
+      deltaSeq: byKey[key].deltaSeq,
+      readById: readKeys.has(key),
+    });
+  }
+}
+
+function rowKey(row: ChatRowIdentity): string {
+  return chatRecordKey(row.ownerUserId, row.originHostId, row.chatId);
+}
+
+function unlistedRowsOf(
+  reader: ChatLookupReader,
+  chatId: string,
+): readonly ChatRowIdentity[] {
+  return [...reader.unlisted.values()].flatMap(({ row }) =>
+    row.chatId === chatId ? [row] : [],
+  );
 }
 
 /**
@@ -322,6 +482,28 @@ export function chatLookupVerdictSince(
   return readsById(session) ? "unknown" : "removed";
 }
 
+/**
+ * Whether `chatId`, which the task's records do not show, may still be a chat
+ * of the task: nothing says that it is none, or its row is on its way in.
+ */
+export function chatMayArrive(
+  session: ChatLookupSession,
+  chatId: string,
+): boolean {
+  switch (chatLookupVerdict(session, chatId, session.hostId)) {
+    case "held":
+      return readerOf(session).landing.has(chatId);
+    case "unknown":
+    case "undecided":
+    case "failed":
+      return true;
+    case "removed":
+    case "absent":
+    case "notChat":
+      return false;
+  }
+}
+
 /** Whether the stream removed `chatId` on the computer `hostId`. */
 function removedOn(
   state: OpenEpicState,
@@ -372,8 +554,8 @@ export function chatFactClosesTab(
 }
 
 /**
- * A value that moves when a verdict may have for a reason the session's chat
- * rows do not show.
+ * A value that moves when a verdict may have for a reason that neither the
+ * session's chats nor its chat references show.
  */
 export function chatLookupRevision(session: ChatLookupSession): string {
   return `${readerOf(session).revision}|${readsById(session)}`;
@@ -422,8 +604,114 @@ export function ensureChatsHeld(
   reader.wants.add(want);
   schedulePump(reader);
   return () => {
-    reader.wants.delete(want);
+    if (!reader.wants.delete(want)) return;
+    reader.wantSeq += 1;
+    for (const id of want.ids) {
+      if (!isWanted(reader, id)) reader.unwantedAt.set(id, reader.wantSeq);
+    }
   };
+}
+
+function isWanted(reader: ChatLookupReader, id: string): boolean {
+  return [...reader.wants].some((want) => want.ids.has(id));
+}
+
+/**
+ * Where the wants of the session stand, for a list request that leaves now:
+ * an id whose last want ends after this may still be wanted by its answer.
+ */
+export function chatWantSeq(session: ChatLookupSession): number {
+  return readerOf(session).wantSeq;
+}
+
+/**
+ * What becomes of the held rows a list answer does not name: `answered` is its
+ * rows, or `null` for one that says nothing changed, and `sent` where the
+ * session stood when it was asked. A row stays while something wants it, or
+ * did when the answer was asked for. One that no list held goes when neither
+ * holds, which says nothing of its chat.
+ *
+ * A list that names an id ends the copies of it that an earlier list held, but
+ * not one a read by id brought: a computer may answer with a list from before
+ * that read, also when it was asked later. That copy goes when a read brings
+ * the chat without it.
+ *
+ * A computer that cannot read by id has only its list, so nothing stays there.
+ */
+export function rowsBesideList(
+  session: ChatLookupSession,
+  answered: readonly ChatRowIdentity[] | null,
+  sent: ListRequestMark | null,
+): RowsBesideList {
+  const reader = readerOf(session);
+  const wanted = idsWantedSince(reader, sent);
+  const unlisted = new Map(reader.unlisted);
+  const unlistedIds = idsBesideList(reader);
+  const unnamed = new Set(wanted);
+  for (const row of answered ?? []) {
+    unnamed.delete(row.chatId);
+    if (unlistedIds.has(row.chatId)) unlisted.delete(rowKey(row));
+  }
+  const beside = [...unlisted.values()];
+  const stays = ({ row, readById }: UnlistedRow): boolean =>
+    wanted.has(row.chatId) && (readById || unnamed.has(row.chatId));
+  const namedCopies = beside.filter(
+    (held) => !unnamed.has(held.row.chatId) && stays(held),
+  );
+  return {
+    kept:
+      answered === null
+        ? []
+        : [
+            ...heldRowsOf(reader, unnamed, sent),
+            ...namedCopies.map(({ row }) => row),
+          ],
+    ended: beside.flatMap((held) => (stays(held) ? [] : [held.row])),
+  };
+}
+
+/** The ids wanted now, or by a want that ended after `sent`. */
+function idsWantedSince(
+  reader: ChatLookupReader,
+  sent: ListRequestMark | null,
+): Set<string> {
+  if (!readsById(reader.session)) return new Set();
+  const wanted = new Set([...reader.wants].flatMap(({ ids }) => [...ids]));
+  for (const [id, seq] of [...reader.unwantedAt]) {
+    if (sent === null || seq > sent.wantSeq) wanted.add(id);
+    else reader.unwantedAt.delete(id);
+  }
+  return wanted;
+}
+
+/**
+ * The held rows of `ids`, without those the stream named after `sent`: the
+ * list may hold such a row, and an answer from before it does not end it.
+ */
+function heldRowsOf(
+  reader: ChatLookupReader,
+  ids: ReadonlySet<string>,
+  sent: ListRequestMark | null,
+): readonly ChatRowIdentity[] {
+  const { byKey } = reader.session.store.getState().chatRecordRefs;
+  const held = heldIds(byKey);
+  if (![...ids].some((id) => held.has(id))) return [];
+  return Object.entries(byKey).flatMap(([key, ref]) => {
+    const streamed =
+      sent !== null &&
+      ref.deltaSeq !== null &&
+      ref.deltaSeq > sent.refsSeq &&
+      !reader.unlisted.has(key);
+    return ids.has(ref.chatId) && !streamed
+      ? [
+          {
+            ownerUserId: ref.ownerUserId,
+            originHostId: ref.hostId,
+            chatId: ref.chatId,
+          },
+        ]
+      : [];
+  });
 }
 
 /** Whether nothing held or settled says anything of `id`. */
@@ -431,6 +719,36 @@ function needsLookup(reader: ChatLookupReader, id: string): boolean {
   return (
     !reader.settled.has(id) && !holdsChat(reader.session.store.getState(), id)
   );
+}
+
+/** Has every row held beside the list read again, but for those being read. */
+function readUnlistedAgain(reader: ChatLookupReader): void {
+  const out = new Set(reader.inFlight?.ids);
+  for (const id of idsBesideList(reader)) {
+    if (!out.has(id)) reader.owed.add(id);
+  }
+  schedulePump(reader);
+}
+
+/**
+ * {@link readUnlistedAgain} for a change the session missed. A read that is
+ * out may have been answered before it, so its ids are read once more too.
+ */
+function readMissedChanges(reader: ChatLookupReader): void {
+  if (reader.inFlight !== null) reader.inFlight.outdated = true;
+  readUnlistedAgain(reader);
+}
+
+/**
+ * Follows the record stream of the session's computer. What changed before it
+ * opened was missed: rows the list holds are made good by the next list
+ * answer, those beside it only by a read.
+ */
+function followRecordStream(reader: ChatLookupReader): void {
+  const opens = recordStreamOpens(reader.session.hostId);
+  if (opens === reader.streamOpens) return;
+  reader.streamOpens = opens;
+  if (opens !== null) readMissedChanges(reader);
 }
 
 /** The ids wanted that nothing says anything of yet. */
@@ -457,15 +775,18 @@ export function lookUpChatAgain(
 
 /**
  * Whether a read by id is about to say something of `chatId`, a chat of the
- * session's own computer: nothing has yet, and the computer can be asked.
+ * session's own computer: nothing has yet and the computer can be asked, or
+ * its row is on its way into the task's records.
  */
 export function chatAnswerIsComing(
   session: ChatLookupSession,
   chatId: string,
 ): boolean {
+  const reader = readerOf(session);
   return (
-    chatLookupVerdict(session, chatId, session.hostId) === "unknown" &&
-    senderNow(readerOf(session)) !== null
+    reader.landing.has(chatId) ||
+    (chatLookupVerdict(session, chatId, session.hostId) === "unknown" &&
+      senderNow(reader) !== null)
   );
 }
 
@@ -493,21 +814,40 @@ export function whenChatAnswered(
 }
 
 /**
- * The session's list answered at `stamp`, with its rows or saying nothing
+ * The session's list answered at `stamp`, and its answer has been taken:
+ * `kept` is {@link RowsBesideList.kept}, or `null` when it said nothing
  * changed. Each time the stamp moves, what a read could not decide and what
  * failed is read once more: a computer that could not say moves its stamp when
  * it can say more.
+ *
+ * The rows beside the list are read again when rows came at another stamp,
+ * since the session had missed a change. They are too when rows came at the
+ * same one or at none, and with every answer while no record stream is open,
+ * since nothing else tells of a change then.
  */
 export function noteChatListAnswered(
   session: ChatLookupSession,
   stamp: RecordListStamp | null,
-  withRows: boolean,
+  kept: readonly ChatRowIdentity[] | null,
 ): void {
   const reader = readerOf(session);
-  if (withRows) reader.listsTaken += 1;
-  if (stamp === null) return;
-  const position = JSON.stringify([stamp.epoch, stamp.revision]);
-  if (reader.listPosition === position) return;
+  const position =
+    stamp === null ? null : JSON.stringify([stamp.epoch, stamp.revision]);
+  const moved = position !== null && reader.listPosition !== position;
+  for (const id of reader.owedLater) reader.owed.add(id);
+  reader.owedLater.clear();
+  if (kept !== null) {
+    reader.listsTaken += 1;
+    const read = [...reader.unlisted].filter(([, { readById }]) => readById);
+    reader.unlisted.clear();
+    noteUnlisted(reader, kept, new Set(read.map(([key]) => key)));
+    forgetOwed(reader);
+  }
+  if (kept !== null && moved) readMissedChanges(reader);
+  else if (kept !== null || recordStreamOpens(session.hostId) === null) {
+    readUnlistedAgain(reader);
+  } else schedulePump(reader);
+  if (!moved) return;
   reader.listPosition = position;
   forgetSettled(reader, ["undecided", "failed"]);
 }
@@ -523,13 +863,18 @@ export function attachChatLookupSender(
 ): () => void {
   const reader = readerOf(session);
   reader.senders.push(sender);
+  followRecordStream(reader);
+  const unfollow = subscribeRecordStream(() => followRecordStream(reader));
   schedulePump(reader);
   return () => {
+    unfollow();
     reader.senders.splice(reader.senders.indexOf(sender), 1);
     const out = reader.inFlight;
     if (out?.sender !== sender) return;
     out.abort.abort();
     reader.inFlight = null;
+    for (const id of out.again) reader.owed.add(id);
+    forgetOwed(reader);
     schedulePump(reader);
   };
 }
@@ -547,12 +892,17 @@ function pump(reader: ChatLookupReader): void {
   const state = reader.session.store.getState();
   syncAuthority(reader, state);
   if (reader.inFlight !== null) return;
-  const ids = idsToRead(reader).slice(0, LIST_CHAT_RECORDS_MAX_IDS);
+  const first = idsToRead(reader).slice(0, LIST_CHAT_RECORDS_MAX_IDS);
+  const again = [...reader.owed]
+    .filter((id) => isWanted(reader, id))
+    .slice(0, LIST_CHAT_RECORDS_MAX_IDS - first.length);
+  const ids = [...first, ...again];
   if (ids.length === 0) return;
   const sender = senderNow(reader);
   if (sender === null) return;
   const sent: SentBatch = {
     ids,
+    again,
     sender,
     abort: new AbortController(),
     refsSeq: state.chatRecordRefs.seq,
@@ -560,8 +910,13 @@ function pump(reader: ChatLookupReader): void {
     listsTaken: reader.listsTaken,
     listPosition: reader.listPosition,
     connections: reader.connections,
+    outdated: false,
   };
   reader.inFlight = sent;
+  for (const id of ids) {
+    reader.owed.delete(id);
+    reader.owedLater.delete(id);
+  }
   void readRows(reader.session, sent).then((answer) => {
     syncAuthority(reader, reader.session.store.getState());
     // Dropped meanwhile, for another viewer or with its sender.
@@ -673,67 +1028,127 @@ function waitBeforeRetry(retry: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Takes the answer to `sent`, `null` for none. An id whose row arrived while
- * the read was out keeps that row.
+ * Takes the answer to `sent`, `null` for none. An id the list or the stream
+ * brought a row of while the read was out keeps that row.
  *
  * What would have had an id read again may itself have come while the read was
- * out, and does not come twice: the stamp moving, the connection coming back.
- * Such an id is left unsettled, so it is read once more for each time.
+ * out, and does not come twice: a missed change, the stamp moving, the
+ * connection coming back. Such an id is left unsettled, or owed another read
+ * where its row is held, so it is read once more for each time.
  */
 function settle(
   reader: ChatLookupReader,
   sent: SentBatch,
   answer: ChatRecordRowsAnswer | null,
 ): void {
-  const open = new Set(sent.ids.filter((id) => needsLookup(reader, id)));
   const end = (ids: readonly string[], kind: Settlement): void => {
     for (const id of ids) {
-      if (open.has(id)) settleAs(reader, id, kind);
+      if (needsLookup(reader, id)) settleAs(reader, id, kind);
     }
   };
   const stampMoved = reader.listPosition !== sent.listPosition;
   if (answer === null) {
     const reconnected = reader.connections !== sent.connections;
-    if (!stampMoved && !reconnected) end(sent.ids, "failed");
+    if (!sent.outdated && !stampMoved && !reconnected) end(sent.ids, "failed");
+    for (const id of sent.again) reader.owedLater.add(id);
+  } else if (sent.outdated) {
+    takeRows(reader, sent, answer.chats, []);
+    for (const id of sent.ids) reader.owed.add(id);
   } else {
+    const ended = [
+      ...endUnlisted(reader, answer.absent, "absent"),
+      ...endUnlisted(reader, answer.notChat, "notChat"),
+    ];
     end(answer.absent, "absent");
     end(answer.notChat, "notChat");
     if (!stampMoved) end(answer.undecided, "undecided");
-    takeRows(
-      reader,
-      sent,
-      answer.chats.filter((row) => open.has(row.chatId)),
-    );
+    takeRows(reader, sent, answer.chats, ended);
   }
+  forgetOwed(reader);
   tell(reader);
 }
 
 /**
- * Takes the rows a read brought. One the stream removed since the read left is
- * not taken. One a list landed over since then may be older than that list, so
- * it is read once more, and that row is taken whatever lists land: they may
- * land without end, and leaving a chat out does not say it was deleted.
+ * Settles each of `ids` whose row is held beside the list, and answers the
+ * rows, which go.
+ */
+function endUnlisted(
+  reader: ChatLookupReader,
+  ids: readonly string[],
+  kind: Settlement,
+): readonly ChatRowIdentity[] {
+  return ids.flatMap((id) => {
+    const rows = unlistedRowsOf(reader, id);
+    if (rows.length > 0) settleAs(reader, id, kind);
+    return rows;
+  });
+}
+
+/**
+ * Takes the rows a read brought, each in place of the copies of its chat held
+ * beside the list, and drops the `ended` ones. One the stream removed since
+ * the read left is not taken, and one the list holds itself stays the list's.
+ * An outdated answer's row is taken only for a chat with no such copy, or in
+ * place of itself. One the session refuses takes no copy's place, and leaves
+ * its chat undecided when nothing else holds it.
+ *
+ * The first row of a chat that a list landed over since the read left may be
+ * older than that list, so it is read once more, and that row is taken whatever
+ * lists land: they may land without end, and leaving a chat out does not say
+ * it was deleted.
  */
 function takeRows(
   reader: ChatLookupReader,
   sent: SentBatch,
   rows: readonly ChatRecordSummaryV116[],
+  ended: readonly ChatRowIdentity[],
 ): void {
+  const { session, unlisted, overtaken, landing } = reader;
+  const before = session.store.getState();
   const listLanded = reader.listsTaken !== sent.listsTaken;
+  const beside = idsBesideList(reader);
+  const refused = rows.filter(before.refusesChatRow);
   const current = rows.filter(
     (row) =>
-      !sent.removed.has(
-        chatRecordKey(row.ownerUserId, row.originHostId, row.chatId),
-      ),
+      !sent.removed.has(rowKey(row)) &&
+      !refused.includes(row) &&
+      (beside.has(row.chatId)
+        ? !sent.outdated || unlisted.has(rowKey(row))
+        : needsLookup(reader, row.chatId)),
   );
-  const taken = current.filter(
-    ({ chatId }) => !listLanded || reader.overtaken.has(chatId),
+  const decided = current.filter(
+    ({ chatId }) => !listLanded || overtaken.has(chatId) || beside.has(chatId),
   );
-  for (const { chatId } of current) reader.overtaken.add(chatId);
-  for (const { chatId } of taken) reader.overtaken.delete(chatId);
-  reader.session.store.getState().applyChatRowsReadById(taken);
-  for (const { chatId } of taken) {
-    // The session refuses a row it holds a newer removal of.
+  for (const { chatId } of current) overtaken.add(chatId);
+  for (const { chatId } of decided) overtaken.delete(chatId);
+  const decidedIds = new Set(decided.map(({ chatId }) => chatId));
+  const decidedKeys = new Set(decided.map(rowKey));
+  const replaced = [...unlisted].flatMap(([key, { row }]) =>
+    !sent.outdated && decidedIds.has(row.chatId) && !decidedKeys.has(key)
+      ? [row]
+      : [],
+  );
+  const taken = decided.filter((row) => {
+    const key = rowKey(row);
+    return (
+      !Object.hasOwn(before.chatRecordRefs.byKey, key) || unlisted.has(key)
+    );
+  });
+  const viewer = currentViewerId();
+  // Before the rows land: their references show at once, and whoever waits for
+  // one of the viewer's own chats waits for the chat itself.
+  for (const { chatId, origin, ownerUserId } of taken) {
+    if (
+      !Object.hasOwn(before.chats.byId, chatId) &&
+      isChatVisibleToUser(origin, ownerUserId, viewer, viewer)
+    ) {
+      landing.add(chatId);
+    }
+  }
+  before.applyChatRowsReadById(taken, [...ended, ...replaced]);
+  noteUnlisted(reader, taken, decidedKeys);
+  if (sent.outdated) return;
+  for (const { chatId } of refused) {
     if (needsLookup(reader, chatId)) settleAs(reader, chatId, "undecided");
   }
 }

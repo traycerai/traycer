@@ -6399,6 +6399,7 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
             seq: 0,
             viewerGeneration: 0,
           },
+          refusesChatRow: () => false,
           applyChatRowsReadById: takeRows,
         };
         return state;
@@ -6421,7 +6422,7 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
     resetStores();
   });
 
-  /** The tabs, with their chats wanted as `useTabChatLookups` wants them. */
+  /** The tabs, with their chats wanted as `useHoldTaskChats` wants them. */
   function openTabs(...tabs: readonly EpicCanvasTileRef[]): void {
     setSinglePaneCanvas(PANE, tabs, tabs[0].instanceId);
     mounted.push(
@@ -6507,7 +6508,7 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
 
   it("keeps an undecided chat's tab, and closes it when a moved stamp leads to absent", async () => {
     answerWith(rowsAnswer({ undecided: ["left-out"], absent: ["control"] }));
-    noteChatListAnswered(openTaskHandle(), STAMP, true);
+    noteChatListAnswered(openTaskHandle(), STAMP, []);
     openTabs(
       chatTile("left-out", LOOKUP_HOST_ID),
       chatTile("control", LOOKUP_HOST_ID),
@@ -6518,7 +6519,7 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
     answerWith(rowsAnswer({ absent: ["left-out"] }));
 
     act(() => {
-      noteChatListAnswered(openTaskHandle(), { ...STAMP, revision: 4 }, false);
+      noteChatListAnswered(openTaskHandle(), { ...STAMP, revision: 4 }, null);
     });
     await read(2);
 

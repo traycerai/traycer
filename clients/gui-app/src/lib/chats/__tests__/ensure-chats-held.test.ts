@@ -17,6 +17,7 @@ import {
   type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
+import { noteRecordStream } from "@/lib/chats/record-stream-coverage";
 import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -64,6 +65,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  noteRecordStream(LOOKUP_HOST_ID, false);
   detach();
   session.dispose();
   queryClient.clear();
@@ -517,9 +519,10 @@ describe("what an answer does", () => {
   });
 
   it("reads a row once more when a list landed while the read was out", async () => {
+    noteChatListAnswered(session, STAMP, []);
     const release = holdAnswers();
     await ask("row", "no-row");
-    noteChatListAnswered(session, STAMP, true);
+    noteChatListAnswered(session, STAMP, []);
 
     await release(
       rowsAnswer({
@@ -548,7 +551,7 @@ describe("what an answer does", () => {
   it("takes a row after a list answer that stated none", async () => {
     const release = holdAnswers();
     await ask("chat-1");
-    noteChatListAnswered(session, STAMP, false);
+    noteChatListAnswered(session, STAMP, null);
 
     await release(rowsAnswer({ chats: [lookupRow("chat-1", {})] }));
 
@@ -593,7 +596,9 @@ describe("what an answer does", () => {
     expect(Object.keys(state.chatRecordRefs.byKey)).toEqual([keptKey]);
     expect(Object.keys(state.chatRecordHeads)).toEqual([keptKey]);
     expect(chat("chat-1")).toBeUndefined();
-    session.store.getState().applyChatRowsReadById([lookupRow("chat-1", {})]);
+    session.store
+      .getState()
+      .applyChatRowsReadById([lookupRow("chat-1", {})], []);
     expect(session.store.getState()).toBe(state);
   });
 
@@ -618,7 +623,7 @@ describe("asking again about an undecided chat", () => {
   beforeEach(async () => {
     answerList();
     computer.answer = () => rowsAnswer({ undecided: ["chat-1"] });
-    noteChatListAnswered(session, STAMP, true);
+    noteChatListAnswered(session, STAMP, []);
     await ask("chat-1");
   });
 
@@ -626,19 +631,19 @@ describe("asking again about an undecided chat", () => {
     [
       "a list answer at the same stamp",
       () => {
-        noteChatListAnswered(session, STAMP, true);
+        noteChatListAnswered(session, STAMP, []);
       },
     ],
     [
       "a list answer with no stamp",
       () => {
-        noteChatListAnswered(session, null, true);
+        noteChatListAnswered(session, null, []);
       },
     ],
     [
       "a stamp whose touchRevision alone moved",
       () => {
-        noteChatListAnswered(session, { ...STAMP, touchRevision: 1 }, false);
+        noteChatListAnswered(session, { ...STAMP, touchRevision: 1 }, null);
       },
     ],
     [
@@ -668,7 +673,7 @@ describe("asking again about an undecided chat", () => {
   ])("is done, unasked, once the stamp's %s moves", async (_label, moved) => {
     const revision = chatLookupRevision(session);
 
-    noteChatListAnswered(session, moved, false);
+    noteChatListAnswered(session, moved, null);
 
     expect(verdict("chat-1")).toBe("unknown");
     expect(chatLookupRevision(session)).not.toBe(revision);
@@ -694,7 +699,7 @@ describe("asking again about a failed chat", () => {
     computer.answer = () => {
       throw lookupFailure("FORBIDDEN");
     };
-    noteChatListAnswered(session, STAMP, true);
+    noteChatListAnswered(session, STAMP, []);
     await ask("chat-1");
   });
 
@@ -702,7 +707,7 @@ describe("asking again about a failed chat", () => {
     [
       "a moved stamp",
       () => {
-        noteChatListAnswered(session, { ...STAMP, revision: 4 }, false);
+        noteChatListAnswered(session, { ...STAMP, revision: 4 }, null);
       },
     ],
     [
@@ -729,7 +734,7 @@ describe("an answer about no chat", () => {
       rowsAnswer({ absent: ["chat-1"], notChat: ["agent-1"] });
     await ask("chat-1", "agent-1");
 
-    noteChatListAnswered(session, STAMP, false);
+    noteChatListAnswered(session, STAMP, null);
     setTransport("reconnecting");
     setTransport("open");
     await flush();
@@ -764,14 +769,14 @@ describe("an answer overtaken while it was out", () => {
   let moves = 0;
   const moveStamp = (): void => {
     moves += 1;
-    noteChatListAnswered(session, { ...STAMP, revision: 10 + moves }, false);
+    noteChatListAnswered(session, { ...STAMP, revision: 10 + moves }, null);
   };
   const reconnect = (): void => {
     setTransport("reconnecting");
     setTransport("open");
   };
   const landList = (): void => {
-    noteChatListAnswered(session, null, true);
+    noteChatListAnswered(session, null, []);
   };
   const rowOf = (chatId: string): LookupReply =>
     rowsAnswer({ chats: [lookupRow(chatId, { ownerEpoch: 1 })] });
@@ -920,12 +925,12 @@ describe("an answer overtaken while it was out", () => {
 describe("what is wanted", () => {
   beforeEach(() => {
     answerList();
-    noteChatListAnswered(session, STAMP, true);
+    noteChatListAnswered(session, STAMP, []);
     computer.answer = (ids) => rowsAnswer({ undecided: [...ids] });
   });
 
   const moveStamp = async (): Promise<void> => {
-    noteChatListAnswered(session, { ...STAMP, revision: 4 }, false);
+    noteChatListAnswered(session, { ...STAMP, revision: 4 }, null);
     await flush();
   };
 
@@ -1074,7 +1079,7 @@ describe("whether an answer is coming", () => {
   it("gives up after the answer wait, and wants the chat no longer", async () => {
     const release = holdAnswers();
     answerList();
-    noteChatListAnswered(session, STAMP, true);
+    noteChatListAnswered(session, STAMP, []);
     const ended = waiting();
     await vi.advanceTimersByTimeAsync(CHAT_ANSWER_WAIT_MS - 1);
     expect(ended()).toBe(false);
@@ -1082,7 +1087,7 @@ describe("whether an answer is coming", () => {
     expect(ended()).toBe(true);
 
     await release(rowsAnswer({ undecided: ["chat-1"] }));
-    noteChatListAnswered(session, { ...STAMP, revision: 4 }, false);
+    noteChatListAnswered(session, { ...STAMP, revision: 4 }, null);
     await flush();
 
     expect(computer.asked()).toHaveLength(1);
@@ -1236,12 +1241,12 @@ describe("a viewer change", () => {
 
   it("takes the new viewer's first list answer as a moved stamp", async () => {
     answerList();
-    noteChatListAnswered(session, STAMP, true);
+    noteChatListAnswered(session, STAMP, []);
 
     const next = signInNext("user-b");
     next.answer = () => rowsAnswer({ undecided: ["chat-1"] });
     await ask("chat-1");
-    noteChatListAnswered(session, STAMP, true);
+    noteChatListAnswered(session, STAMP, []);
 
     expect(verdict("chat-1")).toBe("unknown");
   });
@@ -1356,5 +1361,389 @@ describe("a sender that goes away", () => {
 
     expect(computer.asked()).toEqual([["chat-1"]]);
     expect(verdict("chat-1")).toBe("undecided");
+  });
+});
+
+/** Holds each read in turn, and ends the oldest one out. */
+function holdReads() {
+  const out: Array<{
+    readonly resolve: (reply: LookupReply) => void;
+    readonly reject: (error: Error) => void;
+  }> = [];
+  computer.answer = () =>
+    new Promise<LookupReply>((resolve, reject) => {
+      out.push({ resolve, reject });
+    });
+  return async (reply: LookupReply | null): Promise<void> => {
+    if (reply === null) out.shift()?.reject(lookupFailure("FORBIDDEN"));
+    else out.shift()?.resolve(reply);
+    await flush();
+  };
+}
+
+describe("reading a held row again", () => {
+  const rows = (ids: readonly string[]) =>
+    rowsAnswer({ chats: ids.map((id) => lookupRow(id, {})) });
+
+  const identity = (chatId: string) => ({
+    ownerUserId: LOOKUP_VIEWER,
+    originHostId: LOOKUP_HOST_ID,
+    chatId,
+  });
+
+  /** A poll answered at `revision`, its rows leaving out the `kept` ones. */
+  async function polled(
+    revision: number,
+    kept: readonly string[] | null,
+  ): Promise<void> {
+    noteChatListAnswered(
+      session,
+      { ...STAMP, revision },
+      kept === null ? null : kept.map(identity),
+    );
+    await flush();
+  }
+
+  /** `ids` read by id, and so held beside a list answered at {@link STAMP}. */
+  async function holdBesideList(...ids: string[]): Promise<void> {
+    computer.answer = rows;
+    answerList();
+    await polled(STAMP.revision, []);
+    await ask(...ids);
+  }
+
+  it("waits for a change to be missed while the record stream is open", async () => {
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await holdBesideList("w");
+
+    await polled(STAMP.revision, null);
+    expect(computer.asked()).toHaveLength(1);
+
+    await polled(STAMP.revision + 1, ["w"]);
+    expect(computer.asked()).toHaveLength(2);
+
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await flush();
+    expect(computer.asked()).toHaveLength(3);
+  });
+
+  it("reads with every answered poll while no record stream is open", async () => {
+    await holdBesideList("w");
+
+    await polled(STAMP.revision, null);
+    await polled(STAMP.revision, null);
+
+    expect(computer.asked()).toEqual([["w"], ["w"], ["w"]]);
+  });
+
+  it("does not end a row by a read that was out when the stream opened again", async () => {
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await holdBesideList("w");
+    const release = holdAnswers();
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await flush();
+
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await release(allAbsent(["w"]));
+
+    expect(chat("w")).toBeDefined();
+    expect(computer.asked()).toEqual([["w"], ["w"], ["w"]]);
+  });
+
+  it("reads the rows past the first 50 while those keep failing", async () => {
+    const ids = Array.from({ length: 55 }, (_, index) => `w-${index}`);
+    await holdBesideList(...ids);
+    expect(computer.asked()).toEqual([ids.slice(0, 50), ids.slice(50)]);
+    computer.answer = (asked) =>
+      asked.includes("w-0")
+        ? Promise.reject(lookupFailure("FORBIDDEN"))
+        : rows(asked);
+
+    for (let poll = 0; poll < 2; poll += 1) {
+      const before = computer.asked().length;
+      await polled(STAMP.revision, null);
+      await flush();
+
+      expect(computer.asked().slice(before)).toEqual([
+        ids.slice(0, 50),
+        ids.slice(50),
+      ]);
+    }
+  });
+
+  /** The record stream's upsert of `chatId`, on both of the store's sides. */
+  function upsertFromStream(chatId: string): void {
+    const delta = {
+      kind: "upsert",
+      epicId: LOOKUP_EPIC_ID,
+      chatId,
+      record: { ...lookupRow(chatId, { revision: 2 }), ownerEpoch: 0 },
+    } as const;
+    const state = session.store.getState();
+    state.applyChatRecordDeltas([delta]);
+    state.applyChatRecordRefDeltas([delta], LOOKUP_VIEWER);
+  }
+
+  it.each([
+    ["a list", () => noteChatListAnswered(session, STAMP, [])],
+    ["a stream frame", () => upsertFromStream("w")],
+  ])("owes no read of a row %s has taken over", async (_by, takeOver) => {
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await holdBesideList("w");
+    // Owed by the stream opening again, and not able to leave yet.
+    setTransport("reconnecting");
+    noteRecordStream(LOOKUP_HOST_ID, true);
+
+    takeOver();
+    setTransport("open");
+    await flush();
+    await polled(STAMP.revision, null);
+
+    expect(computer.asked()).toEqual([["w"]]);
+  });
+
+  it("takes nothing from a read for the viewer who has left", async () => {
+    await holdBesideList("w");
+    const release = holdAnswers();
+    setTransport("reconnecting");
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    ensureChatsHeld(session, ["n"], LOOKUP_HOST_ID);
+    setTransport("open");
+    await flush();
+    expect(computer.asked().at(-1)).toEqual(["n", "w"]);
+    computer.answer = () => new Promise<LookupReply>(() => undefined);
+    const refs = session.store.getState().chatRecordRefs;
+    session.store.setState({
+      chatRecordRefs: {
+        ...refs,
+        viewerGeneration: refs.viewerGeneration + 1,
+      },
+    });
+    await flush();
+
+    await release(rowsAnswer({ chats: [lookupRow("n", {})], absent: ["w"] }));
+
+    expect(chat("n")).toBeUndefined();
+    expect(chat("w")).toBeDefined();
+    expect(verdict("n")).toBe("unknown");
+  });
+
+  /** The computers `chatId` is held for. */
+  const hostsOf = (chatId: string): string[] =>
+    Object.values(session.store.getState().chatRecordRefs.byKey)
+      .filter((held) => held.chatId === chatId)
+      .map((held) => held.hostId)
+      .sort();
+
+  /** A copy of `w` under another computer than the one held. */
+  const otherCopy = lookupRow("w", { originHostId: OTHER_HOST_ID });
+
+  /** `w` held, and its refresh out from before the stream opened again. */
+  async function outdatedRefresh() {
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await holdBesideList("w");
+    const end = holdReads();
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await flush();
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    return end;
+  }
+
+  it.each([
+    {
+      next: "fails",
+      reply: null,
+      left: [LOOKUP_HOST_ID],
+    },
+    {
+      next: "is undecided",
+      reply: rowsAnswer({ undecided: ["w"] }),
+      left: [LOOKUP_HOST_ID],
+    },
+    {
+      next: "answers it too",
+      reply: rowsAnswer({ chats: [otherCopy] }),
+      left: [OTHER_HOST_ID],
+    },
+  ])(
+    "takes no other copy from an outdated answer, and goes by the next read, which $next",
+    async ({ reply, left }) => {
+      const end = await outdatedRefresh();
+
+      await end(rowsAnswer({ chats: [otherCopy] }));
+      expect(hostsOf("w")).toEqual([LOOKUP_HOST_ID]);
+      expect(computer.asked()).toHaveLength(3);
+
+      await end(reply);
+      expect(hostsOf("w")).toEqual(left);
+    },
+  );
+
+  it("updates a row from an outdated answer, and reads it once more", async () => {
+    const end = await outdatedRefresh();
+
+    await end(
+      rowsAnswer({
+        chats: [lookupRow("w", { title: "renamed", revision: 2 })],
+      }),
+    );
+
+    expect(chat("w").title).toBe("renamed");
+    expect(computer.asked()).toHaveLength(3);
+  });
+
+  it("settles nothing by an outdated row the session refuses", async () => {
+    removeFromStream("w", OTHER_HOST_ID, 1);
+    answerList();
+    await polled(STAMP.revision, []);
+    const end = holdReads();
+    await ask("w");
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    const refused = rowsAnswer({ chats: [otherCopy] });
+
+    await end(refused);
+    expect(verdict("w")).toBe("unknown");
+    expect(computer.asked()).toEqual([["w"], ["w"]]);
+
+    await end(refused);
+    expect(verdict("w")).toBe("undecided");
+  });
+
+  const deleteHere = () =>
+    session.store.getState().applyConfirmedChatMutation({
+      kind: "remove",
+      ownerUserId: LOOKUP_VIEWER,
+      originHostId: OTHER_HOST_ID,
+      chatId: "w",
+    });
+
+  it.each([
+    { copy: "deleted here and not held", before: () => {}, after: deleteHere },
+    {
+      copy: "deleted here and held by the list",
+      before: () => {
+        const delta = {
+          kind: "upsert",
+          epicId: LOOKUP_EPIC_ID,
+          chatId: "w",
+          record: { ...otherCopy, ownerEpoch: 0 },
+        } as const;
+        const state = session.store.getState();
+        state.applyChatRecordDeltas([delta]);
+        state.applyChatRecordRefDeltas([delta], LOOKUP_VIEWER);
+      },
+      after: deleteHere,
+    },
+    {
+      copy: "removed by the stream before the refresh left",
+      before: () => removeFromStream("w", OTHER_HOST_ID, 1),
+      after: () => undefined,
+    },
+  ])(
+    "keeps the held copy when the refresh answers one $copy",
+    async ({ before, after }) => {
+      await holdBesideList("w");
+      before();
+      const end = holdReads();
+      await polled(STAMP.revision, null);
+      after();
+
+      await end(rowsAnswer({ chats: [otherCopy] }));
+
+      expect(hostsOf("w")).toContain(LOOKUP_HOST_ID);
+      expect(chat("w").hostId).toBe(LOOKUP_HOST_ID);
+    },
+  );
+
+  it("refuses a copy at or below a removal the reference table has forgotten", async () => {
+    removeFromStream("w", OTHER_HOST_ID, 0);
+    const state = session.store.getState();
+    // A list asked after the removal ends the table's own note of it.
+    state.applyChatRecordRefs(
+      [],
+      state.chatRecordRefs.seq,
+      true,
+      LOOKUP_VIEWER,
+    );
+    await holdBesideList("w");
+    const answering = (ownerEpoch: number) => () =>
+      rowsAnswer({
+        chats: [lookupRow("w", { originHostId: OTHER_HOST_ID, ownerEpoch })],
+      });
+
+    computer.answer = answering(0);
+    await polled(STAMP.revision, null);
+    expect(hostsOf("w")).toEqual([LOOKUP_HOST_ID]);
+
+    computer.answer = answering(1);
+    await polled(STAMP.revision, null);
+    expect(hostsOf("w")).toEqual([OTHER_HOST_ID]);
+  });
+});
+
+describe("a first read out when a change is missed", () => {
+  /** `w`'s first read, out since a list answered at {@link STAMP}. */
+  async function firstReadOut() {
+    answerList();
+    noteChatListAnswered(session, STAMP, []);
+    const end = holdReads();
+    await ask("w");
+    return end;
+  }
+
+  const listAtNewStamp = () =>
+    noteChatListAnswered(session, { ...STAMP, revision: 4 }, []);
+  const streamOpens = () => noteRecordStream(LOOKUP_HOST_ID, true);
+
+  it.each(
+    [
+      { change: "a list at a new stamp", happen: listAtNewStamp },
+      { change: "the stream opening", happen: streamOpens },
+    ].flatMap((missed) =>
+      [
+        {
+          answer: "absent",
+          reply: rowsAnswer({ absent: ["w"] }),
+          settled: "absent",
+        },
+        {
+          answer: "notChat",
+          reply: rowsAnswer({ notChat: ["w"] }),
+          settled: "notChat",
+        },
+        {
+          answer: "undecided",
+          reply: rowsAnswer({ undecided: ["w"] }),
+          settled: "undecided",
+        },
+        { answer: "a failure", reply: null, settled: "failed" },
+      ].map((answered) => ({ ...missed, ...answered })),
+    ),
+  )(
+    "settles nothing by $answer after $change, and reads once more",
+    async ({ happen, reply, settled }) => {
+      const end = await firstReadOut();
+      happen();
+
+      await end(reply);
+      expect(verdict("w")).toBe("unknown");
+      expect(computer.asked()).toEqual([["w"], ["w"]]);
+
+      await end(reply);
+      expect(verdict("w")).toBe(settled);
+      expect(computer.asked()).toHaveLength(2);
+    },
+  );
+
+  it("takes a row that comes after the stream opened, and reads it once more", async () => {
+    const end = await firstReadOut();
+    streamOpens();
+    const row = rowsAnswer({ chats: [lookupRow("w", {})] });
+
+    await end(row);
+    expect(chat("w")).toBeDefined();
+    await end(row);
+
+    expect(computer.asked()).toEqual([["w"], ["w"]]);
   });
 });
