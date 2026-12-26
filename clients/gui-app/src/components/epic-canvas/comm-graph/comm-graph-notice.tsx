@@ -3,13 +3,17 @@
  * are loading, or cannot be loaded. What is drawn meanwhile is the last complete
  * picture, which nothing else here says.
  */
-import type { ComponentProps, ReactNode } from "react";
-import { RotateCwIcon } from "lucide-react";
 import {
-  OverflowButtonTooltip,
-  TruncatedTextWithTooltip,
-} from "@/components/settings/truncated-text-with-tooltip";
+  useCallback,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import { RotateCwIcon } from "lucide-react";
+import { OverflowButtonTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { cn } from "@/lib/utils";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { commGraphIsShown } from "@/lib/comm-graph/comm-graph-transport";
 import {
@@ -68,10 +72,7 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
             data-comm-graph-notice=""
             className="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-md border border-border bg-popover px-2 py-1 text-ui-xs text-popover-foreground shadow-xs comm-graph-line:h-7 comm-graph-line:w-full comm-graph-line:flex-nowrap comm-graph-line:rounded-none comm-graph-line:border-x-0 comm-graph-line:border-t-0 comm-graph-line:py-0 comm-graph-line:shadow-none"
           >
-            <TruncatedTextWithTooltip
-              text={text}
-              className="min-w-0 wrap-break-word comm-graph-line:pointer-events-auto comm-graph-line:flex-1 comm-graph-line:truncate comm-graph-line:text-center"
-            />
+            <CommGraphNoticeText text={text} />
             {held.state !== "failed" ? null : (
               <OverflowButtonTooltip label={RETRY_LABEL}>
                 <Button
@@ -99,6 +100,62 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
 }
 
 const RETRY_LABEL = "Try again";
+
+const TEXT_CLASS =
+  "min-w-0 wrap-break-word comm-graph-line:pointer-events-auto comm-graph-line:flex-1 comm-graph-line:truncate comm-graph-line:text-center";
+
+/**
+ * What the notice says. Where its line cuts that off, it is a button that shows
+ * the whole of it by key and by tap, as a pointer resting on it does.
+ */
+function CommGraphNoticeText(props: { readonly text: string }) {
+  const { text } = props;
+  const [isCut, setIsCut] = useState(false);
+  const [isAsked, setIsAsked] = useState(false);
+  const isOpen = isCut && isAsked;
+  const lineRef = useCallback((line: HTMLElement | null) => {
+    if (line === null) return undefined;
+    const measure = (): void => setIsCut(line.scrollWidth > line.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(line);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <TooltipWrapper
+      label={text}
+      side="top"
+      sideOffset={4}
+      align="center"
+      open={isOpen}
+      onOpenChange={setIsAsked}
+    >
+      {/* By their text, as another text is measured anew. */}
+      {isCut ? (
+        <button
+          key={text}
+          ref={lineRef}
+          type="button"
+          className={cn(
+            TEXT_CLASS,
+            "rounded-sm outline-hidden focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
+          )}
+          onClick={(event) => {
+            // A press closes a tooltip. This one opens by it.
+            event.preventDefault();
+            setIsAsked(true);
+          }}
+        >
+          {text}
+        </button>
+      ) : (
+        <span key={text} ref={lineRef} className={TEXT_CLASS}>
+          {text}
+        </span>
+      )}
+    </TooltipWrapper>
+  );
+}
 
 function noticeText(
   state: CommGraphHeldState,

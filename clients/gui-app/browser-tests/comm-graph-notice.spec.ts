@@ -383,6 +383,9 @@ const CANVAS_CONTROLS = {
   ],
 };
 const PANEL_CONTROLS = ["Open agent", "Close details"];
+const NOTICE_TEXT = "Messages couldn't be loaded.";
+/** A notice cut off at the end of its line is a button, at 240px with 20px text. */
+const cutNotice = (font: number) => (font === 20 ? [NOTICE_TEXT] : []);
 const BAR_CONTROLS = [
   "Play timeline",
   "Playback speed 1x",
@@ -399,7 +402,7 @@ test.describe("every control of a graph tile with its bar", () => {
         page,
       }) => {
         await openTile(page, { mode, width: 240, height: 240, font });
-        const bar = ["Try again", ...BAR_CONTROLS];
+        const bar = ["Try again", ...cutNotice(font), ...BAR_CONTROLS];
         await expectWhole(page, [...bar, ...CANVAS_CONTROLS[mode]]);
         await expectForm(page, "short");
 
@@ -415,7 +418,7 @@ test.describe("every control of a graph tile with its bar", () => {
         page,
       }) => {
         await openTile(page, { mode, width: 240, height: 195, font });
-        const bar = ["Try again", ...BAR_CONTROLS];
+        const bar = ["Try again", ...cutNotice(font), ...BAR_CONTROLS];
         // The office's controls have no room at 20px with its panel closed.
         if (mode === "graph" || font === 16) {
           await expectWhole(page, [...bar, ...CANVAS_CONTROLS[mode]]);
@@ -455,13 +458,14 @@ test.describe("every control of a graph tile with its bar", () => {
 test.describe("the limits of the graph's forms", () => {
   // At a 16px font the canvas is too short under 148px, or under 180px where
   // it is narrower than 280px, or under 264px where it is narrower than 208px.
-  for (const { width, height, form } of [
-    { width: 300, height: 146, form: "short" },
-    { width: 300, height: 150, form: "full" },
-    { width: 240, height: 178, form: "short" },
-    { width: 240, height: 182, form: "full" },
-    { width: 200, height: 262, form: "short" },
-    { width: 200, height: 266, form: "full" },
+  for (const { width, height, form, notice } of [
+    { width: 300, height: 146, form: "short", notice: [] },
+    { width: 300, height: 150, form: "full", notice: [] },
+    { width: 240, height: 178, form: "short", notice: [] },
+    { width: 240, height: 182, form: "full", notice: [] },
+    // One line in 200px cuts the notice off.
+    { width: 200, height: 262, form: "short", notice: [NOTICE_TEXT] },
+    { width: 200, height: 266, form: "full", notice: [] },
   ] as const) {
     test(`a ${String(width)}px office ${String(height)}px high has the ${form} form`, async ({
       page,
@@ -472,7 +476,11 @@ test.describe("the limits of the graph's forms", () => {
       await expect(retryButton(page)).toBeVisible();
 
       await expectForm(page, form);
-      await expectWhole(page, ["Try again", ...CANVAS_CONTROLS.office]);
+      await expectWhole(page, [
+        "Try again",
+        ...notice,
+        ...CANVAS_CONTROLS.office,
+      ]);
     });
   }
 
@@ -1065,5 +1073,61 @@ test.describe("the focus as a panel opens and closes", () => {
     await expect(
       page.getByRole("tooltip", { name: "Close details" }),
     ).toHaveCount(0);
+  });
+});
+
+test.describe("a notice cut off at the end of its line", () => {
+  test.use({ hasTouch: true });
+
+  const narrow = { mode: "office", width: 150, height: 240, font: 16 } as const;
+  const text = (page: Page) =>
+    page.getByTestId("comm-graph-notice").getByText(NOTICE_TEXT);
+  const tooltip = (page: Page) => page.getByRole("tooltip");
+
+  test("is shown whole to the keyboard, and hidden by Escape", async ({
+    page,
+  }) => {
+    await openTile(page, narrow);
+    const button = page.getByRole("button", { name: NOTICE_TEXT });
+
+    await tabTo(page, button);
+    await expect(tooltip(page)).toHaveText(NOTICE_TEXT);
+    // A press does not close what the focus showed. The trigger says so at
+    // once, where a closing tooltip stays in the page while it fades.
+    await page.keyboard.press("Enter");
+    await expect(button).not.toHaveAttribute("data-state", "closed");
+    await page.keyboard.press("Escape");
+    await expect(tooltip(page)).toHaveCount(0);
+    await page.keyboard.press("Enter");
+
+    await expect(tooltip(page)).toHaveText(NOTICE_TEXT);
+  });
+
+  test("is shown whole by a tap, and hidden by a tap elsewhere", async ({
+    page,
+  }) => {
+    await openTile(page, narrow);
+
+    await text(page).tap();
+    await expect(tooltip(page)).toHaveText(NOTICE_TEXT);
+    await page.touchscreen.tap(900, 600);
+
+    await expect(tooltip(page)).toHaveCount(0);
+  });
+
+  test("is no button and no stop of Tab where the text fits", async ({
+    page,
+  }) => {
+    await openTile(page, { ...narrow, width: 600, height: 500 });
+    await expect(text(page)).toBeVisible();
+    await expect(page.getByRole("button", { name: NOTICE_TEXT })).toHaveCount(
+      0,
+    );
+
+    // The text is the stop before Try again, where it is one.
+    await tabTo(page, retryButton(page));
+    await page.keyboard.press("Shift+Tab");
+
+    await expect(text(page)).not.toBeFocused();
   });
 });
