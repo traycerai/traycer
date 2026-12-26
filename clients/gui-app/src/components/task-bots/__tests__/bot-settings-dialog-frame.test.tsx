@@ -61,9 +61,14 @@ beforeEach(() => {
 
 const QUESTION = "Save changes to Triage Bot?";
 
-const GITHUB_MENTIONS: ConnectorTriggerDescriptor = {
-  ...UNCONNECTED_GITHUB,
-  installs: [{ installKey: "G1", accountDisplayName: "Traycer" }],
+const JIRA_MENTIONS: ConnectorTriggerDescriptor = {
+  provider: "jira",
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["project"],
+    mentionScope: { key: "all", label: "All projects", narrowKind: "project" },
+  },
+  installs: [{ installKey: "J1", accountDisplayName: "Traycer" }],
 };
 
 function windowDialog(): HTMLElement {
@@ -430,15 +435,15 @@ describe("the stored name and mascot", () => {
   it("stay in the header and under Channels until Save lands", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
-      descriptors: [GITHUB_MENTIONS],
+      descriptors: [JIRA_MENTIONS],
       mentions: [
         {
-          provider: "github",
+          provider: "jira",
           state: "everywhere",
           scopes: [],
           names: [
             {
-              installKey: "G1",
+              installKey: "J1",
               scopeKey: null,
               mentionName: "Triage Bot",
               workspaceKey: "1".repeat(64),
@@ -459,16 +464,16 @@ describe("the stored name and mascot", () => {
     expect(heading().innerHTML).toBe(before);
 
     await user.click(tab("Channels"));
-    await user.click(await screen.findByRole("button", { name: "GitHub" }));
-    const menu = await screen.findByRole("dialog", { name: "GitHub" });
+    await user.click(await screen.findByRole("button", { name: "Jira" }));
+    const menu = await screen.findByRole("dialog", { name: "Jira" });
     // A mention name can be edited here only when it is not the bot's name.
-    expect(within(menu).getByRole("button", { name: /^Copy / })).not.toBeNull();
+    expect(
+      within(menu).getByRole("button", { name: "Copy @traycerai Triage Bot" }),
+    ).not.toBeNull();
     expect(
       within(menu).queryByRole("button", { name: "Edit mention name" }),
     ).toBeNull();
-    await user.click(
-      within(menu).getByRole("button", { name: "Close GitHub" }),
-    );
+    await user.click(within(menu).getByRole("button", { name: "Close Jira" }));
     await user.click(tab("Profile"));
 
     await user.click(saveButton());
