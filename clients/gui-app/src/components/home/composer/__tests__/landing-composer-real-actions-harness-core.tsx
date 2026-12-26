@@ -724,6 +724,7 @@ vi.mock(
 vi.mock("@/lib/host", () => {
   const directory = {
     getLocalHostId: () => null,
+    awaitsFirstListing: () => false,
     knownHostIds: () => [],
     refresh: vi.fn(),
     findById: (hostId: string) =>

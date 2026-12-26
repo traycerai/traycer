@@ -87,6 +87,7 @@ const hostList = vi.hoisted(
       readonly directory: {
         findById(): HostDirectoryEntry;
         hasConcludedDiscovery(): boolean;
+        awaitsFirstListing(): boolean;
         hasFailedDiscovery(): boolean;
         onChange(): { dispose(): void };
       };
@@ -1089,6 +1090,7 @@ describe("a thread on a person's own sandbox", () => {
       directory: {
         findById: () => row,
         hasConcludedDiscovery: () => true,
+        awaitsFirstListing: () => false,
         hasFailedDiscovery: () => false,
         onChange: () => ({ dispose: () => undefined }),
       },

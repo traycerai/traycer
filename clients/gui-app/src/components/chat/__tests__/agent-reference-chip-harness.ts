@@ -191,6 +191,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       : {
           directory: {
             hasConcludedDiscovery: () => hoistedServing.discovered,
+            awaitsFirstListing: () => !hoistedServing.discovered,
             hasFailedDiscovery: () => false,
             findById: (hostId: string) =>
               hostId === "host-test" ? hoistedServing.entry : null,

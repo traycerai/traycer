@@ -166,6 +166,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const binding = {
     directory: {
       hasConcludedDiscovery: () => serving.discovered,
+      awaitsFirstListing: () => !serving.discovered,
       hasFailedDiscovery: () => false,
       onChange: () => ({ dispose: () => undefined }),
       findById: (hostId: string) =>
