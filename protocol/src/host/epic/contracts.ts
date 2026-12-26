@@ -56,6 +56,8 @@ import {
   createEpicResponseSchemaV12,
   deleteArtifactRequestSchema,
   deleteArtifactResponseSchema,
+  deleteChatGroupRequestSchema,
+  deleteChatGroupResponseSchema,
   deleteChatRequestSchema,
   deleteChatResponseSchema,
   deleteChatResponseSchemaV10,
@@ -982,6 +984,17 @@ export const epicDeleteChatUpgradeV11ToV12 = defineUpgradePath<
   to: epicDeleteChatV12.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({ ...response, outcome: "applied" }),
+});
+
+// Optional (non-floor) capability: a chat and everything under it in one
+// request. A new name, not a field on `epic.deleteChat`: a client strips a
+// field an older host does not know, and that host would then delete the one
+// chat, answer success and leave its workers behind.
+export const epicDeleteChatGroupV10 = defineRpcContract({
+  method: "epic.deleteChatGroup",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: deleteChatGroupRequestSchema,
+  responseSchema: deleteChatGroupResponseSchema,
 });
 
 export const epicReparentChatV10 = defineRpcContract({

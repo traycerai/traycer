@@ -2471,6 +2471,43 @@ export const deleteChatResponseSchema = lazySchema(() =>
 );
 export type DeleteChatResponse = z.infer<typeof deleteChatResponseSchema>;
 
+/**
+ * Deletes a chat and every chat under it, at any depth: a bot with its threads
+ * and all their workers, a thread or a worker with the workers under it. A
+ * thread belongs to its bot, not to the thread it was started from.
+ *
+ * The host refuses, and writes nothing, while a chat of the group that it runs
+ * itself is working (the message starts with `AGENT_BUSY:`), and when the
+ * group holds another bot or a chat of another person.
+ */
+export const deleteChatGroupRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string(),
+    chatId: z.string(),
+  }),
+);
+export type DeleteChatGroupRequest = z.infer<
+  typeof deleteChatGroupRequestSchema
+>;
+
+/**
+ * The answer is about the NAMED chat, with the meaning each field has in
+ * `epic.deleteChat@1.2`. It comes once that chat is deleted and the rest of
+ * the group is durably owed: the host removes the others afterwards, across
+ * its restarts.
+ */
+export const deleteChatGroupResponseSchema = lazySchema(() =>
+  z.object({
+    deleted: z.boolean(),
+    publicationChatId: z.string().nullable(),
+    outcome: agentRecordWriteOutcomeSchema,
+    ownerHostId: agentRecordWriteOwnerHostIdSchema,
+  }),
+);
+export type DeleteChatGroupResponse = z.infer<
+  typeof deleteChatGroupResponseSchema
+>;
+
 // Optional (non-floor) capability: durable host-backed archive toggle. Sets or
 // clears `archivedAt` on a single chat OR terminal-agent record, resolved by
 // `chatId` (one method keyed by id covers both the `chats` and `tuiAgents`

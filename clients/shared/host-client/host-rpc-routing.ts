@@ -796,6 +796,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.createCommentThread": "addressed-peer",
   "epic.deleteArtifact": "addressed-peer",
   "epic.deleteChat": "target-host",
+  "epic.deleteChatGroup": "target-host",
   "epic.deleteComment": "addressed-peer",
   "epic.deleteCommentThread": "addressed-peer",
   "epic.deletedArtifacts.list": "target-host",
