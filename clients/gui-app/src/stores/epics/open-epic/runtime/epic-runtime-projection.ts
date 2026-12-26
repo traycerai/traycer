@@ -328,6 +328,8 @@ export interface EpicControlProjection {
    * cycle has proved, and gates writes.
    */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** The authority epoch status has confirmed, or `null` while none is. */
+  readonly statusAuthorityEpoch: string | null;
   /**
    * VISIBLE connection status: `deriveConnectionStatus(hostTransportStatus,
    * cloudSyncStatus, hasConnectedOnce)`. Write-gating and "can this surface
@@ -506,6 +508,7 @@ export const NO_REFUSED_CHANGES: readonly RefusedChange[] = [];
 export const INITIAL_CONTROL_PROJECTION: EpicControlProjection = Object.freeze({
   permissionRole: null,
   confirmedPermissionRole: null,
+  statusAuthorityEpoch: null,
   connectionStatus: "connecting",
   hostTransportStatus: "connecting",
   recordsTransportStatus: "connecting",

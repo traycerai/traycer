@@ -6,6 +6,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { epicArtifactRecordSchema } from "@traycer/protocol/host/epic/state-subscribe";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
@@ -16,16 +17,29 @@ import {
   createCommentHost,
   type CommentHost,
 } from "@/components/comments/__tests__/comment-write-fence-support";
+import { toast } from "sonner";
 import { useCommentTargetStands } from "@/hooks/comments/use-comment-target-stands";
+import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import {
+  announcePagedTask,
+  createLaneSessionDriver,
+  laneTask,
+  type LaneServedSession,
+  type LaneSessionDriver,
+  servePagedTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { savePendingComment } from "@/lib/comments/pending-comment-sender";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
+  installPagedIndexLane,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   getEpicSessionHandleHostClient,
+  __getOpenEpicRegistryForTests,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
@@ -36,6 +50,22 @@ import {
   usePendingCommentStore,
 } from "@/stores/comments/pending-comment-store";
 import { CONTENT, pendingDraft } from "./pending-comment-test-support";
+import { textSelection } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import type {
+  ElementStamper,
+  StampInsertion,
+  StampFailure,
+} from "@/lib/comments/element-stamp";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  announceAuthorityEpoch,
+  replaceRows,
+} from "@/stores/epics/open-epic/test-support/task-reload-rig";
 
 const EPIC_ID = "epic-sender-fence";
 const TAB_ID = "tab-sender-fence";
@@ -123,6 +153,8 @@ afterEach(() => {
   act(() => usePendingCommentStore.getState().clear());
   disposeIndexLaneRig();
   resetNegotiatedManifests();
+  useAnchoredDraftStore.getState().clearDrafts();
+  vi.restoreAllMocks();
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
@@ -151,9 +183,11 @@ function tree(surface: boolean): ReactNode {
 /** What a press on Comment answers with. */
 type Saved = { readonly threadId: string } | "page-changed" | null;
 
-async function openTask() {
+/** `serve` answers the task's lanes where nothing does as they open. */
+async function openTask(serve: (() => void) | null) {
   const view = render(tree(true), { wrapper: rig.Wrapper });
   await screen.findByTestId("task-open");
+  if (serve !== null) act(serve);
   const handle = getOpenEpicRegistry().peek(EPIC_ID);
   if (handle === null) throw new Error("the task is not open");
   await waitFor(() =>
@@ -170,7 +204,7 @@ describe("a background comment across a hold of the task's index", () => {
   it.each(["stays mounted", "is gone before the index returns"])(
     "sends nothing when held in the turn of the press, then goes out once; the surface %s",
     async (surface) => {
-      const view = await openTask();
+      const view = await openTask(null);
       // No resend timer can be what sends it: the clock moves 100 ms at most.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
@@ -213,7 +247,7 @@ describe("a background comment across a hold of the task's index", () => {
   );
 
   it("sends nothing when held between being handed over and leaving, then goes out once", async () => {
-    await openTask();
+    await openTask(null);
     // The index is withdrawn after the sender's own look, before the request
     // leaves the client's queue.
     atHandOver = () => act(() => rig.lane.setIndexConfirmed(false));
@@ -244,3 +278,484 @@ describe("a background comment across a hold of the task's index", () => {
     expect(host.sent.map((write) => write.method)).toEqual(["create"]);
   });
 });
+
+describe("a background comment whose task session ends before it leaves", () => {
+  const NEWER = pendingDraft({
+    draftId: "newer",
+    artifactId: "doc",
+    artifactType: "canvas",
+    anchor: { kind: "artifact" },
+  });
+
+  /** A surface that can show the artifact's draft box. */
+  function showsDraftBox(): () => void {
+    return registerCommentEditor({
+      epicId: EPIC_ID,
+      artifactId: "doc",
+      tileId: "tile-1",
+      draftOwner: { tileId: "tile-1" },
+      isActive: true,
+      reveal: () => true,
+    });
+  }
+
+  /** A press that the index is withdrawn from in the same turn. */
+  async function pressIntoHold(): Promise<string> {
+    await openTask(null);
+    return pressAndHold();
+  }
+
+  async function pressAndHold(): Promise<string> {
+    showsDraftBox();
+    const pressed: Promise<Saved>[] = [];
+    act(() => {
+      pressed.push(
+        savePendingComment(
+          EPIC_ID,
+          pendingDraft({
+            artifactId: "doc",
+            artifactType: "canvas",
+            anchor: { kind: "artifact" },
+          }),
+          CONTENT,
+          null,
+        ),
+      );
+      rig.lane.setIndexConfirmed(false);
+    });
+    const saved = await pressed[0];
+    if (saved === null || saved === "page-changed")
+      throw new Error("the comment was not taken");
+    expect(host.sent).toEqual([]);
+    return saved.threadId;
+  }
+
+  /** A new authority, holding another artifact of the same kind at the ID. */
+  async function replaceAuthority(): Promise<void> {
+    await act(async () => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.lane.upsert([
+        entryOf("doc", {
+          kind: "canvas",
+          title: "Replacement",
+          createdAt: 2,
+        }),
+      ]);
+      rig.serveCurrentEpoch();
+      rig.lane.setIndexConfirmed(true);
+      await Promise.resolve();
+    });
+  }
+
+  async function endSession(change: "revoked" | "moved"): Promise<void> {
+    const handle = getOpenEpicRegistry().peek(EPIC_ID);
+    if (handle === null) throw new Error("the task is not open");
+    await act(async () => {
+      handle.store.setState(
+        change === "revoked"
+          ? { accessLost: true }
+          : { poolTaskStatus: "replace" },
+      );
+      await Promise.resolve();
+    });
+  }
+
+  const draft = () => useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
+
+  it.each([
+    { end: "a new authority epoch", change: replaceAuthority },
+    { end: "revocation", change: () => endSession("revoked") },
+    { end: "a task move", change: () => endSession("moved") },
+  ])("is not sent after $end, and goes back to its box", async ({ change }) => {
+    const notice = vi.spyOn(toast, "error");
+    const threadId = await pressIntoHold();
+
+    await change();
+    act(() => rig.lane.setIndexConfirmed(true));
+
+    await waitFor(() =>
+      expect(readPendingComment(EPIC_ID, threadId)).toBeNull(),
+    );
+    expect(host.sent).toEqual([]);
+    expect(draft()).toMatchObject({ artifactId: "doc", content: CONTENT });
+    expect(notice).toHaveBeenCalledWith("Couldn't post comment.");
+  });
+
+  it("is not sent by a later session of the task on the same computer and epoch", async () => {
+    const threadId = await pressIntoHold();
+    const pressedIn = getOpenEpicRegistry().peek(EPIC_ID);
+    cleanup();
+    act(() => __getOpenEpicRegistryForTests().disposeAll());
+
+    render(tree(true), { wrapper: rig.Wrapper });
+    await screen.findByTestId("task-open");
+    const successor = getOpenEpicRegistry().peek(EPIC_ID);
+    if (successor === null) throw new Error("the task is not open");
+    expect(successor).not.toBe(pressedIn);
+    expect(successor.hostId).toBe(pressedIn?.hostId);
+    act(() => successor.store.setState({ hostTransportStatus: "open" }));
+    act(() => rig.lane.setIndexConfirmed(true));
+
+    await waitFor(() =>
+      expect(readPendingComment(EPIC_ID, threadId)?.status.state).not.toBe(
+        "saving",
+      ),
+    );
+    await settleSends();
+    expect(host.sent).toEqual([]);
+    expect(draft()?.content).toEqual(CONTENT);
+  });
+
+  it("is not sent while the status lane alone names a new authority", async () => {
+    // Served by hand, so the new authority's records stay unanswered.
+    const paged = installPagedIndexLane(rig.lane, "byHand");
+    const task = () => {
+      const opened = paged.tasks.at(-1);
+      if (opened === undefined) throw new Error("the task has not opened");
+      return opened;
+    };
+    await openTask(() => servePagedTask(task(), "epoch-1"));
+    const threadId = await pressAndHold();
+    const handle = getOpenEpicRegistry().peek(EPIC_ID);
+    if (handle === null) throw new Error("the task is not open");
+
+    act(() => announcePagedTask(task(), "epoch-2"));
+    await waitFor(() =>
+      expect(handle.store.getState().artifactRecordMode).toBeNull(),
+    );
+    // The index lane has not heard of it, and confirms the old authority.
+    act(() => rig.lane.setIndexConfirmed(true));
+    await settleSends();
+
+    expect(
+      handle.store.getState().artifactRecordDisplayMode?.authorityEpoch,
+    ).toBe("epoch-1");
+    expect(
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID),
+    ).toBeNull();
+    expect(host.sent).toEqual([]);
+    // Refused already, ahead of the records: its text is back in the box.
+    expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+    expect(draft()?.content).toEqual(CONTENT);
+    paged.restore();
+  });
+
+  it("stays on screen, failed, where a newer draft is open", async () => {
+    const threadId = await pressIntoHold();
+    act(() => useAnchoredDraftStore.getState().setDraft(EPIC_ID, NEWER));
+
+    await replaceAuthority();
+
+    await waitFor(() =>
+      expect(readPendingComment(EPIC_ID, threadId)?.status).toEqual({
+        state: "failed",
+        reason: "unsent",
+      }),
+    );
+    expect(host.sent).toEqual([]);
+    expect(draft()).toEqual(NEWER);
+  });
+
+  it("shows nothing of it to the account that signs in next", async () => {
+    const threadId = await pressIntoHold();
+    act(() => useAnchoredDraftStore.getState().setDraft(EPIC_ID, NEWER));
+    expect(readPendingComment(EPIC_ID, threadId)).not.toBeNull();
+
+    // The sign-out itself clears both, with no next account yet.
+    act(() => useAuthStore.getState().setSignedOut());
+    expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+    expect(draft()).toBeUndefined();
+
+    act(() =>
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "other", userName: "Other", email: "o@example.test" },
+          { userId: "other", username: "other" },
+          [],
+        ),
+    );
+    act(() => rig.lane.setIndexConfirmed(true));
+    await settleSends();
+
+    expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+    expect(draft()).toBeUndefined();
+    expect(host.sent).toEqual([]);
+  });
+});
+
+describe("a background comment queued on a task that lists all its artifacts", () => {
+  const ROWS = [
+    epicArtifactRecordSchema.parse({
+      kind: "html",
+      id: "doc",
+      folderName: "doc",
+      title: "Design doc",
+      parentId: null,
+      revision: 1,
+      createdAt: 1,
+      updatedAt: 1,
+      createdManually: true,
+      head: {
+        files: {
+          "index.html": {
+            sha256: "a".repeat(64),
+            byteLength: 10,
+            mediaType: "text/html",
+            status: "published",
+          },
+        },
+        capturedAt: 1,
+      },
+    }),
+  ];
+
+  let restoreWorker: () => void = () => undefined;
+  afterEach(() => restoreWorker());
+
+  /** Opens the task over its real lanes and worker. */
+  async function openTaskLanes() {
+    disposeIndexLaneRig();
+    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
+    setTestEpicSessionHostClientResolver(() => client);
+    const previous = getEpicRuntimeWorkerFactoryOverride();
+    restoreWorker = () => __setEpicRuntimeWorkerFactoryForTests(previous);
+    const tasks: LaneSessionDriver[] = [];
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      const task = createLaneSessionDriver({
+        unaries: absentLaneUnaries(),
+        onLanesOpened: () => tasks.push(task),
+      });
+      return createInProcessEpicRuntimeWorker(task.factories).createWorker();
+    });
+    render(tree(false), { wrapper: rig.Wrapper });
+    await screen.findByTestId("task-open");
+    await waitFor(() => expect(tasks).not.toHaveLength(0));
+    const lanes = tasks[0];
+    act(() => lanes.serve(laneTask({ artifactRecords: ROWS })));
+    const handle = getOpenEpicRegistry().peek(EPIC_ID);
+    if (handle === null) throw new Error("the task is not open");
+    await waitFor(() =>
+      expect(handle.store.getState().snapshotLoaded).toBe(true),
+    );
+
+    return { handle, lanes };
+  }
+
+  /** Presses a comment on an open task, which waits. */
+  async function pressWaiting() {
+    const session = await openTaskLanes();
+
+    // The comment waits for the change to its board's file.
+    const file = Promise.withResolvers<StampInsertion | StampFailure>();
+    const stamper: ElementStamper = {
+      stamp: () =>
+        Promise.resolve({
+          insertion: () => file.promise,
+          disown: () => undefined,
+        }),
+      isInFile: () => Promise.resolve(false),
+    };
+    const saved = await act(() =>
+      savePendingComment(
+        EPIC_ID,
+        pendingDraft({
+          artifactId: "doc",
+          artifactType: "html",
+          anchor: {
+            kind: "element",
+            artboard: "index.html",
+            elementId: null,
+            label: "p",
+          },
+          selection: textSelection(null, { tid: null, marker: 6 }),
+        }),
+        CONTENT,
+        stamper,
+      ),
+    );
+    if (saved === null || saved === "page-changed")
+      throw new Error("the comment was not taken");
+    expect(host.sent).toEqual([]);
+    const takeTurn = async (): Promise<void> => {
+      await act(async () => {
+        file.resolve({
+          insert: {
+            boardPath: "index.html",
+            servedSha256: "a".repeat(64),
+            startTagOffset: 6,
+            tagName: "p",
+          },
+          sha256After: "b".repeat(64),
+        });
+        await file.promise;
+      });
+      await settleSends();
+    };
+    return { threadId: saved.threadId, session, takeTurn };
+  }
+
+  /** Delivers a lane frame and lets the task's worker publish it. */
+  async function deliver(frame: () => void): Promise<void> {
+    await act(async () => {
+      frame();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+
+  it.each(["nothing more arrives", "the status lane drops"])(
+    "is not sent once the status lane confirms another authority, before its records, when %s",
+    async (after) => {
+      const { threadId, session, takeTurn } = await pressWaiting();
+
+      await deliver(() => announceAuthorityEpoch(session, "epoch-2", "editor"));
+      await waitFor(() =>
+        expect(session.handle.store.getState().snapshotLoaded).toBe(false),
+      );
+      if (after === "the status lane drops")
+        await deliver(() =>
+          session.lanes
+            .statusCallbacks()
+            .onConnectionStatus("reconnecting", null, null, null),
+        );
+      await takeTurn();
+
+      expect(host.sent).toEqual([]);
+      expect(readPendingComment(EPIC_ID, threadId)?.status.state).not.toBe(
+        "saving",
+      );
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.content,
+      ).toEqual(CONTENT);
+    },
+  );
+
+  it.each([
+    {
+      hold: "both lanes reconnecting",
+      apply: (session: Pick<LaneServedSession, "lanes">) => {
+        session.lanes
+          .statusCallbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+        session.lanes
+          .stateCallbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+      },
+    },
+    {
+      hold: "the records replaced after resumeTooOld",
+      apply: (session: Pick<LaneServedSession, "lanes">) =>
+        replaceRows(session, {
+          authorityEpoch: "epoch-1",
+          basis: "resumeTooOld",
+          rows: ROWS,
+        }),
+    },
+  ])("still goes out within its authority: $hold", async ({ apply }) => {
+    const { session, takeTurn } = await pressWaiting();
+
+    await deliver(() => apply(session));
+    await takeTurn();
+
+    expect(host.sent.map((write) => write.method)).toEqual(["create"]);
+  });
+
+  it("still goes out after a fresh snapshot the app asked for, with the status lane back and no records yet", async () => {
+    const { session, takeTurn } = await pressWaiting();
+
+    await deliver(() => session.handle.store.getState().requestFreshSnapshot());
+    await deliver(() => {
+      session.lanes
+        .statusCallbacks()
+        .onConnectionStatus("open", null, null, null);
+      announceAuthorityEpoch(session, "epoch-1", "editor");
+    });
+    expect(session.handle.store.getState().snapshotLoaded).toBe(false);
+    await takeTurn();
+
+    expect(host.sent.map((write) => write.method)).toEqual(["create"]);
+  });
+
+  it.each(["nothing more arrives", "the status lane drops again"])(
+    "is not sent when a fresh snapshot brings status back at another authority, ahead of its records, when %s",
+    async (after) => {
+      const { threadId, session, takeTurn } = await pressWaiting();
+
+      await deliver(() =>
+        session.handle.store.getState().requestFreshSnapshot(),
+      );
+      expect(session.handle.store.getState().statusAuthorityEpoch).toBeNull();
+      await deliver(() => {
+        session.lanes
+          .statusCallbacks()
+          .onConnectionStatus("open", null, null, null);
+        announceAuthorityEpoch(session, "epoch-2", "editor");
+      });
+      expect(session.handle.store.getState().statusAuthorityEpoch).toBe(
+        "epoch-2",
+      );
+      if (after === "the status lane drops again") {
+        await deliver(() =>
+          session.lanes
+            .statusCallbacks()
+            .onConnectionStatus("reconnecting", null, null, null),
+        );
+        expect(session.handle.store.getState().statusAuthorityEpoch).toBeNull();
+      }
+      await takeTurn();
+
+      expect(host.sent).toEqual([]);
+      expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.content,
+      ).toEqual(CONTENT);
+    },
+  );
+
+  it.each([
+    {
+      when: "status has confirmed another authority ahead of its records",
+      frame: (session: Pick<LaneServedSession, "lanes">) =>
+        announceAuthorityEpoch(session, "epoch-2", "editor"),
+      confirmed: "epoch-2",
+    },
+    {
+      when: "status has confirmed none",
+      frame: (session: Pick<LaneServedSession, "lanes">) =>
+        session.lanes
+          .statusCallbacks()
+          .onConnectionStatus("reconnecting", null, null, null),
+      confirmed: null,
+    },
+  ])(
+    "is not taken at the session's first press when $when",
+    async ({ frame, confirmed }) => {
+      const session = await openTaskLanes();
+      await deliver(() => frame(session));
+      expect(session.handle.store.getState().statusAuthorityEpoch).toBe(
+        confirmed,
+      );
+
+      const pressed = await act(() =>
+        savePendingComment(
+          EPIC_ID,
+          pendingDraft({
+            artifactId: "doc",
+            artifactType: "html",
+            anchor: { kind: "artifact" },
+          }),
+          CONTENT,
+          null,
+        ),
+      );
+      await settleSends();
+
+      expect(pressed).toBeNull();
+      expect(host.sent).toEqual([]);
+    },
+  );
+});
+
+async function settleSends(): Promise<void> {
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+}

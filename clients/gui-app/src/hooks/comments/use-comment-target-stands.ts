@@ -54,12 +54,14 @@ export function useCommentTargetStands(
   const subscribe = useCallback(
     (listener: () => void) => {
       if (handle === null || artifactId === null) return () => undefined;
-      const stops = [
-        handle.store.subscribe(listener),
-        handle.subscribeArtifactRecords(listener),
-        handle.holdArtifactRecord(artifactId),
-      ];
-      return () => stops.forEach((stop) => stop());
+      const stopTask = handle.store.subscribe(listener);
+      const stopRecords = handle.subscribeArtifactRecords(listener);
+      const releaseRecord = handle.holdArtifactRecord(artifactId);
+      return () => {
+        stopTask();
+        stopRecords();
+        releaseRecord();
+      };
     },
     [handle, artifactId],
   );

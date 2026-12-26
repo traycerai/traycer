@@ -1,6 +1,10 @@
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  commentOriginOf,
+  commentOriginStands,
+} from "@/lib/comments/comment-write-origin";
 import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
 import {
   commentTargetStands,
@@ -204,22 +208,30 @@ function useCommentWriteLifecycle(
   const sessionHandle = useMaybeOpenEpicHandle();
   const handleOf = ({ epicId }: CommentWriteTarget) =>
     sessionHandle ?? getOpenEpicRegistry().peek(epicId);
+  const originOf = (variables: CommentWriteTarget) =>
+    commentOriginOf(variables, handleOf(variables));
+  /** Whether the write may leave: in its own session, on a target that stands. */
+  const maySend = (variables: CommentWriteTarget): boolean =>
+    commentOriginStands(originOf(variables)) &&
+    commentTargetStands(handleOf(variables), variables);
   return {
     invalidate,
     // Read as the request leaves each queue and retry, so a write pressed on
-    // an artifact the index has withdrawn since is not sent.
+    // an artifact the index has withdrawn since, or in a session of the task
+    // that has ended, is not sent.
     dispatchSignalFor: (
       variables: CommentWriteTarget,
     ): AbortSignal | undefined => {
-      const handle = handleOf(variables);
-      return handle === null
+      const origin = originOf(variables);
+      return handleOf(variables) === null && origin.handle === null
         ? undefined
         : guardHostDispatch(new AbortController().signal, () =>
-            commentTargetStands(handle, variables),
+            maySend(variables),
           );
     },
     onMutate: (variables: CommentWriteTarget): MutationContext => {
       const handle = handleOf(variables);
+      originOf(variables);
       if (!mayWriteComments(handle))
         throw new Error(COMMENT_WRITE_UNAUTHORIZED_MESSAGE);
       const hostId = client?.getActiveHostId() ?? null;
@@ -258,7 +270,7 @@ function useCommentWriteLifecycle(
         toast.error(UNVERIFIED_COMMENT_TOAST);
       } else if (
         error instanceof HostRequestAbortedError &&
-        !commentTargetStands(handleOf(variables), variables)
+        !maySend(variables)
       ) {
         // An abort is otherwise silent, as it follows something the person did.
         if (error.mayHaveDispatched) toastIndeterminateHostWrite();

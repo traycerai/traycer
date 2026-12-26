@@ -81,6 +81,11 @@ export interface CommentComposerProps {
   /** Initial JSONContent. Pass `null` for a blank composer (most flows). */
   readonly initialContent: JsonContent | null;
   readonly sharedDraft?: SharedCommentComposerDraft;
+  /** Unsent text to take back once the box is empty; newer text stays. */
+  readonly returned?: {
+    readonly content: JsonContent;
+    readonly onTaken: () => void;
+  } | null;
   readonly onContentChange?: () => void;
   readonly placeholder: string;
   /** Whether to grab focus on mount. Used by the floating draft popover and
@@ -438,6 +443,17 @@ export function CommentComposer(props: CommentComposerProps) {
       editor.commands.setContent(content, { emitUpdate: false });
     editor.setEditable(!draft.pending, false);
   }, [editor, props.sharedDraft]);
+
+  const takeReturned = useEffectEvent(() => {
+    const returned = props.returned;
+    if (editor === null || returned === null || returned === undefined) return;
+    if (!editor.isEmpty || submittingRef.current) return;
+    // As typed, so it is guarded and shared like any draft. No focus: the
+    // person may be anywhere by now.
+    editor.commands.setContent(returned.content, { emitUpdate: true });
+    returned.onTaken();
+  });
+  useEffect(() => takeReturned(), [editor, props.returned?.content, isEmpty]);
 
   const submitFromEditor = useCallback(async () => {
     const e = editor;

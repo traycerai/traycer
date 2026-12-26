@@ -611,6 +611,7 @@ function createDirtyEpicHandle(
     snapshotMeta: null,
     permissionRole: null,
     confirmedPermissionRole: null,
+    statusAuthorityEpoch: null,
     connectionStatus: "open",
     hostTransportStatus: "open",
     recordsTransportStatus: "open",

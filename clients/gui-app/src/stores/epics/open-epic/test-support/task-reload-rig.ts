@@ -57,7 +57,7 @@ export async function settleSession(session: LaneServedSession): Promise<void> {
 
 /** The status lane names a new authority epoch; no records have arrived. */
 export function announceAuthorityEpoch(
-  session: LaneServedSession,
+  session: Pick<LaneServedSession, "lanes">,
   authorityEpoch: string,
   permissionRole: LaneTask["permissionRole"],
 ): void {
@@ -77,7 +77,7 @@ export function announceAuthorityEpoch(
 
 /** The records lane replaces every row. */
 export function replaceRows(
-  session: LaneServedSession,
+  session: Pick<LaneServedSession, "lanes">,
   input: {
     readonly authorityEpoch: string;
     readonly basis: "authorityEpochChanged" | "resumeTooOld";

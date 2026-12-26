@@ -30,7 +30,10 @@ import {
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { artifactIndexLaneServed } from "@/lib/registries/artifact-index-seam";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { setTestArtifactIndexLane } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -47,6 +50,19 @@ import {
   settle,
   typeIntoEditor,
 } from "./comment-submit-test-support";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import {
+  createLaneSessionDriver,
+  laneArtifactRecord,
+  laneTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { announceAuthorityEpoch } from "@/stores/epics/open-epic/test-support/task-reload-rig";
 
 const EPIC_ID = "epic-comment-fence";
 const TAB_ID = "tab-comment-fence";
@@ -125,6 +141,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 }));
 
 let rig: IndexLaneRig;
+let restoreWorker: () => void = () => undefined;
 let host: CommentHost;
 let toasts: unknown[];
 
@@ -155,6 +172,8 @@ afterEach(async () => {
   cleanup();
   useCommentThreadsStore.getState().setActiveThread(EPIC_ID, null);
   disposeIndexLaneRig();
+  restoreWorker();
+  restoreWorker = () => undefined;
   mocks.client = null;
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   vi.restoreAllMocks();
@@ -241,9 +260,56 @@ async function openWholeList(held: boolean) {
       },
       artifactRecordMode: held ? null : WHOLE_LIST_MODE,
       artifactRecordDisplayMode: WHOLE_LIST_MODE,
+      statusAuthorityEpoch: WHOLE_LIST_MODE.authorityEpoch,
     })),
   );
   await expandThread();
+}
+
+/** The panel on a task that lists all its artifacts, over its real lanes. */
+async function openRealWholeList(): Promise<LaneSessionDriver> {
+  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
+  const previous = getEpicRuntimeWorkerFactoryOverride();
+  restoreWorker = () => __setEpicRuntimeWorkerFactoryForTests(previous);
+  const tasks: LaneSessionDriver[] = [];
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const task = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: () => tasks.push(task),
+    });
+    return createInProcessEpicRuntimeWorker(task.factories).createWorker();
+  });
+  render(tree(true), { wrapper: rig.Wrapper });
+  await screen.findByTestId("task-open");
+  await waitFor(() => expect(tasks).not.toHaveLength(0));
+  const lanes = tasks[0];
+  await deliver(() =>
+    lanes.serve(
+      laneTask({
+        artifactRecords: [
+          laneArtifactRecord({
+            kind: "ticket",
+            status: 0,
+            id: "doc",
+            title: "Design doc",
+            parentId: null,
+            revision: 1,
+          }),
+        ],
+      }),
+    ),
+  );
+  await expandThread();
+  await waitFor(() => expect(button("Delete thread").disabled).toBe(false));
+  return lanes;
+}
+
+/** Delivers a lane frame and lets the task's worker publish it. */
+async function deliver(frame: () => void): Promise<void> {
+  await act(async () => {
+    frame();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 }
 
 function hold(): void {
@@ -455,6 +521,12 @@ describe("the comments panel while the task's index is held", () => {
 
   async function replyBehindAnother() {
     const view = await openThread();
+    await queueSecondReply();
+    return view;
+  }
+
+  /** Reply A is out and unanswered; reply B waits its turn behind it. */
+  async function queueSecondReply() {
     host.holdReplies = true;
     typeIntoEditor(replyEditor(), "reply A");
     modEnter(replyEditor());
@@ -463,7 +535,6 @@ describe("the comments panel while the task's index is held", () => {
     modEnter(replyEditor());
     await settle();
     expect(sent()).toEqual(["reply"]);
-    return view;
   }
 
   async function answerFirstReply(): Promise<void> {
@@ -490,6 +561,102 @@ describe("the comments panel while the task's index is held", () => {
     await settle();
     expect(sent()).toHaveLength(2);
     expect(JSON.stringify(host.sent[1].params)).toContain("reply B");
+  });
+
+  async function replaceAuthority(): Promise<void> {
+    await act(async () => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.lane.upsert([
+        entryOf("doc", { kind: "ticket", title: "Replacement", createdAt: 2 }),
+      ]);
+      rig.serveCurrentEpoch();
+      rig.lane.setIndexConfirmed(true);
+      await Promise.resolve();
+    });
+    await settle();
+  }
+
+  const replyText = (): string => replyEditor().getText();
+
+  it("gives a reply waiting its turn back to its box when the authority is replaced, and sends nothing", async () => {
+    await replyBehindAnother();
+    holdAndRender();
+    await replaceAuthority();
+
+    await answerFirstReply();
+
+    await waitFor(() => expect(replyText()).toBe("reply B"));
+    expect(sent()).toEqual(["reply"]);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(toasts).toContain("Couldn't post reply.");
+  });
+
+  it("keeps a newer reply in the box, and offers no send of the old one to the new authority", async () => {
+    await replyBehindAnother();
+    holdAndRender();
+    await replaceAuthority();
+    typeIntoEditor(replyEditor(), "reply C");
+
+    await answerFirstReply();
+
+    await waitFor(() => retryOffered("reply B")());
+    expect(replyText()).toBe("reply C");
+    fireEvent.click(button("Retry"));
+    await settle();
+    expect(sent()).toEqual(["reply"]);
+  });
+
+  it("drops a failed edit on Retry once the authority is replaced, and sends nothing", async () => {
+    await openThread();
+    await openEdit(" kept edit");
+    act(() => {
+      fireEvent.click(button(/^Save/));
+      hold();
+    });
+    await waitFor(() => retryOffered("kept edit")());
+    await replaceAuthority();
+    await waitFor(() => expect(button("Retry").disabled).toBe(false));
+
+    fireEvent.click(button("Retry"));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),
+    );
+    expect(screen.queryByText("kept edit", { exact: false })).toBeNull();
+    expect(sent()).toEqual([]);
+  });
+
+  it("gives a reply waiting its turn back to its box in a later session of the task, and sends nothing", async () => {
+    const view = await replyBehindAnother();
+    const pressedIn = getOpenEpicRegistry().peek(EPIC_ID);
+    view.unmount();
+    act(() => __getOpenEpicRegistryForTests().disposeAll());
+    render(tree(true), { wrapper: rig.Wrapper });
+    await screen.findByTestId("task-open");
+    expect(getOpenEpicRegistry().peek(EPIC_ID)).not.toBe(pressedIn);
+
+    await answerFirstReply();
+
+    await waitFor(() => expect(replyText()).toBe("reply B"));
+    expect(sent()).toEqual(["reply"]);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(toasts).toContain("Couldn't post reply.");
+  });
+
+  it("sends no queued reply once a confirmed authority is followed by a status drop", async () => {
+    const lanes = await openRealWholeList();
+    await queueSecondReply();
+
+    await deliver(() => announceAuthorityEpoch({ lanes }, "epoch-2", "editor"));
+    await deliver(() =>
+      lanes
+        .statusCallbacks()
+        .onConnectionStatus("reconnecting", null, null, null),
+    );
+    await answerFirstReply();
+
+    expect(sent()).toEqual(["reply"]);
+    await waitFor(() => expect(replyText()).toBe("reply B"));
   });
 
   it("still sends a reply waiting its turn once the panel is gone", async () => {

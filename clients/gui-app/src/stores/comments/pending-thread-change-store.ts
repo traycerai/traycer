@@ -42,6 +42,11 @@ export type PendingThreadChange =
        * screen unlisted stays here, as its comment can still arrive.
        */
       readonly ahead: readonly string[];
+      /**
+       * Failed because the session it was pressed in ended: its box takes the
+       * text back as soon as the box is empty.
+       */
+      readonly returned: boolean;
     })
   | (ChangeBase & {
       readonly kind: "edit";

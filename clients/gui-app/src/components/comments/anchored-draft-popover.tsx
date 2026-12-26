@@ -3,6 +3,12 @@ import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
 import type { ElementStamper } from "@/lib/comments/element-stamp";
 import { savePendingComment } from "@/lib/comments/pending-comment-sender";
 import {
+  bindCommentOrigin,
+  captureCommentOrigin,
+  commentOriginStands,
+  type CommentWriteOrigin,
+} from "@/lib/comments/comment-write-origin";
+import {
   SAVE_COMMENT_FAILED,
   SELECT_AGAIN,
 } from "@/lib/comments/pending-comment-text";
@@ -150,12 +156,16 @@ function useDraftTargetStands(
 
 /** Read as the draft is sent, which can be before the box draws a withdrawal. */
 function draftTargetStands(
+  origin: CommentWriteOrigin,
   epicId: string,
   draft: AnchoredCommentDraft,
 ): boolean {
-  return commentTargetStands(
-    getOpenEpicRegistry().peek(epicId),
-    writeTargetOf(epicId, draft),
+  return (
+    commentOriginStands(origin) &&
+    commentTargetStands(
+      getOpenEpicRegistry().peek(epicId),
+      writeTargetOf(epicId, draft),
+    )
   );
 }
 
@@ -574,9 +584,13 @@ export function AnchoredDraftPopover(
     if (current?.draftId !== draft.draftId || current.submitting === true)
       return;
     setFailure(null);
+    const origin = captureCommentOrigin(
+      getOpenEpicRegistry().peek(epicId),
+      epicId,
+    );
     if (await saveInBackground(current, content)) return;
     // Before the page is given an id that only this comment needs.
-    if (!draftTargetStands(epicId, draft)) {
+    if (!draftTargetStands(origin, epicId, draft)) {
       setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
       return;
     }
@@ -640,12 +654,19 @@ export function AnchoredDraftPopover(
         useAnchoredDraftStore
           .getState()
           .updateDraft(epicId, draft.draftId, { submission });
-        const result = await createThread.mutateAsync({
+        // The id may have been written since the press.
+        if (!commentOriginStands(origin)) {
+          setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
+          return;
+        }
+        const request = {
           ...submission,
           onUnknownOutcome: () => {
             outcomeUnknown = true;
           },
-        });
+        };
+        bindCommentOrigin(request, origin);
+        const result = await createThread.mutateAsync(request);
         useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
         box.onPosted(result.threadId);
         onClosed(false);

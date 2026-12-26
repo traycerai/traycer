@@ -1756,7 +1756,7 @@ export function createEpicReplicaRuntime(
         if (event.kind === "control-snapshot") {
           // The adapter restates permission immediately after this
           // boundary. Only guarded callbacks reach the join.
-          statusAuthority = laneArm.observedAuthorityEpoch();
+          setStatusAuthority(laneArm.observedAuthorityEpoch());
           // A current control snapshot settles stale overlays even
           // when the role cannot yet authorize a new action.
           control.noteControlSnapshot();
@@ -1902,7 +1902,7 @@ export function createEpicReplicaRuntime(
         legacyRecordsAuthority = null;
       }
       if (event.ownsControlCycle) {
-        statusAuthority = null;
+        setStatusAuthority(null);
         statusRole = null;
       }
       applyControlEvent({ kind: "control-snapshot", role: null });
@@ -1949,10 +1949,15 @@ export function createEpicReplicaRuntime(
     );
   }
 
+  function setStatusAuthority(authorityEpoch: string | null): void {
+    statusAuthority = authorityEpoch;
+    control.publishStatusAuthority(authorityEpoch);
+  }
+
   function resetLaneRole(securityReset: boolean): void {
     recordsAuthority = null;
     statusRole = null;
-    if (!securityReset) statusAuthority = null;
+    if (!securityReset) setStatusAuthority(null);
     needsRecordsAfterSecurityReset = securityReset;
     applyControlEvent({ kind: "control-snapshot", role: null });
   }

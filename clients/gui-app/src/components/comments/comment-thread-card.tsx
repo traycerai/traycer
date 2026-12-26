@@ -208,6 +208,10 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
         !changes.some(({ kind, id }) => kind === "reply" && id === commentId),
     );
 
+  const returnedReply = changes.find(
+    (change) => change.kind === "reply" && change.returned,
+  );
+
   const isAuthor =
     currentUserId !== null && currentUserId === thread.data.createdByUserId;
   const canManageThread = isAuthor || canModerate;
@@ -433,6 +437,15 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                 submitLabel="Reply"
                 isPending={false}
                 submitBlocked={writesBlocked}
+                returned={
+                  returnedReply?.kind === "reply"
+                    ? {
+                        content: returnedReply.variables.content,
+                        onTaken: () =>
+                          discardPendingThreadChange(returnedReply),
+                      }
+                    : null
+                }
                 onSubmit={handleReplySubmit}
                 onCancel={null}
                 leadingActions={null}

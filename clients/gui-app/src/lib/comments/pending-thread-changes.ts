@@ -5,6 +5,8 @@ import type {
   ResolveCommentThreadVariables,
 } from "@/hooks/comments/use-comment-thread-mutations";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { commentOriginOf, commentOriginStands } from "./comment-write-origin";
 import {
   readPendingThreadChanges,
   usePendingThreadChangeStore,
@@ -15,6 +17,10 @@ import { LAST_LIST_REFRESH_AT_MS } from "./pending-comment-sender";
 
 type ThreadComment = CommentThreadWire["comments"][number];
 type PendingReply = Extract<PendingThreadChange, { kind: "reply" }>;
+
+/** The session `variables` was pressed in; bound at the first call. */
+const pressedIn = (variables: PendingThreadChange["variables"]) =>
+  commentOriginOf(variables, getOpenEpicRegistry().peek(variables.epicId));
 
 /** Sends a change's request. Rejects when it is refused or its answer is lost. */
 export type SaveThreadChange = (
@@ -200,12 +206,16 @@ function isPending({ id, variables }: PendingThreadChange): boolean {
 function setStatus(
   { id, variables }: PendingThreadChange,
   status: PendingThreadChangeStatus,
+  returned: boolean,
 ): void {
   const { epicId } = variables;
   usePendingThreadChangeStore.getState().replace(
     epicId,
     readPendingThreadChanges(epicId).map((change) => {
-      if (change.id === id) return { ...change, status };
+      if (change.id === id)
+        return change.kind === "reply"
+          ? { ...change, status, returned }
+          : { ...change, status };
       // A failed reply has no comment for the replies behind it to wait for.
       return status === "failed" && change.kind === "reply"
         ? { ...change, ahead: change.ahead.filter((ahead) => ahead !== id) }
@@ -235,12 +245,16 @@ function send(change: PendingThreadChange, save: SaveThreadChange): void {
       await save(change);
     } catch {
       // The mutation hook has told the person why. A resolve has no text to
-      // keep, so the thread just shows what the list says again.
-      if (change.kind === "resolve") discardPendingThreadChange(change);
-      else setStatus(change, "failed");
+      // keep, so the thread just shows what the list says again. An edit whose
+      // session has ended goes the same way, and a reply's text goes back to
+      // its box.
+      const ended = !commentOriginStands(pressedIn(change.variables));
+      if (change.kind === "resolve" || (ended && change.kind === "edit"))
+        discardPendingThreadChange(change);
+      else setStatus(change, "failed", ended);
       return;
     }
-    setStatus(change, "saved");
+    setStatus(change, "saved", false);
     // A list that never shows the change has one a later write replaced.
     window.setTimeout(
       () => discardPendingThreadChange(change),
@@ -267,6 +281,8 @@ function savePendingThreadChange(
   change: PendingThreadChange,
   save: SaveThreadChange,
 ): void {
+  // Bound here, at the press, and not when a queued send takes its turn.
+  pressedIn(change.variables);
   usePendingThreadChangeStore.getState().add(change);
   send(change, save);
 }
@@ -328,6 +344,7 @@ export function sendPendingReply(
         },
       },
       ...replyPlace(variables, listed),
+      returned: false,
     },
     save,
   );
