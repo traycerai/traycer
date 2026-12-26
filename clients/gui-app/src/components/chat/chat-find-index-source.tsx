@@ -7,8 +7,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 
 /**
  * The chat tile's find index query, mounted beside the transcript only on the
- * windowed line and only with a bound host - a tab's host, for life, like
- * every other RPC the tile makes.
+ * windowed line and only with a bound peer serving this view.
  *
  * A component rather than a hook in `ChatMessages` because resolving a host
  * client needs the host runtime, which a transcript rendered without a host
