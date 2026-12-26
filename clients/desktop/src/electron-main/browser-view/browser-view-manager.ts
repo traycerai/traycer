@@ -68,6 +68,7 @@ import type {
   BrowserViewPopupCreateWindowOptions,
   BrowserViewPopupWebContents,
   BrowserViewPopupWindow,
+  BrowserViewTypedAddressLogins,
   BrowserViewWebContents,
   BrowserViewWindow,
 } from "./browser-view-port";
@@ -402,6 +403,9 @@ export class BrowserViewManager {
   private readonly nativeTabTransferListeners = new Set<
     (transfer: BrowserViewNativeTabTransfer) => void
   >();
+  private readonly typedAddressLoginSources =
+    new Set<BrowserViewTypedAddressLogins>();
+  private readonly seedStorageState: BrowserViewManagerOptions["seedStorageState"];
   private readonly popups: BrowserViewPopups;
   private readonly debugSessions: BrowserViewDebugSessions;
   private readonly entryFactory: BrowserViewEntryFactory;
@@ -716,6 +720,7 @@ export class BrowserViewManager {
       },
       userActivation: this.userActivation,
     });
+    this.seedStorageState = options.seedStorageState;
     this.provisioning = new BrowserViewProvisioning({
       entries: this.entries,
       windows: this.windows,
@@ -751,7 +756,7 @@ export class BrowserViewManager {
       releaseIsolatedSessionStorage: (entry) => {
         this.releaseIsolatedSessionStorage(entry);
       },
-      navigate: (entry, url) => this.navigate(entry, url),
+      navigate: (entry, url) => this.navigate(entry, url, null),
       emitStatus: (entry) => {
         this.emitStatus(entry);
       },
@@ -1030,7 +1035,13 @@ export class BrowserViewManager {
         // refusal of the address.
         this.assertNavigable(entry, action.url);
         this.controlNavigates(entry, input.origin);
-        this.navigate(entry, action.url).catch(() => undefined);
+        this.navigate(
+          entry,
+          action.url,
+          input.origin === "tileChrome"
+            ? this.typedAddressLogins(entry, action.url)
+            : null,
+        ).catch(() => undefined);
         return true;
       case "reload":
         this.controlNavigates(entry, input.origin);
@@ -1725,7 +1736,48 @@ export class BrowserViewManager {
     );
   }
 
-  private async navigate(entry: BrowserViewEntry, url: string): Promise<void> {
+  /**
+   * The saved logins to wait for before `url` loads, asked of the stream
+   * holding the tab. Only for a site the tab is not on: a tab already there
+   * got them on its way in.
+   */
+  private typedAddressLogins(
+    entry: BrowserViewEntry,
+    url: string,
+  ): Promise<BrowserViewEnsureTab | null> | null {
+    const site = registrableDomainForUrl(url);
+    if (site === null || site === registrableDomainForUrl(entry.currentUrl)) {
+      return null;
+    }
+    const tab = nativeCapabilityOf(entry);
+    for (const source of this.typedAddressLoginSources) {
+      const logins = source(tab, url);
+      if (logins !== null) return logins;
+    }
+    return null;
+  }
+
+  /** Never rejects: a page without its login still loads. */
+  private async landLogins(
+    entry: BrowserViewEntry,
+    logins: Promise<BrowserViewEnsureTab | null>,
+  ): Promise<void> {
+    try {
+      const input = await logins;
+      if (input === null || !this.entries.isCurrent(entry)) return;
+      await this.seedStorageState(input, entry.webContents);
+    } catch (error) {
+      log.warn("[browser-view] a typed address loads without its saved login", {
+        error: describeLogError(error),
+      });
+    }
+  }
+
+  private async navigate(
+    entry: BrowserViewEntry,
+    url: string,
+    logins: Promise<BrowserViewEnsureTab | null> | null,
+  ): Promise<void> {
     this.assertNavigable(entry, url);
     this.annotations.end(entry, "navigation");
     entry.requestedUrl = url;
@@ -1735,6 +1787,20 @@ export class BrowserViewManager {
     entry.statusReason = null;
     entry.certificateError = null;
     this.emitStatus(entry);
+    if (logins !== null) {
+      await this.landLogins(entry, logins);
+      // Stopped, replaced by a newer address, or closed while it waited.
+      if (
+        !this.entries.isCurrent(entry) ||
+        entry.navigationAttempt !== attempt
+      ) {
+        return;
+      }
+      // The page still shown can have committed a navigation of its own.
+      entry.requestedUrl = url;
+      this.setStatus(entry, "loading", null);
+      this.userActivation.extend(entry);
+    }
     try {
       await entry.webContents.loadURL(url);
     } catch {
@@ -2152,6 +2218,14 @@ export class BrowserViewManager {
     this.nativeTabTransferListeners.add(listener);
     return () => {
       this.nativeTabTransferListeners.delete(listener);
+    };
+  }
+
+  /** Registers a stream that answers for the addresses typed in its tabs. */
+  onTypedAddress(source: BrowserViewTypedAddressLogins): () => void {
+    this.typedAddressLoginSources.add(source);
+    return () => {
+      this.typedAddressLoginSources.delete(source);
     };
   }
 

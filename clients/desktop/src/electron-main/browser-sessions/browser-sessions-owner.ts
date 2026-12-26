@@ -1468,6 +1468,8 @@ class BrowserSessionsStream {
       tabs: this.deps.tabs,
       connectionId: () => this.connectionId,
       sendsFingerPairs: () => this.client?.sendsFingerPairs() ?? false,
+      answersTypedAddresses: () =>
+        this.client?.supportsTypedAddressLogins() ?? false,
       forgetLedgerAcked: () =>
         this.connectionId === null
           ? 0
@@ -2466,6 +2468,7 @@ class BrowserSessionsStream {
     }
     switch (frame.kind) {
       case "createElectronTab":
+      case "electronTabSeedResult":
       case "electronTabAccepted":
       case "releaseElectronTab":
       case "cdpRequest":

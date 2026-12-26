@@ -90,6 +90,11 @@ export class BrowserViewUserActivation {
     this.activatedAt.set(entry, this.now());
   }
 
+  /** The person's activation still stands: it counts from now, not from its input. */
+  extend(entry: BrowserViewEntry): void {
+    if (this.activatedAt.has(entry)) this.activatedAt.set(entry, this.now());
+  }
+
   /**
    * Something other than the person acted on `entry`'s guest, or may have: a
    * dialog answer, a press not read as theirs, a control from outside the
