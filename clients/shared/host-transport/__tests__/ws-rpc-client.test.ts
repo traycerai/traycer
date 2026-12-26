@@ -56,15 +56,7 @@ import {
 } from "@traycer/protocol/auth/request-context";
 import { mockLocalHostEntry } from "../../host-client/mock/mock-host-directory";
 import { createAuthenticatedUserFixture } from "../../test-fixtures/authenticated-user";
-import type {
-  IWebSocketFactory,
-  WebSocketCloseEvent,
-  WebSocketErrorEvent,
-  WebSocketLike,
-  WebSocketMessageEvent,
-  WebSocketOpenEvent,
-} from "../ws-factory";
-import type { DialPriority } from "../dial-priority";
+import type { IWebSocketFactory } from "../ws-factory";
 import {
   HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
   WsRpcClient,
