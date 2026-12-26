@@ -377,12 +377,18 @@ for (const view of views)
   }
 
 for (const view of views) {
-  test(`tile send and running reply during reindex ${view}`, async ({
+  registerLiveTest(view, "reindex");
+  registerLiveTest(view, "suffix");
+}
+
+function registerLiveTest(view: View, mode: "reindex" | "suffix") {
+  test(`tile send and running reply during ${mode} ${view}`, async ({
     page,
     isMobile,
   }, info) => {
     test.setTimeout(95000);
-    await open(page, view, "");
+    const bridge = mode === "suffix";
+    await open(page, view, bridge ? "&suffix=1" : "");
     await page.evaluate(() => window.__resetTile.start());
     await finish(page, "burst");
     await ready(page, view);
@@ -408,8 +414,15 @@ for (const view of views) {
       page.locator(scroll).getByText("Reset check", { exact: true }),
     ).toBeInViewport();
     await interrupt(page, "accept");
+    const firstReply = page
+      .locator(scroll)
+      .getByText("Running start 1", { exact: true });
     await interrupt(page, "beginReply");
+    await expect(firstReply).toBeVisible();
+    await expect(firstReply).toBeInViewport();
     await interrupt(page, "providerKey");
+    await expect(firstReply).toBeVisible();
+    await expect(firstReply).toBeInViewport();
     await interrupt(page, "split");
     for (const part of [1, 2, 3]) {
       await page.evaluate((i) => window.__resetTile.delta(i), part);
@@ -420,8 +433,9 @@ for (const view of views) {
     await interrupt(page, "providerKey");
     const state = await page.evaluate(() => window.__resetTile.state());
     expect(state.index[0]).toBe(8);
-    expect(state.index[3]).toBe(false);
-    expect(state.through).toBe(1000);
+    expect(state.index[3]).toBe(bridge);
+    if (!bridge) expect(state.through).toBe(1000);
+    if (bridge) expect(state.log).not.toContain("resnapshot for suffix");
     expect(
       state.trace.some(
         (ids) =>

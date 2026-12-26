@@ -123,6 +123,7 @@ export function createResetHost(options: Options) {
   let rangesHeld = 0;
   let activeTurn: ChatActiveTurn | null = null;
   let waiting = false;
+  const suffixMode = new URLSearchParams(location.search).has("suffix");
   let pendingRecovery = false;
   const log: string[] = [];
   function answer(
@@ -171,12 +172,26 @@ export function createResetHost(options: Options) {
       });
     through = to;
   }
-  function snapshot(receiver: ChatStreamCallbacks | undefined) {
+  function snapshot(
+    receiver: ChatStreamCallbacks | undefined,
+    bridge: boolean,
+  ) {
     if (!receiver) {
       snapshotCount++;
       through = 0;
     }
     const start = rows.length - 4;
+    const fromOrdinal = bridge ? options.count : Math.max(0, start - 4);
+    const suffix = suffixMode
+      ? {
+          indexSuffix: {
+            base: bridge ? { epoch: epoch - 1, indexRevision: 0 } : null,
+            fromOrdinal,
+            entries: rows.slice(fromOrdinal),
+            indexRevision: 0,
+          },
+        }
+      : {};
     trace.push(rows.slice(-5).map((r) => r.rowId));
     const tail = sliceTranscriptRange(
       descriptors,
@@ -204,7 +219,8 @@ export function createResetHost(options: Options) {
               turnInProgress: !!activeTurn,
               transcriptEpoch: epoch,
               rowCount: rows.length,
-              indexRevision: null,
+              indexRevision: bridge ? 0 : null,
+              ...suffix,
               ...(focused
                 ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
                 : {}),
@@ -230,6 +246,10 @@ export function createResetHost(options: Options) {
           });
         },
       });
+    }
+    if (bridge) {
+      through = rows.length;
+      return;
     }
     if (!receiver) {
       chunk(0, Math.min(rows.length, 1000));
@@ -257,6 +277,12 @@ export function createResetHost(options: Options) {
     epoch++;
     gap = false;
     stream++;
+    if (suffixMode) {
+      waiting = false;
+      log.push("suffix " + String(epoch));
+      snapshot(undefined, true);
+      return;
+    }
     log.push("reset " + String(epoch));
     for (const callbacks of [...subscribers.keys()])
       callbacks.onIndexChanged({
@@ -304,7 +330,7 @@ export function createResetHost(options: Options) {
     window.setTimeout(() => {
       for (const callbacks of [...subscribers.keys()])
         callbacks.onConnectionStatus("open", null, null, null);
-      snapshot(undefined);
+      snapshot(undefined, false);
     }, 100);
   }
   function accept() {
@@ -531,7 +557,7 @@ export function createResetHost(options: Options) {
     start() {
       for (const callbacks of [...subscribers.keys()])
         callbacks.onConnectionStatus("open", null, null, null);
-      snapshot(undefined);
+      snapshot(undefined, false);
     },
     retains(rowId: string) {
       const ordinal = rows.findIndex((row) => row.rowId === rowId);
@@ -564,7 +590,7 @@ export function createResetHost(options: Options) {
         window.setTimeout(() => {
           if (!subscribers.has(cb)) return;
           cb.onConnectionStatus("open", null, null, null);
-          snapshot(cb);
+          snapshot(cb, false);
         }, 0);
     },
     detach(cb: ChatStreamCallbacks) {
@@ -582,6 +608,7 @@ export function createResetHost(options: Options) {
       } else window.setTimeout(() => answer(cb, request), 0);
     },
     resnapshot() {
+      if (suffixMode) log.push("resnapshot for suffix");
       if (gap) {
         if (pendingRecovery) return;
         pendingRecovery = true;
@@ -590,13 +617,13 @@ export function createResetHost(options: Options) {
           pendingRecovery = false;
           gap = false;
           stream++;
-          snapshot(undefined);
+          snapshot(undefined, false);
         }, 30);
         return;
       }
       if (!waiting) return;
       waiting = false;
-      window.setTimeout(() => snapshot(undefined), 150);
+      window.setTimeout(() => snapshot(undefined, false), 150);
     },
   };
 }
