@@ -98,15 +98,113 @@ function additions(base: string[], local: string[]): JoinStep[] {
   return first > 0 ? runs.slice(first) : runs;
 }
 
-const letters = (items: Unit[]) => items.map((item) => item.letter);
+const letters = (items: readonly Unit[]) => items.map((item) => item.letter);
+const graphemeSegmenter = new Intl.Segmenter(undefined, {
+  granularity: "grapheme",
+});
 
-function sameReplacement(shorter: Unit[], longer: Unit[]): boolean {
+function endsOnGraphemeBoundary(
+  shorter: readonly Unit[],
+  longer: readonly Unit[],
+  following: Unit | undefined,
+): boolean {
+  const targetOffset = shorter.reduce(
+    (sum, unit) => sum + unit.letter.length,
+    0,
+  );
+  const fullText =
+    longer.map((unit) => unit.letter).join("") + (following?.letter ?? "");
+  for (const segment of graphemeSegmenter.segment(fullText)) {
+    if (segment.index === targetOffset) return true;
+    if (segment.index > targetOffset) return false;
+  }
+  return targetOffset === fullText.length;
+}
+
+function unitAfterBoundary(
+  longer: readonly Unit[],
+  boundaryIndex: number,
+  following: Unit | undefined,
+): Unit | undefined {
+  let index = boundaryIndex + 1;
+  while (index < longer.length && /\p{M}/u.test(longer[index].letter)) index++;
+  return index < longer.length ? longer[index] : following;
+}
+
+function isWordEndUnit(unit: Unit, following: Unit | undefined): boolean {
+  if (unit.node.type === "hardBreak" || /\s/u.test(unit.letter)) return true;
+  if (!/\p{P}/u.test(unit.letter)) return false;
+  return following === undefined || !/[\p{L}\p{N}]/u.test(following.letter);
+}
+
+function sameReplacement(
+  shorter: readonly Unit[],
+  longer: readonly Unit[],
+  following: Unit | undefined,
+): boolean {
+  if (!shorter.every(({ letter }, index) => letter === longer[index].letter))
+    return false;
+  if (shorter.length === longer.length) return true;
   if (
-    shorter.length !== longer.length &&
-    (shorter.length === 0 || !/\s/u.test(longer[shorter.length].letter))
+    shorter.length === 0 ||
+    !endsOnGraphemeBoundary(shorter, longer, following)
   )
     return false;
-  return shorter.every(({ letter }, index) => letter === longer[index].letter);
+  if (
+    isWordEndUnit(
+      longer[shorter.length],
+      unitAfterBoundary(longer, shorter.length, following),
+    )
+  )
+    return true;
+  const previous = shorter[shorter.length - 1];
+  return previous.node.type === "hardBreak" || /\s/u.test(previous.letter);
+}
+
+interface InsertionSlide {
+  readonly before: readonly Unit[];
+  readonly start: number;
+  readonly baseFrom: number;
+  readonly baseTo: number;
+  readonly ours: readonly Unit[];
+  readonly mineFrom: number;
+  readonly mineTo: number;
+  readonly theirs: readonly Unit[];
+  readonly otherFrom: number;
+  readonly otherTo: number;
+}
+
+function canSlideInsertionLeft(slide: InsertionSlide, shift: number): boolean {
+  const mineFrom = slide.mineFrom - shift;
+  const mineTo = slide.mineTo - shift;
+  const otherFrom = slide.otherFrom - shift;
+  const otherTo = slide.otherTo - shift;
+  if (
+    mineFrom <= 0 ||
+    mineTo <= mineFrom ||
+    otherFrom <= 0 ||
+    otherTo <= otherFrom
+  )
+    return false;
+  const ch = slide.before[slide.baseFrom - shift - 1].letter;
+  return (
+    slide.ours[mineTo - 1].letter === ch &&
+    slide.theirs[otherTo - 1].letter === ch &&
+    slide.ours[mineFrom - 1].letter === ch &&
+    slide.theirs[otherFrom - 1].letter === ch
+  );
+}
+
+function insertionShift(slide: InsertionSlide): number {
+  if (slide.baseFrom !== slide.baseTo) return 0;
+  let shift = 0;
+  while (
+    slide.baseFrom - shift > slide.start &&
+    canSlideInsertionLeft(slide, shift)
+  ) {
+    shift++;
+  }
+  return shift;
 }
 
 // Two identical edits of a word count once, even when one writer has
@@ -125,14 +223,34 @@ function withSharedEdits(before: Unit[], ours: Unit[], theirs: Unit[]): Unit[] {
   for (const change of mine) {
     const other = peer.get(change.baseFrom);
     if (!other || other.baseTo !== change.baseTo) continue;
-    const local = ours.slice(change.from, change.to);
-    const saved = theirs.slice(other.from, other.to);
+    const shift = insertionShift({
+      before,
+      start,
+      baseFrom: change.baseFrom,
+      baseTo: change.baseTo,
+      ours,
+      mineFrom: change.from,
+      mineTo: change.to,
+      theirs,
+      otherFrom: other.from,
+      otherTo: other.to,
+    });
+    const baseFrom = change.baseFrom - shift;
+    const baseTo = change.baseTo - shift;
+    const local = ours.slice(change.from - shift, change.to - shift);
+    const saved = theirs.slice(other.from - shift, other.to - shift);
     const shorter = local.length < saved.length ? local : saved;
     const longer = shorter === local ? saved : local;
-    if (!sameReplacement(shorter, longer)) continue;
-    for (let i = start; i < change.baseFrom; i++) result.push(before[i]);
-    for (const part of shorter) result.push(part);
-    start = change.baseTo;
+    if (!sameReplacement(shorter, longer, before[baseTo])) continue;
+    for (let i = start; i < baseFrom; i++) result.push(before[i]);
+    const stripMarks = baseFrom === baseTo && local.length !== saved.length;
+    for (const part of shorter)
+      result.push(
+        stripMarks
+          ? { ...part, node: { ...part.node, marks: undefined } }
+          : part,
+      );
+    start = baseTo;
   }
   return result.concat(before.slice(start));
 }
