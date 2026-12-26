@@ -13,6 +13,7 @@ import {
 import { heldOrdinalLookup } from "@/stores/chats/transcript-list-rows";
 import {
   isOrdinalSeated,
+  MAX_HISTORY_READ_ROWS,
   transcriptHydrationGaps,
   type OrdinalRange,
   type TranscriptIndex,
@@ -40,6 +41,7 @@ export interface FirstScreenView {
 }
 
 interface FirstScreen {
+  readonly readAheadFrom?: number | undefined;
   readonly chatLoaded: boolean;
   readonly loaded: boolean;
   /** The rows to load, or two `null`s while the index does not name them. */
@@ -130,7 +132,14 @@ export function useFirstScreenLoaded(
     },
     sameFirstScreen,
   );
-  const { chatLoaded, loaded, fromOrdinal, toOrdinal, heldOrdinals } = screen;
+  const {
+    chatLoaded,
+    loaded,
+    fromOrdinal,
+    toOrdinal,
+    readAheadFrom,
+    heldOrdinals,
+  } = screen;
   if (waits && loaded && settled?.store !== store) setSettled({ store });
   const nowHeld = oldestHeldOf(store, opening, screen, held);
   if (!shallow(oldestHeld, nowHeld)) setOldestHeld(nowHeld);
@@ -139,9 +148,11 @@ export function useFirstScreenLoaded(
   // reports when it is drawn.
   useLayoutEffect(() => {
     if (loaded || fromOrdinal === null || toOrdinal === null) return;
-    store.getState().reportVisibleTranscriptRange({ fromOrdinal, toOrdinal });
+    store
+      .getState()
+      .reportVisibleTranscriptRange({ fromOrdinal, toOrdinal, readAheadFrom });
     return () => store.getState().reportVisibleTranscriptRange(null);
-  }, [fromOrdinal, loaded, store, toOrdinal]);
+  }, [fromOrdinal, loaded, readAheadFrom, store, toOrdinal]);
   useHeldRows(store, heldOrdinals);
   useEffect(() => {
     if (loaded || !chatLoaded) return;
@@ -230,6 +241,39 @@ function holdsDrawnScreen(
   return screen.rows.length > 0;
 }
 
+// The served end tells us how many rows are work between replies. Ask
+// for the missing replies in one bounded read at that density. This only
+// widens the request: the additional rows never gate the first paint.
+function openingReadStart(
+  window: TranscriptWindow,
+  opening: ViewOpening,
+  ordinals: readonly number[],
+  lastGap: number,
+): number | undefined {
+  const first = ordinals[0];
+  if (
+    lastGap < 0 ||
+    !window.focused ||
+    window.skeletonComplete ||
+    !opensAtTheNewest(opening)
+  )
+    return undefined;
+  const end = ordinals[lastGap] + 1;
+  const served = window.rowCount - end;
+  const visible = ordinals.length - lastGap - 1;
+  if (served <= visible || end <= window.skeletonStreamCoveredThrough)
+    return undefined;
+  const estimate = Math.ceil(((lastGap + 1) * served) / Math.max(1, visible));
+  const start = Math.min(
+    first,
+    Math.max(
+      window.skeletonStreamCoveredThrough,
+      end - Math.min(estimate, MAX_HISTORY_READ_ROWS),
+    ),
+  );
+  return start < first ? start : undefined;
+}
+
 function firstScreenOf(
   state: ChatSessionState,
   { index, opening }: FirstScreenView,
@@ -256,12 +300,14 @@ function firstScreenOf(
       ),
       last,
     });
+  const lastGap = ordinals.findLastIndex((ordinal) =>
+    lacksBody(transcript, ordinal),
+  );
   return {
     ...unknown,
-    loaded:
-      chatLoaded &&
-      ordinals.every((ordinal) => !lacksBody(transcript, ordinal)),
+    loaded: chatLoaded && lastGap < 0,
     fromOrdinal: ordinals[0],
+    readAheadFrom: openingReadStart(transcript, opening, ordinals, lastGap),
     toOrdinal: last + 1,
   };
 }

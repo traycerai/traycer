@@ -1,4 +1,4 @@
-import { retireDrawnRows } from "./drawn-screen";
+import { retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -208,6 +208,7 @@ import {
   classifyRewrittenRows,
   currentRangePart,
   EAGER_TAIL_ROW_COUNT,
+  MAX_HISTORY_READ_ROWS,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
   heldMessageCopy,
@@ -2879,7 +2880,7 @@ export interface ChatSessionState {
    * same range are absorbed here, and an identical planned request is not
    * re-sent while the one in flight is unanswered.
    */
-  reportVisibleTranscriptRange: (range: OrdinalRange | null) => void;
+  reportVisibleTranscriptRange: (range: ViewportRange | null) => void;
   /**
    * Asks once more for the rows this transcript waits for, its newest above
    * all, without waiting out the answer that is overdue. That one still counts
@@ -3524,10 +3525,14 @@ const VIEWPORT_READ_CONCURRENCY = 2;
 const VIEWPORT_SETTLE_MS = 100;
 const VIEWPORT_PRESSURE_SETTLE_MS = 750;
 
+interface ViewportRange extends OrdinalRange {
+  /** Speculative rows above the gap never count as visible for eviction or retries. */
+  readonly readAheadFrom?: number | undefined;
+}
+
 // Leave several scroll steps for the next range to arrive. The host also
 // bounds each response by bytes, independently of the number of rows.
 const MIN_MOVING_HISTORY_READ_ROWS = 50;
-const MAX_HISTORY_READ_ROWS = 80;
 const HISTORY_READ_STEPS = 5;
 const UPCOMING_READ_SUPPRESS_MS = 750;
 
@@ -8956,7 +8961,7 @@ function buildChatSessionStore(
      * not the connection), and the timeline re-reports on its next
      * viewability pass anyway.
      */
-    let visibleTranscriptRange: OrdinalRange | null = null;
+    let visibleTranscriptRange: ViewportRange | null = null;
     let suppressViewportReadAhead = false;
     let olderReadRows = 0;
     // Whether the page above the first view of a Focused index is still to be
@@ -9895,16 +9900,19 @@ function buildChatSessionStore(
     const botRunAbove = (
       transcript: TranscriptWindow,
       gap: OrdinalRange,
-      visible: OrdinalRange,
+      visible: ViewportRange,
     ): OrdinalRange | null => {
       if (
         transcript.skeletonComplete ||
         gap.fromOrdinal !== visible.fromOrdinal ||
-        gap.toOrdinal >= visible.toOrdinal
+        (visible.readAheadFrom === undefined &&
+          gap.toOrdinal >= visible.toOrdinal)
       )
         return null;
       const run = transcriptHydrationGaps(transcript, {
-        fromOrdinal: Math.max(0, gap.toOrdinal - EAGER_TAIL_ROW_COUNT),
+        fromOrdinal:
+          visible.readAheadFrom ??
+          Math.max(0, gap.toOrdinal - EAGER_TAIL_ROW_COUNT),
         toOrdinal: gap.toOrdinal,
       }).at(-1);
       return run !== undefined && run.fromOrdinal < gap.fromOrdinal
@@ -9927,7 +9935,8 @@ function buildChatSessionStore(
         visible === null ||
         planned === null ||
         required.includes(planned.fromOrdinal) ||
-        effectiveChatRole(state).kind !== "bot"
+        (visible.readAheadFrom === undefined &&
+          effectiveChatRole(state).kind !== "bot")
       )
         return planned;
       return (
@@ -12476,7 +12485,7 @@ function buildChatSessionStore(
     /** {@link ChatSessionState.reportVisibleTranscriptRange}'s implementation;
      *  hoisted beside the planner it drives rather than defined inline in the
      *  state object two thousand lines below. */
-    const applyVisibleTranscriptRange = (range: OrdinalRange | null): void => {
+    const applyVisibleTranscriptRange = (range: ViewportRange | null): void => {
       const unchanged =
         (range === null && visibleTranscriptRange === null) ||
         (range !== null &&
@@ -12726,6 +12735,8 @@ function buildChatSessionStore(
             ],
           };
         }
+        if (overBytes > 0)
+          releaseHiddenScreens(state.transcriptWindow.screenScope);
         const current = estimatedTranscriptWindowBytes(state.transcriptWindow);
         const { window, outcome } = evictChatWindowForAccountant(
           state.transcriptWindow,

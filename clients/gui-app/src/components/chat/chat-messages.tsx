@@ -1,4 +1,8 @@
-import { rememberDrawnScreen, screenFor } from "@/stores/chats/drawn-screen";
+import {
+  rememberDrawnScreen,
+  screenFor,
+  showDrawnScreen,
+} from "@/stores/chats/drawn-screen";
 import {
   heldPresentation,
   closedFoldEnd,
@@ -3795,6 +3799,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   );
   const screenOwner =
     transcriptWindow?.screenScope ?? onVisibleOrdinalRangeChange;
+  useLayoutEffect(() => {
+    if (visible) return showDrawnScreen(screenOwner, identity.tileInstanceId);
+  }, [visible, screenOwner, identity.tileInstanceId]);
   const [movedReader, setMovedReader] = useState<{
     token: object;
     key: string;
@@ -3982,9 +3989,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // by the browser's height cap, which a long chat's rows exceed. The mount
   // seats it around the restored row, or at the tail.
   const heightCapOverride = use(ElementHeightCapOverrideContext);
+  // A cold Focused end can have tens of thousands of unnamed slots.
+  // Let the existing sliding slice expose those as the reader moves,
+  // without measuring every slot before the first bubble can paint.
+  const [openingTail] = useState(
+    () =>
+      !!transcriptWindow?.focused &&
+      !transcriptWindow.skeletonComplete &&
+      restoredTabState.mode !== "free-scrolling" &&
+      !opensOnFold,
+  );
   const [rowSlice, setRowSlice] = useState<TranscriptRowSlice>(() => {
+    const cap = heightCapOverride ?? elementHeightCap();
     const budget = transcriptRowSliceBudget(
-      heightCapOverride ?? elementHeightCap(),
+      openingTail ? Math.min(cap, 128 * 1024) : cap,
     );
     if (budget === null) return WHOLE_TRANSCRIPT_SLICE;
     const heightOf = (index: number): number =>
@@ -9964,6 +9982,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           nextStepActions={nextStepActions}
           listRef={chatTimelineRef}
           onScroll={handleScroll}
+          openingTail={openingTail}
           initialScrollAtEnd={initialScrollAtEnd}
           initialParkAtEnd={initialParkAtEnd}
           initialScrollIndex={initialScrollIndexAnchor}

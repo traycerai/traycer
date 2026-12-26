@@ -250,6 +250,7 @@ export interface ChatTimelineProps {
    * restore.
    */
   readonly initialScrollAtEnd?: boolean;
+  readonly openingTail?: boolean;
   /**
    * The initial mount parks at the tail with the reader NOT following: a saved
    * reading position has no row to land on yet, and the restore waiting for it
@@ -365,6 +366,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   onScroll,
   className,
   initialScrollAtEnd = true,
+  openingTail,
   initialParkAtEnd = false,
   initialScrollIndex = null,
   contentInsetEndAdjustment = 0,
@@ -395,6 +397,15 @@ export const ChatTimeline = memo(function ChatTimeline({
   oldHistory,
   ...rest
 }: ChatTimelineProps) {
+  // Render only the viewport until the first end position has painted.
+  const [visibleOnly, setVisibleOnly] = useState(openingTail);
+  useLayoutEffect(() => {
+    if (!visibleOnly) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setVisibleOnly(false));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [visibleOnly]);
   const [mount] = useState(() => ({}));
   const rows = useMemo(() => {
     const previous =
@@ -949,6 +960,7 @@ export const ChatTimeline = memo(function ChatTimeline({
             renderItem={renderItem}
             extraData={extraData}
             estimatedItemSize={90}
+            drawDistance={visibleOnly ? 0 : undefined}
             alwaysRender={alwaysRender}
             // Keep LegendList's proximity threshold explicit for onEndReached and
             // presentation consumers. Follow ownership deliberately reads only

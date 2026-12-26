@@ -36,6 +36,31 @@ export interface DrawnScreen {
 const screens = new WeakMap<object, Map<string, DrawnScreen>>();
 const owners = new Map<string, WeakRef<object>>();
 
+// A warm tab can lend its last screen to a remount. When the memory
+// accountant asks for space only readers still on screen can pin it.
+const readers = new WeakMap<object, Map<string, number>>();
+
+export function showDrawnScreen(owner: object, key: string): () => void {
+  const active = readers.get(owner) ?? new Map<string, number>();
+  active.set(key, (active.get(key) ?? 0) + 1);
+  readers.set(owner, active);
+  return () => {
+    const remaining = (active.get(key) ?? 1) - 1;
+    if (remaining > 0) active.set(key, remaining);
+    else active.delete(key);
+  };
+}
+
+export function releaseHiddenScreens(owner: object | undefined): void {
+  if (!owner) return;
+  const saved = screens.get(owner);
+  if (!saved) return;
+  const active = readers.get(owner);
+  for (const key of saved.keys()) {
+    if (!active?.has(key)) forgetDrawnScreens([key]);
+  }
+}
+
 export function forgetDrawnScreens(keys: readonly string[]): void {
   for (const key of keys) {
     const owner = owners.get(key)?.deref();

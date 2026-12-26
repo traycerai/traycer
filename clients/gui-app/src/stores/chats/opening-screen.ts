@@ -93,6 +93,17 @@ function omittedBeforeIndex(
   return omitted;
 }
 
+// Skeleton chunks replace the index without replacing the served records.
+// Cache only against those exact records and exchange peers. Neither a
+// fresh ledger nor a changed set of peers can inherit an omission.
+const beforeIndex = new WeakMap<
+  TranscriptWindow["records"],
+  WeakMap<
+    HydratedSpan,
+    { peers: ExchangePeerIds; omitted: ReadonlySet<string> }
+  >
+>();
+
 function pendingClassifications({
   window,
   index,
@@ -105,15 +116,25 @@ function pendingClassifications({
     opening.oldHistory?.state === "unfolded"
   )
     return null;
-  const classified = new Map<HydratedSpan, ReadonlySet<string>>();
+  let classified = beforeIndex.get(window.records);
+  if (!classified) {
+    classified = new WeakMap();
+    beforeIndex.set(window.records, classified);
+  }
   return (at: number) => {
     const span = window.spans.find(
       (s) => s.fromOrdinal <= at && at < s.fromOrdinal + s.rowIds.length,
     );
     if (!span) return false;
-    const omitted = classified.get(span) ?? omittedBeforeIndex(window, span);
-    classified.set(span, omitted);
-    return omitted.has(span.rowIds[at - span.fromOrdinal]);
+    let entry = classified.get(span);
+    if (entry?.peers !== window.exchangePeers) {
+      entry = {
+        peers: window.exchangePeers,
+        omitted: omittedBeforeIndex(window, span),
+      };
+      classified.set(span, entry);
+    }
+    return entry.omitted.has(span.rowIds[at - span.fromOrdinal]);
   };
 }
 

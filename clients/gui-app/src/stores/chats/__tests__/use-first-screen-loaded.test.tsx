@@ -32,6 +32,7 @@ import {
   answerLastAsk,
   askAt,
   chatOf,
+  chatWithLongTexts,
   deliver,
   snapshotOf,
   weighing,
@@ -131,43 +132,78 @@ function askedOrdinals(stream: FakeStream): readonly number[] {
 }
 
 describe("useFirstScreenLoaded", () => {
-  it("does not count a snapshot of silent work as a screen before its index arrives", () => {
-    const template = oldTurnOf(hostTranscript("none", 100));
-    if (template.role !== "assistant")
-      throw new Error("Expected assistant fixture");
-    const harness = createHarness("focused", true);
-    harnesses.push(harness);
-    const stream = streamAt(harness.session, 0);
-    const tailMessages = Array.from({ length: 20 }, (_, at) => ({
-      ...template,
-      messageId: "work-" + at,
-      turnId: "turn-" + at,
-      startedAt: 100 + at,
-      timestamp: 101 + at,
-      blocks: [
-        {
-          type: "text" as const,
-          blockId: "step-" + at,
-          text: "internal",
-          status: "completed" as const,
-          timestamp: 101 + at,
-          providerNotice: null,
-        },
-      ],
-    }));
-    const frame = snapshot({ rowCount: 60, tailFromOrdinal: 40, tailMessages });
-    const tail = {
-      ...frame.snapshot.tail,
-      rowIds: tailMessages.map((m) => "assistant:" + m.turnId),
-    };
-    answer(
-      stream,
-      inIndex("focused", { ...frame, snapshot: { ...frame.snapshot, tail } }),
-    );
-    const { result } = draw(harness, AT_THE_NEWEST);
-    expect(result.current).toBe(false);
-    expect(askedOrdinals(stream)).toContain(39);
-  });
+  it.each([false, true])(
+    "reads above silent work before the first chunk and protects only the screen (heavy prefix %s)",
+    (heavy) => {
+      vi.stubGlobal("innerHeight", 844);
+      const template = oldTurnOf(hostTranscript("none", 100));
+      if (template.role !== "assistant")
+        throw new Error("Expected assistant fixture");
+      const harness = createHarness("focused", true);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      const tailMessages = Array.from({ length: 20 }, (_, at) => ({
+        ...template,
+        messageId: "work-" + at,
+        turnId: "turn-" + at,
+        startedAt: 100 + at,
+        timestamp: 101 + at,
+        blocks: [
+          {
+            type: "text" as const,
+            blockId: "step-" + at,
+            text: "internal",
+            status: "completed" as const,
+            timestamp: 101 + at,
+            providerNotice: null,
+          },
+        ],
+      }));
+      const frame = snapshot({
+        rowCount: 200,
+        tailFromOrdinal: 180,
+        tailMessages,
+      });
+      const tail = {
+        ...frame.snapshot.tail,
+        rowIds: tailMessages.map((m) => "assistant:" + m.turnId),
+      };
+      answer(
+        stream,
+        inIndex("focused", { ...frame, snapshot: { ...frame.snapshot, tail } }),
+      );
+      const { result } = draw(harness, AT_THE_NEWEST);
+      expect(result.current).toBe(false);
+      expect(stream.ranges).toHaveLength(1);
+      expect(stream.ranges[0]).toMatchObject({
+        fromOrdinal: 100,
+        toOrdinal: 179,
+      });
+      const earlier = heavy
+        ? chatWithLongTexts(180, (at) =>
+            at >= 100 && at < 160 ? 200 * 1024 : 20,
+          )
+        : chatOf(180, () => false);
+      act(() => answerLastAsk(stream, earlier));
+      if (heavy) {
+        expect(result.current).toBe(false);
+        expect(stream.ranges[1]).toMatchObject({
+          fromOrdinal: 160,
+          toOrdinal: 179,
+        });
+        expect(
+          harness.handle.store.getState().transcriptWindow.hydratedBytes,
+        ).toBeLessThan(8 * 1024 * 1024);
+        act(() => answerLastAsk(stream, earlier));
+      }
+      expect(stream.ranges).toHaveLength(heavy ? 2 : 1);
+      expect(result.current).toBe(true);
+      expect(
+        harness.handle.store.getState().transcriptWindow.skeletonComplete,
+      ).toBe(false);
+    },
+  );
+
   it("withholds a Detailed mount with only its newest reply until the screen is drawn", () => {
     const chat = chatOf(60, () => false);
     const { harness, stream } = opened("detailed", chat, 59);

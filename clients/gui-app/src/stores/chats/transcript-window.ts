@@ -722,6 +722,7 @@ export const SPAN_MERGE_MAX_BYTES = 1024 * 1024;
  * rather than render an empty chat that has rows in it.
  */
 export const EAGER_TAIL_ROW_COUNT = 20;
+export const MAX_HISTORY_READ_ROWS = 80;
 
 /**
  * How many row-less live events the window keeps.

@@ -152,16 +152,28 @@ function confirmedDemand(
 function stillDrawn(
   screen: DrawnScreen,
   rows: readonly TranscriptListRow[],
+  invalidated: boolean,
 ): boolean {
   let previous = 0;
   for (const row of rows) {
-    const held = screen.rows[previous];
-    if (row.kind !== "hydrated" || row.key !== held.key) continue;
+    // A steer can split the running reply after the last saved bubble.
+    // Matching the saved rows must not expose a hole inside the live turn.
+    if (
+      previous > 0 &&
+      invalidated &&
+      screen.atEnd &&
+      row.kind === "placeholder" &&
+      !row.unavailable
+    )
+      return false;
+    const held = screen.rows.at(previous);
+    if (!held || row.kind !== "hydrated" || row.key !== held.key) continue;
     if (row.model !== held.model && row.model.content !== held.model.content)
       return false;
-    if (++previous === screen.rows.length) return true;
+    previous++;
+    if (previous === screen.rows.length && !screen.atEnd) return true;
   }
-  return false;
+  return previous === screen.rows.length;
 }
 
 /** The held picture never supplies a reader, action or hydration ordinal. */
@@ -188,7 +200,7 @@ export function heldPresentation({
   const complete = window.skeletonComplete && !window.invalidated;
   if (complete && sameStream(screen, window)) return null;
   if (
-    stillDrawn(screen, rows) &&
+    stillDrawn(screen, rows, window.invalidated) &&
     (!complete ||
       screen.seats.every(
         (seat) => window.skeleton[seat.ordinal]?.rowId === seat.id,

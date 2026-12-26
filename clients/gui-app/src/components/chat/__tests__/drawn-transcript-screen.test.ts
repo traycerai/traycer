@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   retireDrawnRows,
+  showDrawnScreen,
+  releaseHiddenScreens,
+  screenFor,
   forgetDrawnScreens,
   rememberDrawnScreen,
 } from "@/stores/chats/drawn-screen";
@@ -51,6 +54,32 @@ const gaps = transcriptListRows({
 });
 
 describe("the screen held during a replacement", () => {
+  it("reclaims a warm screen under pressure only after its last reader leaves", () => {
+    const owner = {};
+    const other = { ...identity, tileInstanceId: "other" };
+    for (const tile of [identity, other]) {
+      rememberDrawnScreen({
+        owner,
+        identity: tile,
+        rows: screen,
+        first: 0,
+        last: 3,
+        epoch: 1,
+        atEnd: true,
+      });
+    }
+    const leave = showDrawnScreen(owner, identity.tileInstanceId);
+    const leaveAgain = showDrawnScreen(owner, identity.tileInstanceId);
+    leave();
+    releaseHiddenScreens(owner);
+    expect(screenFor(owner, identity)?.rows).toHaveLength(4);
+    expect(screenFor(owner, other)).toBeUndefined();
+    leaveAgain();
+    expect(screenFor(owner, identity)?.rows).toHaveLength(4);
+    releaseHiddenScreens(owner);
+    expect(screenFor(owner, identity)).toBeUndefined();
+  });
+
   it("draws current text once at the moved reader's position, including a send still without an ordinal", () => {
     const owner = {};
     rememberDrawnScreen({
@@ -91,6 +120,28 @@ describe("the screen held during a replacement", () => {
       }),
     ).toBeNull();
   });
+  it("keeps a live turn when the unindexed tail splits after the saved bubbles", () => {
+    const owner = {};
+    rememberDrawnScreen({
+      owner,
+      identity,
+      rows: screen,
+      first: 0,
+      last: 3,
+      epoch: 1,
+      atEnd: true,
+    });
+    const live = { ...model("new"), runState: "running" as const };
+    const held = heldPresentation({
+      owner,
+      identity,
+      window: { ...rebuilding, invalidated: true },
+      rows: [...screen, ...gaps.slice(-1)],
+      rendered: [...rendered, live],
+    });
+    expect(held?.rows.map((row) => row.key)).toEqual([...ids, "new"]);
+  });
+
   it("swaps insertions in order after the inserted body is ready", () => {
     const owner = {};
     rememberDrawnScreen({
