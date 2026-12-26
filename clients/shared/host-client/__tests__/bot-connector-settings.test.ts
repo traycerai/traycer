@@ -2009,6 +2009,84 @@ describe("botConnectorSettingsViaHttp a bot's own Slack app", () => {
   });
 });
 
+describe("botConnectorSettingsViaHttp a bot in Jira", () => {
+  const INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
+  const SITE_URL = "https://acme.atlassian.net";
+  const jiraApp = { state: "creating", installKey: INSTALL_KEY } as const;
+  const list = { available: true, bots: [] };
+  const get: BotConnectorSettingsRequest = { op: "jira-app.get", bot: BOT };
+
+  const connect: BotConnectorSettingsRequest = {
+    op: "jira-app.connect",
+    bot: BOT,
+  };
+  const confirm: BotConnectorSettingsRequest = {
+    op: "jira-app.confirm",
+    write: { ...BOT, installKey: INSTALL_KEY, siteUrl: SITE_URL },
+  };
+  const disconnect: BotConnectorSettingsRequest = {
+    op: "jira-app.disconnect",
+    write: { ...BOT, installKey: INSTALL_KEY },
+  };
+
+  it.each([
+    ["reads", get, "GET", "channels/jira-app", BOT_QUERY, null],
+    ["connects", connect, "POST", "channels/jira-app/connect", {}, BOT],
+    [
+      "confirms the site of",
+      confirm,
+      "POST",
+      "channels/jira-app/confirm",
+      {},
+      { ...BOT, installKey: INSTALL_KEY, siteUrl: SITE_URL },
+    ],
+    [
+      "disconnects",
+      disconnect,
+      "POST",
+      "channels/jira-app/disconnect",
+      {},
+      { ...BOT, installKey: INSTALL_KEY },
+    ],
+  ])("%s it", async (_name, request, method, path, query, body) => {
+    const { transport, sent } = transportAnswering(json(200, { jiraApp }));
+
+    expect(await call(transport, request)).toEqual({
+      kind: "ok",
+      answer: { op: request.op, jiraApp },
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.request.method).toBe(method);
+    expect(sent[0]?.url.pathname).toBe(`/api/connector-bindings/${path}`);
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(query);
+    expect(sent[0]?.request.body).toEqual(body);
+  });
+
+  it("lists an environment's bots", async () => {
+    const { transport, sent } = transportAnswering(json(200, list));
+
+    expect(
+      await call(transport, { op: "jira-apps.list", environmentId: "env-a" }),
+    ).toEqual({ kind: "ok", answer: { op: "jira-apps.list", ...list } });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/jira-apps");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+      environmentId: "env-a",
+    });
+    expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("reads a server without the route as a bot that cannot be in Jira", async () => {
+    const { transport } = transportAnswering(json(404, { code: "ANY" }));
+
+    expect(await call(transport, get)).toEqual({
+      kind: "ok",
+      answer: { op: "jira-app.get", jiraApp: { state: "unavailable" } },
+    });
+  });
+});
+
 describe("botConnectorSettingsViaHttp a bot's own Teams app", () => {
   const INSTALL_KEY = "55555555-5555-4555-8555-555555555555";
   const TEAM_ID = "66666666-6666-4666-8666-666666666660";
