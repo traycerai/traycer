@@ -671,7 +671,6 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
           {...shared}
           view={{ ...view, mode: "office" }}
           officeView={OFFICE_VIEWS[officeView]}
-          shownSince={projection.shownSince}
           ready
           onRegisterFlush={() => undefined}
           viewPicker={null}

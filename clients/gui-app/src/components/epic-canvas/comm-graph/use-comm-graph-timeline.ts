@@ -28,15 +28,12 @@
 import { useEffect, useMemo, useState } from "react";
 import type { CommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { useStableItems } from "@/hooks/ui/use-stable-items";
-import type {
-  CommGraphEvent,
-  CommGraphSortKey,
-} from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import {
   commGraphNamedAgentIds,
   commGraphPictureBounds,
-  commGraphShownSince,
+  commGraphShownAgentIds,
 } from "@/lib/comm-graph/comm-graph-picture";
 import {
   commGraphCreationCursorByAgentId,
@@ -81,8 +78,7 @@ export interface CommGraphTimelineProjection {
    * workers `placedEvents` names. One can have it before it is shown.
    */
   readonly placedAgents: ReadonlyArray<CommGraphAgentNode>;
-  /** The ones of `placedAgents` that are shown, each with since when. */
-  readonly shownSince: ReadonlyMap<string, CommGraphSortKey>;
+  /** The ones of `placedAgents` that are shown. */
   readonly visibleAgentIds: ReadonlySet<string>;
   /** Drives playback-only canvas behavior; live and paused are both false. */
   readonly playing: boolean;
@@ -164,9 +160,9 @@ export function useCommGraphTimelineProjection(
     () => commGraphCreationCursorByAgentId(events),
     [events],
   );
-  const shownSince = useMemo(
+  const visibleAgentIds = useMemo(
     () =>
-      commGraphShownSince({
+      commGraphShownAgentIds({
         agents: placedAgents,
         workerIds,
         drawn: drawnEvents,
@@ -174,10 +170,6 @@ export function useCommGraphTimelineProjection(
         creationCursorByAgentId,
       }),
     [creationCursorByAgentId, drawnEvents, placedAgents, position, workerIds],
-  );
-  const visibleAgentIds = useMemo(
-    () => new Set(shownSince.keys()),
-    [shownSince],
   );
 
   // WHAT arrived is decided by the subscription layer (it owns the per-host
@@ -233,7 +225,6 @@ export function useCommGraphTimelineProjection(
     drawnEvents,
     placedEvents,
     placedAgents,
-    shownSince,
     visibleAgentIds,
     playing,
     pulse,

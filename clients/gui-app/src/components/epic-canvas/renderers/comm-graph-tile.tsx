@@ -604,7 +604,6 @@ export function CommGraphTile(props: CommGraphTileProps) {
             {...canvasProps}
             onCameraChange={handleOfficeCameraChange}
             officeView={OFFICE_VIEWS[resolvedViewId]}
-            shownSince={projection.shownSince}
             ready={drawReady}
             onRegisterFlush={registerOfficeFlush}
             viewPicker={

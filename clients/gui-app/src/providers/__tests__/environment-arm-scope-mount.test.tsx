@@ -237,6 +237,13 @@ function cursor(): CommGraphTimeCursor | null {
   return readCommGraphTimelineEpicState(EPIC).cursor;
 }
 
+/** One tick of playback at its first speed, on fake timers. */
+function passTick(): void {
+  act(() => {
+    vi.advanceTimersByTime(commGraphPlaybackPace(1).tickMs + 1);
+  });
+}
+
 /** The app at the team's message, everything in. */
 async function holdOnTeamRow(mountFirst: boolean) {
   const client = new PoolArmClient();
@@ -335,12 +342,6 @@ describe("a position held on a team environment's message", () => {
         bringTeamRows(client, [held, later]);
         // Fake from here on: `waitFor` above needs the real ones.
         vi.useFakeTimers();
-        const tickMs = commGraphPlaybackPace(1).tickMs;
-        const passTick = () => {
-          act(() => {
-            vi.advanceTimersByTime(tickMs + 1);
-          });
-        };
         const visited: Array<string | null> = [];
         const unsubscribe = useCommGraphTimelineStore.subscribe(() => {
           const now = cursor()?.eventId ?? null;
@@ -479,6 +480,54 @@ describe("a position held on a team environment's message", () => {
 
     expect(app.pending).toBe(false);
   });
+
+  it.each([
+    {
+      known: "a personal environment alone",
+      teams: [TEAM],
+      environments: [
+        {
+          environmentId: "mine",
+          ownerKind: "user" as const,
+          ownerId: "user-1",
+        },
+      ],
+    },
+    { known: "no environment at all", teams: [TEAM], environments: [] },
+    {
+      known: "no team, and no list read",
+      teams: [],
+      environments: undefined,
+    },
+  ])(
+    "plays off the end to live, with no connection and $known",
+    async ({ teams, environments }) => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "user-1", userName: "U", email: "u@example.com" },
+          { userId: "user-1", username: "U" },
+          teams,
+        );
+      change({
+        environments: environments === undefined ? undefined : { environments },
+      });
+      openApp(true);
+      await catchUpCloud();
+      // Fake from here on: `waitFor` above needs the real ones.
+      vi.useFakeTimers();
+      act(() => {
+        const store = useCommGraphTimelineStore.getState();
+        store.setCursor(EPIC, cursorOn(CLOUD_ROW));
+        store.setPlaying(EPIC, true);
+      });
+
+      passTick();
+
+      expect(cursor()).toBeNull();
+      expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(false);
+    },
+  );
 
   it.each([
     { outcome: "delivers", end: bringTeamRow },

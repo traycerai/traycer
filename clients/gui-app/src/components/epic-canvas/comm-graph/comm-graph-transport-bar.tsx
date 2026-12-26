@@ -98,7 +98,7 @@ export interface CommGraphTransportBarProps {
    * would shrink the track every time the user scrubbed back.
    */
   readonly events: ReadonlyArray<CommGraphEvent>;
-  /** No row is on its way that is not among `events` yet. */
+  /** `events` run to the end of the history, as it was last read. */
   readonly isWhole: boolean;
 }
 

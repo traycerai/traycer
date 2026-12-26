@@ -85,7 +85,7 @@ export interface CommGraphTransport {
   readonly stepBackward: () => void;
 }
 
-/** `isWhole`: no row is on its way that is not among `events` yet. */
+/** `isWhole`: `events` run to the end of the history, as it was last read. */
 export function useCommGraphTransport(
   epicId: string,
   events: ReadonlyArray<CommGraphEvent>,
@@ -132,8 +132,8 @@ export function useCommGraphTransport(
       let landed = readCommGraphTimelineEpicState(epicId).cursor;
       for (let row = 0; row < pace.rowsPerTick; row += 1) {
         const next = nextCommGraphTimelineEvent(eventsRef.current, landed);
-        // The rows here end, but more are on their way.
-        if (next === null && !isWholeRef.current) break;
+        // The rows here end, but more are on their way. Live is the end anyhow.
+        if (next === null && landed !== null && !isWholeRef.current) break;
         if (next === null) {
           // Caught up: playback re-attaches to live rather than parking on the
           // last row, so the graph keeps evolving instead of freezing one event

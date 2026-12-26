@@ -34,7 +34,6 @@
  * because the regression is in the scene's floor query meeting a shape or a
  * repeat count a hand-built layout literal cannot reproduce.
  */
-import { shownFromTheStart } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
@@ -90,8 +89,7 @@ function sceneInputFor(
     pulse: null,
     pulseKey: null,
     stepMs: 0,
-    position: null,
-    shownSince: shownFromTheStart(agents.map((agent) => agent.id)),
+    cursorMs: null,
     clockMs: 0,
     playing: false,
     reducedMotion: true,

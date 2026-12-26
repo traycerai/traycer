@@ -61,6 +61,8 @@ interface Slot {
   readonly col: number;
   readonly room: string | null;
   readonly manager: boolean;
+  /** Set aside for the next of its room; absent means it is not. */
+  readonly isTeamSpare?: boolean;
 }
 interface Storey {
   readonly id: number;
@@ -92,6 +94,13 @@ class ObliquePacking {
   readonly storeys: Storey[];
   readonly assignment: Map<string, string>;
   readonly cubby: Map<string, boolean>;
+  /**
+   * The desk each agent last gave up, for the quiet stack or by leaving, and
+   * the cubby. Both are anybody's meanwhile, and theirs again on coming back if
+   * nobody has them.
+   */
+  readonly deskBefore: Map<string, string>;
+  readonly cubbyBefore: Map<string, string>;
   shift: number;
   /**
    * Which seat speaks for each storey's empty desks, built on first ask.
@@ -110,6 +119,8 @@ class ObliquePacking {
     this.storeys = [];
     this.assignment = new Map();
     this.cubby = new Map();
+    this.deskBefore = new Map();
+    this.cubbyBefore = new Map();
     this.shift = 0;
     this.reserveLabels = null;
   }
@@ -357,11 +368,12 @@ function addQuietAgent(
   packing: ObliquePacking,
   buildingIndex: number,
   agentId: string,
-  freeCubbies: string[],
+  freeCubbies: Set<string>,
 ): void {
-  const freed = freeCubbies.shift();
-  if (freed !== undefined) {
-    packing.assignment.set(agentId, freed);
+  const freed = freeCubbies.values().next();
+  if (freed.done !== true) {
+    freeCubbies.delete(freed.value);
+    packing.assignment.set(agentId, freed.value);
     return;
   }
   const building = packing.buildings[buildingIndex];
@@ -430,7 +442,7 @@ function addBuilding(
     rooms: [],
   });
   fillInitialStoreys(packing, buildingIndex, { host, bins, levels, topOffset });
-  for (const id of quiet) addQuietAgent(packing, buildingIndex, id, []);
+  for (const id of quiet) addQuietAgent(packing, buildingIndex, id, new Set());
   const quietSet = new Set(quiet);
   for (const member of input.partition.members.values()) {
     if (member.hostId !== host.hostId) continue;
@@ -493,6 +505,8 @@ function copyPacking(previous: ObliquePacking): ObliquePacking {
   );
   for (const [id, seat] of previous.assignment) next.assignment.set(id, seat);
   for (const [id, cubby] of previous.cubby) next.cubby.set(id, cubby);
+  for (const [id, seat] of previous.deskBefore) next.deskBefore.set(id, seat);
+  for (const [id, seat] of previous.cubbyBefore) next.cubbyBefore.set(id, seat);
   return next;
 }
 function growLive(packing: ObliquePacking): void {
@@ -515,6 +529,16 @@ interface ArrivalSeat {
   readonly slotIndex: number;
   readonly slot: Slot;
   taken: boolean;
+}
+
+/** Whether `next` is the desk after `seat` on one storey. */
+function isNextTo(seat: ArrivalSeat, next: ArrivalSeat): boolean {
+  return seat.storey === next.storey && seat.slotIndex + 1 === next.slotIndex;
+}
+
+/** Whether a desk is free and in no room. */
+function isPlainSeat(seat: ArrivalSeat): boolean {
+  return !seat.taken && seat.storey.slots[seat.slotIndex].room === null;
 }
 
 /** Queues retain packing order; removing a seat from another queue is lazy. */
@@ -578,6 +602,40 @@ class ArrivalSeats {
   }
 
   /**
+   * Gives those whose old desk is still free that desk again, and one room to
+   * those of them who sat side by side. Answers who is left standing.
+   */
+  seatBack(agentIds: ReadonlyArray<string>): ReadonlyArray<string> {
+    const opened: { readonly room: Room; last: ArrivalSeat }[] = [];
+    const standing = agentIds.filter((agentId) => {
+      const seat = this.freeDeskBefore(agentId);
+      if (seat === undefined) return true;
+      this.sit(agentId, seat);
+      if (seat.slot.room !== null) return false;
+      const beside = opened.at(-1);
+      if (beside !== undefined && isNextTo(beside.last, seat)) {
+        this.putIn(beside.room, seat);
+        beside.last = seat;
+        return false;
+      }
+      const room = this.addRoom(seat, agentId);
+      this.putIn(room, seat);
+      opened.push({ room, last: seat });
+      return false;
+    });
+    if (roomReserve(this.packing.mode) === 0) return standing;
+    for (const { room, last } of opened) {
+      const next = last.storey.slots.at(last.slotIndex + 1);
+      const seat = next === undefined ? undefined : this.bySlotId.get(next.id);
+      if (room.group === null || seat === undefined || !isPlainSeat(seat)) {
+        continue;
+      }
+      this.setAside(room, seat);
+    }
+    return standing;
+  }
+
+  /**
    * Seats members of one team that arrive together: in the desks their team's
    * rooms have free, then in a room of their own, then wherever there is one.
    */
@@ -602,8 +660,19 @@ class ArrivalSeats {
     this.sit(agentId, seat);
     if (seat.slot.room !== null) return;
     // This new room contains only the seat just taken, so no free queue gains it.
-    const room = this.addRoom(seat, agentId);
-    seat.storey.slots[seat.slotIndex] = { ...seat.slot, room: room.id };
+    this.putIn(this.addRoom(seat, agentId), seat);
+  }
+
+  /** The desk this agent gave up, while it is free and in nobody else's room. */
+  private freeDeskBefore(agentId: string): ArrivalSeat | undefined {
+    const slotId = this.packing.deskBefore.get(agentId);
+    const seat = slotId === undefined ? undefined : this.bySlotId.get(slotId);
+    if (seat === undefined || seat.taken) return undefined;
+    const { room } = seat.slot;
+    const group = officeGroupOf(this.partition, agentId);
+    return room === null || this.groupByRoom.get(room) === group
+      ? seat
+      : undefined;
   }
 
   /** The next free desk in a room of the agent's own group. */
@@ -634,22 +703,31 @@ class ArrivalSeats {
     this.freeCount -= 1;
   }
 
+  private putIn(room: Room, seat: ArrivalSeat): void {
+    seat.storey.slots[seat.slotIndex] = { ...seat.slot, room: room.id };
+  }
+
+  /** Keeps a free desk for the next of a room, and no longer for anybody. */
+  private setAside(room: Room, seat: ArrivalSeat): void {
+    const slot = { ...seat.slot, room: room.id, isTeamSpare: true };
+    seat.storey.slots[seat.slotIndex] = slot;
+    this.take(seat);
+    this.indexSlot(seat.storey, seat.slotIndex, slot);
+  }
+
   /** One room for the whole group, where a storey has that many desks in a row. */
   private openRoom(agentIds: ReadonlyArray<string>): boolean {
     const run = this.freeRun(agentIds.length + roomReserve(this.packing.mode));
     if (run === null) return false;
     const room = this.addRoom(run[0], agentIds[0]);
     for (const [index, seat] of run.entries()) {
-      const slot = { ...seat.slot, room: room.id };
-      seat.storey.slots[seat.slotIndex] = slot;
       const agentId = agentIds.at(index);
-      if (agentId !== undefined) {
-        this.sit(agentId, seat);
+      if (agentId === undefined) {
+        this.setAside(room, seat);
         continue;
       }
-      // The spare desk is the room's now, and no longer anybody's.
-      this.take(seat);
-      this.indexSlot(seat.storey, seat.slotIndex, slot);
+      this.sit(agentId, seat);
+      this.putIn(room, seat);
     }
     return true;
   }
@@ -660,8 +738,7 @@ class ArrivalSeats {
       let run: ArrivalSeat[] = [];
       for (const slot of storey.slots) {
         const seat = this.bySlotId.get(slot.id);
-        const free = seat !== undefined && !seat.taken && slot.room === null;
-        run = free ? [...run, seat] : [];
+        run = seat !== undefined && isPlainSeat(seat) ? [...run, seat] : [];
         if (run.length === length) return run;
       }
     }
@@ -760,6 +837,11 @@ function releaseSeats(
   };
   for (const [agentId, seatId] of packing.assignment) {
     if (keeps(agentId, seatId)) continue;
+    const before =
+      packing.cubby.get(agentId) === true
+        ? packing.cubbyBefore
+        : packing.deskBefore;
+    before.set(agentId, seatId);
     packing.assignment.delete(agentId);
     packing.cubby.delete(agentId);
     if (spokenFor.get(seatId) === agentId) spokenFor.delete(seatId);
@@ -855,27 +937,37 @@ function growHost(
   }
   const quiet = new Set(quietIds(host, packing.mode));
   const taken = new Set(packing.assignment.values());
-  const freeCubbies = packing.storeys.flatMap((storey) =>
-    storey.building === index && storey.kind === "quiet"
-      ? storey.slots
-          .map((slot) => slot.id)
-          .filter((id) => !taken.has(id) && !input.occupancy.has(id))
-      : [],
+  const freeCubbies = new Set(
+    packing.storeys.flatMap((storey) =>
+      storey.building === index && storey.kind === "quiet"
+        ? storey.slots
+            .map((slot) => slot.id)
+            .filter((id) => !taken.has(id) && !input.occupancy.has(id))
+        : [],
+    ),
   );
-  const arrivals = new ArrivalSeats(packing, input, index);
-  const groups = [
-    ...host.teams.map((team) => team.memberAgentIds),
-    ...host.solos.map((member) => [member.agentId]),
-  ];
-  for (const group of groups) {
-    const standing = group.filter((id) => !packing.assignment.has(id));
-    for (const agentId of standing) {
-      packing.cubby.set(agentId, quiet.has(agentId));
-      if (quiet.has(agentId))
-        addQuietAgent(packing, index, agentId, freeCubbies);
-    }
-    arrivals.assignTeam(standing.filter((agentId) => !quiet.has(agentId)));
+  const isStanding = (id: string): boolean => !packing.assignment.has(id);
+  // Whoever has a place to go back to takes it before anybody new.
+  const newInStack = [...quiet].filter(isStanding).filter((agentId) => {
+    packing.cubby.set(agentId, true);
+    const before = packing.cubbyBefore.get(agentId);
+    if (before === undefined || !freeCubbies.delete(before)) return true;
+    packing.assignment.set(agentId, before);
+    return false;
+  });
+  for (const agentId of newInStack) {
+    addQuietAgent(packing, index, agentId, freeCubbies);
   }
+  const arrivals = new ArrivalSeats(packing, input, index);
+  const teams = host.teams.map((team) => team.memberAgentIds);
+  const solos = host.solos.map((member) => member.agentId);
+  const [standingSolos, ...standingTeams] = [solos, ...teams].map((group) => {
+    const standing = group.filter(isStanding);
+    for (const agentId of standing) packing.cubby.set(agentId, false);
+    return arrivals.seatBack(standing);
+  });
+  for (const team of standingTeams) arrivals.assignTeam(team);
+  for (const agentId of standingSolos) arrivals.assignTeam([agentId]);
   const shortage = input.needsCapacity.filter(
     (id) => input.partition.members.get(id)?.hostId === host.hostId,
   ).length;
@@ -1688,6 +1780,7 @@ function materializeSeats(
       manager: slot.manager,
       // Desks and cubbies only, until K2 plans this view's bays and lounge.
       civicRoomId: null,
+      isTeamSpare: slot.isTeamSpare,
     };
     if (agentId !== undefined && agents.has(agentId)) {
       const desk = { ...seat, agentId };

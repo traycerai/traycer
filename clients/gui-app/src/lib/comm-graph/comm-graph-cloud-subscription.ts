@@ -71,6 +71,7 @@ export class CommGraphCloudSubscriptionManager {
   private historyBoundary: number | null = null;
   private historyBoundaryInitialized = false;
   private historyCaughtUp = false;
+  private historyRead = false;
   private availability: CommGraphCloudAvailability = "pending";
   private events: CommGraphEvent[] = [];
   private lastArrival: CommGraphEvent | null = null;
@@ -171,6 +172,14 @@ export class CommGraphCloudSubscriptionManager {
 
   isInitialHistoryCaughtUp(): boolean {
     return this.historyCaughtUp;
+  }
+
+  /**
+   * The history has been read to its end. Its rows are kept and a later stream
+   * goes on after them, so this holds while the feed is closed as well.
+   */
+  isHistoryRead(): boolean {
+    return this.historyRead;
   }
 
   /**
@@ -323,6 +332,7 @@ export class CommGraphCloudSubscriptionManager {
     const boundary = this.historyBoundary;
     if (this.historyBoundaryInitialized && headVersion >= (boundary ?? 0)) {
       this.historyCaughtUp = true;
+      this.historyRead = true;
     }
     this.commit();
   }

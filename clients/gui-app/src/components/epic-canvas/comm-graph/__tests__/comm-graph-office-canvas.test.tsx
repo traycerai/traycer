@@ -67,7 +67,6 @@ vi.mock("@/components/epic-canvas/sidebar/agent-hover-tooltip", () => ({
   AgentHoverTooltip: vi.fn(AGENT_HOVER_TOOLTIP_TRIGGER_ONLY),
 }));
 
-import { shownFromTheStart } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import {
   officeBenchNamedAgentIds,
@@ -343,7 +342,6 @@ function officeElement(
       placedEvents={options.events}
       asOfEvents={options.events}
       agentIds={visibleIds}
-      shownSince={shownFromTheStart(visibleIds)}
       position={null}
       events={options.events}
       hosts={[]}
@@ -600,8 +598,7 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
     // The component's own value at the speed this suite runs (1x), so the
     // parallel scene stays the identical question if the base step changes.
     stepMs: BASE_STEP_MS / 1,
-    position: null,
-    shownSince: shownFromTheStart(visibleIds),
+    cursorMs: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
@@ -648,8 +645,7 @@ function sceneWhereabouts(
     pulse: null,
     pulseKey: null,
     stepMs: BASE_STEP_MS / 1,
-    position: null,
-    shownSince: shownFromTheStart(ids),
+    cursorMs: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
@@ -2507,8 +2503,7 @@ describe("CommGraphOfficeCanvas", () => {
       pulse: null,
       pulseKey: null,
       stepMs: BASE_STEP_MS,
-      position: null,
-      shownSince: shownFromTheStart(ids),
+      cursorMs: null,
       clockMs: 0,
       openRequestsByReceiver: new Map(),
       playing: false,
@@ -3092,8 +3087,7 @@ describe("CommGraphOfficeCanvas", () => {
     expect(input?.partition.members.get(ORCHESTRATOR.id)?.named).toBe(false);
     expect(input?.partition.members.get(REVIEWER.id)?.named).toBe(true);
     expect(input?.recordedAgents).toEqual([ORCHESTRATOR, REVIEWER]);
-    expect(input?.position?.timestamp).toBe(5_000);
-    expect(input?.shownSince).toEqual(shownFromTheStart([ORCHESTRATOR.id]));
+    expect(input?.cursorMs).toBe(5_000);
     expect(input?.clockMs).toBe(5_000);
   });
 
@@ -4960,7 +4954,6 @@ function officeElementWithView(
       tileInstanceId="comm-graph-instance-renderer"
       agents={agents}
       agentIds={visibleIds}
-      shownSince={shownFromTheStart(visibleIds)}
       position={null}
       events={[]}
       epicAgents={agents}
@@ -5638,8 +5631,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         pulse: null,
         pulseKey: null,
         stepMs: BASE_STEP_MS,
-        position: null,
-        shownSince: shownFromTheStart(args.ids),
+        cursorMs: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: args.playing,
@@ -6601,8 +6593,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         pulse: null,
         pulseKey: null,
         stepMs: BASE_STEP_MS,
-        position: null,
-        shownSince: shownFromTheStart(ids),
+        cursorMs: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: false,
@@ -7302,8 +7293,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       pulse: null,
       pulseKey: null,
       stepMs: BASE_STEP_MS,
-      position: null,
-      shownSince: shownFromTheStart(agents.map((person) => person.id)),
+      cursorMs: null,
       clockMs: 0,
       openRequestsByReceiver: new Map(),
       playing: false,
@@ -7561,8 +7551,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
         pulse: null,
         pulseKey: null,
         stepMs: BASE_STEP_MS,
-        position: null,
-        shownSince: shownFromTheStart(agents.map((person) => person.id)),
+        cursorMs: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: false,
@@ -7885,7 +7874,6 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
       occupancy: new Map(),
       needsCapacity: [],
       activityById: new Map(),
-      isSeatTaken: () => false,
       viewport: {
         width: BOUNDING_RECT_STUB.width,
         height: BOUNDING_RECT_STUB.height,

@@ -6,7 +6,7 @@ import {
   commGraphArchivedAsOf,
   commGraphNamedAgentIds,
   commGraphPictureBounds,
-  commGraphShownSince,
+  commGraphShownAgentIds,
   type CommGraphPictureBounds,
 } from "@/lib/comm-graph/comm-graph-picture";
 import {
@@ -200,7 +200,7 @@ describe("commGraphNamedAgentIds", () => {
   });
 });
 
-describe("commGraphShownSince", () => {
+describe("commGraphShownAgentIds", () => {
   const AGENTS = [
     { id: "bot", createdAt: 10 },
     { id: "thread", createdAt: 10 },
@@ -231,18 +231,20 @@ describe("commGraphShownSince", () => {
     drawn: ReadonlyArray<CommGraphEvent>,
     created: ReadonlyArray<CommGraphEvent>,
     position: CommGraphTimeCursor | null,
-  ) {
-    return commGraphShownSince({
-      agents: AGENTS,
-      workerIds: WORKERS,
-      drawn,
-      position,
-      creationCursorByAgentId: commGraphCreationCursorByAgentId(created),
-    });
+  ): ReadonlyArray<string> {
+    return [
+      ...commGraphShownAgentIds({
+        agents: AGENTS,
+        workerIds: WORKERS,
+        drawn,
+        position,
+        creationCursorByAgentId: commGraphCreationCursorByAgentId(created),
+      }),
+    ];
   }
 
   it("shows a worker only while a drawn message names it, and a silent bot or thread from its creation", () => {
-    expect([...shown(DRAWN, [], at(100)).keys()]).toEqual([
+    expect(shown(DRAWN, [], at(100))).toEqual([
       "bot",
       "thread",
       "sender-worker",
@@ -251,7 +253,7 @@ describe("commGraphShownSince", () => {
   });
 
   it("shows every bot and thread while live, and still no unnamed worker", () => {
-    expect([...shown(DRAWN, [], null).keys()]).toEqual([
+    expect(shown(DRAWN, [], null)).toEqual([
       "bot",
       "thread",
       "later-thread",
@@ -273,19 +275,15 @@ describe("commGraphShownSince", () => {
   it("holds back a thread until its creating message, though its record is older", () => {
     const creation = creationOf("thread", 200);
 
-    expect([...shown([], [creation], at(100)).keys()]).not.toContain("thread");
-    expect([...shown([], [creation], at(300)).keys()]).toContain("thread");
+    expect(shown([], [creation], at(100))).not.toContain("thread");
+    expect(shown([], [creation], at(300))).toContain("thread");
   });
 
   it("shows a thread from its creating message on, though its record is newer", () => {
     const creation = creationOf("later-thread", 50);
 
-    expect([...shown([], [creation], at(100)).keys()]).toContain(
-      "later-thread",
-    );
-    expect([...shown([], [creation], at(20)).keys()]).not.toContain(
-      "later-thread",
-    );
+    expect(shown([], [creation], at(100))).toContain("later-thread");
+    expect(shown([], [creation], at(20))).not.toContain("later-thread");
   });
 
   it("shows a thread a drawn message names at an earlier time than its creating message", () => {
@@ -297,79 +295,21 @@ describe("commGraphShownSince", () => {
       receiverAgentId: "bot",
     });
 
-    expect([...shown([message], [creation], at(100)).keys()]).toContain(
-      "later-thread",
-    );
-    expect([...shown([], [creation], at(100)).keys()]).not.toContain(
-      "later-thread",
-    );
+    expect(shown([message], [creation], at(100))).toContain("later-thread");
+    expect(shown([], [creation], at(100))).not.toContain("later-thread");
   });
 
   it("shows a thread held on its creating message itself", () => {
     const creation = creationOf("later-thread", 50);
 
-    expect([
-      ...shown([], [creation], commGraphCursorForEvent(creation)).keys(),
-    ]).toContain("later-thread");
+    expect(shown([], [creation], commGraphCursorForEvent(creation))).toContain(
+      "later-thread",
+    );
   });
 
   it("shows a thread at the very time of its record", () => {
-    expect([...shown([], [], at(500)).keys()]).toContain("later-thread");
-    expect([...shown([], [], at(499)).keys()]).not.toContain("later-thread");
-  });
-
-  it("has an agent there since the first drawn message that names it", () => {
-    const first = row(1, HIGH, { senderAgentId: "sender-worker" });
-    const second = row(2, HIGH, { senderAgentId: "sender-worker" });
-
-    expect(shown([first, second], [], at(100)).get("sender-worker")).toBe(
-      first,
-    );
-  });
-
-  it("has a bot there since its creation, and a worker since its first message", () => {
-    const message = row(1, HIGH, {
-      timestamp: 30,
-      senderAgentId: "bot",
-      receiverAgentId: "sender-worker",
-    });
-    const since = shown([message], [], at(100));
-
-    expect(since.get("bot")).toEqual({ timestamp: 10, hostId: "", id: 0 });
-    expect(since.get("sender-worker")).toBe(message);
-  });
-
-  it("keeps a naming earlier than the creating message once both are reached", () => {
-    const creation = creationOf("thread", 200);
-    const message = row(2, HIGH, {
-      timestamp: 50,
-      senderAgentId: "thread",
-      receiverAgentId: "bot",
-    });
-
-    expect(shown([message], [creation], at(300)).get("thread")).toBe(message);
-  });
-
-  it("has an agent there since its creating message itself, where that is held", () => {
-    const creation = creationOf("thread", 10);
-
-    expect(shown([], [creation], at(100)).get("thread")).toEqual(
-      commGraphCursorForEvent(creation),
-    );
-  });
-
-  it("has an agent with no creating message there before every message of that millisecond", () => {
-    const message = row(1, HIGH, {
-      timestamp: 10,
-      senderAgentId: "thread",
-      receiverAgentId: "bot",
-    });
-
-    expect(shown([message], [], at(100)).get("thread")).toEqual({
-      timestamp: 10,
-      hostId: "",
-      id: 0,
-    });
+    expect(shown([], [], at(500))).toContain("later-thread");
+    expect(shown([], [], at(499))).not.toContain("later-thread");
   });
 });
 

@@ -62,12 +62,6 @@ export interface OfficeFacts {
   readonly partition: OfficePopulation;
   /** Edge counts over the displayed graph. Only City's heights read it. */
   readonly activityById: ReadonlyMap<string, number>;
-  /**
-   * Whether a seat of the plan in force has been somebody's by now, whoever has
-   * it at the moment. Before its first holder came it has not, also for a person
-   * who has already seen them there and went back.
-   */
-  readonly isSeatTaken: (seatId: string) => boolean;
 }
 
 /**

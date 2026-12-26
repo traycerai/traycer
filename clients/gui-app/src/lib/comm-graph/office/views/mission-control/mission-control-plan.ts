@@ -780,20 +780,15 @@ function copyPreviousEmptyHosts(
   }
 }
 
-/**
- * Keeps free the console each team that is here has beside it for its next
- * member. Once somebody has had it, it is a console like any other.
- */
+/** Keeps free the console each team that is here has beside it for its next member. */
 function restoreTeamReserves(
   previous: MissionControlFrozen,
-  facts: OfficeFacts,
+  partition: OfficePopulation,
   fills: SlotFill[],
 ): Map<string, number> {
-  const { isSeatTaken, partition } = facts;
   const reserveByTeam = new Map<string, number>();
   for (const entry of previous.teamReserveSeatIds) {
     if (partition.teamOf(entry.teamId) === null) continue;
-    if (isSeatTaken(entry.seatId)) continue;
     const index = consoleIndexFromSeatId(entry.seatId);
     if (index === null || index >= fills.length) continue;
     reserveByTeam.set(entry.teamId, index);
@@ -1124,7 +1119,7 @@ function packFromPrevious(
   const fills = emptyFills(slots.length);
   const takenAgents = pinConsoles(input, hqId, fills);
   const arrivals = collectArrivals(input, takenAgents);
-  const reserveByTeam = restoreTeamReserves(previous, input, fills);
+  const reserveByTeam = restoreTeamReserves(previous, input.partition, fills);
   copyPreviousEmptyHosts(input.previous, fills);
   const established = establishedTeamIds(input, previous);
   seatArrivals({
@@ -1168,8 +1163,8 @@ function packFromPrevious(
 }
 
 /**
- * A team's reserve stays on record once somebody has it, because at a position
- * before they came it is the team's again.
+ * A team's reserve stays on record while somebody has it, because wherever they
+ * are not there it is the team's again.
  */
 function withPreviousReserves(
   current: ReadonlyArray<MissionControlTeamReserve>,
@@ -1930,6 +1925,7 @@ function buildDesks(
       hostId: fill.hostId,
       manager: false,
       civicRoomId: null,
+      isTeamSpare: fill.reserveForTeamId !== null,
     };
     seats.set(base.seatId, base);
     if (fill.agentId === null) continue;
@@ -2489,7 +2485,7 @@ export function redressMissionControl(
     const { hostId, teamId } = member;
     fills[index] = { agentId, teamId, hostId, reserveForTeamId: null };
   }
-  restoreTeamReserves(frozen, facts, fills);
+  restoreTeamReserves(frozen, partition, fills);
   const byId = agentsById(facts.agents);
   const hqId = podiumAgentId(partition, byId);
   const packing = finishPacking({

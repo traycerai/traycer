@@ -5,10 +5,6 @@
  * invariant this suite pins: "A first sync MATERIALIZES the floor as of the
  * cursor; it does not replay the row the cursor happens to be sitting on."
  */
-import {
-  positionAt,
-  shownFromTheStart,
-} from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
@@ -75,21 +71,11 @@ function layoutOf(scene: OfficeScene): OfficeLayout {
 }
 
 function sceneInput(
-  overrides: Partial<
-    OfficeSceneInput & {
-      /** The position as a time alone, `null` being live. */
-      readonly cursorMs: number | null;
-    }
-  > & {
+  overrides: Partial<OfficeSceneInput> & {
     readonly agents: ReadonlyArray<OfficeAgentInput>;
     readonly visibleAgentIds: ReadonlySet<string>;
   },
 ): OfficeSceneInput {
-  const { cursorMs, ...parts } = overrides;
-  const position =
-    cursorMs === undefined || cursorMs === null ? null : positionAt(cursorMs);
-  const shownSince =
-    overrides.shownSince ?? shownFromTheStart(overrides.visibleAgentIds);
   const agents = overrides.agents;
   const statusById =
     overrides.statusById ?? new Map<string, OfficeAgentStatus>();
@@ -106,13 +92,12 @@ function sceneInput(
     pulse: null,
     pulseKey: null,
     stepMs: 800,
-    position,
+    cursorMs: null,
     clockMs: 0,
     playing: false,
     reducedMotion: false,
     feedSettled: false,
-    ...parts,
-    shownSince,
+    ...overrides,
     recordedAgents,
   };
 }

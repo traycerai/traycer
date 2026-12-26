@@ -738,6 +738,8 @@ afterEach(() => {
   // changes re-renders and re-claims the relay through the change, redialing
   // for no assertion left to see it.
   cleanup();
+  // A feed outlives its tile: the next case starts with no history read.
+  __resetCommGraphCloudRegistryForTests();
   __setCommGraphCloudSubscriptionOpenerForTests(null);
   useAuthStore.getState().setSignedOut();
   harness.teardown();
@@ -2599,7 +2601,6 @@ describe("CommGraphTile", () => {
         occupancy: new Map<string, string>(),
         needsCapacity: [],
         activityById: last.activityById,
-        isSeatTaken: () => false,
         viewport: last.viewport,
         previous: null,
       });
@@ -2687,7 +2688,6 @@ describe("CommGraphTile", () => {
     expect(props.placedEvents).toHaveLength(2_149);
     expect(props.epicAgents.map((agent) => agent.id)).toContain(WORKER_ID);
     expect(props.agents.map((agent) => agent.id)).not.toContain(WORKER_ID);
-    expect([...props.shownSince.keys()]).toEqual([...props.agentIds]);
     // Its message can still be followed back to it.
     expect(props.canJumpToSender(events[0])).toBe(true);
   });

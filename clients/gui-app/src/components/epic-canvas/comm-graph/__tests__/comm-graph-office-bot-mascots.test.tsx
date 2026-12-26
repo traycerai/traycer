@@ -36,7 +36,6 @@ vi.mock("@/components/epic-canvas/sidebar/agent-hover-tooltip", () => ({
   AgentHoverTooltip: (props: { readonly trigger: ReactNode }) => props.trigger,
 }));
 
-import { shownFromTheStart } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
@@ -304,7 +303,6 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
             placedEvents={[]}
             asOfEvents={[]}
             agentIds={new Set(agents.map((entry) => entry.id))}
-            shownSince={shownFromTheStart(agents.map((entry) => entry.id))}
             events={[]}
             hosts={[]}
             initialHistoryCaughtUp

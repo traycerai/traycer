@@ -1,17 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import { commGraphNamedAgentIds } from "@/lib/comm-graph/comm-graph-picture";
+import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import {
   partitionOfficePopulation,
   type OfficePopulation,
 } from "@/lib/comm-graph/office/office-population";
-import type { CommGraphSortKey } from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-view-vocabulary";
-import {
-  officeAgent,
-  positionAt,
-  shownFromTheStart,
-} from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
+import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
   OFFICE_TILE,
@@ -28,6 +28,7 @@ import {
   type OfficePlanInput,
   type OfficeView,
 } from "@/lib/comm-graph/office/views/office-view";
+import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 
 function agent(
   id: string,
@@ -85,8 +86,7 @@ function inputOf(picture: Picture): OfficeSceneInput {
     pulse: null,
     pulseKey: null,
     stepMs: 800,
-    position: null,
-    shownSince: shownFromTheStart(picture.agents.map((one) => one.id)),
+    cursorMs: null,
     clockMs: 0,
     playing: false,
     reducedMotion: true,
@@ -486,7 +486,6 @@ function planInput(
     agents: picture.agents,
     partition: partitionOf(picture),
     activityById: picture.activity,
-    isSeatTaken: () => false,
     occupancy,
     needsCapacity: [],
     viewport: { width: 1040, height: 700 },
@@ -1740,6 +1739,37 @@ describe("Mission control: the hall's lettering follows who is there", () => {
     expect(podsOf(scene)).toEqual([["a", 11, 10]]);
     expect(tileUnderB()).not.toEqual(tinted);
   });
+
+  it("tints a console for its holder's new team, also where no sign changes", () => {
+    const settled = [...office, agent("s", "hq", 17)];
+    // The first takes the team's spare console, the other one past the solo.
+    const grown = [...settled, agent("x", "a", 20), agent("y", "a", 21)];
+    const { scene } = shownInTurn("mission-control", [settled, grown]);
+    const { deskTile, seatId } = deskOf(scene, "y");
+    const teamAtDesk = () =>
+      layoutOf(scene)
+        .rooms.flatMap((room) => room.pods)
+        .find((pod) => pod.bounds.col === deskTile.col)?.leadAgentId;
+    const tileUnderDesk = () =>
+      scene
+        .frame(2, EVERYWHERE)
+        .floor.find(
+          (drawable) =>
+            drawable.kind === "sprite" &&
+            drawable.x === deskTile.col * OFFICE_TILE &&
+            drawable.y === deskTile.row * OFFICE_TILE,
+        );
+    const signs = signsIn(scene, ["hq-board", "plate"]);
+    const tinted = tileUnderDesk();
+    expect(teamAtDesk()).toBe("a");
+
+    scene.sync(inputOf(allNamed(reparented(grown, { y: "b" }))));
+
+    expect(deskOf(scene, "y").seatId).toBe(seatId);
+    expect(signsIn(scene, ["hq-board", "plate"])).toEqual(signs);
+    expect(teamAtDesk()).toBe("b");
+    expect(tileUnderDesk()).not.toEqual(tinted);
+  });
 });
 
 describe("City view: the spire goes when nobody heads the computer", () => {
@@ -1850,7 +1880,6 @@ function inputAhead(
   return {
     ...inputOf({ ...PICTURE, agents }),
     visibleAgentIds: shown,
-    shownSince: shownFromTheStart(shown),
     partition: partitionOfficePopulation({
       agents,
       shownAgentIds: shown,
@@ -1973,27 +2002,12 @@ function inputShowing(
   return {
     ...inputOf({ ...PICTURE, agents }),
     visibleAgentIds: shown,
-    shownSince: shownFromTheStart(shown),
     partition: partitionOfficePopulation({
       agents,
       shownAgentIds: shown,
       namedAgentIds: named,
       aheadAgentIds: named,
     }),
-  };
-}
-
-/** The office at `position`, with each of `since`'s agents there from their place. */
-function inputAt(
-  agents: ReadonlyArray<OfficeAgentInput>,
-  since: ReadonlyMap<string, CommGraphSortKey>,
-  position: CommGraphTimeCursor | null,
-): OfficeSceneInput {
-  return {
-    ...inputShowing(agents, [...since.keys()]),
-    shownSince: since,
-    position,
-    clockMs: position?.timestamp ?? 0,
   };
 }
 
@@ -2133,7 +2147,6 @@ describe("Mission control: the hall and somebody still to come", () => {
 describe("Mission control: a team's spare console that somebody has", () => {
   const view = OFFICE_VIEWS["mission-control"];
   const loner = officeAgent({ id: "o", parentId: "nobody", createdAt: 50 });
-  const another = officeAgent({ id: "o2", parentId: "nobody", createdAt: 51 });
   const everyoneShown = idsOf(EVERYONE);
 
   /** Team a's plate and outline, by their widths in tiles. */
@@ -2200,91 +2213,59 @@ describe("Mission control: a team's spare console that somebody has", () => {
     },
   );
 
-  // Somebody who arrives still to come is shown at the next plan.
-  it.each([
-    { how: "shown", arrivesShown: true, shownLater: [], planned: 3 },
-    {
-      how: "still to come",
-      arrivesShown: false,
-      shownLater: [loner],
-      planned: 4,
-    },
-  ])(
-    "is spent once somebody has come to it, having arrived $how",
-    ({ arrivesShown, shownLater, planned }) => {
-      const joiner = agent("a3", "a", 30);
-      const { scene, plans } = sceneCounting(view);
-      scene.sync(inputShowing(EVERYONE, everyoneShown));
-      scene.sync(
-        inputShowing(
-          [...EVERYONE, joiner],
-          arrivesShown ? [...everyoneShown, "a3"] : everyoneShown,
-        ),
-      );
-      for (const newcomer of shownLater) {
-        const all = [...EVERYONE, joiner, newcomer];
-        scene.sync(inputShowing(all, idsOf(all)));
-      }
-
-      const left = [...EVERYONE, ...shownLater, another];
-      scene.sync(inputShowing(left, idsOf(left)));
-
-      expect(plans()).toBe(planned);
-      expect(teamAOf(scene)).toEqual(THREE_MEMBERS);
-    },
-  );
-  const earlier = shownFromTheStart(everyoneShown);
-  const withA3 = new Map([...earlier, ["a3", positionAt(200)]]);
   const joiner = agent("a3", "a", 30);
   const joined = [...EVERYONE, joiner];
 
   it.each([
-    { how: "is only hidden", listed: joined, another: false, planned: 2 },
-    { how: "is gone", listed: EVERYONE, another: false, planned: 2 },
+    { how: "is hidden again", listed: joined, others: [] },
+    { how: "has gone", listed: EVERYONE, others: [] },
     {
-      how: "is only hidden, through another plan",
+      how: "is hidden again, after another plan",
       listed: joined,
-      another: true,
-      planned: 3,
+      others: [loner],
     },
-    {
-      how: "is gone, through another plan",
-      listed: EVERYONE,
-      another: true,
-      // The one without a record is new to the plan again when listed.
-      planned: 4,
-    },
-  ])(
-    "goes by the position once its holder $how",
-    ({ listed, another: planAgain, planned }) => {
-      const newcomer = planAgain ? [loner] : [];
-      const since = new Map([
-        ...earlier,
-        ...newcomer.map((one) => [one.id, positionAt(300)] as const),
-      ]);
-      const mounted = new OfficeScene(view, null);
-      mounted.sync(inputAt(joined, earlier, positionAt(100)));
-      const { scene, plans } = sceneCounting(view);
-      scene.sync(inputAt(EVERYONE, earlier, positionAt(100)));
-      scene.sync(inputAt(joined, earlier, positionAt(100)));
-      const spare = teamAOf(scene);
-      expect(spare).toEqual(teamAOf(mounted));
-      expect(spare).not.toEqual(THREE_MEMBERS);
-      scene.sync(inputAt(joined, withA3, positionAt(200)));
+    { how: "has gone, after another plan", listed: EVERYONE, others: [loner] },
+  ])("is the team's spare again once its holder $how", ({ listed, others }) => {
+    const unseen = sceneDrawing(view);
+    const played = sceneDrawing(view);
+    unseen.scene.sync(inputShowing(EVERYONE, everyoneShown));
+    unseen.scene.sync(inputShowing(joined, everyoneShown));
+    const seat = seatIdIn(layoutOf(unseen.scene), joiner.id);
+    played.scene.sync(inputShowing(EVERYONE, everyoneShown));
+    played.scene.sync(inputShowing(joined, idsOf(joined)));
+    expect(played.drawnSeats().get(seat)).toBe(joiner.id);
+    if (others.length > 0) {
+      const all = [...joined, ...others];
+      unseen.scene.sync(inputShowing(all, idsOf([...EVERYONE, ...others])));
+      played.scene.sync(inputShowing(all, idsOf(all)));
+    }
 
-      scene.sync(inputAt(listed, earlier, positionAt(300)));
-      if (planAgain) {
-        scene.sync(inputAt([...listed, ...newcomer], since, positionAt(300)));
-      }
+    const end = inputShowing(
+      [...listed, ...others],
+      idsOf([...EVERYONE, ...others]),
+    );
+    unseen.scene.sync(end);
+    played.scene.sync(end);
 
-      expect(teamAOf(scene)).toEqual(THREE_MEMBERS);
+    expect(teamAOf(played.scene)).toEqual(teamAOf(unseen.scene));
+    expect(teamAOf(played.scene)).not.toEqual(THREE_MEMBERS);
+    expect(played.drawnSeats()).toEqual(unseen.drawnSeats());
+    expect(played.drawnSeats().get(seat)).toBe(null);
+  });
 
-      scene.sync(inputAt([...joined, ...newcomer], earlier, positionAt(100)));
+  it("gives the next member of the team that console once its holder has gone", () => {
+    const next = agent("a4", "a", 31);
+    const { scene } = sceneCounting(view);
+    scene.sync(inputShowing(EVERYONE, everyoneShown));
+    scene.sync(inputShowing(joined, idsOf(joined)));
+    const seat = seatIdIn(layoutOf(scene), joiner.id);
+    scene.sync(inputShowing(EVERYONE, everyoneShown));
 
-      expect(teamAOf(scene)).toEqual(spare);
-      expect(plans()).toBe(planned);
-    },
-  );
+    const all = [...EVERYONE, next];
+    scene.sync(inputShowing(all, idsOf(all)));
+
+    expect(seatIdIn(layoutOf(scene), next.id)).toBe(seat);
+  });
 
   it("gives a team that left and came back a spare console again", () => {
     /** Team c's plate, by its width in tiles. */
@@ -2304,22 +2285,6 @@ describe("Mission control: a team's spare console that somebody has", () => {
     scene.sync(inputShowing(back, idsOf(back)));
 
     expect(teamCPlates(scene)).toEqual(before);
-  });
-
-  it("gives the next member of the team a console after the spare is spent", () => {
-    const next = agent("a4", "a", 31);
-    const { scene } = sceneCounting(view);
-    scene.sync(inputAt(EVERYONE, earlier, null));
-    scene.sync(inputAt(joined, withA3, null));
-    scene.sync(inputAt(EVERYONE, earlier, null));
-    expect(teamAOf(scene)).toEqual(THREE_MEMBERS);
-
-    const all = [...EVERYONE, next];
-    scene.sync(inputShowing(all, idsOf(all)));
-
-    expect(layoutOf(scene).desks.has("a4")).toBe(true);
-    // Away from the other three, in an outline of the team's own.
-    expect(teamAOf(scene)).toEqual({ plates: [6], pods: [6, 2] });
   });
 });
 
@@ -2534,7 +2499,7 @@ describe.each(OFFICE_VIEW_IDS)(
   (viewId) => {
     const view = OFFICE_VIEWS[viewId];
 
-    it("draws the desk somebody left, empty and with nothing to hover", () => {
+    it("does not draw the desk somebody left until they are back at it", () => {
       const { scene, drawnSeats, hoverable } = sceneDrawing(view);
       scene.sync(inputOf(PICTURE));
       const seat = seatIdIn(layoutOf(scene), "a2");
@@ -2542,11 +2507,15 @@ describe.each(OFFICE_VIEW_IDS)(
 
       scene.sync(inputOf({ ...PICTURE, agents: without("a2") }));
 
-      expect(drawnSeats().get(seat)).toBe(null);
+      expect(drawnSeats().has(seat)).toBe(false);
       expect(hoverable()).not.toContain("a2");
+
+      scene.sync(inputOf(PICTURE));
+
+      expect(drawnSeats().get(seat)).toBe("a2");
     });
 
-    it("draws the desk of somebody hidden again, who keeps their place, empty", () => {
+    it("does not draw the desk of somebody hidden again, who keeps their place", () => {
       const { scene, drawnSeats, hoverable } = sceneDrawing(view);
       scene.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
       const seat = seatIdIn(layoutOf(scene), "a2");
@@ -2554,8 +2523,12 @@ describe.each(OFFICE_VIEW_IDS)(
       scene.sync(inputShowing(EVERYONE, idsOf(without("a2"))));
 
       expect(seatIdIn(layoutOf(scene), "a2")).toBe(seat);
-      expect(drawnSeats().get(seat)).toBe(null);
+      expect(drawnSeats().has(seat)).toBe(false);
       expect(hoverable()).not.toContain("a2");
+
+      scene.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
+
+      expect(drawnSeats().get(seat)).toBe("a2");
     });
 
     it("does not draw a desk of somebody still to come until they are shown", () => {
@@ -2572,9 +2545,13 @@ describe.each(OFFICE_VIEW_IDS)(
     it("stands with nobody in it once everybody has gone", () => {
       const { scene, drawnSeats, hoverable } = sceneDrawing(view);
       scene.sync(inputOf(PICTURE));
+      const spares = [...drawnSeats()].flatMap(([seatId, holder]) =>
+        holder === null ? [seatId] : [],
+      );
 
       scene.sync(inputShowing([], []));
 
+      expect([...drawnSeats().keys()].sort()).toEqual(spares.sort());
       expect(hoverable()).toEqual([]);
       expect([...drawnSeats().values()].filter((id) => id !== null)).toEqual(
         [],
@@ -2613,7 +2590,7 @@ describe.each([
       expect(drawnSeats().get(seat)).toBe(null);
     });
 
-    it("stays drawn when the desk its holder left goes to somebody still to come", () => {
+    it("is not drawn when the desk its holder left goes to somebody still to come, until they are shown", () => {
       const { scene, drawnSeats } = sceneDrawing(view);
       scene.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
       const seat = seatIdIn(layoutOf(scene), leaver);
@@ -2623,7 +2600,49 @@ describe.each([
       scene.sync(inputShowing([...stayed, joiner], idsOf(stayed)));
 
       expect(seatIdIn(layoutOf(scene), joiner.id)).toBe(seat);
+      expect(drawnSeats().has(seat)).toBe(false);
+
+      const all = [...stayed, joiner];
+      scene.sync(inputShowing(all, idsOf(all)));
+
+      expect(drawnSeats().get(seat)).toBe(joiner.id);
+    });
+
+    it("draws a desk that was to spare empty again without the one who took it", () => {
+      const spareJoiner = agent("a3", "a", 30);
+      const joined = [...EVERYONE, spareJoiner];
+      const { scene, drawnSeats } = sceneDrawing(view);
+      scene.sync(inputShowing(EVERYONE, idsOf(EVERYONE)));
+      scene.sync(inputShowing(joined, idsOf(joined)));
+      const seat = seatIdIn(layoutOf(scene), spareJoiner.id);
+      expect(drawnSeats().get(seat)).toBe(spareJoiner.id);
+
+      scene.sync(inputShowing(joined, idsOf(EVERYONE)));
+
       expect(drawnSeats().get(seat)).toBe(null);
+    });
+  },
+);
+
+describe.each([
+  { viewId: "towers", leaver: "a2", arrival: agent("b2", "b", 30) },
+  { viewId: "building", leaver: "a2", arrival: agent("b2", "b", 30) },
+  { viewId: "city", leaver: "a2", arrival: agent("b2", "b", 30) },
+  { viewId: "mission-control", leaver: "c1", arrival: agent("a3", "a", 30) },
+] as const)(
+  "$viewId view: a desk its holder left, through another plan",
+  ({ viewId, leaver, arrival }) => {
+    it("is not drawn by the plan that has it free", () => {
+      const { scene, drawnSeats } = sceneDrawing(OFFICE_VIEWS[viewId]);
+      scene.sync(inputOf(PICTURE));
+      const seat = seatIdIn(layoutOf(scene), leaver);
+      const stayed = [...without(leaver), arrival];
+
+      scene.sync(inputShowing(stayed, idsOf(stayed)));
+
+      expect(seatIdIn(layoutOf(scene), arrival.id)).not.toBe(seat);
+      expect(layoutOf(scene).seats.has(seat)).toBe(true);
+      expect(drawnSeats().has(seat)).toBe(false);
     });
   },
 );
@@ -2672,134 +2691,194 @@ describe.each([
   },
 );
 
-describe.each(OFFICE_VIEW_IDS)(
-  "%s view: a desk at a position goes by the messages",
-  (viewId) => {
-    const view = OFFICE_VIEWS[viewId];
-    const earlier = shownFromTheStart(idsOf(without("a2")));
-    /** Everybody, with `a2` there since `place`. */
-    const withA2 = (place: CommGraphSortKey) =>
-      new Map([...earlier, ["a2", place]]);
-
-    /** An office mounted at 100, before `a2` came. */
-    function mountedBefore() {
-      const office = sceneDrawing(view);
-      office.scene.sync(inputAt(EVERYONE, earlier, positionAt(100)));
-      const seat = seatIdIn(layoutOf(office.scene), "a2");
-      return { ...office, seat };
-    }
-
-    it.each([
-      { from: "a position after they came", position: positionAt(200) },
-      { from: "live", position: null },
-    ])(
-      "does not draw it before its holder came, gone back to from $from",
-      ({ position }) => {
-        const mounted = mountedBefore();
-        const played = mountedBefore();
-        played.scene.sync(inputAt(EVERYONE, withA2(positionAt(200)), position));
-        expect(played.drawnSeats().get(played.seat)).toBe("a2");
-
-        played.scene.sync(inputAt(EVERYONE, earlier, positionAt(100)));
-
-        expect(played.drawnSeats()).toEqual(mounted.drawnSeats());
-        expect(played.drawnSeats().has(played.seat)).toBe(false);
-
-        played.scene.sync(inputAt(EVERYONE, withA2(positionAt(200)), position));
-
-        expect(played.drawnSeats().get(played.seat)).toBe("a2");
-      },
-    );
-
-    it("goes by the order of two messages in one millisecond", () => {
-      const first = { ...positionAt(200), eventId: "0001" };
-      const second = { ...positionAt(200), eventId: "0002" };
-      const { scene, drawnSeats, seat } = mountedBefore();
-
-      scene.sync(inputAt(EVERYONE, withA2(second), second));
-      expect(drawnSeats().get(seat)).toBe("a2");
-      scene.sync(inputAt(EVERYONE, earlier, first));
-      expect(drawnSeats().has(seat)).toBe(false);
-      scene.sync(inputAt(EVERYONE, earlier, second));
-
-      expect(drawnSeats().get(seat)).toBe(null);
-    });
-
-    it("keeps the desk of a thread made just now, after it has gone", () => {
-      const thread = agent("t", "hq", 1_000);
-      const everyone = shownFromTheStart(idsOf(EVERYONE));
-      const { scene, drawnSeats } = sceneDrawing(view);
-      scene.sync(inputAt(EVERYONE, everyone, null));
-      scene.sync(
-        inputAt(
-          [...EVERYONE, thread],
-          new Map([...everyone, ["t", positionAt(1_000)]]),
-          null,
-        ),
+describe.each([
+  // The floor packs its rooms from the start, so two teams are needed before
+  // one lands on desks that were somebody's.
+  { viewId: "building", sizes: [3, 4] },
+  { viewId: "mission-control", sizes: [2] },
+] as const)(
+  "$viewId view: a team that arrives on desks others left",
+  ({ viewId, sizes }) => {
+    it("has its spare desk drawn, though it was somebody's before", () => {
+      const arrivals = sizes.flatMap((size, team) => {
+        const lead = `new${team}`;
+        return [
+          agent(lead, "hq", 30 + team * 10),
+          ...Array.from({ length: size - 1 }, (_unused, index) =>
+            agent(`${lead}-${index}`, lead, 31 + team * 10 + index),
+          ),
+        ];
+      });
+      const { scene, drawnSeats } = sceneDrawing(OFFICE_VIEWS[viewId]);
+      scene.sync(inputOf(PICTURE));
+      const held = new Set(
+        [...layoutOf(scene).desks.values()].map((desk) => desk.seatId),
       );
-      const seat = seatIdIn(layoutOf(scene), "t");
-      expect(drawnSeats().get(seat)).toBe("t");
+      scene.sync(inputOf(allNamed([HQ])));
 
-      scene.sync(inputAt(EVERYONE, everyone, null));
+      scene.sync(inputOf(allNamed([HQ, ...arrivals])));
 
-      expect(drawnSeats().get(seat)).toBe(null);
-    });
-
-    it("goes by the earliest place its holder has been found there from", () => {
-      const { scene, drawnSeats, seat } = mountedBefore();
-      scene.sync(inputAt(EVERYONE, withA2(positionAt(200)), null));
-      // Older messages have arrived: they were there sooner than it looked.
-      scene.sync(inputAt(EVERYONE, withA2(positionAt(50)), null));
-
-      scene.sync(inputAt(EVERYONE, earlier, positionAt(100)));
-
-      expect(drawnSeats().get(seat)).toBe(null);
+      const spares = [...layoutOf(scene).seats.values()].filter(
+        (seat) => seat.isTeamSpare === true && held.has(seat.seatId),
+      );
+      expect(spares).not.toEqual([]);
+      for (const seat of spares) {
+        expect(drawnSeats().get(seat.seatId)).toBe(null);
+      }
     });
   },
 );
 
-describe.each([
-  { viewId: "towers", leaver: "a2", arrival: agent("b2", "b", 30) },
-  { viewId: "building", leaver: "a2", arrival: agent("b2", "b", 30) },
-  { viewId: "city", leaver: "a2", arrival: agent("b2", "b", 30) },
-  { viewId: "mission-control", leaver: "c1", arrival: agent("a3", "a", 30) },
-] as const)(
-  "$viewId view: a desk at a position, through another plan",
-  ({ viewId, leaver, arrival }) => {
+/**
+ * `length` messages, the worker `w` named by the first and the last alone, and
+ * the rest all between the two `rest` names.
+ */
+function historyOf(
+  length: number,
+  rest: readonly [string, string],
+): ReadonlyArray<CommGraphEvent> {
+  const [sender, receiver] = rest;
+  return Array.from({ length }, (_unused, index): CommGraphEvent => {
+    const isOfWorker = index === 0 || index === length - 1;
+    return {
+      eventId: `row-${String(index).padStart(4, "0")}-ffffffffffff`,
+      hostId: "host-a",
+      id: index + 1,
+      timestamp: 100 + index,
+      kind: "a2a_message",
+      senderAgentId: isOfWorker ? "a1" : sender,
+      receiverAgentId: isOfWorker ? "w" : receiver,
+      responseId: null,
+      inReplyTo: null,
+      expectReply: false,
+      messageText: "hi",
+      noticeReason: null,
+      originKind: null,
+      originChatId: null,
+      originRefId: null,
+      peerEpicId: null,
+    };
+  });
+}
+
+/** Where the rest of a long history's messages go, `w` being in team a. */
+const RESTS = [
+  { between: "two of the worker's team", rest: ["a1", "a2"] as const },
+  // The other teams go quiet and come back on the way there and back.
+  { between: "that team and another", rest: ["a1", "b1"] as const },
+];
+
+describe.each(OFFICE_VIEW_IDS)(
+  "%s view: what is drawn at a position does not depend on where the person has been",
+  (viewId) => {
+    const EPIC = "epic-office-long-history";
     const view = OFFICE_VIEWS[viewId];
+    const agents = [...EVERYONE, agent("w", "a", 20)];
+    const records = {
+      nodes: agents.map((one): CommGraphAgentNode => ({
+        id: one.id,
+        kind: "chat",
+        name: one.name,
+        hostId: "host-a",
+        parentId: one.parentId,
+        harnessId: null,
+        model: null,
+        archived: false,
+        archivedAt: null,
+        createdAt: one.createdAt,
+      })),
+      workerIds: new Set(["w"]),
+    };
 
-    it("does not draw the desk a later plan has free before its holder came", () => {
-      const stayed = without(leaver);
-      const earlier = shownFromTheStart(idsOf(stayed));
-      const all = new Map([...earlier, [leaver, positionAt(200)]]);
-      const { scene, drawnSeats } = sceneDrawing(view);
-      scene.sync(inputAt(EVERYONE, earlier, positionAt(100)));
-      const seat = seatIdIn(layoutOf(scene), leaver);
-      scene.sync(inputAt(EVERYONE, all, positionAt(200)));
-      const joined = new Map([...earlier, [arrival.id, positionAt(300)]]);
-      scene.sync(inputAt([...stayed, arrival], joined, positionAt(300)));
-      expect(seatIdIn(layoutOf(scene), arrival.id)).not.toBe(seat);
-      expect(drawnSeats().get(seat)).toBe(null);
-
-      scene.sync(inputAt([...stayed, arrival], earlier, positionAt(100)));
-
-      expect(drawnSeats().has(seat)).toBe(false);
+    afterEach(() => {
+      cleanup();
+      useCommGraphTimelineStore.setState({ stateByEpicId: {} });
     });
 
-    it("draws a desk that was to spare empty before the one who took it came", () => {
-      const joiner = agent("a3", "a", 30);
-      const everyone = shownFromTheStart(idsOf(EVERYONE));
-      const joined = new Map([...everyone, ["a3", positionAt(200)]]);
-      const { scene, drawnSeats } = sceneDrawing(view);
-      scene.sync(inputAt(EVERYONE, everyone, positionAt(100)));
-      const before = drawnSeats();
-      scene.sync(inputAt([...EVERYONE, joiner], joined, positionAt(200)));
-      const seat = seatIdIn(layoutOf(scene), joiner.id);
-      expect(before.get(seat)).toBe(null);
+    /** What the tile hands the office, held on the message at `index`. */
+    function inputHeldOn(
+      history: ReadonlyArray<CommGraphEvent>,
+      index: number,
+    ): OfficeSceneInput {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, commGraphCursorForEvent(history[index]));
+      const rendered = renderHook(() =>
+        useCommGraphTimelineProjection(EPIC, history, records, null),
+      );
+      const picture = rendered.result.current;
+      rendered.unmount();
+      const placedIds = new Set(picture.placedAgents.map((one) => one.id));
+      const placed = agents.filter((one) => placedIds.has(one.id));
+      return {
+        ...inputOf({ ...PICTURE, agents: placed }),
+        visibleAgentIds: picture.visibleAgentIds,
+        partition: partitionOfficePopulation({
+          agents: placed,
+          shownAgentIds: picture.visibleAgentIds,
+          namedAgentIds: commGraphNamedAgentIds(picture.drawnEvents),
+          aheadAgentIds: commGraphNamedAgentIds(picture.placedEvents),
+        }),
+        cursorMs: picture.position?.timestamp ?? null,
+      };
+    }
 
-      scene.sync(inputAt([...EVERYONE, joiner], everyone, positionAt(100)));
+    /** An office taken through these positions in turn. */
+    function officeThrough(
+      history: ReadonlyArray<CommGraphEvent>,
+      indexes: ReadonlyArray<number>,
+    ) {
+      const office = sceneDrawing(view);
+      for (const index of indexes) {
+        office.scene.sync(inputHeldOn(history, index));
+      }
+      return office;
+    }
 
-      expect(drawnSeats().get(seat)).toBe(null);
+    describe.each(RESTS)("the rest between $between", ({ rest }) => {
+      it.each([
+        {
+          held: "past the worker's message",
+          length: 2_002,
+          at: 2_000,
+          away: 0,
+          atDesk: false,
+        },
+        {
+          held: "with the worker's message in the picture",
+          length: 2_002,
+          at: 1_000,
+          away: 2_000,
+          atDesk: true,
+        },
+      ])("draws the same $held, gone back to", (step) => {
+        const history = historyOf(step.length, rest);
+        const opened = officeThrough(history, [step.at]);
+        const returned = officeThrough(history, [step.at, step.away, step.at]);
+        const seat = seatIdIn(layoutOf(returned.scene), "w");
+
+        expect(returned.drawnSeats()).toEqual(opened.drawnSeats());
+        expect(returned.drawnSeats().get(seat)).toBe(
+          step.atDesk ? "w" : undefined,
+        );
+      });
+
+      // Not the Floor: it packs everybody anew when somebody comes and moves
+      // nobody when somebody goes, so the rest stay where the worker's coming
+      // put them.
+      it.skipIf(viewId === "floor")(
+        "draws the same where the worker has no place, gone back to",
+        () => {
+          // Past the worker's first message and short of its last by more than
+          // the picture reaches either way.
+          const history = historyOf(3_002, rest);
+          const opened = officeThrough(history, [2_500]);
+          const returned = officeThrough(history, [2_500, 0, 2_500]);
+          expect(layoutOf(opened.scene).desks.has("w")).toBe(false);
+
+          expect(returned.drawnSeats()).toEqual(opened.drawnSeats());
+        },
+      );
     });
   },
 );

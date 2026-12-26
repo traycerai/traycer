@@ -1,5 +1,3 @@
-import type { CommGraphSortKey } from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import type {
   OfficeAgentInput,
   OfficeAppearance,
@@ -32,16 +30,4 @@ export function officeAgent(
     appearance: APPEARANCE,
     ...overrides,
   };
-}
-
-/** A position at a time, before every message of that millisecond. */
-export function positionAt(timestamp: number): CommGraphTimeCursor {
-  return { timestamp, hostId: "", id: 0 };
-}
-
-/** Since when each of `ids` has been there, for ones there from the start. */
-export function shownFromTheStart(
-  ids: Iterable<string>,
-): ReadonlyMap<string, CommGraphSortKey> {
-  return new Map(Array.from(ids, (id) => [id, positionAt(0)]));
 }

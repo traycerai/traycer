@@ -12,7 +12,10 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
-import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
+import {
+  useCommGraphTransport,
+  type CommGraphTransport,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
   readCommGraphTimelineEpicState,
@@ -385,6 +388,30 @@ describe("play while more messages are on their way", () => {
 
     expect(cursorId()).toBe(12);
     expect(playing()).toBe(true);
+  });
+
+  it.each([
+    {
+      move: "a seek to the newest row",
+      go: (transport: CommGraphTransport) => transport.seekToEvent(EVENTS[11]),
+    },
+    {
+      move: "a step off the newest end",
+      go: (transport: CommGraphTransport) => transport.stepForward(),
+    },
+  ])("ends with $move, which goes live", ({ go }) => {
+    const { result } = mountHeld({ events: EVENTS, isWhole: false });
+    act(() => {
+      holdOn(EVENTS[10]);
+      result.current.togglePlay();
+    });
+    act(() => go(result.current));
+    expect(cursorId()).toBeNull();
+
+    tick(1, 1);
+
+    expect(playing()).toBe(false);
+    expect(cursorId()).toBeNull();
   });
 
   it("does not step forward from a row that is not held", () => {

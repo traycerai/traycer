@@ -1,4 +1,3 @@
-import { shownFromTheStart } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import type { ReactNode } from "react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -269,7 +268,6 @@ const AGENTS: ReadonlyArray<CommGraphAgentNode> = [
 ];
 
 const AGENT_IDS: ReadonlySet<string> = new Set(AGENTS.map((agent) => agent.id));
-const SHOWN_SINCE = shownFromTheStart(AGENT_IDS);
 
 const OFFICE_VIEW: CommGraphTileViewState = {
   x: 0,
@@ -334,7 +332,6 @@ export function OfficeBotMascotsFixture(): ReactNode {
                       placedEvents={[]}
                       asOfEvents={[]}
                       agentIds={AGENT_IDS}
-                      shownSince={SHOWN_SINCE}
                       position={null}
                       events={[]}
                       hosts={[]}
