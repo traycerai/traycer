@@ -8,13 +8,14 @@ const testState: { bellState: NotificationBellState; unread: number } = {
 };
 
 vi.mock("@/stores/notifications/merged-notifications", async () => {
-  // `notificationBellAccessibleLabel` is a pure helper on the real module -
-  // keep it, so the label assertions exercise the shipped copy.
+  // The rest of the real module is kept, so the label assertions exercise the
+  // shipped copy.
   const actual = await vi.importActual<
     typeof import("@/stores/notifications/merged-notifications")
   >("@/stores/notifications/merged-notifications");
   return {
-    notificationBellAccessibleLabel: actual.notificationBellAccessibleLabel,
+    // The Needs you count reads the real row selectors over empty stores.
+    ...actual,
     useMergedNotificationUnreadCount: () => testState.unread,
     useNotificationBellState: () => testState.bellState,
     useNotificationCenterHostState: () => ({ isPartial: false }),

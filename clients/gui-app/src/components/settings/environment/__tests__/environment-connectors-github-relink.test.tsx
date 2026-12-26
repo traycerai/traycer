@@ -24,6 +24,12 @@ import {
   renderVisit,
   githubItem,
   accountItem,
+  TEAM,
+  TEAM_ROW,
+  answerSeat,
+  listing,
+  rereadList,
+  underBoundary,
 } from "./environment-connectors-github-test-support";
 import {
   choose,
@@ -42,10 +48,7 @@ import {
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
-import {
-  ConfigurationSourceBoundary,
-  type CloudConfigurationTarget,
-} from "@/components/settings/environment/configuration-source-boundary";
+import { type CloudConfigurationTarget } from "@/components/settings/environment/configuration-source-boundary";
 import {
   connectorKey,
   deliverConnectorReturn,
@@ -56,19 +59,10 @@ import {
 } from "@/components/settings/environment/connector-return-broker";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
-import type {
-  EnvironmentDescriptorV11,
-  EnvironmentListResponseV11,
-} from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
-import { HostRuntimeContext } from "@/lib/host/runtime";
-import { hostQueryKeys } from "@/lib/query-keys";
 import {
   poolSource,
-  requireTeamHostBinding,
-  requireTeamHostClient,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
 import {
@@ -327,7 +321,7 @@ describe("a failed GitHub Connect on the Connectors page", () => {
       expect(spinningButtons(github)).toEqual([]);
       // Only an account's own Connect is left, and it is held.
       const connectButtons = within(github).queryAllByRole("button", {
-        name: "Connect",
+        name: "Connect octo-1",
       });
       expect(connectButtons).toHaveLength(connects);
       for (const button of connectButtons)
@@ -338,7 +332,7 @@ describe("a failed GitHub Connect on the Connectors page", () => {
     },
   );
 
-  it("drops the failed row once another write of GitHub's starts, and holds GitHub's menu until it ends", async () => {
+  it("drops the failed row once another write of GitHub's starts, and holds GitHub's button until it ends", async () => {
     const { harness, wire, runtime } = await mountAnswering({
       accounts: [WAITING_ACCOUNT],
       operation: "redeem",
@@ -357,15 +351,10 @@ describe("a failed GitHub Connect on the Connectors page", () => {
     await failedRow(OTHER_USER_LINE, FAILED_ACTIONS);
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
-    choose(accountItem(github, "octo-1"), "Cancel request");
+    choose(accountItem(github, "octo-1"), "Stop waiting");
 
     await waitFor(() => expect(githubHeld(github)).toBe(true));
     expect(within(github).queryByText(OTHER_USER_LINE)).toBeNull();
-    fireEvent.keyDown(
-      within(github).getByRole("button", { name: "More for GitHub" }),
-      { key: "Enter" },
-    );
-    expect(screen.queryByRole("menuitem")).toBeNull();
     expect(wire.prepares()).toHaveLength(1);
 
     held.resolve(json(409, { code: "connector_app_update_required" }));
@@ -735,11 +724,6 @@ describe("an older app's saved own-account attempt on the Connectors page", () =
 
 describe("a failed GitHub Connect under the real configuration boundary", () => {
   const PERSONAL: CloudConfigurationTarget = { kind: "personal" };
-  const TEAM: CloudConfigurationTarget = {
-    kind: "team",
-    environmentId: "env-a",
-  };
-  const MEMBERS = "/api/v3/environments/env-a/members";
   const READ_FAILED = "Couldn't read these settings.";
   const VIEWER_LINE = "You can see Acme's settings but not change them.";
 
@@ -756,50 +740,6 @@ describe("a failed GitHub Connect under the real configuration boundary", () => 
     providerHandle: null,
   };
 
-  /** The team's directory row: the seat read, not this row, says the role and the handle. */
-  const TEAM_ROW: EnvironmentDescriptorV11 = {
-    environmentId: "env-a",
-    ownerKind: "organization",
-    ownerId: "team-a",
-    roomId: "room-a",
-    label: "Acme",
-    effectiveRole: "viewer",
-    kind: "team",
-    hostCount: 1,
-    providerHandle: "handle-a",
-  };
-
-  /** Answers the person's own seat read, or fails it as the degraded row does. */
-  function answerSeat(
-    harness: TeamPageHarness,
-    seat: "editor" | "viewer" | "fails",
-  ) {
-    harness.cloudResponses.set(`GET ${MEMBERS}`, () =>
-      seat === "fails"
-        ? json(500, { code: "unavailable" })
-        : json(200, { members: [], viewer: { effectiveRole: seat } }),
-    );
-  }
-
-  /** The list the page reads, until a test makes its next read fail. */
-  function listing(row: EnvironmentDescriptorV11) {
-    const state = { fails: false };
-    const read = (): EnvironmentListResponseV11 => {
-      if (state.fails) throw new Error("The list read failed.");
-      return { environments: [row] };
-    };
-    return { state, read };
-  }
-
-  async function rereadList(harness: TeamPageHarness) {
-    await harness.queryClient.refetchQueries({
-      queryKey: hostQueryKeys.methodScope(
-        ENVIRONMENT_CLOUD_QUERY_SCOPE,
-        "environment.list",
-      ),
-    });
-  }
-
   /** The window's registry stays unanswered until `release`, so its ownership is unknown. */
   function holdRegistry(harness: TeamPageHarness) {
     const held = Promise.withResolvers<HostListResponse>();
@@ -811,23 +751,6 @@ describe("a failed GitHub Connect under the real configuration boundary", () => 
         held.resolve({ hosts: [] });
       },
     };
-  }
-
-  /** The page under the real boundary, on this window's own host. */
-  function underBoundary(target: CloudConfigurationTarget) {
-    return (
-      <HostRuntimeContext.Provider
-        value={{
-          ...requireTeamHostBinding(),
-          hostClient: requireTeamHostClient(),
-          hostId: mockLocalHostEntry.hostId,
-        }}
-      >
-        <ConfigurationSourceBoundary target={target} section="providers">
-          <EnvironmentMcpServersPage />
-        </ConfigurationSourceBoundary>
-      </HostRuntimeContext.Provider>
-    );
   }
 
   /** The wire answers a claim with the login-less identity mismatch, once `gate` settles. */

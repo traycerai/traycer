@@ -322,6 +322,57 @@ async function closeAfterRemovingOpener(): Promise<void> {
   await closeAndSettle("Escape");
 }
 
+/**
+ * A dialog opened from a button inside another one. The button shows a spinner
+ * while the second dialog is open, so that dialog's close removes a node from
+ * the first one.
+ */
+function NestedOpenerDialog({
+  onFocusReturnComplete,
+}: {
+  readonly onFocusReturnComplete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <Dialog defaultOpen>
+        <DialogContent>
+          <DialogTitle>Outer dialog</DialogTitle>
+          <button
+            type="button"
+            onClick={(event) => {
+              setOpener(event.currentTarget);
+              setOpen(true);
+            }}
+          >
+            Open inner dialog
+            {open ? <span data-testid="opener-spinner" /> : null}
+          </button>
+          <button type="button">Other control</button>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent
+          returnFocusTo={opener}
+          onFocusReturnComplete={onFocusReturnComplete}
+        >
+          <DialogTitle>Inner dialog</DialogTitle>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+async function openInnerDialog(): Promise<HTMLElement> {
+  const opener = screen.getByRole("button", { name: "Open inner dialog" });
+  opener.focus();
+  fireEvent.click(opener);
+  await screen.findByRole("dialog", { name: "Inner dialog" });
+  expect(screen.getByTestId("opener-spinner")).toBeDefined();
+  return opener;
+}
+
 describe("an overlay given the control that opened it", () => {
   it.each(["dialog", "sheet"] as const)(
     "returns focus to that control in a trigger-less %s while another element held focus",
@@ -345,6 +396,33 @@ describe("an overlay given the control that opened it", () => {
     await closeAfterRemovingOpener();
 
     expect(document.activeElement).toBe(tileLayer);
+  });
+
+  it("returns focus to that control when the close also removes a node from the dialog around it", async () => {
+    const onFocusReturnComplete = vi.fn();
+    render(
+      <NestedOpenerDialog onFocusReturnComplete={onFocusReturnComplete} />,
+    );
+    const opener = await openInnerDialog();
+
+    await closeAndSettle("Escape");
+
+    expect(screen.queryByTestId("opener-spinner")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+    expect(onFocusReturnComplete).toHaveBeenCalledOnce();
+  });
+
+  it("leaves focus on another control of the dialog around it, moved there before the focus step", async () => {
+    render(<NestedOpenerDialog onFocusReturnComplete={vi.fn()} />);
+    await openInnerDialog();
+    const other = screen.getByText("Other control");
+
+    vi.useFakeTimers();
+    closeDialog("Escape");
+    act(() => other.focus());
+    await settleFocusStep();
+
+    expect(document.activeElement).toBe(other);
   });
 });
 

@@ -49,6 +49,7 @@ function marksLabel(marks: StripAgentMarks): string {
  */
 export function StripAgentRow(props: {
   readonly agent: StripAgent;
+  readonly pausedService?: string | null;
   readonly onScreen: boolean;
   readonly onClick: (() => void) | undefined;
   readonly onHoverChange: ((hovering: boolean) => void) | undefined;
@@ -57,7 +58,8 @@ export function StripAgentRow(props: {
 }): ReactNode {
   const { agent, onScreen, onHoverChange } = props;
   const name = displayTitle(agent.title ?? "", agent.titleKind);
-  const said = marksLabel(agent.marks);
+  const paused = props.pausedService;
+  const said = marksLabel(agent.marks) + (paused ? `, ${paused} paused` : "");
   const label = agent.unread ? `${name}, unread, ${said}` : `${name}, ${said}`;
   return (
     <button
@@ -91,6 +93,7 @@ export function StripAgentRow(props: {
       {/* The row is the button: the marks let a press through to it. */}
       <BotStateMarks
         state={agent.marks}
+        pausedService={paused ?? null}
         activity={activityOf(agent.marks)}
         className="pointer-events-none"
       />

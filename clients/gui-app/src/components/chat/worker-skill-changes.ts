@@ -3,7 +3,10 @@ import {
   assistantRowTurnKey,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
-import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
+import {
+  isPersonReactionEntry,
+  personReactionOfRow,
+} from "@/lib/chat/person-reaction-rows";
 import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
 import {
   focusedIndexLeavesOut,
@@ -165,45 +168,144 @@ function takesNoPlace(
 }
 
 /**
- * The rows that take a place in the Focused view, in order. A message that
- * steered a turn has the turn's start in the index, as every piece of the turn
- * has: the loaded row says when it was sent, and the pieces after it began no
- * earlier. The turns it does not name yet follow: one that runs, and those of
- * a loaded block it has not come to.
+ * A tail or range can name a row before the index reaches it. Even the
+ * skeleton itself can still hold the old order on a same-epoch restream.
+ * Only blocks served on this pass can contradict that order.
  */
-function focusedPlaces(
-  rows: readonly ChatMessage[],
+function focusedEntryAt(
   window: TranscriptWindow,
-): readonly FocusedPlace[] {
-  const { rowCount, skeleton, carriedSkeleton, exchangePeers } = window;
+  loaded: ReadonlyMap<string, ChatMessage>,
+): (ordinal: number) => RowSkeletonEntry | ChatMessage | undefined {
+  const {
+    skeleton,
+    carriedSkeleton,
+    skeletonStreamCoveredThrough: through,
+  } = window;
+  if (window.skeletonComplete) return (ordinal) => skeleton[ordinal];
+  const names = new Map<number, string>();
+  const served = window.retainedBodyRestream?.served;
+  let range = 0;
+  for (const { fromOrdinal, rowIds } of window.spans) {
+    for (const [offset, id] of rowIds.entries()) {
+      const ordinal = fromOrdinal + offset;
+      if (!id || (ordinal < through && skeleton[ordinal])) continue;
+      if (served) {
+        while (range < served.length && served[range].toOrdinal <= ordinal)
+          range++;
+        if (range === served.length || served[range].fromOrdinal > ordinal)
+          continue;
+      }
+      names.set(ordinal, id);
+    }
+  }
+  const named = new Set(names.values());
+  return (ordinal) => {
+    const current = skeleton[ordinal];
+    if (ordinal < through && current) return current;
+    const carried = carriedSkeleton[ordinal];
+    const id = names.get(ordinal);
+    if (id === undefined) {
+      const held = current ?? carried;
+      return held && !named.has(held.rowId) ? held : undefined;
+    }
+    if (current?.rowId === id) return current;
+    if (carried?.rowId === id) return carried;
+    const row = loaded.get(id);
+    if (!row || row.runState === null || row.segments.length > 0) return row;
+    return emptySplitPiece(row) ? row : undefined;
+  };
+}
+
+// A steer can create a trailing Working… piece before any work for
+// it arrives. Its synthetic time is not the start of a new reply.
+function emptySplitPiece(body: ChatMessage | undefined): boolean {
+  if (!body || body.runState === null || body.segments.length > 0) return false;
+  const turn = assistantRowTurnKey(body.id);
+  return turn !== null && body.id !== assistantRowId(turn);
+}
+
+/** A known hidden entry is different from a missing one. */
+function placeOf(
+  entry: RowSkeletonEntry | ChatMessage | undefined,
+  window: TranscriptWindow,
+  indexed: Set<string> | null,
+  loaded: ReadonlyMap<string, ChatMessage>,
+) {
+  if (!entry) return null;
+  const rowId = "rowId" in entry ? entry.rowId : entry.id;
+  // A moved row's old slot no longer tells us who is there.
+  if (indexed?.has(rowId)) return null;
+  indexed?.add(rowId);
+  const hidden =
+    "rowId" in entry
+      ? takesNoPlace(entry, window.exchangePeers)
+      : personReactionOfRow(entry) !== null;
+  const body = loaded.get(rowId);
+  // A live row still draws its own changes after its stored body leaves.
+  const gone = rowId === window.emptyPendingTail && !body;
+  return {
+    rowId,
+    body,
+    hidden: hidden || gone,
+    createdAt: entry.createdAt,
+    sentAt: body?.sentAt ?? entry.createdAt,
+  };
+}
+
+function focusedRowLookup(window: TranscriptWindow) {
+  // Reuse the complete index's row lookup while the reply streams.
+  // Only a mixed or incomplete index can name a moved row twice.
+  const positions = window.skeletonComplete
+    ? skeletonOrdinalByRowId(window.skeleton)
+    : null;
+  const indexed =
+    positions?.size === window.rowCount ? null : new Set<string>();
+  return { indexed, known: indexed ?? positions };
+}
+
+/**
+ * Keep a break (null) for each unknown run. Two places across a break need
+ * not be neighbours. A carried index can still supply them during a rebuild.
+ * A steer shares its turn's start in the index. Its loaded row says when it
+ * was sent, and the pieces after it began no earlier.
+ */
+function focusedPlaces(rows: readonly ChatMessage[], window: TranscriptWindow) {
   const loaded = new Map(rows.map((row) => [row.id, row]));
-  const indexed = new Set<string>();
-  const places: FocusedPlace[] = [];
+  const entryAt = focusedEntryAt(window, loaded);
+  const { indexed, known } = focusedRowLookup(window);
+  const places: (FocusedPlace | null)[] = [];
   let start = Number.NEGATIVE_INFINITY;
   let at = start;
-  for (let ordinal = 0; ordinal < rowCount; ordinal += 1) {
-    const entry = skeleton[ordinal] ?? carriedSkeleton[ordinal];
-    // While the index is replaced, a row that moved stands in both.
-    if (entry === undefined || indexed.has(entry.rowId)) continue;
-    indexed.add(entry.rowId);
-    if (takesNoPlace(entry, exchangePeers)) continue;
-    if (entry.createdAt !== start) at = entry.createdAt;
-    start = entry.createdAt;
-    const turnKey = assistantRowTurnKey(entry.rowId);
-    if (turnKey === null)
-      at = Math.max(at, loaded.get(entry.rowId)?.sentAt ?? start);
-    places.push({ turnKey, rowId: entry.rowId, at });
+  let began: number | null = null;
+  for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
+    const entry = placeOf(entryAt(ordinal), window, indexed, loaded);
+    if (entry === null) {
+      if (places.at(-1) !== null) places.push(null);
+      continue;
+    }
+    const { rowId, createdAt, hidden, body } = entry;
+    // Leave the change after the steer until its next piece has content.
+    if (hidden || (emptySplitPiece(body) && places.at(-1)?.turnKey === null)) {
+      if (ordinal === 0) began = createdAt;
+      continue;
+    }
+    if (createdAt !== start) at = createdAt;
+    start = createdAt;
+    const turnKey = assistantRowTurnKey(rowId);
+    if (turnKey === null) at = Math.max(at, entry.sentAt);
+    places.push({ turnKey, rowId, at });
   }
-  const inBlocks = rowsInBlocks(window);
-  const unnamed = rows.filter(
-    ({ id, runState }) =>
-      !indexed.has(id) && (runState !== null || inBlocks.has(id)),
+  const running = rows.filter(
+    ({ id, runState }) => runState !== null && !known?.has(id),
   );
-  for (const { turnKey, startedAt } of loadedTurns(unnamed)) {
+  for (const { turnKey, startedAt } of loadedTurns(running)) {
     at = Math.max(at, startedAt);
     places.push({ turnKey, rowId: "", at });
   }
-  return places;
+  // A change in a silent opening before a person's message comes with it.
+  const first = places.at(0);
+  if (first?.turnKey === null && !loaded.has(first.rowId)) began = null;
+  return { places, began };
 }
 
 /** The rows the loaded blocks of the index name, which it may not itself yet. */
@@ -240,51 +342,25 @@ function rowsWithPlace(
   });
 }
 
-/**
- * When the rows before the first place began: a change made since, but before
- * that place, was made in a turn that draws nothing. `null` when there is no
- * such row, or the index does not name them all yet.
- */
-function beganBefore(
-  first: FocusedPlace | undefined,
-  window: TranscriptWindow,
-): number | null {
-  const { rowCount, skeleton, carriedSkeleton } = window;
-  let began: number | null = null;
-  for (let ordinal = 0; ordinal < rowCount; ordinal += 1) {
-    const entry = skeleton[ordinal] ?? carriedSkeleton[ordinal];
-    if (entry === undefined) return null;
-    if (entry.rowId === first?.rowId) break;
-    began ??= entry.createdAt;
-  }
-  return began;
-}
-
 /** {@link workerSkillChangesByTurn} by the rows a Focused window lists. */
 function focusedChangesByTurn(
   changes: readonly WorkerSkillChange[],
   rows: readonly ChatMessage[],
   window: TranscriptWindow,
 ): WorkerSkillChangesByTurn {
-  const places = focusedPlaces(rows, window);
-  const first = places.at(0);
-  const began = beganBefore(first, window);
-  // One that would stand right before a message comes with it, as one in a turn
-  // comes with the turn.
-  const opens =
-    began !== null &&
-    (first === undefined ||
-      first.turnKey !== null ||
-      rows.some((row) => row.id === first.rowId));
+  const { places, began } = focusedPlaces(rows, window);
   const byTurn = new Map<string, WorkerSkillChange[]>();
   for (const change of changes) {
-    const before = places.findLastIndex(({ at }) => at <= change.at);
-    if (before === -1 && !(opens && began <= change.at)) continue;
+    const before = places.findLastIndex(
+      (place) => place !== null && place.at <= change.at,
+    );
+    const next = places.at(before + 1);
+    // A missing row may own this change, or separate it from either neighbour.
+    if (next === null) continue;
+    if (before === -1 && (began === null || change.at < began)) continue;
     const place = before === -1 ? null : places[before];
     const key =
-      place?.turnKey ??
-      places.at(before + 1)?.turnKey ??
-      afterRowKey(place?.rowId ?? NO_ROW);
+      place?.turnKey ?? next?.turnKey ?? afterRowKey(place?.rowId ?? NO_ROW);
     const held = byTurn.get(key);
     if (held === undefined) byTurn.set(key, [change]);
     else held.push(change);

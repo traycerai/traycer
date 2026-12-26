@@ -178,6 +178,7 @@ function renderWithFakes(
   );
   mockUseHostDirectory.mockReturnValue({
     isRefreshing: () => false,
+    awaitsFirstListing: () => false,
     hasFailedDiscovery: () => false,
     refreshForEra: () => Promise.resolve([]),
   });

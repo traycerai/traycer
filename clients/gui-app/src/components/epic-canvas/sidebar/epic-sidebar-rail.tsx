@@ -309,7 +309,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
   // sidebar's minimum.
   // Reported into the shared store so the sidebar's one global width never
   // clips whichever tab is on screen (`sidebar-rail-width-store.ts`). Not a
-  // concern for the collapsed vertical rail, which is a fixed `w-12` outside
+  // concern for the collapsed vertical rail, which fills its fixed column outside
   // the resizable panel entirely.
   const horizontalRailRef = useRef<HTMLDivElement | null>(null);
   const setRailNaturalWidthPx = useSidebarRailWidthStore(
@@ -460,7 +460,7 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
             className={cn(
               "relative flex items-center gap-1 bg-background",
               orientation === "vertical" &&
-                "h-full w-12 shrink-0 flex-col justify-start overflow-y-auto py-2",
+                "h-full w-full shrink-0 flex-col justify-start overflow-y-auto py-2",
               // Safe centring: a rail wider than the panel (a task with
               // pull requests at the default width) starts at its first
               // icon rather than clipping it out of scroll reach.

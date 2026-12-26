@@ -47,7 +47,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
-import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
+import { holdWaitingPrompts } from "@/stores/notifications/__tests__/waiting-prompts-fixture";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -268,7 +269,9 @@ window.__appColumnTopProbe = {
     useSideTabStripStore.getState().setWidthPx(widthPx);
   },
   setNeedsYouCount: (count) => {
-    useNeedsYouTaskCountStore.setState({ count });
+    holdWaitingPrompts(count, { unreadCount: 0, attentionCount: 0 });
+    // No host summary: with nothing waiting the bell's state is unknown.
+    useHostNotificationsStore.getState().markSummaryUnknown();
   },
   openTabs: (count) => {
     const tasks = Array.from({ length: count }, (_, index) =>

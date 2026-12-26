@@ -314,8 +314,9 @@ function SandboxesTabs(props: {
         forceMount
         className="data-[state=inactive]:hidden"
       >
-        {setupEnvironmentId === null ? null : (
+        {setupEnvironmentId === null && props.tab !== "setup" ? null : (
           <EnvironmentSandboxSetup
+            shown={props.tab === "setup"}
             environmentId={setupEnvironmentId}
             setup={setup}
           />
@@ -333,13 +334,15 @@ function SandboxesTabs(props: {
 }
 
 function EnvironmentSandboxSetup(props: {
-  readonly environmentId: string;
+  readonly shown: boolean;
+  readonly environmentId: string | null;
   readonly setup: SandboxSetupTab;
 }): ReactNode {
   const { environmentId } = props;
   const { close } = useSystemTabModalActions();
-  const openFor = useOpenSandboxSetupDraft(environmentId, close);
+  const openFor = useOpenSandboxSetupDraft(environmentId, close, props.shown);
 
+  if (environmentId === null) return null;
   const linux = openFor("linux");
   const windows = openFor("windows");
   return (

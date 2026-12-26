@@ -7,6 +7,8 @@ import {
   buildAuthTokenStoreBridge,
   buildHostTokensBridge,
 } from "./auth-bridge";
+import { buildConnectorAppLinkBridge } from "./connector-app-link-bridge";
+import { buildConnectorLinkBridge } from "./connector-link-bridge";
 import { buildConnectorReturnBridge } from "./connector-return-bridge";
 import { buildDeviceFlowBridge } from "./device-flow-bridge";
 import { buildHostBridge } from "./host-bridge";
@@ -52,6 +54,7 @@ import {
   readSyncNullableString,
   readSyncString,
 } from "./sync-bootstrap";
+import { buildWebhookLinkBridge } from "./webhook-link-bridge";
 
 /**
  * Preload script exposing an `IRunnerHost`-shaped bridge through
@@ -88,6 +91,9 @@ contextBridge.exposeInMainWorld("runnerHostTransport", {
   sentryRendererDsn,
   ...buildAuthBridge(),
   ...buildConnectorReturnBridge(),
+  ...buildConnectorAppLinkBridge(),
+  ...buildConnectorLinkBridge(),
+  ...buildWebhookLinkBridge(),
   tokenStore: buildAuthTokenStoreBridge(),
   hostTokens: buildHostTokensBridge(),
   deviceFlow: buildDeviceFlowBridge(),

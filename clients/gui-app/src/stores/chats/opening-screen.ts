@@ -1,3 +1,6 @@
+import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { ChatTabPersistenceIdentity } from "./chat-tab-persistence-key";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -16,6 +19,9 @@ import {
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
 import {
+  spanMessages,
+  spanEvents,
+  type HydratedSpan,
   EAGER_TAIL_ROW_COUNT,
   focusedIndexLeavesOut,
   skeletonOrdinalByRowId,
@@ -26,6 +32,7 @@ import {
 
 /** What a view of a chat opens on. */
 export interface ViewOpening {
+  readonly identity?: ChatTabPersistenceIdentity;
   /** Where the view opens; `null` opens it at the newest row. */
   readonly savedPlace: SavedChatTabScrollState | null;
   /** The old conversation this view folds. Its fold is closed at the open. */
@@ -53,6 +60,84 @@ const DETAILED_ROW_PX = 80;
 /** The most a row counts in a Focused view that is drawn from the full index. */
 const FULL_INDEX_FOCUSED_ROW_MAX_PX = 160;
 
+// A snapshot may serve the end before its index reaches us. Count only
+// the work rows the normal Focused classifier can positively omit. Keep
+// this local to opening geometry: it grants no authority over a read.
+function omittedBeforeIndex(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+): ReadonlySet<string> {
+  const messages = spanMessages(window, span);
+  const events = spanEvents(window, span);
+  const rows = projectTranscriptRows({
+    messages,
+    events,
+    chatId: "",
+    activeTurnId: null,
+  });
+  const { classes, exchangeAgentIds } = focusedRowClasses(
+    rows,
+    messages,
+    events,
+    null,
+  );
+  const omitted = new Set<string>();
+  rows.forEach(({ rowId }, at) => {
+    if (
+      classes[at] === "none" ||
+      (classes[at] === "exchange" &&
+        !exchangeAgentIds[at]?.some((id) => window.exchangePeers.has(id)))
+    )
+      omitted.add(rowId);
+  });
+  return omitted;
+}
+
+// Skeleton chunks replace the index without replacing the served records.
+// Cache only against those exact records and exchange peers. Neither a
+// fresh ledger nor a changed set of peers can inherit an omission.
+const beforeIndex = new WeakMap<
+  TranscriptWindow["records"],
+  WeakMap<
+    HydratedSpan,
+    { peers: ExchangePeerIds; omitted: ReadonlySet<string> }
+  >
+>();
+
+function pendingClassifications({
+  window,
+  index,
+  opening,
+}: OpeningScreenInput) {
+  if (
+    index !== "focused" ||
+    !window.focused ||
+    window.skeletonComplete ||
+    opening.oldHistory?.state === "unfolded"
+  )
+    return null;
+  let classified = beforeIndex.get(window.records);
+  if (!classified) {
+    classified = new WeakMap();
+    beforeIndex.set(window.records, classified);
+  }
+  return (at: number) => {
+    const span = window.spans.find(
+      (s) => s.fromOrdinal <= at && at < s.fromOrdinal + s.rowIds.length,
+    );
+    if (!span) return false;
+    let entry = classified.get(span);
+    if (entry?.peers !== window.exchangePeers) {
+      entry = {
+        peers: window.exchangePeers,
+        omitted: omittedBeforeIndex(window, span),
+      };
+      classified.set(span, entry);
+    }
+    return entry.omitted.has(span.rowIds[at - span.fromOrdinal]);
+  };
+}
+
 /**
  * The rows that fill the screen a view opens on, oldest first: around the row
  * the saved place opens at, and upwards from the end of the chat where that is
@@ -72,12 +157,14 @@ export function openingScreenOrdinals(
   const drawsNothing = (ordinal: number, entry: RowSkeletonEntry): boolean =>
     focusedIndexLeavesOut(entry, exchangePeers) ||
     (courierHidesUnloadedRow(entry) && ordinal !== row.needed);
+  const omitted = pendingClassifications(input);
   const ordinals: number[] = [];
   let height = 0;
   const hasRoom = (): boolean =>
     height < screenHeightPx && ordinals.length < EAGER_TAIL_ROW_COUNT;
   const place = (ordinal: number): void => {
     const entry = window.skeleton[ordinal] ?? null;
+    if (entry === null && ordinal !== row.needed && omitted?.(ordinal)) return;
     if (
       window.focused !== null &&
       entry !== null &&
@@ -195,7 +282,7 @@ function openingRow(input: OpeningScreenInput): OpeningRow | null {
 }
 
 /** One past the last row the closed fold of an old conversation holds. */
-function foldEnd(
+export function foldEnd(
   window: TranscriptWindow,
   oldHistory: ChatOldHistory | null,
 ): number {

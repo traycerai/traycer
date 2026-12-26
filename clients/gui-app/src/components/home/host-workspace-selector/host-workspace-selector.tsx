@@ -59,7 +59,6 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
-import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useWorktreeListByWorkspacePathsForClient } from "@/hooks/worktree/use-worktree-list-by-workspace-paths-query";
@@ -176,8 +175,6 @@ import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-bu
 import { useRecentWorkspaces } from "./use-recent-workspaces";
 import { RecentWorkspacesSection } from "./recent-workspaces-section";
 
-import { ConsequencesBlock } from "@/components/composer/consequences-block";
-import { useOpenLandingStagedTerminal } from "@/components/composer/use-staged-sandbox-send";
 import {
   useSandboxStaging,
   type SandboxStaging,
@@ -236,6 +233,8 @@ type BoundOwnerSurface = {
   // received). Lets the chip distinguish "still loading"
   // (spinner) from "resolved with no folders" (a folderless epic / degraded
   // host — a real terminal state, not an indefinite spinner).
+  /** Display only. An empty string means the inherited listing is pending. */
+  readonly inheritedFolder?: string | null;
   readonly bindingResolved: boolean;
   readonly onBindingCommitted:
     | ((changedWorkspacePaths: ReadonlyArray<string>) => void)
@@ -351,11 +350,8 @@ interface HostWorkspaceSelectorProps {
 
 export function HostWorkspaceSelector(props: HostWorkspaceSelectorProps) {
   const directoryList = useHostDirectoryList();
-  const activeHostId = useAddressableHostId();
   const directoryEntries = directoryList.data ?? [];
-  const activeEntry =
-    directoryEntries.find((entry) => entry.hostId === activeHostId) ?? null;
-  const hostLabel = activeEntry?.label ?? "Local";
+  const localHostId = useReactiveLocalHostId();
   const ownerHostId =
     props.surface.kind === "home" ? null : props.surface.hostId;
   const ownerHostEntry =
@@ -365,9 +361,12 @@ export function HostWorkspaceSelector(props: HostWorkspaceSelectorProps) {
         null);
   const ownerHostClient = useHostClientFor(ownerHostEntry);
   // In-epic operations stay on the bound host even when it disappears.
+  const unknown = directoryList.isLoading ? "Connecting…" : "Unavailable";
   const inEpicHostLabel =
     ownerHostEntry?.label ??
-    (directoryList.data === undefined ? hostLabel : "Unavailable");
+    (ownerHostId !== null && ownerHostId === localHostId
+      ? "This computer"
+      : unknown);
 
   if (props.surface.kind === "home") {
     return (
@@ -404,11 +403,10 @@ function HomeSurface(props: HomeSurfaceProps) {
     props.draftId,
     namedHostId,
   );
-  const openTerminalInstead = useOpenLandingStagedTerminal(surfaceKey);
   // The landing composer creates the task, so there is none yet.
   const sandboxStaging = useMemo<SandboxStagingSurface>(
-    () => ({ surfaceKey, task: null, openTerminalInstead }),
-    [openTerminalInstead, surfaceKey],
+    () => ({ surfaceKey, task: null, stageAction: "send" }),
+    [surfaceKey],
   );
   const stagingKey = useMemo<WorktreeStagingKey>(
     () => ({
@@ -479,12 +477,8 @@ type ActiveHostWorkspaceControlsProps = {
   readonly layout: HostWorkspaceControlsLayout;
   readonly hostScope: HostWorkspaceControlsHostScope;
   readonly disabled: boolean;
-  /**
-   * A composer's sandbox staging (the sandboxes redesign): the picker offers
-   * New sandbox rows, a pick only stages, and the consequences block renders
-   * under the row. `null` for a surface that does not create work on a new
-   * host (the fork dialog).
-   */
+  /** A pick only stages a sandbox on surfaces that support it. */
+
   readonly sandboxStaging: SandboxStagingSurface | null;
   /** The chat starts with no folders, so only the computer is offered. */
   readonly folderless: boolean;
@@ -668,7 +662,7 @@ export function ActiveHostWorkspaceControls(
           // rows identically; only `view` differs.)
           intent="pin"
         />
-        <SandboxStagingExtras staging={staging} disabled={disabled} />
+        {staging?.sheet}
         {foldersHidden ? null : (
           <section
             aria-label="Folders"
@@ -739,7 +733,7 @@ export function ActiveHostWorkspaceControls(
         disabled={disabled}
         disabledReason={disabledReason}
       />
-      <SandboxStagingExtras staging={staging} disabled={disabled} />
+      {staging?.sheet}
     </>
   );
 }
@@ -958,32 +952,6 @@ function stagingComposer(
  */
 function sandboxIsStaged(staging: SandboxStaging | null): boolean {
   return staging !== null && staging.stage !== null;
-}
-
-/** The consequences block under the staged host, and the shape sheet. */
-function SandboxStagingExtras(props: {
-  readonly staging: SandboxStaging | null;
-  readonly disabled: boolean;
-}): ReactNode {
-  if (props.staging === null) return null;
-  return (
-    <>
-      {props.staging.consequences === null ? null : (
-        <ConsequencesBlock
-          input={props.staging.consequences}
-          onMoveFirst={null}
-          onOpenTerminalInstead={
-            props.disabled ? null : props.staging.openTerminalInstead
-          }
-          onChooseAnotherHost={
-            props.disabled ? null : props.staging.chooseAnotherHost
-          }
-          chooseAnotherHostLabel={props.staging.chooseAnotherHostLabel}
-        />
-      )}
-      {props.staging.sheet}
-    </>
-  );
 }
 
 function HomeWorkspaceRows(props: {
@@ -2882,6 +2850,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       const defaultNewBranchName = branchDefault.name;
       const branchPrefixWarning = branchDefault.warning;
       const currentBranch = branchForSummary(ws);
+      const savedBranch =
+        ws.resolvedAt === null
+          ? branchForSavedLocation(entry, currentMode, currentIntent)
+          : null;
       const otherWorktrees = ws.worktrees.filter((w) => !w.isMain);
       const liveResolvedAt =
         summariesByPath.get(ws.workspacePath)?.resolvedAt ?? ws.resolvedAt;
@@ -2899,6 +2871,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       return {
         currentMode,
         modeLabel,
+        savedBranch,
         removePending,
         isPrimary,
         currentIntent,
@@ -2935,6 +2908,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
           const {
             currentMode,
             modeLabel,
+            savedBranch,
             removePending,
             isPrimary,
             currentIntent,
@@ -3063,9 +3037,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             isGitRepo: rowIsGitRepo,
             mode: currentMode,
             branchLabel:
-              currentMode === "local"
+              savedBranch ??
+              (currentMode === "local"
                 ? (currentBranch ?? modeLabel)
-                : branchLabel,
+                : branchLabel),
             summary: ws,
             currentIntent,
             defaultNewBranchName,
@@ -3292,6 +3267,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
               items={recentAwareWorkspaceRunItems}
               readOnly={readOnly}
               readOnlyNote={readOnlyNote}
+              inheritedFolder={surface.inheritedFolder}
               bindingResolved={surface.bindingResolved}
               addFolderPending={
                 folderActions.isPreparing || addFolderMutation.isPending
@@ -3404,4 +3380,18 @@ function findBindingEntry(
     binding.entries.find((entry) => entry.workspacePath === workspacePath) ??
     null
   );
+}
+
+// An unresolved disk row is not evidence of a rename. This hint belongs
+// only to the bound path and must never become a branch picker default.
+function branchForSavedLocation(
+  entry: WorktreeBindingEntry | null,
+  mode: "local" | "worktree",
+  intent: WorktreeFolderIntent | null,
+): string | null {
+  if (!entry || mode !== entry.mode) return null;
+  if (mode === "local") return entry.branch;
+  return intent?.kind === "import" && intent.worktreePath === entry.worktreePath
+    ? entry.branch
+    : null;
 }

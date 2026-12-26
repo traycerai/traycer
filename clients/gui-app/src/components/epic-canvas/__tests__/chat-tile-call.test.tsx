@@ -6,7 +6,13 @@
  * is `components/layout/voice/__tests__/call-controller*.test.tsx`.
  */
 import "./chat-tile-call-stubs";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { layout } from "./chat-tile-call-mock-state";
 import {
@@ -30,6 +36,9 @@ import {
   emitChatSnapshot,
   hostState,
 } from "./chat-tile-queue-edit-harness";
+import { ComposerCallButton } from "@/components/layout/voice/composer-call";
+import { OpeningBotBoxContext } from "@/components/layout/voice/composer-call-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 /** The chat's connection drops, and the one that replaces it opens. */
@@ -146,6 +155,24 @@ describe("Call beside Send", () => {
       );
     },
   );
+
+  it("honors the Call display setting before a draft has a chat", () => {
+    render(
+      <TooltipProvider>
+        <OpeningBotBoxContext value="draft">
+          <ComposerCallButton />
+        </OpeningBotBoxContext>
+      </TooltipProvider>,
+    );
+    expect(callButton()?.hasAttribute("disabled")).toBe(true);
+    openEditor();
+
+    pressCallDisplay("Hidden");
+    expect(callButton()).toBeNull();
+    pressCallDisplay("Shown");
+    expect(callButton()?.hasAttribute("disabled")).toBe(true);
+    expect(start).not.toHaveBeenCalled();
+  });
 
   it("calls this chat by the bot's name", async () => {
     await openTile("bot");

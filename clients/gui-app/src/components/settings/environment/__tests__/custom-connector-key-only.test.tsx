@@ -151,7 +151,7 @@ describe("A service that takes only a key", () => {
       await waitFor(() =>
         expect(fake.harness.queryClient.isFetching()).toBe(0),
       );
-      fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+      fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
       await screen.findByRole("dialog");
       type(field("API key"), KEY);
       press("Add");
@@ -212,6 +212,7 @@ describe("A service that takes only a key", () => {
           visit={{
             catalogueId: "square",
             environmentId: "env-a",
+            claimStart: () => false,
             onReturn: () => undefined,
           }}
         />,

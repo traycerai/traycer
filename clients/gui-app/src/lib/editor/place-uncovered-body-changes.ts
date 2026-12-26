@@ -7,6 +7,58 @@ import * as Y from "yjs";
 import { joinTypedText, keepsWordsOf, textChanges } from "./join-typed-text";
 import { isRecord } from "./prosemirror-json";
 
+export type TextOperation =
+  | { delete: number }
+  | { retain: number }
+  | { insert: string };
+
+/** Map shared source character-item spans onto the equal seed text. A cut can
+ * contain disjoint edits to one leaf; the characters between them stay live. */
+export function bodyTextOperations(
+  base: readonly Y.XmlText[],
+  local: readonly Y.XmlText[],
+): TextOperation[] {
+  const doc = base[0].doc;
+  if (doc === null) throw new Error("Expected integrated body text");
+  const store = doc.store;
+  const offsets = new Map<Y.Item, number>();
+  let length = 0;
+  for (const item of base.flatMap((leaf) => Y.getTypeChildren(leaf))) {
+    if (item.deleted || !item.countable) continue;
+    offsets.set(item, length);
+    length += item.length;
+  }
+  const ops: TextOperation[] = [];
+  let cursor = 0;
+  for (const item of local.flatMap((leaf) => Y.getTypeChildren(leaf))) {
+    if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
+    let start = 0;
+    while (start < item.length) {
+      const clock = item.id.clock + start;
+      const old =
+        clock < Y.getState(store, item.id.client)
+          ? Y.getItem(store, Y.createID(item.id.client, clock))
+          : undefined;
+      const count =
+        old === undefined
+          ? item.length - start
+          : Math.min(item.length - start, old.id.clock + old.length - clock);
+      const offset = old === undefined ? undefined : offsets.get(old);
+      if (old === undefined || offset === undefined) {
+        ops.push({ insert: item.content.str.slice(start, start + count) });
+      } else {
+        const at = offset + clock - old.id.clock;
+        if (at > cursor) ops.push({ delete: at - cursor });
+        ops.push({ retain: count });
+        cursor = at + count;
+      }
+      start += count;
+    }
+  }
+  if (cursor < length) ops.push({ delete: length - cursor });
+  return ops;
+}
+
 type BodyChild = Y.XmlElement | Y.XmlText;
 
 export interface ReplayBody {
@@ -27,6 +79,12 @@ export interface BodyBlockTarget {
 export type BodyBlockTargets = ReadonlyMap<string, BodyBlockTarget>;
 
 export type ChildPlacement =
+  | {
+      readonly kind: "insert-text";
+      readonly seed: Y.XmlText;
+      readonly at: number;
+      readonly text: string;
+    }
   | {
       readonly kind: "keep";
       readonly seed: BodyChild;
@@ -114,6 +172,8 @@ export type ServedBlock = (seed: {
 }) => boolean;
 
 interface Placing {
+  /** A previous translation may have targeted other items with identical text. */
+  readonly protectRetype?: boolean;
   readonly previous: BodyBlockTargets | undefined;
   readonly served: ServedBlock | undefined;
   /**
@@ -420,11 +480,15 @@ function project(
   matches: Match[],
   seed: SeedSide | undefined,
 ) {
+  // A peer matched by a best score in a larger gap might be a different
+  // paragraph. Only a single block between the same anchors is certain.
+  const single = new Set<number>();
   const slots = new Map<number, Block>();
   const inserts = new Map<number, readonly Block[]>();
   let i = 0;
   let j = 0;
   for (const [end, otherEnd] of [...matches, [base.length, side.length]]) {
+    if (seed && end === i + 1 && otherEnd === j + 1) single.add(i);
     const start = j;
     for (const [baseOffset, peerOffset] of gapMatches(
       base.slice(i, end),
@@ -442,7 +506,7 @@ function project(
     i = end + 1;
     j = otherEnd + 1;
   }
-  return { slots, inserts };
+  return { slots, inserts, single };
 }
 
 /** The seed subtree equals the authored basis. Replay only the real source
@@ -631,8 +695,8 @@ function inlineElements({ child }: Block): string[] {
  * the edit applies in place — deletions included. Where the seed's block
  * differs from the base, a deletion-only edit leaves the seed's block alone
  * (protecting a colleague's change and skipping a deletion that already
- * arrived), and typed or formatted changes stand in a block of the writer's
- * own below it.
+ * arrived). A single insertion at a known gap keeps every seed character.
+ * Other changes stand in a block of the writer's own below it.
  * Null where that is no question: the block is unchanged, theirs, or keeps
  * its text.
  */
@@ -640,20 +704,39 @@ function keepUnanswered(
   base: Block | undefined,
   authored: Block | undefined,
   seed: Block | undefined,
-  placing: Placing,
+  placing: Placing & { readonly matched: boolean },
 ): Block[] | null {
   if (
-    placing.unanswered === undefined ||
+    (placing.unanswered === undefined && !placing.protectRetype) ||
     base === undefined ||
     seed === undefined ||
-    seed.key === base.key ||
+    (seed.key === base.key && !placing.protectRetype) ||
     authored?.key === base.key ||
     placing.previous?.get(base.id)?.own === true
   )
     return null;
   if (authored === undefined) return [seed];
-  const merged = mergeContainer(base, authored, seed, placing);
-  return merged ? [merged] : keepUnmerged(base, authored, seed);
+  const placed =
+    mergeContainer(base, authored, seed, placing) ??
+    placeUnansweredInsertion(base, authored, seed, placing);
+  return placed ? [placed] : keepUnmerged(base, authored, seed);
+}
+
+// A cut with uncertain deletion targets can also reach keepUnanswered.
+// That alone must not turn an independent block into a shared edit target.
+function placeUnansweredInsertion(
+  base: Block,
+  authored: Block,
+  seed: Block,
+  placing: Placing & { readonly matched: boolean },
+): Block | null {
+  if (
+    !placing.matched ||
+    placing.unanswered === undefined ||
+    seed.key === base.key
+  )
+    return null;
+  return placeInsertion(base, authored, seed, placing);
 }
 
 /** As `keepUnanswered`, for a changed block that is one text or no text at all. */
@@ -665,20 +748,161 @@ function keepUnmerged(
   if (authored.id === base.id && !typesIn(base, authored)) {
     if (!deletesIn(base, authored)) return null;
     // The seed's block may already be exactly the writer's: the same text,
-    // formatting, kind, level and tick. It stays alone only because they typed
-    // nothing here. A single letter, and their block comes in, twice if need be:
-    // two people may have written the same words.
+    // formatting, kind, level and tick. Equality cannot settle typing.
     if (seed.key === authored.key || onlyDeletesIn(base, authored))
       return [seed];
   }
   return [seed, authored];
 }
 
+/** Find a unique stretch immediately beside the insertion in both texts. */
+function beside(
+  before: string,
+  side: readonly string[],
+  seed: string,
+  left: boolean,
+): number | null {
+  const size = side.length;
+  if (!size) return left ? 0 : seed.length;
+  for (let length = 1; ; length = Math.min(size, length * 2)) {
+    const part = (left ? side.slice(-length) : side.slice(0, length)).join("");
+    const index = seed.indexOf(part);
+    if (index === -1) return null;
+    if (
+      seed.lastIndexOf(part) === index &&
+      before.indexOf(part) === before.lastIndexOf(part)
+    )
+      return left ? index + part.length : index;
+    if (length === size) return null;
+  }
+}
+
+function plainLine(block: Block) {
+  const { child } = block;
+  if (!(child instanceof Y.XmlElement) || child.length !== 1) return null;
+  const leaf = child.get(0);
+  const node = block.body.values.get(child);
+  if (
+    !(leaf instanceof Y.XmlText) ||
+    !node ||
+    !("type" in node) ||
+    !node.isTextblock ||
+    node.childCount !== 1 ||
+    !node.firstChild?.isText ||
+    node.firstChild.marks.length ||
+    node.textContent.length !== leaf.length
+  )
+    return null;
+  return { node, leaf, child };
+}
+
+function plainInsertion(base: Y.XmlText, local: Y.XmlText) {
+  // A delete and retype can have the same visible result as one insertion.
+  let offset = 0;
+  let inserted = "";
+  let past = false;
+  for (const op of bodyTextOperations([base], [local])) {
+    if ("delete" in op) return null;
+    if ("insert" in op) {
+      if (past) return null;
+      inserted += op.insert;
+    } else if (inserted) past = true;
+    else offset += op.retain;
+  }
+  return inserted ? { inserted, offset } : null;
+}
+
+function survivingGap(
+  text: string,
+  saved: string,
+  offset: number,
+): number | null {
+  // A unique neighbor can have moved elsewhere. Compare in order, with
+  // just the peer's additions at the gap set aside. An equal letter can
+  // align on either side of that gap (tur → turr). Setting it aside must
+  // not cost any match, and both adjacent characters must still align.
+  const original = Array.from(text);
+  const at = Array.from(text.slice(0, offset)).length;
+  const left = beside(text, original.slice(0, at), saved, true);
+  const right = beside(text, original.slice(at), saved, false);
+  if (left === null || right === null || left > right) return null;
+  const without = saved.slice(0, left) + saved.slice(right);
+  const changes = textChanges(original, Array.from(without));
+  if (right > left) {
+    const lost = (hunks: typeof changes) =>
+      hunks.reduce((sum, h) => sum + h.baseTo - h.baseFrom, 0);
+    if (lost(changes) !== lost(textChanges(original, Array.from(saved))))
+      return null;
+  }
+  let shift = 0;
+  for (const h of changes) {
+    if (h.baseFrom > at) break;
+    if (h.baseTo >= at) return null;
+    shift = h.to - h.baseTo;
+  }
+  if (at + shift !== Array.from(saved.slice(0, left)).length) return null;
+  return right;
+}
+
+/** No receipt proves a character arrived. Keep every seed item, even when
+ * both writers added the same letters, but do not repeat their common line. */
+function placeInsertion(
+  base: Block,
+  authored: Block,
+  seed: Block,
+  placing: Placing,
+): Block | null {
+  // A nested slot alone does not prove which list item or table row survived.
+  if (
+    base.id !== authored.id ||
+    base.child.parent !== base.body.fragment ||
+    placing.served?.(seed) === false
+  )
+    return null;
+  const before = plainLine(base);
+  const after = plainLine(authored);
+  const peer = plainLine(seed);
+  if (
+    !before ||
+    !after ||
+    !peer ||
+    !before.node.sameMarkup(after.node) ||
+    !before.node.sameMarkup(peer.node) ||
+    bodyChildIdentity(before.leaf) !== bodyChildIdentity(after.leaf)
+  )
+    return null;
+  const edit = plainInsertion(before.leaf, after.leaf);
+  if (!edit) return null;
+  const { inserted, offset } = edit;
+  const text = before.node.textContent;
+  const saved = peer.node.textContent;
+  if (
+    text.slice(0, offset) + inserted + text.slice(offset) !==
+      after.node.textContent ||
+    !keepsWordsOf(saved, text)
+  )
+    return null;
+  const right = survivingGap(text, saved, offset);
+  if (right === null) return null;
+  return {
+    ...seed,
+    placement: {
+      kind: "element",
+      base: before.child,
+      local: after.child,
+      seed: peer.child,
+      children: [
+        { kind: "insert-text", seed: peer.leaf, at: right, text: inserted },
+      ],
+    },
+  };
+}
+
 function mergeSlot(
   base: Block | undefined,
   authored: Block | undefined,
   seed: Block | undefined,
-  placing: Placing,
+  placing: Placing & { readonly matched: boolean },
 ): Block[] {
   const kept = keepUnanswered(base, authored, seed, placing);
   if (kept !== null) return kept;
@@ -1000,20 +1224,27 @@ function mergeBlocks(
     [...authored.slots].map(([index, block]) => [base[index], block]),
   );
   const peer = project(base, seed, common, { missing, edited: edits });
+  const sameStructure =
+    base.length === edited.length &&
+    base.every((block, i) => block.id === edited[i].id);
+  for (const [index] of boundaries) peer.single.add(index);
   const merged: Block[] = [];
   for (let index = 0; index <= base.length; index++) {
     const localInsert = authored.inserts.get(index) ?? [];
     const peerInsert = peer.inserts.get(index) ?? [];
     for (let k = 0; k < Math.max(localInsert.length, peerInsert.length); k++)
       merged.push(
-        ...mergeSlot(undefined, localInsert[k], peerInsert[k], placing),
+        ...mergeSlot(undefined, localInsert[k], peerInsert[k], {
+          ...placing,
+          matched: false,
+        }),
       );
     merged.push(
       ...mergeSlot(
         base[index],
         authored.slots.get(index),
         peer.slots.get(index),
-        placing,
+        { ...placing, matched: sameStructure && peer.single.has(index) },
       ),
     );
   }
