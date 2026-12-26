@@ -299,7 +299,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Tab leave an untargeted field, notices dropped text keys when unchecked
   // typing is refused, and leaves an unidentified or input-method key to the
   // keyboard's own text. Typed text and page input, not a registered chord.
-  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 28,
+  // A single character or Enter can also capture the visible page for
+  // a mirrored field so the next document can check where the key belongs.
+  "gui-app/src/lib/browser-view/sessions/screencast-controller.ts": 30,
   // Four for the paste chord and history-key translation, plus
   // screencastKeyCode: a named editing key the browser reports with no code
   // (every key from an Android soft keyboard) is sent under its own name, so
