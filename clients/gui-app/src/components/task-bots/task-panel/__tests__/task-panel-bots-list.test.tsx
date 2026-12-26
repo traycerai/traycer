@@ -1680,14 +1680,13 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         word: /^[A-Za-z]+/.exec(
           within(row).getByTestId("bot-activity-word").textContent,
         )?.[0],
-        bar: row.querySelector(".bg-info") !== null,
         bold: within(row)
           .getByRole("button", { name: new RegExp(`^Bot ${id}`) })
           .className.includes(UNREAD_NAME_CLASS),
       };
     };
-    const replied = { word: "Replied", bar: true, bold: true };
-    const idle = { word: "Idle", bar: false, bold: false };
+    const replied = { word: "Replied", bold: true };
+    const idle = { word: "Idle", bold: false };
 
     expect(reading("botA")).toEqual(replied);
     expect(reading("botB")).toEqual(replied);

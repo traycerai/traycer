@@ -1644,12 +1644,6 @@ function TaskBotRow(props: {
             isDragging && "opacity-60",
           )}
         >
-          {props.unread ? (
-            <span
-              aria-hidden
-              className="absolute start-0 inset-y-1 w-0.5 rounded-full bg-info"
-            />
-          ) : null}
           <BotMascot
             chatId={bot.chat.id}
             appearance={bot.chat.appearance ?? null}
