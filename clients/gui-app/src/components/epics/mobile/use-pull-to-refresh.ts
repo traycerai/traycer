@@ -9,6 +9,7 @@ import {
   classifyDirectionalIntent,
   isTextEntryFocused,
 } from "@/components/layout/shell/shell-gestures";
+import { isAnyMenuOpen } from "@/components/ui/open-menus";
 
 /**
  * FINGER travel at which the release refreshes.
@@ -160,6 +161,12 @@ export function usePullToRefresh(args: PullToRefreshArgs): PullToRefresh {
     const handleTouchMove = (event: TouchEvent): void => {
       const started = tracking;
       if (started === null) return;
+      // A row's menu opened under the held finger, which is the menu's until
+      // it lifts.
+      if (isAnyMenuOpen()) {
+        cancel();
+        return;
+      }
       const touch = Array.from(event.touches).find(
         (candidate) => candidate.identifier === started.touchId,
       );

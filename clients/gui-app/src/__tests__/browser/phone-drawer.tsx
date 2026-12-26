@@ -12,7 +12,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { LazyMotion, domAnimation } from "motion/react";
+import { LazyMotion, domMax } from "motion/react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -294,7 +294,7 @@ function buildRouter() {
             }
             fallback={<div data-fixture-runtime-fallback />}
           >
-            <LazyMotion features={domAnimation}>
+            <LazyMotion features={domMax}>
               <TooltipProvider>
                 <WindowsBridgeContext.Provider value={WINDOWS_BRIDGE}>
                   <Fixture />

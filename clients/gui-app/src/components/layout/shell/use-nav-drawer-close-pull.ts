@@ -3,6 +3,7 @@ import {
   classifyDirectionalIntent,
   ownsHorizontalGesture,
 } from "@/components/layout/shell/shell-gestures";
+import { isAnyMenuOpen } from "@/components/ui/open-menus";
 import { isMobileApp } from "@/lib/mobile-app";
 
 export interface NavDrawerClosePullHandlers {
@@ -111,6 +112,12 @@ export function useNavDrawerClosePull(
       const started = tracking;
       if (started === null) return;
       if (event.pointerId !== started.pointerId) return;
+      // A row's menu opened under the held finger, which is the menu's until
+      // it lifts.
+      if (isAnyMenuOpen()) {
+        tracking = null;
+        return;
+      }
       // Positive along the pull's own direction, which is leftward, so the
       // classifier's thresholds read the same way here as in every other
       // recognizer that shares them.

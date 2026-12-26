@@ -35,7 +35,7 @@ function nestedUnder(drawer: Locator, title: string): Locator {
   return drawer
     .getByTestId("mobile-nav-task-row")
     .filter({ hasText: title })
-    .locator("..")
+    .locator("../..")
     .getByTestId("strip-agent-group")
     .getByRole("button");
 }
