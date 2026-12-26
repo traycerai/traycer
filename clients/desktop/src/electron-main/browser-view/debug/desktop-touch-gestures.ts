@@ -718,6 +718,19 @@ function desktopTouchGestureSource(): string {
       return null;
     }
   };
+  // An inline link or a bold word can share a line with its neighbours.
+  // Stop at the first box that lays out its own text.
+  const textBlock = (node) => {
+    if (node.nodeType !== 3 || node.assignedSlot) return null;
+    for (let el = node.parentElement; el; el = el.parentElement) {
+      const style = getComputedStyle(el);
+      if (el.isContentEditable || style.userSelect === "none" || /^(button|input|select|textarea)$/.test(el.localName)) return null;
+      if (style.display !== "inline") return style.display === "block" || style.display === "list-item" ? el : null;
+      if (el.assignedSlot || style.position !== "static" || style.transform !== "none" ||
+          style.translate !== "none" || style.rotate !== "none" || style.scale !== "none") return null;
+    }
+    return null;
+  };
   // In the white space just off a line Chrome can report its opposite end
   // or a different paragraph. Keep a direct hit, including on another row.
   const handlePosition = (anchor, { x, y }, shadowRoots) => {
@@ -740,7 +753,9 @@ function desktopTouchGestureSource(): string {
     const parent = node.parentElement;
     if (node.nodeType !== 3 || !parent || parent.isContentEditable) return hit;
     const root = node.getRootNode();
-    if (hit.offsetNode.getRootNode() !== root || !root.elementFromPoint(x, y)?.contains(node)) return hit;
+    if (hit.offsetNode.getRootNode() !== root) return hit;
+    const over = root.elementFromPoint(x, y);
+    if (!over) return hit;
     // Follow the moving end after a crossing or scroll. A wrap can give
     // a collapsed range two possible rows.
     const point = marks.range.cloneRange();
@@ -749,10 +764,18 @@ function desktopTouchGestureSource(): string {
     if (rows.length !== 1) return hit;
     const row = rows[0], middle = row.top + row.height / 2;
     if (!row.height || Math.abs(y - middle) > row.height) return hit;
-    const bounds = parent.getBoundingClientRect();
+    const block = textBlock(node);
+    const bounds = (block || parent).getBoundingClientRect();
     const inside = Math.max(bounds.left + 0.5, Math.min(x, bounds.right - 0.5));
     const near = at(inside, middle);
-    if (near?.offsetNode !== node) return hit;
+    if (!near || !over.contains(near.offsetNode)) return hit;
+    if (near.offsetNode !== node) {
+      if (!block || near.offsetNode.getRootNode() !== root || textBlock(near.offsetNode) !== block) return hit;
+      if (!root.elementFromPoint(inside, middle)?.contains(near.offsetNode)) return hit;
+      point.setStart(near.offsetNode, near.offset);
+      point.collapse(true);
+      if (point.getClientRects().length !== 1) return hit;
+    }
     const candidate = near.getClientRect();
     if (!candidate || candidate.top !== row.top || candidate.bottom !== row.bottom) return hit;
     const gap = (rect) => Math.max(0, rect.top - y, y - rect.bottom);
