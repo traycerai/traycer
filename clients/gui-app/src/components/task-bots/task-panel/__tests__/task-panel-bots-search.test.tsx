@@ -14,12 +14,21 @@ import {
   searchInput,
   answer,
   enterQuery,
+  deferredSearch,
+  debouncedSearch,
 } from "./task-panel-bots-search-fixture";
 import { SearchPanel, Providers } from "./task-panel-bots-search-harness";
 import type { ReactNode } from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
@@ -53,6 +62,11 @@ import { teammateTaskBots } from "../teammate-task-chats";
 import { useOpenTaskBots } from "../use-task-bots";
 import type { TaskBotState } from "../task-bots-model";
 
+afterEach(() => {
+  act(() => deferredSearch.setHeldQuery(null));
+  act(() => debouncedSearch.setHeldQuery(null));
+});
+
 const FARAWAY_ID = "task-search-faraway";
 const OTHER_HOST_ID = "other-host";
 
@@ -67,6 +81,14 @@ function setMessageMatches(
 async function answered(count: number): Promise<void> {
   await waitFor(() => {
     expect(requests).toHaveLength(count);
+    expect(queryClient.isFetching()).toBe(0);
+  });
+}
+
+/** Resolves once the debounced request for `query` has been answered. */
+async function answeredQuery(query: string): Promise<void> {
+  await waitFor(() => {
+    expect(requests.some((request) => request.query === query)).toBe(true);
     expect(queryClient.isFetching()).toBe(0);
   });
 }
@@ -439,6 +461,365 @@ describe("TaskPanelBotsTab task search", () => {
     expect(requests).toEqual([]);
   });
 
+  it("keeps stale rows usable during rapid typing and replays Enter", async () => {
+    const user = userEvent.setup();
+    render(<SearchPanel />);
+    const input = searchInput();
+    fireEvent.change(input, { target: { value: "Needle" } });
+    await screen.findByRole("button", { name: /Needle helper/ });
+    await answeredQuery("Needle");
+    const oldResult = resultNamed(/Needle helper/);
+    oldResult.focus();
+    act(() => debouncedSearch.setHeldQuery("Needle"));
+    act(() => deferredSearch.setHeldQuery("Needle"));
+
+    const nextQuery = "Needle helper";
+    for (let length = 7; length <= nextQuery.length; length += 1) {
+      fireEvent.change(input, {
+        target: { value: nextQuery.slice(0, length) },
+      });
+    }
+
+    expect(input.value).toBe(nextQuery);
+    expect(resultNamed(/Needle helper/).getAttribute("disabled")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).some((tile) => tile?.id === BOT_ID),
+    ).toBe(false);
+    act(() => deferredSearch.setHeldQuery(nextQuery));
+    act(() => debouncedSearch.setHeldQuery(nextQuery));
+    await answeredQuery(nextQuery);
+    await waitFor(() => {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      expect(
+        Object.values(canvas?.tilesByInstanceId ?? {}).filter(
+          (tile) => tile?.id === BOT_ID,
+        ),
+      ).toHaveLength(1);
+    });
+  });
+
+  it("drops a stale click when its chat is absent from fresh results", async () => {
+    const user = userEvent.setup();
+    render(<SearchPanel />);
+    const input = searchInput();
+    fireEvent.change(input, { target: { value: "Needle" } });
+    await screen.findByRole("button", { name: /Needle helper/ });
+    await answeredQuery("Needle");
+    act(() => deferredSearch.setHeldQuery("Needle"));
+    act(() => debouncedSearch.setHeldQuery("Needle"));
+    fireEvent.change(input, { target: { value: "Zeta" } });
+    const oldBotRows = screen
+      .queryAllByTestId("task-panel-bots-search-result")
+      .filter((row) => row.getAttribute("data-result-kind") === "bot");
+    expect(oldBotRows).toHaveLength(1);
+
+    await user.click(within(oldBotRows[0]).getByRole("button"));
+    act(() => deferredSearch.setHeldQuery("Zeta"));
+    act(() => debouncedSearch.setHeldQuery("Zeta"));
+    await waitFor(() => {
+      expect(
+        screen
+          .queryAllByTestId("task-panel-bots-search-result")
+          .filter((row) => row.getAttribute("data-result-kind") === "bot"),
+      ).toHaveLength(0);
+    });
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(
+      Object.values(canvas?.tilesByInstanceId ?? {}).some(
+        (tile) => tile?.id === BOT_ID,
+      ),
+    ).toBe(false);
+  });
+
+  it("does not replay a message-only row from the previous debounced request", async () => {
+    const user = userEvent.setup();
+    panel.searchHandler = (params) =>
+      params.query === "passage"
+        ? answer([messageMatch(BOT_ID, "user", "the old passage")])
+        : answer([]);
+    act(() => debouncedSearch.setHeldQuery("passage"));
+    render(<SearchPanel />);
+    const input = searchInput();
+    fireEvent.change(input, { target: { value: "passage" } });
+    await screen.findByRole("button", { name: /Needle helper/ });
+    await answeredQuery("passage");
+
+    act(() => deferredSearch.setHeldQuery("passage"));
+    act(() => debouncedSearch.setHeldQuery("passage"));
+    fireEvent.change(input, { target: { value: "no hit" } });
+    const staleRow = resultNamed(/Needle helper/);
+    expect(staleRow).toBeTruthy();
+    // Queue the click while the visible rows and message request still belong
+    // to A. Let deferred B commit while the debounced request remains A.
+    await user.click(staleRow);
+    act(() => deferredSearch.setHeldQuery("no hit"));
+    expect(requests.some(({ query }) => query === "no hit")).toBe(false);
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).some((tile) => tile?.id === BOT_ID),
+    ).toBe(false);
+    act(() => debouncedSearch.setHeldQuery("no hit"));
+    await answeredQuery("no hit");
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).some((tile) => tile?.id === BOT_ID),
+    ).toBe(false);
+  });
+
+  it("does not resurrect a queued activation after another query commits", async () => {
+    const user = userEvent.setup();
+    panel.searchHandler = (params) =>
+      params.query === "passage"
+        ? answer([messageMatch(BOT_ID, "user", "the old passage")])
+        : answer([messageMatch(BOT_ID, "user", "the later passage")]);
+    act(() => debouncedSearch.setHeldQuery("passage"));
+    render(<SearchPanel />);
+    const input = searchInput();
+    fireEvent.change(input, { target: { value: "passage" } });
+    await screen.findByRole("button", { name: /Needle helper/ });
+    await answeredQuery("passage");
+
+    act(() => deferredSearch.setHeldQuery("passage"));
+    act(() => debouncedSearch.setHeldQuery("passage"));
+    fireEvent.change(input, { target: { value: "unmatched" } });
+    const staleRow = resultNamed(/Needle helper/);
+    act(() => deferredSearch.setHeldQuery("unmatched"));
+    await user.click(staleRow);
+
+    act(() => deferredSearch.setHeldQuery("another query"));
+    fireEvent.change(input, { target: { value: "another query" } });
+    act(() => debouncedSearch.setHeldQuery("unmatched"));
+    act(() => deferredSearch.setHeldQuery("unmatched"));
+    fireEvent.change(input, { target: { value: "unmatched" } });
+    await answeredQuery("unmatched");
+
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).some((tile) => tile?.id === BOT_ID),
+    ).toBe(false);
+  });
+
+  it("supersedes a queued row when a fresh title result opens during message loading", async () => {
+    const user = userEvent.setup();
+    const loneId = "task-search-lone-reply-thread-pending";
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const { chats } = handle.store.getState();
+    const lone = chatProjection(loneId, {
+      title: "Lone reply thread",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "thread",
+      threadOf: BOT_ID,
+    });
+    act(() => {
+      handle.store.setState({
+        chats: {
+          byId: { ...chats.byId, [loneId]: lone },
+          allIds: [...chats.allIds, loneId],
+        },
+      });
+    });
+    let resolveNeedle: (response: ChatSearchResponse) => void = () => undefined;
+    panel.searchHandler = (params) =>
+      params.query === "passage"
+        ? answer([messageMatch(loneId, "user", "the old passage")])
+        : new Promise<ChatSearchResponse>((resolve) => {
+            resolveNeedle = resolve;
+          });
+    act(() => debouncedSearch.setHeldQuery("passage"));
+    render(<SearchPanel />);
+    const input = searchInput();
+    fireEvent.change(input, { target: { value: "passage" } });
+    await screen.findByRole("button", { name: /Lone reply thread/ });
+    await answeredQuery("passage");
+
+    act(() => deferredSearch.setHeldQuery("passage"));
+    act(() => debouncedSearch.setHeldQuery("passage"));
+    fireEvent.change(input, { target: { value: "Needle" } });
+    const staleRow = resultNamed(/Lone reply thread/);
+    await user.click(staleRow);
+    act(() => deferredSearch.setHeldQuery("Needle"));
+    act(() => debouncedSearch.setHeldQuery("Needle"));
+    await waitFor(() => {
+      expect(requests.some(({ query }) => query === "Needle")).toBe(true);
+    });
+    await user.click(resultNamed(/Needle helper/));
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).some((tile) => tile?.id === BOT_ID),
+    ).toBe(true);
+
+    resolveNeedle(answer([messageMatch(loneId, "user", "the new passage")]));
+    await answeredQuery("Needle");
+    await screen.findByRole("button", { name: /Lone reply thread/ });
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(sidePaneChatIds()).not.toContain(loneId);
+    expect(
+      Object.values(canvas?.tilesByInstanceId ?? {}).some(
+        (tile) => tile?.id === BOT_ID,
+      ),
+    ).toBe(true);
+  });
+
+  it("cancels a queued message row when Search all tasks opens", async () => {
+    const user = userEvent.setup();
+    let resolveFresh: (response: ChatSearchResponse) => void = () => undefined;
+    panel.searchHandler = (params) =>
+      params.query === "passage"
+        ? answer([messageMatch(BOT_ID, "user", "the old passage")])
+        : new Promise<ChatSearchResponse>((resolve) => {
+            resolveFresh = resolve;
+          });
+    act(() => debouncedSearch.setHeldQuery("passage"));
+    render(<SearchPanel />);
+    const input = searchInput();
+    fireEvent.change(input, { target: { value: "passage" } });
+    await screen.findByRole("button", { name: /Needle helper/ });
+    await answeredQuery("passage");
+
+    act(() => deferredSearch.setHeldQuery("passage"));
+    act(() => debouncedSearch.setHeldQuery("passage"));
+    fireEvent.change(input, { target: { value: "fresh" } });
+    await user.click(resultNamed(/Needle helper/));
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).some((tile) => tile?.id === BOT_ID),
+    ).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: /^All tasks/ }));
+    expect(useChatSearchStore.getState()).toMatchObject({
+      open: true,
+      scope: "all-accessible-tasks",
+      initialQuery: "fresh",
+    });
+
+    act(() => deferredSearch.setHeldQuery("fresh"));
+    act(() => debouncedSearch.setHeldQuery("fresh"));
+    await waitFor(() => {
+      expect(requests.some(({ query }) => query === "fresh")).toBe(true);
+    });
+    resolveFresh(answer([messageMatch(BOT_ID, "user", "the fresh passage")]));
+    await answeredQuery("fresh");
+    expect(
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).some((tile) => tile?.id === BOT_ID),
+    ).toBe(false);
+  });
+
+  it("drops a stale click on a non-best expanded message", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    const reply = messageMatch(BOT_ID, "reply", "the release shipped").best;
+    const typed = {
+      ...messageMatch(BOT_ID, "user", "did the release go out").best,
+      messageId: `${BOT_ID}-typed`,
+    };
+    panel.searchHandler = (params) =>
+      params.query === "release"
+        ? answer([
+            {
+              ...messageMatch(BOT_ID, "reply", "the release shipped"),
+              matchCount: 2,
+              messages: params.scope.kind === "chat" ? [reply, typed] : [],
+            },
+          ])
+        : answer([messageMatch(BOT_ID, "reply", "the release shipped")]);
+    act(() => debouncedSearch.setHeldQuery("release"));
+    render(<SearchPanel />);
+    const input = searchInput();
+    fireEvent.change(input, { target: { value: "release" } });
+    await user.click(
+      await screen.findByRole("button", { expanded: false, name: /2/ }),
+    );
+    await screen.findAllByRole("button", { name: /^(From the bot|You),/ });
+
+    act(() => deferredSearch.setHeldQuery("release"));
+    act(() => debouncedSearch.setHeldQuery("release"));
+    fireEvent.change(input, { target: { value: "unmatched" } });
+    const selectedLine = screen.getByRole("button", { name: /^You,/ });
+    await user.click(selectedLine);
+    act(() => deferredSearch.setHeldQuery("unmatched"));
+    act(() => debouncedSearch.setHeldQuery("unmatched"));
+    await answeredQuery("unmatched");
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /^You,/ })).toBeNull();
+    });
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey(HOST_ID, BOT_ID)
+      ]?.target,
+    ).toBeUndefined();
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(
+      Object.values(canvas?.tilesByInstanceId ?? {}).some(
+        (tile) => tile?.id === BOT_ID,
+      ),
+    ).toBe(false);
+  });
+
+  it("opens the selected non-best message when a trailing space keeps its request", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    const reply = messageMatch(BOT_ID, "reply", "the release shipped").best;
+    const typed = {
+      ...messageMatch(BOT_ID, "user", "did the release go out").best,
+      messageId: `${BOT_ID}-typed`,
+    };
+    panel.searchHandler = (params) =>
+      answer([
+        {
+          ...messageMatch(BOT_ID, "reply", "the release shipped"),
+          matchCount: 2,
+          messages: params.scope.kind === "chat" ? [reply, typed] : [],
+        },
+      ]);
+    act(() => debouncedSearch.setHeldQuery("release"));
+    render(<SearchPanel />);
+    const input = searchInput();
+    fireEvent.change(input, { target: { value: "release" } });
+    await user.click(
+      await screen.findByRole("button", { expanded: false, name: /2/ }),
+    );
+    await screen.findAllByRole("button", { name: /^(From the bot|You),/ });
+    await answeredQuery("release");
+    const requestCount = requests.length;
+    act(() => deferredSearch.setHeldQuery("release"));
+
+    fireEvent.change(input, { target: { value: "release " } });
+    await user.click(screen.getByRole("button", { name: /^You,/ }));
+    act(() => deferredSearch.setHeldQuery("release "));
+
+    await waitFor(() => {
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey(HOST_ID, BOT_ID)
+        ]?.target,
+      ).toEqual({ kind: "message", messageId: typed.messageId });
+    });
+    expect(requests).toHaveLength(requestCount);
+  });
+
   it("opens a thread result in the task's side pane", async () => {
     const user = userEvent.setup();
     render(<SearchPanel />);
@@ -581,7 +962,11 @@ describe("TaskPanelBotsTab task search", () => {
         : answer([messageMatch(BOT_ID, "user", "newer passage")]);
     render(<SearchPanel />);
     await user.type(searchInput(), "pas");
+    await waitFor(() => {
+      expect(requests.some(({ query }) => query === "pas")).toBe(true);
+    });
     await user.type(searchInput(), "s");
+    await answeredQuery("pass");
     expect(
       (await screen.findByTestId("task-panel-bots-search-message")).textContent,
     ).toContain("newer passage");

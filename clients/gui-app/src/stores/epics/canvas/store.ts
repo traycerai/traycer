@@ -4655,6 +4655,53 @@ export function persistChatTileTitle(
   );
 }
 
+/** A display hint belongs to the tab that saw the exact catalog row. */
+export function saveChatModelLabel(
+  scope: {
+    readonly tabId: string;
+    readonly instanceId: string;
+    readonly chatId: string;
+    readonly hostId: string;
+    readonly owner: string;
+  },
+  modelLabel: { readonly key: string; readonly label: string },
+): void {
+  const { tabId, instanceId, chatId, hostId, owner } = scope;
+  setGuardedCanvasState(
+    (state) => {
+      const canvas = state.canvasByTabId[tabId];
+      const tile = canvas?.tilesByInstanceId[instanceId];
+      if (
+        !canvas ||
+        tile?.type !== "chat" ||
+        tile.id !== chatId ||
+        tile.hostId !== hostId ||
+        (tile.ownerUserId !== undefined && tile.ownerUserId !== owner)
+      )
+        return state;
+      if (
+        tile.modelLabel?.key === modelLabel.key &&
+        tile.modelLabel.label === modelLabel.label
+      )
+        return state;
+      return {
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [tabId]: {
+            ...canvas,
+            tilesByInstanceId: {
+              ...canvas.tilesByInstanceId,
+              [instanceId]: { ...tile, modelLabel },
+            },
+          },
+        },
+      };
+    },
+    undefined,
+    undefined,
+  );
+}
+
 /** Marks learnt since the last save, by the tile instance that wears them. */
 const learntChatMarks = new Map<
   string,

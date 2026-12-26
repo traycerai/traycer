@@ -285,7 +285,7 @@
   z-index: 40;
 }
 
-[data-restored-chat-dock-pane]:has([data-composer-expanded]) {
+[data-opening-chat-dock-pane]:has([data-composer-expanded]) {
   z-index: 40;
 }
 

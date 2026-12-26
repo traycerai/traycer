@@ -1002,6 +1002,8 @@ import {
   epicBatchDeleteV11,
   epicBatchUpdateRolesV10,
   epicBatchUpdateRolesV11,
+  epicBatchUpdateRolesV12,
+  epicBatchUpdateRolesUpgradeV11ToV12,
   epicBatchUpdateRolesUpgradeV10ToV11,
   epicCreateArtifactV10,
   epicCreateArtifactV11,
@@ -1058,6 +1060,8 @@ import {
   epicGetArtifactShareV10,
   epicGrantAccessV10,
   epicGrantAccessV11,
+  epicGrantAccessV12,
+  epicGrantAccessUpgradeV11ToV12,
   epicGrantAccessUpgradeV10ToV11,
   epicChatBackupStatusUpgradeV10ToV11,
   epicChatBackupStatusV10,
@@ -1111,6 +1115,8 @@ import {
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
+  epicListCollaboratorsV12,
+  epicListCollaboratorsUpgradeV11ToV12,
   epicListCollaboratorsUpgradeV10ToV11,
   epicListCommentThreadsV10,
   epicListCommentThreadsV11,
@@ -1161,6 +1167,8 @@ import {
   epicSearchArtifactsUpgradeV10ToV11,
   epicRevokeCollaboratorV10,
   epicRevokeCollaboratorV11,
+  epicRevokeCollaboratorV12,
+  epicRevokeCollaboratorUpgradeV11ToV12,
   epicRevokeCollaboratorUpgradeV10ToV11,
   epicChatPublicationStateV10,
   epicAttachEnvironmentUpgradeV10ToV20,
@@ -1200,6 +1208,8 @@ import {
   epicDeletedArtifactsListV20,
   epicDeletedArtifactsReadV20,
   epicDeletedArtifactsReviveV20,
+  epicDeletedArtifactsReviveV21,
+  epicDeletedArtifactsReviveUpgradeV20ToV21,
   epicRefusedChangesDismissV10,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
@@ -10256,7 +10266,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.listCollaborators": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicListCollaboratorsV10,
@@ -10265,6 +10275,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         1: {
           contract: epicListCollaboratorsV11,
           upgradeFromPreviousVersion: epicListCollaboratorsUpgradeV10ToV11,
+        },
+        2: {
+          contract: epicListCollaboratorsV12,
+          upgradeFromPreviousVersion: epicListCollaboratorsUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -11067,7 +11081,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.grantAccess": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicGrantAccessV10,
@@ -11077,6 +11091,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicGrantAccessV11,
           upgradeFromPreviousVersion: epicGrantAccessUpgradeV10ToV11,
         },
+        2: {
+          contract: epicGrantAccessV12,
+          upgradeFromPreviousVersion: epicGrantAccessUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -11084,7 +11102,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.batchUpdateRoles": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicBatchUpdateRolesV10,
@@ -11094,6 +11112,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicBatchUpdateRolesV11,
           upgradeFromPreviousVersion: epicBatchUpdateRolesUpgradeV10ToV11,
         },
+        2: {
+          contract: epicBatchUpdateRolesV12,
+          upgradeFromPreviousVersion: epicBatchUpdateRolesUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -11101,7 +11123,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.revokeCollaborator": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicRevokeCollaboratorV10,
@@ -11110,6 +11132,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         1: {
           contract: epicRevokeCollaboratorV11,
           upgradeFromPreviousVersion: epicRevokeCollaboratorUpgradeV10ToV11,
+        },
+        2: {
+          contract: epicRevokeCollaboratorV12,
+          upgradeFromPreviousVersion: epicRevokeCollaboratorUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -11418,11 +11444,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.deletedArtifacts.revive": {
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicDeletedArtifactsReviveV20,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicDeletedArtifactsReviveV21,
+          upgradeFromPreviousVersion: epicDeletedArtifactsReviveUpgradeV20ToV21,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -12014,6 +12045,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+} as const;
+
+// Keep the rest of the base methods below the same TS7056 declaration limit.
+const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   // An MCP App's requests (`chat/mcp-app.ts`), served through the harness's
   // own MCP connection behind the host's gate. Optional and off the released
   // floor: an old host answers `E_HOST_UNSUPPORTED` and the app row renders
@@ -16880,7 +16915,8 @@ type HostRpcEnvironmentRedesignMethods =
 
 type HostRpcBaseMethods = typeof HOST_RPC_REGISTRY_BASE_DEFINITION &
   typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION &
-  typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION;
+  typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION &
+  typeof HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION;
 
 type HostRpcDashboardMethods = typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION &
   typeof HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION;
@@ -16890,10 +16926,16 @@ type DuplicateHostRpcMethodNames =
       keyof typeof HOST_RPC_REGISTRY_BASE_DEFINITION,
       | keyof typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION
       | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof typeof HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION
     >
   | Extract<
       keyof typeof HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION,
-      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION
+      | keyof typeof HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION
+    >
+  | Extract<
+      keyof typeof HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
+      keyof typeof HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION
     >
   | Extract<
       keyof typeof HOST_RPC_DASHBOARD_REGISTRY_DEFINITION,
@@ -17039,6 +17081,7 @@ const HOST_RPC_REGISTRY_DEFINITION: HostRpcRegistryDefinition = {
   ...ENVIRONMENT_RPC_METHODS,
   ...ENVIRONMENT_REDESIGN_RPC_METHODS,
   ...HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION,
+  ...HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION,
   ...HOST_RPC_PROVIDERS_REGISTRY_DEFINITION,
   ...HOST_RPC_EDITING_REGISTRY_DEFINITION,
   ...HOST_RPC_DRAFTS_REGISTRY_DEFINITION,

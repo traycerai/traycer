@@ -19,6 +19,7 @@ import { AttachmentGroupNode } from "./extensions/attachment-group-extension";
 import { ComposerSourcedQuote } from "./extensions/sourced-quote-extension";
 import { ImageAttachmentNode } from "./extensions/image-attachment-extension";
 import { FileAttachmentNode } from "./extensions/file-attachment-extension";
+import { DroppedPathExtension } from "./extensions/dropped-path-extension";
 import { ChatListKeymap } from "./extensions/chat-list-keymap";
 import {
   createChatPasteHandler,
@@ -124,6 +125,7 @@ export function buildComposerExtensions(
     AttachmentGroupNode,
     ImageAttachmentNode,
     FileAttachmentNode,
+    DroppedPathExtension,
     ChatListKeymap.configure({
       onSubmit: args.onSubmit,
       pickerStore: args.pickerStore,

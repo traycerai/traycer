@@ -1,3 +1,4 @@
+import { createResetHost } from "./chat-tile-reindex-host";
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -551,20 +552,41 @@ if (DRAFT_LINES > 0) {
     );
 }
 
+// The reset regression drives this same tile through the windowed stream.
+const resetHost = PARAMS.has("resetRows")
+  ? createResetHost({
+      count: Number(PARAMS.get("resetRows")),
+      focused: !PARAMS.has("detailed"),
+      hostId: HOST_ID,
+      chatId: CHAT_ID,
+      epicId: EPIC_ID,
+      userMessage,
+      bubbleReply,
+      assistantMessage,
+      snapshot: (cb) => sendSnapshot(cb, []),
+      remount: () => remountTile?.(),
+    })
+  : null;
+if (resetHost) setCourierDetailedView(CHAT_ID, PARAMS.has("detailed"));
+
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   liveCallbacks = callbacks;
-  if (!HELD) setTimeout(() => sendSnapshot(callbacks, transcript), 0);
+  if (resetHost) resetHost.attach(callbacks);
+  else if (!HELD) setTimeout(() => sendSnapshot(callbacks, transcript), 0);
   return {
-    sendAction: () => undefined,
+    sendAction: (frame) => {
+      if (frame.kind === "send") resetHost?.sent(frame);
+    },
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
     historyFactProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
-    requestTranscriptRange: () => undefined,
-    requestResnapshot: () => undefined,
+    focusedIndexProtocolSupported: () => resetHost !== null,
+    requestTranscriptRange: (request) => resetHost?.range(callbacks, request),
+    requestResnapshot: () => resetHost?.resnapshot(),
     heldRecordsLine: () => null,
-    close: () => undefined,
+    close: () => resetHost?.detach(callbacks),
   };
 });
 
@@ -772,7 +794,23 @@ function RetainedTileShell(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-const chatTileElement = (
+let remountTile: (() => void) | null = null;
+function RemountableTile() {
+  const [mount, setMount] = useState(0);
+  useEffect(() => {
+    remountTile = () => setMount((value) => value + 1);
+    return () => {
+      remountTile = null;
+    };
+  }, []);
+  return (
+    <div key={mount} style={{ display: "contents" }}>
+      {tile}
+    </div>
+  );
+}
+
+const tile = (
   <ChatTile
     node={{
       id: CHAT_ID,
@@ -787,6 +825,7 @@ const chatTileElement = (
   />
 );
 
+const chatTileElement = resetHost ? <RemountableTile /> : tile;
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const rootRoute = createRootRoute({

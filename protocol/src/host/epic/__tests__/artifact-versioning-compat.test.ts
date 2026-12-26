@@ -46,7 +46,7 @@ const ADVERTISED: Partial<
   },
   "epic.deletedArtifacts.revive": {
     major: 2,
-    minor: 0,
+    minor: 1,
   },
 };
 
@@ -255,7 +255,7 @@ describe("the Deleted RPCs serve major 2 only", () => {
         ...own,
         [method]: { major: 1, minor: 0 },
       });
-      expect(selected[method]).toEqual({ major: 2, minor: 0 });
+      expect(selected[method]).toEqual(advertised(method));
     },
   );
 });

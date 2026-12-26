@@ -6,7 +6,7 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
-import { RootSurface } from "@/routes/root-route-components";
+import { RootSurface, RootHostGate } from "@/routes/root-route-components";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
@@ -36,6 +36,12 @@ vi.mock("@/components/onboarding/onboarding-page", () => ({
 }));
 vi.mock("@/components/auth/auth-landing-page", () => ({
   AuthLandingPage: () => <div data-testid="auth-landing" />,
+}));
+
+const gate = vi.hoisted(() => ({ blocked: false }));
+vi.mock("@/components/layout/host-ready-gate", () => ({
+  HostReadyGate: ({ children }: { children: ReactNode }) =>
+    gate.blocked ? null : children,
 }));
 
 type Handler = (payload: unknown) => void;
@@ -68,13 +74,13 @@ function installEdge() {
   });
   return {
     advertised,
-    reviewRead: (requestId: string) => {
+    reviewRead: (requestId: string, reviewOnly: boolean) => {
       const reply = Promise.withResolvers<unknown>();
       replies.set(requestId, reply.resolve);
       act(() => {
         handlers.fresh?.({
           requestId,
-          reviewOnly: true,
+          reviewOnly,
         });
       });
       return reply.promise;
@@ -106,11 +112,13 @@ function openDirtyEpic(epicId: string): void {
 
 function surface(isStandalone: boolean) {
   return (
-    <RootSurface
-      showOnboarding={false}
-      isStandalone={isStandalone}
-      admissionRefusal={null}
-    />
+    <RootHostGate>
+      <RootSurface
+        showOnboarding={false}
+        isStandalone={isStandalone}
+        admissionRefusal={null}
+      />
+    </RootHostGate>
   );
 }
 
@@ -121,9 +129,50 @@ describe("the quit bridge in the standalone shell", () => {
   });
 
   afterEach(() => {
+    gate.blocked = false;
     cleanup();
     __getOpenEpicRegistryForTests().disposeAll();
     Reflect.deleteProperty(window, "runnerHost");
+  });
+
+  it("saves a claimed draft before answering quit while the host blocks the shell", async () => {
+    const keys = await import("@/lib/composer/startup-keys");
+    const tile = {
+      epicId: "task",
+      viewTabId: "tab",
+      chatId: "chat",
+      tileInstanceId: "tile",
+    };
+    const edge = installEdge();
+    gate.blocked = true;
+    keys.keepStartupKeys(window);
+    keys.bindStartupKeysToAccount("owner");
+    keys.bindStartupKeysToChat(tile);
+    const { protectOwnedStartupText } =
+      await import("@/lib/composer/protect-owned-startup-text");
+    const { readComposerDraftSnapshot } =
+      await import("@/stores/composer/composer-draft-store");
+    const remove = protectOwnedStartupText(
+      { tile, userId: "owner", hostId: "local" },
+      () => true,
+    );
+    try {
+      const view = render(surface(false));
+      expect(view.queryByTestId("app-shell")).toBeNull();
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "a", code: "KeyA" }),
+      );
+      await edge.reviewRead("quit-before-host", false);
+      expect(JSON.stringify(readComposerDraftSnapshot(tile).content)).toContain(
+        '"text":"a"',
+      );
+      gate.blocked = false;
+      view.rerender(surface(false));
+      expect(edge.advertised).toEqual([[]]);
+    } finally {
+      remove();
+      keys.dropStartupKeys();
+    }
   });
 
   it("advertises readiness and answers a signed-out window's review read with an empty snapshot", async () => {
@@ -132,7 +181,7 @@ describe("the quit bridge in the standalone shell", () => {
 
     expect(view.queryByTestId("app-shell")).toBeNull();
     expect(edge.advertised).toEqual([[]]);
-    expect(await edge.reviewRead("review-1")).toEqual({
+    expect(await edge.reviewRead("review-1", true)).toEqual({
       requestId: "review-1",
       snapshot: [],
     });
@@ -143,7 +192,7 @@ describe("the quit bridge in the standalone shell", () => {
     openDirtyEpic("epic-words");
     render(surface(true));
 
-    const answer = await edge.reviewRead("review-1");
+    const answer = await edge.reviewRead("review-1", true);
 
     expect(Reflect.get(answer as object, "snapshot")).toEqual([
       expect.objectContaining({ epicId: "epic-words", isDirty: true }),
@@ -153,7 +202,7 @@ describe("the quit bridge in the standalone shell", () => {
   it("keeps answering fresh reads from the live registry after moving between shells", async () => {
     const edge = installEdge();
     const view = render(surface(true));
-    expect(await edge.reviewRead("review-1")).toEqual({
+    expect(await edge.reviewRead("review-1", true)).toEqual({
       requestId: "review-1",
       snapshot: [],
     });
@@ -162,7 +211,7 @@ describe("the quit bridge in the standalone shell", () => {
     openDirtyEpic("epic-words");
 
     expect(view.queryByTestId("app-shell")).not.toBeNull();
-    const answer = await edge.reviewRead("review-2");
+    const answer = await edge.reviewRead("review-2", true);
     expect(answer).toEqual({
       requestId: "review-2",
       snapshot: [

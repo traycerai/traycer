@@ -50,6 +50,7 @@ interface TranscriptOnScreen {
 
 /** Where the wanted view opens. */
 interface WantedOpening {
+  readonly waitForFirstPage?: boolean;
   readonly opening: ViewOpening;
   /**
    * Whether the list of a chat that opens shows its newest rows until those at
@@ -122,7 +123,7 @@ export function useTranscriptOnScreen(
   handle: ChatSessionStoreHandle,
   wanted: TranscriptIndex | null,
   carried: TranscriptWindow | null,
-  { opening, newestFirst }: WantedOpening,
+  { opening, newestFirst, waitForFirstPage }: WantedOpening,
 ): TranscriptOnScreen {
   const views = handle.transcripts ?? null;
   const [drawn, setDrawn] = useState<DrawnTranscript>({
@@ -147,17 +148,28 @@ export function useTranscriptOnScreen(
     [opening],
   );
   useLateSwitch(handle, next, replaces, setDrawn);
+  const standing = standingOf({
+    held: heldOnly !== null,
+    known: known !== null,
+    behind,
+    replaces,
+    late,
+  });
+  const switching = replaces || late;
+  const firstPresentation = firstLivePage({
+    waitForFirstPage,
+    onScreen,
+    late,
+    behind,
+    standing,
+  });
+  const preferTail = newestFirst && !switching && !firstPresentation;
   const nextLoaded = useFirstScreenLoaded(nextSession, {
     index: next,
-    opening: newestFirst && !replaces && !late ? atTheNewest : opening,
-    replaces: replaces || late,
-    standing: standingOf({
-      held: heldOnly !== null,
-      known: known !== null,
-      behind,
-      replaces,
-      late,
-    }),
+    opening: preferTail ? atTheNewest : opening,
+    replaces: switching,
+    firstPresentation,
+    standing,
   });
   const index = useSyncExternalStore(
     subscribe,
@@ -175,6 +187,22 @@ export function useTranscriptOnScreen(
   const now = { handle, index, session, loaded, late: late && !loaded };
   if (drawnChanged(drawn, now)) setDrawn(now);
   return { index, session, loaded };
+}
+
+function firstLivePage(input: {
+  readonly waitForFirstPage: boolean | undefined;
+  readonly onScreen: TranscriptIndex | null;
+  readonly late: boolean;
+  readonly behind: boolean;
+  readonly standing: HeldRowsStanding;
+}): boolean {
+  return (
+    input.waitForFirstPage === true &&
+    input.onScreen === null &&
+    !input.late &&
+    !input.behind &&
+    input.standing === "current"
+  );
 }
 
 /**

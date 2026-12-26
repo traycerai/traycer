@@ -1,3 +1,5 @@
+import { screenFor } from "./drawn-screen";
+import { savedAnchorIsInRow } from "./chat-tab-state-cache";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { StoreApi } from "zustand";
 import { shallow } from "zustand/shallow";
@@ -5,11 +7,13 @@ import { useStoreWithEqualityFn } from "zustand/traditional";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   openingScreenOrdinals,
+  foldEnd,
   type ViewOpening,
 } from "@/stores/chats/opening-screen";
 import { heldOrdinalLookup } from "@/stores/chats/transcript-list-rows";
 import {
   isOrdinalSeated,
+  MAX_HISTORY_READ_ROWS,
   transcriptHydrationGaps,
   type OrdinalRange,
   type TranscriptIndex,
@@ -34,9 +38,11 @@ export interface FirstScreenView {
   /** Whether it takes the place of a view on screen, or did so late. */
   readonly replaces: boolean;
   readonly standing: HeldRowsStanding;
+  readonly firstPresentation?: boolean;
 }
 
 interface FirstScreen {
+  readonly readAheadFrom?: number | undefined;
   readonly chatLoaded: boolean;
   readonly loaded: boolean;
   /** The rows to load, or two `null`s while the index does not name them. */
@@ -85,8 +91,8 @@ export function holdsFirstScreen(
  * is drawn. The answer holds for the store: a row that arrives later without
  * its body does not take it back.
  *
- * Unless it `replaces` another view, one drawn from the full index is drawn as
- * soon as its newest row is there.
+ * The first mount needs the same screen as a view switch. The newest row
+ * alone can leave placeholders between several already loaded replies.
  *
  * Only `current` rows are judged and added to. For rows that are `behind`, the
  * current ones are waited for as long as a late answer is, and not at all while
@@ -96,7 +102,7 @@ export function useFirstScreenLoaded(
   store: StoreApi<ChatSessionState>,
   view: FirstScreenView,
 ): boolean {
-  const { standing, opening } = view;
+  const { standing, opening, firstPresentation } = view;
   // In an object, because a bound store is a function, which `setSettled` would
   // call for the next state.
   const [settled, setSettled] = useState<{
@@ -113,15 +119,29 @@ export function useFirstScreenLoaded(
     store,
     (state) => {
       if (!waits) return NOTHING_TO_LOAD;
+      if (holdsDrawnScreen(state.transcriptWindow, opening))
+        return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
-      return standing === "behind" && state.connectionStatus === "open"
-        ? notHereYet(state.snapshotLoaded)
-        : firstScreenOf(state, view, held);
+      const screen = firstScreenOf(state, view, held);
+      if (state.connectionStatus === "open") {
+        // The timeout may fall back to a complete previous picture, never
+        // to an empty slot. Old hosts do not report Focused read progress.
+        if (standing === "behind") return notHereYet(screen.loaded);
+        if (!screen.loaded) return { ...screen, chatLoaded: false };
+      }
+      return screen;
     },
     sameFirstScreen,
   );
-  const { chatLoaded, loaded, fromOrdinal, toOrdinal, heldOrdinals } = screen;
-  if (waits && loaded) setSettled({ store });
+  const {
+    chatLoaded,
+    loaded,
+    fromOrdinal,
+    toOrdinal,
+    readAheadFrom,
+    heldOrdinals,
+  } = screen;
+  if (waits && loaded && settled?.store !== store) setSettled({ store });
   const nowHeld = oldestHeldOf(store, opening, screen, held);
   if (!shallow(oldestHeld, nowHeld)) setOldestHeld(nowHeld);
 
@@ -129,18 +149,22 @@ export function useFirstScreenLoaded(
   // reports when it is drawn.
   useLayoutEffect(() => {
     if (loaded || fromOrdinal === null || toOrdinal === null) return;
-    store.getState().reportVisibleTranscriptRange({ fromOrdinal, toOrdinal });
+    store
+      .getState()
+      .reportVisibleTranscriptRange({ fromOrdinal, toOrdinal, readAheadFrom });
     return () => store.getState().reportVisibleTranscriptRange(null);
-  }, [fromOrdinal, loaded, store, toOrdinal]);
+  }, [fromOrdinal, loaded, readAheadFrom, store, toOrdinal]);
   useHeldRows(store, heldOrdinals);
   useEffect(() => {
-    if (loaded || !chatLoaded) return;
+    // A slow first page is still loading. A timeout can retire a view
+    // switch, but cannot stand in for the first visible message bodies.
+    if (loaded || !chatLoaded || firstPresentation) return;
     const timer = window.setTimeout(
       () => setSettled({ store }),
       FIRST_SCREEN_WAIT_MS,
     );
     return () => window.clearTimeout(timer);
-  }, [chatLoaded, loaded, store]);
+  }, [chatLoaded, loaded, store, firstPresentation]);
   return loaded;
 }
 
@@ -190,15 +214,77 @@ function sameFirstScreen(before: FirstScreen, now: FirstScreen): boolean {
   );
 }
 
+// A remounted list can open directly on its last drawn replies. Reuse
+// requires both the same reading place and the bodies in this session.
+function holdsDrawnScreen(
+  transcript: TranscriptWindow,
+  { identity, savedPlace, oldHistory }: ViewOpening,
+): boolean {
+  if (!identity || !transcript.screenScope || !transcript.rowCount)
+    return false;
+  const screen = screenFor(transcript.screenScope, identity);
+  if (
+    !screen?.seats.length ||
+    foldEnd(transcript, oldHistory) !== screen.foldEnd
+  )
+    return false;
+  if (
+    transcript.skeletonComplete &&
+    !transcript.invalidated &&
+    screen.stream === transcript.screenStream &&
+    screen.epoch === transcript.epoch
+  )
+    return false;
+  if (
+    savedPlace?.mode === "free-scrolling"
+      ? ![...screen.visibleIds].some((id) => savedAnchorIsInRow(savedPlace, id))
+      : !screen.atEnd
+  )
+    return false;
+  return screen.rows.length > 0;
+}
+
+// The served end tells us how many rows are work between replies. Ask
+// for the missing replies in one bounded read at that density. This only
+// widens the request: the additional rows never gate the first paint.
+function openingReadStart(
+  window: TranscriptWindow,
+  opening: ViewOpening,
+  ordinals: readonly number[],
+  lastGap: number,
+): number | undefined {
+  const first = ordinals[0];
+  if (
+    lastGap < 0 ||
+    !window.focused ||
+    window.skeletonComplete ||
+    !opensAtTheNewest(opening)
+  )
+    return undefined;
+  const end = ordinals[lastGap] + 1;
+  const served = window.rowCount - end;
+  const visible = ordinals.length - lastGap - 1;
+  if (served <= visible || end <= window.skeletonStreamCoveredThrough)
+    return undefined;
+  const estimate = Math.ceil(((lastGap + 1) * served) / Math.max(1, visible));
+  const start = Math.min(
+    first,
+    Math.max(
+      window.skeletonStreamCoveredThrough,
+      end - Math.min(estimate, MAX_HISTORY_READ_ROWS),
+    ),
+  );
+  return start < first ? start : undefined;
+}
+
 function firstScreenOf(
   state: ChatSessionState,
-  { index, opening, replaces }: FirstScreenView,
+  { index, opening }: FirstScreenView,
   held: OldestHeld | null,
 ): FirstScreen {
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
   const unknown = notHereYet(chatLoaded);
-  if (transcript.focused === null && !replaces)
-    return chatLoaded ? NOTHING_TO_LOAD : unknown;
+  if (transcript.rowCount === 0) return chatLoaded ? NOTHING_TO_LOAD : unknown;
   const ordinals = openingScreenOrdinals({
     window: transcript,
     index,
@@ -217,12 +303,14 @@ function firstScreenOf(
       ),
       last,
     });
+  const lastGap = ordinals.findLastIndex((ordinal) =>
+    lacksBody(transcript, ordinal),
+  );
   return {
     ...unknown,
-    loaded:
-      chatLoaded &&
-      ordinals.every((ordinal) => !lacksBody(transcript, ordinal)),
+    loaded: chatLoaded && lastGap < 0,
     fromOrdinal: ordinals[0],
+    readAheadFrom: openingReadStart(transcript, opening, ordinals, lastGap),
     toOrdinal: last + 1,
   };
 }
