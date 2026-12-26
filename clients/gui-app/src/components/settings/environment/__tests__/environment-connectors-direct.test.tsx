@@ -1,6 +1,6 @@
+import { withRouter } from "@/__tests__/connector-router";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
-  withRouter,
   BASE,
   REVISION_CONFLICT_LINE,
   UNAVAILABLE_LINE,

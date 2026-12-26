@@ -1,3 +1,4 @@
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
   host,
   EPIC_ID,
@@ -208,7 +209,7 @@ describe("the picture a Save of a changed look sends", () => {
 
   it("writes the appearance first, then stages the new look with its source against the version the Save reads and names it under that version", async () => {
     const server = newServer({});
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
 
     await pickOtherMascot(user, dialog);
@@ -232,7 +233,7 @@ describe("the picture a Save of a changed look sends", () => {
 
   it("stages and names the new look for a bot with its own Slack app", async () => {
     const server = newServer({ slackApp: OWN_APP, bindings: [] });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
 
     await pickOtherMascot(user, dialog);
@@ -250,7 +251,7 @@ describe("the picture a Save of a changed look sends", () => {
       descriptors: [GITLAB_EVENTS],
       gitlab: onGitlab(gitlabBot({})),
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
 
     await pickOtherMascot(user, dialog);
@@ -275,7 +276,7 @@ describe("the picture a Save of a changed look sends", () => {
         gitlab: { connection: GITLAB_CONNECTION, bot: null },
         [held]: gate.promise,
       });
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       const dialog = await openReady(server, true);
       await user.click(
         await within(dialog).findByRole("button", { name: "Add to GitLab" }),
@@ -301,7 +302,7 @@ describe("the picture a Save of a changed look sends", () => {
   it("sends no picture request, and fails the Save on Mascot, when the host does not save the look", async () => {
     host.appearanceUpdated = false;
     const server = newServer({});
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
 
     await pickOtherMascot(user, dialog);
@@ -319,7 +320,7 @@ describe("the picture a Save of a changed look sends", () => {
   it("publishes on the next Save, writing the look again, when the host applied it and its answer was lost", async () => {
     host.appearanceAnswerLost = true;
     const server = newServer({});
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
 
     await pickOtherMascot(user, dialog);
@@ -347,7 +348,7 @@ describe("the picture a Save of a changed look sends", () => {
         await botPictureSourceOf(dialogState.storedAppearance),
       ),
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
 
     await renameBot(user, dialog);
@@ -361,7 +362,7 @@ describe("the picture a Save of a changed look sends", () => {
   it("publishes the saved look, without writing it again, when the stored picture has no source", async () => {
     dialogState.storedAppearance = savedChatAppearance(BOT_ID, null);
     const server = newServer({ picture: storedPicture(null) });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
 
     await renameBot(user, dialog);
@@ -384,7 +385,7 @@ describe("the picture a Save of a changed look sends", () => {
       picture: storedPicture("an-earlier-look"),
       onDiscord: () => Promise.resolve(DISCORD_ONLY),
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
     await within(dialog).findByText("@Triage Bot · Alpha");
 
@@ -402,7 +403,7 @@ describe("the picture a Save of a changed look sends", () => {
       bindings: [],
       teamsApp: TEAMS_PAGE_STATES.on.app,
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
 
     await pickOtherMascot(user, dialog);
@@ -456,7 +457,7 @@ describe("the picture a Save of a changed look sends", () => {
   it("sends the picture on the next Save, without writing the look again, after one that did not go", async () => {
     dialogState.storedAppearance = pickedAppearance();
     const server = newServer({ picture: storedPicture("an-earlier-look") });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
     expect(opsOf(server, "picture.get")).toEqual([]);
 
@@ -474,7 +475,7 @@ describe("the picture a Save of a changed look sends", () => {
       channels: [DISABLED_SLACK, ENABLED_TELEGRAM],
       bindings: [],
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openWindow(server, OWNER_ID);
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => {
@@ -492,7 +493,7 @@ describe("the picture a Save of a changed look sends", () => {
 
   it("saves the look, sending no picture, when the server does not serve the picture routes", async () => {
     const server = newServer({});
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, false);
 
     await pickOtherMascot(user, dialog);
@@ -508,7 +509,7 @@ describe("the picture a Save of a changed look sends", () => {
     server.state.onPictureStaged = () => {
       server.moveClientIdentity("user-2");
     };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const dialog = await openReady(server, true);
 
     await pickOtherMascot(user, dialog);
@@ -525,7 +526,7 @@ describe("the picture a Save of a changed look sends", () => {
 describe("the picture a bot's own Slack app starts with", () => {
   /** Presses "Add to Slack" for a bot that has no app yet. */
   async function pressConnect(server: Server): Promise<void> {
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openDialog(server, OWNER_ID, true);
     await user.click(
       await screen.findByRole("button", { name: "Add to Slack" }),
@@ -574,7 +575,7 @@ describe("the picture a bot's own Slack app starts with", () => {
 
 describe("the picture a bot's Telegram bot starts with", () => {
   async function pressTelegram(server: Server): Promise<void> {
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     openDialog(server, OWNER_ID, true);
     await user.click(
       await screen.findByRole("button", { name: "Add to Telegram" }),
@@ -673,7 +674,7 @@ describe("rereading a bot's own Teams app when Profile saves", () => {
         server.state.teamsApp = { ...TEAMS_APP, change: "sent" };
       };
 
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       openDialog(server, OWNER_ID, true);
       setBotChat({ title: "Reviewer" });
       const dialog = await screen.findByRole("dialog");

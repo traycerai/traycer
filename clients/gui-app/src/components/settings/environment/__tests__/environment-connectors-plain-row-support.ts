@@ -1,3 +1,4 @@
+import { withRouter } from "@/__tests__/connector-router";
 import {
   ALL_METHODS,
   handlers,
@@ -318,7 +319,7 @@ export function openSettings(harness: TeamPageHarness) {
       open ? createElement(EnvironmentMcpServersPage) : null,
       createElement(EnvironmentBPerson),
     );
-  const view = render(tree(true), { wrapper: harness.Wrapper });
+  const view = render(tree(true), { wrapper: withRouter(harness) });
   return {
     close: () => view.rerender(tree(false)),
     reopen: () => view.rerender(tree(true)),
@@ -499,7 +500,7 @@ export function mountHeldServiceRow(options: {
     return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
   });
   const view = render(createElement(EnvironmentMcpServersPage), {
-    wrapper: harness.Wrapper,
+    wrapper: withRouter(harness),
   });
   return {
     harness,

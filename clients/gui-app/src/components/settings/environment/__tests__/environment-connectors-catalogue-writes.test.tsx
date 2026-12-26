@@ -1,5 +1,5 @@
+import { withRouter } from "@/__tests__/connector-router";
 import {
-  withRouter,
   BROWSER_SIGN_IN_UNAVAILABLE,
   REVISION_CONFLICT_LINE,
   UNAVAILABLE_LINE,
