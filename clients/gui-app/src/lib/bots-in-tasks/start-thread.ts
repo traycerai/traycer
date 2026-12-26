@@ -79,8 +79,8 @@ export interface BotThreadAnchor {
 const THREAD_NEEDS_NEWER_COMPUTER_MESSAGE =
   "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.";
 
-const BOT_UNAVAILABLE_MESSAGE =
-  "This bot or its computer is unavailable. Reopen the bot and try again.";
+const ASSISTANT_TASK_THREAD_MESSAGE =
+  "Tracy has one chat and can't have threads.";
 
 /** Whether the host can represent a thread. First Send requires 1.8 at dispatch. */
 export function createsThreads(version: NegotiatedMethodVersion): boolean {
@@ -269,7 +269,9 @@ function draftHostOf(
     ? chats[thread.botChatId]
     : null;
   if (bot?.chatKind !== "bot" || bot.archivedAt !== null || !bot.hostId) {
-    toast.error(BOT_UNAVAILABLE_MESSAGE);
+    toast.error(
+      "This bot or its computer is unavailable. Reopen the bot and try again.",
+    );
     return null;
   }
   const powers = readChatPowers(handle, bot.id, bot.hostId);
@@ -492,7 +494,8 @@ export function viewersThreadAt(
 /**
  * For a plain anchored open, open the person's thread from `anchor` when the
  * app knows of one, with its box as it is; otherwise open a draft of a new
- * one, created at its first Send. `null` makes a fresh thread.
+ * one, created at its first Send. `null` makes a fresh thread. The assistant
+ * task starts none.
  */
 export function createBotThreadWithDraft(
   taskId: string,
@@ -516,6 +519,10 @@ export function createBotThreadWithDraft(
       openThread(taskId, existing.id, null);
       return;
     }
+  }
+  if (taskId === readAssistantTaskId()) {
+    toast.error(ASSISTANT_TASK_THREAD_MESSAGE);
+    return;
   }
   openDraft(
     taskId,
@@ -575,8 +582,8 @@ export function sideConversationOf(
  * Where `ChatForkDialog` routes an explicit Fork: a same-host fork of the
  * viewer's live bot (or one of its threads) on a thread-capable computer makes
  * a thread of that bot, while cross-host, teammate, archived, worker, older-host
- * and unprojected forks stay plain forks. A plain fork is another bot, so the
- * assistant task, which holds one, refuses it.
+ * and unprojected forks stay plain forks. The assistant task refuses every
+ * fork: it holds one chat.
  */
 export function forkDestinationOf(
   taskId: string,
@@ -592,30 +599,25 @@ function threadOrForkOf(
   hostId: string,
   action: "side" | "fork",
 ): SideConversation {
-  const plainFork = (refusal: string): SideConversation =>
-    taskId === readAssistantTaskId()
-      ? { kind: "refused", message: refusal }
-      : FORK;
+  if (taskId === readAssistantTaskId())
+    return { kind: "refused", message: ASSISTANT_TASK_THREAD_MESSAGE };
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (!handle) return plainFork(BOT_UNAVAILABLE_MESSAGE);
+  if (!handle) return FORK;
   const chats = handle.store.getState().chats.byId;
-  if (!Object.hasOwn(chats, chatId)) return plainFork(BOT_UNAVAILABLE_MESSAGE);
+  if (!Object.hasOwn(chats, chatId)) return FORK;
   const source = chats[chatId];
-  if (source.chatKind === "agent") return plainFork(BOT_UNAVAILABLE_MESSAGE);
+  if (source.chatKind === "agent") return FORK;
   const botId = source.chatKind === "thread" ? source.threadOf : source.id;
-  if (!botId || !Object.hasOwn(chats, botId))
-    return plainFork(BOT_UNAVAILABLE_MESSAGE);
+  if (!botId || !Object.hasOwn(chats, botId)) return FORK;
   const bot = chats[botId];
   if (bot.chatKind !== "bot" || !bot.ownedByViewer || bot.archivedAt !== null) {
-    return plainFork(BOT_UNAVAILABLE_MESSAGE);
+    return FORK;
   }
   const mismatch = threadMismatch(bot, source, hostId);
   if (mismatch !== null)
-    return action === "fork"
-      ? plainFork(mismatch)
-      : { kind: "refused", message: mismatch };
+    return action === "fork" ? FORK : { kind: "refused", message: mismatch };
   if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
-    return plainFork(THREAD_NEEDS_NEWER_COMPUTER_MESSAGE);
+    return FORK;
   const powers = readChatPowers(handle, bot.id, hostId);
   if (powers !== "full")
     return { kind: "refused", message: chatPowersNotice(powers, "bot") };

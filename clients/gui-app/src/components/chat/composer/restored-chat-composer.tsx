@@ -42,11 +42,18 @@ import {
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import {
+  HeldPaneFocusContext,
   PaneFocusProbeContext,
   PanePortalContainerContext,
   PaneSurfaceActivityContext,
+  usePaneVisible,
+  useProvidedHeldPaneFocus,
   type PaneSurfaceActivity,
 } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  SurfacePresenceContext,
+  useProvidedSurfacePresence,
+} from "@/components/epic-tabs/surface-presence";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import {
   ComposerTopJoinContext,
@@ -467,6 +474,14 @@ function ComposerDockPane(props: {
   // restyle much of the record with each switch: some rules look for an
   // `aria-hidden` with `:has()`, as a button group's do.
   const hiddenByItself = hidden && !use(RecordRestsContext);
+  // The dock's own, for the whole life of its box: the live chat's would
+  // start the box's effects anew when it arrives.
+  const visible = usePaneVisible();
+  const heldPaneFocus = useProvidedHeldPaneFocus(
+    visible,
+    use(PaneSurfaceActivityContext).focused,
+  );
+  const presence = useProvidedSurfacePresence(visible);
   const dropClaim = contexts.drop?.claim;
   const drop = useMemo<ComposerDropScopeBinding | null>(() => {
     if (dropClaim === undefined) return null;
@@ -513,60 +528,67 @@ function ComposerDockPane(props: {
                               <PaneSurfaceActivityContext
                                 value={contexts.paneActivity}
                               >
-                                <TabBodySelectedContext
-                                  value={contexts.tabSelected}
-                                >
-                                  <SurfaceActivityContext
-                                    value={contexts.surfaceActive}
-                                  >
-                                    <ChatTitleKindContext
-                                      value={contexts.titleKind}
+                                <HeldPaneFocusContext value={heldPaneFocus}>
+                                  <SurfacePresenceContext value={presence}>
+                                    <TabBodySelectedContext
+                                      value={contexts.tabSelected}
                                     >
-                                      <TombstonedProfileContext
-                                        value={contexts.tombstonedProfile}
+                                      <SurfaceActivityContext
+                                        value={contexts.surfaceActive}
                                       >
-                                        <EpicSessionContext
-                                          value={contexts.epicSession}
+                                        <ChatTitleKindContext
+                                          value={contexts.titleKind}
                                         >
-                                          <PanePortalContainerContext
-                                            value={contexts.panePortal}
+                                          <TombstonedProfileContext
+                                            value={contexts.tombstonedProfile}
                                           >
-                                            <QueuedMessageStagesContext
-                                              value={
-                                                contexts.queuedMessageStages
-                                              }
+                                            <EpicSessionContext
+                                              value={contexts.epicSession}
                                             >
-                                              <ChatOpencodeLineContext
-                                                value={contexts.opencodeLine}
+                                              <PanePortalContainerContext
+                                                value={contexts.panePortal}
                                               >
-                                                <ChatOpencodeLineHeldContext
+                                                <QueuedMessageStagesContext
                                                   value={
-                                                    contexts.opencodeLineHeld
+                                                    contexts.queuedMessageStages
                                                   }
                                                 >
-                                                  <ComposerTopJoinContext
-                                                    value={contexts.topJoin}
+                                                  <ChatOpencodeLineContext
+                                                    value={
+                                                      contexts.opencodeLine
+                                                    }
                                                   >
-                                                    <TextOnlyBoxGate
-                                                      textOnly={
-                                                        input.restoredDraft
-                                                          ?.unsent !== undefined
+                                                    <ChatOpencodeLineHeldContext
+                                                      value={
+                                                        contexts.opencodeLineHeld
                                                       }
                                                     >
-                                                      <ChatComposer
-                                                        {...input}
-                                                      />
-                                                    </TextOnlyBoxGate>
-                                                  </ComposerTopJoinContext>
-                                                </ChatOpencodeLineHeldContext>
-                                              </ChatOpencodeLineContext>
-                                            </QueuedMessageStagesContext>
-                                          </PanePortalContainerContext>
-                                        </EpicSessionContext>
-                                      </TombstonedProfileContext>
-                                    </ChatTitleKindContext>
-                                  </SurfaceActivityContext>
-                                </TabBodySelectedContext>
+                                                      <ComposerTopJoinContext
+                                                        value={contexts.topJoin}
+                                                      >
+                                                        <TextOnlyBoxGate
+                                                          textOnly={
+                                                            input.restoredDraft
+                                                              ?.unsent !==
+                                                            undefined
+                                                          }
+                                                        >
+                                                          <ChatComposer
+                                                            {...input}
+                                                          />
+                                                        </TextOnlyBoxGate>
+                                                      </ComposerTopJoinContext>
+                                                    </ChatOpencodeLineHeldContext>
+                                                  </ChatOpencodeLineContext>
+                                                </QueuedMessageStagesContext>
+                                              </PanePortalContainerContext>
+                                            </EpicSessionContext>
+                                          </TombstonedProfileContext>
+                                        </ChatTitleKindContext>
+                                      </SurfaceActivityContext>
+                                    </TabBodySelectedContext>
+                                  </SurfacePresenceContext>
+                                </HeldPaneFocusContext>
                               </PaneSurfaceActivityContext>
                             </PaneFocusProbeContext>
                           </PaneActivationFocusIntentContext>

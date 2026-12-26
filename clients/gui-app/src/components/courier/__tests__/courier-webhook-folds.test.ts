@@ -167,6 +167,7 @@ function marks({ rows }: Drawn) {
     now: DAY_ONE * 2,
     unseen: null,
     greetedAt: null,
+    teamChat: true,
     group: true,
     authors: null,
     viewerUserId: null,

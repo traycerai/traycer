@@ -145,6 +145,9 @@ vi.mock("@/components/layout/bridges/host-lifecycle-analytics-bridge", () => ({
 vi.mock("@/providers/team-removal-tile-closer", () => ({
   TeamRemovalTileCloser: () => null,
 }));
+vi.mock("@/components/layout/voice/call-outcome-notice", () => ({
+  CallOutcomeNotice: () => null,
+}));
 vi.mock("@/providers/claimed-computer-notifier", () => ({
   ClaimedComputerNotifier: () => null,
 }));

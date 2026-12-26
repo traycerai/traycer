@@ -63,6 +63,7 @@ import {
   useMergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import { useNotificationOpeningStore } from "@/stores/notifications/notification-opening-store";
+import { EPIC_ACCESS_LOST_ID_PREFIX } from "@/stores/notifications/app-local-notifications-store";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { HOST_NOTIFICATION_PENDING_PROMPT_KINDS } from "@traycer/protocol/host/notifications/host-notifications";
 import { a2aReviewPendingTitle } from "@traycer/protocol/host/notifications/presentation";
@@ -210,6 +211,19 @@ function blockDepartingKeyDown(event: KeyboardEvent<HTMLLIElement>): void {
   event.stopPropagation();
 }
 
+function isEpicAccessLostRow(row: MergedNotificationRow): boolean {
+  return (
+    row.source === "app-local" &&
+    row.sourceId.startsWith(EPIC_ACCESS_LOST_ID_PREFIX)
+  );
+}
+
+function isFromRowControl(event: MouseEvent<HTMLLIElement>): boolean {
+  return (
+    event.target instanceof Element && event.target.closest("button") !== null
+  );
+}
+
 function handleNotificationRowKeyDown(
   event: KeyboardEvent<HTMLLIElement>,
   canActivate: boolean,
@@ -352,6 +366,8 @@ export const NotificationRow = memo(function NotificationRow(
   // Same condition the navigable body button renders under, so keyboard
   // activation of a focused row and a click on that button are the same act.
   const canActivate = !leaving && isNavigable && !originUnavailable;
+  // The lost-access entry leads nowhere: pressing it only marks it read.
+  const acknowledgesOnPress = !leaving && !isRead && isEpicAccessLostRow(row);
 
   return (
     <m.li
@@ -376,9 +392,19 @@ export const NotificationRow = memo(function NotificationRow(
       // stop: Tab order still runs through the row's controls only.
       tabIndex={-1}
       onClickCapture={leaving ? blockDepartingClick : undefined}
+      onClick={(event) => {
+        if (acknowledgesOnPress && !isFromRowControl(event)) {
+          handleRowAcknowledge(row);
+        }
+      }}
       onKeyDownCapture={leaving ? blockDepartingKeyDown : undefined}
       onKeyDown={(event) =>
-        handleNotificationRowKeyDown(event, canActivate, row, props.onActivate)
+        handleNotificationRowKeyDown(
+          event,
+          canActivate || acknowledgesOnPress,
+          row,
+          acknowledgesOnPress ? handleRowAcknowledge : props.onActivate,
+        )
       }
       ref={bindRow}
       data-index={virtual?.index}

@@ -3,6 +3,7 @@ import type {
   DesktopTouchInput,
   DesktopTouchPoint,
 } from "./desktop-touch-frames";
+import type { SlopPassing } from "./embed-scroll";
 
 /** The tab's own page, or the frame an embedded one is in. */
 type TouchPage = string | undefined;
@@ -21,14 +22,35 @@ const NUDGE_PX = 0.5;
 const TINY_NUDGE_PX = 1 / 16;
 /** The longest way of two fingers in one step, below the 30 px of a pinch. */
 const PAIR_STEP_PX = 24;
+/**
+ * On an embedded page, the most by which one step parts them, in its own pixels:
+ * Chromium scrolls it by what is left of the first finger's lead when the pinch
+ * begins. Also the longest way in one step once they scroll.
+ */
+const EMBED_PAIR_STEP_PX = 12;
+/**
+ * The longest time between two parts of a swipe. Chromium forgets the way before
+ * a pause of 40 ms, and would reckon the glide from the last few parts alone.
+ */
+const PAIR_STEP_MS = 33;
+/** Fingers that send nothing for longer than this rested before they moved. */
+const PAIR_REST_MS = 200;
 /** In the window, a little past Chromium's 15 from a landing to a scroll. */
 const SCROLL_STARTS_PX = 18;
+/** In the window, how far a finger goes to be past it for sure. */
+const PASSES_START_PX = SCROLL_STARTS_PX + TINY_NUDGE_PX;
 /** In the window, the way after that on which the fingers' true places return. */
 const COMES_BACK_PX = 36;
 /** In the window, how far a step before a scroll may misplace a finger. */
 const MAX_MISPLACED_PX = 10;
 /** From this ratio on, Chromium takes a way for one along an axis. */
 const AXIS_RATIO = 1.25;
+
+/** One step of a move, and how much of the move's way is gone with it. */
+interface PartOfMove {
+  readonly share: number;
+  readonly step: DesktopTouchInput;
+}
 
 /**
  * The fingers as Chromium is told of them. In a gesture that scrolls, Chromium
@@ -182,7 +204,8 @@ export class TouchFingers {
    *
    * Never send it before the last lift or a cancel. There is no other finger to
    * go on, and an embedded page may hear it only after the tab has zoomed, as a
-   * jump.
+   * jump. Nor where a pinch ends that Chromium took from an embedded page: for a
+   * moment it can put that move elsewhere, which throws the page.
    */
   beforeLift(
     points: readonly DesktopTouchPoint[],
@@ -201,8 +224,11 @@ export class TouchFingers {
     const places = fingers.map(({ place }) => place);
     const lowest = lowestOf(places);
     // The lowest number changes too, so that Chromium places all by that one. By
-    // another the scroll would jump in a tab the window draws at another size.
-    const touchPoints = this.canJump()
+    // another the scroll would jump in a tab the window draws at another size. A
+    // busy embedded page tells of its scroll too late to wait for.
+    const isByLowest =
+      this.canJump() || (this.scale !== 1 && this.page !== undefined);
+    const touchPoints = isByLowest
       ? nearer(places, this.scale).map((point) => {
           if (point.id === stays) return { ...point, x: point.x + NUDGE_PX };
           return point.id === lowest.id
@@ -241,12 +267,14 @@ export class TouchFingers {
       points.some(({ id }) => id === kept)
     )
       this.stale = new Map(this.stale).set(this.page, kept);
-    // Without names, Chromium lifts them where it was told that they are.
+    // Without names, Chromium lifts them where it was told that they are; with
+    // two or more, it places higher ones by the lowest unless told nearer.
     const isMisplaced =
       type === "touchEnd" &&
       points.length === 0 &&
       scale !== 1 &&
-      fingers.some(({ place, told }) => !isNear(place, told));
+      (fingers.length > 1 ||
+        fingers.some(({ place, told }) => !isNear(place, told)));
     const places = fingers.map(({ place }) => place);
     let lifted = isMisplaced ? places : points;
     // Chromium places those that stay by the finger that leaves, as far from it as
@@ -268,35 +296,90 @@ export class TouchFingers {
    * is ahead by all of its way. A long way passes for a pinch then, and Chromium
    * scrolls the app's window with them until they lift. So it does when a scroll
    * begins the wrong way, as the other finger is misplaced meanwhile in a tab the
-   * window draws smaller. An embedded page takes its move whole, and a page that
-   * Chromium doesn't scroll for two fingers (`mayScroll`) hears it as it is.
+   * window draws smaller. `share` is the part of the way gone with each step.
+   *
+   * A busy embedded page can get a whole gesture in one move. A swipe would end
+   * there for the same reason. A pinch would scroll the page by all of the first
+   * finger's way, so what parts the fingers goes in smaller steps. Of a swipe the
+   * first step is long, as Chromium scrolls late if that one ends within its
+   * slop. The others are short: with each step it counts the second finger's old
+   * place at the new time, and glides too far if that finger lifts last. The
+   * `points` of such a page are divided by the tab's zoom (`embedZoom`, null on
+   * the tab's own page). A page that Chromium doesn't scroll for two fingers
+   * (`mayScroll`) hears where they are. A slow link's steps are cut
+   * by time too. `spanMs` is the time since the previous step, or null
+   * when only distance counts.
+   *
+   * Once the tab's own page scrolls, it takes the embedded one along with each
+   * step, and another step for the same move would be placed from before that.
    */
   takeInParts(
     points: readonly DesktopTouchPoint[],
-    isWhole: boolean,
+    embedZoom: number | null,
     mayScroll: boolean,
-  ): readonly DesktopTouchInput[] {
+    spanMs: number | null,
+  ): readonly PartOfMove[] {
     const ways = points.map((point) => {
       const { x, y } = this.down.get(point.id)?.place ?? point;
       return { id: point.id, x, y, dx: point.x - x, dy: point.y - y };
     });
     const longest = Math.max(...ways.map(({ dx, dy }) => Math.hypot(dx, dy)));
+    return this.sharesOf(ways, longest, embedZoom, mayScroll, spanMs).map(
+      (share) => {
+        const part =
+          share === 1
+            ? points
+            : ways.map(({ id, x, y, dx, dy }) => ({
+                id,
+                x: x + dx * share,
+                y: y + dy * share,
+              }));
+        return {
+          share,
+          step: this.take("touchMove", mayScroll ? this.straight(part) : part),
+        };
+      },
+    );
+  }
+
+  private sharesOf(
+    ways: readonly { readonly dx: number; readonly dy: number }[],
+    longest: number,
+    embedZoom: number | null,
+    mayScroll: boolean,
+    spanMs: number | null,
+  ): readonly number[] {
+    const fewest =
+      mayScroll && longest > 0 && spanMs !== null && spanMs <= PAIR_REST_MS
+        ? Math.ceil(spanMs / PAIR_STEP_MS)
+        : 1;
+    if (embedZoom !== null) {
+      if (!mayScroll || longest === 0 || this.hasStepped) return [1];
+      const apart = farthestFromMiddle(ways) * embedZoom;
+      const most =
+        apart === 0 ? Infinity : (longest * EMBED_PAIR_STEP_PX) / apart;
+      const first =
+        this.farthest >= SCROLL_STARTS_PX
+          ? 0
+          : Math.min(PAIR_STEP_PX, most, longest);
+      const rest = longest - first;
+      const count = Math.max(
+        Math.ceil(rest / Math.min(EMBED_PAIR_STEP_PX, most)),
+        Math.ceil((fewest * rest) / longest),
+      );
+      const others = Array.from({ length: count }, (_, index) =>
+        index === count - 1
+          ? 1
+          : (first + (rest * (index + 1)) / count) / longest,
+      );
+      return first === 0 ? others : [first / longest, ...others];
+    }
     const most =
       this.farthest >= SCROLL_STARTS_PX
         ? PAIR_STEP_PX
         : Math.min(PAIR_STEP_PX, MAX_MISPLACED_PX / Math.abs(1 - this.scale));
-    const count = isWhole ? 1 : Math.max(1, Math.ceil(longest / most));
-    const parts = Array.from({ length: count - 1 }, (_, index) => {
-      const share = (index + 1) / count;
-      return ways.map(({ id, x, y, dx, dy }) => ({
-        id,
-        x: x + dx * share,
-        y: y + dy * share,
-      }));
-    });
-    return [...parts, points].map((part) =>
-      this.take("touchMove", mayScroll ? this.straight(part) : part),
-    );
+    const count = Math.max(1, fewest, Math.ceil(longest / most));
+    return Array.from({ length: count }, (_, index) => (index + 1) / count);
   }
 
   /**
@@ -315,20 +398,87 @@ export class TouchFingers {
     const share = (this.farthest - SCROLL_STARTS_PX) / COMES_BACK_PX;
     if (share >= 1) return points;
     const ways = points.map((point) => this.wayOf(point));
-    const goApart = ways.some((one) =>
-      ways.some((other) => one.x * other.x + one.y * other.y < 0),
-    );
-    if (goApart) return points;
-    const x = ways.reduce((sum, way) => sum + way.x, 0);
-    const y = ways.reduce((sum, way) => sum + way.y, 0);
-    const isSideways = Math.abs(x) > AXIS_RATIO * Math.abs(y);
-    this.along = isSideways ? "x" : "y";
-    const across = isSideways ? "y" : "x";
+    if (goApart(ways)) return points;
+    this.along = axisOf(ways);
+    const across = this.along === "x" ? "y" : "x";
     return points.map((point) => {
       const from = this.landed.get(point.id) ?? point;
       const way = (point[across] - from[across]) * Math.max(0, share);
       return { ...point, [across]: from[across] + way };
     });
+  }
+
+  /**
+   * Whether two fingers have gone too short a way for Chromium to scroll with
+   * them. It takes the axis of the scroll from the first move past its slop. If
+   * the second finger makes that move, its way is counted from where the first
+   * one landed. Beside it, that is sideways, and Chromium then leaves out what
+   * they go up or down for about 100 px. Where both pass the slop in one step,
+   * the first finger makes it. Fingers that part are a pinch and never wait. On
+   * an embedded page a first finger that is a little behind the second one is
+   * waited for, to pass it alone.
+   */
+  areShortOfScroll(points: readonly DesktopTouchPoint[]): boolean {
+    if (this.farthest >= SCROLL_STARTS_PX || this.hasScrolled || this.isTaken)
+      return false;
+    const ways = points.map((point) => this.wayOf(point));
+    if (goApart(ways)) return false;
+    const gone = Math.max(...ways.map(({ x, y }) => Math.hypot(x, y)));
+    if (gone * this.scale < SCROLL_STARTS_PX) return true;
+    const first = this.goneAlong(axisOf(ways), lowestOf(points));
+    return (
+      this.page !== undefined &&
+      gone * this.scale < 2 * SCROLL_STARTS_PX &&
+      first < PASSES_START_PX &&
+      first >= SCROLL_STARTS_PX / 2
+    );
+  }
+
+  /**
+   * Where in a step to `points` two fingers that go one way are far enough for
+   * Chromium to scroll with them. Null if they were before, or still aren't.
+   */
+  passesSlop(points: readonly DesktopTouchPoint[]): SlopPassing | null {
+    if (this.farthest >= SCROLL_STARTS_PX) return null;
+    const ways = points.map((point) => this.wayOf(point));
+    if (goApart(ways)) return null;
+    const farthest = Math.max(...ways.map(({ x, y }) => Math.hypot(x, y)));
+    if (farthest * this.scale < SCROLL_STARTS_PX) return null;
+    // Until then they are told on their axis, see `straight`.
+    const axis = axisOf(ways);
+    const first = lowestOf(points);
+    const isLed = this.goneAlong(axis, first) >= PASSES_START_PX;
+    const by = isLed
+      ? first
+      : points.reduce((far, point) =>
+          this.goneAlong(axis, point) > this.goneAlong(axis, far) ? point : far,
+        );
+    // Below 0 for one that turned round since.
+    const before =
+      this.wayOf(this.down.get(by.id)?.place ?? by)[axis] *
+      this.scale *
+      Math.sign(this.wayOf(by)[axis]);
+    const way = this.goneAlong(axis, by) - before;
+    // Holding a finger at the far side of a wobble would make the two go
+    // apart in the step that starts the scroll. Then `straight` would let
+    // the first one go sideways and Chromium could refuse the scroll.
+    const otherMoved = points.some((point) => {
+      const last = this.down.get(point.id);
+      return (
+        point.id !== first.id &&
+        last !== undefined &&
+        !isNear(this.landed.get(point.id), last.place)
+      );
+    });
+    return {
+      share: way > 0 ? Math.min(1, (PASSES_START_PX - before) / way) : 1,
+      leader: isLed && !otherMoved ? first.id : null,
+    };
+  }
+
+  /** In the window, how far along `axis` a finger at `point` is from its landing. */
+  private goneAlong(axis: "x" | "y", point: DesktopTouchPoint): number {
+    return Math.abs(this.wayOf(point)[axis]) * this.scale;
   }
 
   /** As `straight` where a finger joins others. A scroll of theirs goes on as it is. */
@@ -385,26 +535,35 @@ export class TouchFingers {
       return points.map((point) => before.get(point.id)?.told ?? point);
     }
     const places = [...next.values()].map(({ place }) => place);
-    const lowest = lowestOf(places);
-    const touchPoints = nearer(places, scale).map((point) =>
-      point.id === lowest.id
-        ? this.beside(lowest, before.get(lowest.id)?.told)
-        : point,
+    // A page that keeps its touches may throw by a finger's last move. One that
+    // stays is told as before, so that Chromium leaves it out, and only those
+    // that move are placed: a move too small to see would read as a stop. A
+    // scroll keeps all told by the lowest number, as its lift needs (`take`).
+    const placedAnew = this.canJump()
+      ? places
+      : places.filter((point) => !isNear(before.get(point.id)?.place, point));
+    const placed = new Map(
+      nearer(placedAnew, scale).map((point) => [
+        point.id,
+        this.beside(point, before.get(point.id)?.told),
+      ]),
     );
+    const touchPoints = places.map(
+      (point) => placed.get(point.id) ?? before.get(point.id)?.told ?? point,
+    );
+    for (const [id, finger] of before) {
+      if (!placed.has(id)) next.set(id, finger);
+    }
     this.noteMoved(before, touchPoints);
     return this.tell(touchPoints);
   }
 
   /**
    * Whether a scroll goes on that jumps if Chromium misplaces the finger that
-   * stays. An embedded page's fingers are told at their true places, whatever
-   * size the window draws it at.
+   * stays.
    */
   private canJump(): boolean {
-    return (
-      (this.scale !== 1 || this.page !== undefined) &&
-      (this.hasStepped || this.isTaken)
-    );
+    return this.scale !== 1 && (this.hasStepped || this.isTaken);
   }
 
   /** Where to tell a finger that has to change, though it may be at `place` still. */
@@ -496,4 +655,30 @@ function nearer(
     x: x + (point.x - x) * scale,
     y: y + (point.y - y) * scale,
   }));
+}
+
+/** How far the fingers' ways differ from the one they have in common. */
+function farthestFromMiddle(
+  ways: readonly { readonly dx: number; readonly dy: number }[],
+): number {
+  const x = ways.reduce((sum, { dx }) => sum + dx, 0) / ways.length;
+  const y = ways.reduce((sum, { dy }) => sum + dy, 0) / ways.length;
+  return Math.max(...ways.map(({ dx, dy }) => Math.hypot(dx - x, dy - y)));
+}
+
+/** The axis that fingers go along together. */
+function axisOf(
+  ways: readonly { readonly x: number; readonly y: number }[],
+): "x" | "y" {
+  const x = ways.reduce((sum, way) => sum + way.x, 0);
+  const y = ways.reduce((sum, way) => sum + way.y, 0);
+  return Math.abs(x) > AXIS_RATIO * Math.abs(y) ? "x" : "y";
+}
+
+function goApart(
+  ways: readonly { readonly x: number; readonly y: number }[],
+): boolean {
+  return ways.some((one) =>
+    ways.some((other) => one.x * other.x + one.y * other.y < 0),
+  );
 }

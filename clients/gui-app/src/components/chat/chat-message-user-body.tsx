@@ -2458,8 +2458,15 @@ function InlineUserMessageEditor(props: {
     editing.isActive,
   );
   const focusedRef = useRef(focused);
+  const focusFrameRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     focusedRef.current = focused;
+    // A pane can leave and return between frames. The old edit's mount
+    // retry would then take the caret back or move it past a fresh click.
+    if (!focused && focusFrameRef.current !== null) {
+      cancelAnimationFrame(focusFrameRef.current);
+      focusFrameRef.current = null;
+    }
   }, [focused]);
   useEffect(() => {
     if (focused) return;
@@ -2485,7 +2492,6 @@ function InlineUserMessageEditor(props: {
   );
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const focusFrameRef = useRef<number | null>(null);
   const visibilityFrameRef = useRef<number | null>(null);
   const runnerHost = useRunnerHost();
   const pathsReachTarget = useTypedPathsReach(tabHostId);

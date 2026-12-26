@@ -690,7 +690,7 @@ describe("how a thread's opening line and header say it started", () => {
     ).toBe("page");
   });
 
-  it("keeps an archived ancestor in the folded path while the thread row is static", async () => {
+  it("lists an archived ancestor in the folded path, open to choose like a live one", async () => {
     const session = warmThreads({
       threadIds: ["ancestor-a", "ancestor-b", "source", THREAD_ID],
       anchorMessageId: null,
@@ -714,15 +714,11 @@ describe("how a thread's opening line and header say it started", () => {
     await user.click(
       screen.getByRole("button", { name: "Show 2 more threads" }),
     );
-    const archived = screen.getByRole("menuitem", {
-      name: /Ancestor A, archived/,
-    });
-    expect(archived.getAttribute("aria-disabled")).toBe("true");
-    expect(
-      screen
-        .getByRole("menuitem", { name: /Ancestor B/ })
-        .getAttribute("aria-disabled"),
-    ).toBeNull();
+    for (const name of ["Ancestor A", "Ancestor B"]) {
+      expect(
+        screen.getByRole("menuitem", { name }).getAttribute("aria-disabled"),
+      ).toBeNull();
+    }
     expect(within(nav).getByText("Source thread")).toBeTruthy();
   });
 

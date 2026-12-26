@@ -12,6 +12,7 @@ import {
   useHeldChatOpenExpectation,
   type ChatOpenExpectationEntry,
 } from "@/lib/chats/chat-open-expectations";
+import { canvasOfChat } from "@/lib/bots-in-tasks/assistant-screen";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import {
   use,
@@ -547,7 +548,7 @@ function answeredPlacementIn(
     modifiers: null,
     addressOwnerUserId: ownerUserId,
   };
-  const canvas = state.canvasByTabId[tab.tabId];
+  const canvas = canvasOfChat(state, tab.tabId, chatId);
   const hit =
     state.openTabOrder.includes(tab.tabId) && canvas !== undefined
       ? openTileHit(probe, canvas)

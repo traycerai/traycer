@@ -101,8 +101,11 @@ import {
   draggedTaskChatTileRef,
   droppedTaskChatTileRef,
 } from "@/components/task-bots/task-panel/task-panel-open";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { isAssistantTab } from "@/lib/bots-in-tasks/assistant-screen";
 import { copyEpicSidebarTabState } from "@/lib/epics/copy-epic-sidebar-tab-state";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
+import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 
 export interface ResolvedEpicCanvasDrop {
@@ -128,7 +131,7 @@ export function isCanvasDropCompatible(
     );
   }
   if (source.viewTabId !== target.viewTabId) return false;
-  return true;
+  return !isAssistantTab(target.viewTabId);
 }
 
 export function canDropOnHeaderStrip(
@@ -154,7 +157,13 @@ export function canDropOnHeaderStrip(
   // sidebar nodes / workspace files: collision already offers them the header
   // slot (via EPIC_CANVAS_DND_SOURCE_TYPES -> CANVAS_TARGET_KINDS), so omitting
   // either would leave the header strip a silent dead zone.
-  return source !== null && EPIC_CANVAS_DND_SOURCE_TYPES.includes(source.kind);
+  // The assistant's task has one screen, which no second tab of it can add to.
+  return (
+    source !== null &&
+    source.kind !== LEFT_PANEL_RAIL_ITEM_DND_TYPE &&
+    EPIC_CANVAS_DND_SOURCE_TYPES.includes(source.kind) &&
+    source.epicId !== readAssistantTaskId()
+  );
 }
 
 /** The tile ref a sidebar artifact row's drag stands for. */
@@ -380,6 +389,16 @@ export function resolveCanvasDropPreview(
       index: getArtifactTabDropIndexFromPoint(target, targetRect, point.x) ?? 0,
     };
   }
+  if (
+    target.kind === "artifact-tab-group-body" &&
+    readEpicTabInTopLevelSplit(target.viewTabId)
+  ) {
+    return {
+      kind: "artifact-tab-group-body",
+      groupId: target.groupId,
+      position: "center",
+    };
+  }
   return getEpicCanvasDropPreview(
     target,
     targetRect,
@@ -509,7 +528,8 @@ function commitArtifactTabDrop(
   }
   if (
     preview.kind === "artifact-tab-group-body" &&
-    preview.position === "center"
+    (preview.position === "center" ||
+      readEpicTabInTopLevelSplit(source.viewTabId))
   ) {
     navigateNested(
       source.epicId,

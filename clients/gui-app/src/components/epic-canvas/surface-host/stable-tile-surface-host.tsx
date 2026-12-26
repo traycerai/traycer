@@ -280,6 +280,7 @@ export function StableTileSurfaceHost(
               ? restored
               : null
           }
+          restoreSettled={restoredPin.settledId === instanceId}
           onRestoreSettled={restoredPin.settle}
         />
       ))}
@@ -364,6 +365,7 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   readonly instanceId: string;
   readonly renderBody: (environment: ReadyTileSurfaceEnvironment) => ReactNode;
   readonly restored: BoundRestoredChatDraft | null;
+  readonly restoreSettled: boolean;
   readonly onRestoreSettled: (instanceId: string) => void;
 }): ReactNode {
   const { instanceId } = props;
@@ -407,12 +409,16 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   const {
     binding: restored,
     ownsDock,
-    restoreFocused,
+    restoreFocused: draftFocused,
     restoreMayConfirm,
   } = useRecordRestoredDraft(props.restored, canMountBody);
   const opening = useRecordOpening(environment);
   const slotElement = environment?.services.geometryAnchorElement ?? null;
   const presented = isTileSurfacePresented(environment);
+  // Only the early editor needs to show before its slot. After handover
+  // the tab can claim focus a commit before the slot presents the chat.
+  // Waking the record or its dock then hides and unhides the whole answer.
+  const restoreFocused = draftFocused && !props.restoreSettled;
   const visible = presented || restoreFocused;
   const hiding = useRecordHiding(instanceId, !visible, elementRef);
 

@@ -41,6 +41,7 @@ import {
   HtmlArtifactCommentSurface,
   HtmlArtifactOlderVersionComments,
 } from "@/components/html-artifact/html-artifact-comment-surface";
+import { SpriteSheetPreviewAction } from "@/components/html-artifact/sprite-sheet-preview-action";
 import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-links";
 import { isMobileApp } from "@/lib/mobile-app";
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
@@ -277,10 +278,16 @@ function HtmlTileBody(props: {
   const phone = useIsMobileViewport();
   // The phone's row has no room for a version control that says only Latest,
   // but an older version is always named in it.
-  const toolbarControls =
-    phone && version.selectedVersion === null ? null : (
-      <HtmlArtifactVersionPicker version={version} />
-    );
+  const toolbarControls = (
+    <>
+      {version.selectedVersion === null ? (
+        <SpriteSheetPreviewAction taskId={epicId} source={source} />
+      ) : null}
+      {phone && version.selectedVersion === null ? null : (
+        <HtmlArtifactVersionPicker version={version} />
+      )}
+    </>
+  );
   const versionItem = <HtmlArtifactVersionMenuItem version={version} />;
   // By artifact, not by tile: opening it from the task's list again is a new
   // tile, and to the reader the same artifact.

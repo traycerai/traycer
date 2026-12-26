@@ -8,10 +8,17 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useState,
 } from "react";
+import { closeCopiesBesideTheirChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { AssistantCanvas } from "@/components/epic-canvas/assistant/assistant-canvas";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { type SizesByGroupId } from "@/stores/epics/canvas/types";
+import type {
+  EpicCanvasState,
+  SizesByGroupId,
+} from "@/stores/epics/canvas/types";
 import {
   SplitContainer,
   type SplitPaneComponentProps,
@@ -27,10 +34,17 @@ import {
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
-import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
+import {
+  MergedTabGroupView,
+  TabGroupView,
+} from "@/components/epic-canvas/canvas/tab-group-view";
 import { EpicCanvasDragInteractionShield } from "@/components/epic-canvas/dnd/drag-interaction-shield";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
+import { SideBySideTaskPanelDrawer } from "@/components/epic-canvas/mobile/side-by-side-task-panel-drawer";
+import { EpicSurfaceContainerContext } from "@/components/epic-tabs/epic-surface-container-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useArrangementValue } from "@/lib/layout-overrides";
+import { useEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import { PendingSandboxSendStrip } from "@/components/sandboxes/pending-sandbox-sends";
 import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
@@ -69,6 +83,15 @@ export function TileCanvas(props: TileCanvasProps) {
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectShowsInitialChatHandoff(state, epicId, userId),
   );
+  const isMobile = useIsMobileViewport();
+  const assistantTask = useIsAssistantTask(epicId);
+  const inTopLevelSplit = useEpicTabInTopLevelSplit(tabId);
+  const inSideBySide = !isMobile && !assistantTask && inTopLevelSplit;
+  const sidebarSide = useArrangementValue("sidebarSide");
+  const surfaceContainer = use(EpicSurfaceContainerContext);
+  const [canvasElement, setCanvasElement] = useState<HTMLDivElement | null>(
+    null,
+  );
   // Only the window that just sent a new task can show its first chat before
   // the snapshot, also while that chat waits for its computer. A saved
   // delivery in a reopened tab or a second window leaves the canvas on its
@@ -83,6 +106,7 @@ export function TileCanvas(props: TileCanvasProps) {
   const openingTask = newTaskSent && !shown;
   return (
     <div
+      ref={setCanvasElement}
       className="canvas-token-scope relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas text-canvas-foreground"
       data-testid="tile-canvas"
     >
@@ -101,6 +125,14 @@ export function TileCanvas(props: TileCanvasProps) {
           openingTask={openingTask}
         />
       </div>
+      {inSideBySide ? (
+        <SideBySideTaskPanelDrawer
+          epicId={epicId}
+          tabId={tabId}
+          container={surfaceContainer ?? canvasElement}
+          side={sidebarSide}
+        />
+      ) : null}
       <EpicCanvasDragInteractionShield />
     </div>
   );
@@ -162,6 +194,14 @@ export function RestoredCanvasGeometry(props: TileCanvasProps) {
   );
 }
 
+function countChatsNamingTheirOwner(
+  canvas: EpicCanvasState | undefined,
+): number {
+  return Object.values(canvas?.tilesByInstanceId ?? {}).filter(
+    (tile) => tile?.type === "chat" && tile.ownerUserId !== undefined,
+  ).length;
+}
+
 function TileCanvasLive(
   props: TileCanvasProps & {
     hasActiveHandoff: boolean;
@@ -181,7 +221,16 @@ function TileCanvasLive(
   );
   const resizeSplitInTab = useEpicCanvasStore((s) => s.resizeSplitInTab);
   const isMobile = useIsMobileViewport();
+  const assistantTask = useIsAssistantTask(epicId);
+  const inSideBySide = useEpicTabInTopLevelSplit(tabId);
   const restoredOnly = props.restoreGeometryOnly === true;
+  // Counted, not only on mount: a chat can learn its owner once it is on screen.
+  const ownedChatCount = useEpicCanvasStore((s) =>
+    countChatsNamingTheirOwner(s.canvasByTabId[tabId]),
+  );
+  useLayoutEffect(() => {
+    if (ownedChatCount > 0 && !restoredOnly) closeCopiesBesideTheirChat(tabId);
+  }, [ownedChatCount, restoredOnly, tabId]);
   useLayoutEffect(() => {
     if (root === null || restoredOnly) return;
     markOpenGate(epicId, tabId, "canvasLiveMs");
@@ -214,7 +263,7 @@ function TileCanvasLive(
   // registered and measured itself.
   useLayoutEffect(() => {
     remeasureTileSurfaceGeometry();
-  }, [root, sizesByGroupId]);
+  }, [root, sizesByGroupId, inSideBySide]);
 
   if (root === null) {
     // The layout effect places the first chat before the browser paints.
@@ -226,13 +275,27 @@ function TileCanvasLive(
     }
     return <EmptyEpicRoot tabId={tabId} />;
   }
+  // The assistant's task has one chat and no panes, at any width. Only its
+  // records say which chat that is, so a restored geometry places none.
+  if (assistantTask) {
+    return restoredOnly ? null : (
+      <AssistantCanvas epicId={epicId} tabId={tabId} />
+    );
+  }
   // Below the mobile breakpoint an open epic shows exactly ONE tile
   // full-screen instead of the recursively-splitting canvas. The split tree is
   // read but never mutated, so the persisted desktop layout is unchanged on
-  // return. Desktop (>=768px) falls through to the SplitContainer path below,
-  // which stays byte-for-byte identical.
+  // return. Desktop (>=768px) falls through to the merged single-pane view
+  // when side-by-side, or the full SplitContainer otherwise.
   if (isMobile && props.restoreGeometryOnly !== true) {
     return <MobileEpicTileView epicId={epicId} tabId={tabId} />;
+  }
+  if (inSideBySide && !restoredOnly) {
+    return (
+      <BotTabStatesScope epicId={epicId}>
+        <MergedTabGroupView epicId={epicId} tabId={tabId} root={root} />
+      </BotTabStatesScope>
+    );
   }
   const split = (
     <TileCanvasPaneContext.Provider value={paneContext}>

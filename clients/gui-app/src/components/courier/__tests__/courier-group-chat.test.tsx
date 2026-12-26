@@ -28,6 +28,7 @@ import {
   BOT,
   EPIC_ID,
   HOST,
+  type SceneProps,
   bubbleRow,
   cleanUpOldHistoryEnvironment,
   installOldHistoryEnvironment,
@@ -90,6 +91,11 @@ const GROUP_ROWS: ReadonlyArray<ChatMessage> = [
   bubbleRow(4, "Staging is green too.", 140, false),
 ];
 
+/** {@link scene} in a team environment's chat. */
+function teamScene(messages: ReadonlyArray<ChatMessage>): SceneProps {
+  return { ...scene(null, messages), teamChat: true };
+}
+
 const MASCOT = `[data-testid="bot-mascot-${BOT}"]`;
 
 beforeEach(() => {
@@ -124,7 +130,7 @@ function rowOfMessage(id: string): HTMLElement {
 
 describe("a bot's chat bubbles when another person writes in it", () => {
   it("draws the mascot once per bot run, the teammate's avatar and name, and no face on the viewer's rows", async () => {
-    mount(scene(null, GROUP_ROWS));
+    mount(teamScene(GROUP_ROWS));
     await settle();
 
     // Two bot runs, each opened with one mascot, though the first holds two rows.
@@ -147,7 +153,7 @@ describe("a bot's chat bubbles when another person writes in it", () => {
 
   it("shows no mascot or avatar in a chat only the viewer writes in", async () => {
     mount(
-      scene(null, [
+      teamScene([
         userRow(0, "Is the deploy green?", 100),
         bubbleRow(1, "Yes, it is green.", 110, false),
       ]),
@@ -159,8 +165,33 @@ describe("a bot's chat bubbles when another person writes in it", () => {
     expect(screen.queryByTestId("person-avatar")).toBeNull();
   });
 
-  it("stays a group chat after the teammate's rows are gone from the list", async () => {
+  // A fork keeps the senders of the messages it copied.
+  it("shows no mascot or avatar in a person's own chat that holds another person's messages", async () => {
+    mount(scene(null, GROUP_ROWS));
+    await settle();
+
+    expect(
+      document.querySelectorAll("[data-message-id]").length,
+    ).toBeGreaterThan(0);
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+    expect(document.querySelector(MASCOT)).toBeNull();
+    expect(screen.queryByTestId("person-avatar")).toBeNull();
+    expect(useCourierGroupChatStore.getState().chatIds).not.toHaveProperty(BOT);
+  });
+
+  it("shows the faces once the chat is known to be a team environment's", async () => {
     const mounted = mount(scene(null, GROUP_ROWS));
+    await settle();
+
+    mounted.update({ teamChat: true });
+    await settle();
+
+    expect(document.querySelectorAll(MASCOT)).toHaveLength(2);
+    expect(screen.getAllByTestId("person-avatar")).toHaveLength(1);
+  });
+
+  it("stays a group chat after the teammate's rows are gone from the list", async () => {
+    const mounted = mount(teamScene(GROUP_ROWS));
     await settle();
     expect(useCourierGroupChatStore.getState().chatIds).toHaveProperty(BOT);
 
@@ -174,7 +205,7 @@ describe("a bot's chat bubbles when another person writes in it", () => {
   });
 
   it("names the teammate as the author when the viewer replies to their bubble", async () => {
-    mount(scene(null, GROUP_ROWS));
+    mount(teamScene(GROUP_ROWS));
     await settle();
 
     const reply = within(rowOfMessage("message-3")).getByRole("button", {
@@ -190,7 +221,7 @@ describe("a bot's chat bubbles when another person writes in it", () => {
   });
 
   it("names the viewer as the author when they reply to their own bubble", async () => {
-    mount(scene(null, GROUP_ROWS));
+    mount(teamScene(GROUP_ROWS));
     await settle();
 
     fireEvent.click(
@@ -309,7 +340,7 @@ function realMessageActions() {
 describe("what each person's bubble offers in a group chat, with the chat's real message actions", () => {
   async function mountWithActions(): Promise<void> {
     mount({
-      ...scene(null, ACTION_ROWS),
+      ...teamScene(ACTION_ROWS),
       getMessageActions: realMessageActions(),
     });
     await settle();
@@ -352,7 +383,7 @@ describe("a bot's chat becoming a group chat", () => {
       userRow(0, "Is the deploy green?", 100),
       bubbleRow(1, "Yes, it is green.", 110, false),
     ];
-    const mounted = mount(scene(null, before));
+    const mounted = mount(teamScene(before));
     await settle();
     const botBubble = rowOfMessage("message-1").querySelector(
       "[data-courier-bubble]",
@@ -391,7 +422,7 @@ describe("a bot's chat becoming a group chat", () => {
 
 describe("a group chat's faces, for a screen reader", () => {
   it("names the bot before each of its runs and hides a teammate's picture, which their name labels", async () => {
-    mount(scene(null, GROUP_ROWS));
+    mount(teamScene(GROUP_ROWS));
     await settle();
 
     // "Old bot" is the bot's title in the scene.
@@ -416,7 +447,7 @@ describe("a teammate the chat cannot name", () => {
   ];
 
   it("shows as Teammate and is named so when the viewer replies to them", async () => {
-    mount(scene(null, UNNAMED));
+    mount(teamScene(UNNAMED));
     await settle();
 
     const row = rowOfMessage("message-1");
@@ -1019,8 +1050,7 @@ describe("messages from outside, read by somebody other than the bot's owner", (
 
   async function read(messages: ReadonlyArray<OpenMessage>): Promise<void> {
     mount(
-      scene(
-        null,
+      teamScene(
         rowsNaming(messages, (userId) =>
           userId === OWNER.userId ? OWNER : null,
         ),
@@ -1102,7 +1132,7 @@ function answeredRows(
 
 describe("an answer to the bot's request, in a chat the viewer does not own", () => {
   it("sits on the left as another person's when the owner gave it, and as the viewer's once the owner is their team", async () => {
-    mount(scene(null, answeredRows(settlement({ by: "owner" }))));
+    mount(teamScene(answeredRows(settlement({ by: "owner" }))));
     await settle();
 
     const answer = rowOfMessage(requestAnswerMessageId("r1"));
@@ -1131,7 +1161,7 @@ describe("an answer to the bot's request, in a chat the viewer does not own", ()
     "sits on its giver's side on a team's computer: $whose",
     async ({ byUserId, name }) => {
       mount({
-        ...scene(null, answeredRows(settlement({ by: "owner", byUserId }))),
+        ...teamScene(answeredRows(settlement({ by: "owner", byUserId }))),
         members: (id) =>
           id === "user-dana"
             ? { displayName: "Dana Okafor", avatarUrl: null }

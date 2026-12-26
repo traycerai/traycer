@@ -27,6 +27,8 @@ import {
   AGENT_CONTENT,
   agentMessage,
   deliveryUserActions,
+  editingUserActions,
+  INLINE_EDIT_INITIAL_CONTENT,
   NO_BACKGROUND_TOOL_BLOCK_IDS,
   plainUserMessage,
   render,
@@ -2838,46 +2840,6 @@ function displayUserActions(handlers: {
     onDeleteCancel: () => undefined,
   };
 }
-
-function editingUserActions(content: JsonContent): ChatMessageUserActions {
-  return {
-    type: "user",
-    deliveryPhase: null,
-    enabled: true,
-    confirmingDelete: false,
-    editing: {
-      isActive: true,
-      initialContent: content,
-      currentContent: content,
-      pending: false,
-      canSubmit: false,
-      slashProviderId: "claude",
-      slashProfileId: null,
-      mentionRoots: [],
-      fallbackToGlobalMentionRoots: true,
-      currentEpicId: "epic-1",
-      currentChatId: "chat-1",
-      clearsLaterMessages: false,
-      onSnapshot: () => undefined,
-      onSubmit: () => undefined,
-      onCancel: () => undefined,
-    },
-    onEdit: () => undefined,
-    onDeleteRequest: () => undefined,
-    onDeleteConfirm: () => undefined,
-    onDeleteCancel: () => undefined,
-  };
-}
-
-const INLINE_EDIT_INITIAL_CONTENT: JsonContent = {
-  type: "doc",
-  content: [
-    {
-      type: "paragraph",
-      content: [{ type: "text", text: "Edit this message" }],
-    },
-  ],
-};
 
 function hashOnlyInlineEditContent(): JsonContent {
   return {

@@ -49,6 +49,14 @@ import {
   thread,
 } from "./task-panel-bots-list-test-fixture";
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: () => assistant.task,
+}));
+
 const startFreshThreadSpy = vi.hoisted(() => vi.fn());
 const privacy = vi.hoisted(() => ({
   setVisibility: vi.fn(),
@@ -234,6 +242,7 @@ function markSetAside(chatId: string): void {
 }
 
 beforeEach(() => {
+  assistant.task = false;
   resetBotsListBeforeEach();
   startFreshThreadSpy.mockReset();
   resetNegotiatedManifests();
@@ -263,6 +272,14 @@ describe("a bot row's three-dot and right-click menu", () => {
       within(row).queryByRole("button", { name: "New thread" }),
     ).toBeNull();
     expect(within(row).getAllByRole("button")).toHaveLength(2);
+  });
+
+  it("offers neither Archive nor Delete for the assistant's bot", async () => {
+    assistant.task = true;
+    mountBotsList([bot("a", 20)]);
+    await openMore("a");
+    expect(entryLabels()).not.toContain("Archive");
+    expect(entryLabels()).not.toContain("Delete");
   });
 
   it("lists Edit bot, Skills, New thread, Archive and Delete in order for the owner, in both the three-dot and right-click menus", async () => {

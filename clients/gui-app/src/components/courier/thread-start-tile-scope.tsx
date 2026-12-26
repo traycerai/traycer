@@ -4,6 +4,7 @@ import {
   type ThreadStartTile,
 } from "@/components/courier/thread-start-tile-context";
 import { useThreadStartRead } from "@/components/courier/use-thread-start";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 
 /**
  * Reads the start of the thread a chat tile shows once, and hands that one
@@ -14,10 +15,10 @@ export function ThreadStartTileScope(props: {
   readonly taskId: string;
   readonly chatId: string;
   readonly tile: ThreadStartTile;
-  readonly visible: boolean;
   readonly children: ReactNode;
 }): ReactNode {
-  const { taskId, chatId, tile, visible } = props;
+  const { taskId, chatId, tile } = props;
+  const visible = useTileBodyVisible();
   const { start, message } = useThreadStartRead({
     taskId,
     chatId,

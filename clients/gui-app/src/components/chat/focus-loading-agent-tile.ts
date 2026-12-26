@@ -14,6 +14,8 @@ import {
   type MountedChatTileBinding,
 } from "@/lib/chats/chat-tile-surface-owner";
 import type { TileOpenModifiers } from "@/lib/canvas/tile-open/intent";
+import { canvasOfChat } from "@/lib/bots-in-tasks/assistant-screen";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
@@ -235,8 +237,8 @@ export function pendingAgentTileIn(
 
 function stillSelected(target: LoadingFocusTarget): boolean {
   const state = useEpicCanvasStore.getState();
-  const canvas = state.canvasByTabId[target.tabId];
   const { occurrence } = target.binding;
+  const canvas = canvasOfChat(state, target.tabId, occurrence.chatId);
   if (
     state.activeTabId !== target.tabId ||
     !state.openTabOrder.includes(target.tabId) ||
@@ -340,7 +342,7 @@ export function observeOpenedAgentTile(
   };
   const read = () => {
     const state = useEpicCanvasStore.getState();
-    const canvas = state.canvasByTabId[tabId];
+    const canvas = canvasOfChat(state, tabId, agent.identity.chatId);
     const focused =
       canvas === undefined ? null : getCurrentNestedFocusTarget(canvas);
     if (state.activeTabId !== tabId || focused?.tileInstanceId !== instanceId) {
@@ -377,8 +379,8 @@ function isRepeatedSelection(
 }
 
 /**
- * Selects the agent's own tile, open but showing no agent yet, with the same
- * command as its pane tab.
+ * Selects an existing live occurrence with the same command as its pane tab.
+ * The assistant's chats are not tabs of a pane: the open places them.
  */
 export function focusLoadingAgentTile(args: {
   readonly agent: ReferencedAgent;
@@ -391,9 +393,8 @@ export function focusLoadingAgentTile(args: {
   if (
     agent.publicId === null ||
     task === null ||
-    modifiers.middle ||
-    modifiers.shift ||
-    modifiers.alt
+    agent.identity.taskId === readAssistantTaskId() ||
+    opensWithModifier(modifiers)
   )
     return false;
   const taskHostId = getEpicSessionHandleHostId(task) ?? canvasHostId;
@@ -431,4 +432,8 @@ export function focusLoadingAgentTile(args: {
   if (selection === null) observeOpenedAgentTile(task, agent, instanceId);
   else observeSelection(input, selection);
   return true;
+}
+
+function opensWithModifier(modifiers: TileOpenModifiers): boolean {
+  return modifiers.middle || modifiers.shift || modifiers.alt;
 }

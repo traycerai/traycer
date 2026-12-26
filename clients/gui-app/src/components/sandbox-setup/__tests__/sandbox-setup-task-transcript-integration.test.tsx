@@ -106,6 +106,7 @@ import {
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
 import type { NextStepSend } from "@/components/chat/segments/next-steps-action-group";
 import { SandboxSetupTranscriptContext } from "../sandbox-setup-transcript-context";
@@ -687,16 +688,17 @@ function transcriptTreeOf(
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
         <TabHostContext.Provider value="task-host">
-          <SandboxSetupTaskTranscript
-            hostId="task-host"
-            epicId={sandboxSetupEpicId}
-            chatId={chatId}
-            visible={state.visible}
-            canAct={canAct}
-            worktreeBinding={null}
-          >
-            {children}
-          </SandboxSetupTaskTranscript>
+          <PaneVisibilityContext value={state.visible}>
+            <SandboxSetupTaskTranscript
+              hostId="task-host"
+              epicId={sandboxSetupEpicId}
+              chatId={chatId}
+              canAct={canAct}
+              worktreeBinding={null}
+            >
+              {children}
+            </SandboxSetupTaskTranscript>
+          </PaneVisibilityContext>
         </TabHostContext.Provider>
       </QueryClientProvider>
     </TestRouterProvider>

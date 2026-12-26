@@ -1,5 +1,8 @@
 import { createContext, useCallback, useContext } from "react";
-import type { MobileLevel1Form } from "@/lib/layout/mobile-layout-form";
+import type {
+  MobileLevel1Form,
+  MobileTileCount,
+} from "@/lib/layout/mobile-layout-form";
 import { useDockedSidebarStore } from "@/stores/layout/docked-sidebar-store";
 import {
   useSideStripCollapsed,
@@ -22,6 +25,21 @@ export const MobileStripFormContext = createContext<MobileStripForm | null>(
 export function useMobileStripForm(): MobileStripForm | null {
   return useContext(MobileStripFormContext);
 }
+
+/** The phone shell's sidebar where it shows, and the room a resize has. */
+export interface MobileSidebarRoom {
+  /** The width the sidebar draws at. */
+  readonly widthPx: number;
+  /** The shell's box after the safe-area insets. */
+  readonly contentWidth: number;
+  /** How many tiles show beside the sidebar. */
+  readonly tiles: MobileTileCount;
+}
+
+/** `null` with no strip in the phone shell, as {@link MobileStripFormContext}. */
+export const MobileSidebarRoomContext = createContext<MobileSidebarRoom | null>(
+  null,
+);
 
 /**
  * What the phone shell's sidebar button does, `null` where the shell has none:

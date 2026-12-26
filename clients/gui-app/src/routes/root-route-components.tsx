@@ -13,6 +13,7 @@ import { HostReadyGate } from "@/components/layout/host-ready-gate";
 import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
 import { HostScopeReady } from "@/components/layout/host-readiness-controller";
 import { AppShell } from "@/components/layout/app-shell";
+import { CallOutcomeNotice } from "@/components/layout/voice/call-outcome-notice";
 import { DiffWorkerPoolProvider } from "@/components/diff-worker-pool-provider";
 import { useStatusBarTapScrollToTop } from "@/components/layout/shell/use-status-bar-tap-scroll-to-top";
 import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
@@ -179,6 +180,8 @@ export function RootComponent() {
         <ConnectorAppLinkHost />
       ) : null}
       <ChatSessionWakeRetryController />
+      {/* Outside the gate: a call can end while the gate covers the page. */}
+      {admission.admitted ? <CallOutcomeNotice /> : null}
       {/* Everything host-dependent stays BEHIND the gate, preserving the exact
           mount timing it had when the gate wrapped the whole RouterProvider -
           these bridges + the page only mount once the host is reachable (or the

@@ -45,6 +45,7 @@ function cardTimeUnder(segment: MessageSegment): string | null {
       now: AT,
       unseen: null,
       greetedAt: null,
+      teamChat: false,
       group: false,
       authors: null,
       viewerUserId: null,
@@ -142,6 +143,7 @@ const CONTEXT: CourierMarksContext = {
   now: new Date(2026, 5, 10, 0, 0, 0, 0).getTime(),
   unseen: null,
   greetedAt: START,
+  teamChat: false,
   group: false,
   authors: null,
   viewerUserId: null,
@@ -392,6 +394,7 @@ describe("courierThreadMarks, the time on each bubble", () => {
 const VIEWER = "member-viewer";
 const VIEWER_CONTEXT: CourierMarksContext = {
   ...CONTEXT,
+  teamChat: true,
   viewerUserId: VIEWER,
 };
 
@@ -439,6 +442,22 @@ describe("courierThreadMarks, a group chat", () => {
         VIEWER_CONTEXT,
       ),
     ).toBe(true);
+  });
+
+  it("is not one in a person's own chat, whoever wrote in it", () => {
+    const marks = courierThreadMarks(
+      [
+        row(person(0, START)),
+        row(teammate(1, START + MINUTE, "member-2")),
+        row(slackFrom(2, null, START + 2 * MINUTE)),
+        row(bot(3, START + 3 * MINUTE, [text("a")])),
+      ],
+      { ...VIEWER_CONTEXT, teamChat: false, group: true },
+    );
+
+    expect(marks.group).toBe(false);
+    expect(marks.authorStart.size).toBe(0);
+    expect(marks.otherPersonRows.size).toBe(0);
   });
 
   it("is one when a Slack message's author has no linked member", () => {
@@ -632,6 +651,7 @@ describe("courierThreadMarks, an answer to a request", () => {
     return courierThreadMarks(rows.map(row), {
       ...CONTEXT,
       viewerUserId,
+      teamChat: true,
       ownerUserId: OWNER,
     });
   }
@@ -715,6 +735,7 @@ describe("courierThreadMarks over a window of the Focused index", () => {
       ...CONTEXT,
       now: NOW,
       greetedAt: null,
+      teamChat: false,
       unseen: UNSEEN,
     });
   }

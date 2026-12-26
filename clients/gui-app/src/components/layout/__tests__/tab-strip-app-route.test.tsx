@@ -161,6 +161,9 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
+vi.mock("@/components/layout/voice/call-outcome-notice", () => ({
+  CallOutcomeNotice: () => null,
+}));
 vi.mock("@/components/layout/bridges/tray-open-epic-bridge", () => ({
   TrayOpenEpicBridge: () => null,
 }));

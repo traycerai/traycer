@@ -1,4 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
+import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ProviderId,
@@ -79,6 +81,25 @@ function routeRequest(input: {
 }
 
 /**
+ * The aliases to ask this host's CLI handshakes about, or `null` for none.
+ * Shared with `ChatComposerListReads`, which asks for a kept chat's composer.
+ */
+export function useModelRouteRequest(input: {
+  readonly hostId: string | null;
+  readonly providerId: ProviderId | null;
+  readonly profiles: ReadonlyArray<ProviderProfile>;
+  readonly selectedModel: ModelOption | null;
+  readonly workingDirectory: string | null;
+  readonly active: boolean;
+}): ProvidersReadModelRoutesRequest | null {
+  const supported = useHostSupportsMethod(
+    input.hostId,
+    "providers.readModelRoutes",
+  );
+  return input.active && supported ? routeRequest(input) : null;
+}
+
+/**
  * The composer's selected model as it would run on each profile in the folder
  * its next run starts the CLI in, or the checkout its new worktree is cut from.
  *
@@ -107,14 +128,12 @@ export function useProfileRoutedModels(input: {
   readonly active: boolean;
 }): ModelForProfile {
   const { selectedModel } = input;
-  const supported = useHostSupportsMethod(
-    input.hostId,
-    "providers.readModelRoutes",
-  );
-  const request = input.active && supported ? routeRequest(input) : null;
+  const presence = useSurfacePresence(input.active);
+  const request = useModelRouteRequest(input);
   const query = useProvidersReadModelRoutesQuery({
     client: input.client,
     request,
+    asks: useListActivity(input.active).enabled,
   });
   const { refetch } = query;
   const routes = request === null ? [] : (query.data?.routes ?? []);
@@ -149,8 +168,12 @@ export function useProfileRoutedModels(input: {
     () => Number.POSITIVE_INFINITY,
   );
   useEffect(() => {
-    if (expiredThrough > 0) void refetch({ cancelRefetch: false });
-  }, [expiredThrough, refetch]);
+    if (expiredThrough === 0) return;
+    return presence.during(() => {
+      void refetch({ cancelRefetch: false });
+      return undefined;
+    });
+  }, [expiredThrough, presence, refetch]);
   const resolvedByProfile = new Map<string | null, string>();
   for (const route of routes) {
     if (route.resolvedModel === null || route.expiresAt <= expiredThrough)

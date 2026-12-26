@@ -15,6 +15,7 @@ declare global {
       readonly editorFocused: boolean;
     };
     __newDraftShortcut?: {
+      readonly restoreFocusedTask: () => void;
       readonly activeSurface: () => string | null;
       readonly activeDraftIntro: () => string | null;
       readonly introOf: (surface: string) => string | null;

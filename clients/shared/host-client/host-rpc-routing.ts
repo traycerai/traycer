@@ -643,7 +643,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.mcpApp.readResource": "target-host",
   "chat.mcpApp.updateModelContext": "target-host",
   "chat.readAccumulatedFileChange": "target-host",
-  "chat.find": "target-host",
+  "chat.find": "target-host-live-pool-at-rest",
   "chat.search": "target-host",
   "chatAutoArchive.get": "account-wide",
   "chatAutoArchive.set": "account-wide",

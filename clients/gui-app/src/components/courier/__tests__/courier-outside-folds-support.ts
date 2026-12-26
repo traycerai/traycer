@@ -462,6 +462,7 @@ export function unreadSince(
     now: DAY_TWO,
     unseen: { after, upTo: DAY_TWO },
     greetedAt: null,
+    teamChat: true,
     group: false,
     authors: null,
     viewerUserId: null,

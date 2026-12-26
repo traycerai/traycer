@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import type { DeleteChatResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicDeleteChatInBatch } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { agentSubtreeDeleteIds } from "@/lib/epic-tree-cascade";
@@ -6,6 +7,7 @@ import {
   agentSubtreeDeleteBlockedReason,
   hasChatThatStaysUnder,
   agentSubtreeDeleteTargets,
+  isDeleteTargetSandboxAway,
 } from "@/lib/epics/agent-subtree-delete";
 import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -56,6 +58,17 @@ export interface SubtreeDeleteResult {
 const DELETE_METHOD = "epic.deleteChat";
 const DELETE_UNCONFIRMED = "Couldn't confirm deletion.";
 
+/**
+ * Whether another computer deleted the chat for `hostId`, and not for one it
+ * has moved to, which still has to take the delete.
+ */
+function deletedForOwner(
+  response: DeleteChatResponse,
+  hostId: string | null,
+): boolean {
+  return response.deleted && (response.ownerHostId ?? hostId) === hostId;
+}
+
 function failDeletion(write: WritePress, message: string): never {
   if (writePressEnded(write))
     throw pressEndedError(write, DELETE_METHOD, message, null);
@@ -100,10 +113,8 @@ export function useEpicDeleteAgentSubtree() {
       );
     }
     const blockedReason = agentSubtreeDeleteBlockedReason(
-      state,
-      handle.epicId,
+      { state, epicId: handle.epicId, sessionHostId },
       ids,
-      sessionHostId,
     );
     if (blockedReason !== null) throw new Error(blockedReason);
     const targets = agentSubtreeDeleteTargets(state, ids, sessionHostId);
@@ -114,10 +125,8 @@ export function useEpicDeleteAgentSubtree() {
       const remaining = ids.slice(deletedCount);
       const reason =
         agentSubtreeDeleteBlockedReason(
-          now,
-          handle.epicId,
+          { state: now, epicId: handle.epicId, sessionHostId },
           remaining,
-          sessionHostId,
         ) ??
         (recheck === null ? null : recheck(now, remaining)) ??
         // A chat moved under it while an earlier delete waited stays: its
@@ -132,6 +141,9 @@ export function useEpicDeleteAgentSubtree() {
           `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: ${reason}`,
         );
       }
+      // Read before the delete goes out: a sandbox that wakes meanwhile did
+      // not take this one itself.
+      const sandboxAway = isDeleteTargetSandboxAway(target);
       const rollback = prepareAgentDelete(target.id);
       const progress = `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: `;
       // Results are dependent: never delete a parent after a child's refusal.
@@ -165,7 +177,10 @@ export function useEpicDeleteAgentSubtree() {
           error instanceof Error ? error.message : DELETE_UNCONFIRMED;
         throw new Error(`${progress}${reason}`);
       });
-      if (response.outcome === "requested") {
+      if (
+        response.outcome === "requested" &&
+        !(sandboxAway && deletedForOwner(response, target.hostId))
+      ) {
         if (response.deleted) deletedIds.add(target.id);
         else rollback();
         failDeletion(

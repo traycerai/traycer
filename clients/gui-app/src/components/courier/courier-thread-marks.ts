@@ -38,9 +38,9 @@ import { shallow } from "zustand/shallow";
  * the bot's and the person's, carries its own time; a run that ends on a card
  * rather than a bubble shows its time under that card.
  *
- * In a chat where another person wrote too, each person's messages are their
- * own run, and every run of the bot or of another person opens with that
- * author's face.
+ * In a team environment's chat where another person wrote too, each person's
+ * messages are their own run, and every run of the bot or of another person
+ * opens with that author's face.
  */
 export interface CourierThreadMarks {
   /** List key of each message's first item that opens a day, with its label. */
@@ -56,8 +56,9 @@ export interface CourierThreadMarks {
    */
   readonly afterRunEnd: ReadonlySet<string>;
   /**
-   * Whether another person wrote in the chat: a member other than the viewer,
-   * or someone in Slack. Only then does a run show who wrote it.
+   * Whether the chat is a team environment's and another person wrote in it: a
+   * member other than the viewer, or someone in Slack. Only then, or in a
+   * conversation between two chats, does a run show who wrote it.
    */
   readonly group: boolean;
   /** List key of the item each run of the bot or of another person opens on. */
@@ -144,6 +145,11 @@ export interface CourierMarksContext {
   readonly unseen: CourierUnseen | null;
   /** When the greeting drawn above the first message was sent; `null` for none. */
   readonly greetedAt: number | null;
+  /**
+   * Whether a team environment owns the chat. A personal fork keeps the
+   * members' messages it copied, without showing them as a group.
+   */
+  readonly teamChat: boolean;
   /**
    * Whether this chat already showed another person's message, which may no
    * longer be among the rows the list holds.
@@ -443,9 +449,13 @@ function rowSettlements(
 function holdsOtherPersonMessage(
   row: TranscriptListRow,
   authorship: Authorship,
+  teamChat: boolean,
 ): boolean {
   if (row.kind !== "hydrated" || row.model.role !== "user") return false;
   if (row.outsideFold?.head?.written === true) return true;
+  // A fork can carry its source's members. A message from a connected service
+  // still has an outside author, even on a personal computer.
+  if (!teamChat && row.model.externalMessage === undefined) return false;
   return (
     !isExternalNoteLine(row.model) &&
     row.model.externalMessage?.webhook === undefined &&
@@ -576,8 +586,9 @@ function walkPersonRow(
 }
 
 /**
- * Whether the rows are drawn as a group chat: shown as one before, a
- * conversation between two chats, or with another person's message here.
+ * Whether the rows are drawn as a group chat: a conversation between two
+ * chats, or a team environment's chat with another person's message, here or
+ * shown before.
  */
 function isGroupChat(
   rows: ReadonlyArray<TranscriptListRow>,
@@ -585,9 +596,11 @@ function isGroupChat(
   authorship: Authorship,
 ): boolean {
   return (
-    context.group ||
     context.authors !== null ||
-    rows.some((row) => holdsOtherPersonMessage(row, authorship))
+    (context.teamChat && context.group) ||
+    rows.some((row) =>
+      holdsOtherPersonMessage(row, authorship, context.teamChat),
+    )
   );
 }
 

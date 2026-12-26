@@ -76,11 +76,17 @@ import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 
 const taskSelection = vi.hoisted(() => ({ enabled: false }));
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
-  get TASK_STATE_SELECTION_SUPPORTED() {
-    return taskSelection.enabled;
-  },
-}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED() {
+      return taskSelection.enabled;
+    },
+  }),
+);
 
 const EPIC_ID = "epic-tile-outside";
 const TAB_ID = "tab-tile-outside";

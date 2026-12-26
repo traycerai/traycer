@@ -746,13 +746,14 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
           <ChatSandboxFooter
             line={props.sandboxLine}
             typingStarts={props.restingSandbox?.kind === "resting"}
+            changeHost={null}
           />
         </div>
       );
     },
     // The real actions run the clone offer, like the container below; their
     // own buttons are pinned by `dead-tile-banner-container.test.tsx`.
-    SandboxEndActions: (props: {
+    SandboxLineActions: (props: {
       readonly chat: {
         readonly sourceHostId: string;
         readonly sourceOwnerUserId: string;

@@ -153,6 +153,7 @@ function renderFooter(state: ChatSandboxState): {
           }).line
         }
         typingStarts
+        changeHost={null}
       />
     </SandboxBillingRuntime>
   );
@@ -193,6 +194,7 @@ function renderUnreachableFooter(state: ChatSandboxState): void {
             }).line
           }
           typingStarts
+          changeHost={null}
         />
       </QueryClientProvider>
     </RunnerHostProvider>,
@@ -202,6 +204,7 @@ function renderUnreachableFooter(state: ChatSandboxState): void {
 function unreachable(): ChatSandboxState {
   return {
     kind: "unreachable",
+    configuration: null,
     sandbox: sandboxSummaryFixture({
       id: "sbx-unreachable",
       displayName: "e2e-sbx-live",
@@ -382,6 +385,7 @@ describe("<ChatSandboxFooter /> lifecycle failures", () => {
 
     renderUnreachableFooter({
       kind: "unreachable",
+      configuration: null,
       sandbox: sandboxSummaryFixture({
         id: "sbx-unreachable",
         displayName: "e2e-pod",

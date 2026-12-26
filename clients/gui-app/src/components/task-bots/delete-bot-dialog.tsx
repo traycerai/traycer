@@ -15,6 +15,7 @@ import {
 } from "@/hooks/bot-connectors/use-bot-in-use";
 import { useBotRulesListChoice } from "@/hooks/bot-connectors/use-bot-rules-list-choice";
 import { useAgentSubtreeDeleteBlocker } from "@/hooks/epic/use-agent-subtree-delete-blocker";
+import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import {
   useEpicDeleteAgentSubtree,
@@ -58,6 +59,7 @@ export function DeleteBotDialog(props: {
   const botName = displayTitle(bot.title, "bot");
   const offer = useBotDeleteOffer(epicId, bot);
   const blockedReason = useAgentSubtreeDeleteBlocker(offer.ids);
+  const sandboxGone = useTaskSandboxHost(epicId, bot.hostId).kind === "ended";
   const deletion = useEpicDeleteAgentSubtree();
   const botKey = connectorBotKeyOf(epicId, bot);
   const inUse = useBotInUseQuery(botKey, true);
@@ -156,7 +158,12 @@ export function DeleteBotDialog(props: {
         {inUse.isError ? (
           <p className="text-muted-foreground">Its triggers are deleted too.</p>
         ) : null}
-        <DialogDescription>This can&apos;t be undone.</DialogDescription>
+        <DialogDescription>
+          {sandboxGone
+            ? "Its sandbox is already destroyed, so nothing is left to remove there. "
+            : null}
+          This can&apos;t be undone.
+        </DialogDescription>
         <DontAskAgain
           choice={listChoice}
           disabled={deletion.mutation.isPending}

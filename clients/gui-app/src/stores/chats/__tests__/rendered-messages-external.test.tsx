@@ -843,6 +843,7 @@ function marksFor(
       now: last.model.createdAt,
       unseen,
       greetedAt: null,
+      teamChat: false,
       group: false,
       authors: null,
       viewerUserId: null,

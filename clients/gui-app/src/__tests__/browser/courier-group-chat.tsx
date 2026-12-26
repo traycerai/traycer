@@ -23,6 +23,7 @@ import {
   courierReplyQuoteNode,
 } from "@/components/courier/courier-reply-quote";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -482,54 +483,56 @@ function Conversation(): ReactNode {
     transcriptWindow: null,
   });
   return (
-    <CourierSkinContext value>
-      <ChatQuoteJumpContext value={quoteJump}>
-        <div
-          className="flex min-h-0 flex-1 flex-col"
-          data-chat-keyboard-scroll-scope=""
-          data-active="true"
-        >
-          <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-            <CourierConversationScope
-              taskId={EPIC_ID}
-              chatId={CHAT_ID}
-              sessionHostId={HOST_ID}
-              messageInput
-              loaded
-              messages={messages}
-              transcriptWindow={null}
-            >
-              <ChatMessages
-                taskTitle={BOT_NAME}
-                taskId={CHAT_ID}
-                epicId={EPIC_ID}
-                hostId={null}
-                payerHostId={null}
+    <CourierTeamChatContext value>
+      <CourierSkinContext value>
+        <ChatQuoteJumpContext value={quoteJump}>
+          <div
+            className="flex min-h-0 flex-1 flex-col"
+            data-chat-keyboard-scroll-scope=""
+            data-active="true"
+          >
+            <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+              <CourierConversationScope
+                taskId={EPIC_ID}
+                chatId={CHAT_ID}
+                sessionHostId={HOST_ID}
+                messageInput
+                loaded
                 messages={messages}
                 transcriptWindow={null}
-                onVisibleOrdinalRangeChange={noop}
-                onFindReadOrdinalChange={noop}
-                baselineEpoch={0}
-                hydrationSequence={0}
-                coldRewrittenMessageIds={new Set()}
-                backgroundItems={undefined}
-                getMessageActions={messageActionsFor}
-                nextStepActions={null}
-                instanceId={INSTANCE_ID}
-                visible
-                systemOverlayActive={false}
-                scrollRequest={null}
-                onScrollRequestSettled={null}
-                onReaderMoved={null}
-                layoutHandleRef={null}
-                composerOverlayHeight={0}
-                subagentDrillIn={subagentDrillIn}
-              />
-            </CourierConversationScope>
-          </TileMinimapScope>
-        </div>
-      </ChatQuoteJumpContext>
-    </CourierSkinContext>
+              >
+                <ChatMessages
+                  taskTitle={BOT_NAME}
+                  taskId={CHAT_ID}
+                  epicId={EPIC_ID}
+                  hostId={null}
+                  payerHostId={null}
+                  messages={messages}
+                  transcriptWindow={null}
+                  onVisibleOrdinalRangeChange={noop}
+                  onFindReadOrdinalChange={noop}
+                  baselineEpoch={0}
+                  hydrationSequence={0}
+                  coldRewrittenMessageIds={new Set()}
+                  backgroundItems={undefined}
+                  getMessageActions={messageActionsFor}
+                  nextStepActions={null}
+                  instanceId={INSTANCE_ID}
+                  visible
+                  systemOverlayActive={false}
+                  scrollRequest={null}
+                  onScrollRequestSettled={null}
+                  onReaderMoved={null}
+                  layoutHandleRef={null}
+                  composerOverlayHeight={0}
+                  subagentDrillIn={subagentDrillIn}
+                />
+              </CourierConversationScope>
+            </TileMinimapScope>
+          </div>
+        </ChatQuoteJumpContext>
+      </CourierSkinContext>
+    </CourierTeamChatContext>
   );
 }
 

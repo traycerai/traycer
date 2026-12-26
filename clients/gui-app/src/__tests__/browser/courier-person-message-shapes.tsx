@@ -1,6 +1,7 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { mountFixturePage } from "./chat-tree-fixture-session";
+import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { SavedConversation } from "./saved-conversation";
 import {
   SAVED_CONVERSATION_VIEWER_ID,
@@ -189,10 +190,12 @@ const messages = savedMessages(
   shapeParam === "new" || shapeParam === "reactions" ? shapeParam : "today",
 );
 mountFixturePage(() => (
-  <SavedConversation
-    botName={BOT_NAME}
-    kind="bot"
-    messages={messages}
-    hidden={null}
-  />
+  <CourierTeamChatContext value>
+    <SavedConversation
+      botName={BOT_NAME}
+      kind="bot"
+      messages={messages}
+      hidden={null}
+    />
+  </CourierTeamChatContext>
 ));

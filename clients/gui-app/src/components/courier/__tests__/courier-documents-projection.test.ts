@@ -356,6 +356,7 @@ describe("Focused document line projection", () => {
       now: BASE,
       unseen: { after: BASE + 60_000 - 1, upTo: BASE + 60_000 + 5 },
       greetedAt: null,
+      teamChat: true,
       group: true,
       authors: null,
       viewerUserId: null,

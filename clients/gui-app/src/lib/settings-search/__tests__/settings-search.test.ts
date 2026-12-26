@@ -168,6 +168,9 @@ describe("settings search", () => {
       "general#general-prevent-sleep",
     );
     expect(labelsFor("dictation", DESKTOP)).toContain("Voice input");
+    // Voice for calls is drawn only while voices are offered, so its words
+    // land on its group.
+    expect(labelsFor("speaker", DESKTOP)).toContain("Messages & composer");
     expect(labelsFor("proxy", DESKTOP)).toContain("Variables & shells");
   });
 
