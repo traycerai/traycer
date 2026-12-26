@@ -9,6 +9,7 @@ export type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
+export type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 export type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 export type { AuthTokenRefreshResult } from "@traycer-clients/shared/platform/runner-host";
 

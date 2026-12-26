@@ -2822,6 +2822,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                           }
                                         ]
                                       },
+                                      "threadReference": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 100
+                                      },
                                       "answerIn": {
                                         "type": "string",
                                         "minLength": 1,
@@ -3070,6 +3075,56 @@ export const chatSyncSchemaSurfaceBaseline = {
                                         "properties": {
                                           "kind": {
                                             "type": "string",
+                                            "const": "events_ended"
+                                          },
+                                          "reason": {
+                                            "type": "string",
+                                            "enum": [
+                                              "access_ended",
+                                              "webhook_off",
+                                              "webhook_deleted",
+                                              "disconnected"
+                                            ]
+                                          },
+                                          "at": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "reason",
+                                          "at"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
+                                            "const": "account_changed"
+                                          },
+                                          "from": {
+                                            "type": "string",
+                                            "maxLength": 1000
+                                          },
+                                          "to": {
+                                            "type": "string",
+                                            "maxLength": 1000
+                                          }
+                                        },
+                                        "required": [
+                                          "kind",
+                                          "from",
+                                          "to"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "kind": {
+                                            "type": "string",
                                             "const": "missed"
                                           },
                                           "from": {
@@ -3177,6 +3232,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "exclusiveMinimum": 0,
                                                 "maximum": 9007199254740991
                                               },
+                                              "open": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
                                               "firstAt": {
                                                 "type": "number"
                                               },
@@ -3195,6 +3255,170 @@ export const chatSyncSchemaSurfaceBaseline = {
                                             "type": "null"
                                           }
                                         ]
+                                      },
+                                      "waited": {
+                                        "type": "object",
+                                        "properties": {
+                                          "computer": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 1000
+                                          },
+                                          "offAt": {
+                                            "anyOf": [
+                                              {
+                                                "type": "number"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ]
+                                          },
+                                          "onAt": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "computer",
+                                          "offAt",
+                                          "onAt"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "state": {
+                                        "type": "object",
+                                        "properties": {
+                                          "resolved": {
+                                            "type": "boolean"
+                                          },
+                                          "at": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "resolved",
+                                          "at"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "incidents": {
+                                        "minItems": 1,
+                                        "maxItems": 100,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "object",
+                                          "properties": {
+                                            "id": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 255
+                                            },
+                                            "title": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 1000
+                                            },
+                                            "at": {
+                                              "type": "number"
+                                            },
+                                            "level": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 1000
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
+                                            },
+                                            "place": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 1000
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
+                                            },
+                                            "url": {
+                                              "default": null,
+                                              "anyOf": [
+                                                {
+                                                  "type": "string",
+                                                  "maxLength": 2048,
+                                                  "format": "uri"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
+                                            },
+                                            "reference": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 1000
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
+                                            },
+                                            "priority": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 1000
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
+                                            },
+                                            "state": {
+                                              "type": "object",
+                                              "properties": {
+                                                "resolved": {
+                                                  "type": "boolean"
+                                                },
+                                                "at": {
+                                                  "anyOf": [
+                                                    {
+                                                      "type": "number"
+                                                    },
+                                                    {
+                                                      "type": "null"
+                                                    }
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "resolved",
+                                                "at"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          },
+                                          "required": [
+                                            "id",
+                                            "title",
+                                            "at",
+                                            "level",
+                                            "place",
+                                            "url",
+                                            "reference",
+                                            "priority",
+                                            "state"
+                                          ],
+                                          "additionalProperties": false
+                                        }
                                       }
                                     },
                                     "required": [
@@ -5949,6 +6173,12 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "dismissed": {
                                                   "type": "boolean"
                                                 },
+                                                "purpose": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "notes"
+                                                  ]
+                                                },
                                                 "channel": {
                                                   "type": "object",
                                                   "properties": {
@@ -6225,6 +6455,95 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     "turned_down",
                                                     "allow"
                                                   ]
+                                                },
+                                                "replaces": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255
+                                                },
+                                                "replaced": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "scopeKey": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
+                                                    },
+                                                    "triggers": {
+                                                      "maxItems": 64,
+                                                      "type": "array",
+                                                      "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "kind": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 255
+                                                          },
+                                                          "parameters": {
+                                                            "type": "object",
+                                                            "propertyNames": {
+                                                              "type": "string",
+                                                              "minLength": 1,
+                                                              "maxLength": 255
+                                                            },
+                                                            "additionalProperties": {
+                                                              "anyOf": [
+                                                                {
+                                                                  "anyOf": [
+                                                                    {
+                                                                      "type": "string",
+                                                                      "maxLength": 2048
+                                                                    },
+                                                                    {
+                                                                      "type": "number"
+                                                                    },
+                                                                    {
+                                                                      "type": "boolean"
+                                                                    },
+                                                                    {
+                                                                      "type": "null"
+                                                                    }
+                                                                  ]
+                                                                },
+                                                                {
+                                                                  "maxItems": 64,
+                                                                  "type": "array",
+                                                                  "items": {
+                                                                    "anyOf": [
+                                                                      {
+                                                                        "type": "string",
+                                                                        "maxLength": 2048
+                                                                      },
+                                                                      {
+                                                                        "type": "number"
+                                                                      },
+                                                                      {
+                                                                        "type": "boolean"
+                                                                      },
+                                                                      {
+                                                                        "type": "null"
+                                                                      }
+                                                                    ]
+                                                                  }
+                                                                }
+                                                              ]
+                                                            }
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "kind",
+                                                          "parameters"
+                                                        ],
+                                                        "additionalProperties": false
+                                                      }
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "scopeKey",
+                                                    "triggers"
+                                                  ],
+                                                  "additionalProperties": false
                                                 }
                                               },
                                               "required": [
@@ -6373,6 +6692,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     }
                                                   ]
                                                 },
+                                                "threadReference": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 100
+                                                },
                                                 "status": {
                                                   "type": "string",
                                                   "enum": [
@@ -6475,6 +6799,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "maxLength": 1000
+                                                    },
+                                                    "originRef": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     }
                                                   },
                                                   "required": [
@@ -6520,6 +6849,24 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                         },
                                                         {
                                                           "type": "null"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "gets": {
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "const": "all"
+                                                        },
+                                                        {
+                                                          "minItems": 1,
+                                                          "maxItems": 10,
+                                                          "type": "array",
+                                                          "items": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 1000
+                                                          }
                                                         }
                                                       ]
                                                     }
@@ -6711,6 +7058,182 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     "threadTitle",
                                                     "level",
                                                     "receiver"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "const": "recent"
+                                                    },
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
+                                                    },
+                                                    "events": {
+                                                      "minItems": 1,
+                                                      "maxItems": 10,
+                                                      "type": "array",
+                                                      "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 255
+                                                          },
+                                                          "title": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 1000
+                                                          },
+                                                          "at": {
+                                                            "type": "number"
+                                                          },
+                                                          "level": {
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "minLength": 1,
+                                                                "maxLength": 1000
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          },
+                                                          "place": {
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "minLength": 1,
+                                                                "maxLength": 1000
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          },
+                                                          "url": {
+                                                            "default": null,
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "maxLength": 2048,
+                                                                "format": "uri"
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "title",
+                                                          "at",
+                                                          "level",
+                                                          "place",
+                                                          "url"
+                                                        ],
+                                                        "additionalProperties": false
+                                                      }
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "provider",
+                                                    "events"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "const": "waited"
+                                                    },
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
+                                                    },
+                                                    "events": {
+                                                      "minItems": 1,
+                                                      "maxItems": 10,
+                                                      "type": "array",
+                                                      "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 255
+                                                          },
+                                                          "title": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 1000
+                                                          },
+                                                          "at": {
+                                                            "type": "number"
+                                                          },
+                                                          "place": {
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "minLength": 1,
+                                                                "maxLength": 1000
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          },
+                                                          "url": {
+                                                            "default": null,
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "maxLength": 2048,
+                                                                "format": "uri"
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          },
+                                                          "resolvedAt": {
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "number"
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "title",
+                                                          "at",
+                                                          "place",
+                                                          "url",
+                                                          "resolvedAt"
+                                                        ],
+                                                        "additionalProperties": false
+                                                      }
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "provider",
+                                                    "events"
                                                   ],
                                                   "additionalProperties": false
                                                 }
@@ -8487,6 +9010,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                       "type": "string",
                                                       "minLength": 1,
                                                       "maxLength": 1000
+                                                    },
+                                                    "originRef": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
                                                     }
                                                   },
                                                   "required": [
@@ -8532,6 +9060,24 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                         },
                                                         {
                                                           "type": "null"
+                                                        }
+                                                      ]
+                                                    },
+                                                    "gets": {
+                                                      "anyOf": [
+                                                        {
+                                                          "type": "string",
+                                                          "const": "all"
+                                                        },
+                                                        {
+                                                          "minItems": 1,
+                                                          "maxItems": 10,
+                                                          "type": "array",
+                                                          "items": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 1000
+                                                          }
                                                         }
                                                       ]
                                                     }
@@ -8723,6 +9269,182 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                     "threadTitle",
                                                     "level",
                                                     "receiver"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "const": "recent"
+                                                    },
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
+                                                    },
+                                                    "events": {
+                                                      "minItems": 1,
+                                                      "maxItems": 10,
+                                                      "type": "array",
+                                                      "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 255
+                                                          },
+                                                          "title": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 1000
+                                                          },
+                                                          "at": {
+                                                            "type": "number"
+                                                          },
+                                                          "level": {
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "minLength": 1,
+                                                                "maxLength": 1000
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          },
+                                                          "place": {
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "minLength": 1,
+                                                                "maxLength": 1000
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          },
+                                                          "url": {
+                                                            "default": null,
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "maxLength": 2048,
+                                                                "format": "uri"
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "title",
+                                                          "at",
+                                                          "level",
+                                                          "place",
+                                                          "url"
+                                                        ],
+                                                        "additionalProperties": false
+                                                      }
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "provider",
+                                                    "events"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "kind": {
+                                                      "type": "string",
+                                                      "const": "waited"
+                                                    },
+                                                    "provider": {
+                                                      "type": "string",
+                                                      "minLength": 1,
+                                                      "maxLength": 255
+                                                    },
+                                                    "events": {
+                                                      "minItems": 1,
+                                                      "maxItems": 10,
+                                                      "type": "array",
+                                                      "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                          "id": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 255
+                                                          },
+                                                          "title": {
+                                                            "type": "string",
+                                                            "minLength": 1,
+                                                            "maxLength": 1000
+                                                          },
+                                                          "at": {
+                                                            "type": "number"
+                                                          },
+                                                          "place": {
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "minLength": 1,
+                                                                "maxLength": 1000
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          },
+                                                          "url": {
+                                                            "default": null,
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "string",
+                                                                "maxLength": 2048,
+                                                                "format": "uri"
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          },
+                                                          "resolvedAt": {
+                                                            "anyOf": [
+                                                              {
+                                                                "type": "number"
+                                                              },
+                                                              {
+                                                                "type": "null"
+                                                              }
+                                                            ]
+                                                          }
+                                                        },
+                                                        "required": [
+                                                          "id",
+                                                          "title",
+                                                          "at",
+                                                          "place",
+                                                          "url",
+                                                          "resolvedAt"
+                                                        ],
+                                                        "additionalProperties": false
+                                                      }
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "kind",
+                                                    "provider",
+                                                    "events"
                                                   ],
                                                   "additionalProperties": false
                                                 }

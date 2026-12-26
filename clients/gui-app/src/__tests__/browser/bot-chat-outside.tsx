@@ -1,10 +1,12 @@
 import { useCallback, useLayoutEffect, type ReactNode } from "react";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import type { JiraAppState } from "@traycer/protocol/environment/connector-jira-app";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type {
@@ -18,7 +20,18 @@ import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-sc
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
-import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
+import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
+import {
+  INCIDENT,
+  incidentMessage,
+  offerSegment,
+  waitedIncidents,
+} from "@/components/chat/__tests__/incident-fixtures";
+import {
+  ProposalEditContext,
+  TriggerProposalContext,
+  type TriggerProposalSession,
+} from "@/components/chat/segments/trigger-proposal-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
@@ -33,6 +46,7 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
   EpicSessionContext,
@@ -63,6 +77,7 @@ import {
 import { BotDiscordWorld } from "./bot-discord-world";
 import { TEAMS_PAGE_STATES } from "./bot-teams-app-states";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
+import { jiraAppOf } from "./jira-app-world";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
@@ -77,10 +92,14 @@ import "@/index.css";
 /**
  * A BOT'S CONVERSATION WITH PEOPLE IN SLACK, in real Chrome: the real
  * `ChatMessages` under the bubble view's skin. `?view=` picks what it shows:
- * `rows`, `fold`, `ask-<state>` (`asked`, `waiting`, `approval`, `failed`,
+ * `rows`, `fold`, `m-mention` (GitLab's approved board), `ask-<state>` (`asked`, `waiting`, `approval`, `failed`,
  * `cant`, `added`, `dismissed`), `lines`, `lines-permissions`,
  * `lines-teams-<state>` (a key of `TEAMS_NEEDS`), `raise`, and Discord's `hears`
  * and, in the Detailed view, `allow` with `&service=discord`.
+ * `incidents` is a card of five PagerDuty incidents with one of them resolved,
+ * and `incidents-resolved` a day of resolved ones before an open one.
+ * `notes` is what the bot added to them: a note on one, then on five at once.
+ * `waited` is what came in while the bot's computer, a Mac, was off.
  * `&long=1` gives the channel a 60-letter name and the writer a 40-letter one.
  */
 const { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID } = REQUEST_IDS;
@@ -94,13 +113,29 @@ const DISCORD_PAGE = "https://discord.com/channels/1001";
 const PARAMS = new URLSearchParams(window.location.search);
 const VIEW = PARAMS.get("view") ?? "rows";
 const LONG = PARAMS.get("long") === "1";
-const SERVICE = PARAMS.get("service") === "discord" ? "discord" : "slack";
+/**
+ * `&provider=jira`: the same conversation with people on a Jira issue.
+ * `&service=discord`: in a Discord server.
+ */
+function pageService(): "discord" | "jira" | "slack" {
+  if (PARAMS.get("provider") === "jira") return "jira";
+  return PARAMS.get("service") === "discord" ? "discord" : "slack";
+}
+const SERVICE = pageService();
+const JIRA = SERVICE === "jira";
+const PLACE_KIND = JIRA ? "project" : "public";
 /** Where the service of this page shows a message or a bot. */
 const SERVICE_PAGE = SERVICE === "discord" ? DISCORD_PAGE : SLACK_PAGE;
-const CHANNEL = LONG
+const SLACK_CHANNEL = LONG
   ? "#eng-platform-reliability-and-incident-response-follow-ups-q4"
   : "#eng";
-const WRITER = LONG ? "Priyadarshini Venkataraghavan-Shah Iyer" : "Priya Shah";
+const CHANNEL = JIRA ? "KAN project" : SLACK_CHANNEL;
+/** Jira's thread is the issue, which its rows name by its key. */
+const ISSUE = JIRA ? { threadReference: "KAN-12" } : {};
+const SLACK_WRITER = LONG
+  ? "Priyadarshini Venkataraghavan-Shah Iyer"
+  : "Priya Shah";
+const WRITER = JIRA ? "Dana Lee" : SLACK_WRITER;
 const START = new Date().setHours(10, 2, 0, 0);
 const MINUTE = 60_000;
 
@@ -139,10 +174,11 @@ function place(message: string): ExternalMessagePlace {
   return {
     id: "C-eng",
     name: CHANNEL,
-    kind: "public",
+    kind: PLACE_KIND,
     shared: false,
     thread: null,
     threadTitle: null,
+    ...ISSUE,
     message,
     asked: true,
     url: null,
@@ -201,8 +237,9 @@ function post(
     connectorPost: {
       sendId: `send-${id}`,
       provider: SERVICE,
-      place: { id: "C-eng", name: CHANNEL, kind: "public" },
+      place: { id: "C-eng", name: CHANNEL, kind: PLACE_KIND },
       thread: null,
+      ...ISSUE,
       text,
       files: [],
       url: outcome.status === "posted" ? SERVICE_PAGE : null,
@@ -264,6 +301,96 @@ function rowsTranscript(): ChatMessage[] {
   ];
 }
 
+/** Two discussions of one GitLab project, told apart by their numbers. */
+/** `finished` ones fold: one with an answer, then two of one issue without. */
+function gitlabTranscript(finished: boolean): ChatMessage[] {
+  const project = {
+    id: "42",
+    name: LONG
+      ? "acme-platform-engineering/web-storefront-checkout"
+      : "acme/web",
+    kind: "project",
+  } as const;
+  const asked = (index: number, thread: string, text: string): ChatMessage => {
+    const row = outside(index, said("Sam Rivera", text));
+    return {
+      ...row,
+      // As the host stores it: an "@name" from outside is text, not a file.
+      structuredContent: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+      externalMessage: {
+        sender: { displayName: "Sam Rivera", provider: "gitlab" },
+        replyable: true,
+        late: false,
+        place: {
+          ...place(`${thread}#note_${String(index)}`),
+          ...project,
+          thread,
+        },
+        ...(finished ? { ended: true as const } : {}),
+      },
+    };
+  };
+  const answer = (index: number, thread: string, text: string): ChatMessage => {
+    const sent = post(`gitlab-${String(index)}`, text, POSTED);
+    return turn(index, [
+      {
+        ...sent,
+        toolName: "traycer_post",
+        // Its turn holds the person's own message too, so the post names whose
+        // answer it is.
+        answersEvent: { messageId: `message-${String(index - 1)}` },
+        connectorPost: {
+          sendId: `send-gitlab-${String(index)}`,
+          provider: "gitlab",
+          place: project,
+          thread: `${thread}#note_${String(index - 1)}`,
+          text,
+          files: [],
+          url: "https://gitlab.com/acme/web",
+          dismissed: false,
+          ...POSTED,
+        },
+      },
+    ]);
+  };
+  const silent = (index: number): ChatMessage =>
+    turn(index, [
+      {
+        id: `silent-${String(index)}`,
+        kind: "text",
+        markdown: "Somebody is on it already.",
+        isStreaming: false,
+        answersEvent: { messageId: `message-${String(index - 1)}` },
+      },
+    ]);
+  const asks = "@reviewer-acme can you reproduce this?";
+  return [
+    written(0, "Review the open merge requests in acme/web."),
+    asked(
+      1,
+      "!42",
+      "@reviewer-acme is the retry safe if the first charge went through?",
+    ),
+    answer(
+      2,
+      "!42",
+      "Not yet. The retry sends a new request without the first one’s idempotency key, so a charge that went through but timed out is taken twice. Pass the same key on the retry.",
+    ),
+    asked(3, "#7", asks),
+    ...(finished
+      ? [silent(4), asked(5, "#7", asks), silent(6)]
+      : [answer(4, "#7", "Yes, with an empty cart.")]),
+  ];
+}
+
+/** What the bot's own person wrote in Traycer. */
+function written(index: number, content: string): ChatMessage {
+  return { ...makeMessageAt(index, "user", START + index * MINUTE), content };
+}
+
 function foldTranscript(): ChatMessage[] {
   return [
     outside(0, {
@@ -291,6 +418,127 @@ function foldTranscript(): ChatMessage[] {
   ];
 }
 
+/** What broke, and the PagerDuty service it is of. */
+type Broken = readonly [title: string, service: string];
+
+const STORM: ReadonlyArray<Broken> = [
+  ["Checkout API error rate above 5%", "checkout-api"],
+  ["Payments webhook retries", "payments"],
+  ["Search latency above 2 s", "search"],
+  ["Checkout API slow responses", "checkout-api"],
+  ["Payments queue is not draining", "payments"],
+];
+
+/** What PagerDuty tells `at` the minute given: `broken`, a minute apart, each by its number from `first` on. */
+function incidents(
+  at: number,
+  first: number,
+  broken: ReadonlyArray<Broken>,
+  told: "triggered" | "resolved",
+): ChatMessage[] {
+  return broken.map(([title, service], offset) =>
+    incidentMessage(at + offset, START + (at + offset) * MINUTE, {
+      ...INCIDENT,
+      title,
+      url: `https://acme.pagerduty.com/incidents/Q${String(first + offset)}`,
+      reference: `#${String(first + offset)}`,
+      facts: [`Incident ${told}`, "High", service],
+    }),
+  );
+}
+
+/** The bot's message to the person about the event of message `about`. */
+function wrote(index: number, about: number, text: string): ChatMessage {
+  return turn(index, [
+    {
+      ...sendTool(`wrote-${String(index)}`, text),
+      answersEvent: { messageId: `message-${String(about)}` },
+    },
+  ]);
+}
+
+function incidentsTranscript(): ChatMessage[] {
+  return [
+    ...incidents(0, 27, STORM, "triggered"),
+    wrote(5, 0, "One database failover caused all five."),
+    ...incidents(6, 27, STORM.slice(0, 1), "resolved"),
+    wrote(7, 6, "The first one is over. Four are still open."),
+  ];
+}
+
+function resolvedIncidentsTranscript(): ChatMessage[] {
+  const checkout = STORM.map(([title]): Broken => [title, "checkout-api"]);
+  const search: ReadonlyArray<Broken> = [
+    ["Search latency above 2 s", "search"],
+  ];
+  return [
+    ...incidents(0, 20, search, "triggered"),
+    wrote(1, 0, "A slow query, gone since the cache filled."),
+    ...incidents(2, 20, search, "resolved"),
+    turn(3, []),
+    ...incidents(4, 27, STORM, "triggered"),
+    wrote(9, 4, "One database failover caused all five."),
+    ...incidents(10, 27, STORM, "resolved"),
+    turn(15, []),
+    ...incidents(16, 40, checkout, "triggered"),
+    wrote(21, 16, "The deploy was rolled back."),
+    ...incidents(22, 40, checkout, "resolved"),
+    turn(27, []),
+    ...incidents(28, 50, STORM.slice(0, 1), "triggered"),
+    wrote(29, 28, "Checkout errors started two minutes after the deploy."),
+  ];
+}
+
+/** The row under the bot's words for the notes it added in PagerDuty. */
+function noted(id: string, line: string, page: string): ToolSegment {
+  return {
+    ...toolSegment(id, "traycer_pagerduty_note"),
+    connectorLine: {
+      kind: "changed",
+      provider: "pagerduty",
+      outcome: "done",
+      line,
+      url: `https://acme.pagerduty.com/${page}`,
+      always: null,
+    },
+  };
+}
+
+function notesTranscript(): ChatMessage[] {
+  return [
+    ...incidents(0, 27, STORM.slice(0, 1), "triggered"),
+    turn(1, [
+      sendTool(
+        "cause",
+        "Checkout errors started two minutes after the 14:20 deploy.",
+      ),
+      noted("note", "Added a note on the incident", "incidents/Q27"),
+      post("told-slack", "Checkout is failing since the deploy.", POSTED),
+    ]),
+    ...incidents(2, 28, STORM, "triggered"),
+    turn(7, [
+      sendTool("failover", "One database failover caused all five."),
+      noted("notes", "Added a note on 5 incidents", "incidents"),
+    ]),
+  ];
+}
+
+function waitedTranscript(): ChatMessage[] {
+  return [
+    turn(0, [
+      sendTool(
+        "was-off",
+        "Sam’s Mac was off from 02:10 to 08:05. 3 incidents came in, and I’ve looked at all of them.",
+      ),
+      offerSegment("waited", waitedIncidents(START)),
+      sendTool(
+        "still-open",
+        "The payments one still needs someone. I only answer while Sam’s Mac is on.",
+      ),
+    ]),
+  ];
+}
+
 const ASK_STATE = VIEW.startsWith("ask-") ? VIEW.slice("ask-".length) : null;
 
 function askTranscript(state: string): ChatMessage[] {
@@ -311,13 +559,13 @@ function askTranscript(state: string): ChatMessage[] {
       content:
         SERVICE === "discord"
           ? "Answer people in our Discord too."
-          : "Can you answer the team in Slack?",
+          : `Can you answer the team in ${JIRA ? "Jira" : "Slack"}?`,
     },
     turn(1, [
       {
         ...toolSegment("ask", "traycer_propose_connector"),
         connectorProposal: {
-          catalogueId: SERVICE,
+          catalogueId: SERVICE === "jira" ? "atlassian" : SERVICE,
           reason: "Answer the team there.",
           dismissed: state === "dismissed",
           channel,
@@ -340,6 +588,12 @@ const TEAMS_STATE = VIEW.startsWith("lines-teams-")
   ? VIEW.slice("lines-teams-".length)
   : null;
 
+/** The service the bot says it will answer in. */
+function answeredIn(): string {
+  if (JIRA) return "Jira";
+  return TEAMS_STATE === null ? "Slack" : "Teams";
+}
+
 function linesTranscript(): ChatMessage[] {
   return [
     { ...makeMessageAt(0, "user", START), content: "Are you there?" },
@@ -347,7 +601,7 @@ function linesTranscript(): ChatMessage[] {
       {
         id: "here",
         kind: "text",
-        markdown: `Yes. Some things need you before I can answer in ${TEAMS_STATE === null ? "Slack" : "Teams"}.`,
+        markdown: `Yes. Some things need you before I can answer in ${answeredIn()}.`,
         isStreaming: false,
       },
     ]),
@@ -465,6 +719,12 @@ function transcript(): ChatMessage[] {
   if (VIEW === "allow") return allowTranscript();
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
   if (VIEW === "fold") return foldTranscript();
+  if (VIEW === "m-mention") return gitlabTranscript(false);
+  if (VIEW === "m-mention-fold") return gitlabTranscript(true);
+  if (VIEW === "incidents") return incidentsTranscript();
+  if (VIEW === "incidents-resolved") return resolvedIncidentsTranscript();
+  if (VIEW === "notes") return notesTranscript();
+  if (VIEW === "waited") return waitedTranscript();
   if (VIEW === "raise") return raiseTranscript();
   if (VIEW.startsWith("lines")) return linesTranscript();
   return rowsTranscript();
@@ -486,8 +746,18 @@ function slackApp(): SlackAppState {
   };
 }
 
+function jiraApp(): JiraAppState {
+  if (VIEW === "lines") return jiraAppOf("removed_in_jira", "Reviewer");
+  if (ASK_STATE === "added") return jiraAppOf("connected", "Reviewer");
+  return jiraAppOf(ASK_STATE === "waiting" ? "install" : "none", "Reviewer");
+}
+
 function service(): ChatService {
-  const base: ChatService = { ...SLACK_SERVICE, channels: 0 };
+  const base: ChatService = {
+    ...SLACK_SERVICE,
+    provider: SERVICE,
+    channels: 0,
+  };
   if (ASK_STATE === "approval") {
     return {
       ...base,
@@ -570,6 +840,11 @@ function answer(
             },
           ],
         },
+      };
+    case "jira-app.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, jiraApp: jiraApp() },
       };
     case "slack-app.get":
       return {
@@ -744,11 +1019,32 @@ if (TEAMS_STATE !== null) {
     {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
-      provider: SERVICE,
+      provider: SERVICE === "jira" ? "atlassian" : SERVICE,
       reason: VIEW === "lines" ? "removed" : "permissions",
     },
   ]);
 }
+
+/** The computer the bot is on, and the bot as its chat's cards act for it. */
+const BOT_COMPUTER: HostDirectoryEntry = {
+  hostId: HOST_ID,
+  label: "Sam’s Mac",
+  kind: "local",
+  websocketUrl: "ws://127.0.0.1:9/bot-chat-outside",
+  version: "0.0.0-fixture",
+  transportDialability: "dialable",
+};
+const COMPUTERS = { entries: [BOT_COMPUTER], loading: false };
+const BOT_SESSION: TriggerProposalSession = {
+  bot: { taskId: EPIC_ID, botOwnerKey: OWNER_ID, botChatId: CHAT_ID },
+  hostId: HOST_ID,
+  tabId: VIEW_TAB_ID,
+  canEdit: true,
+  publishedCopy: false,
+  connecting: false,
+  connect: () => undefined,
+  confirmation: () => null,
+};
 
 const MESSAGES = transcript();
 const connectorClient = new FixtureConnectorClient();
@@ -841,7 +1137,15 @@ export function BotChatOutsideFixture(): ReactNode {
                   <ProposalEditContext value>
                     <CourierSkinContext value={VIEW !== "allow"}>
                       <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
-                        <Conversation />
+                        {VIEW === "waited" ? (
+                          <HostDirectoryReadingContext value={COMPUTERS}>
+                            <TriggerProposalContext value={BOT_SESSION}>
+                              <Conversation />
+                            </TriggerProposalContext>
+                          </HostDirectoryReadingContext>
+                        ) : (
+                          <Conversation />
+                        )}
                       </div>
                     </CourierSkinContext>
                   </ProposalEditContext>

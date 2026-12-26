@@ -389,11 +389,21 @@ export const connectorInstallSummarySchema = lazySchema(() =>
     botAddress: z.string().min(1).nullable(),
     status: connectorInstallStatusSchema,
     statusReason: z.string().nullable(),
+    /** The service ended the sign-in while `status` stays connected: what is
+     * already set up works on, and a change needs a Reconnect. */
+    access: z.literal("ended").optional(),
   }),
 );
 export type ConnectorInstallSummary = z.infer<
   typeof connectorInstallSummarySchema
 >;
+
+/** A later server's `access` must not cost a reader the whole list. */
+const connectorInstallSummaryReaderSchema = lazySchema(() =>
+  connectorInstallSummarySchema.strip().extend({
+    access: z.literal("ended").optional().catch(undefined),
+  }),
+);
 
 /** Server serializers reject unknown fields; readers project only the known fields. */
 export const connectorInstallListResponseSchema = lazySchema(() =>
@@ -403,7 +413,7 @@ export const connectorInstallListResponseSchema = lazySchema(() =>
 );
 export const connectorInstallListResponseReaderSchema = lazySchema(() =>
   connectorInstallListResponseSchema.strip().extend({
-    installs: z.array(connectorInstallSummarySchema.strip()),
+    installs: z.array(connectorInstallSummaryReaderSchema),
   }),
 );
 export type ConnectorInstallListResponse = z.infer<
@@ -502,12 +512,19 @@ const environmentInstallSchema = lazySchema(() =>
   connectorInstallSummarySchema.extend({
     botAddress: z.null(),
     approval: connectorApprovalSchema.optional(),
+    /**
+     * PagerDuty: whether the connection may add notes to incidents. Absent
+     * where the server doesn't say.
+     */
+    addsNotes: z.boolean().optional(),
   }),
 );
 // The row must outlive an approval this build can't read.
 const environmentInstallReaderSchema = lazySchema(() =>
-  environmentInstallSchema.strip().extend({
+  connectorInstallSummaryReaderSchema.extend({
+    botAddress: z.null(),
     approval: connectorApprovalSchema.strip().optional().catch(undefined),
+    addsNotes: z.boolean().optional().catch(undefined),
   }),
 );
 
@@ -574,6 +591,18 @@ const teamsAddUrl = lazySchema(() =>
     hasOrigin(value, "https://teams.microsoft.com"),
   ),
 );
+const jiraBots = lazySchema(() =>
+  z.strictObject({
+    /** Connected ones only, not one that waits for Install. */
+    count: z.number().int().nonnegative(),
+    /** The Jira sites they are in, each once. */
+    siteUrls: z
+      .array(
+        z.url({ protocol: /^https$/, hostname: /^[a-z0-9.-]+$/ }).max(2048),
+      )
+      .max(1_000),
+  }),
+);
 const connectorBaseSchema = lazySchema(() =>
   z.strictObject({
     catalogueId: z.string().min(1),
@@ -582,6 +611,11 @@ const connectorBaseSchema = lazySchema(() =>
     actionSnapshot: connectorServiceActionSnapshotSchema,
     /** Opens Microsoft Teams on adding the app to a team. Teams row only. */
     teamsAddUrl: teamsAddUrl.optional(),
+    /**
+     * Bots in Jira under their own names. Absent while this deployment can't
+     * put bots there. Atlassian row only.
+     */
+    jiraBots: jiraBots.optional(),
   }),
 );
 function hasConsistentConnector(connector: {
@@ -943,6 +977,7 @@ const environmentConnectorSummaryReaderSchema = lazySchema(() =>
         events: eventsReaderSchema.nullable(),
         actionSnapshot: connectorServiceActionSnapshotReaderSchema,
         teamsAddUrl: teamsAddUrl.optional().catch(undefined),
+        jiraBots: jiraBots.strip().optional().catch(undefined),
       })
       .refine(hasConsistentConnector),
     githubSummarySchema
@@ -982,6 +1017,43 @@ export function connectorServiceConnection(
   return parts.some((status) => status !== "disconnected")
     ? "partly_connected"
     : "not_connected";
+}
+
+/**
+ * The tools server of a service that ended the access, while the service offers
+ * no tools. Only Connect on the service brings its browser sign-in back, so it is
+ * then no connector of its own, though a server list read earlier can still show
+ * it signed in. A server with a credential of its own stays a connector: the
+ * caller keeps it. Null for Slack, whose tools can keep a sign-in of their own.
+ */
+export function endedToolsServerId(
+  connector: EnvironmentConnectorSummary,
+): string | null {
+  const { catalogueId, tools, events, actionSnapshot } = connector;
+  const install = events?.installs[0];
+  const ended =
+    install?.access === "ended" ||
+    (install?.status === "disconnected" &&
+      (install.statusReason === CONNECTOR_ACCESS_ENDED ||
+        install.statusReason === "credential_revoked"));
+  return ended && tools === null && catalogueId !== "slack"
+    ? (actionSnapshot.tools?.serverId ?? null)
+    : null;
+}
+
+/**
+ * Whether the connection to Jira that bots share is there and needs a sign-in.
+ * One that ended, or never was, also reads `disconnected`: only one whose
+ * sign-in was lost gives a reason.
+ */
+export function sharedJiraNeedsSignIn({
+  events,
+}: EnvironmentConnectorSummary): boolean {
+  if (events === null || events.status === "connected") return false;
+  return (
+    events.status === "awaiting_approval" ||
+    events.installs.some(({ statusReason }) => statusReason !== null)
+  );
 }
 
 export const environmentConnectorsResponseSchema = lazySchema(() =>

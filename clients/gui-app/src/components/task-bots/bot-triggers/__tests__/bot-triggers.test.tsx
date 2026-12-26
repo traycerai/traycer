@@ -1185,7 +1185,7 @@ function triggerDef(
 }
 
 describe("Triggers parameter labels", () => {
-  it("shows all seven approved filter labels across string and list fields in the Triggers form", async () => {
+  it("shows the approved filter labels across string and list fields in the Triggers form", async () => {
     const jiraRow = stored({
       id: "j1",
       provider: "jira",
@@ -1236,20 +1236,6 @@ describe("Triggers parameter labels", () => {
         },
       },
       {
-        provider: "pagerduty",
-        installKey: "P1",
-        accountName: null,
-        connected: true,
-        descriptor: {
-          scopeKinds: ["service"],
-          triggers: [
-            triggerDef("incident_triggered", "Incident triggered", [
-              { key: "urgencies", type: "string-list", required: false },
-            ]),
-          ],
-        },
-      },
-      {
         ...SENTRY,
         descriptor: {
           scopeKinds: ["project"],
@@ -1268,24 +1254,17 @@ describe("Triggers parameter labels", () => {
     mount(server, { ...BASE, services });
 
     await openEdit(user, "1 project");
-    expect(
-      screen.getByRole("textbox", { name: "Assignee account IDs" }),
-    ).toHaveProperty("value", "acc-1");
-    expect(screen.getByRole("textbox", { name: "New status" })).toHaveProperty(
-      "value",
-      "Done",
-    );
+    // Jira's two filters are lists to pick from, not typed values.
+    expect(screen.getByRole("button", { name: /^Assignee: / })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^New status: / })).toBeTruthy();
     await cancelForm(user);
 
-    for (const [service, event, label] of [
-      ["Linear", "Issue updated", "State type"],
-      ["PagerDuty", "Incident triggered", "Urgency"],
-    ]) {
-      const trigger = await openService(service);
-      await user.click(within(trigger).getByRole("checkbox", { name: event }));
-      expect(screen.getByRole("textbox", { name: label })).toBeTruthy();
-      await cancelForm(user);
-    }
+    const linear = await openService("Linear");
+    await user.click(
+      within(linear).getByRole("checkbox", { name: "Issue updated" }),
+    );
+    expect(screen.getByRole("textbox", { name: "State type" })).toBeTruthy();
+    await cancelForm(user);
 
     // Sentry's new trigger starts with "Issue created" ticked.
     await openService("Sentry");
@@ -1293,6 +1272,54 @@ describe("Triggers parameter labels", () => {
     expect(screen.getByRole("button", { name: /^Rule: / })).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Emoji" })).toBeTruthy();
   });
+
+  it.each([
+    {
+      provider: "pagerduty" as const,
+      says: ["Answers: a note on the incident", "Sam's Mac is off since"],
+    },
+    { provider: "sentry" as const, says: [] },
+  ])(
+    "says where a $provider trigger's answers go and why none come only for PagerDuty",
+    async ({ provider, says }) => {
+      const binding = {
+        ...stored({
+          id: "p1",
+          provider,
+          installKey: "P1",
+          scopeKey: "repo:1",
+          triggers: [{ kind: "push", parameters: { branch: "main" } }],
+        }),
+        answers: "a note on the incident",
+      };
+      const server = createServer({
+        intercept: (request) =>
+          request.op === "bindings.list"
+            ? Promise.resolve({
+                kind: "ok",
+                answer: {
+                  op: "bindings.list",
+                  bindings: [binding],
+                  supportsPause: true,
+                  computer: { name: "Sam's Mac", offSince: STAMP },
+                },
+              })
+            : null,
+      });
+      mount(server, {
+        ...BASE,
+        services: [{ ...LINEAR, provider, installKey: "P1" }],
+      });
+
+      await screen.findByTestId("bot-trigger-remove-p1");
+
+      expect(
+        screen
+          .queryAllByText(/^Answers:| is off since /u)
+          .map((line) => line.textContent.replace(/ since .*$/u, " since")),
+      ).toEqual(says);
+    },
+  );
 
   it("formats unknown parameter keys into words without uppercasing substrings of words", async () => {
     const server = createServer({});

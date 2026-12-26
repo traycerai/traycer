@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { expect } from "vitest";
 
 /**
@@ -91,6 +92,12 @@ export function standingOf(row: HTMLElement): string {
   return (
     row.querySelector<HTMLElement>("[data-connector-status]")?.textContent ?? ""
   );
+}
+
+/** What the list last told a screen reader, and still holds for it. */
+export function spokenLine(): string {
+  const list = screen.getByRole("region", { name: CONNECTOR_LIST_COPY.title });
+  return list.nextElementSibling?.textContent ?? "";
 }
 
 function ownButtons(row: HTMLElement): HTMLElement[] {

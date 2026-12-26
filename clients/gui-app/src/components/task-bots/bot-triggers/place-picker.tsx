@@ -4,6 +4,7 @@ import {
   FailedLine,
   LoadingLine,
 } from "@/components/task-bots/bot-triggers/read-lines";
+import { useListCollisionPadding } from "@/components/task-bots/bot-triggers/use-list-collision-padding";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -60,6 +61,7 @@ export function PlacePicker(props: {
   readonly onScopeKey: (scopeKey: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const collisionPadding = useListCollisionPadding();
   const { provider, scope, scopeKey } = props;
   const labels = scopeLabels(props.kind);
   const listed = props.places.map(({ key, label }): Place => ({
@@ -73,11 +75,7 @@ export function PlacePicker(props: {
     !scope.hasMore &&
     (scopeKey === null || scopeKey === ALL_SCOPE || !props.saved)
   )
-    return (
-      <p role="status" className="text-ui-xs text-muted-foreground">
-        No {labels.plural} available. Check your access.
-      </p>
-    );
+    return <NoPlaces plural={labels.plural} />;
   const chosen = known ?? unlisted;
   const text =
     chosen?.label ??
@@ -101,6 +99,7 @@ export function PlacePicker(props: {
         layout="bare"
         aria-label={labels.prompt}
         className="w-(--radix-popover-trigger-width)"
+        collisionPadding={collisionPadding}
       >
         <PlaceList
           places={unlisted === null ? listed : [unlisted, ...listed]}
@@ -115,6 +114,15 @@ export function PlacePicker(props: {
         />
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** Said in place of the control when the service lists nothing. */
+export function NoPlaces(props: { readonly plural: string }) {
+  return (
+    <p role="status" className="text-ui-xs text-muted-foreground">
+      No {props.plural} available. Check your access.
+    </p>
   );
 }
 
@@ -251,7 +259,7 @@ function PlaceList(props: {
 }
 
 /** What the list of places waits for: its read, a retry or its next page. */
-function PlacesRead(props: {
+export function PlacesRead(props: {
   readonly plural: string;
   readonly scope: BotTriggerScopeOptions;
   readonly waiting: boolean;

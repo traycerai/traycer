@@ -8,6 +8,7 @@ import {
   chatApprovalStateSchema,
   chatFileEditApprovalStateSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ComposerSlotApprovalQueue } from "@/components/chat/segments/composer-slot-approval-queue";
 import { ComposerSlotFileEditApprovalQueue } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
@@ -118,7 +119,7 @@ function fromDiscord(
 /** A line of the turn that is not a message somebody wrote. */
 function line(
   messageId: string,
-  kind: "deleted" | "told",
+  note: ExternalMessageNote,
   displayName: string | null,
 ): Message {
   const message = fromDiscord(messageId, "Event", 1);
@@ -130,14 +131,14 @@ function line(
     message: {
       ...message.message,
       sender: { ...message.message.sender, displayName },
-      note: { kind },
+      note,
     },
   };
 }
 
 /** The line that says somebody there deleted a message. */
 function deletion(messageId: string): Message {
-  return line(messageId, "deleted", "Dan Kim");
+  return line(messageId, { kind: "deleted" }, "Dan Kim");
 }
 
 type Block = NonNullable<
@@ -343,7 +344,7 @@ describe("the asker on a card that holds the turn", () => {
 
   it("names who asked where their message joined the turn a line of Traycer's own started", () => {
     runTurn(
-      [line("m-0", "told", null), fromDiscord("m-1", "Priya K", 1)],
+      [line("m-0", { kind: "told" }, null), fromDiscord("m-1", "Priya K", 1)],
       "m-0",
       "turn-1",
     );
@@ -354,13 +355,30 @@ describe("the asker on a card that holds the turn", () => {
 
   it("names nobody where a message joined a vote's turn", () => {
     runTurn(
-      [line("m-0", "told", "Dan Kim"), fromDiscord("m-1", "Priya K", 1)],
+      [
+        line("m-0", { kind: "told" }, "Dan Kim"),
+        fromDiscord("m-1", "Priya K", 1),
+      ],
       "m-0",
       "turn-1",
     );
     showCommandCard();
 
     expect(asker()).toBeNull();
+  });
+
+  it.each<ExternalMessageNote>([
+    { kind: "events_ended", reason: "access_ended", at: 1 },
+    { kind: "account_changed", from: "Acme", to: "Globex" },
+  ])("still names who asked when an $kind note joined the turn", (note) => {
+    runTurn(
+      [fromDiscord("m-1", "Priya K", 1), line("m-2", note, "Event")],
+      "m-1",
+      "turn-1",
+    );
+    showCommandCard();
+
+    expect(asker()).toBe("Priya K asked for it in #web");
   });
 
   it("names nobody where two messages joined a deletion's turn", () => {

@@ -1,5 +1,9 @@
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBindingAllowRequest,
+  ConnectorBindingRead,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { create } from "zustand";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -57,7 +61,20 @@ export type TriggersOpening =
       readonly kind: "new";
       readonly provider: ConnectorProviderId;
       readonly installKey: string;
+      /** What the form starts with, where a bot proposed the trigger. */
+      readonly start?: ProposedStart;
     };
+
+/** A trigger a bot proposed, which its first save allows. */
+export interface ProposedStart {
+  readonly scopeKey: string;
+  /** The event the bot asked for, then those the trigger it replaces keeps. */
+  readonly triggers: readonly ConnectorBindingRead["triggers"][number][];
+  readonly proposal: Pick<
+    ConnectorBindingAllowRequest,
+    "proposalRef" | "installSnapshot" | "to" | "replaces"
+  >;
+}
 
 /** Where in Triggers the settings open: at one webhook, or adding one. */
 export type BotWebhookOpening =

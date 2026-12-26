@@ -253,6 +253,7 @@ function failedTrip(
     line: null,
     workspace: null,
     asksForEvents: false,
+    bots: [],
     discord: null,
     teamsApproval: null,
     discordInstall: null,
@@ -395,6 +396,7 @@ function serverRowUnder(): { readonly hold: () => void } {
     overrideHosts: new Map(),
     differences: new Map(),
     onIssue: vi.fn(),
+    onAddJiraBot: vi.fn(),
     environmentId: "env-a",
     rows: { rows: [], read: null },
     slack: null,
@@ -406,6 +408,7 @@ function serverRowUnder(): { readonly hold: () => void } {
     onEdit: vi.fn(),
     onAddToTeam: vi.fn(),
     teams: null,
+    firstBotPicker: { openFor: null, onOpenFor: vi.fn() },
   };
   const row = (held: boolean) => (
     <DiscordServerRow

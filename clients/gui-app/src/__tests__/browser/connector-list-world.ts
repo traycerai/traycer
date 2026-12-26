@@ -1,5 +1,11 @@
 import { z } from "zod";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+  ConnectorEditableBot,
+  ConnectorReceivedEvent,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import {
   CONNECTOR_ACCESS_ENDED,
@@ -9,6 +15,7 @@ import {
   type SentryWaitingReason,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
 import {
   TEAMS_OWN_APPS_USAGE_KEY,
@@ -23,10 +30,13 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { jsonEnvironmentAnswer } from "../../../__tests__/create-fake-runner-host";
+import { GitlabConnection } from "./gitlab-connection";
+import type { JiraAppWorld } from "./jira-app-world";
 
 export const ENVIRONMENT_ID = "env-a";
 export const HOST_ID = "connector-list-host";
 const ENVIRONMENT_PATH = `/api/v3/environments/${ENVIRONMENT_ID}/`;
+const GITLAB_ROUTE = "connector-services/gitlab/";
 const GENERATION = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PHASE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb";
 const TEAMS_CONNECTION = "connector-installs/teams/connection";
@@ -36,6 +46,9 @@ const CONNECTOR_USER = "u-1";
 /** What is open in every scope the server is asked to count. */
 const OPEN_NOW = 38;
 const SAVED_AT = "2026-12-12T08:30:00.000Z";
+/** What a trigger on every new PagerDuty incident listens to. */
+export const EVERY_INCIDENT =
+  "All services · Incident triggered · High and low urgency";
 
 /** The services whose events the server receives, by the name their install carries. */
 const EVENTS: Readonly<
@@ -58,6 +71,8 @@ interface ServiceState {
   reason: string | null;
   approval: ConnectorApproval | undefined;
   account: string | null;
+  /** The service ended the sign-in, and what is set up works on. */
+  ended: boolean;
   /** Its tools server is saved, whether or not it is signed in. */
   saved: boolean;
   on: boolean;
@@ -146,6 +161,7 @@ export class ConnectorListWorld {
   private phase = 1;
   private links = 1;
   accounts: GithubConnectorAccount[] = [];
+  readonly gitlab = new GitlabConnection();
   countsBots = true;
   /** Whether the services can be read, so any can be offered. */
   readsServices = true;
@@ -153,13 +169,26 @@ export class ConnectorListWorld {
   firstBotName: string | null = null;
   /** What the server also says of each bot, where a scene has it say more. */
   botDetails: Partial<ConnectorUsageBot> = {};
+  /** How each bot stands on GitLab, in their order. */
+  gitlabBots: readonly GitlabBotResponse["bot"][] = [];
+  /** What a service sent the first bot, where a scene opens that list. */
+  received: ConnectorReceivedEvent[] = [];
+  /** The trigger the page added last, on the bot of that number. */
+  private added: {
+    readonly bot: number;
+    readonly binding: ConnectorBindingDetails;
+  } | null = null;
   /** The name of who connected every service, where a scene gives one. */
   connectedBy: string | null = null;
   /** The bots this person may change, by the names of the bot and its task. */
   editable: readonly (readonly [title: string, taskTitle: string])[] = [];
+  /** What PagerDuty says no to when its webhook is switched on. */
+  webhookRefusal: string | null = null;
   /** Whether one browser trip can collect a service's two approvals. */
   oneTrip = true;
   differs: string | null = null;
+  /** Null on a server that can't put bots in Jira. */
+  jira: JiraAppWorld | null = null;
   /** The connection of bots' own Teams apps. Null: a server without them. */
   teams: TeamsConnection | null = null;
   readonly requests: string[] = [];
@@ -178,6 +207,7 @@ export class ConnectorListWorld {
         reason: null,
         approval: undefined,
         account: null,
+        ended: false,
         saved: false,
         on: true,
       });
@@ -225,8 +255,13 @@ export class ConnectorListWorld {
 
   /** Sentry ended the connection. Its bots still use it. */
   loseSentry(account: string, bots: number): void {
-    this.connect("sentry", account, bots);
-    this.change("sentry", {
+    this.loseAccess("sentry", account, bots);
+  }
+
+  /** The service `id` ended the connection. Its bots still use it. */
+  loseAccess(id: string, account: string, bots: number): void {
+    this.connect(id, account, bots);
+    this.change(id, {
       events: "disconnected",
       reason: CONNECTOR_ACCESS_ENDED,
     });
@@ -303,6 +338,20 @@ export class ConnectorListWorld {
     });
   }
 
+  private changeBindingState(
+    request: Extract<BotConnectorSettingsRequest, { op: "bindings.state" }>,
+  ): BotConnectorSettingsResult {
+    const { bindingId, paused } = request.write;
+    const { paused: _paused, ...running } = this.botDetails;
+    this.botDetails = paused ? { ...running, paused } : running;
+    const binding = this.bindingsOf(request.write).find(
+      ({ id }) => id === bindingId,
+    );
+    return binding === undefined
+      ? { kind: "not_found" }
+      : { kind: "ok", answer: { op: request.op, binding } };
+  }
+
   respondToBots(
     request: BotConnectorSettingsRequest,
   ): BotConnectorSettingsResult {
@@ -324,26 +373,56 @@ export class ConnectorListWorld {
             })),
           },
         };
-      case "bindings.list":
+      case "bindings.list": {
+        const { added } = this;
+        const mine = added?.binding.botChatId === request.bot.botChatId;
         return {
           kind: "ok",
           answer: {
             op: request.op,
             supportsPause: true,
-            bindings: (this.botDetails.triggers ?? []).map(({ bindingId }) => ({
-              ...request.bot,
-              id: bindingId,
-              environmentId: ENVIRONMENT_ID,
-              provider: "sentry",
-              installKey: this.installKey("sentry"),
-              scopeKey: "all",
-              triggers: [{ kind: "issue.created", parameters: {} }],
-              createdByUserId: "u-1",
-              createdAt: SAVED_AT,
-              updatedAt: SAVED_AT,
-              paused: false,
-              origin: "manual",
-            })),
+            bindings: mine ? [added.binding] : this.bindingsOf(request.bot),
+          },
+        };
+      }
+      case "bindings.state":
+        return this.changeBindingState(request);
+      case "bindings.create": {
+        const { binding } = request;
+        const bot = this.bots.get(binding.provider) ?? 0;
+        this.added = {
+          bot,
+          binding: { ...binding, paused: false, origin: "manual" },
+        };
+        this.setBots(binding.provider, bot + 1);
+        return {
+          kind: "ok",
+          answer: { op: request.op, binding: this.added.binding },
+        };
+      }
+      case "bindings.remove":
+        this.added = null;
+        this.setBots("pagerduty", (this.bots.get("pagerduty") ?? 1) - 1);
+        return { kind: "ok", answer: { op: request.op } };
+      case "received.list":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            page: { received: this.received, next: null },
+          },
+        };
+      case "gitlab.get":
+        return {
+          kind: "ok",
+          answer: {
+            op: request.op,
+            gitlab: {
+              connection: null,
+              bot:
+                this.gitlabBots[Number(request.bot.taskId.split("-")[1])] ??
+                null,
+            },
           },
         };
       case "counts.list":
@@ -364,6 +443,28 @@ export class ConnectorListWorld {
     }
   }
 
+  /** What `botDetails` says a bot listens to, as its own list has it. */
+  private bindingsOf(bot: ConnectorBotKey): ConnectorBindingDetails[] {
+    const { taskId, botOwnerKey, botChatId } = bot;
+    const { triggers = [], paused } = this.botDetails;
+    return triggers.map(({ bindingId }) => ({
+      taskId,
+      botOwnerKey,
+      botChatId,
+      id: bindingId,
+      environmentId: ENVIRONMENT_ID,
+      provider: "sentry",
+      installKey: this.installKey("sentry"),
+      scopeKey: "all",
+      triggers: [{ kind: "issue.created", parameters: {} }],
+      createdByUserId: "u-1",
+      createdAt: SAVED_AT,
+      updatedAt: SAVED_AT,
+      paused: paused === true,
+      origin: "manual",
+    }));
+  }
+
   private countedBots(count: number) {
     return {
       complete: true as const,
@@ -374,8 +475,15 @@ export class ConnectorListWorld {
         botChatId: `chat-${String(bot)}`,
         title:
           (bot === 0 ? this.firstBotName : null) ??
+          (bot === this.added?.bot ? this.editable[bot][0] : null) ??
           ["Release bot", "Triage bot", "Support bot"][bot % 3],
         ...this.botDetails,
+        ...(bot === this.added?.bot && {
+          lastEvent: null,
+          triggers: [
+            { bindingId: this.added.binding.id, line: EVERY_INCIDENT },
+          ],
+        }),
       })),
     };
   }
@@ -412,6 +520,16 @@ export class ConnectorListWorld {
     };
   }
 
+  editableBots(): readonly ConnectorEditableBot[] {
+    return ["Reviewer", "Release notes", "Triage"].map((title, bot) => ({
+      taskId: `task-${String(bot)}`,
+      botOwnerKey: `owner-${String(bot)}`,
+      botChatId: `chat-${String(bot)}`,
+      title,
+      taskTitle: "",
+    }));
+  }
+
   /** Makes every `method /route` like this from now wait for `release`. */
   hold(request: string): void {
     this.holding = request;
@@ -443,14 +561,29 @@ export class ConnectorListWorld {
   private answerNow(
     request: EnvironmentTransportRequest,
   ): EnvironmentTransportAnswer | null | Promise<EnvironmentTransportAnswer> {
-    const { pathname } = new URL(request.url);
+    const { pathname, searchParams } = new URL(request.url);
     if (!pathname.startsWith(ENVIRONMENT_PATH)) return null;
     const route = pathname.slice(ENVIRONMENT_PATH.length);
     if (route.startsWith("connector-returns/"))
       return this.respondToReturn(route.split("/").slice(1), request);
     if (route === TEAMS_CONNECTION) return this.respondToTeams(request);
+    if (request.method !== "GET")
+      this.requests.push(`${request.method} ${route}`);
+    if (route.startsWith(GITLAB_ROUTE))
+      return this.gitlab.respond(
+        request.method,
+        route.slice(GITLAB_ROUTE.length),
+        searchParams,
+        request.body,
+      );
     if (request.method === "GET") return this.read(route);
-    this.requests.push(`${request.method} ${route}`);
+    return this.writeService(route, request);
+  }
+
+  private writeService(
+    route: string,
+    request: EnvironmentTransportRequest,
+  ): EnvironmentTransportAnswer | Promise<EnvironmentTransportAnswer> {
     if (route === "mcp-servers") return this.saveServer(request.body);
     if (route === "mcp-servers/check") return this.check(request.body);
     if (route === "connector-services/gitlab/projects")
@@ -477,6 +610,18 @@ export class ConnectorListWorld {
           approval: undefined,
         });
       }
+      return jsonEnvironmentAnswer({});
+    }
+    if (route === "connector-services/pagerduty/webhook/switch-on") {
+      if (this.webhookRefusal !== null)
+        return {
+          status: 403,
+          text: JSON.stringify({
+            code: "connector_provider_refused",
+            reason: this.webhookRefusal,
+          }),
+        };
+      this.change("pagerduty", { reason: null });
       return jsonEnvironmentAnswer({});
     }
     if (route === "items/mcp_server")
@@ -647,19 +792,6 @@ export class ConnectorListWorld {
             ),
           ],
         });
-      case "connector-services/gitlab/projects":
-        return jsonEnvironmentAnswer({ all: false, count: 3 });
-      case "connector-services/gitlab/projects/choices":
-        return jsonEnvironmentAnswer({
-          handle: "h".repeat(43),
-          all: false,
-          more: false,
-          projects: ["acme/app", "acme/web", "acme/docs"].map((name, at) => ({
-            id: String(at + 1),
-            name,
-            selected: true,
-          })),
-        });
       case "mcp-servers":
         return jsonEnvironmentAnswer({
           servers: [
@@ -825,6 +957,7 @@ export class ConnectorListWorld {
                         ...(service.approval !== undefined && {
                           approval: service.approval,
                         }),
+                        ...(service.ended && { access: "ended" }),
                       },
                     ],
             },
@@ -832,6 +965,8 @@ export class ConnectorListWorld {
       ...(id === "teams" && {
         teamsAddUrl: "https://teams.microsoft.com/l/app/fixture",
       }),
+      ...(id === "atlassian" &&
+        this.jira !== null && { jiraBots: this.jira.summary() }),
     };
   }
 

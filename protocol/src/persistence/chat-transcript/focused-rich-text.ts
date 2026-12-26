@@ -16,6 +16,11 @@ import {
   leadingReplyQuote,
   type CourierQuotedMessage,
 } from "@traycer/protocol/host/courier/reply-quote";
+import {
+  COURIER_TRIED_EVENT_ATTR,
+  triedEventOf,
+} from "@traycer/protocol/host/courier/tried-event";
+import type { TriedEvent } from "@traycer/protocol/persistence/epic/outside-conversation";
 
 /**
  * # A person's document, as the focused view sends it
@@ -31,7 +36,7 @@ import {
  * | --- | --- |
  * | root | its kind (`doc`, or none); its children |
  * | doc, within the root | children |
- * | paragraph, heading | inline children; a heading's `level` |
+ * | paragraph, heading | inline children; a heading's `level`; `triedEvent` on the paragraph a message leads with (`triedEventOf`) |
  * | text, or a node with no kind | its text; bold, italic, strike, underline and code marks; a link mark's `href` |
  * | hardBreak | nothing |
  * | bulletList, listItem | children |
@@ -54,6 +59,7 @@ export function richTextCopy(document: JsonContent): JsonContent {
   const context: CopyContext = {
     reaction: personReactionOfContent(document),
     replyTo: leadingReplyQuote(document)?.quoted ?? null,
+    tried: triedEventOf(document),
   };
   return {
     ...(document.type === undefined ? {} : { type: "doc" }),
@@ -294,6 +300,8 @@ interface CopyContext {
   readonly reaction: PersonReaction | null;
   /** The message the reply quote the message leads with answers, if any. */
   readonly replyTo: CourierQuotedMessage | null;
+  /** The past event the message has the bot try, if any. */
+  readonly tried: TriedEvent | null;
 }
 
 /** The kind a node takes that the copy does not keep: no reader knows it. */
@@ -310,8 +318,14 @@ function nodeCopy(
       return textCopy(node);
     case "hardBreak":
       return { type: "hardBreak" };
-    case "doc":
     case "paragraph":
+      return withAttrs(
+        container("paragraph", node, context),
+        leading && context.tried !== null
+          ? { [COURIER_TRIED_EVENT_ATTR]: context.tried }
+          : {},
+      );
+    case "doc":
     case "heading":
     case "bulletList":
     case "listItem":

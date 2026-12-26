@@ -51,6 +51,7 @@ import { installNativeHttpToken } from "./native-http-token";
 import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
 import { MobileAppLinks } from "../app-links";
+import { MobileConnectorLinks } from "../connector-links";
 import { MobileConnectorReturns } from "../connector-returns";
 import { readPackagedIapKey } from "../iap-key";
 import { MobileRunnerHost } from "../mobile-runner-host";
@@ -341,8 +342,12 @@ function bootstrap(): void {
         pushRegistration?.emitClick(link),
       )
     : null;
+  const connectorLinks = Capacitor.isNativePlatform()
+    ? new MobileConnectorLinks(config.returnScheme)
+    : null;
   linkLoginDeepLinks?.start(
-    [webhookLinks, appLinks, connectorReturns].filter(
+    // A place with a listener of its own is asked before any connector's page.
+    [webhookLinks, appLinks, connectorReturns, connectorLinks].filter(
       (taker) => taker !== null,
     ),
   );
@@ -352,9 +357,10 @@ function bootstrap(): void {
   void mount({
     pushRegistration,
     linkLoginDeepLinks,
-    webhookLinks,
     connectorReturns,
+    webhookLinks,
     appLinks,
+    connectorLinks,
   });
 }
 
@@ -374,6 +380,7 @@ async function mount(input: {
   readonly webhookLinks: MobileWebhookLinks | null;
   readonly connectorReturns: MobileConnectorReturns | null;
   readonly appLinks: MobileAppLinks | null;
+  readonly connectorLinks: MobileConnectorLinks | null;
 }): Promise<void> {
   const { pushRegistration, linkLoginDeepLinks } = input;
   // The stylesheet that matches `setPhoneLayoutOnly` above: the installed
@@ -445,6 +452,7 @@ async function mount(input: {
     webhookLinks: input.webhookLinks,
     connectorReturns: input.connectorReturns,
     connectorAppLinks: input.appLinks,
+    connectorLinks: input.connectorLinks,
     // Native-only, like the two above: the share sheet is the OS surface a
     // phone user saves through, and neither plugin has a web implementation
     // worth preferring over the browser save APIs gui-app already falls back

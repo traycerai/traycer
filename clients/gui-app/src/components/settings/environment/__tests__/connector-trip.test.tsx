@@ -510,12 +510,14 @@ async function openBot(
                 usedBy={{
                   environmentId: "env-a",
                   installKey: "S1",
+                  connected: true,
                   connectedBy: null,
                   bots: [RELEASE_BOT],
                   more: 0,
                 }}
                 catalogueId="sentry"
                 canEdit
+                adding={null}
               />
             ) : null}
             {open && page.offersSlack ? (
@@ -725,6 +727,48 @@ describe("Connect for Sentry in a bot's window", () => {
     await waitFor(() => expect(windowShown()).toBe(true));
     expect(screen.queryByRole("alert")).toBeNull();
     await expectBackAsLeft(bot.user);
+  });
+
+  it("comes back on the trigger's form after a first Connect, however late the bot's services are read", async () => {
+    stored.descriptors = [
+      { ...SENTRY_DESCRIPTOR, installs: [] },
+      WEBHOOK_DESCRIPTOR,
+    ];
+    const bot = await openBot(DISABLED_SLACK);
+    await toTab(bot.user, /^Triggers/);
+    await bot.user.click(
+      await screen.findByRole("button", { name: "Add by hand" }),
+    );
+    await bot.user.click(await connectButton());
+    await waitForSentryPage();
+    const send = vi.spyOn(bot.server.client, "send");
+    const answer = send.getMockImplementation();
+    if (answer === undefined) throw new Error("The server doesn't answer.");
+    send.mockImplementation(async (request, origin) => {
+      const result = await answer(request, origin);
+      if (result.kind !== "ok" || result.answer.op !== "descriptors.list")
+        return result;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const { descriptors } = result.answer;
+      return {
+        kind: "ok",
+        answer: {
+          op: "descriptors.list",
+          descriptors: {
+            ...descriptors,
+            providers: [SENTRY_DESCRIPTOR, WEBHOOK_DESCRIPTOR],
+          },
+        },
+      };
+    });
+
+    browserReturns(bot, "connected");
+
+    await waitFor(() => expect(windowShown()).toBe(true));
+    expect(screen.queryByRole("button", { name: "Connect Sentry" })).toBeNull();
+    expect(
+      screen.getByRole("group", { name: "New Sentry trigger" }),
+    ).toBeTruthy();
   });
 
   it("comes back without a word on the row's Cancel", async () => {

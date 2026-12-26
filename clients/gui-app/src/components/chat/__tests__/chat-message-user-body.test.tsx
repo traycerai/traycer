@@ -2243,6 +2243,53 @@ describe("<UserMessageBody /> agent messages", () => {
     expect(screen.getByText("A human message")).not.toBeNull();
   });
 
+  it("names an outside comment's thread by its short name, not its project", () => {
+    render(
+      <UserMessageBody
+        actions={null}
+        message={{
+          ...plainUserMessage("A comment"),
+          externalMessage: {
+            sender: {
+              displayName: "Ada Lovelace",
+              provider: "jira",
+              detail: "in Acme's Jira",
+            },
+            replyable: true,
+            late: false,
+            place: {
+              id: "10000",
+              name: "KAN project",
+              kind: "project",
+              shared: false,
+              thread: "10042",
+              threadTitle: "KAN-9 Checkout is down",
+              threadReference: "KAN-9",
+              message: "10100",
+              asked: true,
+              botsInARow: null,
+              url: null,
+            },
+          },
+          structuredContent: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "A comment" }],
+              },
+            ],
+          },
+        }}
+      />,
+    );
+
+    expect(
+      screen.getByText("Ada Lovelace").closest("[data-chat-find-unit]")
+        ?.textContent,
+    ).toBe("Ada Lovelace · KAN-9 · in Acme's Jira");
+  });
+
   it("labels a blank-name external system event and renders and copies its unavailable file", async () => {
     const clipboard = installRichClipboardMock();
     try {
@@ -3182,6 +3229,39 @@ describe("<UserMessageBody /> a message from a place outside", () => {
 
   it.each([
     {
+      on: "merge request",
+      thread: "!42",
+      detail: undefined,
+      line: "acme/web !42",
+    },
+    { on: "issue", thread: "#7", detail: undefined, line: "acme/web #7" },
+    {
+      on: "issue, by a writer GitLab says more about",
+      thread: "#7",
+      detail: "Guest",
+      line: "acme/web #7 · Guest",
+    },
+  ])("adds the number of a GitLab $on", ({ thread, detail, line }) => {
+    const message = outsideMessage({
+      sender: { displayName: "Sam Rivera", provider: "gitlab", detail },
+      place: { ...PLACE, kind: "project", name: "acme/web", thread },
+    });
+    render(<UserMessageBody actions={null} message={message} />);
+
+    expect(
+      screen.getByRole("img", { name: "GitLab" }).nextElementSibling
+        ?.textContent,
+    ).toBe(`Sam Rivera · ${line}`);
+  });
+
+  it("adds no number for a thread in Slack", () => {
+    expect(
+      headLine(outsideMessage({ place: { ...PLACE, thread: "1718.42" } })),
+    ).toBe("Priya Shah · #eng");
+  });
+
+  it.each([
+    {
       external: {
         place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },
       },
@@ -3427,6 +3507,150 @@ describe("<UserMessageBody /> a message from a place outside", () => {
         .queryAllByText("New words")
         .some((found) => head?.contains(found) !== true),
     ).toBe(words);
+  });
+
+  const ISSUE_THREAD: typeof PLACE = {
+    ...PLACE,
+    name: "KAN project",
+    kind: "project",
+    thread: "10042",
+    threadTitle: "KAN-12 Checkout is down",
+    threadReference: "KAN-12",
+  };
+
+  it.each<{
+    readonly note: NonNullable<
+      NonNullable<ChatMessageModel["externalMessage"]>["note"]
+    >;
+    readonly line: string;
+  }>([
+    {
+      note: { kind: "edited" },
+      line: "Priya Shah edited a message in KAN-12",
+    },
+    {
+      note: { kind: "deleted" },
+      line: "Priya Shah deleted a message in KAN-12",
+    },
+    {
+      note: { kind: "reaction", emoji: "👍", removed: false },
+      line: "Priya Shah reacted 👍 to the bot’s post in KAN-12",
+    },
+    {
+      note: { kind: "press", label: "Ship it" },
+      line: "Priya Shah pressed “Ship it” in KAN-12",
+    },
+    {
+      note: { kind: "stopped" },
+      line: "Priya Shah stopped the thread in KAN-12",
+    },
+    {
+      note: { kind: "level", level: "everything" },
+      line: "Priya Shah set “KAN-12 Checkout is down” in KAN project to Everything",
+    },
+  ])("names the thread's short name: $line", ({ note, line }) => {
+    expect(headLine(outsideMessage({ note, place: ISSUE_THREAD }))).toBe(line);
+  });
+
+  describe("a connection's note, in the bot's own voice", () => {
+    const ENDED = { kind: "events_ended", at: FROM } as const;
+    const CHANGED = { kind: "account_changed" } as const;
+
+    function connectionNote(
+      note: NonNullable<
+        NonNullable<ChatMessageModel["externalMessage"]>["note"]
+      >,
+      displayName: string | null,
+    ): ChatMessageModel {
+      return outsideMessage({
+        sender: { displayName, provider: "pagerduty" },
+        place: undefined,
+        note,
+      });
+    }
+
+    it.each([
+      {
+        of: "access that ended",
+        note: { ...ENDED, reason: "access_ended" as const },
+        by: null,
+        sentence:
+          "I can’t see new incidents until someone reconnects PagerDuty.",
+      },
+      {
+        of: "a webhook switched off",
+        note: { ...ENDED, reason: "webhook_off" as const },
+        by: null,
+        sentence:
+          "Someone switched off Traycer’s webhook in PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a webhook deleted",
+        note: { ...ENDED, reason: "webhook_deleted" as const },
+        by: null,
+        sentence:
+          "Someone deleted Traycer’s webhook in PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a disconnect by a known person",
+        note: { ...ENDED, reason: "disconnected" as const },
+        by: "Dana Reed",
+        sentence:
+          "Dana Reed disconnected PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "a disconnect by nobody known",
+        note: { ...ENDED, reason: "disconnected" as const },
+        by: null,
+        sentence:
+          "Someone disconnected PagerDuty, so I can’t see new incidents.",
+      },
+      {
+        of: "another account",
+        note: { ...CHANGED, from: "Acme", to: "Globex" },
+        by: null,
+        sentence: "PagerDuty is now connected to Globex. I was watching Acme.",
+      },
+      {
+        of: "an account the service did not name",
+        note: { ...CHANGED, from: "Acme", to: "" },
+        by: null,
+        sentence:
+          "PagerDuty is now connected to another account. I was watching Acme.",
+      },
+      {
+        of: "a change from an account without a name",
+        note: { ...CHANGED, from: "", to: "Globex" },
+        by: null,
+        sentence: "PagerDuty is now connected to Globex.",
+      },
+    ])("tells of $of", ({ note, by, sentence }) => {
+      render(
+        <UserMessageBody actions={null} message={connectionNote(note, by)} />,
+      );
+
+      expect(screen.getByText(sentence)).toBeTruthy();
+      expect(screen.queryByText("New words")).toBeNull();
+      expect(screen.queryByRole("img")).toBeNull();
+      expect(screen.queryByTestId("connector-ended")).toBeNull();
+    });
+
+    it.each([
+      { look: "the bot's conversation", bubbles: true },
+      { look: "the Detailed view", bubbles: false },
+    ])("stands in a bubble only in $look: $bubbles", ({ bubbles }) => {
+      render(
+        <Conversation bubbles={bubbles}>
+          <UserMessageBody
+            actions={null}
+            message={connectionNote({ ...ENDED, reason: "access_ended" }, null)}
+          />
+        </Conversation>,
+      );
+
+      const sentence = screen.getByText(/until someone reconnects PagerDuty/);
+      expect(sentence.closest("[data-courier-bubble]") !== null).toBe(bubbles);
+    });
   });
 });
 

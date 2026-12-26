@@ -750,6 +750,8 @@ import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol"
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
 import type { NextStepSend } from "@/components/chat/segments/next-steps-action-group";
+import { UnsentPersonMessagesProvider } from "@/components/chat/segments/unsent-person-messages";
+import { triedEventContent } from "@traycer/protocol/host/courier/tried-event";
 import { promptWithFileContent } from "@/lib/composer/file-attachments";
 import { withFileOnDevice } from "@/lib/composer/landing-image-store";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -4514,97 +4516,109 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                               value={view.lower.access.sandboxesReadOnly}
                             >
                               <ChatQuoteJumpContext value={quoteJump}>
-                                <HeldSendContext value={view.heldSends}>
-                                  <UnsentSendContext value={view.unsentSends}>
-                                    <WaitingSendContext
-                                      value={view.waitingSend}
-                                    >
-                                      <ChatSessionMessagesSurface
-                                        readerSession={readerSession}
-                                        oldHistory={oldHistory}
-                                        workerSkillChanges={
-                                          view.workerSkillChanges
-                                        }
-                                        snapshotLoaded={view.transcriptLoaded}
-                                        opening={view.drawsOpening}
-                                        messageInput={
-                                          view.lower.access.messageInput
-                                        }
-                                        thinkingTokensSource={view.handle.store}
-                                        connectionStatus={view.connectionStatus}
-                                        fatalClose={view.fatalClose}
-                                        preSnapshotRetries={
-                                          view.preSnapshotRetries
-                                        }
-                                        onRetry={view.onChatRetryFromUser}
-                                        preContent={view.preContent}
-                                        restoreContext={view.restoreContext}
-                                        node={view.node}
-                                        taskTitle={view.taskTitle}
-                                        epicId={view.currentEpicId}
-                                        viewTabId={view.viewTabId}
-                                        tabHostId={view.tabHostId}
-                                        ownerUserId={
-                                          view.lower.access.ownerUserId
-                                        }
-                                        workspaceRoots={
-                                          view.linkResolutionRoots
-                                        }
-                                        messages={view.messages}
-                                        activeTurnId={view.activeTurnId}
-                                        transcriptWindow={view.transcriptWindow}
-                                        holdTranscriptOrdinal={
-                                          holdTranscriptOrdinal
-                                        }
-                                        onRowsDrawn={onRowsDrawn}
-                                        onReaderMoved={onReaderScrolled}
-                                        transcriptJumpPending={
-                                          transcriptJump !== undefined
-                                        }
-                                        onVisibleOrdinalRangeChange={
-                                          onVisibleOrdinalRangeChange
-                                        }
-                                        onFindReadOrdinalChange={
-                                          onFindReadOrdinalChange
-                                        }
-                                        baselineEpoch={
-                                          view.transcriptBaselineEpoch
-                                        }
-                                        layoutHandleRef={
-                                          view.transcriptLayoutHandleRef
-                                        }
-                                        hydrationSequence={
-                                          view.transcriptHydrationSequence
-                                        }
-                                        coldRewrittenMessageIds={
-                                          view.coldRewrittenMessageIds
-                                        }
-                                        backgroundItems={
-                                          view.lower.backgroundItems
-                                        }
-                                        scrollRequest={scrollRequest}
-                                        onScrollRequestSettled={
-                                          onSurfaceScrollRequestSettled
-                                        }
-                                        surfaceVisible={view.surfaceVisible}
-                                        systemOverlayActive={
-                                          systemOverlayActive
-                                        }
-                                        getMessageActions={
-                                          view.getMessageActions
-                                        }
-                                        nextStepActions={view.nextStepActions}
-                                        planActions={view.planActions}
-                                        composerOverlayHeight={
-                                          lowerSurfacesElement === null
-                                            ? 0
-                                            : lowerSurfacesHeight
-                                        }
-                                        subagentDrillIn={subagentDrillIn}
-                                      />
-                                    </WaitingSendContext>
-                                  </UnsentSendContext>
-                                </HeldSendContext>
+                                <UnsentPersonMessagesProvider
+                                  epicId={view.currentEpicId}
+                                  chatId={view.node.id}
+                                  queued={view.lower.queue.value.items}
+                                >
+                                  <HeldSendContext value={view.heldSends}>
+                                    <UnsentSendContext value={view.unsentSends}>
+                                      <WaitingSendContext
+                                        value={view.waitingSend}
+                                      >
+                                        <ChatSessionMessagesSurface
+                                          readerSession={readerSession}
+                                          oldHistory={oldHistory}
+                                          workerSkillChanges={
+                                            view.workerSkillChanges
+                                          }
+                                          snapshotLoaded={view.transcriptLoaded}
+                                          opening={view.drawsOpening}
+                                          messageInput={
+                                            view.lower.access.messageInput
+                                          }
+                                          thinkingTokensSource={
+                                            view.handle.store
+                                          }
+                                          connectionStatus={
+                                            view.connectionStatus
+                                          }
+                                          fatalClose={view.fatalClose}
+                                          preSnapshotRetries={
+                                            view.preSnapshotRetries
+                                          }
+                                          onRetry={view.onChatRetryFromUser}
+                                          preContent={view.preContent}
+                                          restoreContext={view.restoreContext}
+                                          node={view.node}
+                                          taskTitle={view.taskTitle}
+                                          epicId={view.currentEpicId}
+                                          viewTabId={view.viewTabId}
+                                          tabHostId={view.tabHostId}
+                                          ownerUserId={
+                                            view.lower.access.ownerUserId
+                                          }
+                                          workspaceRoots={
+                                            view.linkResolutionRoots
+                                          }
+                                          messages={view.messages}
+                                          activeTurnId={view.activeTurnId}
+                                          transcriptWindow={
+                                            view.transcriptWindow
+                                          }
+                                          holdTranscriptOrdinal={
+                                            holdTranscriptOrdinal
+                                          }
+                                          onRowsDrawn={onRowsDrawn}
+                                          onReaderMoved={onReaderScrolled}
+                                          transcriptJumpPending={
+                                            transcriptJump !== undefined
+                                          }
+                                          onVisibleOrdinalRangeChange={
+                                            onVisibleOrdinalRangeChange
+                                          }
+                                          onFindReadOrdinalChange={
+                                            onFindReadOrdinalChange
+                                          }
+                                          baselineEpoch={
+                                            view.transcriptBaselineEpoch
+                                          }
+                                          layoutHandleRef={
+                                            view.transcriptLayoutHandleRef
+                                          }
+                                          hydrationSequence={
+                                            view.transcriptHydrationSequence
+                                          }
+                                          coldRewrittenMessageIds={
+                                            view.coldRewrittenMessageIds
+                                          }
+                                          backgroundItems={
+                                            view.lower.backgroundItems
+                                          }
+                                          scrollRequest={scrollRequest}
+                                          onScrollRequestSettled={
+                                            onSurfaceScrollRequestSettled
+                                          }
+                                          surfaceVisible={view.surfaceVisible}
+                                          systemOverlayActive={
+                                            systemOverlayActive
+                                          }
+                                          getMessageActions={
+                                            view.getMessageActions
+                                          }
+                                          nextStepActions={view.nextStepActions}
+                                          planActions={view.planActions}
+                                          composerOverlayHeight={
+                                            lowerSurfacesElement === null
+                                              ? 0
+                                              : lowerSurfacesHeight
+                                          }
+                                          subagentDrillIn={subagentDrillIn}
+                                        />
+                                      </WaitingSendContext>
+                                    </UnsentSendContext>
+                                  </HeldSendContext>
+                                </UnsentPersonMessagesProvider>
                               </ChatQuoteJumpContext>
                             </ChatViewerContext>
                           </CourierWorkingContext>
@@ -7904,10 +7918,13 @@ function useChatTileSessionViewModel(
     (step: NextStepSend): boolean | Promise<boolean> => {
       if (!canSendNextStep) return false;
       if (userMessageSenderForProfile(profile) === null) return false;
-      const content = buildSubmittedChatJSONContent(
-        promptWithFileContent(step.prompt, step.file?.attrs ?? null),
-        slashCatalog,
-      );
+      const content =
+        step.tried === undefined
+          ? buildSubmittedChatJSONContent(
+              promptWithFileContent(step.prompt, step.file?.attrs ?? null),
+              slashCatalog,
+            )
+          : triedEventContent(step.tried, step.prompt);
       const submit: ChatComposerSubmitInput = {
         content,
         files: NO_FILES,

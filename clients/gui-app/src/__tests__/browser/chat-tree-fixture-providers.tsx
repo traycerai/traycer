@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { LazyMotion, domMax } from "motion/react";
-import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -18,7 +18,7 @@ const NO_REMOTE_HOSTS = () =>
 /** The query client, runner host and host runtime around a tree page's own providers. */
 export function FixtureProviders(props: {
   readonly queryClient: QueryClient;
-  readonly runnerHost: MockRunnerHost;
+  readonly runnerHost: IRunnerHost;
   readonly messengerFactory: MessengerFactory<HostRpcRegistry>;
   readonly children: ReactNode;
 }): ReactNode {

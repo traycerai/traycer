@@ -44,6 +44,7 @@ import {
   slackServiceRow,
   startedOAuthAuthnServer,
   LIST_CHANGED_LINE,
+  MOVED_AT,
 } from "./environment-connectors-plain-row-support";
 import {
   connectorsNamed,
@@ -777,7 +778,12 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       hostServers: [],
       revision: () => "1",
       mcpServers: () => ({
-        servers: [connectedOAuthAuthnServer(connectedDeclaration)],
+        servers: [
+          {
+            ...connectedOAuthAuthnServer(connectedDeclaration),
+            updatedAt: Date.parse(MOVED_AT),
+          },
+        ],
       }),
       services: () => ({
         connectors: [
@@ -1156,7 +1162,7 @@ describe("A hand-named server at a service's address", () => {
     ]);
   });
 
-  it("holds only the line on GitLab's failed row, and after Dismiss puts the projects button after the bot count", async () => {
+  it("holds only the line on GitLab's failed row, and after Dismiss its projects again", async () => {
     const declaration = serverDeclaration(
       SELECTED_TOOLS_SERVER_ID,
       "gitlab",
@@ -1198,15 +1204,8 @@ describe("A hand-named server at a service's address", () => {
       prepare: () => wireRefusal(409, "revision_conflict", null),
     });
 
-    render(
-      <BotConnectorSettingsClientContext
-        value={new OneBotUsageClient("gitlab")}
-      >
-        <EnvironmentMcpServersPage />
-      </BotConnectorSettingsClientContext>,
-      { wrapper: harness.Wrapper },
-    );
-    await screen.findByRole("button", { name: "3 projects" });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByText("3 projects");
     await press("GitLab", "Reconnect");
 
     expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
@@ -1216,13 +1215,7 @@ describe("A hand-named server at a service's address", () => {
 
     await press("GitLab", "Dismiss");
     const row = within(connectorNamed("GitLab"));
-    const projects = await row.findByRole("button", { name: "3 projects" });
-    // A row that isn't finished names no account.
+    expect(await row.findByText("3 projects")).toBeTruthy();
     expect(standingOf(connectorNamed("GitLab"))).toBe("Setup not finished");
-    expect(
-      row
-        .getByRole("button", { name: "1 bot" })
-        .compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
   });
 });

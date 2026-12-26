@@ -33,6 +33,9 @@ import {
   ProposalRequestShell,
   type RenderProposalRequest,
 } from "./segments/request-shell";
+import { pastEventsOf } from "./segments/past-events";
+import { PastEventsCard } from "./segments/past-events-card";
+import { WaitedEventsCard } from "./segments/waited-events-card";
 import { RequestQuestionCard } from "./segments/request-question-card";
 import { RequestSecretCard } from "./segments/request-secret-card";
 import {
@@ -113,7 +116,7 @@ import {
 import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
 import {
   drawnConnectorLine,
-  isTriggerConnectorLineOnly,
+  isConnectorLineOnly,
 } from "@/components/courier/courier-connector-lines";
 import { CourierLine } from "@/components/courier/courier-line";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
@@ -824,6 +827,7 @@ function courierRequestItem(
           key={itemKey}
           blockId={segment.id}
           catalogueId={connector.catalogueId}
+          purpose={connector.purpose}
           dismissed={connector.dismissed}
           place={connector.place}
           environmentResolver={undefined}
@@ -2253,6 +2257,23 @@ export function AssistantSegment({
             findUnitId={findUnitId}
           />
         );
+      const past = pastEventsOf(segment);
+      if (past?.kind === "waited")
+        return (
+          <WaitedEventsCard
+            blockId={segment.id}
+            waited={past}
+            readAt={segment.startedAt}
+          />
+        );
+      if (past !== null)
+        return (
+          <PastEventsCard
+            blockId={segment.id}
+            past={past}
+            actionHandler={nextStepActions}
+          />
+        );
       if (segment.request !== undefined && segment.request.secret !== null)
         return (
           <RequestSecretCard
@@ -2300,7 +2321,7 @@ export function AssistantSegment({
         );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
       const connectorLine = drawnConnectorLine(segment.connectorLine);
-      if (connectorLine !== null && isTriggerConnectorLineOnly(segment)) {
+      if (connectorLine !== null && isConnectorLineOnly(segment)) {
         return (
           <CourierConnectorLine segmentId={segment.id} line={connectorLine} />
         );

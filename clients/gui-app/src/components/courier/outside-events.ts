@@ -5,6 +5,7 @@ import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 /**
  * The messages from outside each turn holds, by the id of the turn's row: none
  * for a turn that holds anything else, or whose own messages are not loaded.
+ * Word that a service's events ended is left out: it asks the bot for no work.
  */
 export type OutsideTurnEvents = ReadonlyMap<string, ReadonlyArray<string>>;
 
@@ -25,7 +26,12 @@ export function outsideTurnEvents(
   let held: ReadonlyArray<string> | null = NO_EVENTS;
   let arrived: ChatMessage[] = [];
   for (const message of messages) {
-    if (message.role === "user") arrived.push(message);
+    if (
+      message.role === "user" &&
+      message.externalMessage?.note?.kind !== "events_ended"
+    ) {
+      arrived.push(message);
+    }
     if (message.role !== "assistant") continue;
     const key = assistantRowTurnKey(message.id);
     if (key === null || key !== turnKey) held = NO_EVENTS;

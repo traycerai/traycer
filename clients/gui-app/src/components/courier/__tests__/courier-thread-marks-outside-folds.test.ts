@@ -63,6 +63,7 @@ function divider(
     head: {
       events: [eventId],
       label: "Priya Shah · #eng",
+      number: null,
       count: 1,
       written: true,
       open,

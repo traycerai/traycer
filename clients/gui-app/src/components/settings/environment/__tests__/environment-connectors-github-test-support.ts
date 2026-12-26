@@ -160,7 +160,7 @@ export function rowOf(world: World): GithubConnectorSummary {
 
 export function requestsTo(
   harness: TeamPageHarness,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "DELETE",
   path: string,
 ): EnvironmentTransportRequest[] {
   return harness.cloudRequests.filter(

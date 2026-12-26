@@ -65,7 +65,7 @@ export function connectorApprovalWait(
 }
 
 /** The service ended this connection. Its bots wait for a Reconnect. */
-export function connectorAccessEnded(
+export function connectorLost(
   service: EnvironmentConnectorSummary | undefined,
 ): boolean {
   const install = service?.events?.installs[0];
@@ -73,6 +73,19 @@ export function connectorAccessEnded(
     install?.status === "disconnected" &&
     install.statusReason === CONNECTOR_ACCESS_ENDED
   );
+}
+
+/** What became of PagerDuty's webhook, where that keeps its events from the bots. */
+export function connectorWebhookStopped(
+  service: EnvironmentConnectorSummary | undefined,
+): "webhook_off" | "webhook_deleted" | null {
+  const install = service?.events?.installs[0];
+  if (install?.provider !== "pagerduty" || install.status !== "connected")
+    return null;
+  const { statusReason } = install;
+  return statusReason === "webhook_off" || statusReason === "webhook_deleted"
+    ? statusReason
+    : null;
 }
 
 /** It still works. Only the approval that names its bots there has ended. */

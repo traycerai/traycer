@@ -27,6 +27,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
+import { pastEventsOf } from "@/components/chat/segments/past-events";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { agentSkillChange } from "@/components/chat/segments/worker-skills";
 import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
@@ -159,6 +160,7 @@ export interface CourierTranscriptInput {
  *   lifted from subagents, with the live cards' original identities;
  * - connector and trigger proposals, including settled ones and those under
  *   a subagent, as requests at their original position;
+ * - a call that lists past events for the person, those under a subagent too;
  * - a call that answered a dashboard request with a preview, for the card with
  *   its Keep and Discard, those under a subagent too;
  * - a tool call stamped with a request (a question raised for the person),
@@ -1350,6 +1352,7 @@ function projectToolCard(
       segment.webhook !== undefined ||
       segment.triggerProposal !== undefined ||
       segment.connectorProposal !== undefined ||
+      pastEventsOf(segment) !== null ||
       dashboardPreviewCall(segment) !== null)
   ) {
     return [timed(segment, segment.startedAt)];

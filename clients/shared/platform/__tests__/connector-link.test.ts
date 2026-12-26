@@ -1,48 +1,82 @@
 import { describe, expect, it } from "vitest";
 import { parseConnectorLink } from "../connector-link";
 
-const ENVIRONMENT_ID = "env_01M58F897MYSJ077J7VCBWSRW2";
-const LINK = `traycer://connector/open?environment=${ENVIRONMENT_ID}&service=sentry`;
+const link = (rest: string) => `traycer://settings/connectors/${rest}`;
 
 describe("parseConnectorLink", () => {
-  it("reads a link to a service of an environment", () => {
-    expect(parseConnectorLink(LINK, "traycer")).toEqual({
-      kind: "connectorLink",
-      environmentId: ENVIRONMENT_ID,
-      catalogueId: "sentry",
+  it("opens a connector in the environment the app has open", () => {
+    expect(parseConnectorLink(link("gitlab"), "traycer")).toEqual({
+      catalogueId: "gitlab",
+      environmentId: null,
+    });
+  });
+
+  it("opens a connector in the environment the link names", () => {
+    expect(
+      parseConnectorLink(link("gitlab?environment=env_A-1"), "traycer"),
+    ).toEqual({ catalogueId: "gitlab", environmentId: "env_A-1" });
+  });
+
+  it.each([
+    { rest: "gitlab?press=a1b2", environmentId: null },
+    { rest: "gitlab?environment=env-a&press=a1b2", environmentId: "env-a" },
+    { rest: "gitlab?press=a1b2&environment=env-a", environmentId: "env-a" },
+  ])("reads $rest without its press", ({ rest, environmentId }) => {
+    expect(parseConnectorLink(link(rest), "traycer")).toEqual({
+      catalogueId: "gitlab",
+      environmentId,
     });
   });
 
   it.each([
-    ["another scheme", LINK.replace("traycer://", "traycer-dev://")],
-    ["a missing environment", "traycer://connector/open?service=sentry"],
-    [
-      "a missing service",
-      `traycer://connector/open?environment=${ENVIRONMENT_ID}`,
-    ],
-    ["an empty environment", LINK.replace(ENVIRONMENT_ID, "")],
-    ["an empty service", LINK.replace("=sentry", "=")],
-    [
-      "swapped parameters",
-      `traycer://connector/open?service=sentry&environment=${ENVIRONMENT_ID}`,
-    ],
-    ["an extra parameter", `${LINK}&from=web`],
-    ["a repeated service", `${LINK}&service=slack`],
-    ["a fragment", `${LINK}#top`],
-    ["a trailing slash", `${LINK}/`],
-    ["a trailing newline", `${LINK}\n`],
-    ["a trailing space", `${LINK} `],
-    [
-      "a lowercase environment id",
-      LINK.replace(ENVIRONMENT_ID, ENVIRONMENT_ID.toLowerCase()),
-    ],
-    [
-      "a short environment id",
-      LINK.replace(ENVIRONMENT_ID, ENVIRONMENT_ID.slice(0, -1)),
-    ],
-    ["a percent-encoded id", LINK.replace("env_", "env%5F")],
-    ["a connector return", "traycer://connector/return#fake-return"],
-  ])("refuses %s", (_label, url) => {
-    expect(parseConnectorLink(url, "traycer")).toBeNull();
+    {
+      title: "another build's scheme",
+      url: link("gitlab"),
+      scheme: "traycer-dev",
+    },
+    {
+      title: "a build with no scheme",
+      url: "null://settings/connectors/gitlab",
+      scheme: null,
+    },
+    {
+      title: "another page",
+      url: "traycer://settings/secrets/gitlab",
+      scheme: "traycer",
+    },
+    { title: "no service", url: link(""), scheme: "traycer" },
+    {
+      title: "Webhook's own address",
+      url: link("webhook?bot=a"),
+      scheme: "traycer",
+    },
+    { title: "a service in capitals", url: link("GitLab"), scheme: "traycer" },
+    {
+      title: "a path under the service",
+      url: link("gitlab/remove"),
+      scheme: "traycer",
+    },
+    {
+      title: "a service of 65 characters",
+      url: link("a".repeat(65)),
+      scheme: "traycer",
+    },
+    {
+      title: "an empty environment",
+      url: link("gitlab?environment="),
+      scheme: "traycer",
+    },
+    {
+      title: "an environment with a path",
+      url: link("gitlab?environment=a%2Fb"),
+      scheme: "traycer",
+    },
+    {
+      title: "an environment of 129 characters",
+      url: link(`gitlab?environment=${"a".repeat(129)}`),
+      scheme: "traycer",
+    },
+  ])("ignores a link with $title", ({ url, scheme }) => {
+    expect(parseConnectorLink(url, scheme)).toBeNull();
   });
 });

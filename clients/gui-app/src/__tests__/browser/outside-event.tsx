@@ -1,8 +1,10 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ExternalUserMessage } from "@traycer/protocol/persistence/epic/messages";
+import type { ListedIncident } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { mountFixturePage } from "./chat-tree-fixture-session";
 import { OutsideEventBot } from "./outside-event-bot";
+import { SENTRY_ISSUES } from "./outside-service";
 import { SavedConversation } from "./saved-conversation";
 import {
   SAVED_CONVERSATION_VIEWER_ID,
@@ -20,6 +22,8 @@ import { SteppedConversation } from "./stepped-conversation";
  * issue and one with a long answer, and `window.__nextMessage()` brings each
  * message after it: an issue, its long answer, one more issue, then the
  * person's question. `?scene=asked` opens the same, and only the question comes.
+ * `?scene=missed-incidents&open=1&resolved=2` is one message about so many of
+ * PagerDuty's incidents.
  */
 
 const BOT_NAME = "Incident triage";
@@ -231,6 +235,76 @@ const MISSED: ExternalUserMessage = {
   },
 };
 
+const INCIDENT_ABOUT = [
+  ["Payments webhook retries", "payments"],
+  [
+    "Checkout API error rate above 5% for more than ten minutes",
+    "checkout-api",
+  ],
+  ["Session store connections refused", "session-store"],
+  ["Search latency above 2 s", "search"],
+  ["Mobile gateway timeouts", "mobile-gateway"],
+] as const;
+
+/** One message about incidents that began while PagerDuty's events didn't arrive. */
+function missedIncidents(open: number, resolved: number): ExternalUserMessage {
+  const firstAt = new Date().setHours(2, 31, 0, 0);
+  const incidents = Array.from(
+    { length: open + resolved },
+    (_, index): ListedIncident => {
+      const [title, place] = INCIDENT_ABOUT[index % INCIDENT_ABOUT.length];
+      const at = firstAt + index * 47 * 60_000;
+      const isResolved = index >= open;
+      return {
+        id: `Q${String(index)}`,
+        title,
+        at,
+        level: "High",
+        place,
+        url: `https://acme.pagerduty.com/incidents/Q${String(index)}`,
+        reference: `#${String(4211 + index)}`,
+        priority: null,
+        state: {
+          resolved: isResolved,
+          at: isResolved ? at + 19 * 60_000 : null,
+        },
+      };
+    },
+  );
+  const count = String(incidents.length);
+  return {
+    ...EVENT,
+    sender: { displayName: null, provider: "pagerduty" },
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: `${count} incidents that could not reach you earlier.`,
+            },
+          ],
+        },
+      ],
+    },
+    event: {
+      title: `${count} incidents`,
+      url: null,
+      reference: null,
+      facts: [],
+      triggers: [],
+      batch: {
+        count: incidents.length,
+        firstAt,
+        lastAt: incidents[incidents.length - 1].at,
+      },
+      incidents,
+    },
+  };
+}
+
 function sceneMessages(scene: string | null): Message[] {
   switch (scene) {
     case "busy-day":
@@ -243,6 +317,23 @@ function sceneMessages(scene: string | null): Message[] {
           1_010,
           EVENT_ID,
           "4 issues came in while Sentry was disconnected. 1 is fatal, so I’m starting with it.",
+        ),
+      ];
+    case "missed-incidents":
+      return [
+        arrival(
+          EVENT_ID,
+          1_000,
+          missedIncidents(
+            Number(search.get("open")),
+            Number(search.get("resolved")),
+          ),
+        ),
+        answer(
+          "turn-1",
+          1_010,
+          EVENT_ID,
+          "PagerDuty is working again, and I read the incidents I missed.",
         ),
       ];
     default:
@@ -281,11 +372,17 @@ const STEPS: ReadonlyMap<
   ["asked", [READING[0], [PERSON_QUESTION]]],
 ]);
 
-const scene = new URLSearchParams(window.location.search).get("scene");
+const search = new URLSearchParams(window.location.search);
+const scene = search.get("scene");
 const steps = STEPS.get(scene);
 const worker = scene === "worker";
 mountFixturePage(() => (
-  <OutsideEventBot bindingId={TRIGGER_ID} paused={scene === "paused"} added>
+  <OutsideEventBot
+    service={SENTRY_ISSUES}
+    bindingId={TRIGGER_ID}
+    paused={scene === "paused"}
+    added
+  >
     {steps !== undefined ? (
       <SteppedConversation botName={BOT_NAME} steps={steps} />
     ) : (

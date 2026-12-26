@@ -675,6 +675,13 @@ export const PERSIST_STORES = [
     leaf: "teams-adding",
     kind: "static",
   },
+  // The bots whose removal from Jira somebody dismissed
+  // (`jira-removals-dismissed-store.ts`).
+  {
+    camelName: "jiraRemovalsDismissed",
+    leaf: "jira-removals-dismissed",
+    kind: "static",
+  },
 
   // ── Non-zustand keys ─────────────────────────────────────────────────────
   // `last-route:<windowId>` — per-window router history (persistent-history.ts).

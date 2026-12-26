@@ -83,6 +83,10 @@ import {
   choosePlace,
   openService,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import {
+  PAGERDUTY,
+  SERVICES,
+} from "@/components/task-bots/bot-triggers/__tests__/pagerduty-trigger-test-support";
 
 setupDialogChannelsHooks();
 
@@ -177,11 +181,11 @@ function SettingsBridge() {
 }
 
 it.each([
-  { section: "Channels", service: "Slack" },
-  { section: "Triggers", service: "Jira" },
+  { section: "Channels", service: "Slack", press: "Add to Slack" },
+  { section: "Triggers", service: "Jira", press: "Connect Jira" },
 ])(
   "opens $service Connectors setup from $section with another team selected",
-  async ({ section, service }) => {
+  async ({ section, service, press }) => {
     const picks = useSettingsEnvironmentPickStore.getState();
     const hosts = useSettingsHostScopeStore.getState();
     const settings = useSettingsSectionStore.getState();
@@ -230,9 +234,7 @@ it.each([
       await user.click(region.getByRole("button", { name: service }));
     }
     // A service on Channels is a tile to add; a trigger's is a Connect button.
-    const setup = await region.findByRole("button", {
-      name: section === "Channels" ? `Add to ${service}` : `Connect ${service}`,
-    });
+    const setup = await region.findByRole("button", { name: press });
     await user.click(setup);
     const visit = await screen.findByTestId("connector-settings-visit");
     expect(visit).toBeTruthy();
@@ -900,6 +902,92 @@ describe("the bot settings dialog's Triggers section", () => {
       expect(dialogState.queryClient.isFetching()).toBe(0);
     });
     expect(region.queryByText(ASK_AN_ADMIN)).toBeNull();
+  });
+});
+
+describe("adding a PagerDuty trigger at once", () => {
+  /** The window while the server holds the answer to a pressed Add. */
+  async function pressAdd(
+    init: Partial<Server["state"]>,
+  ): Promise<{ readonly server: Server; readonly answer: () => void }> {
+    const gate = deferred();
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [],
+      descriptors: [
+        {
+          provider: "pagerduty",
+          bindingSchema: PAGERDUTY.descriptor,
+          installs: [{ installKey: "P1", accountDisplayName: "acme" }],
+        },
+      ],
+      options: SERVICES,
+      bindingCreateGate: gate.promise,
+      ...init,
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    await user.click(
+      await screen.findByRole("button", { name: "Add by hand" }),
+    );
+    await user.click(screen.getByRole("button", { name: /^Add PagerDuty/ }));
+    await waitFor(() =>
+      expect(opsOf(server, "bindings.create")).toHaveLength(1),
+    );
+    return { server, answer: gate.resolve };
+  }
+
+  const newForm = (): HTMLElement | null =>
+    screen.queryByRole("group", { name: "New PagerDuty trigger" });
+
+  async function expectAdded(server: Server): Promise<void> {
+    await screen.findByRole("button", { name: /^Edit / });
+    await waitFor(() =>
+      expect(screen.queryByRole("list", { name: "Services" })).toBeNull(),
+    );
+    expect(newForm()).toBeNull();
+    expect(screen.queryByText(/Couldn't save/)).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Add by hand" }),
+    );
+    expect(opsOf(server, "bindings.create")).toHaveLength(1);
+  }
+
+  it("keeps the list while it is saved, then goes back to Add by hand", async () => {
+    const { server, answer } = await pressAdd({});
+
+    expect(screen.getByTestId("bot-trigger-adding")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: /^Add PagerDuty/ }),
+    ).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Back" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    answer();
+    await expectAdded(server);
+  });
+
+  it("goes into the form when the server refuses", async () => {
+    const { answer } = await pressAdd({
+      bindingCreateFailure: { kind: "unavailable" },
+    });
+
+    answer();
+
+    expect(await screen.findByText("Couldn't save")).toBeDefined();
+    expect(newForm()?.contains(document.activeElement)).toBe(true);
+  });
+
+  it("shows the trigger when it was made and only the answer was lost", async () => {
+    const { server, answer } = await pressAdd({
+      bindingCreateAnswerLost: true,
+    });
+
+    answer();
+
+    await expectAdded(server);
   });
 });
 

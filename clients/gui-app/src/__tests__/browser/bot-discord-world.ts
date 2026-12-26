@@ -108,6 +108,7 @@ export class BotDiscordWorld {
     };
     const base = new ConnectorPageRunner({
       localHost: null,
+      environments: [],
       onRequest: (request) =>
         new URL(request.url).pathname === DISCORD_ADMIN_LINK_USER_PATH
           ? jsonEnvironmentAnswer(ADMIN_LINK)

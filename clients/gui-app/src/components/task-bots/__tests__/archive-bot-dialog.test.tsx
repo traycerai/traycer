@@ -27,6 +27,11 @@ import type {
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
+  GITLAB_NAME,
+  gitlabBot,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { onGitlab } from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
+import {
   GITHUB_ROW,
   PUSH_WITH_MENTION_DESCRIPTOR,
   signIn,
@@ -48,6 +53,7 @@ import {
   IN_USE_REMOVE,
   mountBotTask,
   nameOnly,
+  ownJiraApp,
   removedItems,
   rulesQueryClient,
   unaskedPress,
@@ -378,6 +384,36 @@ describe("<ArchiveBotDialog /> what it removes", () => {
     );
   });
 
+  it("lists Jira's own name under Channels and each of its triggers", async () => {
+    // A rule on the shared connection that is limited to projects answers as a
+    // channel too, and is no app of the bot's own.
+    const shared: ConnectorInUseItem = {
+      ...nameOnly("Comment mentioning the bot"),
+      provider: "jira",
+      bindingId: "jira-shared",
+    };
+    const items = [
+      nameOnly("releasebot"),
+      shared,
+      ...ownJiraApp("@Reviewer", ["jira-1", "jira-2"]),
+    ];
+    const { server, onArchived } = mountDialog(createRulesServer(items), []);
+    await findTriggers();
+    await waitFor(() =>
+      expect(removedRows("Channels")).toEqual([
+        "Slackreleasebot",
+        "JiraComment mentioning the bot",
+        "Jira@Reviewer",
+      ]),
+    );
+    expect(removedRows("Triggers")).toEqual(["Jirajira-1", "Jirajira-2"]);
+    await confirm();
+    await waitFor(() => expect(onArchived).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(server.removals()).toEqual([botWrite(BOT_ID, items)]),
+    );
+  });
+
   it("says that a Telegram bot stays in Telegram, and takes it from the bot", async () => {
     const server = createRulesServer(TELEGRAM_IN_USE);
     server.channels = [
@@ -692,6 +728,40 @@ describe("<ArchiveBotDialog /> the words of each removed item", () => {
     mountDialog(server, []);
     await screen.findByText("@release_helper_bot");
     expect(removedRows("Channels")).toEqual(["Telegram@release_helper_bot"]);
+  });
+
+  it.each([
+    {
+      read: "each of its names once",
+      gitlab: onGitlab(
+        gitlabBot({
+          names: [
+            GITLAB_NAME,
+            { ...GITLAB_NAME, scopeId: "8", scopeLabel: "acme-labs" },
+            { ...GITLAB_NAME, scopeId: "9", username: "reviewer-ops" },
+          ],
+        }),
+      ),
+      row: "GitLab@reviewer-acme@reviewer-ops",
+    },
+    {
+      read: "the server's name where they can't be read",
+      gitlab: null,
+      row: "GitLabRelease bot",
+    },
+  ])("shows GitLab by $read", async ({ gitlab, row }) => {
+    const server = createRulesServer([
+      {
+        botChatId: BOT_ID,
+        provider: "gitlab",
+        bindingId: null,
+        name: "Release bot",
+        kind: "channel",
+      },
+    ]);
+    server.gitlab = gitlab;
+    mountDialog(server, []);
+    await waitFor(() => expect(removedRows("Channels")).toEqual([row]));
   });
 });
 

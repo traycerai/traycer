@@ -319,6 +319,7 @@ function host(): MobileRunnerHost {
     hostPageView: null,
     webhookLinks: null,
     connectorAppLinks: null,
+    connectorLinks: null,
   });
 }
 

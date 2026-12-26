@@ -9,6 +9,7 @@ import { Plus, Search } from "lucide-react";
 import {
   CONNECTOR_CATEGORIES,
   CONNECTOR_LIST_COPY as COPY,
+  peopleToAsk,
 } from "@traycer/protocol/environment/connector-list";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,8 +18,10 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useConfigurationCanChangeNames } from "@/hooks/environment/team/can-change-names";
 import { cn } from "@/lib/utils";
 import { nearestScrollingAncestor } from "@/components/settings/use-settings-anchor-reveal";
+import { useIsTeamViewer } from "./configuration-source";
 import type { ListPart } from "./connector-list-parts";
 import { useConnectorFocus } from "./use-connector-focus";
 
@@ -66,7 +69,10 @@ export function ConnectorListControls(props: {
   );
 }
 
-/** Speaks a connector's name and standing whenever its standing changes. */
+/**
+ * Speaks a connector's name and standing whenever its standing changes, and
+ * keeps no words that the list doesn't show any more.
+ */
 function ConnectorAnnouncements(props: {
   readonly section: RefObject<HTMLElement | null>;
 }): ReactNode {
@@ -76,27 +82,33 @@ function ConnectorAnnouncements(props: {
     const root = section.current;
     if (root === null) return;
     const heard = new Map<string, string>();
-    const listen = (): string[] => {
+    let spoken: readonly string[] = [];
+    const listen = () => {
       const seen = new Set<string>();
-      const news = [
-        ...root.querySelectorAll<HTMLElement>("[data-connector-status]"),
-      ].flatMap((line) => {
+      const shown = new Set<string>();
+      const news: string[] = [];
+      for (const line of root.querySelectorAll<HTMLElement>(
+        "[data-connector-status]",
+      )) {
         const connector =
           line.closest<HTMLElement>("[data-connector]")?.dataset.connector ??
           "";
         seen.add(connector);
         const text = `${line.dataset.connectorStatus ?? ""}: ${line.textContent}`;
-        if (heard.get(connector) === text) return [];
+        shown.add(text);
+        if (heard.get(connector) === text) continue;
         heard.set(connector, text);
-        return [text];
-      });
+        news.push(text);
+      }
       for (const key of heard.keys()) if (!seen.has(key)) heard.delete(key);
-      return news;
+      return { shown, news };
     };
     listen();
     const changes = new MutationObserver(() => {
-      const news = listen();
-      if (news.length > 0) setSaid(news.join(". "));
+      const { shown, news } = listen();
+      if (news.length === 0 && spoken.every((text) => shown.has(text))) return;
+      spoken = news;
+      setSaid(news.join(". "));
     });
     changes.observe(root, {
       childList: true,
@@ -274,6 +286,15 @@ export function YourConnectors(props: {
   );
 }
 
+/** Tells a Viewer, who can't connect the tiles, whom to ask. */
+function AskToAdd(): ReactNode {
+  return (
+    <p className="text-ui-sm font-semibold">
+      {COPY.askToAdd(peopleToAsk(useConfigurationCanChangeNames()))}
+    </p>
+  );
+}
+
 export function ConnectorsToAdd(props: {
   /** Null where the switch says it. */
   readonly count: number | null;
@@ -283,8 +304,10 @@ export function ConnectorsToAdd(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { count, category, onCategory } = props;
+  const ask = useIsTeamViewer() ? <AskToAdd /> : null;
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
+      {count === null ? ask : null}
       <div className="flex min-h-7 flex-wrap items-center gap-x-3.5 gap-y-2">
         {count === null ? null : <ListHeading title={COPY.add} count={count} />}
         {onCategory === null ? null : (
@@ -313,6 +336,7 @@ export function ConnectorsToAdd(props: {
           </div>
         )}
       </div>
+      {count === null ? null : ask}
       <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,210px),1fr))] gap-2 @max-[560px]:grid-cols-2 @max-[560px]:gap-1.75 @max-[300px]:grid-cols-1">
         {props.children}
       </ul>

@@ -277,6 +277,7 @@ const runner = new PersonalConnectorRunner({
     displayName: "This computer",
     availability: "available",
   },
+  environments: [],
   onRequest: (request) => {
     if (!holdListRead || !request.url.endsWith("/connector-services"))
       return world.respond(request);

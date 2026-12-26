@@ -253,6 +253,17 @@ describe("trigger quiet line from the computer's own block", () => {
       expectedLine: "Sentry › Sentry triage",
     },
     {
+      name: "card of the worker that gets PagerDuty's incidents",
+      connectorLine: {
+        kind: "receiver",
+        provider: "pagerduty",
+        receiver: { chatId: "worker-1", name: "PagerDuty triage" },
+        gets: "all",
+      },
+      replyText: "I’ve given PagerDuty to one of my workers.",
+      expectedLine: "PagerDuty triage",
+    },
+    {
       name: "watching line",
       connectorLine: WATCHING_LINE,
       replyText: "I am watching all projects for new issues.",

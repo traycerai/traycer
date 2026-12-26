@@ -29,6 +29,7 @@ import {
   ENABLED_SLACK,
   ENABLED_TELEGRAM,
   NOT_CONNECTED_SLACK,
+  UNCONNECTED_GITHUB,
   binding,
   buttonOf,
   createServer,
@@ -38,6 +39,7 @@ import {
   telegramConnected,
   telegramRead,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { GITLAB_EVENTS } from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import {
   openBotSettings,
   useBotSettingsDialogStore,
@@ -208,6 +210,36 @@ describe("the bot settings dialog's Channels section", () => {
     expect(opsOf(server, "channels.update")).toEqual([]);
     expect(opsOf(server, "bindings.update")).toEqual([]);
   });
+
+  // Connectors says who can connect the service.
+  it.each([
+    { name: "Slack", catalogueId: "slack" },
+    { name: "GitLab", catalogueId: "gitlab" },
+  ])(
+    "opens Connectors on $name for an owner who may not change connectors",
+    async ({ name, catalogueId }) => {
+      connectorVisit.calls.length = 0;
+      const server = createServer({
+        channels: [NOT_CONNECTED_SLACK],
+        descriptors: [GITLAB_EVENTS],
+        gitlab: { connection: null, bot: null },
+        mayChange: false,
+        canEditMentions: false,
+      });
+      openDialog(server, OWNER_ID, false);
+      const add = await screen.findByRole("button", { name: `Add to ${name}` });
+      await waitFor(() => expect(add).toHaveProperty("disabled", false));
+
+      await userEvent.setup().click(add);
+
+      expect(
+        await screen.findByTestId("connector-settings-visit"),
+      ).toBeTruthy();
+      expect(connectorVisit.calls.at(-1)?.intent).toMatchObject({
+        catalogueId,
+      });
+    },
+  );
 
   it("keeps a Profile draft while switching tabs, and Cancel puts it back with no writes", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
@@ -935,6 +967,46 @@ describe("the bot settings dialog's Channels section", () => {
         },
       },
     ]);
+  });
+
+  it("puts a narrowed repository back when GitHub refuses it", async () => {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      descriptors: [
+        {
+          ...UNCONNECTED_GITHUB,
+          installs: [{ installKey: "G1", accountDisplayName: "acme-org" }],
+        },
+      ],
+      mentions: [{ provider: "github", state: "everywhere", scopes: [] }],
+      optionsByScopeKind: {
+        repo: [{ key: "repo:acme/two", label: "acme/two" }],
+      },
+      mentionsUpdateFailure: { kind: "not_found" },
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    const openGithub = async () => {
+      await user.click(
+        await within(dialog).findByRole("button", { name: "GitHub" }),
+      );
+      return screen.findByRole("dialog", { name: "GitHub" });
+    };
+    const menu = await openGithub();
+    await user.click(
+      await within(menu).findByRole("button", { name: "acme/two" }),
+    );
+    await screen.findByText("Couldn't save Channels.");
+    await writesSettled();
+    expect(opsOf(server, "mentions.update")).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    const reopened = await openGithub();
+    expect(
+      within(reopened)
+        .getByRole("button", { name: "acme/two" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
   });
 
   it("puts a rule back and says which field when a channel write fails", async () => {

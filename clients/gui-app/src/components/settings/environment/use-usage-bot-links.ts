@@ -1,4 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import {
   botWindowUp,
@@ -7,6 +8,12 @@ import {
   type BotSettingsTarget,
   type TriggersOpening,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  openChatInTaskAt,
+  openTaskForChat,
+} from "@/components/task-bots/task-panel/open-chat-in-task";
+import { openBotWithDraft } from "@/components/task-bots/task-panel/task-panel-open";
+import { taskChatRowOf } from "@/components/task-bots/task-panel/task-bots-model";
 import { closeSystemOverlay } from "@/lib/settings-navigation";
 import { activateTabIntent, openEpicTabIntent } from "@/lib/tab-navigation";
 import { returnToConnector } from "./use-connector-focus";
@@ -25,6 +32,14 @@ interface UsageBotLinks {
   ) => void;
   /** Opens one of a task's chats. */
   readonly openChat: (taskId: string, chatId: string) => void;
+  /** Opens a chat at one event the connector sent it. */
+  readonly openDelivery: (
+    taskId: string,
+    chatId: string,
+    deliveryId: string,
+  ) => void;
+  /** Opens a bot's chat with `text` in its message box, for the person to send. */
+  readonly draft: (bot: ConnectorBotKey, text: string) => void;
 }
 
 /** The ways from a connector's page to the bots that use it. */
@@ -58,6 +73,26 @@ export function useUsageBotLinks(): UsageBotLinks {
           },
         }),
         undefined,
+      );
+    },
+    openDelivery: (taskId, chatId, deliveryId) => {
+      closeSystemOverlay();
+      openChatInTaskAt(
+        navigate,
+        { taskId, chatId },
+        // The bot's computer stores the event under its delivery's id.
+        { kind: "message", messageId: deliveryId },
+      );
+    },
+    draft: ({ taskId, botChatId }, text) => {
+      closeSystemOverlay();
+      openTaskForChat(navigate, { taskId, chatId: botChatId }, (handle, chat) =>
+        openBotWithDraft(
+          taskId,
+          taskChatRowOf(chat, handle.store.getState().chatRecordStarters),
+          handle.hostId,
+          text,
+        ),
       );
     },
   };

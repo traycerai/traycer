@@ -83,6 +83,7 @@ const TRIP: ReturnView = {
   workspace: null,
   approvedPlace: null,
   asksForEvents: false,
+  bots: [],
   teamsApproval: "full",
 };
 

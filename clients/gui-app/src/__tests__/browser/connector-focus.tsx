@@ -217,6 +217,7 @@ function settleWrite(answer: EnvironmentTransportAnswer): void {
 const queryClient = createPageQueryClient();
 const runner = new ConnectorPageRunner({
   localHost: null,
+  environments: [],
   onRequest,
   answerBots: (request) =>
     Promise.resolve(

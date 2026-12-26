@@ -73,6 +73,8 @@ interface SavedConversationProps {
   readonly kind: ChatTitleKind;
   readonly messages: ReadonlyArray<Message>;
   readonly hidden: HiddenChat | null;
+  /** The bot's workers in the task, by id. */
+  readonly workers?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -198,7 +200,10 @@ function Conversation(props: SavedConversationProps): ReactNode {
   );
 }
 
-function openSession(botName: string): OpenedStoreForTest {
+function openSession({
+  botName,
+  workers = {},
+}: SavedConversationProps): OpenedStoreForTest {
   const session = openFixtureSession({
     epicId: EPIC_ID,
     userId: null,
@@ -207,8 +212,19 @@ function openSession(botName: string): OpenedStoreForTest {
   handleHostIds.set(session, HOST_ID);
   session.store.setState({
     chats: {
-      allIds: [CHAT_ID],
+      allIds: [CHAT_ID, ...Object.keys(workers)],
       byId: {
+        ...Object.fromEntries(
+          Object.entries(workers).map(([id, title]) => [
+            id,
+            chatProjection(id, {
+              title,
+              hostId: HOST_ID,
+              userId: SAVED_CONVERSATION_VIEWER_ID,
+              parentId: CHAT_ID,
+            }),
+          ]),
+        ),
         [CHAT_ID]: chatProjection(CHAT_ID, {
           title: botName,
           hostId: HOST_ID,
@@ -229,7 +245,7 @@ function openSession(botName: string): OpenedStoreForTest {
  * theme.
  */
 export function SavedConversation(props: SavedConversationProps): ReactNode {
-  const [session] = useState(() => openSession(props.botName));
+  const [session] = useState(() => openSession(props));
   return (
     <FixtureProviders
       queryClient={queryClient}

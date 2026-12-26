@@ -31,7 +31,14 @@ import {
 } from "@/components/task-bots/bot-settings-leave";
 import { WindowKeptContext } from "@/components/task-bots/window-kept";
 import { useChatSharingValue } from "@/components/epic-canvas/sidebar/chat-row-actions";
-import { isProjectOff } from "./bot-channels/mention-model";
+import {
+  gitlabStartScope,
+  isGitlabPlaceOff,
+} from "./bot-channels/gitlab/gitlab-channel-model";
+import {
+  useGitlabChannel,
+  type GitlabChannel,
+} from "./bot-channels/gitlab/use-gitlab-channel";
 import {
   useBotMentions,
   type BotMentionsForm,
@@ -728,10 +735,11 @@ function useEditorVisit(props: BotSettingsFormProps) {
   return { visit, connect, sheet: visit?.sheet ?? props.sheet };
 }
 
-/** The bot's chat services that hold more than their tab draws. */
+/** The bot's services that hold more than their tab draws. */
 interface ServiceRows {
   readonly slack: SlackRow;
   readonly discord: DiscordRows;
+  readonly gitlab: GitlabChannel;
 }
 
 /**
@@ -747,9 +755,15 @@ function ConnectorsKept(props: {
   /** Closes the window, once what it holds unsaved is settled. */
   readonly onLeave: () => void;
   readonly onRename: () => void;
+  /** A write of this window is under way, so nothing else may start. */
+  readonly busy: boolean;
+  readonly connect: (
+    provider: ConnectorProviderId,
+    success: () => void,
+  ) => void;
   readonly children: (rows: ServiceRows) => ReactNode;
 }): ReactNode {
-  const { channels, triggers } = props.connectors;
+  const { channels, triggers, mentions, sandboxRemoved } = props.connectors;
   const slack = useSlackRow({
     bot: channels.bot,
     botName: props.name,
@@ -765,10 +779,18 @@ function ConnectorsKept(props: {
     canEdit: channels.canEdit,
   });
   useTriggersOpening(props.triggersOn, triggers, props.onLeave);
+  const gitlab = useGitlabChannel({
+    bot: channels.bot,
+    hostId: props.hostId,
+    writable: channels.editsBot && !props.busy,
+    mayChange: channels.canEdit && mentions.canEdit,
+    sandboxRemoved,
+    openConnectors: (connected) => props.connect("gitlab", connected),
+  });
   const [owner] = useState(() => ({}));
   return (
     <WindowKeptContext value={owner}>
-      {props.children({ slack, discord })}
+      {props.children({ slack, discord, gitlab })}
     </WindowKeptContext>
   );
 }
@@ -793,7 +815,8 @@ function ConnectorSections(props: {
 }): ReactNode {
   const { channels, triggers, webhooks, sandboxRemoved } = props.connectors;
   const { visit, connect, rows } = props;
-  const visitAllowed = channels.canEdit || triggers.canEdit;
+  // Connectors says who can connect a service to somebody who can't.
+  const visitAllowed = channels.editsBot;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);
@@ -801,8 +824,10 @@ function ConnectorSections(props: {
     <>
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
+          hostId={props.hostId}
           slack={rows.slack}
           discord={rows.discord}
+          gitlab={rows.gitlab}
           mentions={props.connectors.mentions}
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
@@ -835,12 +860,14 @@ function ConnectorSections(props: {
             noRight={!props.connectors.mentions.canEdit}
             rightUnread={props.connectors.mentions.canEditUnread}
             shown={props.tab === "triggers"}
-            projectOff={(binding) =>
-              props.connectors.mentions.services.some(
-                (service) =>
-                  service.provider === binding.provider &&
-                  isProjectOff(service, binding),
-              )
+            projectOff={({ provider, scopeKey }) =>
+              provider === "gitlab" &&
+              isGitlabPlaceOff(rows.gitlab.answer?.connection ?? null, scopeKey)
+            }
+            startScope={(provider) =>
+              provider === "gitlab"
+                ? gitlabStartScope(rows.gitlab.answer?.bot ?? null)
+                : null
             }
             onConnectors={(provider) =>
               connect(provider, () =>
@@ -2022,6 +2049,8 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               nameWanted.current = true;
               showTab("profile");
             }}
+            busy={busy}
+            connect={connect}
           >
             {surface}
           </ConnectorsKept>

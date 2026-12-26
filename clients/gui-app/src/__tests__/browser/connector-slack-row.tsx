@@ -8,7 +8,6 @@ import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
-import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
@@ -173,33 +172,7 @@ function answerEnvironment(
   return world.respond(request);
 }
 
-/** The page's runner, for a person whose team is called "Acme Team". */
-class SlackRowRunner extends ConnectorPageRunner {
-  override listEnvironments(
-    _token: string,
-  ): Promise<EnvironmentDirectoryResult> {
-    return Promise.resolve({
-      kind: "ok",
-      list: {
-        environments: [
-          {
-            environmentId: ENVIRONMENT_ID,
-            ownerKind: "organization",
-            ownerId: "team-a",
-            roomId: "room-a",
-            label: "Acme Team",
-            effectiveRole: ROLE,
-            kind: "team",
-            hostCount: 1,
-            providerHandle: "handle-a",
-          },
-        ],
-      },
-    });
-  }
-}
-
-const runner = new SlackRowRunner({
+const runner = new ConnectorPageRunner({
   localHost: {
     hostId: HOST_ID,
     websocketUrl: "ws://127.0.0.1:9/connector-slack-row",
@@ -209,6 +182,20 @@ const runner = new SlackRowRunner({
     displayName: "Sam's Mac",
     availability: "available",
   },
+  // The person's team is called "Acme Team".
+  environments: [
+    {
+      environmentId: ENVIRONMENT_ID,
+      ownerKind: "organization",
+      ownerId: "team-a",
+      roomId: "room-a",
+      label: "Acme Team",
+      effectiveRole: ROLE,
+      kind: "team",
+      hostCount: 1,
+      providerHandle: "handle-a",
+    },
+  ],
   onRequest: answerEnvironment,
   answerBots: (request) => {
     if (request.op === "usage.list")

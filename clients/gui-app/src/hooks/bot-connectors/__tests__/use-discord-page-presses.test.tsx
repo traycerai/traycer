@@ -68,6 +68,7 @@ const OPEN_TRIP: ReturnView = {
   workspace: null,
   approvedPlace: null,
   asksForEvents: false,
+  bots: [],
 };
 
 const SERVICES: ConnectorServicesResult = {

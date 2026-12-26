@@ -2,12 +2,14 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { mountFixturePage } from "./chat-tree-fixture-session";
 import { OutsideEventBot } from "./outside-event-bot";
+import { SENTRY_ISSUES } from "./outside-service";
 import { SavedConversation } from "./saved-conversation";
 import { savedToolCall, savedTurn } from "./saved-conversation-messages";
 
 /**
  * A bot that changed what it listens to, or who gets a service's events, and
- * then said so: `?scene=watching`, `?scene=handed-over`, `?scene=handed-back`.
+ * then said so: `?scene=watching`, `?scene=handed-over`, `?scene=handed-back`,
+ * and for PagerDuty `?scene=handed-incidents` and `?scene=handed-filtered`.
  * `?scene=ask` is a bot that may not set up a trigger by itself yet.
  */
 
@@ -41,6 +43,26 @@ const HANDED_BACK: Scene = {
   onReply: true,
 };
 
+const TO_PAGERDUTY_TRIAGE = {
+  kind: "receiver" as const,
+  provider: "pagerduty",
+  receiver: { chatId: "worker-1", name: "PagerDuty triage" },
+};
+const HANDED_INCIDENTS: Scene = {
+  line: { ...TO_PAGERDUTY_TRIAGE, gets: "all" },
+  message:
+    "PagerDuty is busy today, so I’ve given it to one of my workers. It will add a note on each incident and post in #oncall if it’s high, as you asked. I’ll tell you when something needs you.",
+  onReply: false,
+};
+const HANDED_FILTERED: Scene = {
+  line: {
+    ...TO_PAGERDUTY_TRIAGE,
+    gets: ["Checkout API, Payments API · Incident triggered · High urgency"],
+  },
+  message: "My worker PagerDuty triage gets the high ones now.",
+  onReply: false,
+};
+
 interface Scene {
   readonly line: ConnectorLine;
   readonly message: string;
@@ -50,6 +72,8 @@ interface Scene {
 
 function sceneNamed(name: string | null): Scene {
   if (name === "handed-over") return HANDED_OVER;
+  if (name === "handed-incidents") return HANDED_INCIDENTS;
+  if (name === "handed-filtered") return HANDED_FILTERED;
   return name === "handed-back" ? HANDED_BACK : WATCHING;
 }
 
@@ -105,12 +129,18 @@ const messages = [
   savedTurn("turn-1", BOT_NAME, asks ? ASKED : told(sceneNamed(scene))),
 ];
 mountFixturePage(() => (
-  <OutsideEventBot bindingId={TRIGGER_ID} paused={false} added={!asks}>
+  <OutsideEventBot
+    service={SENTRY_ISSUES}
+    bindingId={TRIGGER_ID}
+    paused={false}
+    added={!asks}
+  >
     <SavedConversation
       botName={BOT_NAME}
       kind="bot"
       messages={messages}
       hidden={null}
+      workers={{ "worker-1": "PagerDuty triage" }}
     />
   </OutsideEventBot>
 ));

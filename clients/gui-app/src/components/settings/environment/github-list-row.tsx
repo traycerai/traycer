@@ -243,6 +243,7 @@ function GithubSettledHead(
             usedBy={listed}
             catalogueId="github"
             canEdit={page.canEdit}
+            adding={null}
           />
         </ConnectorRowPanel>
       )}
@@ -394,6 +395,7 @@ function AccountActions(
         <CopyMessageButton
           look="row"
           message={message}
+          shown={false}
           label={LIST_COPY.copyMessage}
           describedBy={nameId}
         />
@@ -518,6 +520,7 @@ function HandAddedLine(props: {
               displayName={server.name}
               disconnects
               bots={null}
+              effect={null}
               pending={removing}
               returnFocusTo={opener}
               onOpenChange={() => setOpener(null)}
@@ -555,10 +558,11 @@ function GithubLine(props: {
       tabIndex={-1}
       className="min-w-0 border-t border-border/60 py-1.5 pr-3 outline-none"
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+      <div className="relative flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-connector-corner:-top-1.25 @max-[560px]:**:data-[connector-corner=menu]:not-only:top-[clamp(--spacing(-1.25),(--spacing(13)-100%)*99,50%-(--spacing(3.5)))] @max-[560px]:**:data-connector-corner:size-7 @max-[560px]:**:data-connector-corner:after:absolute @max-[560px]:**:data-connector-corner:after:-inset-1 @max-[560px]:**:data-connector-corner:focus-visible:ring-inset @max-[560px]:**:data-connector-corner:right-0">
         <span className="flex max-w-full min-w-0 grow flex-col">
           <span
             id={props.nameId ?? undefined}
+            data-connector-name=""
             className="text-ui-sm font-medium wrap-anywhere"
           >
             {name}
@@ -651,7 +655,12 @@ function DisconnectAccountQuestion(props: {
       description={
         // Bots already don't work with an account that is off.
         asking.account.status === "connected"
-          ? disconnectReach(personal, name, entry, bots?.length ?? null)
+          ? disconnectReach(
+              { personal, name },
+              entry,
+              "github",
+              bots?.length ?? null,
+            )
           : null
       }
       cascadeSummary={null}

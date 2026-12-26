@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { HostTrayCommandListener } from "@/components/layout/bridges/host-tray-command-listener";
 import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unresponsive-prompt";
+import { ConnectorLinkBridge } from "@/components/layout/bridges/connector-link-bridge";
 import { HostLifecycleAnalyticsBridge } from "@/components/layout/bridges/host-lifecycle-analytics-bridge";
 import { HostQuitDecisionBridge } from "@/components/layout/bridges/host-quit-decision-bridge";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
@@ -189,6 +190,7 @@ export function RootComponent() {
       <HostReadyGate>
         <OrganizationProvider>
           <FirstTaskImportBridge />
+          <ConnectorLinkBridge />
           <HostScopeReady scope="default-host">
             <PreventSleepController />
             <SoundtrackSignalsBridge />
