@@ -54,7 +54,11 @@ import {
   warmEpic,
   warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { MobileStripFormContext } from "@/components/layout/tabs/mobile-strip-form-context";
+import {
+  MobileSidebarRoomContext,
+  MobileStripFormContext,
+  type MobileSidebarRoom,
+} from "@/components/layout/tabs/mobile-strip-form-context";
 import { SheetJoinScope } from "@/components/layout/tabs/sheet-join";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
@@ -415,7 +419,11 @@ const motion = vi.hoisted((): { enabled: boolean } => ({ enabled: false }));
 vi.mock("@/lib/animation/use-motion-enabled", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/animation/use-motion-enabled")>();
-  return { ...actual, useMotionEnabled: () => motion.enabled };
+  return {
+    ...actual,
+    useMotionEnabled: () => motion.enabled,
+    useMotionPreference: () => motion.enabled,
+  };
 });
 
 /**
@@ -639,6 +647,7 @@ const NO_FLAGS = {
   unreadFailure: false,
   unreadDone: false,
   unreadCount: 0,
+  unreadWorthReading: false,
 };
 
 let queryClient: QueryClient;
@@ -653,6 +662,8 @@ interface StripOptions {
    * where the person collapsed a strip that fits, and then offers the toggle.
    */
   readonly phoneForm: "expanded" | "hidden" | null;
+  /** The sidebar's width and room, which the shell answers with its form. */
+  readonly phoneRoom: MobileSidebarRoom | null;
 }
 
 const LEFT_STRIP: StripOptions = {
@@ -660,12 +671,14 @@ const LEFT_STRIP: StripOptions = {
   ownsTitleBar: false,
   hydrated: true,
   phoneForm: null,
+  phoneRoom: null,
 };
 
 /** The phone shell's sidebar beside the content, which lists the task history. */
 const PHONE_EXPANDED_STRIP: StripOptions = {
   ...LEFT_STRIP,
   phoneForm: "expanded",
+  phoneRoom: { widthPx: 240, contentWidth: 868, tiles: 1 },
 };
 
 /** Test-only drawer form of the task list; production uses a separate phone drawer. */
@@ -724,6 +737,7 @@ vi.mock("@/hooks/home/use-history-query", async () => {
         isFetching: false,
         error: null,
         refetch: () => Promise.resolve(),
+        refetchOnScreen: () => Promise.resolve(),
         refetchTasks: () => Promise.resolve(),
         fetchNextPage: () => undefined,
         hasNextPage: false,
@@ -761,12 +775,14 @@ function buildRouter(
             >
               <SheetJoinScope>
                 <MobileStripFormContext.Provider value={strip.phoneForm}>
-                  <TaskListInDrawerContext.Provider value={drawer.value}>
-                    <SideTabStrip
-                      edge={strip.edge}
-                      ownsTitleBar={strip.ownsTitleBar}
-                    />
-                  </TaskListInDrawerContext.Provider>
+                  <MobileSidebarRoomContext value={strip.phoneRoom}>
+                    <TaskListInDrawerContext.Provider value={drawer.value}>
+                      <SideTabStrip
+                        edge={strip.edge}
+                        ownsTitleBar={strip.ownsTitleBar}
+                      />
+                    </TaskListInDrawerContext.Provider>
+                  </MobileSidebarRoomContext>
                 </MobileStripFormContext.Provider>
               </SheetJoinScope>
             </WindowsBridgeContext.Provider>
@@ -900,6 +916,7 @@ function resetStores(): void {
   useEpicDndStore.setState(useEpicDndStore.getInitialState(), true);
   useSideTabStripStore.setState({
     widthPx: 240,
+    mobileWidthPx: 240,
     collapsed: false,
     dragCollapsed: null,
     groupBy: "kind",
@@ -999,7 +1016,10 @@ interface RevealShim {
  * shimmed.
  */
 function installRevealGeometry(
-  memberBox: () => { readonly top: number; readonly bottom: number },
+  memberBox: (member: HTMLElement) => {
+    readonly top: number;
+    readonly bottom: number;
+  },
 ): RevealShim {
   const realRect = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
@@ -1023,9 +1043,11 @@ function installRevealGeometry(
     const holdsSelection =
       this.querySelector('[aria-selected="true"]') !== null ||
       this.getAttribute("aria-selected") === "true";
-    if (!holdsSelection) return new DOMRect(0, 0, 0, 0);
-    if (this.hasAttribute("data-strip-item-id") || isSection(this)) reads += 1;
-    const box = memberBox();
+    const isRow = this.hasAttribute("data-strip-item-id");
+    // A row keeps its box when another one takes the selection.
+    if (!holdsSelection && !isRow) return new DOMRect(0, 0, 0, 0);
+    if (holdsSelection && (isRow || isSection(this))) reads += 1;
+    const box = memberBox(this);
     if (isSection(this)) return new DOMRect(0, 0, 200, box.bottom + 200);
     if (!isScroller(this.parentElement) && !isSection(this.parentElement)) {
       return new DOMRect(0, 0, 0, 0);
@@ -1341,6 +1363,158 @@ describe("<SideTabStrip />", () => {
       });
       expect(screen.getByTestId("sidebar-task-history")).toBeTruthy();
     });
+
+    it.each<[string, StripOptions, string, ReadonlyArray<string>]>([
+      [
+        "docked",
+        {
+          ...PHONE_EXPANDED_STRIP,
+          phoneRoom: { widthPx: 300, contentWidth: 868, tiles: 1 },
+        },
+        "300px",
+        ["phone-strip-resize-handle"],
+      ],
+      [
+        "off screen",
+        {
+          ...PHONE_EXPANDED_STRIP,
+          phoneForm: "hidden",
+          phoneRoom: { widthPx: 300, contentWidth: 868, tiles: 1 },
+        },
+        "300px",
+        [],
+      ],
+      ["on a desktop", LEFT_STRIP, "240px", ["side-tab-strip-resize-handle"]],
+    ])(
+      "draws its width and its own resize handle: %s",
+      async (_where, options, width, handles) => {
+        const strip = await renderStrip("/elsewhere", options);
+
+        expect(strip.style.width).toBe(width);
+        expect(
+          within(strip)
+            .queryAllByRole("slider", { name: /resize/i })
+            .map((handle) => handle.dataset.testid),
+        ).toEqual(handles);
+      },
+    );
+
+    it.each([
+      { contentWidth: 868, widthPx: 240, nudged: 264 },
+      // One pane keeps 384 of 700, so the sidebar stops at 316.
+      { contentWidth: 700, widthPx: 300, nudged: 316 },
+    ])(
+      "widens from $widthPx to $nudged on ArrowRight in a $contentWidth shell",
+      async ({ contentWidth, widthPx, nudged }) => {
+        await renderStrip("/elsewhere", {
+          ...PHONE_EXPANDED_STRIP,
+          phoneRoom: { widthPx, contentWidth, tiles: 1 },
+        });
+
+        fireEvent.keyDown(
+          screen.getByRole("slider", { name: "Resize sidebar" }),
+          { key: "ArrowRight" },
+        );
+
+        expect(useSideTabStripStore.getState().mobileWidthPx).toBe(nudged);
+      },
+    );
+
+    it.each([
+      {
+        how: "is cancelled",
+        end: (_handle: HTMLElement): void => {
+          fireEvent.keyDown(window, { key: "Escape" });
+        },
+      },
+      {
+        how: "is released where it began",
+        end: (handle: HTMLElement): void => {
+          fireEvent(
+            handle,
+            pointerEvent("pointerup", {
+              pointerId: 3,
+              clientX: 316,
+              clientY: 10,
+              button: 0,
+            }),
+          );
+        },
+      },
+    ])(
+      "keeps the person's wider width when a press on the handle $how",
+      async ({ end }) => {
+        useSideTabStripStore.setState({ mobileWidthPx: 400 });
+        const strip = await renderStrip("/elsewhere", {
+          ...PHONE_EXPANDED_STRIP,
+          phoneRoom: { widthPx: 316, contentWidth: 700, tiles: 1 },
+        });
+        // The room has cut the person's width, so the strip measures the cut.
+        vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(
+          new DOMRect(0, 0, 316, 800),
+        );
+
+        const handle = screen.getByRole("slider", { name: "Resize sidebar" });
+        fireEvent(
+          handle,
+          pointerEvent("pointerdown", {
+            pointerId: 3,
+            clientX: 316,
+            clientY: 10,
+            button: 0,
+          }),
+        );
+        end(handle);
+
+        expect(useSideTabStripStore.getState().mobileWidthPx).toBe(400);
+      },
+    );
+
+    function phonePointer(
+      type: "pointerdown" | "pointermove" | "pointerup",
+      clientX: number,
+    ): Event {
+      return pointerEvent(type, {
+        pointerId: 3,
+        clientX,
+        clientY: 10,
+        button: 0,
+      });
+    }
+    /** A press on the docked sidebar's handle at 240px, with room to grow. */
+    async function pressPhoneHandle(): Promise<HTMLElement> {
+      const strip = await renderStrip("/elsewhere", {
+        ...PHONE_EXPANDED_STRIP,
+        phoneRoom: { widthPx: 240, contentWidth: 868, tiles: 1 },
+      });
+      vi.spyOn(strip, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 240, 800),
+      );
+      const handle = screen.getByRole("slider", { name: "Resize sidebar" });
+      fireEvent(handle, phonePointer("pointerdown", 240));
+      return handle;
+    }
+
+    it("stores the width of the release, not of the last move before it", async () => {
+      const handle = await pressPhoneHandle();
+
+      fireEvent(handle, phonePointer("pointermove", 250));
+      fireEvent(handle, phonePointer("pointerup", 260));
+
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(260);
+    });
+
+    it("keeps the width it began with when a drag past the column's room comes back to it", async () => {
+      const handle = await pressPhoneHandle();
+
+      // 868 leaves the column no room beside a 300px sidebar, so this frame
+      // stores its width for the column to make way.
+      fireEvent(handle, phonePointer("pointermove", 300));
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(300);
+      fireEvent(handle, phonePointer("pointerup", 240));
+
+      expect(useSideTabStripStore.getState().mobileWidthPx).toBe(240);
+    });
   });
 
   it("reserves skeleton rows before hydration while the top block and the foot stay live", async () => {
@@ -1554,7 +1728,7 @@ describe("<SideTabStrip />", () => {
     }
   });
 
-  it("scrolls a row that becomes active while clipped into view", async () => {
+  it("scrolls a row that becomes active while clipped into view once the page is laid out", async () => {
     const refs = openEpicTabs(["Alpha", "Beta"]);
     let selected = { top: 0, bottom: 32 };
     const geometry = installRevealGeometry(() => selected);
@@ -1574,6 +1748,12 @@ describe("<SideTabStrip />", () => {
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(beta) });
       });
+      // The commit that switches also builds the arriving tile: nothing is
+      // measured in it.
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(0);
+
+      act(() => DeliverableResizeObserver.deliver());
       expect(geometry.reads()).toBeGreaterThan(0);
       expect(geometry.scrolled()).toBe(100);
 
@@ -1608,6 +1788,7 @@ describe("<SideTabStrip />", () => {
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(beta) });
       });
+      act(() => DeliverableResizeObserver.deliver());
 
       expect(geometry.reads()).toBe(0);
       expect(geometry.scrolled()).toBe(0);
@@ -1618,14 +1799,62 @@ describe("<SideTabStrip />", () => {
     }
   });
 
+  it.each(["observer", "next activation"])(
+    "leaves a clipped row alone when a drag starts before the %s",
+    async (delivery) => {
+      const refs = openEpicTabs(["Alpha", "Beta"]);
+      const alpha = refs.at(0);
+      const beta = refs.at(1);
+      if (alpha === undefined || beta === undefined)
+        throw new Error("expected two tabs");
+      let selected = { top: 0, bottom: 32 };
+      const geometry = installRevealGeometry(() => selected);
+      DeliverableResizeObserver.instances.clear();
+      vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+      try {
+        await renderStrip("/elsewhere", LEFT_STRIP);
+        act(() => DeliverableResizeObserver.deliver());
+        selected = { top: 368, bottom: 400 };
+        act(() => {
+          useTabsStore.setState({ activeItemId: tabItemId(beta) });
+        });
+        act(() => {
+          useEpicDndStore.getState().headerTabDragStarted(
+            {
+              kind: HEADER_TAB_DND_TYPE,
+              stripItemId: tabItemId(alpha),
+              tabKind: "epic",
+              tabId: alpha.id,
+              index: 0,
+            },
+            null,
+            null,
+            null,
+          );
+        });
+        if (delivery === "next activation") {
+          act(() => {
+            useTabsStore.setState({ activeItemId: tabItemId(alpha) });
+          });
+        }
+        act(() => DeliverableResizeObserver.deliver());
+        expect(geometry.scrolled()).toBe(0);
+      } finally {
+        geometry.restore();
+        DeliverableResizeObserver.instances.clear();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("keeps the reveal position across two activations before observer delivery", async () => {
     const refs = openEpicTabs(["Alpha", "Beta"]);
     const alpha = refs.at(0);
     const beta = refs.at(1);
     if (alpha === undefined || beta === undefined)
       throw new Error("expected two tabs");
-    const geometry = installRevealGeometry(() =>
-      useTabsStore.getState().activeItemId === tabItemId(alpha)
+    const geometry = installRevealGeometry((row) =>
+      row.dataset.stripItemId === tabItemId(alpha)
         ? { top: 260, bottom: 292 }
         : { top: 292, bottom: 324 },
     );
@@ -1642,11 +1871,11 @@ describe("<SideTabStrip />", () => {
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(beta) });
       });
-      expect(geometry.scrolled()).toBe(24);
-
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(alpha) });
       });
+      act(() => DeliverableResizeObserver.deliver());
+      // Beta's reveal, then Alpha's from there: Alpha alone would stay at 0.
       expect(geometry.scrolled()).toBe(24);
     } finally {
       geometry.restore();

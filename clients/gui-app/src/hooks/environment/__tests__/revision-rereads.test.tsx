@@ -243,10 +243,22 @@ class Service {
     await this.gates.get(key)?.shift();
   }
 
-  async read(environmentId: string, list: ListName): Promise<Listed> {
+  /** A `signal` cancels the read, as it does a request on its way. */
+  async read(
+    environmentId: string,
+    list: ListName,
+    signal: AbortSignal | null,
+  ): Promise<Listed> {
     const environmentRevision = String(this.revision(environmentId));
     this.asked.push(`${environmentId}/${list}`);
-    await this.pass(`${environmentId}/${list}`);
+    const passed = this.pass(`${environmentId}/${list}`);
+    if (signal === null) {
+      await passed;
+    } else {
+      const aborted = Promise.withResolvers<never>();
+      signal.addEventListener("abort", () => aborted.reject(signal.reason));
+      await Promise.race([passed, aborted.promise]);
+    }
     if (list !== "secrets") return { environmentRevision };
     const listed: ListedSecrets = {
       environmentRevision,
@@ -507,7 +519,14 @@ function mountPage(harness: TeamPageHarness, props: PageProps): Page {
         queries: current.lists.map((list) =>
           queryOptions({
             queryKey: keyOf(environmentId, list, connectorViewer),
-            queryFn: () => service.read(environmentId, list),
+            // Of these the app cancels only the secrets list's request, and
+            // TanStack counts a read as cancellable once `signal` is touched.
+            queryFn: (context) =>
+              service.read(
+                environmentId,
+                list,
+                list === "secrets" ? context.signal : null,
+              ),
             staleTime: Infinity,
             gcTime: Infinity,
           }),
@@ -1495,7 +1514,7 @@ describe("a caller waiting on the secrets list while it is asked again", () => {
   function fetchSecrets(opened: Page): Promise<Listed> {
     return opened.queries.fetchQuery({
       queryKey: opened.key("secrets"),
-      queryFn: () => service.read(PERSONAL, "secrets"),
+      queryFn: () => service.read(PERSONAL, "secrets", null),
       staleTime: 0,
       gcTime: Infinity,
     });
@@ -1536,6 +1555,28 @@ describe("a caller waiting on the secrets list while it is asked again", () => {
     expect(opened.queries.getQueryState(opened.key("secrets"))).toMatchObject({
       isInvalidated: true,
     });
+  });
+
+  it("leaves the list old and marked when the page closes on its new read", async () => {
+    const opened = await openPage(page(PERSONAL, ["secrets"]));
+    service.changeElsewhere(PERSONAL);
+    service.hold(PERSONAL, "secrets");
+    await act(opened.poll);
+    const key = opened.key("secrets");
+    expect(opened.queries.getQueryState(key)?.fetchStatus).toBe("fetching");
+
+    await opened.show(page(PERSONAL, []));
+
+    expect(opened.queries.getQueryData(key)).toMatchObject({
+      environmentRevision: "10",
+    });
+    expect(opened.queries.getQueryState(key)).toMatchObject({
+      isInvalidated: true,
+    });
+    const mark = service.mark();
+    await opened.show(page(PERSONAL, ["secrets"]));
+    expect(service.since(mark, PERSONAL)).toEqual({ secrets: 1 });
+    expect(opened.shows("secrets")).toBe("11");
   });
 
   it("gets a first read's own answer, and the list is asked again after it", async () => {

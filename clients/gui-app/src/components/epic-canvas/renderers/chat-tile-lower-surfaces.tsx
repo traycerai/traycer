@@ -500,10 +500,13 @@ export interface ChatLowerComposerState {
     input: ChatComposerSubmitInput,
   ) => boolean | Promise<boolean>;
   readonly supplyFiles: ComposerFilesSupply;
-  /** `/btw` / `/side`: ask aside (`startSideChat`); see the composer's `onSideChat`. */
-  readonly onSideChat: (
-    input: ChatComposerSideChatInput,
-  ) => boolean | Promise<boolean>;
+  /**
+   * `/btw` / `/side`: ask aside (`startSideChat`); see the composer's
+   * `onSideChat`. `null` in the assistant task, which holds one chat.
+   */
+  readonly onSideChat:
+    | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
+    | null;
   readonly onClone: () => void;
   readonly onSettingsChange: ChatComposerProps["onSettingsChange"];
   readonly keptPicks?: ChatComposerProps["keptPicks"];
@@ -1552,7 +1555,7 @@ const ChatComposerRegion = memo(function ChatComposerRegion(props: {
  * actions under it when they apply), the pool's actions alone, or a viewer's
  * surface; `null` when the composer itself draws. A chat that takes no
  * person's message says why above the pool's actions, as it does where the
- * composer would be.
+ * composer would be, and so does a teammate's chat.
  */
 function composerStandIn(
   model: ComposerSurfaceModel,
@@ -1572,20 +1575,12 @@ function composerStandIn(
     );
   }
   if (showPoolActions) {
-    const explained = !model.access.messageInput && !model.access.isViewer;
+    const explanation = poolActionsExplanation(model, layout);
     return (
       <>
-        {explained ? (
-          <AgentChatNotice
-            topSpacing={layout.topSpacing}
-            turn={model.turn}
-            chat={noticeChatOf(model)}
-            workspace={null}
-            onRetryAccess={model.access.onRetryAccess}
-          />
-        ) : null}
+        {explanation}
         <ComposerSlotShell
-          topSpacing={explained ? "connected" : layout.topSpacing}
+          topSpacing={explanation === null ? layout.topSpacing : "connected"}
           bottomSpacing="normal"
         >
           <PoolChatActions model={model} />
@@ -1597,6 +1592,36 @@ function composerStandIn(
     return <ViewerComposerSurface model={model} layout={layout} />;
   }
   return null;
+}
+
+/**
+ * Why the chat takes no message, above the pool's actions; `null` for none.
+ * Clone needs a computer, so it comes back once one is connected.
+ */
+function poolActionsExplanation(
+  model: ComposerSurfaceModel,
+  layout: ComposerSurfaceLayout,
+): ReactNode {
+  if (model.access.isViewer) {
+    return model.access.readOnlyNotice === null ? null : (
+      <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
+        <ReadOnlyComposerNotice
+          notice={model.access.readOnlyNotice}
+          actions={null}
+        />
+      </ComposerSlotShell>
+    );
+  }
+  if (model.access.messageInput) return null;
+  return (
+    <AgentChatNotice
+      topSpacing={layout.topSpacing}
+      turn={model.turn}
+      chat={noticeChatOf(model)}
+      workspace={null}
+      onRetryAccess={model.access.onRetryAccess}
+    />
+  );
 }
 
 /**

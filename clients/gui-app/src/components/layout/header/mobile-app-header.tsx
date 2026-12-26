@@ -14,6 +14,11 @@ import { MobileEpicHeaderTitle } from "@/components/epic-canvas/mobile/epic-mobi
 import { MobileArtifactSyncControl } from "@/components/layout/header/mobile-artifact-sync-control";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useKeyboardFocusOwner } from "@/hooks/ui/use-keyboard-focus-layout";
+import {
+  HeaderCallControl,
+  HeaderlessCallRow,
+} from "@/components/layout/voice/header-call-control";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { useRegionShown, useStatusBarVisible } from "@/lib/layout-overrides";
@@ -40,7 +45,36 @@ import { useTaskCreatePending } from "@/stores/home/pending-task";
  * its height up; it stays mounted, so its chords stay registered.
  */
 export function MobileAppHeader(): ReactNode {
+  return (
+    <>
+      <MobileHeaderRow />
+      <MobileCallRow />
+    </>
+  );
+}
+
+/**
+ * A call whose message box is off screen, in a row of its own: under an upright
+ * phone's header, whose row keeps its title, and in the header's place while
+ * the keyboard has it give its height up.
+ */
+function MobileCallRow(): ReactNode {
+  const upright = useMobileStripForm() === null;
+  const headerHidden = useKeyboardFocusOwner() !== null;
+  if (headerHidden) return <HeaderlessCallRow />;
+  return upright ? <HeaderCallControl place="row" /> : null;
+}
+
+/** That call in the header's own row, on a screen wider than an upright phone's. */
+function HeaderRowCall(): ReactNode {
+  const upright = useMobileStripForm() === null;
+  const headerHidden = useKeyboardFocusOwner() !== null;
+  return upright || headerHidden ? null : <HeaderCallControl place="phone" />;
+}
+
+function MobileHeaderRow(): ReactNode {
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
+  const statusColumn = useStatusColumn();
   const stripForm = useMobileStripForm();
   // Resolved, not read from a cell: the presented surface's registered actions,
   // derived from the same tab layout the title comes from. See
@@ -116,16 +150,20 @@ export function MobileAppHeader(): ReactNode {
             </>
           ) : (
             <>
-              <Button
-                type="button"
-                variant="muted"
-                size="icon-touch"
-                aria-label="Open menu"
-                data-testid="mobile-nav-trigger"
-                onClick={() => setNavOpen(true)}
-              >
-                <PanelLeft className="size-4" />
-              </Button>
+              {/* The closed Duo's top left corner is hard to press, so there
+                  the edge swipe alone opens the menu. */}
+              {statusColumn ? null : (
+                <Button
+                  type="button"
+                  variant="muted"
+                  size="icon-touch"
+                  aria-label="Open menu"
+                  data-testid="mobile-nav-trigger"
+                  onClick={() => setNavOpen(true)}
+                >
+                  <PanelLeft className="size-4" />
+                </Button>
+              )}
               <MobileNotificationsButton />
             </>
           )}
@@ -138,6 +176,7 @@ export function MobileAppHeader(): ReactNode {
         frontTab={frontTab}
         inert={taskInert}
       />
+      <HeaderRowCall />
       {/* Right cluster: global status controls sit parallel to the leading trio,
           mirroring the desktop header's rate-limit + resource-monitor gating
           (navDisabled never applies here - MobileAppHeader only renders for the

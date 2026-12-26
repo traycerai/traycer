@@ -66,6 +66,7 @@ import {
 } from "@/lib/tab-navigation";
 import { cn } from "@/lib/utils";
 import { epicDisplayTitle } from "@/lib/display-title";
+import { useOnScreenHistoryRefresh } from "@/hooks/home/use-on-screen-history-refresh";
 import { useOptimisticActivityHistoryItems } from "@/hooks/home/use-optimistic-activity-history-items";
 import { useAmbientHistorySearchState } from "@/hooks/home/use-history-search-state";
 import {
@@ -81,6 +82,7 @@ import {
   type HistoryWorkspaceRef,
 } from "@/components/home/data/home-page.data";
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
+import { useOnScreen } from "@/hooks/ui/use-on-screen";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -252,10 +254,15 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
   const now = useSampledNow();
   const { search, update: updateSearch } = useAmbientHistorySearchState();
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const history = useHistoryQuery({
+    search,
+    nowMs: null,
+    filterOptions: filtersOpen,
+  });
   const {
     data,
     isPending,
-    isFetching,
+    isSearching,
     error,
     sort,
     createdSortAvailable,
@@ -268,12 +275,13 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
     currentUserId,
     activityRefreshScope,
     hostId,
-  } = useHistoryQuery({
-    search,
-    nowMs: null,
-    filterOptions: filtersOpen,
-  });
+  } = history;
+  const onScreen = useOnScreen() && props.shown;
+  useOnScreenHistoryRefresh({ onScreen, ticks: true, history });
   const narrowed = hasActiveHistoryFilters(search);
+  // Activity reorders the default list alone: a narrowed or re-sorted one
+  // keeps the order the person asked for.
+  const activityOrdered = !narrowed && sort === "recent";
   const searching = search.query.trim().length > 0;
   // Memoized so the id list below only changes when the page does, not on
   // every render's fresh empty array.
@@ -282,9 +290,8 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
     items: pageItems,
     userId: currentUserId,
     hostId,
-    // Activity reorders the default list alone: a narrowed or re-sorted one
-    // keeps the order the person asked for.
-    enabled: !narrowed && sort === "recent",
+    enabled: activityOrdered,
+    refreshEnabled: activityOrdered && onScreen,
     refreshScope: activityRefreshScope,
     refetch: refetchTasks,
   });
@@ -417,7 +424,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
           }}
           onKeyDown={ignoreKey}
           clearOnEscape={false}
-          isFetching={searching ? isFetching : false}
+          isSearching={isSearching}
           focusOnMount={false}
         />
         <EpicsSortMenu

@@ -33,39 +33,6 @@ const desktopBundles = [
   },
 ];
 
-const zodLanguage = /[\\/]zod[\\/](?:.*[\\/])?locales[\\/]([^\\/]+)\.[cm]?js$/;
-
-/**
- * Leaves zod's error texts in English only. zod reaches its list of about
- * fifty languages through namespace exports, which esbuild keeps whole and
- * runs at start, and no desktop code selects a language.
- */
-const zodInEnglish = {
-  name: "zod-in-english",
-  setup(build) {
-    build.onLoad(
-      { filter: /[\\/]zod[\\/]v4[\\/]locales[\\/]index\.js$/ },
-      (args) => ({
-        contents: 'export { default as en } from "./en.js";\n',
-        loader: "js",
-        resolveDir: path.dirname(args.path),
-      }),
-    );
-  },
-};
-
-/** Refuses a bundle that still holds one of zod's other languages. */
-function assertZodInEnglish(metafile, file) {
-  const others = Object.keys(metafile.inputs).filter((input) => {
-    const language = zodLanguage.exec(input)?.[1];
-    return language !== undefined && !["en", "index"].includes(language);
-  });
-  if (others.length === 0) return;
-  throw new Error(
-    `${file} holds ${others.length} of zod's languages besides English, such as ${others[0]}; the file \`zodInEnglish\` replaces has moved.`,
-  );
-}
-
 /**
  * The esbuild options shared by the main-process and preload bundles.
  *
@@ -109,11 +76,11 @@ const bundleOptions = {
   charset: "ascii",
   minifyWhitespace: true,
   // No `keepNames`, and no bytecode step after this: main sends the source of
-  // `isOnFrameContent` into web pages, which have none of esbuild's helpers.
+  // `guest-frames.ts` functions into web pages, which have none of esbuild's
+  // helpers.
   // Sentry's proxy module emits this warning for entry points with no
   // default export. The proxy is never imported for its default.
   logOverride: { "import-is-undefined": "silent" },
-  metafile: true,
   define: {
     "process.env.VITE_TRAYCER_DESKTOP_UPDATE_REPO": JSON.stringify(
       process.env.VITE_TRAYCER_DESKTOP_UPDATE_REPO ?? "",
@@ -148,22 +115,16 @@ function assertAsciiBundle(file) {
   );
 }
 
-/**
- * Builds one bundle with the shared options, refuses it unless ASCII and
- * without zod's other languages, and answers esbuild's account of what is in
- * it.
- */
+/** Builds one bundle with the shared options, then refuses it unless ASCII. */
 async function buildDesktopBundle({ entry, outfile, plugins }) {
-  const { metafile } = await esbuild.build({
+  await esbuild.build({
     ...bundleOptions,
     entryPoints: [entry],
     outfile,
     absWorkingDir: workspaceRoot,
-    plugins: [zodInEnglish, ...plugins],
+    plugins,
   });
   assertAsciiBundle(outfile);
-  assertZodInEnglish(metafile, outfile);
-  return metafile;
 }
 
 module.exports = { desktopBundles, buildDesktopBundle };

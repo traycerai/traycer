@@ -8,7 +8,7 @@
  * `held-body-journal-suite.ts`.
  */
 import "@/lib/registries/__tests__/epic-session-focus-at-switch-test-support";
-import { act, waitFor } from "@testing-library/react";
+import { act, renderHook, screen, waitFor } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { nextFakeWebLocksClient } from "@/lib/persist/test-support/fake-web-locks";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
@@ -33,6 +33,7 @@ import {
   nextName,
   suite,
 } from "@/lib/registries/test-support/held-body-journal-suite";
+import type { FocusRig } from "@/lib/registries/test-support/epic-session-focus-at-switch-rig";
 import type { RecordingBodyEditorHandoff } from "@/lib/registries/test-support/recording-body-editor-handoff";
 import { SESSION_RECORDS_WAIT_MS } from "@/stores/epics/open-epic/runtime/session-records";
 
@@ -40,9 +41,8 @@ installHeldBodyJournalSuiteHooks();
 
 /** What is left of the minute once the page has opened. */
 const REST_OF_WAIT_MS = SESSION_RECORDS_WAIT_MS - RESTORE_HOLD_MS;
-/** The page's one line with the words, and with the deletion made or not. */
+/** The page's one line with the words and deletion applied. */
 const EXACT = ["published vn2b"];
-const WITHOUT_DELETION = [...line(), "published vn2b"];
 
 interface SlowServer {
   readonly options: WorldOptions;
@@ -178,15 +178,15 @@ it("saves what the person types meanwhile, and keeps it when the edits come", as
   expect(world.occurrences(pool, "words")).toBe(0);
 }, 20_000);
 
-it("places the words a minute after the question without an answer, and repeats no deletion", async () => {
+it("places the words and deletion in an unchanged line a minute after the question without an answer", async () => {
   const server = await closeWithEdits();
   const world = await openWithoutAnswer(server, {});
 
   server.timeouts.fire(REST_OF_WAIT_MS);
 
-  await shows(world, WITHOUT_DELETION);
+  await shows(world, EXACT);
   await world.rig.poolAnswersUntilSettled();
-  expect(world.rig.snapshot().pool).toEqual(WITHOUT_DELETION);
+  expect(world.rig.snapshot().pool).toEqual(EXACT);
 }, 20_000);
 
 it("asks again while others change the document, and after the minute repeats no deletion", async () => {
@@ -240,7 +240,7 @@ it("does not start the minute again after a lost connection", async () => {
   vi.spyOn(performance, "now").mockReturnValue(1_000 + REST_OF_WAIT_MS);
   await world.rig.sameServerComesBack();
 
-  await shows(world, WITHOUT_DELETION);
+  await shows(world, EXACT);
 }, 20_000);
 
 /** The answer comes while the person is composing a character. */
@@ -348,8 +348,8 @@ it("keeps the page open while the device hangs with its note, and then places th
   expect(world.occurrences(pool, MORE)).toBe(1);
 }, 20_000);
 
-it("leaves the caret where the person has it", async () => {
-  const server = await closeWithEdits();
+/** The app starts again with the document's real tile on screen. */
+async function openTile(options: WorldOptions): Promise<FocusRig> {
   nextFakeWebLocksClient();
   vi.resetModules();
   const { prepareHeldBodyReleaseWorld } =
@@ -357,13 +357,20 @@ it("leaves the caret where the person has it", async () => {
   const { openFocusRig } =
     await import("@/lib/registries/test-support/epic-session-focus-at-switch-rig");
   onTestFinished(prepareHeldBodyReleaseWorld());
-  const opening = openFocusRig({
-    ...server.options,
+  return openFocusRig({
+    ...options,
     paragraphs: line(),
     minors: MINORS,
     staysOnComputer: false,
   });
-  await waitFor(() => expect(server.open()).toBeGreaterThan(0));
+}
+
+it("leaves the caret where the person has it", async () => {
+  const server = await closeWithEdits();
+  const opening = openTile(server.options);
+  await waitFor(() => expect(server.open()).toBeGreaterThan(0), {
+    timeout: 5_000,
+  });
   server.timeouts.fire(RESTORE_HOLD_MS);
   const page = await opening;
   await waitFor(() => expect(page.text()).toEqual(line()));
@@ -429,4 +436,62 @@ it("opens the page after five seconds when the answer took three and the device 
 
   expect(distrust).toHaveBeenCalled();
   await shows(await opening, EXACT);
+}, 20_000);
+
+/** What a mounted page is told about its kept edits, from now on. */
+function watchWaiting(world: World, artifactId: string): readonly boolean[] {
+  const told: boolean[] = [];
+  renderHook(() => {
+    told.push(world.registry.useHasWaitingHeldEdits(world.epicId, artifactId));
+  });
+  return told;
+}
+
+it("says that the page's edits wait until they are placed, and says it of no other page", async () => {
+  const server = await closeWithEdits();
+  const world = await openWithoutAnswer(server, {});
+  const page = watchWaiting(world, world.artifactId);
+  const other = watchWaiting(world, "another-page");
+  expect(page).toEqual([true]);
+
+  await server.answer();
+  await shows(world, EXACT);
+
+  await waitFor(() => expect(page.at(-1)).toBe(false));
+  expect(other).not.toContain(true);
+}, 20_000);
+
+it("says of no page that its edits wait when the device kept none", async () => {
+  const world = await startWorld({ name: nextName(), userId: FIRST_ACCOUNT });
+  const page = watchWaiting(world, world.artifactId);
+
+  await world.rig.type(world.edits.append(0, WORDS));
+  await waitFor(async () => expect(await journalKeys()).not.toEqual([]));
+  await world.rig.poolAnswersUntilSettled();
+
+  expect(page).not.toContain(true);
+}, 20_000);
+
+const UNSAVED = "Your latest changes aren't saved yet.";
+
+it("tells the person that the edits aren't saved while they wait, until the server has them", async () => {
+  const server = await closeWithEdits();
+  const opening = openTile(server.options);
+  await waitFor(() => expect(server.open()).toBeGreaterThan(0), {
+    timeout: 5_000,
+  });
+  server.timeouts.fire(RESTORE_HOLD_MS);
+  const page = await opening;
+  await waitFor(() => expect(page.text()).toEqual(line()));
+  await screen.findByText(UNSAVED, undefined, { timeout: 5_000 });
+
+  await server.answer();
+  await waitFor(() => expect(page.text()).toEqual(EXACT));
+  await page.servers.poolAnswersUntilSettled();
+
+  await waitFor(() => expect(screen.queryByText(UNSAVED)).toBeNull());
+  expect(page.servers.snapshot()).toMatchObject({
+    pool: EXACT,
+    unsynced: false,
+  });
 }, 20_000);

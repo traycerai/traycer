@@ -59,7 +59,7 @@ interface RecoveryHarness {
 }
 
 async function harness(
-  outcomes: readonly HostTokenMintOutcome[],
+  outcomes: ReadonlyArray<HostTokenMintOutcome | Promise<HostTokenMintOutcome>>,
   signInRecovery: StreamAuthRevalidator | null,
 ): Promise<RecoveryHarness> {
   const queued = [...outcomes];
@@ -142,6 +142,33 @@ describe("host-token refusal recovery", () => {
     expect(test.tokens.current(USER_ID, HOST_ID)?.token).toBe("fresh-token");
     expect(test.states).toEqual([]);
     expect(test.signInCalls).toEqual([]);
+  });
+
+  it("raises nothing when a mint fails after another ask has stored a pass", async () => {
+    let answer: (outcome: HostTokenMintOutcome) => void = () => undefined;
+    const test = await harness(
+      [
+        new Promise<HostTokenMintOutcome>((resolve) => {
+          answer = resolve;
+        }),
+      ],
+      null,
+    );
+
+    const recovering = test.recover.revalidateForReconnect();
+    await vi.waitFor(() => expect(test.mintCalls).toEqual([HOST_ID]));
+    await test.tokens.adopt(
+      USER_ID,
+      HOST_ID,
+      { token: "another-pass", expiresAtMs: NOW + 20_000 },
+      test.tokens.era(USER_ID),
+      () => true,
+    );
+    answer({ kind: "unavailable", detail: "authn answered HTTP 503" });
+
+    await expect(recovering).resolves.toBe("network-error");
+    expect(test.tokens.current(USER_ID, HOST_ID)?.token).toBe("another-pass");
+    expect(test.states).toEqual([]);
   });
 
   it("mints again for token_expired after an unavailable replacement", async () => {

@@ -23,6 +23,8 @@ import {
 } from "@/stores/epics/canvas/types";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { PanelRowRef } from "../../chat-rows";
 import { BotsRailFilter } from "../task-panel-bots-filter";
@@ -130,14 +132,15 @@ vi.mock(
     useRecordWriteServingHostId: (ownerHostId: string | null) => ownerHostId,
   }),
 );
-const archiveChats = vi.hoisted(() => ({
+const archiveChat = vi.hoisted(() => ({
+  mutate: vi.fn<(input: unknown) => void>(),
   mutateAsync: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
-  useEpicArchiveChats: () => ({ mutateAsync: archiveChats.mutateAsync }),
+  useEpicArchiveChat: () => ({ ...archiveChat, isPending: false }),
 }));
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
@@ -295,8 +298,8 @@ async function loadStoredBlob(stored: {
 beforeEach(() => {
   resetBotsListBeforeEach();
   tileNavigation.openTile.mockReset();
-  archiveChats.mutateAsync.mockReset();
-  archiveChats.mutateAsync.mockResolvedValue([{ status: "fulfilled" }]);
+  archiveChat.mutate.mockReset();
+  archiveChat.mutateAsync.mockReset();
 });
 
 afterEach(() => {
@@ -969,7 +972,7 @@ describe("Show archived", () => {
     archived(worker("zw", "botZ", 40)),
   ];
 
-  it("lists an archived bot under Archived with Restore, and no archived worker, only while it is on", async () => {
+  it("lists an archived bot under Archived, and no archived worker, only while it is on", () => {
     mountBotsList(ARCHIVED);
     expect(headings()).toEqual([]);
 
@@ -982,73 +985,35 @@ describe("Show archived", () => {
     expect(archivedRow.textContent).not.toMatch(/worker/i);
     noWorkerIsDrawn();
 
-    await userEvent
-      .setup()
-      .click(within(archivedRow).getByRole("button", { name: "Restore" }));
-    expect(archiveChats.mutateAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        archived: false,
-        chats: [expect.objectContaining({ chatId: "botZ" })],
-      }),
-    );
-
     setShowArchived(false);
     expect(headings()).toEqual([]);
   });
 
-  it("restores each archived thread on its own host", async () => {
-    const moved = (id: string, botId: string) => ({
-      ...archived(thread(id, botId, 60)),
-      hostId: "other-host",
-    });
+  it("opens an archived bot and an archived thread as they are, unarchiving neither", async () => {
     mountBotsList([
       ...SEED,
-      moved("th-a-moved", "botA"),
+      archived(thread("th-old", "botA", 60)),
       archived(bot("botZ", 50)),
-      moved("th-z-moved", "botZ"),
     ]);
     setShowArchived(true);
-    const restoredChats = () =>
-      archiveChats.mutateAsync.mock.calls.map(([input]) => input);
+    const openChatIds = () =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId]
+          ?.tilesByInstanceId ?? {},
+      ).map((tile) => tile?.id);
     const user = userEvent.setup();
+    const botRowEl = screen.getByTestId("task-panel-archived-bot-row");
 
     await user.click(
-      within(screen.getByTestId("task-panel-archived-threads-row")).getByRole(
-        "button",
-        { name: "Restore" },
-      ),
+      within(botRowEl).getByRole("button", { name: /^(?!Bot actions).*botZ/ }),
     );
-    expect(restoredChats()).toEqual([
-      expect.objectContaining({
-        chats: [
-          expect.objectContaining({
-            chatId: "th-a-moved",
-            hostId: "other-host",
-          }),
-        ],
-      }),
-    ]);
+    expect(openChatIds()).toContain("botZ");
+    expect(botRowEl.classList.contains("bg-foreground/6")).toBe(true);
 
-    archiveChats.mutateAsync.mockClear();
-    await user.click(
-      within(screen.getByTestId("task-panel-archived-bot-row")).getByRole(
-        "button",
-        { name: "Restore" },
-      ),
-    );
-    expect(restoredChats()).toEqual([
-      expect.objectContaining({
-        chats: [expect.objectContaining({ chatId: "botZ", hostId: HOST })],
-      }),
-      expect.objectContaining({
-        chats: [
-          expect.objectContaining({
-            chatId: "th-z-moved",
-            hostId: "other-host",
-          }),
-        ],
-      }),
-    ]);
+    await user.click(screen.getByTestId("task-panel-archived-thread-row"));
+    expect(openChatIds()).toContain("th-old");
+    expect(archiveChat.mutate).not.toHaveBeenCalled();
+    expect(archiveChat.mutateAsync).not.toHaveBeenCalled();
   });
 
   it("draws the Archived heading with its empty note while Show archived is on and none exist", () => {
@@ -1697,6 +1662,40 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(failedPingsOn(botRow("botA"))).toBe(0);
       noWorkerIsDrawn();
     });
+  });
+
+  it("reads a skippable reply as Idle only while Important only is chosen, and a must-read one as Replied in both", () => {
+    botsListState.skippableReplies = new Set(["botA"]);
+    botsListState.unreadReplies = new Set(["botB"]);
+    mountBotsList(SEED);
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+    const reading = (id: string) => {
+      const row = botRow(id);
+      return {
+        word: /^[A-Za-z]+/.exec(
+          within(row).getByTestId("bot-activity-word").textContent,
+        )?.[0],
+        bar: row.querySelector(".bg-info") !== null,
+        bold: within(row)
+          .getByRole("button", { name: new RegExp(`^Bot ${id}`) })
+          .className.includes(UNREAD_NAME_CLASS),
+      };
+    };
+    const replied = { word: "Replied", bar: true, bold: true };
+    const idle = { word: "Idle", bar: false, bold: false };
+
+    expect(reading("botA")).toEqual(replied);
+    expect(reading("botB")).toEqual(replied);
+    highlight("worth-reading");
+    expect(reading("botA")).toEqual(idle);
+    expect(reading("botB")).toEqual(replied);
+    highlight("all");
+    expect(reading("botA")).toEqual(replied);
   });
 
   it("says no Failed on a bot's row once the worker's failure is read", () => {

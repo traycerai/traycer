@@ -1216,13 +1216,19 @@ const mockRunnerHost = new MockRunnerHost({
 });
 /**
  * `?dictation`: voice input on and this device able to transcribe, so the
- * composer draws its microphone. Nothing here records: the specs only look.
+ * composer draws its microphone. A recording starts and runs, given a
+ * microphone stream, and transcribes nothing.
  */
 const DICTATION = new URLSearchParams(window.location.search).has("dictation");
 const deviceDictation: IDeviceDictationHost = {
   isAvailable: () => Promise.resolve(true),
-  open: () => {
-    throw new Error("this fixture does not record");
+  open: ({ callbacks }) => {
+    queueMicrotask(callbacks.onReady);
+    return {
+      sendAudio: () => undefined,
+      flush: callbacks.onFlushed,
+      close: () => undefined,
+    };
   },
 };
 if (DICTATION) useSettingsStore.setState({ voiceInputEnabled: true });
@@ -1426,6 +1432,7 @@ export function Fixture(): ReactElement {
             <WaitingSendContext value={waitingSend}>
               <ChatSessionMessagesSurface
                 oldHistory={null}
+                teamChat={false}
                 workerSkillChanges={NO_WORKER_SKILL_CHANGES}
                 snapshotLoaded={state.snapshotLoaded}
                 layoutHandleRef={null}
@@ -1458,7 +1465,6 @@ export function Fixture(): ReactElement {
                 backgroundItems={state.backgroundItems}
                 scrollRequest={scroll}
                 onScrollRequestSettled={sampleNoop}
-                surfaceVisible
                 systemOverlayActive={false}
                 getMessageActions={() => null}
                 nextStepActions={{ canSend: false, onSend: () => false }}

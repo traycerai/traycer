@@ -159,10 +159,7 @@ const test = base.extend<{ threads: Page; tasks: Page }>({
  */
 async function addToLastRow(page: Page, name: ThreadName): Promise<void> {
   await page.evaluate((thread) => {
-    const row = Array.from(
-      document.querySelectorAll(`[data-thread="${thread}"] [data-row-key]`),
-    ).at(-1);
-    if (row === undefined) throw new Error("the thread has no row");
+    const row = window.__switchProbe.lastRow(thread);
     const button = document.createElement("button");
     button.dataset.testid = `button-${thread}`;
     button.dataset.clicks = "0";

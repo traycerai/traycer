@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -512,6 +513,38 @@ describe("<ReadingWidthRow />", () => {
         name: "Reset reading width to default: Comfortable",
       }),
     ).toBeNull();
+  });
+});
+
+describe("the Highlight unread messages row", () => {
+  it("is offered in the installed app, and undo takes one choice back", () => {
+    setMobileApp(true);
+    beginSession();
+    render(<AreaRows surface="agent" place="leading" />);
+
+    pick("Highlight unread messages", "Important only");
+    expect(useLayoutStore.getState().arrangement.highlightUnread).toBe(
+      "worth-reading",
+    );
+    expect(historyDepth()).toBe(1);
+
+    act(() => useLayoutEditorStore.getState().undo());
+
+    expect(useLayoutStore.getState().arrangement.highlightUnread).toBe("all");
+  });
+
+  it("offers a revert only while the value differs from the shipped default", () => {
+    render(<AreaRows surface="agent" place="leading" />);
+    const revert = {
+      name: "Reset highlight unread messages to default: All updates",
+    };
+    expect(screen.queryByRole("button", revert)).toBeNull();
+
+    pick("Highlight unread messages", "Important only");
+    fireEvent.click(screen.getByRole("button", revert));
+
+    expect(useLayoutStore.getState().arrangement.highlightUnread).toBe("all");
+    expect(screen.queryByRole("button", revert)).toBeNull();
   });
 });
 

@@ -24,5 +24,11 @@ export const CourierRowAuthorsContext = createContext<ReadonlyMap<
   string
 > | null>(null);
 
+/**
+ * Whether the chat below belongs to a team environment, as its tile says.
+ * Only such a chat shows who wrote each run; `false` where no tile says.
+ */
+export const CourierTeamChatContext = createContext(false);
+
 /** The bot chat a conversation transcript belongs to, or `null` outside one. */
 export const CourierChatIdContext = createContext<string | null>(null);

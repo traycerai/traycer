@@ -115,6 +115,16 @@ describe("rebasing the entry snapshot on an external write", () => {
       own: { wideReadingWidthPx: 1600 },
       theirs: { sidebarSide: "left" },
     },
+    {
+      name: "unread highlight while taking the other writer's sidebar side",
+      own: { highlightUnread: "worth-reading" },
+      theirs: { sidebarSide: "left" },
+    },
+    {
+      name: "sidebar side while taking the other writer's unread highlight",
+      own: { sidebarSide: "left" },
+      theirs: { highlightUnread: "worth-reading" },
+    },
   ];
 
   it.each(ownVersusTheirs)("keeps the entry's own $name", ({ own, theirs }) => {

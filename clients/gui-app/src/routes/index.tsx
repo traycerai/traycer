@@ -36,5 +36,7 @@ export const Route = createFileRoute("/")({
     }
     redirect({ to: "/draft/new", replace: true, throw: true });
   },
+  // The tabs draw this page: see `defaultPendingMs` in `router.tsx`.
+  codeSplitGroupings: [],
   component: RootLandingPage,
 });

@@ -1356,6 +1356,25 @@ const browserSessionsPrimaryProfileDeltaFrameV26Schema = lazySchema(() =>
     .strict(),
 );
 
+/**
+ * The answer to a `capturePrimaryProfile` this host issued. No `userId` - the
+ * identity is the stream's authenticated user; the frame is matched to an
+ * in-flight (or standing) request BY `requestId` AND subscriber id, so it is
+ * heard only from the connection that was asked. Lifecycle election gates
+ * nothing here. Frozen 2.0-2.13 shape; 2.14 names a login import's sites.
+ */
+const browserSessionsPrimaryProfileCapturedFrameV20Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("primaryProfileCaptured"),
+      ...requestFrameFields,
+      storageState: browserStorageStateSchema.nullable(),
+      status: z.enum(["captured", "unavailable", "failed"]),
+      reason: z.string().nullable(),
+    })
+    .strict(),
+);
+
 export const browserSessionsClientFrameV20Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z
@@ -1484,20 +1503,7 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
       })
       .strict(),
     electronTabStateFrameV20Schema,
-    z
-      .object({
-        // The answer to a `capturePrimaryProfile` this host issued. No `userId`
-        // - the identity is the stream's authenticated user; the frame is
-        // matched to an in-flight (or standing) request BY `requestId` AND
-        // subscriber id, so it is heard only from the connection that was
-        // asked. Lifecycle election gates nothing here.
-        kind: z.literal("primaryProfileCaptured"),
-        ...requestFrameFields,
-        storageState: browserStorageStateSchema.nullable(),
-        status: z.enum(["captured", "unavailable", "failed"]),
-        reason: z.string().nullable(),
-      })
-      .strict(),
+    browserSessionsPrimaryProfileCapturedFrameV20Schema,
     browserSessionsPrimaryProfileDeltaFrameV26Schema,
     z
       .object({
@@ -1649,6 +1655,22 @@ export const browserSessionsClientFrameV21Schema = lazySchema(() =>
     browserSessionsElectronViewportResultV21Schema,
   ]),
 );
+/**
+ * Automatic preparation may place new/dormant tabs, but must not turn arrival
+ * of a route into relocation of an unrelated live headless tab. Frozen
+ * 2.2-2.13 shape; 2.14 lets an app with no host of its own send it.
+ */
+const browserSessionsLifecycleReadyOnDemandFrameV22Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("electronTabLifecycleReadyOnDemand"),
+      ...textFrameFields,
+      coLocatedHostId: z.string(),
+      desktopWindowId: z.string(),
+    })
+    .strict(),
+);
+
 /** The client line of `@2.2`, frozen. */
 export const browserSessionsClientFrameV22Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -1656,16 +1678,7 @@ export const browserSessionsClientFrameV22Schema = lazySchema(() =>
     z
       .object({ kind: z.literal("requestSnapshot"), ...textFrameFields })
       .strict(),
-    // Automatic preparation may place new/dormant tabs, but must not turn
-    // arrival of a route into relocation of an unrelated live headless tab.
-    z
-      .object({
-        kind: z.literal("electronTabLifecycleReadyOnDemand"),
-        ...textFrameFields,
-        coLocatedHostId: z.string(),
-        desktopWindowId: z.string(),
-      })
-      .strict(),
+    browserSessionsLifecycleReadyOnDemandFrameV22Schema,
   ]),
 );
 export type BrowserSessionsClientFrameV22 = z.infer<
@@ -2459,33 +2472,37 @@ export type BrowserSessionsClientFrameV26 = z.infer<
 // (`writerId`). A 2.6 peer's strict arms reject those keys, so a sender
 // projects with `projectBrowserSessionsClientFrameToV26`, which drops them.
 
-/** The frozen `browser.sessions` client line, `@2.7`. */
-export const browserSessionsClientFrameV27Schema = lazySchema(() =>
-  z.discriminatedUnion("kind", [
-    z
-      .object({
-        kind: z.literal("primaryProfileDelta"),
-        ...textFrameFields,
-        ...browserPrimaryProfileDeltaSchema.shape,
-        /**
-         * Names this delta's removals, so the home can say its store holds
-         * them (`primaryProfileRemovalApplied`): a UUID the desktop mints
-         * exactly when `removedKeys` is non-empty, `null` otherwise. Until
-         * that answer, the desktop takes no sign-in for the delta's site from
-         * that home. A delta with removals and no id is applied as before and
-         * never answered.
-         */
-        removalId: z.string().nullable().default(null),
-        /**
-         * `true` on a named delta the desktop sends again, unanswered, on a
-         * new connection: it carries its removals alone, so the home applies
-         * those and buries nothing by absence. `false` on every delta as it
-         * happens, whose `cookies` are the domain's complete picture, empty
-         * included.
-         */
-        removalsOnly: z.boolean().default(false),
-      })
-      .strict(),
+/** Frozen 2.7-2.13 shape; 2.14 marks a change the person's own use made. */
+const browserSessionsPrimaryProfileDeltaFrameV27Schema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("primaryProfileDelta"),
+      ...textFrameFields,
+      ...browserPrimaryProfileDeltaSchema.shape,
+      /**
+       * Names this delta's removals, so the home can say its store holds
+       * them (`primaryProfileRemovalApplied`): a UUID the desktop mints
+       * exactly when `removedKeys` is non-empty, `null` otherwise. Until
+       * that answer, the desktop takes no sign-in for the delta's site from
+       * that home. A delta with removals and no id is applied as before and
+       * never answered.
+       */
+      removalId: z.string().nullable().default(null),
+      /**
+       * `true` on a named delta the desktop sends again, unanswered, on a
+       * new connection: it carries its removals alone, so the home applies
+       * those and buries nothing by absence. `false` on every delta as it
+       * happens, whose `cookies` are the domain's complete picture, empty
+       * included.
+       */
+      removalsOnly: z.boolean().default(false),
+    })
+    .strict(),
+);
+
+/** Frozen 2.7-2.13 shape; 2.14 marks a change the person's own use made. */
+const browserSessionsRemotePartitionCookiesDeltaFrameV27Schema = lazySchema(
+  () =>
     z
       .object({
         kind: z.literal("remotePartitionCookiesDelta"),
@@ -2493,6 +2510,13 @@ export const browserSessionsClientFrameV27Schema = lazySchema(() =>
         ...browserRemotePartitionCookiesDeltaSchema.shape,
       })
       .strict(),
+);
+
+/** The frozen `browser.sessions` client line, `@2.7`. */
+export const browserSessionsClientFrameV27Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserSessionsPrimaryProfileDeltaFrameV27Schema,
+    browserSessionsRemotePartitionCookiesDeltaFrameV27Schema,
     z
       .object({
         kind: z.literal("forgetRemotePartitionCookies"),
@@ -2710,11 +2734,63 @@ export const browserSessionsClientFrameV211Schema = lazySchema(() =>
   ]),
 );
 
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+/** The frozen `browser.sessions` client line, `@2.12` and `@2.13`. */
+export const browserSessionsClientFrameV212Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserCdpResultFrameSchema.extend({ result: browserCdpResultSchema }),
     ...withoutArms(browserSessionsClientFrameV211Schema.options, [
       browserCdpResultV211FrameSchema,
+    ]),
+  ]),
+);
+export type BrowserSessionsClientFrameV212 = z.infer<
+  typeof browserSessionsClientFrameV212Schema
+>;
+
+// --- browser.sessions@2.14: the person's own use of a page ----------------
+//
+// No new frame kind. An arm a peer on 2.13 or older rejects, or would read
+// wrongly, is projected with `projectBrowserSessionsClientFrameToV212`. A
+// field an older desktop does not send reads as its default here.
+
+/**
+ * `justUsed`, on a change of a site's cookies: the person gave input to a page
+ * of that site in the last minute, on the page itself and not on content of
+ * the site inside another. Never for input an agent dispatched. Such a change
+ * is the last word on the site, whichever desktop its cookies came from until
+ * now; any other leaves another desktop's site alone but for the removals it
+ * names.
+ */
+const justUsedField = { justUsed: z.boolean().default(false) };
+
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    electronTabStateFrameSchema.extend({
+      // The person's last input to this page is less than a minute old. Sent
+      // again when it changes. An agent's input never sets it. It is what
+      // keeps a machine that sleeps awake for a native tab; `viewed` does not.
+      inUse: z.boolean().default(false),
+    }),
+    browserSessionsPrimaryProfileDeltaFrameV27Schema.extend(justUsedField),
+    browserSessionsRemotePartitionCookiesDeltaFrameV27Schema.extend(
+      justUsedField,
+    ),
+    browserSessionsPrimaryProfileCapturedFrameV20Schema.extend({
+      // The registrable domains a login import just wrote, on the capture that
+      // carries it; empty on any other. They count as just used.
+      importedSites: z.array(z.string()).default([]),
+    }),
+    browserSessionsLifecycleReadyOnDemandFrameV22Schema.extend({
+      // `null` as on `electronTabLifecycleReady`: an app with no host of its
+      // own, or none it can name.
+      coLocatedHostId: z.string().nullable(),
+    }),
+    ...withoutArms(browserSessionsClientFrameV212Schema.options, [
+      electronTabStateFrameSchema,
+      browserSessionsPrimaryProfileDeltaFrameV27Schema,
+      browserSessionsRemotePartitionCookiesDeltaFrameV27Schema,
+      browserSessionsPrimaryProfileCapturedFrameV20Schema,
+      browserSessionsLifecycleReadyOnDemandFrameV22Schema,
     ]),
   ]),
 );
@@ -2918,9 +2994,43 @@ function projectSessionToV28(
     tabs: session.tabs.map(({ agentDriven: _agentDriven, ...tab }) => tab),
   };
 }
-export function projectBrowserSessionsClientFrameToV29(
+/**
+ * A live client frame as a 2.12 or 2.13 peer may receive it: without the 2.14
+ * fields. An app with no host of its own cannot say so on demand there, so it
+ * reports itself ready as any other app without one does.
+ */
+export function projectBrowserSessionsClientFrameToV212(
   frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV212 {
+  switch (frame.kind) {
+    case "electronTabState": {
+      const { inUse: _inUse, ...rest } = frame;
+      return rest;
+    }
+    case "primaryProfileDelta":
+    case "remotePartitionCookiesDelta": {
+      const { justUsed: _justUsed, ...rest } = frame;
+      return rest;
+    }
+    case "primaryProfileCaptured": {
+      const { importedSites: _importedSites, ...rest } = frame;
+      return rest;
+    }
+    case "electronTabLifecycleReadyOnDemand": {
+      const { coLocatedHostId } = frame;
+      return coLocatedHostId === null
+        ? { ...frame, kind: "electronTabLifecycleReady", coLocatedHostId }
+        : { ...frame, coLocatedHostId };
+    }
+    default:
+      return frame;
+  }
+}
+
+export function projectBrowserSessionsClientFrameToV29(
+  live: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV29 | null {
+  const frame = projectBrowserSessionsClientFrameToV212(live);
   if (frame.kind === "electronViewportResult") {
     return frame.result.ok
       ? {
@@ -3253,7 +3363,7 @@ export function projectBrowserSessionsClientFrameToV22(
  * dropped here rather than passed through.
  */
 export function projectElectronTabStateToV20(
-  frame: Extract<BrowserSessionsClientFrame, { kind: "electronTabState" }>,
+  frame: Extract<BrowserSessionsClientFrameV212, { kind: "electronTabState" }>,
 ): Extract<BrowserSessionsClientFrameV22, { kind: "electronTabState" }> {
   return {
     kind: frame.kind,
@@ -3574,6 +3684,40 @@ export const browserSessionsV212 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SESSIONS_CLOSED_ROOT_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameSchema,
+  clientFrameSchema: browserSessionsClientFrameV212Schema,
+});
+
+/**
+ * 2.13: one touch step can move both fingers of a pinch, and the desktop zooms
+ * once for the pair. Frames are 2.12's; an app on 2.12 or older zooms for each
+ * finger, so it gets one moved finger per step.
+ */
+export const BROWSER_SESSIONS_PAIRED_TOUCH_MINOR = 13;
+export const browserSessionsV213 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_PAIRED_TOUCH_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameSchema,
+  clientFrameSchema: browserSessionsClientFrameV212Schema,
+});
+
+/**
+ * 2.14: a desktop says when the person themself uses a page (`inUse`,
+ * `justUsed`) and which sites a login import wrote (`importedSites`), and one
+ * with no host of its own may report itself ready on demand.
+ */
+export const BROWSER_SESSIONS_PERSON_USE_MINOR = 14;
+export const browserSessionsV214 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_PERSON_USE_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
@@ -4278,7 +4422,7 @@ const browserScreencastTouchViewFields = {
   documentRevision: lazySchema(() => z.number().int().nonnegative()),
 };
 
-export const browserScreencastServerFrameSchema = lazySchema(() =>
+export const browserScreencastServerFrameV28Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastV27ServerSchemas(),
     z
@@ -4347,6 +4491,28 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         armEpoch: z.number().int().nonnegative(),
         seq: z.number().int().nonnegative(),
         text: z.string().max(BROWSER_CLIPBOARD_TEXT_MAX_LENGTH).nullable(),
+      })
+      .strict(),
+  ]),
+);
+/**
+ * Names the first picture of a page, so a viewer can tell it from the pictures
+ * of the page before that are still on their way. Every epoch published while
+ * a video round lives ends in a mark, a mark without a timestamp, or a newer
+ * epoch.
+ */
+export const browserScreencastServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastServerFrameV28Schema.options,
+    z
+      .object({
+        kind: z.literal("videoMark"),
+        ...textFrameFields,
+        epoch: z.number().int().nonnegative(),
+        negotiationId: z.number().int().nonnegative(),
+        // The RTP timestamp of the first picture of `epoch` in this round.
+        // `null`: the host cannot name one, and the viewer decides alone.
+        rtpTimestamp: z.number().int().min(0).max(0xffff_ffff).nullable(),
       })
       .strict(),
   ]),
@@ -4930,13 +5096,30 @@ const browserScreencastNumberedKeyboardSchema = lazySchema(() =>
     }),
 );
 
-/** The live client line: 2.10's, with a key that may carry `editSeq`. */
-export const browserScreencastClientFrameSchema = lazySchema(() =>
+/** 2.10's frames, with a key that may carry `editSeq`. */
+const browserScreencastClientFrameV211Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserScreencastNumberedKeyboardSchema,
     ...withoutArms(browserScreencastClientFrameV210Schema.options, [
       browserScreencastStampedKeyboardSchema,
     ]),
+  ]),
+);
+/** The live client line: 2.11's, and the viewer's request for a `videoMark`. */
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastClientFrameV211Schema.options,
+    z
+      .object({
+        // The viewer waits for the mark of the epoch it holds and may have
+        // missed it: it was hidden, or its transport was replaced. The host
+        // answers with a mark of a newer picture, or with its newer epoch.
+        kind: z.literal("videoMarkNeeded"),
+        ...textFrameFields,
+        epoch: z.number().int().nonnegative(),
+        negotiationId: z.number().int().nonnegative(),
+      })
+      .strict(),
   ]),
 );
 export type BrowserScreencastClientFrame = z.infer<
@@ -5052,7 +5235,7 @@ export const browserScreencastV28 = defineStreamRpcContract({
     minor: BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV28Schema,
   clientFrameSchema: browserScreencastClientFrameV28Schema,
 });
 
@@ -5072,7 +5255,7 @@ export const browserScreencastV29 = defineStreamRpcContract({
     minor: BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV28Schema,
   clientFrameSchema: browserScreencastClientFrameV28Schema,
 });
 
@@ -5093,7 +5276,7 @@ export const browserScreencastV210 = defineStreamRpcContract({
     minor: BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV28Schema,
   clientFrameSchema: browserScreencastClientFrameV210Schema,
 });
 
@@ -5111,6 +5294,42 @@ export const browserScreencastV211 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV28Schema,
+  clientFrameSchema: browserScreencastClientFrameV211Schema,
+});
+
+/**
+ * From 2.12 the host names the first picture of each page (`videoMark`), and
+ * a viewer that may have missed it asks again (`videoMarkNeeded`). Both sides'
+ * strict frames reject the new kinds before 2.12, so neither sends its own
+ * below a negotiated 2.12. The other frames are 2.11's.
+ */
+export const BROWSER_SCREENCAST_VIDEO_MARK_MINOR = 12;
+export const browserScreencastV212 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameSchema,
+});
+
+/**
+ * From 2.13 a viewer's live connection takes the servers of a re-offer
+ * (`sdpOffer.iceServers`), so the host can renew the relay's credentials on it.
+ * A 2.12 viewer keeps the servers of its first offer and needs a new round.
+ * The frames are 2.12's.
+ */
+export const BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR = 13;
+export const browserScreencastV213 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,

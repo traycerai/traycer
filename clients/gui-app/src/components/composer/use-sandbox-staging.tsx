@@ -58,7 +58,7 @@ import {
   type NewRowFacts,
 } from "@/components/composer/new-sandbox-rows";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
-import { useRegisteredHostEnvironmentStatuses } from "@/hooks/environment/use-registered-host-environment-statuses";
+import { useRegisteredHostEnvironmentAnswers } from "@/hooks/environment/use-registered-host-environment-statuses";
 import {
   useCloudChatHasCloudAuthorization,
   useCloudChatViewerId,
@@ -370,8 +370,7 @@ export function useSandboxStaging(input: {
     () => (reads ? input.hosts.filter(isEnvironmentComputer) : []),
     [input.hosts, reads],
   );
-  const computerStatuses =
-    useRegisteredHostEnvironmentStatuses(computers).statuses;
+  const computerStatuses = useRegisteredHostEnvironmentAnswers(computers);
   const remembered = useSandboxShapeMemoryStore((s) => s.byHost);
   const lastConfigurationByHost = useSandboxShapeMemoryStore(
     (s) => s.lastConfigurationByHost,

@@ -27,6 +27,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 const RELIABLE_USAGE: TokenUsage = {
   inputTokens: 50_000,
@@ -176,6 +177,18 @@ describe("ComposerMicButton follows Layout ▸ Composer 'Microphone'", () => {
     expect(
       screen.getByRole("button", { name: "Start voice input" }),
     ).not.toBeNull();
+  });
+
+  it("cannot be pressed while a call has the microphone", () => {
+    render(<ComposerMicButton control={dictationControl("idle")} />);
+    const mic = screen.getByRole("button", { name: "Start voice input" });
+    expect(mic.getAttribute("disabled")).toBeNull();
+
+    act(() => {
+      useVoiceSessionStore.setState({ phase: "live" });
+    });
+    expect(mic.getAttribute("disabled")).not.toBeNull();
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
   });
 
   it("renders nothing when mic is hidden", () => {

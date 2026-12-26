@@ -7,17 +7,22 @@ import type {
 
 /**
  * What a held message reaches on its way from the sandbox's hand-off to the
- * host's recorded answer. `settings`, `agent` and `model` can be reached in
- * any order; the rest follow one another.
+ * host's recorded answer. `agents` and `providers` are the sandbox's two lists,
+ * and `agent` the requested agent ready by them; `listed` is the sandbox list
+ * read that lets a claimed message go. Up to `model` they can be reached in any
+ * order; the rest follow one another.
  */
 type SandboxDeliveryStep =
   | "handoff"
   | "settings"
+  | "agents"
+  | "providers"
   | "agent"
   | "model"
   | "prepare"
   | "content"
   | "claimed"
+  | "listed"
   | "issue"
   | "answer"
   | "receipt";
@@ -42,6 +47,8 @@ interface SandboxDelivery {
   readonly startedAt: number;
   /** When each step was first reached, in ms since the start. */
   readonly reached: Map<SandboxDeliveryStep, number>;
+  /** How long the read behind `listed` took. */
+  listReadMs: number | null;
 }
 
 const deliveries = new Map<string, SandboxDelivery>();
@@ -68,7 +75,7 @@ export function markSandboxDelivery(
   let delivery = deliveries.get(pendingId);
   if (delivery === undefined) {
     if (!FIRST_STEPS.has(step)) return;
-    delivery = { startedAt: now, reached: new Map() };
+    delivery = { startedAt: now, reached: new Map(), listReadMs: null };
     deliveries.set(pendingId, delivery);
   }
   if (!delivery.reached.has(step))
@@ -78,11 +85,25 @@ export function markSandboxDelivery(
 export function markSandboxDeliveryReadiness(
   pendingId: string,
   facts: Pick<PendingSendFacts, "settingsReady" | "agentReady" | "modelReady">,
+  answered: { readonly agents: boolean; readonly providers: boolean },
 ): void {
   markSandboxDelivery(pendingId, "handoff");
   if (facts.settingsReady) markSandboxDelivery(pendingId, "settings");
+  if (answered.agents) markSandboxDelivery(pendingId, "agents");
+  if (answered.providers) markSandboxDelivery(pendingId, "providers");
   if (facts.agentReady) markSandboxDelivery(pendingId, "agent");
   if (facts.modelReady) markSandboxDelivery(pendingId, "model");
+}
+
+/** The first list read that counts for a claimed message, sent at `readSentAt`. */
+export function markSandboxDeliveryListed(
+  pendingId: string,
+  readSentAt: number,
+): void {
+  const delivery = deliveries.get(pendingId);
+  if (delivery === undefined || delivery.reached.has("listed")) return;
+  markSandboxDelivery(pendingId, "listed");
+  delivery.listReadMs = Date.now() - readSentAt;
 }
 
 /**
@@ -104,6 +125,9 @@ export function finishSandboxDelivery(
     ...Object.fromEntries(
       [...delivery.reached].map(([step, ms]) => [`${step}Ms`, ms]),
     ),
+    ...(delivery.listReadMs === null
+      ? {}
+      : { listReadMs: delivery.listReadMs }),
   });
 }
 
@@ -140,6 +164,85 @@ export function stagedResubmitTiming(
       sendMs: Date.now() - issuedAt,
     });
   };
+}
+
+/**
+ * What a Send passes on its way to the sandbox's create request, one after
+ * another. `issued` is the request leaving this window, `answered` its answer.
+ */
+type SandboxCreateStep =
+  | "handed"
+  | "draftFlushed"
+  | "sourceRemoved"
+  | "taskCreated"
+  | "confirmed"
+  | "run"
+  | "environment"
+  | "boundary"
+  | "issued"
+  | "answered";
+
+interface SandboxCreateTiming {
+  readonly startedAt: number;
+  readonly reached: Map<SandboxCreateStep | "catalogue", number>;
+}
+
+const creates = new Map<string, SandboxCreateTiming>();
+
+/** Starts the clock at the person's Send, `pressedAt` on this module's clock. */
+export function beginSandboxCreateTiming(
+  pendingId: string,
+  pressedAt: number,
+): void {
+  creates.set(pendingId, { startedAt: pressedAt, reached: new Map() });
+  markSandboxCreate(pendingId, "handed");
+}
+
+/** This module's clock, for the press that `beginSandboxCreateTiming` takes. */
+export function sandboxTimingNow(): number {
+  return readNow();
+}
+
+/**
+ * A step keeps its first time. A run with no press behind it, as after a
+ * reload, starts the clock itself; any other step without one is dropped.
+ * `catalogue` is the catalogue's answer, which the request does not wait for.
+ */
+export function markSandboxCreate(
+  pendingId: string | null,
+  step: SandboxCreateStep | "catalogue",
+): void {
+  if (pendingId === null) return;
+  const now = readNow();
+  let create = creates.get(pendingId);
+  if (create === undefined) {
+    if (step !== "run") return;
+    create = { startedAt: now, reached: new Map() };
+    creates.set(pendingId, create);
+  }
+  if (!create.reached.has(step))
+    create.reached.set(step, Math.round(now - create.startedAt));
+}
+
+/** One line per create request. The pending id is its only identifier. */
+export function finishSandboxCreateTiming(pendingId: string | null): void {
+  if (pendingId === null) return;
+  const create = creates.get(pendingId);
+  if (create === undefined) return;
+  creates.delete(pendingId);
+  // Superseded before the request left: there is no create to say anything of.
+  if (!create.reached.has("issued")) return;
+  appLogger.info("[sandbox-create]", {
+    pendingId,
+    ...Object.fromEntries(
+      [...create.reached].map(([step, ms]) => [`${step}Ms`, ms]),
+    ),
+  });
+}
+
+/** A run that ended without a create request says nothing. */
+export function dropSandboxCreateTiming(pendingId: string | null): void {
+  if (pendingId !== null) creates.delete(pendingId);
 }
 
 /** Moves only this module's clock: React's scheduler reads `performance.now` too. */

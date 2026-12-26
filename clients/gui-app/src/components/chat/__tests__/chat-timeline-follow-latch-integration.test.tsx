@@ -1587,7 +1587,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       act(() => {
         followLatchRef.current?.beginOwnedFreeNavigation();
         node.scrollTop = landedAt;
-        followLatchRef.current?.completeOwnedFreeNavigation();
+        followLatchRef.current?.completeOwnedFreeNavigation(undefined);
       });
       await settleLegendList();
 

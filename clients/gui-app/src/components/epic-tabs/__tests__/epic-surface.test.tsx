@@ -14,6 +14,8 @@ import {
   epicTabRightActionsKey,
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * Controllable open-epic handle: desktop EpicSessionProvider intentionally
@@ -296,6 +298,7 @@ describe("<EpicSurface />", () => {
     readySessionsState.items = [];
     viewport.mobile = false;
     useMobileHeaderStore.setState({ rightActionEntries: new Map() });
+    useAuthStore.setState({ contextMetadata: null });
   });
 
   it("keeps two split Epic panes under independent session and sidebar boundaries", () => {
@@ -324,6 +327,18 @@ describe("<EpicSurface />", () => {
     ]);
     expect(screen.getByTestId("epic-canvas-body-tab-a")).not.toBeNull();
     expect(screen.getByTestId("epic-canvas-body-tab-b")).not.toBeNull();
+  });
+
+  it("draws no side bar for the assistant's task", () => {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    const assistantId = assistantTaskIdFor("user-1");
+
+    renderEpicSurface("tab-a", assistantId);
+
+    expect(screen.getByTestId("epic-canvas-body-tab-a")).not.toBeNull();
+    expect(screen.queryByTestId("epic-sidebar-column")).toBeNull();
   });
 
   it("forwards repeated focus requests only to the matching task and tab", () => {

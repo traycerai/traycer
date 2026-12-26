@@ -3,6 +3,7 @@ import {
   BAR_HOST_OPTIONS,
   EDGE_SIDE_OPTIONS,
   SIDE_TAB_VIEW_OPTIONS,
+  HIGHLIGHT_UNREAD_OPTIONS,
   TAB_STRIP_PLACEMENT_OPTIONS,
   READING_WIDTH_OPTIONS,
   TAB_OVERFLOW_OPTIONS,
@@ -409,6 +410,7 @@ const FIELD_LABELS: Readonly<Record<ArrangementField, string>> = {
   taskTabLayout: "Tab overflow",
   readingWidth: "Reading width",
   wideReadingWidthPx: "Wide column width",
+  highlightUnread: "Highlight unread messages",
   sidebarSide: "Sidebar side",
   sidebarStartCollapsed: "Sidebar collapsed in new tasks",
   taskTitleActions: APPEARANCE.definitions.taskTitleActions.label,
@@ -430,6 +432,7 @@ const FIELD_OPTIONS: Readonly<
   // Continuous, not a discrete option set - `fieldWord` formats it directly
   // rather than looking it up here.
   wideReadingWidthPx: [],
+  highlightUnread: HIGHLIGHT_UNREAD_OPTIONS,
   sidebarSide: EDGE_SIDE_OPTIONS,
   sidebarStartCollapsed: [],
   taskTitleActions: [],

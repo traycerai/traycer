@@ -238,9 +238,10 @@ interface NativeCaptureHarness extends Harness {
   readonly setNewestView: (generation: number | null) => void;
 }
 
-function setup(
+function setupWithFingerPairs(
   tabs: BrowserSessionsTabPort,
   connectionId: () => string | null,
+  sendsFingerPairs: () => boolean,
 ): Harness {
   const sent: BrowserSessionsClientFrame[] = [];
   const bound: BrowserViewNativeTabCapability[] = [];
@@ -252,6 +253,7 @@ function setup(
     canAcceptCreate: () => true,
     tabs,
     connectionId,
+    sendsFingerPairs,
     forgetLedgerAcked: () => 0,
     primaryJarGate: () => ({
       userId: null,
@@ -270,6 +272,13 @@ function setup(
   });
   activeElectronTabs.add(electronTabs);
   return { sent, bound, released, electronTabs };
+}
+
+function setup(
+  tabs: BrowserSessionsTabPort,
+  connectionId: () => string | null,
+): Harness {
+  return setupWithFingerPairs(tabs, connectionId, () => false);
 }
 
 function setupWithNativeCapture(
@@ -335,6 +344,7 @@ function setupWithNativeCapture(
     canAcceptCreate: () => true,
     tabs,
     connectionId,
+    sendsFingerPairs: () => false,
     forgetLedgerAcked: () => 0,
     primaryJarGate: () => ({
       userId: null,
@@ -668,6 +678,37 @@ describe("createElectronTabs", () => {
     expect(streamClient.sessions[1]).not.toBe(browserSessionsSocket);
     expect(streamClient.sessions[2]).not.toBe(browserSessionsSocket);
     expect(streamClient.sessions[2]).not.toBe(streamClient.sessions[1]);
+  });
+
+  it("reads sendsFingerPairs for each CDP command as it arrives", async () => {
+    const recorder = createTabRecorder();
+    let sendsFingerPairs = false;
+    const { sent, electronTabs } = setupWithFingerPairs(
+      recorder.port,
+      () => "connection-1",
+      () => sendsFingerPairs,
+    );
+    electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+
+    const request = (requestId: string): CdpRequestFrame => ({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId,
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: { kind: "cdpGetFrameTree" },
+    });
+    electronTabs.handleFrame(request("cdp-1"));
+    sendsFingerPairs = true;
+    electronTabs.handleFrame(request("cdp-2"));
+
+    await vi.waitFor(() => expect(recorder.cdp).toHaveLength(2));
+    expect(recorder.cdp).toEqual([
+      { tabId: "tab-1", sendsFingerPairs: false },
+      { tabId: "tab-1", sendsFingerPairs: true },
+    ]);
   });
 
   it("reads connectionId at frame-arrival time, not at construction", async () => {
@@ -1986,6 +2027,7 @@ describe("createElectronTabs", () => {
         status: "ready",
         viewed: true,
         userActivated: false,
+        inUse: false,
       },
     ]);
   });
@@ -2505,6 +2547,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       canAcceptCreate: () => true,
       tabs: recorder.port,
       connectionId: () => "connection-1",
+      sendsFingerPairs: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,
@@ -2582,6 +2625,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       canAcceptCreate: () => false,
       tabs: recorder.port,
       connectionId: () => "connection-1",
+      sendsFingerPairs: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,
@@ -2627,6 +2671,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       canAcceptCreate: () => true,
       tabs,
       connectionId: () => "conn-a",
+      sendsFingerPairs: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,
@@ -2650,6 +2695,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       canAcceptCreate: () => true,
       tabs,
       connectionId: () => "conn-b",
+      sendsFingerPairs: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,

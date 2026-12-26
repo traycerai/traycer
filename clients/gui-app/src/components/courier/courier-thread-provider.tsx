@@ -1,14 +1,24 @@
-import { use, useEffect, useMemo, type ReactNode } from "react";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  type ReactNode,
+} from "react";
 import {
   CourierChatIdContext,
   CourierRowAuthorsContext,
+  CourierTeamChatContext,
   CourierThreadContext,
 } from "@/components/courier/courier-thread-context";
 import {
   courierThreadMarks,
   sameCourierThreadMarks,
 } from "@/components/courier/courier-thread-marks";
-import { useCourierUnseenOnShow } from "@/components/courier/use-courier-chat";
+import {
+  useCourierUnseenOnShow,
+  type CourierUnseen,
+} from "@/components/courier/use-courier-chat";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useSampledNow } from "@/lib/relative-time";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -21,10 +31,20 @@ import {
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { DrawnGreetingAtContext } from "@/components/task-bots/drawn-greeting-context";
 
+/** The first loaded new reply and how many are known in this showing. */
+export interface CourierUnreadLine {
+  /** Held by useCourierUnseenOnShow even when all unread rows unload. */
+  readonly showing: CourierUnseen;
+  readonly rowKey: string;
+  readonly count: number;
+  readonly more: boolean;
+}
+
 export function CourierThreadProvider(props: {
   /** What the list draws: the projected rows. */
   readonly rows: ReadonlyArray<TranscriptListRow>;
   readonly chatId: string;
+  readonly onUnreadLineChange?: (line: CourierUnreadLine | null) => void;
   readonly children: ReactNode;
 }) {
   const { rows, chatId } = props;
@@ -36,6 +56,7 @@ export function CourierThreadProvider(props: {
   const shownGroup = useCourierGroupChat(chatId);
   const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
   const authors = use(CourierRowAuthorsContext);
+  const teamChat = use(CourierTeamChatContext);
   // Read where a task is open; a conversation drawn outside one names no owner.
   const ownerUserId = useMaybeEpicStore(
     (s) => chatRow(s.chats.byId, chatId)?.userId ?? null,
@@ -47,6 +68,7 @@ export function CourierThreadProvider(props: {
         now: today,
         unseen,
         greetedAt,
+        teamChat,
         group: shownGroup,
         viewerUserId,
         ownerUserId,
@@ -57,6 +79,7 @@ export function CourierThreadProvider(props: {
       today,
       unseen,
       greetedAt,
+      teamChat,
       shownGroup,
       viewerUserId,
       ownerUserId,
@@ -65,6 +88,21 @@ export function CourierThreadProvider(props: {
   );
   // Every bubble reads the marks, and each rows change builds them again.
   const marks = useStableValue(builtMarks, sameCourierThreadMarks);
+  const { onUnreadLineChange } = props;
+  const { unreadFrom, unreadCount, unreadMore } = marks;
+  useLayoutEffect(() => {
+    onUnreadLineChange?.(
+      unseen === null || unreadFrom === null
+        ? null
+        : {
+            showing: unseen,
+            rowKey: unreadFrom,
+            count: unreadCount,
+            more: unreadMore,
+          },
+    );
+  }, [onUnreadLineChange, unseen, unreadFrom, unreadCount, unreadMore]);
+  useLayoutEffect(() => () => onUnreadLineChange?.(null), [onUnreadLineChange]);
   const markGroup = useCourierGroupChatStore((s) => s.markGroup);
   useEffect(() => {
     if (marks.group) markGroup(chatId);

@@ -177,6 +177,7 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
     // The landing composer reads its seed through this selector; a constant
     // null preserves this suite's "no remembered last-run" premise.
     selectGlobalLastRunSettings: () => null,
+    selectHostRunSettings: () => null,
   };
 });
 
@@ -374,6 +375,10 @@ vi.mock("@/lib/composer/workspace-composer-availability", () => ({
 }));
 
 vi.mock("@/components/home/composer/surface-activity-hooks", () => ({
+  useListActivity: (active: boolean) => ({
+    enabled: active,
+    subscribed: active,
+  }),
   useSurfaceActivity: () => testState.surfaceActive,
 }));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({

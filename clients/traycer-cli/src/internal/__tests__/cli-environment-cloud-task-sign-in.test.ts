@@ -281,6 +281,7 @@ describe("task placement sign-in boundary", () => {
     const result = await readConfigurationItems(
       service.cloud,
       "synthetic-environment",
+      ITEM_ROUTE_KINDS,
       [],
     );
 
@@ -303,7 +304,12 @@ describe("task placement sign-in boundary", () => {
     );
 
     await expect(
-      readConfigurationItems(service.cloud, "synthetic-environment", []),
+      readConfigurationItems(
+        service.cloud,
+        "synthetic-environment",
+        ITEM_ROUTE_KINDS,
+        [],
+      ),
     ).rejects.toMatchObject({
       kind: "unauthorized",
       message: "Sign in again to manage settings.",

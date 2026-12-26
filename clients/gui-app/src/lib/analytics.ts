@@ -423,6 +423,7 @@ export type AnalyticsSetting =
   | "diffViewerPreferences"
   | "linkOpen"
   | "browserSearchEngine"
+  | "callVoice"
   | "pinnedContextBreakdownFields"
   // The ORDER of the pinned breakdown rows, which is a complete order over
   // every field and not the selected subset `pinnedContextBreakdownFields`
@@ -451,6 +452,7 @@ export type AnalyticsSetting =
   | "theme"
   | "tilePlacement"
   | "themePreset"
+  | "tracyEnabled"
   | "uiFontFamily"
   | "uiFontSize"
   | "voiceInputEnabled"
@@ -1578,6 +1580,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     diffViewerPreferences: true,
     linkOpen: true,
     browserSearchEngine: true,
+    callVoice: true,
     pinnedContextBreakdownFields: true,
     pinnedContextBreakdownOrder: true,
     pointerCursors: true,
@@ -1603,6 +1606,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     theme: true,
     themePreset: true,
     tilePlacement: true,
+    tracyEnabled: true,
     uiFontFamily: true,
     uiFontSize: true,
     voiceInputEnabled: true,

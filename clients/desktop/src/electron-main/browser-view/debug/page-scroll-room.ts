@@ -1,6 +1,3 @@
-import { z } from "zod";
-import { recordValue, stringValue } from "../guards";
-
 /**
  * Page script shared by what asks a page who scrolls when a finger drags. A box
  * hands a drag on only when it is certain that it takes none of it. `forward` is
@@ -66,6 +63,14 @@ export const SCROLL_ROOM = String.raw`
     if (at <= -1) return forward || most + at >= 1;
     return forward || !startsAtZero(el, view, vertical);
   };
+  /** What such an element shows is not in this page. */
+  const isFrame = (node) => ["iframe", "frame", "embed", "object", "fencedframe"].includes(node.localName);
+  /** Whether a drag that comes to this box is certain to scroll it. */
+  const isSureToScroll = (el, view, vertical, forward) =>
+    takesPan(view.getComputedStyle(el), vertical, forward) &&
+    ["auto", "scroll"].includes(flowOf(el, view, vertical)) &&
+    hasRoom(el, view, vertical, forward) &&
+    startsAtZero(el, view, vertical);
   /** Whether a drag that comes to this box, and is the browser's, may end here. */
   const mayKeep = (el, view, vertical, forward) => {
     const style = view.getComputedStyle(el);
@@ -85,118 +90,3 @@ export const SCROLL_ROOM = String.raw`
     return (flow !== "hidden" && hasRoom(el, view, vertical, forward)) || style["overscrollBehavior" + axis] !== "auto";
   };
 `;
-
-/**
- * The elements outward from a node that could hide a box around it. The last is
- * the root of the page the way ends in.
- */
-const LIST_UNSURE_HOSTS = String.raw`function () {
-  ${SCROLL_ROOM}
-  const hosts = [];
-  let last = this;
-  for (let node = this; node; node = outOf(node)) {
-    const host = unsureHost(node);
-    if (host) hosts.push(host);
-    last = node;
-  }
-  const root = last.documentElement;
-  if (root && !hosts.includes(root)) hosts.push(root);
-  return hosts;
-}`;
-
-const listSchema = z.object({
-  result: z.array(
-    z.object({
-      name: z.string(),
-      value: z.object({ objectId: z.string().optional() }).optional(),
-    }),
-  ),
-});
-const describedSchema = z.object({
-  node: z.object({
-    shadowRoots: z.array(z.unknown()).optional(),
-    frameId: z.string().optional(),
-  }),
-});
-/** The way outward from a node, once nothing on it hides from the page script. */
-export interface SureWay {
-  readonly sessionId: string | undefined;
-  readonly nodeId: string;
-  readonly hostsId: string;
-}
-
-/** Null when the page doesn't answer. */
-type AskPage = (
-  method: string,
-  params: Record<string, unknown>,
-  sessionId: string | undefined,
-) => Promise<Record<string, unknown> | null>;
-
-/**
- * A page script isn't told of a closed shadow root, nor of Chromium's own, so
- * a list in one goes unseen between a node and its parent. The debugger tells.
- *
- * Nor does a script get past a frame of another origin, though its process may
- * hold the page around it too. With `rootFrameId` the way has to end there.
- */
-export async function sureWay(
-  ask: AskPage,
-  node: Record<string, unknown>,
-  sessionId: string | undefined,
-  rootFrameId: string | null,
-  objectGroup: string,
-): Promise<SureWay | null> {
-  // What the finger before this one was asked about.
-  void ask("Runtime.releaseObjectGroup", { objectGroup }, sessionId);
-  const nodeId = objectIdOf(
-    (await ask("DOM.resolveNode", { ...node, objectGroup }, sessionId))?.[
-      "object"
-    ],
-  );
-  if (nodeId === null) return null;
-  const hostsId = objectIdOf(
-    (
-      await ask(
-        "Runtime.callFunctionOn",
-        {
-          objectId: nodeId,
-          functionDeclaration: LIST_UNSURE_HOSTS,
-          objectGroup,
-        },
-        sessionId,
-      )
-    )?.["result"],
-  );
-  if (hostsId === null) return null;
-  const listed = listSchema.safeParse(
-    await ask(
-      "Runtime.getProperties",
-      { objectId: hostsId, ownProperties: true },
-      sessionId,
-    ),
-  );
-  if (!listed.success) return null;
-  const described = await Promise.all(
-    listed.data.result
-      .filter(({ name }) => /^\d+$/.test(name))
-      .map(({ value }) =>
-        ask(
-          "DOM.describeNode",
-          { objectId: value?.objectId, depth: 0 },
-          sessionId,
-        ),
-      ),
-  );
-  const hosts = described.map((answer) => describedSchema.safeParse(answer));
-  const isSure = hosts.every(
-    ({ data }) =>
-      data !== undefined && (data.node.shadowRoots ?? []).length === 0,
-  );
-  const endsIn = hosts.at(-1)?.data?.node.frameId;
-  if (rootFrameId !== null && endsIn !== rootFrameId) return null;
-  return isSure ? { sessionId, nodeId, hostsId } : null;
-}
-
-function objectIdOf(remote: unknown): string | null {
-  return stringValue(recordValue(remote)?.["objectId"]);
-}

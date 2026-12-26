@@ -14,6 +14,7 @@ import {
   courierExchangeOf,
   exchangeLineFailure,
   exchangeLineWords,
+  NO_EXCHANGE_PEERS,
 } from "@/components/courier/courier-bot-exchanges";
 import { askingRow } from "@/components/chat/__tests__/request-answer-fixtures";
 import {
@@ -204,6 +205,7 @@ const marksContext = {
   now: new Date(2026, 11, 17, 10).getTime(),
   unseen: null,
   greetedAt: null,
+  teamChat: false,
   group: true,
   authors: null,
   viewerUserId: null,
@@ -866,7 +868,7 @@ describe("Focused bot exchange line projection", () => {
     });
     const joined = joinCourierLinesAcrossRows(
       projected,
-      courierRowsAdjacent([first, worker, second], null),
+      courierRowsAdjacent([first, worker, second], null, NO_EXCHANGE_PEERS),
     );
     expect(joined).toHaveLength(2);
     const earlierBubble = joined[0];
@@ -909,7 +911,7 @@ describe("Focused bot exchange line projection", () => {
         judgingApprovalIds: new Set(),
         exchangePeers: peers,
       }),
-      courierRowsAdjacent(messages, null),
+      courierRowsAdjacent(messages, null, NO_EXCHANGE_PEERS),
     );
     expect(only).toHaveLength(2);
     const earlierBubble = only[0];
@@ -964,7 +966,7 @@ describe("Focused bot exchange line projection", () => {
         judgingApprovalIds: new Set(),
         exchangePeers: peers,
       }),
-      courierRowsAdjacent(messages, null),
+      courierRowsAdjacent(messages, null, NO_EXCHANGE_PEERS),
     );
     expect(divided).toHaveLength(2);
     const firstDayLine = divided[0];
@@ -1123,7 +1125,7 @@ describe("Focused bot exchange line projection", () => {
     });
     const unjoined = joinCourierLinesAcrossRows(
       projected,
-      courierRowsAdjacent(messages, window),
+      courierRowsAdjacent(messages, window, NO_EXCHANGE_PEERS),
     );
     expect(unjoined).toHaveLength(2);
     const loadedMessages = [earlier, hiddenMiddle, later];
@@ -1134,7 +1136,7 @@ describe("Focused bot exchange line projection", () => {
     });
     const joined = joinCourierLinesAcrossRows(
       loadedProjection,
-      courierRowsAdjacent(loadedMessages, window),
+      courierRowsAdjacent(loadedMessages, window, NO_EXCHANGE_PEERS),
     );
     expect(joined).toHaveLength(1);
     const joinedLine = joined[0];
@@ -1660,10 +1662,12 @@ describe("Focused bot exchange line projection", () => {
       bodyDigest: message.id,
     }));
     const window = { ...emptyTranscriptWindow(), rowCount: 3, skeleton };
-    const adjacent = courierRowsAdjacent(indexed, window);
+    const adjacent = courierRowsAdjacent(indexed, window, NO_EXCHANGE_PEERS);
     expect(adjacent(r2, r3)).toBe(true);
     expect(adjacent(r3, r0)).toBe(false);
-    expect(courierRowsAdjacent([r0, r2], window)(r0, r3)).toBe(false);
+    expect(
+      courierRowsAdjacent([r0, r2], window, NO_EXCHANGE_PEERS)(r0, r3),
+    ).toBe(false);
 
     const joined = joinRows([r0, r1, r2, r3], adjacent);
     expect(joined).toHaveLength(1);

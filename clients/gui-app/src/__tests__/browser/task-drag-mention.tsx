@@ -1092,6 +1092,7 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
         <>
           <ChatSessionMessagesSurface
             oldHistory={null}
+            teamChat={false}
             workerSkillChanges={NO_WORKER_SKILL_CHANGES}
             snapshotLoaded={state.snapshotLoaded}
             messageInput
@@ -1124,7 +1125,6 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
             backgroundItems={state.backgroundItems}
             scrollRequest={null}
             onScrollRequestSettled={sampleNoop}
-            surfaceVisible
             systemOverlayActive={false}
             getMessageActions={() => null}
             nextStepActions={{ canSend: false, onSend: () => false }}

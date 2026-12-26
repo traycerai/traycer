@@ -1923,96 +1923,6 @@ async function assertOverlays(page: Page): Promise<void> {
   violations.assertNone("The overlays");
 }
 
-interface LiveAgentsRead {
-  readonly group: Box | null;
-  readonly rows: readonly string[];
-  readonly active: Box | null;
-  readonly strip: Box | null;
-  /** Where the task's title text starts, and where the first agent's row content does. */
-  readonly taskTitleX: number | null;
-  readonly leadX: number | null;
-}
-
-const LIVE_AGENTS_PROBE = `(() => {
-  const group = document.querySelector('[data-testid="strip-agent-group"]');
-  const rows = group === null ? [] : [...group.querySelectorAll('[data-testid^="strip-agent-fixture-agent-"]')];
-  const box = (node) => {
-    if (node === null) return null;
-    const r = node.getBoundingClientRect();
-    return { x: r.x, y: r.y, width: r.width, height: r.height, cx: r.x + r.width / 2, cy: r.y + r.height / 2 };
-  };
-  const strip = document.querySelector('[data-testid="side-tab-strip"]');
-  const walker = document.createTreeWalker(strip, NodeFilter.SHOW_TEXT);
-  let taskTitleX = null;
-  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (node.data.trim() !== "Epsilon cleanup") continue;
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    taskTitleX = range.getBoundingClientRect().x;
-    break;
-  }
-  const lead = rows.length === 0 ? null : rows[0].firstElementChild;
-  return {
-    group: box(group),
-    rows: rows.map((row) => row.getAttribute("data-testid")),
-    active: box(document.querySelector(${JSON.stringify(ACTIVE_ROW)})),
-    strip: box(strip),
-    taskTitleX,
-    leadX: lead === null ? null : lead.getBoundingClientRect().x,
-  };
-})()`;
-
-/**
- * D9, on the open tabs' rows (the phone shell's strip): the active task's
- * agents nest under its row and inside the strip, their guide sits on the
- * task's title start edge, and their rows' content just inside it. That
- * alignment is read across two components - the task's title in the row, the
- * guide and rows in the group - so it is measured here, not from either.
- */
-async function assertLiveAgents(page: Page): Promise<void> {
-  await settleShell(page);
-  await waitUntil(
-    page,
-    `document.querySelector('[data-testid="strip-agent-group"] [data-testid^="strip-agent-fixture-agent-"]') !== null`,
-  );
-  await settleShell(page);
-  const shown = await page.evaluate<LiveAgentsRead>(LIVE_AGENTS_PROBE);
-  const violations = violationLog();
-  if (
-    shown.taskTitleX === null ||
-    shown.leadX === null ||
-    shown.group === null
-  ) {
-    let missing = "agent group";
-    if (shown.taskTitleX === null) missing = "task title text";
-    else if (shown.leadX === null) missing = "agent row content";
-    violations.add(`no ${missing} to measure`);
-  } else {
-    violations.check(
-      Math.abs(shown.group.x - shown.taskTitleX) <= 0.5,
-      `the agents' guide is at x=${shown.group.x.toFixed(1)}, ${(shown.group.x - shown.taskTitleX).toFixed(1)}px past the task's title start edge, expected 0`,
-    );
-    violations.check(
-      shown.leadX - shown.group.x >= 1 && shown.leadX - shown.group.x <= 12,
-      `the agents' rows start ${(shown.leadX - shown.group.x).toFixed(1)}px past the guide, expected just inside it (1px to 12px)`,
-    );
-  }
-  if (shown.group === null || shown.active === null || shown.strip === null) {
-    violations.add("no agent group or no active row to measure");
-  } else {
-    violations.check(
-      shown.group.y >= shown.active.y + shown.active.height - 0.5,
-      `the agents ${boxText(shown.group)} are not under the active row ${boxText(shown.active)}`,
-    );
-    violations.check(
-      shown.group.x >= shown.strip.x &&
-        shown.group.x + shown.group.width <= shown.strip.x + shown.strip.width,
-      `the agents ${boxText(shown.group)} leave the strip ${boxText(shown.strip)}`,
-    );
-  }
-  violations.assertNone("D9: the agents under the active row");
-}
-
 interface ActiveRowAgentsRead {
   readonly strip: Box | null;
   readonly row: Box | null;
@@ -2827,14 +2737,6 @@ test.describe("the shell with the panel loaded on the left", () => {
     const page = getPage();
     await setActivity(page);
     await assertActiveRowAgents(page);
-  });
-
-  test("on the open tabs' rows the active task's agents nest under its row and inside the strip, their guide on its title start edge", async () => {
-    const page = getPage();
-    await probe(page, 'setStripForm("expanded")');
-    await probe(page, 'setSideTabView("bots")');
-    await setActivity(page);
-    await assertLiveAgents(page);
   });
 
   test("the stacked pair's icon counts its members inside its own box, its bottom member's row rings that icon, and Enter and Space act once", async () => {

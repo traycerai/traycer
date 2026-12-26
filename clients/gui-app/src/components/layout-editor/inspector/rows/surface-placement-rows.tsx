@@ -3,6 +3,7 @@ import {
   Cpu,
   Ellipsis,
   Layers,
+  Highlighter,
   MoveHorizontal,
   Paintbrush,
   PanelLeft,
@@ -34,6 +35,7 @@ import {
 import { TOOLBAR_STYLE_EXAMPLES } from "@/components/layout-editor/regions/composer-regions";
 import {
   EDGE_SIDE_OPTIONS,
+  HIGHLIGHT_UNREAD_OPTIONS,
   READING_WIDTH_OPTIONS,
   SIDE_TAB_VIEW_OPTIONS,
   TAB_OVERFLOW_OPTIONS,
@@ -81,8 +83,8 @@ import {
  * sit and how they overflow; which side of the
  * task canvas the sidebar takes, whether a new task tab opens with it
  * collapsed, which buttons show by the task title and whether agent rows carry
- * resource readings; the reading width; the composer toolbar's style; and the
- * small-screen status bar.
+ * resource readings; the reading width; which unread messages stand out; the
+ * composer toolbar's style; and the small-screen status bar.
  *
  * Neither the tab strip nor the sidebar column is a region, so these rows sit
  * in their area's form in both hosts, drawn as a `LayoutFormRow`. Each reads
@@ -102,6 +104,7 @@ const SIDEBAR_START_COLLAPSED_ROW =
 const TASK_TITLE_ACTIONS_ROW = APPEARANCE.definitions.taskTitleActions;
 const READING_WIDTH_ROW = APPEARANCE.definitions.readingWidth;
 const RESOURCE_READINGS_ROW = APPEARANCE.definitions.resourceReadings;
+const HIGHLIGHT_UNREAD_ROW = APPEARANCE.definitions.highlightUnread;
 const TOOLBAR_STYLE_ROW = APPEARANCE.definitions.toolbarStyle;
 const MOBILE_FOOTER_ROW = APPEARANCE.definitions.mobileFooter;
 
@@ -162,6 +165,8 @@ function AreaRowView(
       return <ReadingWidthRow {...placement} />;
     case "wideReadingWidth":
       return <WideReadingWidthRow {...placement} />;
+    case "highlightUnread":
+      return <HighlightUnreadRow {...placement} />;
     case "toolbarStyle":
       return <ToolbarStyleRow {...placement} context={context} />;
     case "mobileFooter":
@@ -569,6 +574,44 @@ export function TabOverflowRow(props: AreaRowPlacement): ReactNode {
           onChange={(next) => {
             if (next !== "scroll" && next !== "shrink") return;
             writeArrangementField("taskTabLayout", next);
+          }}
+        />
+      }
+    />
+  );
+}
+
+/** Which unread messages make a task, a bot and the bot's tab stand out. */
+function HighlightUnreadRow(props: AreaRowPlacement): ReactNode {
+  const highlightUnread = useLayoutStore(
+    (state) => state.arrangement.highlightUnread,
+  );
+  return (
+    <PlacementRow
+      {...props}
+      row={HIGHLIGHT_UNREAD_ROW}
+      icon={Highlighter}
+      onRevert={
+        highlightUnread === DEFAULT_ARRANGEMENT.highlightUnread
+          ? null
+          : () => {
+              writeArrangementField(
+                "highlightUnread",
+                DEFAULT_ARRANGEMENT.highlightUnread,
+              );
+            }
+      }
+      revertLabel="Reset highlight unread messages to default: All updates"
+      description={HIGHLIGHT_UNREAD_ROW.description}
+      stacked={false}
+      control={
+        <SegmentedControl
+          ariaLabel="Highlight unread messages"
+          options={HIGHLIGHT_UNREAD_OPTIONS}
+          value={highlightUnread}
+          onChange={(next) => {
+            if (next !== "all" && next !== "worth-reading") return;
+            writeArrangementField("highlightUnread", next);
           }}
         />
       }

@@ -18,6 +18,7 @@ import {
   type StatusBarProviderLimits,
   type StatusBarProviderLimitSelection,
   type ReadingWidth,
+  type HighlightUnread,
   type TaskTabLayout,
   type TaskTitleActionId,
   WIDE_READING_WIDTH_MAX_PX,
@@ -153,6 +154,7 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<keyof LayoutArrangement> = [
   "taskTitleActions",
   "sideTabView",
   "taskTabLayout",
+  "highlightUnread",
   "readingWidth",
   "wideReadingWidthPx",
 ];
@@ -256,6 +258,10 @@ export function resolvePersistedArrangement(value: unknown): LayoutArrangement {
     taskTabLayout: persistedTaskTabLayout(
       stored.taskTabLayout,
       DEFAULT_ARRANGEMENT.taskTabLayout,
+    ),
+    highlightUnread: persistedHighlightUnread(
+      stored.highlightUnread,
+      DEFAULT_ARRANGEMENT.highlightUnread,
     ),
     readingWidth: persistedReadingWidth(
       stored.readingWidth,
@@ -485,6 +491,13 @@ function persistedTaskTabLayout(
   fallback: TaskTabLayout,
 ): TaskTabLayout {
   return value === "scroll" || value === "shrink" ? value : fallback;
+}
+
+function persistedHighlightUnread(
+  value: unknown,
+  fallback: HighlightUnread,
+): HighlightUnread {
+  return value === "all" || value === "worth-reading" ? value : fallback;
 }
 
 function persistedReadingWidth(

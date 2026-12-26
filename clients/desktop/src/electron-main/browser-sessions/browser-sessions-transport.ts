@@ -5,14 +5,17 @@ import {
   observeHostPqKeySignals,
   sameHostStaticKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
+import { randomUUID } from "node:crypto";
 import {
   CURRENT_CLIENT_COMPATIBILITY_EPOCH,
   type FirstPartyClientIdentity,
 } from "@traycer/protocol/framework/index";
 import {
-  desktopMainStreamRpcRegistry,
-  type DesktopMainStreamRpcRegistry,
-} from "@traycer/protocol/host/desktop-main-streams";
+  hostRpcRegistry,
+  hostStreamRpcRegistry,
+  type HostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
   PAGE_EGRESS_OPEN_METHOD,
@@ -42,11 +45,16 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
-import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
 import {
+  createRemoteHostTransport,
+  type RemoteHostTransport,
+} from "@traycer-clients/shared/host-transport/remote/index";
+import {
+  opensReleasedWay,
   releasedSignOnForLocalRow,
   processReleasedHosts,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
+import { confirmRowWithin } from "@traycer-clients/shared/host-transport/row-confirmation";
 import {
   DEFAULT_DIAL_TIMEOUT_MS,
   DEFAULT_INITIAL_BACKOFF_MS,
@@ -59,30 +67,11 @@ import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { describeLogError, log } from "../app/logger";
 import type { TunnelSessionPort } from "../browser-view/remote-network/remote-host-link";
-import type { acquirePersonalRemoteTransport } from "./personal-remote-transport";
 
 const streamWebSocketFactory = createWhatwgStreamWebSocketFactory();
 
-let acquirePersonalRemote: typeof acquirePersonalRemoteTransport | null = null;
-
-/**
- * `row`, once what dials it over the relay is loaded: the relay session, and
- * every host method, which its handshake is checked against. Nothing on this
- * computer needs either, so neither is loaded at launch; both openers below
- * answer `null` for a remote computer that `resolve` never answered with.
- */
-async function readyToDial(
-  row: RemoteHostDirectoryEntry,
-): Promise<RemoteHostDirectoryEntry> {
-  if (acquirePersonalRemote === null && allowsBrowserLoginSync(row)) {
-    const loaded = await import("./personal-remote-transport");
-    acquirePersonalRemote = loaded.acquirePersonalRemoteTransport;
-  }
-  return row;
-}
-
 export interface BrowserSessionsHostTransport {
-  readonly wsStreamClient: IHostStreamClient<DesktopMainStreamRpcRegistry>;
+  readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   /**
    * Whether the host is attached right now. `false` inside a relay session's
    * resume mask: the stream still reads `open`, but a frame sent there only
@@ -102,10 +91,6 @@ export interface BrowserSessionsHostTransport {
  * controls - which is the whole ticket.
  */
 export interface BrowserSessionsHostDirectory {
-  /**
-   * The row to dial, answered once a transport to it can be opened at once. A
-   * caller checks after this wait that its account and the row still stand.
-   */
   resolve(hostId: string): Promise<HostDirectoryEntry | null>;
   /** The last trusted registry answer, without starting a read. */
   peek(hostId: string): HostDirectoryEntry | null;
@@ -412,7 +397,7 @@ export function createBrowserSessionsHostDirectory(
             cached.pqPublicKey,
           )
         )
-          return readyToDial(cached);
+          return cached;
         forced = true;
       }
       await refreshOnce();
@@ -423,7 +408,7 @@ export function createBrowserSessionsHostDirectory(
           refreshed.publicKey,
           refreshed.pqPublicKey,
         )
-        ? readyToDial(refreshed)
+        ? refreshed
         : null;
     },
   };
@@ -513,18 +498,20 @@ export function openBrowserSessionsTransport(
   // host-requested captures), so it is built only for a target PROVEN to be
   // one of the person's own hosts - an allowlist, never a fall-through, since
   // a fall-through hands the jar to every kind nobody thought about. A
-  // sandbox's kernel would hold the Noise session before any
-  // application-level refusal could run, so no jar transport is ever built
-  // for one: the renderer reads a sandbox's browser sessions over its own
-  // jar-free stream instead (`useBrowserSessions`). The server pool serves no
-  // `browser.*` at all.
+  // sandbox's stream carries it only once its host has accepted this desktop
+  // (`openedJarAuthorized` in `browser-sessions-owner.ts`). The server pool
+  // serves no `browser.*` at all.
   const lane = jarTransportLane(target);
   if (lane === null || target.websocketUrl === null) {
     return null;
   }
   if (lane.kind === "personal-remote") {
-    const remote =
-      acquirePersonalRemote?.(lane.entry, userId, deps, clientIdentity) ?? null;
+    const remote = acquirePersonalRemoteTransport(
+      lane.entry,
+      userId,
+      deps,
+      clientIdentity,
+    );
     if (remote === null) return null;
     remote.session.start();
     return {
@@ -536,8 +523,8 @@ export function openBrowserSessionsTransport(
     };
   }
   const hostTokens = trackHostTokenMints(deps.hostTokens, processReleasedHosts);
-  const client = new WsStreamClient<DesktopMainStreamRpcRegistry>({
-    registry: desktopMainStreamRpcRegistry,
+  const client = new WsStreamClient<HostStreamRpcRegistry>({
+    registry: hostStreamRpcRegistry,
     hostId: target.hostId,
     endpoint: deps.endpoint,
     bearer: hostTokenBearer(
@@ -598,6 +585,55 @@ export function openBrowserSessionsTransport(
 }
 
 /**
+ * A view onto main's one relay session to a personal remote computer for one
+ * account. The session itself is shared per `(host, account)` by the remote
+ * session cache, so every main-process consumer of that computer - the jar
+ * stream and the real tabs' tunnels - rides the same connection; `close()`
+ * releases only the caller's view.
+ */
+function acquirePersonalRemoteTransport(
+  target: RemoteHostDirectoryEntry,
+  userId: string,
+  deps: BrowserSessionsTransportDeps,
+  clientIdentity: FirstPartyClientIdentity,
+): RemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry> | null {
+  if (target.websocketUrl === null) return null;
+  return createRemoteHostTransport<HostRpcRegistry, HostStreamRpcRegistry>({
+    hostId: target.hostId,
+    userId,
+    relayAttachUrl: target.websocketUrl,
+    authnBaseUrl: deps.authnBaseUrl(),
+    hostPublicKey: target.publicKey,
+    hostPqPublicKey: target.pqPublicKey,
+    bearer: deps.bearer,
+    hostTokens: deps.hostTokens,
+    opensReleasedWay: () => {
+      const row = deps.liveRow();
+      return row !== null && opensReleasedWay(row, userId);
+    },
+    // A read that committed has moved the row `liveRow` reads; a failed
+    // read, or none by the ceiling, leaves the row last read.
+    confirmRowBeforeSignIn: (attach) =>
+      confirmRowWithin(deps.confirmRow, attach),
+    door: null,
+    showsNobodySignedIn: false,
+    onState: ignoreHostTokenState,
+    cloudAuthorized: deps.cloudAuthorized,
+    auth: null,
+    clock: null,
+    rpcRegistry: hostRpcRegistry,
+    streamRegistry: hostStreamRpcRegistry,
+    webSocketFactory: streamWebSocketFactory,
+    requestId: () => randomUUID(),
+    evidence: NO_TRANSPORT_EVIDENCE,
+    clientIdentity,
+    // The jar stream re-snapshots on replay, and a tunnel closes itself on a
+    // reconnect, so the wake sweep may probe it.
+    proactiveWakeEligible: true,
+  });
+}
+
+/**
  * Main's relay session to `target`, as the real tabs' tunnel network uses it,
  * or `null` for one main builds no session to: a team's, and this machine's own
  * host.
@@ -611,12 +647,11 @@ export function openRemoteTunnelSession(
   if (!allowsBrowserLoginSync(target) || !isRemoteHostDirectoryEntry(target)) {
     return null;
   }
-  const remote =
-    acquirePersonalRemote?.(target, userId, deps, {
-      kind: "desktop",
-      compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
-      appVersion: deps.appVersion,
-    }) ?? null;
+  const remote = acquirePersonalRemoteTransport(target, userId, deps, {
+    kind: "desktop",
+    compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+    appVersion: deps.appVersion,
+  });
   if (remote === null) return null;
   const session = remote.session;
   session.start();
@@ -648,8 +683,8 @@ function ignoreHostTokenState(): void {}
 
 /**
  * Which jar transport `target` may have, or `null` for none. The two lanes
- * are the whole allowlist: this machine's own host, and a registry host that
- * is a well-formed personal remote. Team-owned computers never receive the jar.
+ * are the whole allowlist: this machine's own host, and a registry host no
+ * team owns.
  */
 function jarTransportLane(target: HostDirectoryEntry):
   | { readonly kind: "local" }
@@ -662,11 +697,7 @@ function jarTransportLane(target: HostDirectoryEntry):
   if (target.kind === "local") {
     return { kind: "local" };
   }
-  if (
-    target.kind === "remote" &&
-    isRemoteHostDirectoryEntry(target) &&
-    isPersonalRemoteHost(target)
-  ) {
+  if (target.kind === "remote" && isRemoteHostDirectoryEntry(target)) {
     return { kind: "personal-remote", entry: target };
   }
   return null;

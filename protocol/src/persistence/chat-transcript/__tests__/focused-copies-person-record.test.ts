@@ -1,52 +1,23 @@
 /**
- * Field spec — what each consumer reads per state, and what `personRecordCopy`
- * keeps. It copies by sender, whatever the message id:
+ * What `personRecordCopy` keeps of a user record, by sender and kind:
  *
- * - a person's message (kind `user`, `slack` or `external`): content in full;
- * - Traycer's own request answer (sender `TRAYCER_SYSTEM_SENDER_AGENT_ID`, id
- *   `request-answer:`): identity only;
- * - any other agent's message, or a person-sent `agent` kind: `null`, the row
- *   is sent whole.
- *
- * - Person bubble:
- *   sender `userId`; `content`, filtered by `richTextCopy`; annotations.
- * - Browser annotation card:
- *   `annotationId`, `comment`, `counts`, `imageHash`, `droppedElementCount`,
- *   plus `source.sessionId` / `tabId` for the live tab and `source.pageUrl`
- *   for staleness (`annotationStalenessHint`). Withheld (`""`) means unknown.
- * - Canvas card (`canvasAnnotationCardText`):
- *   title is the trimmed `comment`, else board leaf · first element's `tagName`.
- *   Label is the quote, else `accessibleName`, else `textPreview`, else `comment`.
- *   It draws no counts, dropped count or image file name (copied as zeros and
- *   `null`); `imageHash` is kept.
- * - Request answer:
- *   sender `type` and `agentId` only (the system discriminator); `harnessId`
- *   `"traycer"`, `displayName` `null`, `reply` `{ expectsReply: false }`,
- *   `inReplyTo` `null`. Its text is not drawn (`content: { type: "doc" }`).
- * - External message:
- *   the bubble draws its sender's name and provider (`externalSenderName`,
- *   `ExternalProviderMark` in chat-message-user-body.tsx) and its time
- *   (`occurredAt`); nothing reads `replyable` or `late`.
- * - Slack:
- *   `displayName`, plus `traycerUserId` when linked (`slackUserId` `"-"`),
- *   or `slackUserId` when unlinked (`traycerUserId` `null`). Also omitted
- *   file names with `reason: "not_retrieved"`, `ts: "-"`, `trigger: "mention"`,
- *   and `followUp: false`.
+ * - a person's typed message (kind `user`): the message whole, content and
+ *   annotations, since editing it sends back what the row holds;
+ * - a person's `slack` or `external` message: only what its bubble draws;
+ * - Traycer's own request answer: identity only;
+ * - any other agent's message: its sender and time, its text marked left out;
+ * - one under a request answer's id, or a person-sent `agent` kind: `null`,
+ *   the row is sent whole.
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  annotationStalenessHint,
-  canvasAnnotationCardText,
-} from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
-import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
 import { personRecordCopy as personRecordCopyOrNull } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
-import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
 import {
-  messageSchema,
-  type CanvasAnnotationRecord,
-} from "@traycer/protocol/persistence/epic/messages";
+  isTextLeftOut,
+  richTextCopy,
+} from "@traycer/protocol/persistence/chat-transcript/focused-rich-text";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type { OpenMessage } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
   PERSON_SENDER,
@@ -82,60 +53,6 @@ function assertParsesAsUserMessage(copy: UserRecord): UserRecord {
     throw new Error("expected parsed user message");
   }
   return copy;
-}
-
-function browserTab(
-  tabId: string,
-  url: string,
-  status: "ready" | "closing",
-): BrowserSessionInfo["tabs"][number] {
-  return {
-    tabId,
-    url,
-    originTier: "external",
-    status,
-    title: "Live tab",
-    viewed: true,
-    drivenBy: [],
-    boundWindowId: null,
-    nativePlacement: null,
-    agentDriven: false,
-  };
-}
-
-function browserAnnotationRaw(
-  annotationId: string,
-  tabId: string,
-  pageUrl: string,
-): Record<string, unknown> {
-  return {
-    kind: "browser-annotation",
-    annotationId,
-    tabId,
-    sessionId: "sess-1",
-    origin: "https://PRIVATE-URL.example",
-    pageUrl,
-    pageTitle: "PRIVATE-TITLE",
-    capturedAt: 42,
-    comment: "Check spacing",
-    counts: { elements: 1, regions: 2, strokes: 0 },
-    elements: [
-      {
-        selector: "#PRIVATE-ELEM",
-        tagName: "button",
-        elementId: "PRIVATE-ELEM-ID",
-        classNames: ["PRIVATE-CLASS"],
-        textPreview: "PRIVATE-ELEM-TEXT",
-        ariaRole: "button",
-        accessibleName: "Submit",
-        boundingBox: BOX,
-        computedStyles: [{ property: "color", value: "red" }],
-      },
-    ],
-    imageFileName: "PRIVATE-IMG.png",
-    imageHash: "a".repeat(64),
-    droppedElementCount: 1,
-  };
 }
 
 function canvasAnnotationRaw(
@@ -197,304 +114,6 @@ beforeEach(() => {
 });
 
 describe("focused-copies person records", () => {
-  it("withholds browser annotation URLs so staleness is unknown on open tabs, closed stays closed, and private fields are stripped", () => {
-    const sessions: readonly BrowserSessionInfo[] = [
-      {
-        sessionId: "sess-1",
-        scope: { kind: "independent" },
-        hostId: "host-1",
-        profile: "primary",
-        lastActivityAt: 100,
-        runtime: { kind: "electron", revision: 1 },
-        openedBy: "user",
-        tabs: [
-          browserTab("tab-same", "https://PRIVATE-URL.example/page", "ready"),
-          browserTab("tab-nav", "https://PRIVATE-URL.example/other", "ready"),
-          browserTab(
-            "tab-close",
-            "https://PRIVATE-URL.example/page",
-            "closing",
-          ),
-        ],
-      },
-    ];
-
-    const record = userMessageWith(
-      "m-browser",
-      PERSON_SENDER,
-      { type: "doc" },
-      {
-        message: {
-          kind: "user",
-          content: { type: "doc" },
-          browserAnnotations: [
-            browserAnnotationRaw(
-              "ann-same",
-              "tab-same",
-              "https://PRIVATE-URL.example/page",
-            ),
-            browserAnnotationRaw(
-              "ann-nav",
-              "tab-nav",
-              "https://PRIVATE-URL.example/page",
-            ),
-            browserAnnotationRaw(
-              "ann-close",
-              "tab-close",
-              "https://PRIVATE-URL.example/page",
-            ),
-          ],
-        },
-      },
-    );
-
-    const copy = assertParsesAsUserMessage(personRecordCopy(record));
-    if (record.message.kind !== "user" || copy.message.kind !== "user") {
-      throw new Error("expected user message");
-    }
-
-    const origHints = record.message.browserAnnotations.map((ann) =>
-      annotationStalenessHint(ann, sessions),
-    );
-    const copyHints = copy.message.browserAnnotations.map((ann) =>
-      annotationStalenessHint(ann, sessions),
-    );
-    expect(origHints).toEqual([null, "navigated", "closed"]);
-    expect(copyHints).toEqual([null, null, "closed"]);
-
-    for (const ann of copy.message.browserAnnotations) {
-      if (!("tabId" in ann)) throw new Error("expected browser annotation");
-      expect(ann.capturedAt).toBe(0);
-      expect(ann.imageFileName).toBe("-");
-      expect(ann.origin).toBe("");
-      expect(ann.pageUrl).toBe("");
-      expect(ann.pageTitle).toBe("");
-      expect(ann.elements).toEqual([]);
-      expect(ann.comment).toBe("Check spacing");
-      expect(ann.counts).toEqual({ elements: 1, regions: 2, strokes: 0 });
-      expect(ann.imageHash).toBe("a".repeat(64));
-      expect(ann.droppedElementCount).toBe(1);
-    }
-
-    const json = JSON.stringify(copy);
-    for (const marker of [
-      "PRIVATE-URL",
-      "PRIVATE-TITLE",
-      "PRIVATE-ELEM",
-      "PRIVATE-CLASS",
-      "PRIVATE-IMG",
-    ]) {
-      expect(json).not.toContain(marker);
-    }
-
-    // Direct helper check: empty pageUrl on an open tab is unknown (null).
-    const emptyUrlRecord = copy.message.browserAnnotations[0];
-    if (emptyUrlRecord === undefined) {
-      throw new Error("expected copied browser annotation");
-    }
-    expect(annotationStalenessHint(emptyUrlRecord, sessions)).toBeNull();
-  });
-
-  it("preserves canvasAnnotationCardText title and label across all fallback branches while dropping unused fields", () => {
-    const cases: ReadonlyArray<{
-      readonly name: string;
-      readonly raw: Record<string, unknown>;
-      readonly expectedText: { readonly title: string; readonly label: string };
-      readonly absentMarkers: readonly string[];
-      readonly assertCopy: (ann: CanvasAnnotationRecord) => void;
-    }> = [
-      {
-        name: "(a) empty comment uses board leaf and first element tag",
-        raw: canvasAnnotationRaw("c-a", {
-          boardPath: "PRIVATE-DIR/Home",
-          comment: "",
-          elements: [
-            canvasElementRaw({
-              tagName: "p",
-              accessibleName: "Body",
-              textPreview: null,
-              textRange: null,
-            }),
-          ],
-        }),
-        expectedText: { title: "Home · p", label: "Body" },
-        absentMarkers: ["PRIVATE-DIR"],
-        assertCopy: (ann) => {
-          expect(ann.source.boardPath).toBe("Home");
-        },
-      },
-      {
-        name: "(b) quote wins over accessibleName and textPreview, with offsets zeroed",
-        raw: canvasAnnotationRaw("c-b", {
-          boardPath: "boards/Home",
-          comment: "",
-          elements: [
-            canvasElementRaw({
-              tagName: "p",
-              accessibleName: "PRIVATE-AN",
-              textPreview: "PRIVATE-TP",
-              textRange: { start: 5, end: 9, quote: "Exact quote" },
-            }),
-          ],
-        }),
-        expectedText: { title: "Home · p", label: "Exact quote" },
-        absentMarkers: ["PRIVATE-AN", "PRIVATE-TP"],
-        assertCopy: (ann) => {
-          expect(ann.elements[0]?.textRange).toEqual({
-            start: 0,
-            end: 0,
-            quote: "Exact quote",
-          });
-          expect(ann.elements[0]?.accessibleName).toBeNull();
-          expect(ann.elements[0]?.textPreview).toBeNull();
-        },
-      },
-      {
-        name: "(c) no quote chooses accessibleName and drops textPreview",
-        raw: canvasAnnotationRaw("c-c", {
-          boardPath: "boards/Home",
-          comment: "",
-          elements: [
-            canvasElementRaw({
-              tagName: "button",
-              accessibleName: "Save button",
-              textPreview: "PRIVATE-TP-C",
-              textRange: null,
-            }),
-          ],
-        }),
-        expectedText: { title: "Home · button", label: "Save button" },
-        absentMarkers: ["PRIVATE-TP-C"],
-        assertCopy: (ann) => {
-          expect(ann.elements[0]?.textPreview).toBeNull();
-        },
-      },
-      {
-        name: "(d) preview only when quote and accessibleName are absent",
-        raw: canvasAnnotationRaw("c-d", {
-          boardPath: "boards/Home",
-          comment: "",
-          elements: [
-            canvasElementRaw({
-              tagName: "div",
-              accessibleName: null,
-              textPreview: "Preview text",
-              textRange: null,
-            }),
-          ],
-        }),
-        expectedText: { title: "Home · div", label: "Preview text" },
-        absentMarkers: [],
-        assertCopy: (ann) => {
-          expect(ann.elements[0]?.textPreview).toBe("Preview text");
-        },
-      },
-      {
-        name: "(e) no element falls back to comment as label",
-        raw: canvasAnnotationRaw("c-e", {
-          boardPath: "boards/Home",
-          comment: "Standalone note",
-          elements: [],
-        }),
-        expectedText: { title: "Standalone note", label: "Standalone note" },
-        absentMarkers: [],
-        assertCopy: (ann) => {
-          expect(ann.elements).toEqual([]);
-        },
-      },
-      {
-        name: "(f) non-empty comment drops board and tag",
-        raw: canvasAnnotationRaw("c-f", {
-          boardPath: "PRIVATE-BOARD/PRIVATE-LEAF",
-          comment: "Card headline",
-          elements: [
-            canvasElementRaw({
-              tagName: "PRIVATE-TAG",
-              accessibleName: "Label",
-              textPreview: null,
-              textRange: null,
-            }),
-          ],
-        }),
-        expectedText: { title: "Card headline", label: "Label" },
-        absentMarkers: ["PRIVATE-BOARD", "PRIVATE-LEAF", "PRIVATE-TAG"],
-        assertCopy: (ann) => {
-          expect(ann.source.boardPath).toBe("-");
-          expect(ann.elements[0]?.tagName).toBe("");
-        },
-      },
-      {
-        name: "(g) trailing-slash board with empty comment uses tag alone",
-        raw: canvasAnnotationRaw("c-g", {
-          boardPath: "dir/",
-          comment: "",
-          elements: [
-            canvasElementRaw({
-              tagName: "section",
-              accessibleName: "Hero",
-              textPreview: null,
-              textRange: null,
-            }),
-          ],
-        }),
-        expectedText: { title: "section", label: "Hero" },
-        absentMarkers: ["dir"],
-        assertCopy: (ann) => {
-          expect(ann.source.boardPath).toBe("/");
-        },
-      },
-    ];
-
-    for (const c of cases) {
-      const record = userMessageWith(
-        `m-${c.name}`,
-        PERSON_SENDER,
-        { type: "doc" },
-        {
-          message: {
-            kind: "user",
-            content: { type: "doc" },
-            browserAnnotations: [c.raw],
-          },
-        },
-      );
-      const copy = assertParsesAsUserMessage(personRecordCopy(record));
-      if (record.message.kind !== "user" || copy.message.kind !== "user") {
-        throw new Error("expected user message");
-      }
-      const origAnn = record.message.browserAnnotations[0];
-      const copyAnn = copy.message.browserAnnotations[0];
-      if (
-        origAnn === undefined ||
-        copyAnn === undefined ||
-        "tabId" in origAnn ||
-        "tabId" in copyAnn
-      ) {
-        throw new Error("expected canvas annotation");
-      }
-
-      const origText = canvasAnnotationCardText(origAnn);
-      const copyText = canvasAnnotationCardText(copyAnn);
-      expect(origText, c.name).toEqual(c.expectedText);
-      expect(copyText, c.name).toEqual(origText);
-      c.assertCopy(copyAnn);
-
-      const json = JSON.stringify(copy);
-      for (const marker of [
-        "PRIVATE-ART-ID",
-        "PRIVATE-ART-TITLE",
-        "PRIVATE-CANVAS-PAGE",
-        "PRIVATE-CANVAS-IMG",
-        "PRIVATE-SELECTOR",
-        "PRIVATE-EL-ID",
-        "PRIVATE-CLASS",
-        ...c.absentMarkers,
-      ]) {
-        expect(json, `${c.name}: ${marker}`).not.toContain(marker);
-      }
-    }
-  });
-
   it("strips request answer sender metadata and payload text while keeping system agentId", () => {
     const record = userMessageWith(
       "request-answer:q1",
@@ -640,18 +259,31 @@ describe("focused-copies person records", () => {
     expect(unlinkedCopy.message.trigger).toBe("mention");
   });
 
-  it("delegates person content to richTextCopy and strips sessionAnchor and private record fields", () => {
+  it("serves a person's typed message whole, and strips sessionAnchor and private record fields", () => {
     const content = {
       type: "doc",
       content: [
         {
           type: "paragraph",
-          attrs: { draft: "PRIVATE-DOC-ATTR" },
+          attrs: { draft: "kept-attr" },
           content: [{ type: "text", text: "Hello there" }],
         },
+        { type: "unknownWidget", attrs: { note: "kept-node" } },
+      ],
+    };
+    const message = {
+      kind: "user",
+      content,
+      browserAnnotations: [
+        canvasAnnotationRaw("c-whole", {
+          boardPath: "boards/Home",
+          comment: "kept-comment",
+          elements: [],
+        }),
       ],
     };
     const record = userMessageWith("m-person-1", PERSON_SENDER, content, {
+      message,
       timestamp: 555,
       sessionAnchor: sessionAnchor({
         sessionId: "PRIVATE-SESSION",
@@ -693,11 +325,11 @@ describe("focused-copies person records", () => {
     expect(copy.timestamp).toBe(555);
     expect(copy.sender).toEqual({ type: "user", userId: "u-1" });
     expect(copy.sessionAnchor).toBeNull();
-    expect(copy.message.content).toEqual(richTextCopy(record.message.content));
+    // The edit box sends back what the row holds, so nothing may be dropped.
+    expect(copy.message).toEqual(record.message);
 
     const json = JSON.stringify(copy);
     for (const marker of [
-      "PRIVATE-DOC-ATTR",
       "PRIVATE-SESSION",
       "PRIVATE-CWD",
       "providerHistory",
@@ -862,7 +494,40 @@ describe("focused-copies person record by sender", () => {
     expect(personRecordCopyOrNull(record)).toBeNull();
   });
 
-  it("sends a system agent message that is not a request answer whole", () => {
+  it("marks another agent's text left out, apart from an empty message", () => {
+    const reply = { expectsReply: true, responseId: "r1" };
+    const record = userMessageWith(
+      "m-agent",
+      {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "agent-1",
+        displayName: "Bot",
+        reply,
+        inReplyTo: null,
+      },
+      helloContent,
+      {
+        message: {
+          kind: "agent",
+          content: helloContent,
+          fromAgentId: "agent-1",
+          senderTitle: "Bot",
+          senderHarnessId: "claude",
+          reply,
+        },
+      },
+    );
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
+
+    expect(isTextLeftOut(copy.message.content)).toBe(true);
+    expect(isTextLeftOut({ type: "doc" })).toBe(false);
+    expect(copy.sender).toMatchObject({ type: "agent", agentId: "agent-1" });
+    expect(copy.timestamp).toBe(record.timestamp);
+    expect(JSON.stringify(copy)).not.toContain("hello");
+  });
+
+  it("copies a system agent message that is not a request answer without its text", () => {
     const record = userMessageWith(
       "notice:1",
       {
@@ -876,7 +541,10 @@ describe("focused-copies person record by sender", () => {
       helloContent,
       {},
     );
-    expect(personRecordCopyOrNull(record)).toBeNull();
+    const copy = assertParsesAsUserMessage(personRecordCopy(record));
+    expect(copy.messageId).toBe("notice:1");
+    expect(copy.message.content).toEqual({ type: "doc" });
+    expect(JSON.stringify(copy)).not.toContain("hello");
   });
 
   it("copies a person's message in full even when its id looks like a request answer", () => {
@@ -894,8 +562,7 @@ describe("focused-copies person record by sender", () => {
     );
     const copy = assertParsesAsUserMessage(personRecordCopy(record));
     expect(copy.sender).toEqual({ type: "user", userId: "u-1" });
-    expect(copy.message.content).toEqual(richTextCopy(content));
-    expect(JSON.stringify(copy)).toContain("mine");
+    expect(copy.message.content).toEqual(content);
   });
 
   it("copies the system request answer as its identity and drops the instruction", () => {
@@ -940,120 +607,6 @@ describe("focused-copies person record by sender", () => {
       reply: { expectsReply: false },
     });
     expect(JSON.stringify(copy)).not.toContain("PRIVATE-INSTR");
-  });
-});
-
-describe("focused-copies annotation cards", () => {
-  function userWithAnnotations(
-    messageId: string,
-    annotations: readonly Record<string, unknown>[],
-  ): UserRecord {
-    return userMessageWith(
-      messageId,
-      PERSON_SENDER,
-      { type: "doc" },
-      {
-        message: {
-          kind: "user",
-          content: { type: "doc" },
-          browserAnnotations: annotations,
-        },
-      },
-    );
-  }
-
-  function canvasRaw(id: string): Record<string, unknown> {
-    return canvasAnnotationRaw(id, {
-      boardPath: "boards/Home",
-      comment: "note",
-      elements: [],
-    });
-  }
-
-  it("copies two canvas annotations that differ only in counts, dropped count and image file name to the same bytes", () => {
-    const base = canvasRaw("c-same");
-    const plain = userWithAnnotations("m-c1", [
-      { ...base, imageFileName: null },
-    ]);
-    const busy = userWithAnnotations("m-c1", [
-      {
-        ...base,
-        counts: { elements: 4, regions: 2, strokes: 1 },
-        droppedElementCount: 3,
-        imageFileName: "shot.png",
-      },
-    ]);
-    const plainCopy = assertParsesAsUserMessage(personRecordCopy(plain));
-    const busyCopy = assertParsesAsUserMessage(personRecordCopy(busy));
-    expect(JSON.stringify(busyCopy)).toBe(JSON.stringify(plainCopy));
-
-    if (busyCopy.message.kind !== "user") {
-      throw new Error("expected user message");
-    }
-    const ann = busyCopy.message.browserAnnotations[0];
-    if (ann === undefined || "tabId" in ann) {
-      throw new Error("expected canvas annotation");
-    }
-    expect(ann.counts).toEqual({ elements: 0, regions: 0, strokes: 0 });
-    expect(ann.droppedElementCount).toBe(0);
-    expect(ann.imageFileName).toBeNull();
-    expect(ann.imageHash).toBe("b".repeat(64));
-  });
-
-  it("keeps a browser annotation's counts and dropped count", () => {
-    const raw = {
-      ...browserAnnotationRaw("b-1", "tab-1", "https://x.example/"),
-      counts: { elements: 2, regions: 1, strokes: 0 },
-      droppedElementCount: 3,
-    };
-    const copy = assertParsesAsUserMessage(
-      personRecordCopy(userWithAnnotations("m-b1", [raw])),
-    );
-    if (copy.message.kind !== "user") {
-      throw new Error("expected user message");
-    }
-    const ann = copy.message.browserAnnotations[0];
-    if (ann === undefined || !("tabId" in ann)) {
-      throw new Error("expected browser annotation");
-    }
-    expect(ann.counts).toEqual({ elements: 2, regions: 1, strokes: 0 });
-    expect(ann.droppedElementCount).toBe(3);
-  });
-
-  it("keeps annotation ids in order across browser and canvas cards", () => {
-    const record = userWithAnnotations("m-order", [
-      browserAnnotationRaw("a1", "tab-1", "https://x.example/"),
-      canvasRaw("a2"),
-      browserAnnotationRaw("a3", "tab-2", "https://x.example/"),
-    ]);
-    const copy = assertParsesAsUserMessage(personRecordCopy(record));
-    if (copy.message.kind !== "user") {
-      throw new Error("expected user message");
-    }
-    expect(copy.message.browserAnnotations.map((a) => a.annotationId)).toEqual([
-      "a1",
-      "a2",
-      "a3",
-    ]);
-  });
-
-  it("keeps the canvas image hash of the original", () => {
-    const record = userWithAnnotations("m-hash", [canvasRaw("c-hash")]);
-    const original = record.message.kind === "user" ? record.message : null;
-    const origAnn = original?.browserAnnotations[0];
-    if (origAnn === undefined || "tabId" in origAnn) {
-      throw new Error("expected canvas annotation");
-    }
-    expect(origAnn.imageHash).toBe("b".repeat(64));
-    const copy = assertParsesAsUserMessage(personRecordCopy(record));
-    if (copy.message.kind !== "user") {
-      throw new Error("expected user message");
-    }
-    const ann = copy.message.browserAnnotations[0];
-    if (ann === undefined || "tabId" in ann) {
-      throw new Error("expected canvas annotation");
-    }
-    expect(ann.imageHash).toBe(origAnn.imageHash);
   });
 });
 

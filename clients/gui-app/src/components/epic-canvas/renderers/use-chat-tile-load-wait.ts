@@ -5,7 +5,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useClockDeadline } from "@/hooks/use-deadline-reached";
 import type {
   ChatSessionState,
@@ -19,6 +19,7 @@ import {
   type ChatTileWaitIdentity,
 } from "@/stores/chats/chat-tile-load-waits";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tabTile } from "@/stores/epics/canvas/tile-modal";
 import type { ChatLoadWait } from "./chat-pre-content";
 
 // A substituted copy has its own synthetic ref, but the original tab still
@@ -176,7 +177,6 @@ export function useChatTileLoadWait(input: {
 } {
   const { viewTabId, handle, snapshotLoaded } = input;
   const { instanceId, epicId, chatId, hostId } = input.identity;
-  const visible = useTileBodyVisible();
   const [episode, setEpisode] = useState(() =>
     readChatTileLoadEpisode(input.identity),
   );
@@ -194,6 +194,10 @@ export function useChatTileLoadWait(input: {
     () => handle?.store.getState().preSnapshotReloadStartedAt ?? null,
   );
   const sessionGeneration = handle?.sessionGeneration;
+  // `observeEpisode` never looks at it once the reader's transcript is in.
+  const visible = useTileBodyVisibleWhile(
+    !snapshotLoaded || sessionGeneration === undefined,
+  );
   const refusalBaseline = episode?.refusalBaseline ?? null;
   const sameStreak =
     refusalBaseline !== null &&
@@ -226,8 +230,8 @@ export function useChatTileLoadWait(input: {
   useLayoutEffect(() => {
     if (episode === null) return;
     // Standalone renderers have no canvas membership to own a retained wait.
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
-    if (canvas?.tilesByInstanceId[instanceId] === undefined) return;
+    const state = useEpicCanvasStore.getState();
+    if (tabTile(state, viewTabId, instanceId) === undefined) return;
     recordChatTileLoadEpisode({ instanceId, epicId, chatId, hostId }, episode);
   }, [episode, instanceId, epicId, chatId, hostId, viewTabId]);
 

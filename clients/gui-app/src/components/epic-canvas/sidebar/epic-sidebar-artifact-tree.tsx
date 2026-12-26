@@ -104,6 +104,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -1839,7 +1840,9 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
     selectionMode,
     isActive,
   });
-  const selectionInputId = `epic-sidebar-select-input-${nodeId}`;
+  // Unique per drawn row, not per artifact: two tabs on one task draw the same
+  // artifact twice, and a shared id sends one tab's label to the other's box.
+  const selectionInputId = useId();
 
   if (selectionMode) {
     return (

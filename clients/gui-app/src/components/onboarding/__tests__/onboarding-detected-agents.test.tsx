@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -19,7 +27,10 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { StrictMode } from "react";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderCliState,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import type { AuthService } from "@/lib/auth/auth-service";
 import {
   FORBIDDEN_SIGN_IN_REQUEST_REPLY,
@@ -461,6 +472,7 @@ vi.mock("sonner", () => ({
 }));
 
 import { OnboardingDetectedAgents } from "@/components/onboarding/onboarding-detected-agents";
+import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
   AMBIENT_AUTH_PENDING_REPOLL_CAP,
@@ -594,6 +606,44 @@ async function startSignInAttempt(
 
 describe("OnboardingDetectedAgents", () => {
   afterEach(resetFixtures);
+
+  it("reads a listed credential nobody checked as unverified on a phone, not signed in", () => {
+    const width = window.innerWidth;
+    onTestFinished(() => {
+      window.innerWidth = width;
+    });
+    window.innerWidth = 393;
+    const configured = {
+      status: "configured" as const,
+      badgeText: null,
+      label: null,
+      detail: null,
+    };
+    const listed: ProvidersListResponse["providers"][number] = {
+      ...fixtures.signInProvider,
+      enabled: true,
+      auth: configured,
+      localSignIn: { status: "unchecked", needsSignIn: false },
+      profiles: [
+        {
+          ...providerProfile({
+            profileId: "ambient",
+            kind: "ambient",
+            label: "Local sign-in",
+            authenticated: false,
+          }),
+          auth: configured,
+        },
+      ],
+    };
+    fixtures.providers = [listed];
+
+    render(<OnboardingDetectedAgents />);
+
+    expect(providerButton("Codex", true).textContent).toContain(
+      "Set up, unverified",
+    );
+  });
 
   it("renders providers in the shared provider order", () => {
     render(<OnboardingDetectedAgents />);

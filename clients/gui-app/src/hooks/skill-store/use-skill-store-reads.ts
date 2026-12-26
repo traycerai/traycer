@@ -595,21 +595,38 @@ export function useSkillVersionQuery(
   skillId: string,
   version: string | null,
 ): UseQueryResult<SkillVersion> {
-  return useSkillStoreRead(
-    (userId) =>
-      skillStoreQueryKeys.version(userId, environmentId, skillId, version),
-    version === null
-      ? null
-      : (auth, userId) =>
-          readSkillStore(
-            { auth, environmentId, userId },
-            "version",
-            { skillId, version },
-            skillVersionSchema,
-          ),
-    "opened",
-    null,
+  return useQuery(
+    skillVersionQueryOptions(
+      useSkillStoreViewer(),
+      environmentId,
+      skillId,
+      version,
+    ),
   );
+}
+
+export function skillVersionQueryOptions(
+  viewer: SkillStoreViewer,
+  environmentId: string,
+  skillId: string,
+  version: string | null,
+) {
+  return skillStoreReadOptions<SkillVersion>(viewer, {
+    keyFor: (userId) =>
+      skillStoreQueryKeys.version(userId, environmentId, skillId, version),
+    read:
+      version === null
+        ? null
+        : (auth, userId) =>
+            readSkillStore(
+              { auth, environmentId, userId },
+              "version",
+              { skillId, version },
+              skillVersionSchema,
+            ),
+    freshness: "opened",
+    failedAnswer: null,
+  });
 }
 
 /** A file as a version lists it: the store reads its bytes for that version. */
@@ -628,22 +645,40 @@ export function useSkillFileTextQuery(
   skillId: string,
   file: SkillFileRef | null,
 ): UseQueryResult<string | null> {
-  return useSkillStoreRead(
-    (userId) => skillStoreQueryKeys.fileText(userId, file?.sha256 ?? null),
-    file === null
-      ? null
-      : async (auth, userId) => {
-          const answer = await readSkillStore(
-            { auth, environmentId, userId },
-            "files",
-            { skillId, version: file.version, sha256: [file.sha256] },
-            skillFilesSchema,
-          );
-          return textIn(answer, file.sha256);
-        },
-    "fixed",
-    null,
+  return useQuery(
+    skillFileTextQueryOptions(
+      useSkillStoreViewer(),
+      environmentId,
+      skillId,
+      file,
+    ),
   );
+}
+
+export function skillFileTextQueryOptions(
+  viewer: SkillStoreViewer,
+  environmentId: string,
+  skillId: string,
+  file: SkillFileRef | null,
+) {
+  return skillStoreReadOptions<string | null>(viewer, {
+    keyFor: (userId) =>
+      skillStoreQueryKeys.fileText(userId, file?.sha256 ?? null),
+    read:
+      file === null
+        ? null
+        : async (auth, userId) => {
+            const answer = await readSkillStore(
+              { auth, environmentId, userId },
+              "files",
+              { skillId, version: file.version, sha256: [file.sha256] },
+              skillFilesSchema,
+            );
+            return textIn(answer, file.sha256);
+          },
+    freshness: "fixed",
+    failedAnswer: null,
+  });
 }
 
 /** One file's text of one of Traycer's skills, as {@link useSkillFileTextQuery} reads a store skill's. */

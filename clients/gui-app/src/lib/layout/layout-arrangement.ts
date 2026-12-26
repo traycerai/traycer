@@ -59,6 +59,12 @@ export type SideTabView = "tabs" | "bots";
 export type TaskTabLayout = "scroll" | "shrink";
 
 /**
+ * Which unread messages make a task, a bot and the bot's tab stand out: every
+ * one, or only those the bot did not mark as skippable.
+ */
+export type HighlightUnread = "all" | "worth-reading";
+
+/**
  * The measure the transcript, the composer and an artifact's body share:
  * `comfortable` is the shipped column, `wide` the one for a large monitor.
  */
@@ -277,6 +283,12 @@ export interface LayoutArrangement {
   /** Tab overflow: scroll the tabs, or shrink them to fit. */
   readonly taskTabLayout: TaskTabLayout;
   /**
+   * Which unread messages stand out. Arrangement rather than a value: it says
+   * which messages matter to the person, not how much a region says, so a
+   * preset leaves it alone.
+   */
+  readonly highlightUnread: HighlightUnread;
+  /**
    * How wide chat and artifacts read. Arrangement rather than a value: a
    * preset is density, how much a region says, and this is how much of the
    * window the content column takes - it depends on the monitor, not on how
@@ -411,6 +423,7 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   taskTitleActions: [],
   sideTabView: "tabs",
   taskTabLayout: "scroll",
+  highlightUnread: "all",
   readingWidth: "comfortable",
   wideReadingWidthPx: WIDE_READING_WIDTH_MIN_PX,
 };

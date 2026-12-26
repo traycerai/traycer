@@ -30,6 +30,7 @@ import {
   DOCK_DISPLAY_OPTIONS,
   EDGE_SIDE_OPTIONS,
   LOCATION_ROW_ID,
+  HIGHLIGHT_UNREAD_OPTIONS,
   READING_WIDTH_OPTIONS,
   SHOWN_HIDDEN_OPTIONS,
   SIDE_ROW_ID,
@@ -1388,7 +1389,8 @@ type SegmentFieldKey =
   | "tabStripPlacement"
   | "sideTabView"
   | "taskTabLayout"
-  | "readingWidth";
+  | "readingWidth"
+  | "highlightUnread";
 
 interface SegmentFieldSpec<K extends SegmentFieldKey> {
   readonly key: K;
@@ -1649,6 +1651,14 @@ function areaRowEntries(
       });
     case "wideReadingWidth":
       return wideReadingWidthEntries(given);
+    case "highlightUnread":
+      return segmentFieldEntries({
+        key: "highlightUnread",
+        label: "Highlight unread messages",
+        options: HIGHLIGHT_UNREAD_OPTIONS,
+        current: arrangement.highlightUnread,
+        given,
+      });
     case "toolbarStyle":
       return toolbarStyleEntries(context, given);
     case "mobileFooter":

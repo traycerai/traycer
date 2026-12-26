@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
@@ -146,13 +146,19 @@ describe("<EpicMigrationModal />", () => {
   });
 
   it.each([
-    ["OBJECT", "One of this task's files couldn't be loaded. Try again."],
-    ["SOURCE", "This task couldn't be read. Try again."],
+    ["OBJECT", "One of this task's files couldn't be loaded.", true],
+    ["SOURCE", "This task couldn't be read.", true],
     [
       "provider detail containing private task data",
-      "Something interrupted the migration. Your data is safe - you can retry now.",
+      "Something interrupted the migration. Your data is safe.",
+      true,
     ],
-  ])("uses only app copy for failure %s", (failureCode, message) => {
+    [
+      "TOO_LARGE",
+      "This task is too large to update right now. Nothing is lost, and it still opens in older versions.",
+      false,
+    ],
+  ])("uses only app copy for failure %s", (failureCode, message, canRetry) => {
     useDesktopDialogStore.setState({ reportIssueAvailable: true });
     epicSelectorsMockState.migration = {
       status: "error",
@@ -173,7 +179,75 @@ describe("<EpicMigrationModal />", () => {
     expect(screen.queryByText(failureCode)).toBeNull();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
-    expect(screen.getByTestId("epic-migration-retry-button")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" }) !== null).toBe(
+      canRetry,
+    );
+  });
+
+  it.each([
+    [
+      "CONTENT_IN_NEW_TASK",
+      "This task can't be opened. Its content is in a new task with the same name.",
+    ],
+    [
+      "CONTENT_ON_OTHER_COMPUTER",
+      "This task can't be opened here. Open it on the computer where it was created.",
+    ],
+  ])("offers no Retry where it can't help (%s)", (failureCode, message) => {
+    epicSelectorsMockState.migration = {
+      status: "error",
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+      failureCode,
+    };
+
+    render(<EpicMigrationModal tabId="tab-a" />);
+
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByTestId("epic-migration-retry-button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+  });
+
+  it("offers no Retry for a task that is too large, and goes away once it is converted", async () => {
+    epicSelectorsMockState.migration = {
+      status: "error",
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+      failureCode: "TOO_LARGE",
+    };
+    const tree = () => (
+      <div data-testid="epic-pane" className="relative">
+        <div data-testid="epic-shell" data-epic-shell-root="true" />
+        <EpicMigrationModal tabId="tab-a" />
+      </div>
+    );
+    const view = render(tree());
+
+    expect(
+      screen.getByText(
+        "This task is too large to update right now. Nothing is lost, and it still opens in older versions.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    act(() => {
+      screen.getByRole("button", { name: "Close" }).click();
+    });
+    expect(navigateMock).toHaveBeenCalledTimes(1);
+
+    epicSelectorsMockState.migration = {
+      status: "idle",
+      phase: null,
+      chunksDone: 0,
+      chunksTotal: 0,
+    };
+    view.rerender(tree());
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(screen.getByTestId("epic-shell").getAttribute("inert")).toBeNull();
   });
 
   it("renders the viewer 'not allowed' state with a Close-tab button and no Retry", () => {

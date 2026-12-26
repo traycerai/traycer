@@ -391,7 +391,12 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                   state: "sandbox",
                   ...fingerprint,
                   writtenAt: Date.now(),
-                  plan: await planTaskSandbox(cloud, opts.team, input.settings),
+                  plan: await planTaskSandbox(
+                    cloud,
+                    opts.team,
+                    input.settings,
+                    ctx.output,
+                  ),
                   hostId: null,
                 };
           if (existing.kind !== "sandbox") {

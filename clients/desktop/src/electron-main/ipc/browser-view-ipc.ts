@@ -183,6 +183,7 @@ import {
   openRemoteTunnelSession,
   type BrowserSessionsTransportDeps,
 } from "../browser-sessions/browser-sessions-transport";
+import { mainSignInBearer } from "../browser-sessions/main-sign-in-bearer";
 import type {
   BrowserViewNativeTabCapability,
   LoginImportResult,
@@ -1190,20 +1191,14 @@ export function registerBrowserViewIpc(
     listRegisteredHosts: fetchRegisteredHostsUnpinned,
     now: () => Date.now(),
   });
+  const signInBearer = mainSignInBearer(jarPlanePrincipal);
   const transportDepsFor = (hostId: string): BrowserSessionsTransportDeps => ({
     authnBaseUrl: () => bridge.options.authnBaseUrl,
     endpoint: () => browserSessionsDirectory.endpoint(hostId),
     liveRow: () => browserSessionsDirectory.peek(hostId),
     confirmRow: (stillWaiting, ended) =>
       browserSessionsDirectory.confirmRows(stillWaiting, ended),
-    bearer: () => {
-      const principal = jarPlanePrincipal();
-      if (principal === null) return null;
-      return {
-        getBearerToken: () => principal.token,
-        identity: { userId: principal.userId },
-      };
-    },
+    bearer: signInBearer,
     cloudAuthorized: () => jarPlanePrincipal() !== null,
     appVersion: app.getVersion(),
     hostTokens: bridge.hostTokens,
@@ -1479,8 +1474,8 @@ export function registerBrowserViewIpc(
             hostId,
           );
     },
-    onPartitionDelta: ({ userId, hostId, delta }) =>
-      sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta),
+    onPartitionDelta: ({ userId, hostId, delta, justUsed }) =>
+      sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta, justUsed),
   });
   remoteNetworks = createdRemoteNetworks;
   setRemotePartitionRemovalHook((partition) =>
@@ -2209,9 +2204,9 @@ export function registerBrowserViewIpc(
     // import into a rejected invoke that the user retries and Sentry
     // records. Zero hosts is an honest answer here - the next capture
     // carries the logins.
-    pushJarToHosts: async () => {
+    pushJarToHosts: async (importedSites) => {
       try {
-        return await sessions.capturePrimaryProfileOnEveryHost();
+        return await sessions.capturePrimaryProfileOnEveryHost(importedSites);
       } catch (error) {
         log.warn("[browser-view] pushing the imported logins failed", {
           error: describeLogError(error),
@@ -2475,7 +2470,7 @@ const FORGET_ALL_LOGINS_CONFIRMATION: MainConfirmation = {
   title: "Remove all website sessions?",
   message: "Remove every saved website session?",
   detail:
-    "Open Traycer browser tabs reload signed out, and agent sessions using them may be interrupted. This cannot be undone.",
+    "Open Traycer browser tabs reload signed out, and agent sessions using them may be interrupted.",
   confirmLabel: "Remove all",
 };
 

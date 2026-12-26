@@ -13,6 +13,7 @@ import { useRegionDensity, useRegionShown } from "@/lib/layout-overrides";
 import type { BarRegionId } from "@/lib/layout/layout-arrangement";
 import { resolveReadingDensity } from "@/lib/layout/reading-density";
 import { SignInButton } from "@/components/layout/header/sign-in-button";
+import { HeaderCallControl } from "@/components/layout/voice/header-call-control";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import {
@@ -47,13 +48,14 @@ import {
 } from "./side-strip-tokens";
 
 /**
- * What trails in the header, in the strip: the update row while an
- * update is pending, the header-hosted readings (left cluster, then right),
- * and the account row that opens the user menu. Only one of the desktop header and the strip is ever mounted,
- * so each region's canvas node and each action registration stays single. The
- * phone shell mounts its own header beside the strip and that header keeps the
- * readings, so the strip draws none there. Collapsed, one centred column with
- * the avatar tile last; all of it no-drag.
+ * What trails in the header, in the strip: the running call while its message
+ * box is off screen, the update row while an update is pending, the
+ * header-hosted readings (left cluster, then right), and the account row that
+ * opens the user menu. Only one of the desktop header and the strip is ever
+ * mounted, so each region's canvas node and each action registration stays
+ * single. The phone shell mounts its own header beside the strip and that
+ * header keeps the call and the readings, so the strip draws neither there.
+ * Collapsed, one centred column with the avatar tile last; all of it no-drag.
  */
 export function SideStripFoot(props: {
   readonly variant: SideTabRowVariant;
@@ -73,6 +75,9 @@ export function SideStripFoot(props: {
         collapsed ? "items-center" : "@container/signin items-stretch",
       )}
     >
+      {mobileForm === null ? (
+        <HeaderCallControl place={collapsed ? "rail" : "strip"} />
+      ) : null}
       <AppUpdateHeaderButton layout={collapsed ? "icon" : "row"} />
       {mobileForm === null ? <SideStripReadings collapsed={collapsed} /> : null}
       <SideStripAccount variant={props.variant} />

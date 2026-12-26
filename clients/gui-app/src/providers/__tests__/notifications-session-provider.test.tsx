@@ -1380,6 +1380,7 @@ function wholeOriginAnswer(
         unreadFailure: false,
         unreadDone: unreadCount > 0,
         unreadCount,
+        unreadWorthReading: unreadCount > 0,
       },
     },
     complete: true,
@@ -4960,17 +4961,21 @@ describe("<NotificationsSessionProvider />", () => {
         { epicId: "epic-a", chatId: "chat-a" },
         null,
         {
-          epics: {},
-          chats: {
-            "chat-a": {
-              unreadFailure: false,
-              pendingFork: false,
-              pendingApproval: false,
-              pendingInterview: false,
-              unreadDone: false,
-              unreadCount: 0,
+          indicators: {
+            epics: {},
+            chats: {
+              "chat-a": {
+                unreadFailure: false,
+                pendingFork: false,
+                pendingApproval: false,
+                pendingInterview: false,
+                unreadDone: false,
+                unreadCount: 0,
+                unreadWorthReading: false,
+              },
             },
           },
+          highlightUnread: "all",
         },
       ),
     ).toEqual({

@@ -48,6 +48,7 @@ import { TILE_KIND_BROWSER_SESSION } from "@/stores/epics/canvas/tile-kinds";
 import { useCloseCanvasTileWithNestedFocus } from "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
+  commitWithoutNavigation,
   MANUAL_TILE_OPEN,
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
@@ -72,6 +73,23 @@ import {
   flattenLayoutRefs,
   tabItemId,
 } from "@/stores/tabs/layout";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { dismissPip, getPipSnapshot } from "@/lib/browser-view/pip/pip-store";
+import { setMobileApp } from "@/lib/mobile-app";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  chatTranscriptJumpKey,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
+import { unsentDraft } from "@/stores/comments/__tests__/anchored-draft-fixtures";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { tileModalView } from "@/stores/epics/canvas/tile-modal";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 
 /**
  * The real-store suite for opening a requested artifact from the route.
@@ -128,6 +146,12 @@ const openEpicHandleState = vi.hoisted(() => ({
   },
   artifacts: { byId: {}, allIds: [] },
   deletedArtifacts: { byId: {}, allIds: [] },
+}));
+
+// A case that needs the task's real records (who its bot is) hands the hook
+// the session registered for it in place of the stand-in above.
+const sessionOverride = vi.hoisted(() => ({
+  handle: null as OpenEpicStoreHandle | null,
 }));
 
 // Controllable so the supersession cases can cover both nested-history
@@ -192,7 +216,23 @@ vi.mock("@/lib/persistent-history", () => ({
 vi.mock("@/providers/use-open-epic-handle", async () => {
   const { createStore } = await import("zustand/vanilla");
   const handle = { store: createStore(() => openEpicHandleState) };
-  return { useOpenEpicHandle: () => handle };
+  return { useOpenEpicHandle: () => sessionOverride.handle ?? handle };
+});
+
+// No session provider is mounted here, so a registered session's computer is
+// named for it; a landing seeds only the chats of the computer it reads.
+vi.mock("@/hooks/epic/use-epic-session-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-session-host-id")
+    >();
+  return {
+    ...actual,
+    useEpicSessionHostId: () => {
+      const hostId = actual.useEpicSessionHostId();
+      return sessionOverride.handle === null ? hostId : HOST_ID;
+    },
+  };
 });
 
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
@@ -237,6 +277,29 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
     useCloudChatHasCloudAuthorization: () => true,
   };
 });
+
+// The first id of a route that names a chat's second cloud id, once the host
+// has answered; `null` before, and for every other route.
+const continuedChat = vi.hoisted(() => {
+  let firstId: string | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => firstId,
+    set(next: string | null): void {
+      firstId = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+});
+
+vi.mock("@/hooks/chats/use-continued-chat", () => ({
+  useContinuedChatFirstId: () =>
+    useSyncExternalStore(continuedChat.subscribe, continuedChat.get),
+}));
 
 vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
@@ -538,6 +601,7 @@ describe("route focus opens the requested artifact", () => {
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Route focus");
     seedActiveHeaderTab(TAB_ID);
     recordsStore.set([]);
+    continuedChat.set(null);
     navigateMock.mockClear();
     openEpicHandleState.setLastFocusedArtifactId.mockClear();
     openEpicHandleState.setLastFocusedThreadId.mockClear();
@@ -1059,6 +1123,34 @@ describe("route focus opens the requested artifact", () => {
       expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
     });
     expect(openArtifactIds(TAB_ID)).not.toContain(PENDING_ID);
+  });
+
+  it("keeps the tile chosen while a chat's second id was being looked up", async () => {
+    const CHOSEN_ID = "artifact-chosen-during-lookup";
+    recordsStore.set([
+      record({ id: CHOSEN_ID, type: "spec", name: "Chosen" }),
+      record({ id: "chat-first-id", type: "chat", name: "Continued" }),
+    ]);
+
+    mountHook(
+      baseIntent({ focusArtifactId: "chat-second-id", focusedAt: 1000 }),
+    );
+    act(() => {
+      navigateNestedFocus(
+        makeNestedFocusRouter(fakeNavigate(), true),
+        { epicId: EPIC_ID, tabId: TAB_ID },
+        prepareOpenArtifact(CHOSEN_ID, "inst-chosen-during-lookup"),
+        "user",
+      );
+    });
+    act(() => {
+      continuedChat.set("chat-first-id");
+    });
+
+    await waitFor(() => {
+      expect(activeArtifactId(TAB_ID)).toBe(CHOSEN_ID);
+    });
+    expect(openArtifactIds(TAB_ID)).not.toContain("chat-first-id");
   });
 
   it("canonicalizes the route to where the person actually is once a pending request is retired (nested history ON)", async () => {
@@ -2127,6 +2219,451 @@ describe("route focus opens the requested artifact", () => {
       await waitFor(() => {
         expect(openArtifactIds(TAB_ID)).toContain(CHAT_ID);
       });
+    });
+  });
+
+  // The assistant's task is one screen: its bot's chat on the canvas, and a
+  // modal over it for anything else a followed route names.
+  describe("in the assistant's task", () => {
+    const USER_ID = "user-1";
+    const ASSISTANT_ID = assistantTaskIdFor(USER_ID);
+    const BOT_ID = "bot-1";
+    const WORKER_ID = "worker-1";
+    const SPEC_ID = "assistant-spec";
+    const BOT_TILE: EpicCanvasTileRef = {
+      type: "chat",
+      id: BOT_ID,
+      instanceId: "bot-tile",
+      name: "Tracy",
+      hostId: HOST_ID,
+      ownerUserId: USER_ID,
+    };
+    const SPEC_NODE = makeOpenableNodeRef({
+      id: SPEC_ID,
+      instanceId: "spec-tile",
+      type: "spec",
+      name: "Spec",
+      hostId: HOST_ID,
+    });
+
+    beforeEach(() => {
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId(TAB_ID, ASSISTANT_ID, "Tracy");
+      useAuthStore.getState().setSignedIn(
+        {
+          userId: USER_ID,
+          userName: "Person",
+          email: "person@example.test",
+        },
+        { userId: USER_ID, username: "Person" },
+        [],
+      );
+      recordsStore.set([
+        record({ id: BOT_ID, type: "chat" }),
+        record({ id: WORKER_ID, type: "chat" }),
+        record({ id: SPEC_ID, type: "spec" }),
+      ]);
+    });
+
+    afterEach(() => {
+      sessionOverride.handle?.dispose();
+      sessionOverride.handle = null;
+      __getOpenEpicRegistryForTests().disposeAll();
+      useAuthStore.getState().setSignedOut();
+    });
+
+    function openSession(): OpenEpicStoreHandle {
+      const { handle } = newEmptyEpicSessionForUser(
+        ASSISTANT_ID,
+        HOST_ID,
+        USER_ID,
+      );
+      sessionOverride.handle = handle;
+      return handle;
+    }
+
+    /** The task's chats: the bot, and a worker under it on `workerHostId`. */
+    function holdChats(
+      handle: OpenEpicStoreHandle,
+      workerHostId: string,
+    ): void {
+      handle.store.setState({
+        chats: {
+          allIds: [BOT_ID, WORKER_ID],
+          byId: {
+            [BOT_ID]: chatProjection(BOT_ID, {
+              title: "Tracy",
+              userId: USER_ID,
+              hostId: HOST_ID,
+            }),
+            [WORKER_ID]: chatProjection(WORKER_ID, {
+              title: "Worker",
+              parentId: BOT_ID,
+              userId: USER_ID,
+              hostId: workerHostId,
+            }),
+          },
+        },
+      });
+    }
+
+    function canvas() {
+      const held = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+      if (held === undefined) throw new Error("expected a canvas");
+      return held;
+    }
+
+    function modalTile(): EpicCanvasTileRef | null {
+      const view = tileModalView(
+        useEpicCanvasStore.getState().modalCanvasByTabId[TAB_ID],
+      );
+      return view?.tile ?? null;
+    }
+
+    /** A canvas of one pane holding `tiles`, the bot's chat in front. */
+    function seedScreen(tiles: ReadonlyArray<EpicCanvasTileRef>): void {
+      useEpicCanvasStore.setState({
+        canvasByTabId: {
+          [TAB_ID]: {
+            root: {
+              kind: "pane",
+              id: "p-chat",
+              tabInstanceIds: tiles.map((tile) => tile.instanceId),
+              activeTabId: BOT_TILE.instanceId,
+              previewTabId: null,
+              activationHistory: [BOT_TILE.instanceId],
+              role: "bots",
+            },
+            activePaneId: "p-chat",
+            tilesByInstanceId: Object.fromEntries(
+              tiles.map((tile) => [tile.instanceId, tile]),
+            ),
+            sizesByGroupId: {},
+          },
+        },
+      });
+    }
+
+    function followNotification(
+      payload: NotificationPayload,
+      receivedAt: number,
+    ): EpicRouteFocusIntent {
+      let search: Record<string, unknown> = {};
+      act(() => {
+        search = routeNotification(payload, receivedAt);
+      });
+      return {
+        ...routeFocusIntentFromSearch(search),
+        epicId: ASSISTANT_ID,
+      };
+    }
+
+    function bareIntent(): EpicRouteFocusIntent {
+      return baseIntent({ epicId: ASSISTANT_ID, focusedAt: undefined });
+    }
+
+    function artifactNotification(
+      threadId: string | undefined,
+    ): NotificationPayload {
+      return {
+        kind: "artifact",
+        epicId: ASSISTANT_ID,
+        artifactId: SPEC_ID,
+        threadId,
+      };
+    }
+
+    function chatNotification(chatId: string): NotificationPayload {
+      return { kind: "chat", epicId: ASSISTANT_ID, chatId, hostId: HOST_ID };
+    }
+
+    it.each([
+      { layout: "has no tab for it", hidden: [] },
+      { layout: "holds it as a hidden tab", hidden: [SPEC_NODE] },
+    ])(
+      "opens a notified artifact in the modal when the chat canvas $layout, and leaves that canvas alone",
+      async ({ hidden }) => {
+        holdChats(openSession(), HOST_ID);
+        seedScreen([BOT_TILE, ...hidden]);
+        const before = canvas();
+
+        mountHook(followNotification(artifactNotification(undefined), 5_000));
+
+        await waitFor(() => {
+          expect(modalTile()?.id).toBe(SPEC_ID);
+        });
+        expect(canvas()).toBe(before);
+      },
+    );
+
+    it("seeds the bot's chat on a bare landing and opens no modal", () => {
+      holdChats(openSession(), HOST_ID);
+
+      mountHook(bareIntent());
+
+      expect(openArtifactIds(TAB_ID)).toEqual([BOT_ID]);
+      expect(modalTile()).toBeNull();
+    });
+
+    it("opens no modal for the artifact a bare landing chooses by itself", () => {
+      openSession();
+      recordsStore.set([record({ id: SPEC_ID, type: "spec" })]);
+
+      mountHook(bareIntent());
+
+      expect(modalTile()).toBeNull();
+      expect(openTiles(TAB_ID)).toEqual([]);
+    });
+
+    it("closes the modal for a notification about the bot's own chat, which stays", () => {
+      holdChats(openSession(), HOST_ID);
+      seedScreen([BOT_TILE]);
+      act(() => {
+        openTileReportingPlacement(
+          tileIntent(SPEC_NODE, { tabId: TAB_ID }, "explicit", "direct_ui"),
+          commitWithoutNavigation,
+          { ...MANUAL_TILE_OPEN, provenance: "user" },
+        );
+      });
+      expect(modalTile()?.id).toBe(SPEC_ID);
+
+      mountHook(followNotification(chatNotification(BOT_ID), 5_100));
+
+      expect(modalTile()).toBeNull();
+      expect(openArtifactIds(TAB_ID)).toEqual([BOT_ID]);
+      expect(activeArtifactId(TAB_ID)).toBe(BOT_ID);
+    });
+
+    it("keeps the modal, its unsent comment and the address when the person will not drop it for the bot's chat", () => {
+      holdChats(openSession(), HOST_ID);
+      seedScreen([BOT_TILE]);
+      act(() => {
+        openTileReportingPlacement(
+          tileIntent(SPEC_NODE, { tabId: TAB_ID }, "explicit", "direct_ui"),
+          commitWithoutNavigation,
+          { ...MANUAL_TILE_OPEN, provenance: "user" },
+        );
+      });
+      const shown = modalTile();
+      if (shown === null) throw new Error("expected an open modal");
+      useAnchoredDraftStore
+        .getState()
+        .setDraft(ASSISTANT_ID, unsentDraft(shown.instanceId));
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const jumps = useChatTranscriptJumpStore.getState().requestsByChatId;
+      onTestFinished(() => {
+        confirm.mockRestore();
+        useAnchoredDraftStore.getState().clearDrafts();
+        useChatTranscriptJumpStore.setState({ requestsByChatId: jumps });
+      });
+
+      // A notification naming a message parks a jump to it once the chat shows.
+      act(() => {
+        routeNotificationForHost(
+          navigateMock as UseNavigateResult<string>,
+          {
+            kind: "chat",
+            epicId: ASSISTANT_ID,
+            chatId: BOT_ID,
+            hostId: HOST_ID,
+            messageId: "message-1",
+          },
+          5_150,
+          { originHostId: HOST_ID, effectiveHostId: HOST_ID },
+        );
+      });
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(modalTile()).toBe(shown);
+      expect(navigateMock).not.toHaveBeenCalled();
+      expect(useChatTranscriptJumpStore.getState().requestsByChatId).toBe(
+        jumps,
+      );
+    });
+
+    it("opens a notified worker's chat in the modal", async () => {
+      holdChats(openSession(), HOST_ID);
+      seedScreen([BOT_TILE]);
+      const before = canvas();
+
+      mountHook(followNotification(chatNotification(WORKER_ID), 5_200));
+
+      await waitFor(() => {
+        expect(modalTile()?.id).toBe(WORKER_ID);
+      });
+      expect(canvas()).toEqual(before);
+    });
+
+    it("holds a route naming a chat until the bot is known, then opens it in the modal", async () => {
+      const handle = openSession();
+      recordsStore.set([record({ id: WORKER_ID, type: "chat" })]);
+
+      mountHook(followNotification(chatNotification(WORKER_ID), 5_300));
+
+      expect(modalTile()).toBeNull();
+      expect(openTiles(TAB_ID)).toEqual([]);
+
+      act(() => {
+        holdChats(handle, HOST_ID);
+      });
+
+      await waitFor(() => {
+        expect(modalTile()?.id).toBe(WORKER_ID);
+      });
+      expect(openTiles(TAB_ID)).toEqual([]);
+    });
+
+    it("keeps an approval to its own computer while the bot is not known, then opens it in the modal", async () => {
+      const originHostId = "host-2";
+      const handle = openSession();
+      const cached = record({ id: WORKER_ID, type: "chat" });
+      chatListState.authoritative = false;
+      recordsStore.set([cached]);
+      const jumps = useChatTranscriptJumpStore.getState().requestsByChatId;
+      onTestFinished(() => {
+        useChatTranscriptJumpStore.setState({ requestsByChatId: jumps });
+      });
+
+      act(() => {
+        routeNotificationForHost(
+          navigateMock as UseNavigateResult<string>,
+          {
+            kind: "approval",
+            epicId: ASSISTANT_ID,
+            chatId: WORKER_ID,
+            approvalId: "approval-1",
+            sessionId: undefined,
+            artifactId: undefined,
+          },
+          5_350,
+          { originHostId, effectiveHostId: HOST_ID },
+        );
+      });
+      mountHook({
+        ...routeFocusIntentFromSearch(searchFromLastNavigate()),
+        epicId: ASSISTANT_ID,
+      });
+      act(() => {
+        holdChats(handle, originHostId);
+      });
+
+      expect(modalTile()).toBeNull();
+
+      act(() => {
+        chatListState.authoritative = true;
+        recordsStore.set([
+          cached,
+          record({ id: WORKER_ID, type: "chat", hostId: originHostId }),
+        ]);
+      });
+
+      await waitFor(() => {
+        expect(modalTile()).toMatchObject({
+          id: WORKER_ID,
+          hostId: originHostId,
+        });
+      });
+      expect(
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey(originHostId, WORKER_ID)
+        ]?.target,
+      ).toEqual({ kind: "approval", approvalId: "approval-1" });
+    });
+
+    it("flashes a notified comment thread on the artifact in the modal, without opening the comments panel", async () => {
+      holdChats(openSession(), HOST_ID);
+      seedScreen([BOT_TILE]);
+      const panels = useLeftPanelStore.getState();
+
+      mountHook(followNotification(artifactNotification("thread-9"), 5_400));
+
+      await waitFor(() => {
+        expect(
+          useCommentThreadsStore.getState().flashByEpicId[ASSISTANT_ID]
+            ?.threadId,
+        ).toBe("thread-9");
+      });
+      expect(modalTile()?.id).toBe(SPEC_ID);
+      expect(useLeftPanelStore.getState()).toBe(panels);
+    });
+
+    it("opens no modal for a browser tab an agent opens, on a desktop or in the installed app", () => {
+      holdChats(openSession(), HOST_ID);
+      seedScreen([BOT_TILE]);
+      const before = canvas();
+      const settings = useSettingsStore.getState();
+      useSettingsStore.setState({
+        agentTabSurfacing: "surface",
+        tilePlacement: { ...settings.tilePlacement, browser: "pip" },
+      });
+      setEpicSurfaceVisibility(ASSISTANT_ID, TAB_ID, true);
+      onTestFinished(() => {
+        setMobileApp(false);
+        dismissPip(ASSISTANT_ID);
+        setEpicSurfaceVisibility(ASSISTANT_ID, TAB_ID, false);
+        useSettingsStore.setState({
+          agentTabSurfacing: settings.agentTabSurfacing,
+          tilePlacement: settings.tilePlacement,
+        });
+      });
+      mountHook(bareIntent());
+      const push = (tabId: string): void => {
+        act(() => {
+          expect(
+            surfaceHostOpenedTab({
+              epicId: ASSISTANT_ID,
+              viewTabId: TAB_ID,
+              hostId: HOST_ID,
+              sessionId: "session-agent",
+              tabId,
+              source: "agent",
+              navigateNested: commitWithoutNavigation,
+            }),
+          ).toBe(true);
+        });
+      };
+
+      push("tab-desktop");
+
+      // The desktop floats it, which shows the push reached the open.
+      expect(getPipSnapshot(ASSISTANT_ID).pendingTarget?.tabId).toBe(
+        "tab-desktop",
+      );
+      expect(modalTile()).toBeNull();
+
+      // The installed app can hold a browser in a modal, so here only who
+      // asked keeps it shut.
+      setMobileApp(true);
+      push("tab-phone");
+
+      expect(modalTile()).toBeNull();
+      expect(canvas()).toBe(before);
+    });
+
+    it("rebinds a worker's chat in the modal when the chat moves to another computer", async () => {
+      const handle = openSession();
+      holdChats(handle, HOST_ID);
+      seedScreen([BOT_TILE]);
+      const before = canvas();
+      mountHook(followNotification(chatNotification(WORKER_ID), 5_500));
+      await waitFor(() => {
+        expect(modalTile()?.hostId).toBe(HOST_ID);
+      });
+      const instanceId = modalTile()?.instanceId;
+
+      act(() => {
+        holdChats(handle, "host-2");
+      });
+
+      await waitFor(() => {
+        expect(modalTile()?.hostId).toBe("host-2");
+      });
+      expect(modalTile()?.id).toBe(WORKER_ID);
+      // A tile's host is fixed for its instance, so the move is a new one.
+      expect(modalTile()?.instanceId).not.toBe(instanceId);
+      expect(canvas()).toEqual(before);
     });
   });
 });

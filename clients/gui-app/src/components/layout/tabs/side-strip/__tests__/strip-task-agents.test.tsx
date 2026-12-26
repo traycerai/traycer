@@ -11,12 +11,12 @@ import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
-import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
-import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
 import {
-  DEFAULT_LAYOUT_SNAPSHOT,
-  useLayoutStore,
-} from "@/stores/layout/layout-store";
+  DEFAULT_ARRANGEMENT,
+  type HighlightUnread,
+} from "@/lib/layout/layout-arrangement";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import { selectNeedsYouItems } from "@/stores/notifications/needs-you-items";
 import { StripTaskNeedsYouContext } from "../strip-needs-you-context";
@@ -38,6 +38,7 @@ const NO_FLAGS = {
   unreadFailure: false,
   unreadDone: false,
   unreadCount: 0,
+  unreadWorthReading: false,
 };
 
 function wrapperOf(chats: SurfaceNotificationIndicators["chats"]) {
@@ -55,7 +56,7 @@ afterEach(() => {
   coolAllEpics();
   __resetAgentActivityStoreForTests();
   useAppLocalNotificationsStore.getState().resetForTests();
-  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
 });
 
 function approvalRow(
@@ -330,6 +331,31 @@ describe("useStripTaskAgents", () => {
       { id: "thread", status: "waiting" },
       { id: "bot", status: "turn" },
     ]);
+  });
+
+  it("marks a running agent's skippable message unread only while All updates is chosen", () => {
+    warmEpic("epic-warm", [chatProjection("turn", { title: "Running" })]);
+    __setAgentActivityStateForTests(
+      { "epic-warm": { working: ["turn"], turn: ["turn"] } },
+      "local",
+      "connected",
+    );
+    const { result } = renderHook(() => useStripTaskAgents("epic-warm"), {
+      wrapper: wrapperOf({ turn: { ...NO_FLAGS, unreadDone: true } }),
+    });
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+    const unread = () => result.current.agents.map((agent) => agent.unread);
+
+    expect(unread()).toEqual([true]);
+    highlight("worth-reading");
+    expect(unread()).toEqual([false]);
+    highlight("all");
+    expect(unread()).toEqual([true]);
   });
 
   it("is cold with no agents while the activity plane says the task is busy", () => {

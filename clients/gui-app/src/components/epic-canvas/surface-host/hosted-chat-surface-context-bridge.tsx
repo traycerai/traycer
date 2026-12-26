@@ -17,11 +17,17 @@ import {
   BrowserSessionsHostProvider,
 } from "@/components/epic-canvas/renderers/browser-sessions-provider";
 import {
+  HeldPaneFocusContext,
   PaneFocusProbeContext,
   PanePortalContainerContext,
   PaneSurfaceActivityContext,
   PaneVisibilityContext,
+  useProvidedHeldPaneFocus,
 } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  SurfacePresenceContext,
+  useProvidedSurfacePresence,
+} from "@/components/epic-tabs/surface-presence";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import type { ReadyTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
 import {
@@ -41,6 +47,11 @@ export function HostedChatSurfaceContextBridge(props: {
     () => ({ visible: topLevelVisible, focused: topLevelFocused }),
     [topLevelVisible, topLevelFocused],
   );
+  const heldPaneFocus = useProvidedHeldPaneFocus(
+    topLevelVisible,
+    topLevelFocused,
+  );
+  const presence = useProvidedSurfacePresence(topLevelVisible);
   const { tabSelected, canvasPaneActive } = environment.canvasActivity;
   const active = tabSelected && canvasPaneActive;
   const hostId = getEpicSessionHandleHostId(
@@ -69,46 +80,61 @@ export function HostedChatSurfaceContextBridge(props: {
           <EpicViewTabContext.Provider value={environment.placement.viewTabId}>
             <PaneSurfaceActivityContext.Provider value={activity}>
               <PaneVisibilityContext.Provider value={topLevelVisible}>
-                <BrowserSessionsHostProvider
-                  hostId={hostId}
-                  hostClient={environment.services.hostClient}
-                  scope={{ kind: "epic", epicId: environment.placement.epicId }}
-                >
-                  <BrowserOpenSessionsProvider
-                    epicId={environment.placement.epicId}
-                    tabId={environment.placement.viewTabId}
-                  >
-                    <PaneActivationFocusIntentContext.Provider
-                      value={environment.paneActivation.focusIntent}
+                <HeldPaneFocusContext value={heldPaneFocus}>
+                  <SurfacePresenceContext value={presence}>
+                    <BrowserSessionsHostProvider
+                      hostId={hostId}
+                      hostClient={environment.services.hostClient}
+                      scope={{
+                        kind: "epic",
+                        epicId: environment.placement.epicId,
+                      }}
                     >
-                      <PaneFocusProbeContext.Provider
-                        value={environment.services.isPaneFocusedNow}
+                      <BrowserOpenSessionsProvider
+                        epicId={environment.placement.epicId}
+                        tabId={environment.placement.viewTabId}
                       >
-                        <PanePortalContainerContext.Provider
-                          value={environment.services.panePortalContainer}
+                        <PaneActivationFocusIntentContext.Provider
+                          value={environment.paneActivation.focusIntent}
                         >
-                          <TabBodySelectedContext.Provider value={tabSelected}>
-                            <MobileTileOpenTargetContext
-                              value={environment.services.mobileOpenTarget}
+                          <PaneFocusProbeContext.Provider
+                            value={environment.services.isPaneFocusedNow}
+                          >
+                            <PanePortalContainerContext.Provider
+                              value={environment.services.panePortalContainer}
                             >
-                              <MobileHeaderChatContext
-                                value={environment.services.mobileHeaderChatId}
+                              <TabBodySelectedContext.Provider
+                                value={tabSelected}
                               >
-                                <HostedChatSurfaceBody
-                                  instanceId={environment.identity.instanceId}
-                                  viewTabId={environment.placement.viewTabId}
-                                  tileId={environment.placement.paneId}
-                                  epicId={environment.placement.epicId}
-                                  active={active}
-                                />
-                              </MobileHeaderChatContext>
-                            </MobileTileOpenTargetContext>
-                          </TabBodySelectedContext.Provider>
-                        </PanePortalContainerContext.Provider>
-                      </PaneFocusProbeContext.Provider>
-                    </PaneActivationFocusIntentContext.Provider>
-                  </BrowserOpenSessionsProvider>
-                </BrowserSessionsHostProvider>
+                                <MobileTileOpenTargetContext
+                                  value={environment.services.mobileOpenTarget}
+                                >
+                                  <MobileHeaderChatContext
+                                    value={
+                                      environment.services.mobileHeaderChatId
+                                    }
+                                  >
+                                    <HostedChatSurfaceBody
+                                      instanceId={
+                                        environment.identity.instanceId
+                                      }
+                                      viewTabId={
+                                        environment.placement.viewTabId
+                                      }
+                                      tileId={environment.placement.paneId}
+                                      epicId={environment.placement.epicId}
+                                      active={active}
+                                    />
+                                  </MobileHeaderChatContext>
+                                </MobileTileOpenTargetContext>
+                              </TabBodySelectedContext.Provider>
+                            </PanePortalContainerContext.Provider>
+                          </PaneFocusProbeContext.Provider>
+                        </PaneActivationFocusIntentContext.Provider>
+                      </BrowserOpenSessionsProvider>
+                    </BrowserSessionsHostProvider>
+                  </SurfacePresenceContext>
+                </HeldPaneFocusContext>
               </PaneVisibilityContext.Provider>
             </PaneSurfaceActivityContext.Provider>
           </EpicViewTabContext.Provider>

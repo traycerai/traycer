@@ -90,7 +90,7 @@ function mountedChatIds(handle: OpenedStoreForTest): string[] {
   return handle.store.getState().chats.allIds.slice().sort();
 }
 
-/** The successor's first list answer, which retires the rows carried provisionally. */
+/** The successor's first list answer. */
 async function answerFirstChatList(handle: OpenedStoreForTest): Promise<void> {
   await act(async () => {
     handle.store.getState().applyChatRecords([], null);
@@ -179,11 +179,9 @@ describe("a pending chat row across an in-place session swap", () => {
     // session showed as a record, held provisionally. Neither retired nor
     // removed creation is back.
     expect(mountedChatIds(successor)).toEqual([CHAT_BEFORE, CHAT_SERVED]);
-    // The rows the old session showed stand in until the first list answer;
-    // this case is about the creations carried beside them.
     await answerFirstChatList(successor);
 
-    expect(mountedChatIds(successor)).toEqual([CHAT_BEFORE]);
+    expect(mountedChatIds(successor)).toEqual([CHAT_BEFORE, CHAT_SERVED]);
   });
 
   it("leaves behind a creation whose removal main sent before the swap, though neither the worker nor main's projection had taken it when the swap began", async () => {
@@ -582,7 +580,7 @@ describe("a pending chat row across an in-place session swap", () => {
       );
     });
 
-    it("keeps a provisional chat whose same-id chat on another host was deleted", async () => {
+    it("keeps a provisional chat when another person's same-id chat on another host was deleted", async () => {
       const outgoing = openLoadedEpicSessionAtHost(EPIC_ID, OLD_HOST);
       await showRows(outgoing, [CHAT_A, CHAT_B]);
       const successor = openLoadedEpicSessionAtHost(EPIC_ID, NEW_HOST);
@@ -590,7 +588,7 @@ describe("a pending chat row across an in-place session swap", () => {
 
       successor.store.getState().applyConfirmedChatMutation({
         kind: "remove",
-        ownerUserId: USER_ID,
+        ownerUserId: ENVIRONMENT_OWNER,
         originHostId: "host-elsewhere",
         chatId: CHAT_A,
       });

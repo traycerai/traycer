@@ -180,9 +180,11 @@ describe("layoutFindResults", () => {
     const results = layoutFindResults("agent", DEFAULT_LAYOUT_SNAPSHOT, FACTS);
 
     expect(results.map((result) => result.label)).toEqual([
+      "Agent",
       "Readings on agent rows",
       "Side tab view",
       "Conversation",
+      "Highlight unread messages",
       "Workers",
     ]);
     expect(results[2]).toMatchObject({

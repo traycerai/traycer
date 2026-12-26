@@ -168,6 +168,7 @@ const FAILED_TURN: HostNotificationsIndicatorState = {
   unreadFailure: true,
   unreadDone: false,
   unreadCount: 1,
+  unreadWorthReading: false,
 };
 
 /** `hostId` reports an unread failed turn on `chatId`. */

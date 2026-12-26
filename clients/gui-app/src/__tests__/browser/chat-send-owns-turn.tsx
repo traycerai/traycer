@@ -585,6 +585,7 @@ export function Fixture(): ReactElement {
       <div className="flex min-h-0 flex-1 flex-col">
         <ChatSessionMessagesSurface
           oldHistory={null}
+          teamChat={false}
           workerSkillChanges={NO_WORKER_SKILL_CHANGES}
           snapshotLoaded={state.snapshotLoaded}
           messageInput
@@ -613,7 +614,6 @@ export function Fixture(): ReactElement {
           backgroundItems={state.backgroundItems}
           scrollRequest={scroll}
           onScrollRequestSettled={sampleNoop}
-          surfaceVisible
           systemOverlayActive={false}
           getMessageActions={() => null}
           nextStepActions={{ canSend: false, onSend: () => false }}

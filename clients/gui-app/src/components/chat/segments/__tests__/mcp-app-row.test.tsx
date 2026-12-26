@@ -19,6 +19,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -64,6 +65,7 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { McpAppRpcContext, type McpAppRpc } from "@/lib/sandbox/mcp-app-rpc";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -216,6 +218,7 @@ const SCOPE: ChatAttachmentScopeValue = {
   hostId: HOST_ID,
   servingHostId: HOST_ID,
   computerOutOfReach: false,
+  imageWaitsFor: null,
   hostVersion: null,
   client: null,
 };
@@ -600,6 +603,44 @@ describe("<McpAppRow /> full screen from the keyboard", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Expand" }),
     );
+  });
+
+  it("sends Tab past the end to a running call's Return, and Shift+Tab past the start to the last end", async () => {
+    onTestFinished(() => {
+      useVoiceSessionStore.setState(
+        useVoiceSessionStore.getInitialState(),
+        true,
+      );
+    });
+    useVoiceSessionStore.setState({ phase: "live" });
+    stubPopover();
+    await renderRunningApp(makeMcpRpc(), STAMP);
+    // As above: nothing hidden takes focus.
+    screen.getByLabelText("Sheets app").removeAttribute("popover");
+    fireEvent.click(screen.getByRole("button", { name: "Expand" }));
+    const exit = await screen.findByRole("button", {
+      name: "Exit full screen",
+    });
+    const before = document.createElement("button");
+    const after = document.createElement("button");
+    document.body.prepend(before);
+    document.body.append(after);
+    onTestFinished(() => {
+      before.remove();
+      after.remove();
+    });
+
+    act(() => {
+      after.focus();
+    });
+    expect(document.activeElement).toBe(
+      screen.getByTestId("header-call-return"),
+    );
+
+    act(() => {
+      before.focus();
+    });
+    expect(document.activeElement).toBe(exit);
   });
 });
 

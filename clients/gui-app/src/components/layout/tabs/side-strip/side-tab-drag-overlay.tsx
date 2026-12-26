@@ -301,6 +301,7 @@ function OverlayTabRow(props: {
       activityStatus={activityStatus}
       indicatorState={indicatorState}
       tabId={tab.id}
+      presentation="glyph"
     />
   );
   return (

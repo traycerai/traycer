@@ -2,6 +2,7 @@ import { useHostLease } from "@/hooks/host/use-host-lease";
 import type { ReactNode } from "react";
 import { SANDBOXES } from "@/components/settings/environment/sandboxes-page.definitions";
 import { STORAGE } from "@/components/settings/environment/storage-page.definitions";
+import { MCP_SERVERS } from "@/components/settings/panels/mcp-servers.definitions";
 import { SECRETS } from "@/components/settings/panels/secrets.definitions";
 import { MoveProgressLine } from "@/components/settings/move/move-progress-line";
 import { hostSettingsCardState } from "@/components/settings/panels/host-overview-settings-card-model";
@@ -33,11 +34,22 @@ interface LocalMovePageCopy {
 
 /**
  * The pages a computer that has not moved has none of: a cloud
- * configuration's. Under a Local pick they show this move offer, and
- * `PAGES_HIDDEN_BY_PICK` says which of them the rail leaves out.
+ * configuration's. `PAGES_HIDDEN_BY_PICK` leaves them out of the rail under a
+ * Local pick; opened there all the same, by a link or a restored tab, they
+ * show this move offer.
  */
 const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
   new Map<SettingsSectionId, LocalMovePageCopy>([
+    [
+      "mcp-servers",
+      {
+        title: MCP_SERVERS.page.label,
+        description: MCP_SERVERS.page.description,
+        gain: "Connectors are kept in an environment, not on a computer.",
+        afterMove: (hostName) =>
+          `Move ${hostName} to Personal to use Personal's connectors here. ${hostName}'s own MCP servers are under Providers.`,
+      },
+    ],
     [
       "secrets",
       {
@@ -73,8 +85,7 @@ const LOCAL_MOVE_PAGES: ReadonlyMap<SettingsSectionId, LocalMovePageCopy> =
 /**
  * `section`'s page under the Environment pick: on a Local pick, the pages of
  * `LOCAL_MOVE_PAGES` are this offer in place of their panel; every other page
- * (including Connectors and Skills), and every page on any other pick, is
- * `children`.
+ * (including Skills), and every page on any other pick, is `children`.
  */
 export function LocalMovePageOr(props: {
   readonly section: SettingsSectionId;

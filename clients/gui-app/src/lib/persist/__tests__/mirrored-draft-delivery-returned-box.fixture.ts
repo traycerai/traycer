@@ -1,4 +1,4 @@
-import { waitingSandboxSend } from "./mirrored-draft-delivery.fixture";
+import { waitingSandboxSendWithFolders } from "./mirrored-draft-delivery.fixture";
 import { expect } from "vitest";
 import {
   NEW_CONVERSATION_DRAFTS_KEY,
@@ -43,7 +43,12 @@ interface OpenSend {
 
 /** A waiting send whose task composer is open, so the person can pick in it. */
 async function openBoxSend() {
-  const o = await waitingSandboxSend();
+  return openBoxSendWithFolders("none");
+}
+
+/** {@link openBoxSend} of a draft whose folders the person may have set aside. */
+async function openBoxSendWithFolders(folders: "none" | "set-aside") {
+  const o = await waitingSandboxSendWithFolders(folders);
   o.renderer.mirror.bindNewChatDraftHost(address.epicId, target.hostId);
   // Main's word of the emptied box would take a pick made before it lands.
   await o.main.flush();
@@ -98,6 +103,7 @@ export type { OpenSend };
 export {
   SANDBOX,
   openBoxSend,
+  openBoxSendWithFolders,
   stopOntoSandbox,
   mainCopyArrives,
   boxDraft,

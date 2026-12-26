@@ -7,9 +7,9 @@
  * transcript does not paint; each is read and dropped, never advertised.
  *
  * The harness (renderFind, transcriptOf, userSpec, assistantRecord, fakeFind,
- * hostFixture, mountRow, installMockHighlights, installFrameQueue/flushFrames,
- * EXCLUSION_TAIL) is adapted from `chat-find-index-backed.test.tsx`; see that
- * file's header for its description.
+ * hostFixture, mountRow, installMockHighlights, installFrameQueue/flushFrames)
+ * is adapted from `chat-find-index-backed.test.tsx`; see that file's header for
+ * its description.
  */
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -96,15 +96,13 @@ const TILE_INSTANCE_ID = "find-index-confirm-tile";
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
 const EMPTY_PROMOTED: ReadonlySet<string> = new Set<string>();
-const EXCLUSION_TAIL =
-  "older reasoning, subagent and tool output are not searched.";
 
 // ---------------------------------------------------------------------------
 // The caveat copy (`chatFindIndexCoverageMessage`,
 // `CHAT_FIND_INDEX_CHECKING_MESSAGE`), spelled out so a copy change is seen.
-const CAVEAT_MAY_MATCH_ONE = `1 older message may match; ${EXCLUSION_TAIL}`;
+const CAVEAT_MAY_MATCH_ONE = `1 older message may match.`;
 const CAVEAT_MAY_MATCH_MANY = (count: number): string =>
-  `${count} older messages may match; ${EXCLUSION_TAIL}`;
+  `${count} older messages may match.`;
 const CAVEAT_CHECKING = "Checking an older message…";
 
 // ---------------------------------------------------------------------------
@@ -377,6 +375,8 @@ interface ControllerHandle {
   // The read for a candidate could not be placed (locate answered
   // `found: false`, errored, or ran past its TTL).
   readonly onIndexReadFailed: (messageId: string) => void;
+  /** Focused draws no row of the candidate being read. */
+  readonly onIndexReadHidden: (messageId: string) => void;
 }
 
 function renderFind(input: {
@@ -486,6 +486,7 @@ function renderFind(input: {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       corpus: "transcript",
+      drawsNames: false,
       demandSource: find.indexDemand,
       hasUnhydratedRows: unhydratedRowCount(transcript.window) > 0,
       onAnswer: find.setIndexAnswer,
@@ -1455,6 +1456,90 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     // Every older candidate failed: the walk wraps all the way back to the
     // one loaded match.
     expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
+  });
+
+  it("drops a candidate Focused draws no row of, out of the may-match note, and reads the next older one", async () => {
+    const host = hostFixture(
+      fakeFind([
+        {
+          messageId: "a-cancel-near",
+          createdAt: 20,
+          text: CANCELLATION_INDEX_TEXT,
+        },
+        {
+          messageId: "a-cancel-far",
+          createdAt: 10,
+          text: CANCELLATION_INDEX_TEXT,
+        },
+        { messageId: "u-new", createdAt: 100, text: NEW_TEXT },
+      ]),
+    );
+    const find = renderFind({
+      initial: transcriptOf(
+        [
+          {
+            rowId: "assistant:t-cancel-far",
+            createdAt: 10,
+            role: "assistant",
+            records: [assistantRecord("a-cancel-far", "t-cancel-far", 10)],
+            model: null,
+          },
+          {
+            rowId: "assistant:t-cancel-near",
+            createdAt: 20,
+            role: "assistant",
+            records: [assistantRecord("a-cancel-near", "t-cancel-near", 20)],
+            model: null,
+          },
+          userSpec("u-new", 100, NEW_TEXT, true),
+        ],
+        null,
+      ),
+      client: host.client,
+      queryClient: host.queryClient,
+      scroller,
+      requestIndexJump,
+      requestIndexRead,
+      support: null,
+    });
+    const adapter = find.getAdapter();
+
+    act(() => {
+      void adapter.search({ requestId: 1, query: "needle", matchCase: false });
+    });
+    await waitFor(() => {
+      expect(adapter.getSnapshot().coverageMessage).toBe(
+        CAVEAT_MAY_MATCH_MANY(2),
+      );
+    });
+
+    act(() => {
+      void adapter.previous();
+    });
+    expect(requestIndexRead).toHaveBeenLastCalledWith({
+      messageId: "a-cancel-near",
+      target: "a-cancel-near",
+    });
+
+    act(() => {
+      find.getController().onIndexReadHidden("a-cancel-near");
+    });
+    expect(requestIndexRead).toHaveBeenLastCalledWith({
+      messageId: "a-cancel-far",
+      target: "a-cancel-far",
+    });
+
+    act(() => {
+      find.getController().onIndexReadHidden("a-cancel-far");
+    });
+    expect(requestIndexRead).toHaveBeenLastCalledWith(null);
+    // Neither is counted, and neither is left in the note as a possible match.
+    expect(adapter.getSnapshot()).toMatchObject({
+      status: "ready",
+      current: 1,
+      total: 1,
+      coverageMessage: "2 older messages are not loaded.",
+    });
   });
 
   function twoOlderHits() {

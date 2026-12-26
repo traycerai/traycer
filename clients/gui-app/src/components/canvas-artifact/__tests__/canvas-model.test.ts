@@ -102,6 +102,18 @@ describe("canvasPageItems", () => {
     expect(items.notes).toEqual([]);
   });
 
+  it("draws a board and a note whose page was removed on the first page", () => {
+    // What a merge leaves when one person removes a page while another moves
+    // a board onto it.
+    const merged = snapshotFromFixture({
+      ...twoPageFile,
+      pages: twoPageFile.pages.slice(0, 1),
+    });
+    const items = canvasPageItems(merged, "page-1", null);
+    expect(items.boards.map(([path]) => path)).toContain(OTHER_PAGE);
+    expect(items.notes.map(([id]) => id)).toContain("note-explicit");
+  });
+
   it("keeps boards in layout order", () => {
     const reordered = snapshotFromFixture({
       ...twoPageFile,
@@ -525,7 +537,7 @@ describe("canvasDrawnItems", () => {
     "boards/lost.html",
   ]);
 
-  it("draws every page's boards, but not one with no file or no page", () => {
+  it("draws every page's boards, one on a removed page first, but none without a file", () => {
     const drawn = canvasDrawnItems(
       snapshotFromFixture({
         pages: [
@@ -540,7 +552,7 @@ describe("canvasDrawnItems", () => {
     );
     expect(drawn).toEqual({
       pages: ["page-1", "page-2"],
-      boards: ["boards/first.html", "boards/second.html"],
+      boards: ["boards/first.html", "boards/lost.html", "boards/second.html"],
     });
   });
 

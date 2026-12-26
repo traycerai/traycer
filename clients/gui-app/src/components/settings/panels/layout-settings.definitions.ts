@@ -270,6 +270,39 @@ export const LAYOUT_MEMBERS = {
       "artifact",
     ],
   },
+  agent: {
+    kind: "group",
+    search: { anchor: "layout-surface-agent" },
+    label: surfaceGroupLabel("agent"),
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["bot", "messages", "unread", "bold"],
+  },
+  /**
+   * Which unread messages make a task, a bot and the bot's tab stand out: a
+   * surface-level row, drawn by `HighlightUnreadRow` on both hosts.
+   */
+  highlightUnread: {
+    kind: "row",
+    group: "agent",
+    search: { anchor: "layout-highlight-unread" },
+    label: "Highlight unread messages",
+    description:
+      "Makes the task, the bot and the bot’s tab stand out until you open the message. “Important only” leaves out messages that just say what the bot is doing.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "unread",
+      "bold",
+      "highlight",
+      "important",
+      "all updates",
+      "bot",
+      "agent",
+      "message",
+      "notification",
+    ],
+  },
   composer: {
     kind: "group",
     search: { anchor: "layout-surface-composer" },
