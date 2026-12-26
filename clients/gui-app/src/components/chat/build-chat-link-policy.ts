@@ -25,7 +25,6 @@ import {
   type IndexArtifactPathRead,
   type IndexArtifactPathSource,
 } from "@/lib/host/resolve-index-artifact-path";
-import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -156,8 +155,8 @@ export interface ChatLinkLifecycle {
   readonly isCurrent: (token: number) => boolean;
   readonly isWorkspaceBindingCurrent?: () => boolean;
   /**
-   * Whether the paged session and authority the click was made on still serve
-   * the task. Once they do not, the click opens no artifact of this task.
+   * Whether the paged session and authority the click was made on serve the
+   * task now. While they do not, the click opens no artifact of this task.
    */
   readonly isOriginCurrent?: () => boolean;
   /** Reports an async artifact resolve/fallback that produced no open. */
@@ -212,36 +211,12 @@ export function artifactLinkAwaitingRecords(
   );
 }
 
-/** Fence the whole click, including any workspace probe before the index read. */
-export function withIndexedLinkAuthority(
-  lifecycle: ChatLinkLifecycle,
-  source: IndexArtifactPathSource,
-): ChatLinkLifecycle {
-  const { session, client } = source;
-  const confirmation = epicIndexConfirmationOf(session);
-  const readiness = readHostReadiness(client);
-  return {
-    ...lifecycle,
-    isCurrent: (token) => {
-      const current = readHostReadiness(client);
-      return (
-        lifecycle.isCurrent(token) &&
-        current.hostId === readiness.hostId &&
-        current.requestContextUserId === readiness.requestContextUserId &&
-        current.canExecute === readiness.canExecute &&
-        getEpicSessionController().readArtifactIndexSession(session.epicId) ===
-          session &&
-        epicIndexConfirmationOf(session) === confirmation
-      );
-    },
-  };
-}
-
 /**
- * Holds a click on a paged task to the session and authority it was made on,
- * for the routes that have no index source to hold it. A session can load
- * another authority in place, and keeps the last one's mode until it has. A
- * click on a whole list follows the session that replaces its own.
+ * Holds a click on a paged task to the session and authority it was made on:
+ * they may be held and stand again before it needs them, and must stand when
+ * it does. A session can load another authority in place, and keeps the last
+ * one's mode until it has. A click on a whole list follows the session that
+ * replaces its own.
  */
 function withOriginatingAuthority(
   lifecycle: ChatLinkLifecycle,
@@ -260,6 +235,8 @@ function withOriginatingAuthority(
       return (
         getOpenEpicRegistry().peek(handle.epicId) === handle &&
         !linkSessionEnded(handle.store.getState()) &&
+        getEpicSessionController().readArtifactIndexSession(handle.epicId) !==
+          null &&
         mode?.authorityEpoch === origin.authorityEpoch &&
         mode.replicaGeneration === origin.replicaGeneration
       );
@@ -299,10 +276,7 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
     if (link.isDirectory && artifactEpicId === null) return false;
 
     const source = indexSourceForLinkEpic(deps, deps.openEpicId);
-    const lifecycle =
-      source === null
-        ? withOriginatingAuthority(owner, deps.epicHandle)
-        : withIndexedLinkAuthority(owner, source);
+    const lifecycle = withOriginatingAuthority(owner, deps.epicHandle);
     // Supersession (latest-click-wins): bump the token and SILENTLY cancel any
     // pending projection wait BEFORE branching, so ANY newer click — plain
     // file or cross-epic, not just a same-epic settle — abandons a prior wait
@@ -540,6 +514,10 @@ export async function readIndexedLinkDestination(
   }
 }
 
+/**
+ * Opens the artifact the index names at a path, asked once. A read the index
+ * stops standing under reports the click rather than asking again.
+ */
 async function openIndexedChatArtifact(
   deps: Pick<
     ChatLinkPolicyDeps,
@@ -550,14 +528,16 @@ async function openIndexedChatArtifact(
     readonly onNotFound: (() => void) | null;
   },
 ): Promise<void> {
-  const result = await readIndexedLinkDestination(deps, lifecycle, target);
-  if (lifecycle.isDisposed() || !lifecycle.isCurrent(target.clickToken)) return;
-  if (result.kind === "superseded") return;
-  if (result.kind !== "answer") {
+  if (lifecycle.isOriginCurrent?.() === false) {
     lifecycle.onAsyncFailure();
     return;
   }
-  if (!result.isCurrent()) return;
+  const result = await readIndexedLinkDestination(deps, lifecycle, target);
+  if (lifecycle.isDisposed() || !lifecycle.isCurrent(target.clickToken)) return;
+  if (result.kind !== "answer" || !result.isCurrent()) {
+    lifecycle.onAsyncFailure();
+    return;
+  }
   if (result.path.result === "artifact") {
     openIndexedLinkArtifact(deps, result.path, result.hostId);
     return;

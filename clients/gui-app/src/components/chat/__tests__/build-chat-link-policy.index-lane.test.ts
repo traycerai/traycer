@@ -5,6 +5,7 @@
  * its artifact once the task's authority is back. Only the probe and the path
  * lookup are scripted.
  */
+import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import {
   afterEach,
@@ -47,6 +48,11 @@ import {
   servePagedTask,
   type LaneSessionDriver,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+
+import {
+  createFileReadHostClient,
+  readsOfFiles,
+} from "./file-read-host-client";
 
 const EPIC_ID = "epic-held-link";
 const HOST_ID = "host-a";
@@ -121,6 +127,12 @@ async function clickInHold(phase: (typeof PHASES)[number]): Promise<HeldClick> {
   onAsyncFailure.mockImplementation(() => settled.resolve());
   const awaited = Promise.withResolvers<void>();
   let pending: (() => void) | null = null;
+  const queryClient = new QueryClient();
+  const client = createFileReadHostClient(
+    HOST_ID,
+    readsOfFiles([]),
+    () => null,
+  );
   buildChatLinkPolicy({
     tabId: "t1",
     hostId: HOST_ID,
@@ -128,9 +140,9 @@ async function clickInHold(phase: (typeof PHASES)[number]): Promise<HeldClick> {
     activeHostId: HOST_ID,
     openEpicId: EPIC_ID,
     epicHandle: handle,
-    queryClient: {} as never,
-    client: {} as never,
-    workspaceClient: {} as never,
+    queryClient,
+    client,
+    workspaceClient: client,
     computerOutOfReach: false,
     navigate: vi.fn(),
     openTile,
@@ -159,6 +171,12 @@ async function clickInHold(phase: (typeof PHASES)[number]): Promise<HeldClick> {
   const answerPath = (): void =>
     reply.resolve({ artifactId: "linked", kind: "spec" });
   if (phase === "artifact is awaited") {
+    act(() => servePagedTask(lanes, lane.authorityEpoch));
+    await waitFor(() =>
+      expect(
+        getEpicSessionController().readArtifactIndexSession(EPIC_ID),
+      ).not.toBeNull(),
+    );
     answerPath();
     await awaited.promise;
   }

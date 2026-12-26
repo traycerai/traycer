@@ -563,30 +563,27 @@ describe("a same-task artifact click whose session is replaced", () => {
     },
   );
 
-  it.each(PHASES)(
-    "opens nothing on the replacement of a paged task, clicked in a hold, while its %s",
-    async (phase) => {
-      const outgoing = await servedSession(ACTIVE_HOST_ID, "paged");
-      outgoing.projection.apply({ artifactRecordMode: null }, 1);
-      mocks.candidateWorkspaceFileRefsForRelativeLinkPath.mockReturnValueOnce([
-        {
-          id: "artifact-file",
-          workspacePath: `/repo/epics/${OPEN_EPIC_ID}/artifacts`,
-          filePath: "some-spec/index.md",
-        },
-      ]);
-      mocks.fetchWorkspaceFileExists.mockResolvedValueOnce(true);
-      await clickThenReplace(
-        outgoing,
-        fileLink({ path: "some-spec/index.md" }),
-        phase,
-      );
+  it("opens nothing on the replacement of a paged task, clicked in a hold", async () => {
+    const outgoing = await servedSession(ACTIVE_HOST_ID, "paged");
+    outgoing.projection.apply({ artifactRecordMode: null }, 1);
+    mocks.candidateWorkspaceFileRefsForRelativeLinkPath.mockReturnValueOnce([
+      {
+        id: "artifact-file",
+        workspacePath: `/repo/epics/${OPEN_EPIC_ID}/artifacts`,
+        filePath: "some-spec/index.md",
+      },
+    ]);
+    mocks.fetchWorkspaceFileExists.mockResolvedValueOnce(true);
+    await clickThenReplace(
+      outgoing,
+      fileLink({ path: "some-spec/index.md" }),
+      "path is resolved",
+    );
 
-      expect(onAsyncFailure).toHaveBeenCalledOnce();
-      expect(openTile).not.toHaveBeenCalled();
-      expect(pendingCancel).toBeNull();
-    },
-  );
+    expect(onAsyncFailure).toHaveBeenCalledOnce();
+    expect(openTile).not.toHaveBeenCalled();
+    expect(pendingCancel).toBeNull();
+  });
 });
 
 function fileLink(overrides: Partial<MarkdownFileLink>): MarkdownFileLink {

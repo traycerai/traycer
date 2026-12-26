@@ -408,7 +408,7 @@ describe("a same-task artifact link in a chat whose computer is unreachable, on 
     expect(rig.questions.requests("resolvePaths")).toEqual([]);
   });
 
-  it("opens nothing from a held answer once the index loses its confirmation before it completes", async () => {
+  it("reports a link as the index's hold takes its answer, and opens nothing once the hold ends", async () => {
     answerWith(artifactPath("confirmed"));
     const held = rig.questions.holdNext("resolvePaths");
 
@@ -419,18 +419,26 @@ describe("a same-task artifact link in a chat whose computer is unreachable, on 
     act(() => {
       rig.lane.setIndexConfirmed(false);
     });
+
+    await waitFor(() => {
+      expect(spies.toast).toHaveBeenCalledExactlyOnceWith("Couldn't open link");
+    });
+    held.release({
+      kind: "answer",
+      paths: [{ path: LOGICAL_PATH, resolved: artifactPath("confirmed") }],
+    });
+    act(() => {
+      rig.lane.setIndexConfirmed(true);
+    });
+    await confirmedSession();
     await act(async () => {
-      held.release({
-        kind: "answer",
-        paths: [{ path: LOGICAL_PATH, resolved: artifactPath("confirmed") }],
-      });
       await waitFor(() => {
         expect(rig.queryClient.isFetching()).toBe(0);
       });
     });
-
     expect(spies.openTile).not.toHaveBeenCalled();
-    expect(spies.toast).not.toHaveBeenCalled();
+    expect(spies.toast).toHaveBeenCalledTimes(1);
+    expect(rig.questions.requests("resolvePaths")).toHaveLength(1);
   });
 
   it.each([

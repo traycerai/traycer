@@ -89,7 +89,6 @@ export function ChatMarkdownLinkProvider({
 
   const { isCurrentView, isWorkspaceBindingCurrent } =
     useIndexedArtifactLinkView({
-      source: indexPathSource,
       epicId: openEpicId,
       tabId,
       artifactId: null,

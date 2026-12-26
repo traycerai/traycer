@@ -733,7 +733,7 @@ describe("a relative link in a markdown artifact, on a task read through the ind
   });
 
   describe("authority retired while the click is in flight", () => {
-    it("opens nothing from a held destination once the index loses its confirmation, and opens a fresh click under the new one", async () => {
+    it("reports a click as a hold takes its destination, though a workspace probe is still out, and opens only a fresh click once the hold ends", async () => {
       answerWith(artifactAt("child-spec"));
       const held = rig.questions.holdNext("resolvePaths");
       await mountView(FIRST_VIEW);
@@ -743,25 +743,25 @@ describe("a relative link in a markdown artifact, on a task read through the ind
       act(() => {
         rig.lane.setIndexConfirmed(false);
       });
-      await act(async () => {
-        held.release({
-          kind: "answer",
-          paths: [{ path: FOLDER_PATH, resolved: artifactAt("child-spec") }],
-        });
-        await waitFor(() => {
-          expect(rig.queryClient.isFetching()).toBe(0);
-        });
+
+      await waitFor(() => {
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
       });
-      await settleProbe(PROBE_A, true);
-      await settled();
-
-      expect(spies.openTile).not.toHaveBeenCalled();
-      expect(spies.toast).not.toHaveBeenCalled();
-
+      held.release({
+        kind: "answer",
+        paths: [{ path: FOLDER_PATH, resolved: artifactAt("child-spec") }],
+      });
       act(() => {
         rig.lane.setIndexConfirmed(true);
       });
       await confirmedSession();
+      await settleProbe(PROBE_A, true);
+      await settled();
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledTimes(1);
+
       click();
 
       await waitFor(() => {
@@ -770,7 +770,7 @@ describe("a relative link in a markdown artifact, on a task read through the ind
       expect(openedNode()).toMatchObject({ id: "child-spec" });
     });
 
-    it("opens nothing for a settled folder miss whose workspace probe is still held when the confirmation changes", async () => {
+    it("reports a click whose folder missed before the hold, once its workspace probe answers after it, and opens a fresh click", async () => {
       answerWith({ result: "notFound" });
       await mountView(FIRST_VIEW);
 
@@ -785,10 +785,13 @@ describe("a relative link in a markdown artifact, on a task read through the ind
       });
       await confirmedSession();
       await settleProbe(PROBE_A, true);
-      await settled();
 
+      await waitFor(() => {
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
+      });
       expect(spies.openTile).not.toHaveBeenCalled();
-      expect(spies.toast).not.toHaveBeenCalled();
 
       answerWith(artifactAt("child-spec"));
       click();
@@ -1324,7 +1327,6 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       act(() => {
         view.rerender(ui(FIRST_VIEW));
       });
-      await settled();
 
       held.release(heldAnswer("parent/docs/self-folder/child"));
       await settled();

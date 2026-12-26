@@ -215,8 +215,14 @@ function resolveProjectedSidebarNode(
       : null;
   } else {
     const view = readArtifactPin(indexSession, nodeId, "row");
-    if (view.state === "deleted") return { kind: "gone" };
-    artifact = liveIndexArtifact(view);
+    if (view.state === "deleted") {
+      if (indexSession.pinAnswerConfirmed(nodeId)) return { kind: "gone" };
+      // Deleted as of an earlier confirmation: the tile waits for this one's
+      // answer, under the name the artifact had.
+      artifact = view.marker;
+    } else {
+      artifact = liveIndexArtifact(view);
+    }
   }
   if (artifact === null || !isOpenableEpicNodeKind(artifact.kind)) {
     return { kind: "wait" };

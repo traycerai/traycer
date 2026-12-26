@@ -14,10 +14,13 @@ import {
   render,
   screen,
   waitFor,
+  type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { use, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
@@ -96,7 +99,7 @@ const spies = vi.hoisted(() => ({
     calls: [] as string[],
     pending: new Map<string, (exists: boolean) => void>(),
   },
-  legacyResolve: vi.fn<() => Promise<null>>(),
+  legacyResolve: vi.fn<() => Promise<ResolveArtifactByPathResult | null>>(),
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -724,8 +727,120 @@ describe("a relative chat link resolved by a workspace probe, on a task read thr
     });
   });
 
-  describe("authority retired while the click is in flight", () => {
-    it("asks nothing and reports nothing when the confirmation changes while the workspace probe is held", async () => {
+  describe("a hold of the index while the click is in flight", () => {
+    const KNOWN = entryOf("known-spec", { kind: "spec", title: "Known spec" });
+
+    function holdIndex(): void {
+      act(() => {
+        rig.lane.setIndexConfirmed(false);
+      });
+      expect(
+        getEpicSessionController().readArtifactIndexSession(EPIC_ID),
+      ).toBeNull();
+    }
+
+    async function endHold(): Promise<void> {
+      act(() => {
+        rig.lane.setIndexConfirmed(true);
+      });
+      await confirmedSession();
+    }
+
+    /** Another authority takes the task over in the click's own session. */
+    async function replaceAuthority(): Promise<void> {
+      act(() => {
+        rig.lane.changeAuthorityEpoch("epoch-2");
+        rig.serveCurrentEpoch();
+      });
+      act(() => {
+        rig.lane.setIndexConfirmed(true);
+      });
+      await confirmedSession();
+    }
+
+    /** Clicks in a hold, up to the ask of where the path leads. */
+    async function clickInHold(): Promise<{
+      readonly view: RenderResult;
+      readonly answerPath: () => Promise<void>;
+    }> {
+      rig.lane.upsert([KNOWN]);
+      const view = await mountChat(chatProps([ARTIFACT_ROOT]));
+      holdIndex();
+      const asked = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<ResolveArtifactByPathResult>();
+      spies.legacyResolve.mockImplementationOnce(() => {
+        asked.resolve();
+        return answer.promise;
+      });
+      clickLink();
+      await settleProbe(ARTIFACT_PROBE, true);
+      await asked.promise;
+      return {
+        view,
+        answerPath: () =>
+          act(async () => {
+            answer.resolve({ artifactId: "known-spec", kind: "spec" });
+            await answer.promise;
+          }),
+      };
+    }
+
+    it("opens a click made in the hold, though its path is answered only after the hold has ended", async () => {
+      const { answerPath } = await clickInHold();
+
+      await endHold();
+      await answerPath();
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({ id: "known-spec", type: "spec" });
+      expect(spies.toast).not.toHaveBeenCalled();
+    });
+
+    it("reports a click made in the hold once another authority serves the task", async () => {
+      const { answerPath } = await clickInHold();
+
+      await replaceAuthority();
+      await answerPath();
+
+      await waitFor(() => {
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
+      });
+      expect(spies.openTile).not.toHaveBeenCalled();
+    });
+
+    it("drops a click made in the hold once its pane is hidden", async () => {
+      const { view, answerPath } = await clickInHold();
+
+      view.rerender(ui({ ...chatProps([ARTIFACT_ROOT]), visible: false }));
+      await endHold();
+      await answerPath();
+      await settled();
+
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).not.toHaveBeenCalled();
+    });
+
+    it("reports a click made in the hold as its path is answered in the hold, and opens nothing once it ends", async () => {
+      const { answerPath } = await clickInHold();
+
+      await answerPath();
+
+      await waitFor(() => {
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
+      });
+      await endHold();
+      await settled();
+      expect(spies.openTile).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks once, under the new confirmation, when the hold comes and goes while the workspace probe is out", async () => {
       answerWith(artifactAt("known-spec"));
       await mountChat(chatProps([ARTIFACT_ROOT]));
 
@@ -733,49 +848,50 @@ describe("a relative chat link resolved by a workspace probe, on a task read thr
       await waitFor(() => {
         expect(spies.probes.calls).toEqual([ARTIFACT_PROBE]);
       });
-      act(() => {
-        rig.lane.setIndexConfirmed(false);
-      });
-      act(() => {
-        rig.lane.setIndexConfirmed(true);
-      });
-      await confirmedSession();
-      await settleProbe(ARTIFACT_PROBE, true);
-      await settled();
-
+      holdIndex();
+      await endHold();
       expect(rig.questions.allRequests()).toEqual([]);
-      expect(spies.openTile).not.toHaveBeenCalled();
+      await settleProbe(ARTIFACT_PROBE, true);
+
+      await waitFor(() => {
+        expect(spies.openTile).toHaveBeenCalledTimes(1);
+      });
+      expect(openedNode()).toMatchObject({ id: "known-spec" });
+      expect(rig.questions.allRequests()).toEqual([indexAsk()]);
       expect(spies.toast).not.toHaveBeenCalled();
     });
 
-    it("opens nothing, raw or artifact, when the confirmation is lost while the index answer is held", async () => {
-      answerWith({ result: "notFound" });
+    it("reports a click as the hold takes its index answer, and opens nothing, raw or artifact, once it ends", async () => {
+      answerWith(artifactAt("known-spec"));
       const held = rig.questions.holdNext("resolvePaths");
       await mountChat(chatProps([ARTIFACT_ROOT]));
-
       clickLink();
       await settleProbe(ARTIFACT_PROBE, true);
       await waitFor(() => {
         expect(rig.questions.requests("resolvePaths")).toHaveLength(1);
       });
-      act(() => {
-        rig.lane.setIndexConfirmed(false);
-      });
-      await act(async () => {
-        held.release({
-          kind: "answer",
-          paths: [{ path: LOGICAL_PATH, resolved: { result: "notFound" } }],
-        });
-        await waitFor(() => {
-          expect(rig.queryClient.isFetching()).toBe(0);
-        });
-      });
 
+      holdIndex();
+
+      await waitFor(() => {
+        expect(spies.toast).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't open link",
+        );
+      });
+      held.release({
+        kind: "answer",
+        paths: [{ path: LOGICAL_PATH, resolved: { result: "notFound" } }],
+      });
+      await endHold();
+      await settled();
       expect(spies.openTile).not.toHaveBeenCalled();
       expect(spies.reveal).not.toHaveBeenCalled();
-      expect(spies.toast).not.toHaveBeenCalled();
+      expect(spies.toast).toHaveBeenCalledTimes(1);
+      expect(rig.questions.allRequests()).toEqual([indexAsk()]);
     });
+  });
 
+  describe("the view changes while the click is in flight", () => {
     it.each([
       {
         name: "the chat's tab changes",

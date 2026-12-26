@@ -23,7 +23,6 @@ import {
   openResolvedArtifact,
   openResolvedWorkspaceTarget,
   readIndexedLinkDestination,
-  withIndexedLinkAuthority,
   type ChatLinkHandler,
   type ChatLinkLifecycle,
   type ChatLinkPolicyDeps,
@@ -32,9 +31,11 @@ import { candidateWorkspaceFileRefsForRelativeLinkPath } from "@/components/epic
 import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { OpenableArtifactLink } from "@/editor-core";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { useIndexArtifactPathSource } from "@/hooks/epic/use-index-artifact-path-source";
 import { useIndexedArtifactLinkView } from "@/hooks/epic/use-indexed-artifact-link-view";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import { artifactTreePath } from "@/lib/artifacts/artifact-object-paths";
@@ -50,6 +51,7 @@ import { fetchWorkspaceFileExists } from "@/lib/host/probe-workspace-file-exists
 import type { LinkClickEvent } from "@/lib/links/open-link";
 import { useOpenLinkWithPending } from "@/lib/links/open-link";
 import { getDirname, isAbsolutePath } from "@/lib/path/cross-platform-path";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path";
 import type { MarkdownFileLink } from "@/markdown/links/markdown-link-context";
@@ -192,28 +194,66 @@ function resolveAndOpenArtifactRelativeHref(
   });
 }
 
+/** Whether the index stands as it did when a click was made on `source`. */
+function captureIndexStanding(source: IndexArtifactPathSource): () => boolean {
+  const { session, client } = source;
+  const confirmation = epicIndexConfirmationOf(session);
+  const ready = readHostReadiness(client);
+  return () => {
+    const current = readHostReadiness(client);
+    return (
+      current.hostId === ready.hostId &&
+      current.requestContextUserId === ready.requestContextUserId &&
+      current.canExecute === ready.canExecute &&
+      getEpicSessionController().readArtifactIndexSession(session.epicId) ===
+        session &&
+      epicIndexConfirmationOf(session) === confirmation
+    );
+  };
+}
+
+/**
+ * Opens what a relative href names from the folder its artifact sits in, else
+ * a workspace file. A click is dropped once its artifact has moved to another
+ * folder. A hold of the index gives the folder up without a move, so it is
+ * reported instead.
+ */
 async function resolveAndOpenIndexedRelativeHref(
   deps: ChatLinkPolicyDeps & {
     readonly indexPathSource: IndexArtifactPathSource;
   },
   owner: ChatLinkLifecycle,
   link: MarkdownFileLink,
-  folderChain: readonly string[] | null,
+  folder: {
+    readonly chain: readonly string[] | null;
+    readonly isCurrent: () => boolean;
+  },
 ): Promise<void> {
   const source = deps.indexPathSource;
-  const lifecycle = withIndexedLinkAuthority(owner, source);
+  const indexStands = captureIndexStanding(source);
+  const lifecycle: ChatLinkLifecycle = {
+    ...owner,
+    isCurrent: (token) =>
+      owner.isCurrent(token) && (folder.isCurrent() || !indexStands()),
+  };
   const clickToken = lifecycle.beginClick();
+  const settled = (): boolean => {
+    if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)) return true;
+    if (indexStands()) return false;
+    lifecycle.onAsyncFailure();
+    return true;
+  };
   const path =
-    folderChain === null
+    folder.chain === null
       ? null
       : resolveArtifactRelativeLinkPath(
           deps.openEpicId,
-          folderChain,
+          folder.chain,
           link.path,
         );
   const destination =
     path === null
-      ? Promise.resolve(null)
+      ? null
       : readIndexedLinkDestination(deps, lifecycle, {
           path: getDirname(path),
           source,
@@ -221,29 +261,27 @@ async function resolveAndOpenIndexedRelativeHref(
         });
   const isWorkspaceCurrent = captureWorkspaceFileAuthority(deps, lifecycle);
   const { refs, probes } = probeRelativeWorkspaceLinks(deps, link.path);
-  const artifactProbe = destination.then(
-    (result) => result?.kind === "answer" && result.path.result === "artifact",
-  );
-  const winner = await firstEagerlyTrueIndex([artifactProbe, ...probes]);
   const result = await destination;
-  if (lifecycle.isDisposed() || !lifecycle.isCurrent(clickToken)) return;
-  if (result?.kind === "superseded") return;
-  if (result?.kind === "answer") {
-    if (!result.isCurrent()) return;
-    if (result.path.result === "artifact") {
-      openIndexedLinkArtifact(deps, result.path, result.hostId);
-      return;
-    }
-  }
-  if (winner > 0) {
-    openResolvedWorkspaceTarget(deps, lifecycle, link, {
-      ref: refs[winner - 1],
-      clickToken,
-      isWorkspaceCurrent,
-    });
+  if (settled()) return;
+  if (result?.kind === "superseded") {
+    lifecycle.onAsyncFailure();
     return;
   }
-  lifecycle.onAsyncFailure();
+  if (result?.kind === "answer" && result.path.result === "artifact") {
+    openIndexedLinkArtifact(deps, result.path, result.hostId);
+    return;
+  }
+  const winner = await firstEagerlyTrueIndex(probes);
+  if (settled()) return;
+  if (winner === -1) {
+    lifecycle.onAsyncFailure();
+    return;
+  }
+  openResolvedWorkspaceTarget(deps, lifecycle, link, {
+    ref: refs[winner],
+    clickToken,
+    isWorkspaceCurrent,
+  });
 }
 
 function probeRelativeWorkspaceLinks(deps: ChatLinkPolicyDeps, path: string) {
@@ -430,7 +468,6 @@ function useTreeLinkRuntime(args: {
 
   const { isCurrentView, isWorkspaceBindingCurrent } =
     useIndexedArtifactLinkView({
-      source: indexPathSource,
       epicId: args.epicId,
       tabId: args.viewTabId,
       artifactId: args.artifactId,
@@ -649,13 +686,9 @@ function useArtifactTreeLinkOpener(args: {
       if (indexPathSource !== null) {
         void resolveAndOpenIndexedRelativeHref(
           { ...chatDeps, indexPathSource },
-          {
-            ...lifecycle,
-            isCurrent: (token) =>
-              lifecycle.isCurrent(token) && source.isCurrent(),
-          },
+          lifecycle,
           fileLink,
-          folder.chain,
+          { chain: folder.chain, isCurrent: source.isCurrent },
         );
         return;
       }
