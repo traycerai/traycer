@@ -283,6 +283,31 @@ describe("a draft that arrives while the editor is being built", () => {
     return null;
   }
 
+  it("applies a replacement before delivering startup keys during the first layout", async () => {
+    const { ChatFirstPaintContext } = await import("../../chat-first-paint");
+    const user = userEvent.setup();
+    draftStore.useComposerDraftStore.setState((state) => ({
+      drafts: { ...state.drafts, [chatDraftKey(address)]: draftOf("older", 0) },
+    }));
+    const view = render(tileUi(TILE, false, undefined));
+    await user.keyboard("abc");
+
+    // An earlier sibling accepts a new draft after render but before the
+    // editor installs its handle. Keep the first screen held throughout.
+    view.rerender(
+      <ChatFirstPaintContext value={() => () => undefined}>
+        <ReplaceDraftOnMount text="much newer" />
+        {tileUi(TILE, true, undefined)}
+      </ChatFirstPaintContext>,
+    );
+
+    expect((await screen.findByRole("textbox")).textContent).toBe(
+      "much newerabc",
+    );
+    expect(savedText()).toContain("much newerabc");
+    expect(answers.authoredEdits).toEqual([address]);
+  });
+
   // The newer draft is longer, so the older caret would land inside it.
   it("takes the typed text at the newer draft's caret", async () => {
     const user = userEvent.setup();

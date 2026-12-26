@@ -786,11 +786,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       startupHistory.current = null;
     }
   }, [editor, startupText, waitingForInput, preparing]);
-  // A held chat has already installed its editor and followed incoming drafts.
-  // For a newly mounted ordinary editor let the whole mount finish first.
-  useLayoutEffect(() => {
-    if (preparing) deliverStartupText();
-  }, [preparing, deliverStartupText]);
+  // For an ordinary editor let the whole mount finish first.
   useEffect(() => {
     if (!preparing) deliverStartupText();
   }, [preparing, deliverStartupText]);
@@ -1457,6 +1453,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       syncContent,
     ],
   );
+
+  // The first layout must deliver before the parent measures the box, but
+  // after the draft bridge can apply a replacement through this handle.
+  useLayoutEffect(() => {
+    if (preparing) deliverStartupText();
+  }, [preparing, deliverStartupText]);
 
   if (editor === null) return null;
 

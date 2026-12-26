@@ -2213,7 +2213,7 @@ function useStartupText(input: {
   readonly queue: boolean;
   readonly tabHostId: string;
   readonly startupInputAllowed: boolean | undefined;
-  readonly applyPendingDraft: () => void;
+  readonly applyPendingDraft: () => boolean;
 }): ComposerStartupText {
   const {
     opening,
@@ -2258,11 +2258,11 @@ function useStartupText(input: {
       take: (preparing) => {
         if (startupTile === null || startupBlocked || !eligible) return null;
         if (preparing && !pendingWords) return null;
-        const text = preparing
+        // Leave the buffer intact until the live editor shows the latest draft.
+        if (hasStartupText(startupTile) && !applyPendingDraft()) return null;
+        return preparing
           ? drainStartupKeys(startupTile, signedInUserId, tabHostId)
           : takeStartupKeys(startupTile, signedInUserId, tabHostId);
-        if (text !== null) applyPendingDraft();
-        return text;
       },
     }),
     [

@@ -150,6 +150,15 @@ it("uses the exact label only for the same owner, session, computer and account"
   rerender(<Chat changes={{}} target="other" />);
   expect(screen.getByText("unknown")).toBeTruthy();
 });
+it("drops both the saved name and the slug when the catalogue omits the model", () => {
+  const { rerender } = render(<Chat changes={{}} />);
+  expect(screen.getByText("Sonnet")).toBeTruthy();
+  rerender(<Chat changes={{}} slug="another" />);
+  expect(screen.getByText("unknown")).toBeTruthy();
+  rerender(<Chat changes={{}} profile="personal" slug="another" />);
+  expect(screen.getByText("unknown")).toBeTruthy();
+});
+
 it("cancels a late write, ignores an alias and learns only an exact answer", () => {
   const { rerender, unmount } = render(<Chat changes={{}} slug="m" />);
   expect(screen.getByText("New name")).toBeTruthy();
