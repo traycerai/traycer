@@ -130,9 +130,11 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
   const mutationKey = botConnectorMutationKeys.writeLinearApp(viewer, bot);
   const options = queryOptions<Row>({
     queryKey,
-    enabled: ({ state }) =>
-      viewer.ready &&
-      (state.error === null || isBotConnectorOutage(state.error)),
+    // A refused observer stays active so sign-in recovery re-reads it instead
+    // of clearing the failure and exposing the last successful actions.
+    enabled: viewer.ready,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     meta: signInReadMeta(viewer.userId, null),
     retry: retryBotConnectorRead,
     staleTime: 0,
@@ -154,7 +156,10 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
     },
   });
   const query = useQuery(options);
-  useReadOnReturn(query.refetch, query.isEnabled);
+  useReadOnReturn(
+    query.refetch,
+    viewer.ready && (query.error === null || isBotConnectorOutage(query.error)),
+  );
   const { copied, copyWith } = useClipboardCopy({
     resetMs: 2_000,
     onSuccess: null,
@@ -232,7 +237,9 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
           return (
             current() &&
             latest?.status === "success" &&
-            matchesReply(latest.data, reply.linearApp)
+            matchesReply(latest.data, reply.linearApp) &&
+            (action !== "copy" ||
+              latest.data?.actions.includes("copy") === true)
           );
         };
         if (deliver) deliver(adminLink(reply, stillActive(), origin));
@@ -252,7 +259,11 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
           }
         }
       },
-      onError: () => client.invalidateQueries({ queryKey, exact: true }),
+      onError: () => {
+        const error = read()?.error;
+        if (error && !isBotConnectorOutage(error)) return;
+        return client.invalidateQueries({ queryKey, exact: true });
+      },
     },
   );
   const busy = useIsMutatingOf({ mutationKey }) !== 0;

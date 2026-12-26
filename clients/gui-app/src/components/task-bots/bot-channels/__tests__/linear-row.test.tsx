@@ -54,6 +54,8 @@ import {
   chooseOption,
   openCombobox,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
@@ -767,6 +769,122 @@ describe("Linear’s app states", () => {
       beforeDelivery,
     );
     expect(first.runnerHost.openedExternalLinks).toEqual([launchUrl]);
+  });
+
+  it.each(["verified", "bearer"] as const)(
+    "keeps refused Copy unavailable until the sign-in read succeeds (%s)",
+    async (signal) => {
+      const server = linearServer({
+        ...ADDED,
+        app: { linearApp: rowWith("waiting_admin", null, ["copy", "cancel"]) },
+      });
+      const { queryClient, runnerHost } = mountReviewer(server, EDITABLE);
+      await sectionLoaded();
+      await screen.findByRole("button", { name: "Copy link again" });
+      const signIn = signalSource("user-1");
+      const stopReasking = subscribeSignInReadsReask({
+        auth: signIn.auth,
+        queryClient,
+      });
+      try {
+        const reads = () => opsOf(server, "linear-app.get").length;
+        const beforeRefusal = reads();
+        server.state.linearAppFailure = { kind: "forbidden" };
+        act(() =>
+          runnerHost.emitSystemResumed({
+            backgroundedForMs: 1000,
+            screenLocked: false,
+          }),
+        );
+        await waitFor(() => {
+          expect(reads()).toBeGreaterThan(beforeRefusal);
+          expect(
+            screen.queryByRole("button", { name: "Copy link again" }),
+          ).toBeNull();
+        });
+
+        const beforeVerification = reads();
+        const recovery = Promise.withResolvers<void>();
+        server.state.linearAppFailure = null;
+        server.state.linearAppGates.push(recovery.promise);
+        act(() => signIn.move(signal));
+        await waitFor(() => {
+          expect(reads()).toBeGreaterThan(beforeVerification);
+          expect(queryClient.isFetching()).toBeGreaterThan(0);
+        });
+        expect(
+          screen.queryByRole("button", { name: "Copy link again" }),
+        ).toBeNull();
+
+        recovery.resolve();
+        await screen.findByRole("button", { name: "Copy link again" });
+      } finally {
+        stopReasking();
+      }
+    },
+  );
+
+  it("does not copy a same-stamp link after the fresh row withdraws Copy", async () => {
+    const url = `https://auth.example/linear/approve#${"F".repeat(43)}`;
+    writeText.mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const copied = rowWith("waiting_admin", null, ["copy", "cancel"]);
+    const copyFailure = vi.spyOn(toast, "error");
+    const server = linearServer({
+      ...ADDED,
+      app: { linearApp: copied },
+      onAppAction: (request) =>
+        request.op === "linear-app.change" && request.action === "copy"
+          ? {
+              linearApp: copied,
+              adminLink: { url, expiresAt: "2099-12-26T12:00:00.000Z" },
+            }
+          : linearAppNone(),
+    });
+    const { queryClient, runnerHost } = mountReviewer(server, EDITABLE);
+    await sectionLoaded();
+    await screen.findByRole("button", { name: "Copy link again" });
+    const held = Promise.withResolvers<void>();
+    server.state.linearAppGates.push(held.promise);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy link again" }));
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.change")).toHaveLength(1),
+    );
+    server.state.linearApp = {
+      linearApp: { ...copied, actions: ["disconnect"] },
+    };
+    const beforeRead = opsOf(server, "linear-app.get").length;
+    act(() =>
+      runnerHost.emitSystemResumed({
+        backgroundedForMs: 1000,
+        screenLocked: false,
+      }),
+    );
+    await waitFor(() => {
+      expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(
+        beforeRead,
+      );
+      expect(queryClient.isFetching()).toBe(0);
+      expect(
+        screen.queryByRole("button", { name: "Copy link again" }),
+      ).toBeNull();
+    });
+
+    held.resolve();
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(writeText).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(copyFailure).toHaveBeenCalledWith(
+        "Couldn't copy the link. Try again.",
+      ),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Copy link again" }),
+    ).toBeNull();
   });
 
   it("does not copy a held admin link after another client cancels it", async () => {
