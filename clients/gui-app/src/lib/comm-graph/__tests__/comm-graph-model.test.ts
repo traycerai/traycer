@@ -18,6 +18,11 @@ import {
   type CommGraphLayoutNode,
 } from "@/lib/comm-graph/comm-graph-layout";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  COLLIDING_LOCAL_IDS,
+  PEER_X_EITHER_WAY,
+  peerCollision,
+} from "@/lib/comm-graph/__tests__/peer-collision-fixture";
 
 function a2a(
   overrides: Partial<CommGraphEvent> & {
@@ -59,7 +64,12 @@ describe("commGraphPairRows", () => {
     ];
 
     expect(
-      commGraphPairRows(events, new Set(["a", "b", "c"]), pairId),
+      commGraphPairRows(
+        events,
+        new Set(["a", "b", "c"]),
+        pairId,
+        commGraphForeignEndAmong(new Set(["a", "b", "c"])),
+      ),
     ).toBeNull();
   });
 });
@@ -75,6 +85,7 @@ describe("aggregateCommGraphEdges", () => {
         a2a({ id: 3, timestamp: 30, senderAgentId: "b", receiverAgentId: "a" }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(edges).toHaveLength(1);
@@ -102,6 +113,7 @@ describe("aggregateCommGraphEdges", () => {
         }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(edges).toHaveLength(1);
@@ -114,10 +126,12 @@ describe("aggregateCommGraphEdges", () => {
     const forwardFirst = aggregateCommGraphEdges(
       [a2a({ id: 1, timestamp: 10 })],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
     const reverseFirst = aggregateCommGraphEdges(
       [a2a({ id: 1, timestamp: 10, senderAgentId: "b", receiverAgentId: "a" })],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(forwardFirst[0].id).toBe(reverseFirst[0].id);
@@ -139,6 +153,7 @@ describe("aggregateCommGraphEdges", () => {
         }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     // Both kinds land on the pair, uncollapsed - the detail view labels each
@@ -165,6 +180,7 @@ describe("aggregateCommGraphEdges", () => {
         }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     // One edge, dashed because the B→A direction is waiting - the edge says
@@ -177,6 +193,7 @@ describe("aggregateCommGraphEdges", () => {
     const edges = aggregateCommGraphEdges(
       [a2a({ id: 1, timestamp: 10, expectReply: true, responseId: "r1" })],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(edges[0].hasOpenThread).toBe(true);
@@ -195,6 +212,7 @@ describe("aggregateCommGraphEdges", () => {
         }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(
@@ -220,6 +238,7 @@ describe("aggregateCommGraphEdges", () => {
         a2a({ id: 3, timestamp: 100, expectReply: true, responseId: "r1" }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(
@@ -245,6 +264,7 @@ describe("aggregateCommGraphEdges", () => {
         a2a({ id: 3, timestamp: 90, expectReply: true, responseId: "r1" }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(
@@ -283,6 +303,7 @@ describe("aggregateCommGraphEdges", () => {
         }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(
@@ -304,6 +325,7 @@ describe("aggregateCommGraphEdges", () => {
         }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(
@@ -327,6 +349,7 @@ describe("aggregateCommGraphEdges", () => {
         }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(
@@ -351,6 +374,7 @@ describe("aggregateCommGraphEdges", () => {
         a2a({ id: 3, timestamp: 30, expectReply: true, responseId: "r1" }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(
@@ -363,6 +387,7 @@ describe("aggregateCommGraphEdges", () => {
     const edges = aggregateCommGraphEdges(
       [a2a({ id: 1, timestamp: 10, receiverAgentId: "ghost" })],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
 
     expect(edges).toEqual([]);
@@ -974,6 +999,7 @@ describe("open-thread lifecycle - the edge's only adornment", () => {
         a2a({ id: 2, timestamp: 20, senderAgentId: "b", receiverAgentId: "a" }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
     expect(edges[0].hasOpenThread).toBe(false);
   });
@@ -982,6 +1008,7 @@ describe("open-thread lifecycle - the edge's only adornment", () => {
     const edges = aggregateCommGraphEdges(
       [a2a({ id: 1, timestamp: 10, expectReply: true, responseId: "r9" })],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
     expect(edges[0].hasOpenThread).toBe(true);
   });
@@ -1000,6 +1027,7 @@ describe("open-thread lifecycle - the edge's only adornment", () => {
         }),
       ],
       AGENT_IDS,
+      commGraphForeignEndAmong(AGENT_IDS),
     );
     expect(edges[0].hasOpenThread).toBe(false);
   });
@@ -1083,7 +1111,11 @@ describe("an agent's id spelled like a stand-in's node id", () => {
   });
 
   it("gives the office, which draws agents alone, the local pair's edge only", () => {
-    const edges = aggregateCommGraphEdges(ROWS, LOCAL);
+    const edges = aggregateCommGraphEdges(
+      ROWS,
+      LOCAL,
+      commGraphForeignEndAmong(LOCAL),
+    );
 
     expect(edges.map((edge) => edge.events)).toEqual([[LOCAL_PAIR]]);
     expect([edges[0].agentAId, edges[0].agentBId]).toEqual(["a", LOOKALIKE]);
@@ -1107,7 +1139,11 @@ describe("an agent's id spelled like a stand-in's node id", () => {
       ).map((edge) => edge.id),
     ).toEqual([commGraphPairId("agent:a", "agent:peer:1:B:x")]);
     expect(
-      aggregateCommGraphEdges([row], LOCAL).map((edge) => edge.id),
+      aggregateCommGraphEdges(
+        [row],
+        LOCAL,
+        commGraphForeignEndAmong(LOCAL),
+      ).map((edge) => edge.id),
     ).toEqual([commGraphPairId("a", LOOKALIKE)]);
   });
 
@@ -1127,4 +1163,26 @@ describe("an agent's id spelled like a stand-in's node id", () => {
       ),
     ).toEqual({ senderAgentId: "agent:a", receiverAgentId: null });
   });
+});
+
+describe("a message with another task's agent of a local agent's id", () => {
+  it.each(PEER_X_EITHER_WAY)(
+    "makes no line or pair between the two local agents, $way",
+    ({ foreign }) => {
+      const { message, foreignEndOf } = peerCollision(foreign);
+      const events = [message({ id: 1 })];
+
+      expect(
+        aggregateCommGraphEdges(events, COLLIDING_LOCAL_IDS, foreignEndOf),
+      ).toEqual([]);
+      expect(
+        commGraphPairRows(
+          events,
+          COLLIDING_LOCAL_IDS,
+          commGraphPairId("X", "B"),
+          foreignEndOf,
+        ),
+      ).toBeNull();
+    },
+  );
 });

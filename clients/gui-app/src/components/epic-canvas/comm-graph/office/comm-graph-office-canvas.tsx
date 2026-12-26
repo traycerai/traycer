@@ -3040,6 +3040,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         // live - which is the desk the scene draws it at.
         cursorMs,
         events,
+        foreignEndOf,
         visibleAgentIds: agentIds,
         activityTiers,
         attentionAgentIds,
@@ -3053,13 +3054,14 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       cursorMs,
       events,
       failureAgentIds,
+      foreignEndOf,
       officeAgents,
     ],
   );
 
   const openRequestsByReceiver = useMemo(
-    () => officeOpenRequestCounts(events, agentIds),
-    [agentIds, events],
+    () => officeOpenRequestCounts(events, agentIds, foreignEndOf),
+    [agentIds, events, foreignEndOf],
   );
 
   // How much each agent is TALKING, over the graph as displayed. Folded from
@@ -3067,13 +3069,14 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   // about who is busy; only City's building heights read it today.
   const activityById = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const edge of aggregateCommGraphEdges(events, agentIds)) {
+    const edges = aggregateCommGraphEdges(events, agentIds, foreignEndOf);
+    for (const edge of edges) {
       const weight = edge.events.length;
       counts.set(edge.agentAId, (counts.get(edge.agentAId) ?? 0) + weight);
       counts.set(edge.agentBId, (counts.get(edge.agentBId) ?? 0) + weight);
     }
     return counts;
-  }, [agentIds, events]);
+  }, [agentIds, events, foreignEndOf]);
 
   // HQ, teams, solos and who a message names, computed ONCE here and handed to
   // the plan and the boards, so nothing downstream can re-derive a different
@@ -4403,8 +4406,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     () =>
       selectedEdgeId === null
         ? null
-        : commGraphPairRows(asOfEvents, epicAgentIds, selectedEdgeId),
-    [asOfEvents, epicAgentIds, selectedEdgeId],
+        : commGraphPairRows(
+            asOfEvents,
+            epicAgentIds,
+            selectedEdgeId,
+            foreignEndOf,
+          ),
+    [asOfEvents, epicAgentIds, foreignEndOf, selectedEdgeId],
   );
 
   // Resolved against the VISIBLE set, not every agent the epic ever had: the

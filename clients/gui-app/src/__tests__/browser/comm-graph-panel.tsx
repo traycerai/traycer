@@ -72,7 +72,12 @@ export function CommGraphPanelFixture(): ReactNode {
   const [events, setEvents] = useState(() => numberedEvents(1, ROW_COUNT));
   const pair = useMemo(
     () =>
-      commGraphPairRows(events, new Set(["a", "b"]), commGraphPairId("a", "b")),
+      commGraphPairRows(
+        events,
+        new Set(["a", "b"]),
+        commGraphPairId("a", "b"),
+        FOREIGN_END_OF,
+      ),
     [events],
   );
   return (

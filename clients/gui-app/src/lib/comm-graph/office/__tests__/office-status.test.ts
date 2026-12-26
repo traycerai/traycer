@@ -1,3 +1,4 @@
+import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
 import { describe, expect, it } from "vitest";
 import type { AgentActivityTier } from "@/lib/agent-activity";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
@@ -7,6 +8,11 @@ import {
   officeAgentStatuses,
   officeOpenRequestCounts,
 } from "@/lib/comm-graph/office/office-status";
+import {
+  COLLIDING_LOCAL_IDS,
+  PEER_X_EITHER_WAY,
+  peerCollision,
+} from "@/lib/comm-graph/__tests__/peer-collision-fixture";
 
 function event(
   overrides: Partial<CommGraphEvent> & {
@@ -41,11 +47,14 @@ const ARCHIVED_ALPHA = { id: "alpha", archivedAt: ARCHIVED_AT };
 const NO_TIERS: ReadonlyMap<string, AgentActivityTier> = new Map();
 const NO_ATTENTION: ReadonlySet<string> = new Set<string>();
 const NO_FAILURE: ReadonlySet<string> = new Set<string>();
+/** No row of these cases is between two tasks. */
+const NO_FOREIGN_END: CommGraphForeignEndOf = () => null;
 const BOTH_VISIBLE: ReadonlySet<string> = new Set(["alpha", "beta"]);
 
 describe("officeAgentStatuses", () => {
   it("reports idle for an agent with nothing going on", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA, BETA],
       cursorMs: null,
       events: [],
@@ -61,6 +70,7 @@ describe("officeAgentStatuses", () => {
 
   it("marks the SENDER of an unanswered request as awaiting", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA, BETA],
       cursorMs: null,
       events: [event({ id: 1, timestamp: 10, expectReply: true })],
@@ -77,6 +87,7 @@ describe("officeAgentStatuses", () => {
 
   it("clears awaiting once the thread is answered", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA, BETA],
       cursorMs: null,
       events: [
@@ -100,6 +111,7 @@ describe("officeAgentStatuses", () => {
 
   it("re-opens awaiting when the thread is asked again after a reply", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA, BETA],
       cursorMs: null,
       events: [
@@ -124,6 +136,7 @@ describe("officeAgentStatuses", () => {
 
   it("puts a failure above every other reading, attention included", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ARCHIVED_ALPHA],
       cursorMs: null,
       events: [event({ id: 1, timestamp: 10, expectReply: true })],
@@ -144,6 +157,7 @@ describe("officeAgentStatuses", () => {
     // happened this morning is not painted on every frame of last week. What
     // the event prefix can answer (awaiting) still is.
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA, BETA],
       cursorMs: 20,
       events: [event({ id: 1, timestamp: 10, expectReply: true })],
@@ -159,6 +173,7 @@ describe("officeAgentStatuses", () => {
 
   it("has nothing to say about a failure on an agent off the floor", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA, BETA],
       cursorMs: null,
       events: [],
@@ -174,6 +189,7 @@ describe("officeAgentStatuses", () => {
 
   it("puts attention above every other reading", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA],
       cursorMs: null,
       events: [event({ id: 1, timestamp: 10, expectReply: true })],
@@ -188,6 +204,7 @@ describe("officeAgentStatuses", () => {
 
   it("ranks awaiting above an active turn", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA],
       cursorMs: null,
       events: [event({ id: 1, timestamp: 10, expectReply: true })],
@@ -202,6 +219,7 @@ describe("officeAgentStatuses", () => {
 
   it("separates a turn from background work", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA, BETA],
       cursorMs: null,
       events: [],
@@ -220,6 +238,7 @@ describe("officeAgentStatuses", () => {
 
   it("shows archived over background and idle, but never over a turn", () => {
     const quiet = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ARCHIVED_ALPHA],
       cursorMs: null,
       events: [],
@@ -231,6 +250,7 @@ describe("officeAgentStatuses", () => {
     expect(quiet.get("alpha")).toBe("archived");
 
     const background = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ARCHIVED_ALPHA],
       cursorMs: null,
       events: [],
@@ -246,6 +266,7 @@ describe("officeAgentStatuses", () => {
     // An archived agent should not be mid-turn; if the record says it is, the
     // floor shows what the record says rather than hiding it.
     const working = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ARCHIVED_ALPHA],
       cursorMs: null,
       events: [],
@@ -266,6 +287,7 @@ describe("officeAgentStatuses", () => {
    */
   it("does not call an agent archived before it was archived", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ARCHIVED_ALPHA],
       cursorMs: ARCHIVED_AT - 1,
       events: [],
@@ -280,6 +302,7 @@ describe("officeAgentStatuses", () => {
 
   it("calls it archived from the moment it was archived", () => {
     const atTheMoment = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ARCHIVED_ALPHA],
       cursorMs: ARCHIVED_AT,
       events: [],
@@ -292,6 +315,7 @@ describe("officeAgentStatuses", () => {
     expect(atTheMoment.get("alpha")).toBe("archived");
 
     const after = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ARCHIVED_ALPHA],
       cursorMs: ARCHIVED_AT + 1,
       events: [],
@@ -305,6 +329,7 @@ describe("officeAgentStatuses", () => {
 
   it("calls it archived on a live floor, where there is no cursor", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ARCHIVED_ALPHA],
       cursorMs: null,
       events: [],
@@ -320,6 +345,7 @@ describe("officeAgentStatuses", () => {
   it("never calls a live record archived, wherever the cursor is", () => {
     for (const cursorMs of [null, 0, ARCHIVED_AT, Number.MAX_SAFE_INTEGER]) {
       const statuses = officeAgentStatuses({
+        foreignEndOf: NO_FOREIGN_END,
         agents: [ALPHA],
         cursorMs,
         events: [],
@@ -338,6 +364,7 @@ describe("officeAgentStatuses", () => {
       events: ReadonlyArray<CommGraphEvent>,
     ) =>
       officeAgentStatuses({
+        foreignEndOf: NO_FOREIGN_END,
         agents: [ARCHIVED_ALPHA],
         cursorMs,
         events,
@@ -357,6 +384,7 @@ describe("officeAgentStatuses", () => {
 
   it("has nothing to say about an agent that does not exist yet", () => {
     const statuses = officeAgentStatuses({
+      foreignEndOf: NO_FOREIGN_END,
       agents: [ALPHA, BETA],
       cursorMs: null,
       events: [event({ id: 1, timestamp: 10, expectReply: true })],
@@ -377,6 +405,7 @@ describe("officeOpenRequestCounts", () => {
     const counts = officeOpenRequestCounts(
       [event({ id: 1, timestamp: 10 })],
       BOTH_VISIBLE,
+      NO_FOREIGN_END,
     );
 
     expect(counts.size).toBe(0);
@@ -402,6 +431,7 @@ describe("officeOpenRequestCounts", () => {
         }),
       ],
       BOTH_VISIBLE,
+      NO_FOREIGN_END,
     );
 
     // The sender is the one AWAITING; the pile belongs to whoever owes the
@@ -423,6 +453,7 @@ describe("officeOpenRequestCounts", () => {
         }),
       ],
       BOTH_VISIBLE,
+      NO_FOREIGN_END,
     );
 
     expect(counts.size).toBe(0);
@@ -432,6 +463,7 @@ describe("officeOpenRequestCounts", () => {
     const counts = officeOpenRequestCounts(
       [event({ id: 1, timestamp: 10, expectReply: true })],
       new Set(["alpha"]),
+      NO_FOREIGN_END,
     );
 
     expect(counts.has("beta")).toBe(false);
@@ -469,4 +501,36 @@ describe("isOfficeHotStatus", () => {
       "working",
     ]);
   });
+});
+
+describe("a request with another task's agent of a local agent's id", () => {
+  it.each(PEER_X_EITHER_WAY)(
+    "leaves the local X neither waiting nor owing a reply, $way",
+    ({ foreign }) => {
+      const { message, foreignEndOf } = peerCollision(foreign);
+      const events = [message({ id: 1, expectReply: true, responseId: "r1" })];
+      const statuses = officeAgentStatuses({
+        agents: [
+          { id: "X", archivedAt: null },
+          { id: "B", archivedAt: null },
+        ],
+        cursorMs: null,
+        events,
+        foreignEndOf,
+        visibleAgentIds: COLLIDING_LOCAL_IDS,
+        activityTiers: NO_TIERS,
+        attentionAgentIds: NO_ATTENTION,
+        failureAgentIds: NO_FAILURE,
+      });
+
+      expect(statuses.get("X")).toBe("idle");
+      // B's own side of the request is still counted.
+      expect(statuses.get("B")).toBe(
+        foreign === "sender" ? "idle" : "awaiting",
+      );
+      expect([
+        ...officeOpenRequestCounts(events, COLLIDING_LOCAL_IDS, foreignEndOf),
+      ]).toEqual(foreign === "sender" ? [["B", 1]] : []);
+    },
+  );
 });
