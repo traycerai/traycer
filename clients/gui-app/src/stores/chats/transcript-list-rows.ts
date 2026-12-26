@@ -705,7 +705,7 @@ function isActiveOrPendingRow(model: ChatMessageModel): boolean {
  *
  * The channels are the live rows of {@link BACKING_CHANNELS}, in that order.
  */
-function liveBackingLookup(
+export function liveBackingLookup(
   window: TranscriptWindow,
   rendered: readonly ChatMessageModel[],
 ): (model: ChatMessageModel) => boolean {

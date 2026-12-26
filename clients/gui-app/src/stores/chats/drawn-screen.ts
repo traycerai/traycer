@@ -15,6 +15,9 @@ export interface DrawnScreen {
   readonly seats: readonly Seat[];
   readonly atEnd: boolean;
   readonly ids: ReadonlySet<string>;
+  // Exclude disjoint pins when locating new messages within this screen.
+  readonly runIds: ReadonlySet<string>;
+  readonly retiredIds: ReadonlySet<string>;
   readonly epoch: number;
   readonly stream: object | undefined;
   readonly rows: readonly Extract<TranscriptListRow, { kind: "hydrated" }>[];
@@ -221,6 +224,7 @@ export function rememberDrawnScreen(input: Capture): void {
   const captured = captureRows(input, begin, end);
   if (!captured) return;
   const { picture, seats } = captured;
+  const ids = new Set(picture.map((row) => row.model.id));
   const tailModel = tail ?? picture.at(-1)?.model;
   const key = identity.tileInstanceId;
   ownerFor(owner, identity);
@@ -230,6 +234,14 @@ export function rememberDrawnScreen(input: Capture): void {
     identity,
     stream: input.stream,
     rows: picture,
+    runIds: input.pinned?.length
+      ? new Set(
+          rows
+            .slice(begin, end + 1)
+            .flatMap((row) => (row.kind === "hydrated" ? [row.model.id] : [])),
+        )
+      : ids,
+    retiredIds: new Set(),
     anchor: rows[first].key,
     anchorOrdinal: rows[first].ordinal ?? 0,
     visibleIds: new Set(
@@ -246,7 +258,7 @@ export function rememberDrawnScreen(input: Capture): void {
     seats,
     atEnd,
     epoch,
-    ids: new Set(picture.map((row) => row.model.id)),
+    ids,
   });
   screens.set(owner, map);
 }
@@ -294,6 +306,8 @@ export function retireDrawnRows(
     const seats = screen.seats.filter((seat) => !lost.has(seat.id));
     active.set(key, {
       ...screen,
+      runIds: new Set([...screen.runIds].filter((id) => !lost.has(id))),
+      retiredIds: new Set([...screen.retiredIds, ...lost]),
       visibleIds: new Set([...screen.visibleIds].filter((id) => !lost.has(id))),
       rows,
       seats,
