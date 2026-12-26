@@ -46,9 +46,8 @@ import {
   setWindowWidth,
 } from "@/__tests__/window-width";
 import { useMobileSwitcherStore } from "@/stores/epics/mobile-switcher-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
-import { useMobileHistorySwipes } from "@/components/layout/shell/use-mobile-history-swipes";
+import { useMobileEdgeSwipes } from "@/components/layout/shell/use-mobile-edge-swipes";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import {
@@ -340,12 +339,10 @@ describe("mobile back navigation over a plain history", () => {
 });
 
 /**
- * The seam between the recognizer and the navigation: that an edge swipe
- * reaches the SHARED action rather than a second implementation of "go back".
- * The recognizer's own arbitration is pinned in the shell-gesture suite; what
- * is asserted here is only which call it lands on.
+ * Which panel an edge swipe opens. The recognizer's own arbitration is pinned
+ * in the shell-gesture suite.
  */
-describe("useMobileHistorySwipes", () => {
+describe("useMobileEdgeSwipes", () => {
   function dispatchPointer(
     type: "pointerdown" | "pointermove",
     options: {
@@ -378,7 +375,7 @@ describe("useMobileHistorySwipes", () => {
 
   function mountSwipes(history: RouterHistory): AppRouter {
     const router = makeRouter(history);
-    const { unmount } = renderHook(() => useMobileHistorySwipes(), {
+    const { unmount } = renderHook(() => useMobileEdgeSwipes(), {
       wrapper: ({ children }) => (
         <RouterContextProvider router={router}>
           {children}
@@ -391,18 +388,15 @@ describe("useMobileHistorySwipes", () => {
 
   beforeEach(() => {
     setMobileApp(true);
-    useSettingsStore.setState({ mobileSwipeHistory: true });
   });
 
   afterEach(() => {
     setMobileApp(false);
-    useSettingsStore.setState({ mobileSwipeHistory: false });
     useMobileNavStore.setState({ open: false });
     for (const unmount of activeUnmounts.splice(0)) unmount();
   });
 
-  it("opens the task sidebar by default instead of going back", () => {
-    useSettingsStore.setState({ mobileSwipeHistory: false });
+  it("opens the task sidebar from the leading edge, and does not go back", () => {
     const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
     const backSpy = vi.spyOn(history, "back");
     mountSwipes(history);
@@ -412,7 +406,6 @@ describe("useMobileHistorySwipes", () => {
   });
 
   it("opens only the focused task's registered tile selector", () => {
-    useSettingsStore.setState({ mobileSwipeHistory: false });
     const ref = { kind: "epic" as const, id: "task-tab" };
     useTabsStore.setState({
       items: [{ kind: "tab", id: "item", ref }],
@@ -432,7 +425,6 @@ describe("useMobileHistorySwipes", () => {
   });
 
   it("keeps the selector target from the start of a split-pane swipe", () => {
-    useSettingsStore.setState({ mobileSwipeHistory: false });
     const ref = { kind: "epic" as const, id: "task-tab" };
     useTabsStore.setState({
       items: [{ kind: "tab", id: "item", ref }],
@@ -462,39 +454,6 @@ describe("useMobileHistorySwipes", () => {
     useMobileSwitcherStore.setState({ swipeOpenByTabId: {} });
   });
 
-  it("sends a leading-edge swipe to the shared back action", () => {
-    const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-    const backSpy = vi.spyOn(history, "back");
-    mountSwipes(history);
-
-    swipeFromEdge("leading");
-
-    expect(backSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it("sends a trailing-edge swipe to the shared forward action", () => {
-    const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-    const forwardSpy = vi.spyOn(history, "forward");
-    mountSwipes(history);
-
-    swipeFromEdge("trailing");
-
-    expect(forwardSpy).toHaveBeenCalledTimes(1);
-  });
-
-  // The drawer covers both edges while it is out, and its own panel is already
-  // tracking the finger.
-  it("stands down while the navigation drawer is open", () => {
-    const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-    const backSpy = vi.spyOn(history, "back");
-    mountSwipes(history);
-    useMobileNavStore.setState({ open: true });
-
-    swipeFromEdge("leading");
-
-    expect(backSpy).not.toHaveBeenCalled();
-  });
-
   /**
    * Driven through a REAL sheet rather than by writing the barrier style
    * directly, because the claim is that the signal the hook reads is the one
@@ -503,7 +462,7 @@ describe("useMobileHistorySwipes", () => {
    */
   describe("with a modal layer covering the app", () => {
     function SwipeUnderSheet(props: { readonly sheetOpen: boolean }) {
-      useMobileHistorySwipes();
+      useMobileEdgeSwipes();
       return (
         <Sheet open={props.sheetOpen}>
           <SheetContent side="bottom">
@@ -534,29 +493,22 @@ describe("useMobileHistorySwipes", () => {
       };
     }
 
-    // Navigating the surface beneath an open sheet would take the user
-    // somewhere they cannot see while the sheet is still on top of it.
-    it("fires neither action while a sheet is open", async () => {
+    it("opens nothing while a sheet is open", async () => {
       const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-      const backSpy = vi.spyOn(history, "back");
-      const forwardSpy = vi.spyOn(history, "forward");
       renderUnderSheet(history, true);
       await waitFor(() => {
         expect(document.body.style.pointerEvents).toBe("none");
       });
 
       swipeFromEdge("leading");
-      swipeFromEdge("trailing");
 
-      expect(backSpy).not.toHaveBeenCalled();
-      expect(forwardSpy).not.toHaveBeenCalled();
+      expect(useMobileNavStore.getState().open).toBe(false);
     });
 
     // The novelty guard for the case above: a stand-down that never lifted
     // would satisfy it just as well as one that keys off the sheet.
-    it("navigates again once the sheet closes", async () => {
+    it("opens the sidebar again once the sheet closes", async () => {
       const history = createMemoryHistory({ initialEntries: ["/", "/epics"] });
-      const backSpy = vi.spyOn(history, "back");
       const view = renderUnderSheet(history, true);
       await waitFor(() => {
         expect(document.body.style.pointerEvents).toBe("none");
@@ -570,7 +522,7 @@ describe("useMobileHistorySwipes", () => {
       });
       swipeFromEdge("leading");
 
-      expect(backSpy).toHaveBeenCalledTimes(1);
+      expect(useMobileNavStore.getState().open).toBe(true);
     });
   });
 });

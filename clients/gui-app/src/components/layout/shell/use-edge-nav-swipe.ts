@@ -13,16 +13,10 @@ export type EdgeNavDirection = "back" | "forward";
 /**
  * What activation leads to, answered by the owner of the gesture's effect.
  *
- * Four outcomes rather than a boolean, because "nothing will follow the
- * finger" splits into two answers with OPPOSITE remedies: `instant` means this
- * step cannot be animated but is still owed its navigation - the discrete step
- * this gesture has always performed - while `decline` means the gesture must
- * be consumed with NO navigation at all. Collapsing them into one `false`
- * is how a swipe landing during a committed settle once fired a second,
- * instant navigation under layers still showing the first. `pass` leaves a
- * contact with no available navigation to another recognizer.
+ * `follow` carries a panel with the finger, `instant` opens one at once, and
+ * `pass` leaves a contact with nothing to open to another recognizer.
  */
-export type EdgeNavDragResponse = "follow" | "instant" | "decline" | "pass";
+export type EdgeNavDragResponse = "follow" | "instant" | "pass";
 
 export interface EdgeNavSwipeRelease {
   /** Inward travel when the pointer left, in px. */
@@ -46,13 +40,9 @@ export interface EdgeNavSwipeHandlers {
    *
    * `follow` keeps the pointer tracked to its release, and the drag becomes a
    * continuous gesture reported through `onDragMove` / `onDragEnd`. `instant`
-   * says nothing can be shown travelling for this particular step, and the
-   * swipe falls back to `onNavigate` - a discrete step taken at this instant,
-   * which is the whole of what this gesture used to be. `decline` consumes
-   * the gesture outright: no follow, no step, nothing - the answer for a
-   * moment when a navigation is already in flight and a second one would
-   * land under it. `pass` leaves the contact to another recognizer when there
-   * is no action to take.
+   * says nothing travels with the finger, and the swipe falls back to
+   * `onNavigate`, taken at this instant. `pass` leaves the contact to another
+   * recognizer when there is no action to take.
    */
   readonly onDragStart: (direction: EdgeNavDirection) => EdgeNavDragResponse;
   /** Inward travel so far, on every move of a followed drag. */
@@ -103,11 +93,8 @@ interface EdgeNavSwipeTracking {
 }
 
 /**
- * The platform's navigation swipes: a drag inward from the leading edge goes
- * BACK, a drag inward from the trailing edge goes FORWARD. Both are
- * accelerators for navigation the app offers elsewhere, which is what lets them
- * be invisible - a gesture with no affordance may never be the only way to
- * reach something.
+ * A drag inward from the leading edge is "back", one from the trailing edge is
+ * "forward". What each opens is its caller's (`useMobileEdgeSwipes`).
  *
  * Each edge answers ONE direction, the one that travels inward from it, and the
  * classifier's counter-direction arm enforces it: a leftward drag that starts
@@ -116,11 +103,9 @@ interface EdgeNavSwipeTracking {
  * and it matches every system where the same strip does not answer both ways.
  *
  * The zones are measured from the app surface rather than from raw viewport
- * coordinates. In landscape the sensor housing's inset can be wider than a zone
- * itself, which would leave the whole strip inside the cutout with no touch
- * able to reach it - so the inset moves where a zone starts without changing
- * how wide it is. Bounded on both sides for that reason: one bound alone would
- * stretch the strip back over the cutout it was moved out of.
+ * coordinates. In landscape an inset can be wider than a zone itself, so a zone
+ * is the inset and the strip inside it: a finger that starts at the glass's own
+ * edge starts in the inset.
  *
  * A pointer passes through two states. It is unclaimed until the motion
  * declares an axis (`classifyDirectionalIntent`), which is what lets a vertical
@@ -128,13 +113,10 @@ interface EdgeNavSwipeTracking {
  * tap. Once it activates the classifier is never consulted again: the direction
  * is locked, and a drag that curves downward afterwards is still this gesture's.
  *
- * What activation leads to is not fixed here. The navigation may be something
- * the finger CARRIES - a screen travelling with it, released at a threshold -
- * or a discrete step taken at the moment of activation, and which one it is
- * depends on whether the app can put a destination on screen for this
- * particular history entry. `onDragStart` answers that, so the recognizer
- * neither knows nor needs to know what is being moved; it only reports travel
- * and the release.
+ * What activation leads to is not fixed here: a panel the finger CARRIES,
+ * released at a threshold, or one opened at the moment of activation.
+ * `onDragStart` answers which, so the recognizer only reports travel and the
+ * release.
  *
  * Two surfaces are refused outright, both because the finger is already inside
  * a gesture of their own: anything that pans sideways

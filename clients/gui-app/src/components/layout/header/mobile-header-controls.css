@@ -1,7 +1,27 @@
-/* The clock and radios occupy the first 96pt in the open Duo screenshot.
-   Only these controls enter the column. The shell keeps its full inset. */
+/* The clock and radios end at 96pt on the open Duo and at 167pt on the closed
+   one held upright. Only these controls enter the column. The shell keeps its
+   full inset. */
 [data-mobile-status-rail] {
   top: 112px;
+}
+
+[data-mobile-status-rail="closed-upright"] {
+  top: 180px;
+}
+
+/* On its side the closed Duo shows no clock. Its camera is in the column's top
+   corner, down to 67pt, when the column is at the left, and in the bottom
+   corner, up from 67pt, when it is at the right. */
+[data-mobile-status-rail="closed-left"] {
+  top: 80px;
+}
+
+[data-mobile-status-rail="closed-right"] {
+  top: 16px;
+}
+
+[data-mobile-status-rail="closed-right"] [data-mobile-rail-new-task] {
+  bottom: 64px;
 }
 
 [data-mobile-status-rail] button {

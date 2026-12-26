@@ -11,9 +11,10 @@
  *
  * Cached rather than read per call. `getComputedStyle` is a forced style
  * resolution, and the call sites are on interaction paths that run often (a
- * tooltip resolves its padding on every open). The insets only move when the
- * viewport does, so a resize retires the cached value - orientation change
- * included, which is the one that actually changes them.
+ * tooltip resolves its padding on every open). A resize or an orientation
+ * change retires the cached value. So does a change to the insets alone: an
+ * iPhone Duo turned from one side to the other keeps its size while its column
+ * changes sides, and the events come before the new insets do.
  *
  * Retirement is also PUBLISHED, not just recorded. A React consumer reads the
  * insets once and hands them to a library as a plain value; nothing about
@@ -65,11 +66,29 @@ function retire(): void {
   for (const listener of listeners) listener();
 }
 
+/**
+ * Two boxes as large as the insets, so a change to any of them is a resize. The
+ * left and right insets can swap with their sum unchanged, hence two.
+ */
+function watchInsets(): void {
+  const observer = new ResizeObserver(retire);
+  for (const [width, height] of [
+    ["left", "top"],
+    ["right", "bottom"],
+  ]) {
+    const box = document.createElement("div");
+    box.setAttribute("aria-hidden", "true");
+    box.style.cssText = `position:fixed;top:0;left:0;visibility:hidden;pointer-events:none;width:var(--safe-area-inset-${width});height:var(--safe-area-inset-${height})`;
+    document.documentElement.append(box);
+    observer.observe(box);
+  }
+}
+
 function watchViewport(): void {
   // Registered once for the life of the document, deliberately unremoved: the
   // cache is module state with no owner to tear it down, and the handler only
   // marks it stale. Subscribers come and go through their own returned
-  // unsubscribe; this pair is the store itself.
+  // unsubscribe; these are the store itself.
   //
   // Reached from the read path as well as the subscribe path, because a
   // non-React caller has no subscription and would otherwise hold a value
@@ -79,6 +98,7 @@ function watchViewport(): void {
   if (watching || typeof window === "undefined") return;
   window.addEventListener("resize", retire);
   window.addEventListener("orientationchange", retire);
+  watchInsets();
   watching = true;
 }
 

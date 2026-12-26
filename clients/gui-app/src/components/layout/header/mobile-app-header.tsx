@@ -74,7 +74,7 @@ function HeaderRowCall(): ReactNode {
 
 function MobileHeaderRow(): ReactNode {
   const setNavOpen = useMobileNavStore((state) => state.setOpen);
-  const statusColumn = useStatusColumn();
+  const statusColumn = useStatusColumn() !== null;
   const stripForm = useMobileStripForm();
   // Resolved, not read from a cell: the presented surface's registered actions,
   // derived from the same tab layout the title comes from. See

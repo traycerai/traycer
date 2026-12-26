@@ -52,7 +52,11 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   isMobileViewport: () => viewport.mobile,
 }));
 
-const screenShape = vi.hoisted(() => ({ statusColumn: false }));
+const screenShape = vi.hoisted(
+  (): { statusColumn: "closed-upright" | null } => ({
+    statusColumn: null,
+  }),
+);
 vi.mock("@/lib/layout/status-column", () => ({
   useStatusColumn: () => screenShape.statusColumn,
 }));
@@ -191,7 +195,7 @@ async function expectCardTitle(title: string): Promise<void> {
 describe("FirstTaskLandingGuide mobile tasks branch", () => {
   beforeEach(() => {
     viewport.mobile = true;
-    screenShape.statusColumn = false;
+    screenShape.statusColumn = null;
     history.current = TASKS;
     history.searches = [];
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
@@ -232,7 +236,7 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
   });
 
   it("teaches the edge swipe where the header draws no menu button, and opens the menu", async () => {
-    screenShape.statusColumn = true;
+    screenShape.statusColumn = "closed-upright";
     const header = document.createElement("header");
     header.setAttribute("data-testid", "app-header");
     document.body.append(makeVisible(header));
