@@ -358,6 +358,7 @@ export class BotGitlabWorld {
             op: request.op,
             canEdit: true,
             mentions: [GITHUB_MENTION],
+            waitingNames: [],
             githubRemoved: false,
             chatMentions: [],
           },

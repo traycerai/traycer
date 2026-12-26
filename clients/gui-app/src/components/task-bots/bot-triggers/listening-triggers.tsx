@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
-import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
+import { levelLabel } from "@/components/task-bots/bot-channels/listening/listening-words";
 import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
 import { ServiceTitle } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import type { PlacesProvider } from "@/hooks/bot-connectors/use-bot-places";
@@ -36,7 +36,7 @@ export function ListeningTriggers(props: {
             dense={false}
           >
             <span className="shrink-0 text-ui-xs text-muted-foreground">
-              {listeningWords(props.provider).levels[row.level]}
+              {levelLabel(props.provider, row, row.level)}
             </span>
           </ListeningRow>
         ))}

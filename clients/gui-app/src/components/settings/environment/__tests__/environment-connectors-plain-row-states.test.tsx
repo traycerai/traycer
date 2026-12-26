@@ -376,14 +376,14 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       expect(offeredBy(ownOAuthRow)).toEqual([
         "Reconnect",
         "Tools",
-        "Disconnect",
+        "Disconnect for Acme",
       ]);
       expect(isTile(ownOAuthRow)).toBe(false);
 
-      await press("Linear", "Disconnect");
+      await press("Linear", "Disconnect for Acme");
       expect(
         within(await screen.findByRole("dialog")).getByText(
-          "Disconnect Linear?",
+          "Disconnect Linear for Acme?",
         ),
       ).toBeTruthy();
       expect(authnWritesSince(harness, 0)).toEqual([]);

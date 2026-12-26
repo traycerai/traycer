@@ -1494,9 +1494,9 @@ test("Disconnect keeps its buttons in view, however many bots it names", async (
 }) => {
   await page.setViewportSize({ width: 390, height: 640 });
   await open(page, "manyBots");
-  await expect(buttonIn(page, "linear", "30 bots")).toBeVisible();
+  await expect(buttonIn(page, "discord", "30 bots")).toBeVisible();
 
-  await buttonIn(page, "linear", "More for Linear").click();
+  await buttonIn(page, "discord", "More for Discord").click();
   await item(page, "Disconnect").click();
 
   const dialog = page.getByRole("dialog");

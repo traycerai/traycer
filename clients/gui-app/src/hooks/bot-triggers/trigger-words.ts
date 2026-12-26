@@ -4,6 +4,7 @@ import type {
 } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  isFilledParameter,
   shownLabel,
   triggerParameterLabel,
   type TriggerDraft,
@@ -22,6 +23,7 @@ type ParameterValue = TriggerDraft["parameters"][string];
 export type ListedFilter = {
   readonly choices: ListedChoices;
   readonly entries: readonly string[];
+  readonly storedIds: readonly string[];
 };
 
 /** Every such filter of a trigger's service, stored or not. */
@@ -34,6 +36,9 @@ export function listedFiltersOf(
       ? [
           {
             choices: choice,
+            storedIds: binding.triggers.flatMap(({ parameters }) =>
+              storedIdsOf(choice, parameters),
+            ),
             entries: binding.triggers.flatMap(({ parameters }) =>
               Object.hasOwn(parameters, key) ? entriesOf(parameters[key]) : [],
             ),
@@ -41,6 +46,16 @@ export function listedFiltersOf(
         ]
       : [],
   );
+}
+
+/** The ids the server keeps behind the names a trigger stored. */
+export function storedIdsOf(
+  { idsIn }: ListedChoices,
+  parameters: TriggerDraft["parameters"],
+): readonly string[] {
+  return idsIn !== undefined && Object.hasOwn(parameters, idsIn)
+    ? entriesOf(parameters[idsIn])
+    : [];
 }
 
 /**
@@ -90,7 +105,7 @@ function eventWords(
   const { choices } = triggerServiceForm(provider);
   let label = shownLabel(definition?.label ?? "", trigger.kind);
   const filters: string[] = [];
-  for (const { key } of definition?.parameters ?? []) {
+  for (const { key } of saidParameters(definition?.parameters ?? [], trigger)) {
     const words = filterWords(
       provider,
       key,
@@ -109,6 +124,25 @@ function eventWords(
 }
 
 /**
+ * The parameters a person sets. What Traycer filled in is said only where it
+ * is stored without them, as the one filter the trigger has.
+ */
+function saidParameters(
+  parameters: ConnectorBindingSchema["triggers"][number]["parameters"],
+  trigger: TriggerDraft,
+) {
+  const isStored = ({ key }: { readonly key: string }) =>
+    Object.hasOwn(trigger.parameters, key);
+  const set = parameters.filter((parameter) => !isFilledParameter(parameter));
+  const filled = parameters.filter(
+    (parameter) => isFilledParameter(parameter) && isStored(parameter),
+  );
+  return set.length === 0 || set.some(isStored) || filled.length === 0
+    ? set
+    : filled;
+}
+
+/**
  * The filters of a rule a bot proposed, in the words {@link triggerLines} has
  * for them once it is a trigger. Its service can't be asked for names here.
  */
@@ -119,7 +153,13 @@ export function proposedFilterWords(
   const offered = Object.entries(triggerServiceForm(provider).choices).flatMap(
     ([key, { events }]) => (events.includes(kind) ? [key] : []),
   );
-  return [...new Set([...offered, ...Object.keys(parameters)])]
+  const stored = Object.keys(parameters);
+  // A rule may filter by something the form no longer offers. To say "Any"
+  // of what it does offer would then be wrong.
+  const filtersByOther =
+    stored.length > 0 && !offered.some((key) => stored.includes(key));
+  const keys = filtersByOther ? stored : [...new Set([...offered, ...stored])];
+  return keys
     .map((key) =>
       proposedWords(
         provider,

@@ -125,7 +125,7 @@ function sentryAt(
 function success(
   connectors: readonly EnvironmentConnectorSummary[],
 ): ProposalServicesRead {
-  return { kind: "success", connectors };
+  return { kind: "success", connectors, readAt: Date.now() };
 }
 
 function view(input: {

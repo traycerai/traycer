@@ -175,7 +175,7 @@ export class ConnectorListDiscord {
   }
 
   private add(write: DiscordBotAdd): DiscordBotAddResponse {
-    const key = usageBotKey({ ...write, title: "" });
+    const key = usageBotKey(write);
     const index = BOTS.findIndex((bot) => usageBotKey(bot) === key);
     const server = this.servers.find(({ serverId, name }) =>
       write.waitingId === null

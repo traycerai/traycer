@@ -7,7 +7,7 @@ import {
   STORED,
   dialogState,
   openDialog,
-  MENTIONED_LINEAR,
+  MENTIONED_JIRA,
   openDialogAtTab,
   saveButton,
   setupDialogChannelsHooks,
@@ -331,8 +331,8 @@ describe("the bot settings dialog's Channels section", () => {
   it("keeps a refused handle and its reason, and does not send it again with the next change", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
-      descriptors: [MENTIONED_LINEAR],
-      mentions: [{ provider: "linear", state: "everywhere", scopes: [] }],
+      descriptors: [MENTIONED_JIRA],
+      mentions: [{ provider: "jira", state: "everywhere", scopes: [] }],
       chatMentions: [],
       channelUpdateFailure: {
         kind: "channel_refused",
@@ -356,7 +356,7 @@ describe("the bot settings dialog's Channels section", () => {
     server.state.channelUpdateFailure = null;
 
     await user.click(
-      await within(dialog).findByRole("switch", { name: "Linear" }),
+      await within(dialog).findByRole("switch", { name: "Jira" }),
     );
     await waitFor(() =>
       expect(opsOf(server, "mentions.update")).toHaveLength(1),
@@ -380,20 +380,20 @@ describe("the bot settings dialog's Channels section", () => {
   it('does not send "Only in" with no place picked, and sends another change beside it', async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
-      descriptors: [MENTIONED_LINEAR],
-      mentions: [{ provider: "linear", state: "everywhere", scopes: [] }],
+      descriptors: [MENTIONED_JIRA],
+      mentions: [{ provider: "jira", state: "everywhere", scopes: [] }],
       chatMentions: [],
-      options: [{ key: "team:1", label: "Web" }],
+      options: [{ key: "project:1", label: "Web" }],
     });
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
 
     const dialog = await screen.findByRole("dialog");
     await user.click(
-      await within(dialog).findByRole("button", { name: "Linear" }),
+      await within(dialog).findByRole("button", { name: "Jira" }),
     );
-    const linear = await screen.findByRole("dialog", { name: "Linear" });
-    const place = await within(linear).findByRole("button", {
+    const jira = await screen.findByRole("dialog", { name: "Jira" });
+    const place = await within(jira).findByRole("button", {
       name: "Web",
     });
     await user.click(place);
@@ -414,8 +414,8 @@ describe("the bot settings dialog's Channels section", () => {
     );
     await writesSettled();
     expect(opsOf(server, "mentions.update")).toHaveLength(1);
-    await user.click(within(dialog).getByRole("button", { name: "Linear" }));
-    const again = await screen.findByRole("dialog", { name: "Linear" });
+    await user.click(within(dialog).getByRole("button", { name: "Jira" }));
+    const again = await screen.findByRole("dialog", { name: "Jira" });
     expect(
       within(again)
         .getByRole("button", { name: "Web" })
@@ -500,7 +500,7 @@ describe("the bot settings dialog's Channels section", () => {
     {
       name: "another service's switch",
       op: "mentions.update" as const,
-      control: () => screen.getByRole("switch", { name: "Linear" }),
+      control: () => screen.getByRole("switch", { name: "Jira" }),
     },
     {
       name: "Remove #general",
@@ -513,8 +513,8 @@ describe("the bot settings dialog's Channels section", () => {
       const server = createServer({
         channels: [ENABLED_SLACK],
         bindings: [STORED],
-        descriptors: [MENTIONED_LINEAR],
-        mentions: [{ provider: "linear", state: "everywhere", scopes: [] }],
+        descriptors: [MENTIONED_JIRA],
+        mentions: [{ provider: "jira", state: "everywhere", scopes: [] }],
         chatMentions: [],
       });
       const user = userEvent.setup();
@@ -696,10 +696,10 @@ describe("the bot settings dialog's Channels section", () => {
   it("sends nothing later after a mention name fails beside a mentions change", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
-      descriptors: [MENTIONED_LINEAR],
+      descriptors: [MENTIONED_JIRA],
       mentions: [
         {
-          provider: "linear",
+          provider: "jira",
           state: "everywhere",
           scopes: [],
           names: [
@@ -715,23 +715,23 @@ describe("the bot settings dialog's Channels section", () => {
         },
       ],
       chatMentions: [],
-      options: [{ key: "team:1", label: "Web" }],
+      options: [{ key: "project:1", label: "Web" }],
       mentionNameUpdateFailure: { kind: "unavailable" },
     });
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const dialog = await screen.findByRole("dialog");
     await user.click(
-      await within(dialog).findByRole("button", { name: "Linear" }),
+      await within(dialog).findByRole("button", { name: "Jira" }),
     );
-    const linear = await screen.findByRole("dialog", { name: "Linear" });
-    const place = await within(linear).findByRole("button", {
+    const jira = await screen.findByRole("dialog", { name: "Jira" });
+    const place = await within(jira).findByRole("button", {
       name: "Web",
     });
     await user.click(
-      within(linear).getByRole("button", { name: "Edit mention name" }),
+      within(jira).getByRole("button", { name: "Edit mention name" }),
     );
-    const field = await within(linear).findByRole("textbox", {
+    const field = await within(jira).findByRole("textbox", {
       name: "Mention name",
     });
     await waitFor(() => expect(field).toHaveProperty("value", "Reviewer"));
@@ -750,9 +750,9 @@ describe("the bot settings dialog's Channels section", () => {
     ];
     expect(sent()).toEqual([1, 0]);
     // The stored name is back, so the menu closes.
-    expect(within(linear).getByText("@traycerai Reviewer")).not.toBeNull();
-    await user.click(screen.getByRole("button", { name: "Close Linear" }));
-    expect(screen.queryByRole("dialog", { name: "Linear" })).toBeNull();
+    expect(within(jira).getByText("@traycerai Reviewer")).not.toBeNull();
+    await user.click(screen.getByRole("button", { name: "Close Jira" }));
+    expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
     await user.click(within(dialog).getByRole("switch", { name: "Slack" }));
     await waitFor(() =>
       expect(opsOf(server, "channels.update")).toHaveLength(1),
@@ -954,30 +954,30 @@ describe("the bot settings dialog's Channels section", () => {
     ]);
   });
 
-  it("puts the previous team selection back when Linear refuses the change", async () => {
+  it("puts the previous project selection back when Jira refuses the change", async () => {
     const server = createServer({
       channels: [NOT_CONNECTED_SLACK],
-      descriptors: [MENTIONED_LINEAR],
-      mentions: [{ provider: "linear", state: "everywhere", scopes: [] }],
-      options: [{ key: "team:1", label: "Web" }],
+      descriptors: [MENTIONED_JIRA],
+      mentions: [{ provider: "jira", state: "everywhere", scopes: [] }],
+      options: [{ key: "project:1", label: "Web" }],
       mentionsUpdateFailure: { kind: "not_found" },
     });
     const user = userEvent.setup();
     openDialogAtTab(server, OWNER_ID, false, "channels");
     const dialog = await screen.findByRole("dialog");
-    const openLinear = async () => {
+    const openJira = async () => {
       await user.click(
-        await within(dialog).findByRole("button", { name: "Linear" }),
+        await within(dialog).findByRole("button", { name: "Jira" }),
       );
-      return screen.findByRole("dialog", { name: "Linear" });
+      return screen.findByRole("dialog", { name: "Jira" });
     };
-    const menu = await openLinear();
+    const menu = await openJira();
     await user.click(await within(menu).findByRole("button", { name: "Web" }));
     await screen.findByText("Couldn't save Channels.");
     await writesSettled();
     expect(opsOf(server, "mentions.update")).toHaveLength(1);
     await user.keyboard("{Escape}");
-    const reopened = await openLinear();
+    const reopened = await openJira();
     expect(
       within(reopened)
         .getByRole("button", { name: "Web" })

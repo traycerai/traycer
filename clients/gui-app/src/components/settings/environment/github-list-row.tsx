@@ -500,6 +500,7 @@ function HandAddedLine(props: {
           server={server}
           displayName={server.name}
           disconnects
+          linear={false}
           bots={null}
           effect={null}
           pending={removing}

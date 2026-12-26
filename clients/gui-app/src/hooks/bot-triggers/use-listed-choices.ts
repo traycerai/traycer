@@ -28,10 +28,12 @@ export function useListedChoices(
 export type StoredChoice = {
   /** The entry as it is stored. */
   readonly stored: string;
-  /** The name it was chosen by; null where only its key was stored. */
+  /** The name it was chosen by, or has now; null where only its key was stored. */
   readonly label: string | null;
   /** The listed choice it stands for. */
   readonly option: BotTriggerScopeOption | null;
+  /** The choices it stands for by its ids, now that its name isn't listed. */
+  readonly renamed: readonly BotTriggerScopeOption[];
   /** The whole list was read, and it isn't in it. */
   readonly gone: boolean;
 };
@@ -46,25 +48,76 @@ export type ChoicesAtPlace = {
   readonly entries: readonly StoredChoice[];
 };
 
-export function choicesAtPlace(
-  choices: ListedChoices,
-  stored: readonly string[],
-  whole: BotTriggerScopeOptions["whole"],
-  scopeKey: string | null,
-): ChoicesAtPlace {
+export function choicesAtPlace(input: {
+  readonly choices: ListedChoices;
+  readonly stored: readonly string[];
+  readonly storedIds: readonly string[];
+  readonly whole: BotTriggerScopeOptions["whole"];
+  readonly scopeKey: string | null;
+}): ChoicesAtPlace {
+  const { choices, stored, storedIds, whole, scopeKey } = input;
   if (whole === null)
-    return { shown: null, entries: storedChoices(choices, stored, null) };
+    return {
+      shown: null,
+      entries: stored.map((entry) => storedChoice(choices, entry, null, [])),
+    };
   const near = whole.filter((option) => touches(option, scopeKey));
-  // One stored by name alone means the near one of that name first.
-  const entries = storedChoices(choices, stored, [...near, ...whole]);
-  return {
-    shown: whole.filter(
-      (option) =>
-        near.includes(option) ||
-        entries.some((entry) => entry.option === option),
+  const missing = stored.filter(
+    (entry) => namedChoice(choices, entry, near) === null,
+  );
+  const renamed = near.filter(
+    (option) =>
+      option.ids?.some((id) => storedIds.includes(id)) === true &&
+      !stored.some((entry) => namedChoice(choices, entry, [option]) !== null),
+  );
+  const entries = stored.map((entry) =>
+    storedChoice(
+      choices,
+      entry,
+      // One stored by name alone means the near one of that name first.
+      [...near, ...whole],
+      shareOf(renamed, missing.indexOf(entry), missing.length),
     ),
+  );
+  return {
+    shown: whole.filter((option) => {
+      const entry = entries.find(
+        (item) => item.option === option || item.renamed.includes(option),
+      );
+      // Several choices behind one entry are one line, under that entry.
+      return entry === undefined
+        ? near.includes(option)
+        : entry.option === option;
+    }),
     entries,
   };
+}
+
+/**
+ * The ids don't say which name they were stored for, so renamed choices are
+ * dealt out in order, and the last name takes those left.
+ */
+function shareOf(
+  renamed: readonly BotTriggerScopeOption[],
+  index: number,
+  count: number,
+): readonly BotTriggerScopeOption[] {
+  if (index === -1) return [];
+  return renamed.slice(index, index === count - 1 ? undefined : index + 1);
+}
+
+/** Ticked entries as they are stored now: a renamed one under today's names. */
+export function entriesToday(
+  choices: ListedChoices,
+  entries: readonly StoredChoice[],
+  ticked: readonly string[],
+): readonly string[] {
+  const today = ticked.flatMap((value) => {
+    const renamed =
+      entries.find(({ stored }) => stored === value)?.renamed ?? [];
+    return renamed.length === 0 ? [value] : renamed.map(choices.store);
+  });
+  return [...new Set(today)];
 }
 
 /** A choice the service ties to no project touches every place. */
@@ -108,28 +161,44 @@ export function projectsNote(
     : null;
 }
 
-/**
- * What the entries of a stored filter stand for. One stored by name alone
- * stands for the first choice of that name.
- */
-function storedChoices(
+/** The first choice an entry names. */
+function namedChoice(
   choices: ListedChoices,
-  stored: readonly string[],
+  entry: string,
+  options: readonly BotTriggerScopeOption[],
+): BotTriggerScopeOption | null {
+  const { key, label } = choices.read(entry);
+  return (
+    options.find((item) =>
+      key === null ? sameName(choices, item.label, label) : item.key === key,
+    ) ?? null
+  );
+}
+
+/** What an entry of a stored filter stands for. `whole` is null until read. */
+function storedChoice(
+  choices: ListedChoices,
+  entry: string,
   whole: BotTriggerScopeOptions["whole"],
-): readonly StoredChoice[] {
-  return stored.map((entry) => {
-    const { key, label } = choices.read(entry);
-    const option =
-      whole?.find((item) =>
-        key === null ? sameName(choices, item.label, label) : item.key === key,
-      ) ?? null;
+  renamed: readonly BotTriggerScopeOption[],
+): StoredChoice {
+  if (renamed.length > 0)
     return {
       stored: entry,
-      label: label === null ? null : connectorHeaderLabel(label) || null,
-      option,
-      gone: whole !== null && option === null,
+      label: renamed.map((option) => choiceLabel(choices, option)).join(", "),
+      option: renamed.length === 1 ? renamed[0] : null,
+      renamed,
+      gone: false,
     };
-  });
+  const { label } = choices.read(entry);
+  const option = whole === null ? null : namedChoice(choices, entry, whole);
+  return {
+    stored: entry,
+    label: label === null ? null : connectorHeaderLabel(label) || null,
+    option,
+    renamed,
+    gone: whole !== null && option === null,
+  };
 }
 
 function sameName(

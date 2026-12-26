@@ -60,6 +60,11 @@ export type ListedChoices = {
   };
   /** What to call an option whose name isn't known, by its key. */
   readonly unnamed: (key: string) => string;
+  /**
+   * The parameter in which the server keeps the ids behind the stored names.
+   * They find a choice the service has renamed.
+   */
+  readonly idsIn?: string;
   /** Whether an entry stored by name matches a choice whatever its case. */
   readonly ignoresCase: boolean;
   /**
@@ -206,6 +211,29 @@ const PLAIN_FORM: TriggerServiceForm = {
 
 const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
   {
+    linear: {
+      ...PLAIN_FORM,
+      choices: {
+        statusNames: {
+          source: "listed",
+          events: ["issue.status_changed"],
+          scopeKind: "status",
+          any: "Any status",
+          plural: "statuses",
+          gone: "Status no longer in Linear",
+          unsent: null,
+          store: ({ label }) => label,
+          // The server lists a status under its name in lower case.
+          read: (entry) => ({ key: entry.trim().toLowerCase(), label: entry }),
+          unnamed: (key) => key,
+          idsIn: "stateIds",
+          choose: "Choose statuses",
+          searchable: false,
+          ignoresCase: false,
+          afterEvent: null,
+        },
+      },
+    },
     sentry: {
       start: [{ kind: "issue.created", parameters: {} }],
       choices: {

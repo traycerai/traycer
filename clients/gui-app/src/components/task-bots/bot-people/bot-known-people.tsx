@@ -42,12 +42,13 @@ function KnownPerson(props: {
   const remove = useBotPersonRemove(bot, provider, person);
   const slot = useWriteSlot<"remove">();
   const removing = slot.holder !== null;
-  const username =
-    person.username === null ? null : `@${person.username.replace(/^@/u, "")}`;
+  const handle = person.username?.trim().replace(/^@/u, "") ?? "";
+  const username = handle === "" ? null : `@${handle}`;
+  const displayName = person.displayName?.trim() ?? "";
   const name =
-    person.displayName ??
-    username ??
-    `${connectorProviderLabel(provider)} account`;
+    displayName === ""
+      ? (username ?? `${connectorProviderLabel(provider)} account`)
+      : displayName;
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-1.5 py-2.5">
       <span className="min-w-0 flex-1 text-ui-sm wrap-anywhere text-foreground">

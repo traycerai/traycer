@@ -12,6 +12,7 @@ import {
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { environmentMutationKeys } from "@/lib/query-keys";
 
 export const CANCEL_APPROVAL_FAILED = "Couldn't cancel. Try again.";
 
@@ -38,6 +39,7 @@ export function useCancelConnectorApproval() {
     CancelledApproval,
     PressedCloudSave
   >(() => press(null), {
+    mutationKey: environmentMutationKeys.connectorServiceWrite(),
     mutationFn: ({ cancel, environmentId }, pressed) =>
       onPressedSignIn(
         pressed,

@@ -25,7 +25,21 @@ export function postPlaceName({
     provider === "telegram" && place.kind === "direct"
       ? ""
       : conversationName(place.name, provider === "github" ? thread : null);
-  return threadReference ?? (name || connectorProviderLabel(provider));
+  return (
+    threadReference ??
+    place.threadKey ??
+    (name || connectorProviderLabel(provider))
+  );
+}
+
+/** Nobody adds a bot to a team in Linear. A place with no name can have its id there. */
+function notInLinear(
+  { id, name, kind }: ConnectorPostStamp["place"],
+  botName: string,
+): string {
+  const unnamed = kind === "issue" ? "this issue" : "this team";
+  const place = name === "" || name === id ? unnamed : name;
+  return `${capitalized(botName)} can’t post in ${place}.`;
 }
 
 /** The merge request or issue beside that name, where the service has one. */
@@ -44,6 +58,7 @@ export function postFailureText(
   const { name, kind } = post.place;
   switch (post.cause) {
     case "not_in_place":
+      if (post.provider === "linear") return notInLinear(post.place, botName);
       return `Not in ${placeName(name, kind)}. Add ${botName} there in ${service}.`;
     case "place_archived":
       return `${name || capitalized(placeName(name, kind))} is archived`;

@@ -81,10 +81,11 @@ import {
   retireConnectorServicesRead,
   useConnectorServices,
   useRenderedConnectorServicesRead,
+  type ConnectorServicesFencedRead,
   type ConnectorServicesRenderedContinuation,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
-import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
+import { useAppReturn } from "@/hooks/use-app-return";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useConnectorServicesWatch } from "@/hooks/environment/use-connector-services-watch";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -113,6 +114,7 @@ import {
   ConnectorProposalCard,
   DismissedConnectorProposal,
 } from "./connector-proposal-card";
+import { ConnectorProposalLinear } from "./connector-proposal-linear";
 import {
   ConnectorProposalFailure,
   ConnectorProposalTeammate,
@@ -173,7 +175,11 @@ function proposalServicesOf(
   // A read that fails takes the card away from nobody: it stands on the last
   // list, and only a sign-in under way waits for a good one.
   if (services.data !== undefined) {
-    return { kind: "success", connectors: services.data.connectors };
+    return {
+      kind: "success",
+      connectors: services.data.connectors,
+      readAt: services.readAt,
+    };
   }
   return { kind: services.isPending ? "pending" : "closed" };
 }
@@ -448,17 +454,31 @@ function proposalAccess(readOnly: boolean, mayChange: boolean): ProposalAccess {
   return mayChange ? "full" : "viewer";
 }
 
+/** The card shows what the service waits for: its admin, or Linear's first team. */
+function waitsOnService(view: ProposalCardView): boolean {
+  return (
+    view.kind === "linear" ||
+    (view.kind === "connect" && view.approval !== null)
+  );
+}
+
 /**
- * A refresh that fails takes the card away from no teammate: it stands on the
- * last list. The owner's card says that connecting is unavailable instead.
+ * The environment as the list has it, undefined until that is read. A refresh
+ * that fails takes the card away from no teammate: it stands on the last list, and
+ * so does a card that waits for the service. Otherwise the owner's card says that
+ * connecting is unavailable instead.
  */
-function proposalEnvironments(
+function proposalEnvironment(
+  environmentId: string | null,
   reader: ProposalReader,
+  view: ProposalCardView,
   read: UseQueryResult<EnvironmentListResponseV11, HostRpcError>,
 ) {
-  return read.isSuccess || reader === "write"
-    ? read.data?.environments
-    : undefined;
+  if (!read.isSuccess && reader !== "write" && !waitsOnService(view))
+    return undefined;
+  return read.data?.environments.find(
+    (item) => item.environmentId === environmentId,
+  );
 }
 
 function proposalDestination(input: {
@@ -473,8 +493,11 @@ function proposalDestination(input: {
   readonly restrictPersonal: boolean;
 }) {
   const { environmentId, environments, view } = input;
-  const descriptor = proposalEnvironments(input.reader, environments)?.find(
-    (item) => item.environmentId === environmentId,
+  const descriptor = proposalEnvironment(
+    environmentId,
+    input.reader,
+    view,
+    environments,
   );
   const readOnly =
     namesOnly(input.reader, descriptor !== undefined) ||
@@ -490,22 +513,33 @@ function proposalDestination(input: {
   // The verdict needs the list, which is read again after a token refresh.
   const settled = input.reader === "read" || !environments.isLoading;
   const environmentLabel = descriptor?.label;
+  const personal =
+    descriptor === undefined ? null : descriptor.ownerKind === "user";
   const access = proposalAccess(readOnly, mayChange);
   const missingLabel =
     access === "full" &&
-    view.kind === "connect" &&
+    (view.kind === "connect" || view.kind === "linear") &&
     !environmentLabel &&
     (environments.isError || environments.isSuccess);
   if (!missingLabel)
-    return { access, settled, environmentLabel, labelRefusal: null };
+    return { access, settled, personal, environmentLabel, labelRefusal: null };
   return {
     access,
     settled,
+    personal,
     environmentLabel,
     labelRefusal: environments.isError
       ? "connector_return_unavailable"
       : "environment_not_found",
   };
+}
+
+/** Linear with no team yet is connected all the same. */
+function isConnected(view: ProposalCardView): boolean {
+  return (
+    view.kind === "connected" ||
+    (view.kind === "linear" && view.need.kind === "teams")
+  );
 }
 
 function proposalReturnPresentation(input: {
@@ -514,18 +548,23 @@ function proposalReturnPresentation(input: {
   readonly services: ProposalServicesRead;
   /** The last read failed, so `services` may be an older list. */
   readonly readFailed: boolean;
-  readonly locked: boolean;
+  readonly access: ProposalAccess;
 }) {
-  const { connection, view, services, readFailed, locked } = input;
+  const { connection, view, services, readFailed, access } = input;
   const active = connection !== null && connection.state.kind !== "failed";
+  const connected = isConnected(view);
+  const settled = !active && !connection?.github && connected;
   return {
     active,
     /** A sign-in under way brings its own news, but no list it can't read. */
     waitsForList: !active || readFailed,
-    connected: !active && !connection?.github && view.kind === "connected",
+    connected: settled,
+    /** Its line is "Connected" alone. Linear's need brings a line of its own. */
+    plainlyConnected:
+      settled && (view.kind === "connected" || access === "read-only"),
     controls:
-      (active || connection?.github || view.kind !== "connected") &&
-      !locked &&
+      (active || connection?.github || !connected) &&
+      access === "full" &&
       !readFailed &&
       services.kind === "success"
         ? connection
@@ -596,12 +635,21 @@ interface ProposalWait {
   readonly refused: boolean;
   readonly environmentId: string | null;
   readonly environmentLabel: string | undefined;
+  /** Null until the environment, and so the person's right in it, was read. */
+  readonly personal: boolean | null;
 }
 
-/** Who the card waits for, when that isn't the person reading it. */
-function proposalWaitsFor(input: ProposalWait): "admin" | "teammate" | null {
+/** Whom or what the card waits for in place of its own Connect. */
+function proposalWaitsFor(
+  input: ProposalWait,
+): "admin" | "linear" | "teammate" | null {
   const { access, view, active } = input;
-  if (active || access === "read-only" || view.kind !== "connect") return null;
+  if (active || access === "read-only") return null;
+  if (view.kind === "linear")
+    return input.personal !== null && input.environmentId !== null
+      ? "linear"
+      : null;
+  if (view.kind !== "connect") return null;
   if (view.approval !== null && input.environmentId !== null) return "admin";
   return access === "viewer" && input.environmentLabel ? "teammate" : null;
 }
@@ -611,13 +659,18 @@ function proposalWaiting(input: ProposalWait): boolean {
   return input.active || input.refused || proposalWaitsFor(input) !== null;
 }
 
-/** Whether the card has a Connect: until its reads are in, it may. */
+/**
+ * Whether the card has a Connect: until its reads are in, it may. What Linear
+ * waits for is shown once the person's right is read too.
+ */
 function connectOffer(
   view: ProposalCardView,
   environment: ProposalEnvironmentRead,
   services: ProposalServicesRead,
+  rightRead: boolean,
 ): Offer {
   if (view.kind === "connect") return "ready";
+  if (view.kind === "linear") return rightRead ? "gone" : "waiting";
   return environment.kind === "pending" || services.kind === "pending"
     ? "waiting"
     : "gone";
@@ -625,15 +678,41 @@ function connectOffer(
 
 type ProposalStandingProps = ProposalWait &
   ProposalReturn & {
+    readonly service: EnvironmentConnectorSummary | undefined;
+    /** The read `service` is from. */
+    readonly read: ConnectorServicesFencedRead | null;
     readonly connectDisabled: boolean;
     readonly onConnect: () => void;
   };
 
 /** What stands under the card's title. */
 function ProposalStanding(props: ProposalStandingProps): ReactNode {
-  const { access, view, environmentId, environmentLabel } = props;
+  const { access, view, environmentId, environmentLabel, service, personal } =
+    props;
   const waitsFor = proposalWaitsFor(props);
   const attempt = proposalReturnControls(props);
+  if (
+    waitsFor === "linear" &&
+    view.kind === "linear" &&
+    environmentId !== null &&
+    personal !== null &&
+    service !== undefined
+  ) {
+    return (
+      <>
+        {attempt}
+        <ConnectorProposalLinear
+          key={view.need.kind}
+          need={view.need}
+          service={service}
+          environmentId={environmentId}
+          personal={personal}
+          mayChange={access === "full"}
+          read={props.read}
+        />
+      </>
+    );
+  }
   if (view.kind !== "connect") return attempt;
   if (
     waitsFor === "admin" &&
@@ -648,7 +727,7 @@ function ProposalStanding(props: ProposalStandingProps): ReactNode {
           environmentId={environmentId}
           catalogueId={props.catalogueId}
           wait={view.approval}
-          mayChange={access === "full"}
+          mayChange={access === "full" && personal !== null}
           connectDisabled={props.connectDisabled}
           onConnect={props.onConnect}
         />
@@ -684,6 +763,7 @@ function isUndecided(
   return (
     environmentId !== null &&
     (view.kind === "connect" ||
+      view.kind === "linear" ||
       view.kind === "dismiss-only" ||
       (endedByWebhook(ended) && connectorWebhookStopped(service) !== null))
   );
@@ -763,7 +843,7 @@ function useRepositoryReread(input: {
     view.kind !== "hidden" &&
     showsRepositoryCard(input.repository, readOnly, view);
   const unread = placement.failed || environments.isError;
-  useRereadOnReturn(shown && (!readOnly || unread), async () => {
+  useAppReturn(shown && (!readOnly || unread), async () => {
     if (placement.failed) placement.retry();
     // Several open cards return together: one read serves them all.
     const joined = { cancelRefetch: false };
@@ -1071,7 +1151,7 @@ function LiveCard(
     connectReady: connect !== null,
   });
 
-  const { access, settled, environmentLabel, labelRefusal } =
+  const { access, settled, personal, environmentLabel, labelRefusal } =
     proposalDestination({
       environmentId,
       environments,
@@ -1149,7 +1229,7 @@ function LiveCard(
     view,
     services,
     readFailed: connectorServices.isError,
-    locked,
+    access,
   });
   const connectedBy = useConnectedBy(
     namedConnection(service, environmentId, presentation.connected, access),
@@ -1254,7 +1334,7 @@ function LiveCard(
     ) : null;
   }
   const { repository, renderRequest } = props;
-  const offer = connectOffer(view, environment, services);
+  const offer = connectOffer(view, environment, services, personal !== null);
   if (showsRepositoryCard(repository, locked, view)) {
     return renderRepositoryProposal({
       blockId,
@@ -1289,7 +1369,9 @@ function LiveCard(
       line={proposalRefusalLine(labelRefusal, refusal, presentation.connected)}
       services={connectorServices}
       service={service}
-      connected={presentation.connected}
+      personal={personal}
+      read={renderedRead}
+      connected={presentation.plainlyConnected}
       connectedBy={connectedBy}
       workspace={proposalWorkspace(service, github)}
       connectOffer={offer}
@@ -1305,7 +1387,6 @@ function LiveCard(
 type LiveCardFaceProps = ProposalStandingProps & {
   readonly card: Pick<ProposalProps, "blockId" | "purpose" | "renderRequest">;
   readonly view: Exclude<ProposalCardView, { readonly kind: "hidden" }>;
-  readonly service: EnvironmentConnectorSummary | undefined;
   readonly connected: boolean;
   readonly connectedBy: string | null;
   readonly workspace: string | null | undefined;

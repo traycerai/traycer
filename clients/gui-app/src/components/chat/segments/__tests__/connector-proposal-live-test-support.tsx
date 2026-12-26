@@ -88,7 +88,7 @@ vi.mock("@/lib/links/open-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
   useOpenLink: () => (url: string, kind: LinkKind) => {
     openedLinks.push({ url, kind });
-    return Promise.resolve();
+    return harness.openLink(url);
   },
 }));
 
@@ -143,6 +143,7 @@ interface LiveHarness {
     environmentId: string,
     nth: number,
   ) => Response | Promise<Response> | undefined;
+  openLink: (url: string) => Promise<void>;
 }
 
 /** The state a test file assigns, one object so importers can write it. */
@@ -153,6 +154,7 @@ export const harness: LiveHarness = {
   servicesCalls: [],
   openedLinks,
   servicesRoute: () => undefined,
+  openLink: () => Promise.resolve(),
 };
 
 let previousAuth: AuthSnapshot | null = null;
@@ -620,7 +622,7 @@ export const teamDirectory: EnvironmentListResponseV11 = {
 
 export function serveDirectory(
   directory: EnvironmentListResponseV11,
-  route: (url: URL, method: string) => Response | undefined,
+  route: (url: URL, method: string) => Response | Promise<Response> | undefined,
 ): void {
   harness.transport?.restore();
   harness.transport = installOwnEnvironmentTransport(

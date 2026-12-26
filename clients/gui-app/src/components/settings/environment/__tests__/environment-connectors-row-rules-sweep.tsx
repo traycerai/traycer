@@ -409,11 +409,18 @@ function serviceOf(row: HTMLElement): string {
 }
 
 const CONNECT_LABELS = ["Connect", "Add", "Add token"];
+/** Linear's names the team, which is Acme in these rows. */
+const LINEAR_DISCONNECT = "Disconnect for Acme";
+
+function offersDisconnect(buttons: readonly string[]): boolean {
+  return buttons.includes("Disconnect") || buttons.includes(LINEAR_DISCONNECT);
+}
 /** The buttons that connect or end something. */
 const ACTION_LABELS = [
   ...CONNECT_LABELS,
   "Reconnect",
   "Disconnect",
+  LINEAR_DISCONNECT,
   "Cancel request",
   "Turn on",
   "Add to a team",
@@ -438,7 +445,7 @@ function standingKind(item: HTMLElement): Standing {
 
 function rulesBrokenBy(standing: Standing, buttons: readonly string[]): Rule[] {
   const connected = standing === "row";
-  const disconnect = buttons.includes("Disconnect");
+  const disconnect = offersDisconnect(buttons);
   const actions = buttons.filter((label) => ACTION_LABELS.includes(label));
   const broken: Rule[] = [];
   if (disconnect && !connected)
@@ -486,7 +493,7 @@ export function readRows(stateOf: (service: string) => string): Reading {
     // Every group but the first, which is the row's top, is an account's line.
     accountLines += units.length - 1;
     for (const buttons of units) {
-      if (buttons.includes("Disconnect")) disconnects += 1;
+      if (offersDisconnect(buttons)) disconnects += 1;
       const rules = rulesBrokenBy(standing, buttons);
       if (rules.length === 0) continue;
       broken.push(

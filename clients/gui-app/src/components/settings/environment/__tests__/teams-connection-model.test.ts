@@ -505,6 +505,7 @@ function listing(
     folded: undefined,
     model: null,
     standing: standingIs,
+    need: null,
     managed: true,
     blocked: false,
     words: [key],

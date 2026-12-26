@@ -3205,6 +3205,13 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       line: "Priya Shah · #eng",
     },
     {
+      where: "an issue of a team, by its key",
+      external: {
+        place: { ...PLACE, name: "Engineering", threadKey: "ENG-42" },
+      },
+      line: "Priya Shah · ENG-42",
+    },
+    {
       where: "a direct message",
       external: {
         place: { ...PLACE, kind: "direct" as const, name: "Priya Shah" },

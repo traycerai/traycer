@@ -386,7 +386,12 @@ export function toolCallCopy(block: ToolCallBlock): ToolCallBlock {
 
 /** The copies below are of what a chat says about a conversation outside Traycer. */
 function outsidePlaceCopy(place: OutsidePlace): Every<OutsidePlace> {
-  return { id: place.id, name: place.name, kind: place.kind };
+  return {
+    id: place.id,
+    name: place.name,
+    kind: place.kind,
+    threadKey: place.threadKey,
+  };
 }
 
 function receiverCopy(

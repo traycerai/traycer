@@ -73,6 +73,7 @@ import {
 } from "./channel-row";
 import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
+import { useLinearChannel } from "./use-linear-channel";
 import type { MentionProvider, MentionService } from "./mention-model";
 import { GitlabRow } from "./gitlab/gitlab-channel";
 import { hasGitlabRow, isGitlabUnsettled } from "./gitlab/gitlab-channel-model";
@@ -654,6 +655,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { channels } = form;
   useRenamedBotMentionsQuery(
     form.bot,
+    mentions.installed.some((service) => service.naming),
     !props.disabled && mentions.installed.length > 0 && !mentions.pending,
   );
   const { sandboxRemoved } = channelLocks(props);
@@ -770,8 +772,8 @@ function channelLocks(props: ChannelSectionProps) {
   return {
     sandboxRemoved,
     /**
-     * Holds a tile that only opens the Connectors page, which says who can
-     * connect the service to somebody who can't.
+     * Holds a tile that writes nothing: it opens the Connectors page, or says
+     * who can connect the service to somebody who can't.
      */
     connectLocked: !props.form.editsBot || props.disabled,
     removeLocked,
@@ -913,6 +915,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
   const { form, slack, github, discord, gitlab, telegram } = props;
   const { channels, mentions, chatsRead, mentionsUnread } = props;
   const { panel } = form;
+  const botName = props.profile ?? "";
   useSlackAppArrivalRefresh(form.slackApp);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const section = useRef<HTMLElement>(null);
@@ -923,7 +926,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
   const mentionRowLocked = locked || mentions.pending;
   const mentionProps = {
     bot: form.bot,
-    profile: props.profile ?? "",
+    profile: botName,
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
@@ -955,6 +958,25 @@ function ChannelList(props: ChannelListProps): ReactNode {
       }),
     onPick: null,
     onRename: props.onRename,
+  });
+  const linear = useLinearChannel({
+    bot: form.bot,
+    botName,
+    hostId: props.hostId,
+    mentions,
+    disabled: props.disabled,
+    connectLocked,
+    locked,
+    removeLocked,
+    sandboxRemoved,
+    leaveOthers: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        chatListening.close();
+        teams.closePanel();
+        then();
+      }),
+    onConnect: () => props.onConnect("linear", mentions.retry),
   });
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => {
@@ -1033,6 +1055,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     offer: ReactNode,
   ): ListedService | AddableService | null {
     const { provider, choice } = service;
+    if (provider === "linear") return linear;
     if (provider === "github") return githubEntry();
     // A bot that answers through the app all bots share keeps this row. The
     // shared app isn't offered to any other bot.
@@ -1160,7 +1183,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     if (!hasGitlabRow(view)) return null;
     return {
       provider: "gitlab",
-      row: <GitlabRow channel={gitlab} name={props.profile ?? ""} />,
+      row: <GitlabRow channel={gitlab} name={botName} />,
     };
   }
   function ownDiscord(): ListedService | AddableService | null {
@@ -1180,7 +1203,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
           key={row.id}
           bot={form.bot}
           row={row}
-          botName={props.profile ?? ""}
+          botName={botName}
           disabled={props.disabled}
           locked={locked}
           removeLocked={removeLocked}

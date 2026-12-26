@@ -673,12 +673,14 @@ export async function pickAccount(
   user: UserEvent,
   account: string,
 ): Promise<void> {
-  const list = await screen.findByRole("dialog", {
-    name: "Choose a GitHub account",
+  // The account list replaces its loading dialog when the read answers.
+  const button = await waitFor(() => {
+    const list = screen.getByRole("dialog", {
+      name: "Choose a GitHub account",
+    });
+    return within(list).getByRole("button", { name: `Connect ${account}` });
   });
-  await user.click(
-    within(list).getByRole("button", { name: `Connect ${account}` }),
-  );
+  await user.click(button);
 }
 
 /** The browser hands the last attempt back to the app. */

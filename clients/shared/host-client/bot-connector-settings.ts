@@ -34,6 +34,7 @@ import {
 import {
   CONNECTOR_BINDING_LIMIT,
   CONNECTOR_BINDING_STALE,
+  CONNECTOR_FILTER_REFUSED,
   CONNECTOR_NOT_CONNECTED,
   CONNECTOR_BOT_SETTINGS_STALE,
   botChannelAnswerReaderSchema,
@@ -54,6 +55,7 @@ import {
   connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   connectorBotKeySchema,
+  connectorUnnamedBotResponseReaderSchema,
   connectorBotListQuerySchema,
   connectorBotListResponseReaderSchema,
   connectorCountsQuerySchema,
@@ -221,6 +223,10 @@ import {
 
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
 const BOT_CONNECTOR_SETTINGS_TIMEOUT_MS = 70_000;
+
+export type ConnectorUnnamedBot = z.infer<
+  typeof connectorUnnamedBotResponseReaderSchema
+>;
 
 // IPC and HTTP both validate the call. The normalized target carries null,
 // while the server's GET omits the scope outside GitLab.
@@ -497,6 +503,11 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     environmentId: z.string().min(1),
   }),
   z.strictObject({
+    op: z.literal("unnamed-bot.get"),
+    environmentId: z.string().min(1),
+    provider: z.literal("linear"),
+  }),
+  z.strictObject({
     op: z.literal("bots.telegram"),
     environmentId: z.string().min(1),
   }),
@@ -760,6 +771,8 @@ export type BotConnectorSettingsAnswer =
       readonly mentions: readonly ListedMentionChoice[];
       /** Null when this server's bots do not answer by name in chat. */
       readonly chatMentions: readonly ConnectorChatMention[] | null;
+      /** The services where the bot's name is still being registered. */
+      readonly waitingNames: readonly string[];
       /** The bot was taken off GitHub. False from a server that doesn't say. */
       readonly githubRemoved: boolean;
       /** False for a bot's owner who may not change what it is connected to. */
@@ -817,6 +830,10 @@ export type BotConnectorSettingsAnswer =
       readonly usage: ConnectorUsageResponse;
     }
   | {
+      readonly op: "unnamed-bot.get";
+      readonly unnamed: ConnectorUnnamedBot;
+    }
+  | {
       readonly op: "bots.telegram";
       readonly telegram: TelegramBotsResponse;
     }
@@ -868,6 +885,8 @@ export type BotConnectorSettingsAnswer =
  *                         server's sentence for the person (409 on a place).
  *  - `not_connected`    — the install a channel write named is gone or no
  *                         longer the environment's current one (409).
+ *  - `filter_refused`   — the service doesn't take a trigger's filter; `message`
+ *                         is the sentence for the person (400).
  *  - `telegram_limit`   — Telegram lets the person make no more bots; `count`
  *                         is how many they have (409 on a Telegram claim).
  *  - `telegram_connected` — the bot has its Telegram bot already; read again
@@ -895,6 +914,7 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
   | { readonly kind: "place_refused"; readonly message: string }
   | { readonly kind: "not_connected" }
+  | { readonly kind: "filter_refused"; readonly message: string }
   | { readonly kind: "telegram_limit"; readonly count: number }
   | { readonly kind: "telegram_connected" }
   | {
@@ -933,6 +953,10 @@ const invalidRequestBodySchema = z.object({
 });
 const notConnectedBodySchema = z.object({
   code: z.literal(CONNECTOR_NOT_CONNECTED),
+});
+const filterRefusedBodySchema = z.object({
+  code: z.literal(CONNECTOR_FILTER_REFUSED),
+  error: z.string().min(1),
 });
 const telegramConnectedBodySchema = z.object({
   code: z.literal(TELEGRAM_ALREADY_CONNECTED),
@@ -973,12 +997,16 @@ function webhookRoute(
 function routeOf(request: BotConnectorSettingsRequest): RouteCall {
   switch (request.op) {
     case "options.list": {
-      const { cursor, ...rest } = request.query;
+      const { scopeKey, cursor, ...rest } = request.query;
       return {
         root: "connector-bindings",
         method: "GET",
         path: "options",
-        query: cursor === undefined ? rest : { ...rest, cursor },
+        query: {
+          ...rest,
+          ...(scopeKey !== undefined && { scopeKey }),
+          ...(cursor !== undefined && { cursor }),
+        },
         body: null,
       };
     }
@@ -1452,6 +1480,17 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: { environmentId: request.environmentId },
         body: null,
       };
+    case "unnamed-bot.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "unnamed-bot",
+        query: {
+          environmentId: request.environmentId,
+          provider: request.provider,
+        },
+        body: null,
+      };
     case "bots.telegram":
       return {
         root: "connector-bindings",
@@ -1832,13 +1871,15 @@ function answerOf(
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const { mentions, scopeNames, chatMentions, removed } = parsed.data;
+      const { mentions, scopeNames, chatMentions, removed, waitingNames } =
+        parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
         ? {
             op: request.op,
             mentions: withScopeNames(mentions, scopeNames),
             chatMentions: chatMentions ?? null,
+            waitingNames: waitingNames ?? [],
             githubRemoved: removed === true,
             canEdit: parsed.data.canEdit !== false,
           }
@@ -1918,6 +1959,10 @@ function answerOf(
         parsed.data.environmentId === request.environmentId
         ? { op: request.op, usage: parsed.data }
         : null;
+    }
+    case "unnamed-bot.get": {
+      const parsed = connectorUnnamedBotResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, unnamed: parsed.data } : null;
     }
     case "bots.telegram": {
       const parsed = telegramBotsResponseReaderSchema.safeParse(body);
@@ -2154,6 +2199,12 @@ function failureOf(
     return { kind: "not_found" };
   }
   switch (status) {
+    case 400: {
+      const refusal = filterRefusedBodySchema.safeParse(body);
+      return refusal.success
+        ? { kind: "filter_refused", message: refusal.data.error }
+        : { kind: "unavailable" };
+    }
     case 401:
       return { kind: "unauthorized" };
     case 403:

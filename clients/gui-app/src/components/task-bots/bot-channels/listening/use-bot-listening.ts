@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChannelRowMenu } from "@/components/task-bots/bot-channels/channel-row";
 import type { BotListeningPanelProps } from "@/components/task-bots/bot-channels/listening/bot-listening-panel";
@@ -34,6 +34,8 @@ export function useBotListening(args: {
   readonly disabled: boolean;
   /** The levels show, and cannot be changed. */
   readonly locked: boolean;
+  /** What else the panel sets there. With it the row opens on any server. */
+  readonly settings?: ReactNode;
   /** Closes the editor's other panels, then runs `then`. */
   readonly leaveOthers: (then: () => void) => void;
 }): {
@@ -64,7 +66,7 @@ export function useBotListening(args: {
     connected === false ||
     (provider === "jira"
       ? botConnectorRefusal(places.error) !== null
-      : places.data === null);
+      : places.data === null && args.settings === undefined);
   // Asked for while the row was already here, say once it reconnected.
   if (requested && !absent && !open) setOpen(true);
   // A service the bot leaves and joins again does not bring the panel back.
@@ -76,7 +78,7 @@ export function useBotListening(args: {
     return { menu: null, panel: null, everythingIn: [], close };
   const everythingIn = (places.data?.places ?? [])
     .filter((row) => row.level === "everything")
-    .map(fullRowName);
+    .map((row) => fullRowName(row, provider));
   return {
     menu: {
       expanded: open,
@@ -93,6 +95,7 @@ export function useBotListening(args: {
           teams: args.teams,
           anchor,
           locked: args.locked,
+          settings: args.settings,
           onClose: close,
         }
       : null,

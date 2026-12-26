@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import { lookAtGithubAccount } from "@/hooks/environment/github-account-operations";
-import { useRereadOnReturn } from "@/hooks/environment/use-reread-after-add-to-team";
+import { useAppReturn } from "@/hooks/use-app-return";
 import { useConnectorLauncher } from "@/lib/links/open-external-link";
 import { useOpenLink } from "@/lib/links/open-link";
 import { runConnectorOperation } from "./connector-return-operation";
@@ -60,7 +60,7 @@ export function useGithubAccountPage(
 ): OpenGithubPage {
   const openPage = useOpenGithubPage(connection);
   const [opened, setOpened] = useState(false);
-  useRereadOnReturn(opened, reread);
+  useAppReturn(opened, reread);
   return (account, url) => {
     setOpened(true);
     openPage(account, url);

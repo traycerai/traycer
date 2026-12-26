@@ -14,7 +14,10 @@ import {
   hasRenderableMessageTime,
 } from "@/lib/relative-time";
 import type { ChatMessage } from "@/stores/composer/chat-store";
-import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
+import {
+  levelLabel,
+  listeningWords,
+} from "@/components/task-bots/bot-channels/listening/listening-words";
 import {
   conversationName,
   conversationNumber,
@@ -257,7 +260,7 @@ export function outsidePlaceLabel(place: NamedPlace, provider: string): string {
 
 /** A thread's short name where its service has one, "KAN-9"; "" otherwise. */
 function threadReferenceLabel(place: ExternalMessagePlace): string {
-  return connectorHeaderLabel(place.threadReference ?? "");
+  return connectorHeaderLabel(place.threadReference ?? place.threadKey ?? "");
 }
 
 /** Where a message stands: its place, and its thread where threads have names. */
@@ -475,9 +478,10 @@ function levelWords(
   place: ExternalMessagePlace | undefined,
   provider: string,
 ): string {
+  const heard = heardPlace(place, provider);
   return note.level === null
-    ? `set ${heardPlace(place, provider)} back to the default`
-    : `set ${heardPlace(place, provider)} to ${listeningWords(provider).levels[note.level]}`;
+    ? `set ${heard} back to the default`
+    : `set ${heard} to ${levelLabel(provider, { thread: place?.thread ?? null }, note.level)}`;
 }
 
 /** " in #eng", or nothing where the message names no place. */

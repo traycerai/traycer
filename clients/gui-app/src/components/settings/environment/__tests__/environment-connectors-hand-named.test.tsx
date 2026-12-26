@@ -9,6 +9,7 @@ import {
 import { describe, expect, it } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { authnWritesSince } from "./environment-mcp-servers-test-support";
@@ -37,6 +38,11 @@ import {
   offeredBy,
   waitForOffer,
 } from "./connector-list-test-support";
+import {
+  BUILD_BOT,
+  RELEASE_BOT,
+  usageClient,
+} from "./environment-connectors-plain-row-fixtures";
 
 const NAME = "work-linear";
 const SECRET_ID = "77777777-7777-4777-8777-777777777777";
@@ -46,10 +52,10 @@ const TITLE = "Disconnect work-linear?";
 const REACH = "Bots in Acme stop working with work-linear.";
 const SECRET_LINE = "Its secret, Linear token, stays on Secrets.";
 
-type BotState = "disconnected" | "awaiting_approval";
+type BotState = "disconnected" | "awaiting_approval" | "connected";
 
 function linearService(bot: BotState): EnvironmentConnectorSummary {
-  const installed = bot === "awaiting_approval";
+  const installed = bot !== "disconnected";
   return {
     catalogueId: "linear",
     tools: { status: "connected", serverId: SELECTED_TOOLS_SERVER_ID },
@@ -154,7 +160,13 @@ function questionText(): string[] {
 }
 
 /** What a partly connected server offers: on its row, then in its "⋯". */
-const OFFERED = ["Reconnect", "Edit", "Tools", "Turn off", "Disconnect"];
+const OFFERED = [
+  "Reconnect",
+  "Edit",
+  "Tools",
+  "Turn off",
+  "Disconnect for Acme",
+];
 
 const CASES = [
   {
@@ -194,7 +206,7 @@ describe("Disconnect on a partly connected server named by hand", () => {
       );
       await settled(harness);
 
-      await press(NAME, "Disconnect");
+      await press(NAME, "Disconnect for Acme");
       await waitFor(() =>
         expect(questionText()).toEqual([...question, "Cancel", "Disconnect"]),
       );
@@ -207,7 +219,7 @@ describe("Disconnect on a partly connected server named by hand", () => {
       await settled(harness);
       expect(authnWritesSince(harness, 0)).toEqual([]);
 
-      await press(NAME, "Disconnect");
+      await press(NAME, "Disconnect for Acme");
       const confirm = within(screen.getByRole("dialog")).getByRole("button", {
         name: "Disconnect",
       });
@@ -263,7 +275,7 @@ describe("Disconnect on a partly connected server named by hand", () => {
     );
     await settled(harness);
 
-    await press(NAME, "Disconnect");
+    await press(NAME, "Disconnect for Acme");
     confirmDisconnect();
     await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
     // Remove is in the "⋯", which stays shut until the answer.
@@ -276,6 +288,47 @@ describe("Disconnect on a partly connected server named by hand", () => {
     await settled(harness);
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed(NAME))).toEqual(buttons),
+    );
+  });
+
+  it("asks under its own name, listing its bots and its secret, with its bots connected", async () => {
+    const { harness } = mountHandNamed("pasted_token", "connected");
+    const usage = usageClient(() => ({
+      environmentId: "env-a",
+      installs: [
+        {
+          provider: "linear",
+          installKey: SLACK_INSTALL_KEY,
+          ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
+          complete: true,
+          total: 2,
+          bots: [BUILD_BOT, RELEASE_BOT],
+        },
+      ],
+    }));
+    render(
+      <BotConnectorSettingsClientContext value={usage}>
+        <EnvironmentMcpServersPage />
+      </BotConnectorSettingsClientContext>,
+      { wrapper: harness.Wrapper },
+    );
+    await waitForOffer(() =>
+      expect(offeredBy(connectorNamed(NAME))).toContain("Disconnect for Acme"),
+    );
+    await settled(harness);
+
+    await press(NAME, "Disconnect for Acme");
+
+    const question = within(screen.getByRole("dialog", { name: TITLE }));
+    expect(await question.findByText(SECRET_LINE)).toBeTruthy();
+    expect(
+      question.getByText("2 bots stop working with work-linear."),
+    ).toBeTruthy();
+    expect(
+      question.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual([BUILD_BOT.title, RELEASE_BOT.title]);
+    expect(screen.getByRole("dialog").textContent).not.toContain(
+      "other agents",
     );
   });
 

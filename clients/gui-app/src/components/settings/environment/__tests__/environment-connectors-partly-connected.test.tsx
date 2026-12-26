@@ -160,6 +160,8 @@ interface MountedService {
   readonly disconnect: string;
   readonly harness: TeamPageHarness;
   readonly name: string;
+  /** What its question is called. */
+  readonly asks: string;
   readonly wire: ConnectorReturnWire;
   readonly runtime: ConnectorRuntimeFixture;
 }
@@ -206,7 +208,17 @@ async function mountService(state: ServiceState): Promise<MountedService> {
     state.server === "absent" || folded
       ? ["Reconnect", disconnect]
       : ["Reconnect", "Tools", disconnect];
-  return { harness, name: entry.name, offered, disconnect, ...returns };
+  return {
+    harness,
+    name: entry.name,
+    asks:
+      state.catalogueId === "linear"
+        ? "Disconnect Linear for Acme?"
+        : `Disconnect ${entry.name}?`,
+    offered,
+    disconnect,
+    ...returns,
+  };
 }
 
 async function partlyRow({
@@ -228,13 +240,11 @@ function cloudWrites(harness: TeamPageHarness, start: number): string[] {
 
 /** Opens the Disconnect question, sees that nothing was sent, and closes it. */
 async function expectDisconnectAsks(mounted: MountedService): Promise<void> {
-  const { harness, name, disconnect } = mounted;
+  const { harness, name, asks, disconnect } = mounted;
   await settled(harness);
   const start = harness.cloudRequests.length;
   await press(name, disconnect);
-  const question = within(
-    await screen.findByRole("dialog", { name: `Disconnect ${name}?` }),
-  );
+  const question = within(await screen.findByRole("dialog", { name: asks }));
   await settled(harness);
   expect(cloudWrites(harness, start)).toEqual([]);
   fireEvent.click(question.getByRole("button", { name: "Cancel" }));

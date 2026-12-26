@@ -12,6 +12,7 @@ import {
   captureConnectorServicesContinuation,
   useConnectorServices,
 } from "../use-connector-services";
+import { environmentMutationKeys } from "@/lib/query-keys";
 import { WAITING_ACCOUNT } from "@/components/settings/environment/__tests__/environment-connectors-github-test-support";
 import { githubRow } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -687,5 +688,114 @@ describe("useConnectorServices", () => {
     expect(connectorRequests()).toHaveLength(3);
     await pass(60_000);
     expect(connectorRequests()).toHaveLength(4);
+  });
+});
+
+describe("useConnectorServices' reread", () => {
+  async function drawn() {
+    let served = connectorResponse("linear");
+    route = (url, method) =>
+      url.pathname === CONNECTOR_PATH && method === "GET"
+        ? jsonResponse(200, served)
+        : undefined;
+    const { result } = renderHook(() => useConnectorServices(ENVIRONMENT_ID), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    return {
+      result,
+      serve: (response: EnvironmentConnectorsResponse) => {
+        served = response;
+      },
+      sequence: () => result.current.answer?.sequence,
+    };
+  }
+
+  it("keeps the answer whose rows are as they were, and replaces any other", async () => {
+    const { result, serve, sequence } = await drawn();
+    const first = sequence();
+
+    await act(async () => {
+      expect(await result.current.reread()).toBe(false);
+    });
+    expect(connectorRequests()).toHaveLength(2);
+    expect(sequence()).toBe(first);
+
+    serve(connectorResponse("slack"));
+    await act(async () => {
+      expect(await result.current.reread()).toBe(true);
+    });
+    expect(result.current.data).toEqual(connectorResponse("slack"));
+    expect(sequence()).not.toBe(first);
+  });
+
+  it("keeps the rows when it fails, but not when it is refused", async () => {
+    const { result, sequence } = await drawn();
+    const first = sequence();
+
+    route = () => jsonResponse(503, { code: "server_error" });
+    await act(async () => {
+      expect(await result.current.reread()).toBe(false);
+    });
+    expect(result.current.isSuccess).toBe(true);
+    expect(sequence()).toBe(first);
+
+    route = () => jsonResponse(403, { code: "environment_action_forbidden" });
+    await act(() => result.current.reread());
+    expect(result.current.isError).toBe(true);
+    expect(result.current.accessRefused).toBe(true);
+    expect(result.current.data).toBeUndefined();
+  });
+
+  it("shows no read until one is asked for in its place", async () => {
+    const { result, sequence } = await drawn();
+    const first = sequence();
+    const reads = [deferred<Response>(), deferred<Response>()];
+    let sent = 0;
+    route = () => reads[sent++].promise;
+
+    act(() => void result.current.reread());
+    await waitFor(() => expect(result.current.fetchStatus).toBe("fetching"));
+    expect(result.current.isFetching).toBe(false);
+
+    act(() => void result.current.refetch());
+    await waitFor(() => expect(result.current.isFetching).toBe(true));
+
+    for (const read of reads)
+      read.resolve(jsonResponse(200, connectorResponse("linear")));
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    expect(sequence()).not.toBe(first);
+  });
+
+  it("leaves a read that was asked for its new answer", async () => {
+    const { result, sequence } = await drawn();
+    await act(async () => {
+      await result.current.reread();
+    });
+    const kept = sequence();
+
+    await act(() => result.current.refetch());
+
+    expect(sequence()).not.toBe(kept);
+  });
+
+  it("reads nothing while a press on a connector is at work", async () => {
+    const { result } = await drawn();
+    const work = deferred<void>();
+    const press = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: environmentMutationKeys.connectorServiceWrite(),
+      mutationFn: () => work.promise,
+    });
+    const pressed = press.execute(undefined);
+
+    await act(async () => {
+      expect(await result.current.reread()).toBe(false);
+    });
+    expect(connectorRequests()).toHaveLength(1);
+
+    work.resolve();
+    await pressed;
+    await act(() => result.current.reread());
+    expect(connectorRequests()).toHaveLength(2);
   });
 });

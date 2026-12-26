@@ -173,6 +173,25 @@ describe("ConnectorPostMark", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("names the issue a post went to, not its team", () => {
+    const { container } = render(
+      <ConnectorPostMark
+        blockId="block-1"
+        post={{
+          ...POSTED,
+          place: {
+            id: "team:1",
+            name: "Engineering",
+            kind: "team",
+            threadKey: "ENG-42",
+          },
+        }}
+      />,
+    );
+
+    expect(container.textContent).toBe("Sent to ENG-42");
+  });
+
   it.each<{
     readonly stamp: ConnectorPostStamp;
     readonly line: string;
@@ -287,6 +306,37 @@ describe("ConnectorPostMark", () => {
       expect(screen.getByRole("alert").textContent).toBe(line);
     },
   );
+
+  it.each<{
+    readonly line: string;
+    readonly place: ConnectorPostStamp["place"];
+  }>([
+    {
+      line: "Reviewer can’t post in Platform.",
+      place: { id: "team:1", name: "Platform", kind: "team" },
+    },
+    {
+      line: "Reviewer can’t post in this team.",
+      place: { id: "team:1", name: "team:1", kind: "team" },
+    },
+    {
+      line: "Reviewer can’t post in this team.",
+      place: { id: "team:1", name: "", kind: "team" },
+    },
+    {
+      line: "Reviewer can’t post in this issue.",
+      place: { id: "issue:1", name: "issue:1", kind: "issue" },
+    },
+  ])("says in Linear that the bot may not post: $line", ({ line, place }) => {
+    renderInBotChat(
+      <ConnectorPostMark
+        blockId="block-1"
+        post={{ ...FAILED, provider: "linear", cause: "not_in_place", place }}
+      />,
+    );
+
+    expect(screen.getByRole("alert").textContent).toBe(line);
+  });
 
   it.each([
     { status: "posted" as const, words: "Sent to Slack" },

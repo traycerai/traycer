@@ -393,29 +393,10 @@ export function AttemptStatus(props: {
   /** The connector's name as its row or card shows it. */
   readonly title: string;
 }): ReactNode {
-  const { view, phase, status, entering } = props.attempt;
-  // Linear's admin-only page never returns here. The next start avoids it.
-  const offersNonAdmin =
-    phase === "waiting" &&
-    !entering &&
-    view.catalogueId === "linear" &&
-    view.asksForEvents;
+  const { status } = props.attempt;
   return (
     <ConnectorStatus name={props.title} tone={status.tone} line={status.line}>
-      {offersNonAdmin ? (
-        <>
-          {" · "}
-          <Button
-            type="button"
-            variant="plain-link"
-            size="inline-xs"
-            className="underline"
-            onClick={returnActions(view).restart}
-          >
-            {COPY.notAnAdmin}
-          </Button>
-        </>
-      ) : null}
+      {null}
     </ConnectorStatus>
   );
 }

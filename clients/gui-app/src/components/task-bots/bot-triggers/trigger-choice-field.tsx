@@ -17,6 +17,7 @@ import type {
 import {
   choiceLabel,
   choicesAtPlace,
+  entriesToday,
   projectsNote,
   useListedChoices,
 } from "@/hooks/bot-triggers/use-listed-choices";
@@ -92,6 +93,8 @@ export function FixedChoiceField(
 export function ListedChoiceField(
   props: ChoiceFieldProps & {
     readonly choices: ListedChoices;
+    /** The ids the server keeps behind the stored names. */
+    readonly storedIds: readonly string[];
     readonly source: TriggerCountSource;
     /** Where the trigger listens; null while no place is chosen. */
     readonly scopeKey: string | null;
@@ -100,7 +103,7 @@ export function ListedChoiceField(
   const { choices, stored } = props;
   const openLink = useOpenLink();
   const list = useListedChoices(props.source, choices.scopeKind, true);
-  const kept = useEverStored(stored);
+  const kept = useKeptChoices(choices, stored);
   const { manageUrl } = list;
   const { unsent } = choices;
   const read = listRead(list, choices.plural);
@@ -111,12 +114,13 @@ export function ListedChoiceField(
           label: unsent.fix,
           open: () => void openLink(manageUrl, "account", null),
         };
-  const { shown, entries } = choicesAtPlace(
+  const { shown, entries } = choicesAtPlace({
     choices,
-    kept,
-    list.whole,
-    props.scopeKey,
-  );
+    stored: kept,
+    storedIds: props.storedIds,
+    whole: list.whole,
+    scopeKey: props.scopeKey,
+  });
   const options = [
     ...(shown ?? []).map((option, _index, all): PickManyOption => {
       const blocked = unsent !== null && option.sendsToTraycer === false;
@@ -184,7 +188,11 @@ export function ListedChoiceField(
         disabled={props.disabled}
         testId={props.testId}
         onOpen={null}
-        onValues={props.onStored}
+        onValues={(values) =>
+          props.onStored(
+            values === null ? null : entriesToday(choices, entries, values),
+          )
+        }
       />
       {stored === null && none && fix !== null ? (
         <Button
@@ -230,9 +238,13 @@ function ChoiceRow(props: {
   );
 }
 
-/** An entry unticked here stays in the list until the form is closed. */
-function useEverStored(stored: readonly string[] | null): readonly string[] {
+/** Keep an unticked entry until the form closes. A name backed by ids gives way to its new names on edit. */
+function useKeptChoices(
+  choices: ListedChoices,
+  stored: readonly string[] | null,
+): readonly string[] {
   const [seen, setSeen] = useState(stored ?? []);
+  if (choices.idsIn !== undefined) return stored ?? [];
   const added = (stored ?? []).filter((entry) => !seen.includes(entry));
   if (added.length === 0) return seen;
   const all = [...seen, ...added];

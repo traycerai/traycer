@@ -264,7 +264,7 @@ describe("GitLab's row", () => {
     mount(server, EDITABLE);
     const section = await sectionLoaded();
     await screen.findByRole("button", { name: "GitLab settings" });
-    await screen.findByRole("switch", { name: "Linear" });
+    await screen.findByRole("button", { name: "Linear settings" });
 
     expect(
       within(section)

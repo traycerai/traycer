@@ -324,7 +324,7 @@ function stillOpen(
   return null;
 }
 
-/** Whom to ask where this person can't connect Slack or add the bot. */
+/** Whom to ask where this person can't connect the service or add the bot. */
 export function whomToAsk(
   { account, canEdit, reconnect, whoCanConnect }: ChatService,
   serviceName: string,

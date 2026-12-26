@@ -61,14 +61,14 @@ setupBotChannelsHooks();
 
 beforeEach(resetPersonLinkCloud);
 
-const LINEAR_INSTALL = "account-a";
-const LINEAR_DESCRIPTOR: ConnectorTriggerDescriptor = {
+const JIRA_INSTALL = "account-a";
+const JIRA_DESCRIPTOR: ConnectorTriggerDescriptor = {
   ...UNCONNECTED_GITHUB,
-  provider: "linear",
-  installs: [{ installKey: LINEAR_INSTALL, accountDisplayName: "Alpha" }],
+  provider: "jira",
+  installs: [{ installKey: JIRA_INSTALL, accountDisplayName: "Alpha" }],
 };
-const LINEAR_CHOICE: ConnectorMentionChoice = {
-  provider: "linear",
+const JIRA_CHOICE: ConnectorMentionChoice = {
+  provider: "jira",
   state: "everywhere",
   scopes: [],
 };
@@ -128,12 +128,12 @@ describe("the channel list", () => {
         NOT_CONNECTED_SLACK,
       ],
       descriptors: [
-        { ...UNCONNECTED_GITHUB, provider: "jira" },
-        LINEAR_DESCRIPTOR,
+        JIRA_DESCRIPTOR,
+        { ...UNCONNECTED_GITHUB, provider: "linear" },
         { ...UNCONNECTED_GITHUB, provider: "gitlab" },
         UNCONNECTED_GITHUB,
       ],
-      mentions: [LINEAR_CHOICE],
+      mentions: [JIRA_CHOICE],
       gitlab: { connection: GITLAB_CONNECTION, bot: gitlabBot({}) },
       chatMentions: [chatMention("teams")],
     });
@@ -146,13 +146,13 @@ describe("the channel list", () => {
       within(section)
         .getAllByText(/^(Slack|Discord|Teams|Telegram|GitLab|Linear|Jira)$/)
         .map((title) => title.textContent),
-    ).toEqual(["Teams", "Telegram", "GitLab", "Linear"]);
+    ).toEqual(["Teams", "Telegram", "GitLab", "Jira"]);
     await addTile(user, "Slack");
     expect(
       within(screen.getByRole("group", { name: "Add" }))
         .getAllByRole("button")
         .map((tile) => tile.getAttribute("aria-label")),
-    ).toEqual(["Add to Slack", "Add to Jira", "Add to Discord"]);
+    ).toEqual(["Add to Slack", "Add to Linear", "Add to Discord"]);
     expect(screen.getByRole("switch", { name: "Telegram" })).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Add to Discord" }));
@@ -345,17 +345,17 @@ describe("the channel list", () => {
     },
   );
 
-  it("keeps Teams and Linear when the channels read fails", async () => {
+  it("keeps Teams and Jira when the channels read fails", async () => {
     const server = createServer({
       channelsFailure: { kind: "unavailable" },
-      descriptors: [LINEAR_DESCRIPTOR],
-      mentions: [LINEAR_CHOICE],
+      descriptors: [JIRA_DESCRIPTOR],
+      mentions: [JIRA_CHOICE],
       chatMentions: [chatMention("teams")],
     });
     mount(server, EDITABLE);
     await screen.findByText("channels failed");
     await screen.findByRole("switch", { name: "Teams" });
-    expect(switchNamed("Linear")).toBeTruthy();
+    expect(switchNamed("Jira")).toBeTruthy();
     expect(screen.getByText("Couldn't load Channels.")).toBeTruthy();
     expect(screen.queryByText("Slack")).toBeNull();
   });
@@ -491,30 +491,30 @@ describe("a Teams row", () => {
 });
 
 describe("an unsaved switch", () => {
-  it("writes nothing when a narrowed Linear is switched off and on again", async () => {
+  it("writes nothing when a narrowed Jira is switched off and on again", async () => {
     const server = createServer({
       channels: [],
-      descriptors: [LINEAR_DESCRIPTOR],
+      descriptors: [JIRA_DESCRIPTOR],
       mentions: [
         {
-          ...LINEAR_CHOICE,
+          ...JIRA_CHOICE,
           state: "narrowed",
-          scopes: [{ installKey: LINEAR_INSTALL, scopeKey: "team:alpha" }],
+          scopes: [{ installKey: JIRA_INSTALL, scopeKey: "project:alpha" }],
         },
       ],
-      options: [{ key: "team:alpha", label: "Alpha team" }],
+      options: [{ key: "project:alpha", label: "Alpha project" }],
     });
     const user = userEvent.setup();
     mount(server, EDITABLE);
     await sectionLoaded();
-    await screen.findByText("Alpha team");
+    await screen.findByText("Alpha project");
 
-    await user.click(switchNamed("Linear"));
+    await user.click(switchNamed("Jira"));
     expect(pendingFields()).toBe("Channels");
-    await user.click(switchNamed("Linear"));
+    await user.click(switchNamed("Jira"));
 
     expect(pendingFields()).toBe("");
-    expect(screen.getByText("Alpha team")).toBeTruthy();
+    expect(screen.getByText("Alpha project")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(mentionWrites(server)).toEqual([]);
   });
@@ -523,15 +523,15 @@ describe("an unsaved switch", () => {
     const teams = chatMention("teams");
     const server = createServer({
       channels: [],
-      descriptors: [LINEAR_DESCRIPTOR],
-      mentions: [LINEAR_CHOICE],
+      descriptors: [JIRA_DESCRIPTOR],
+      mentions: [JIRA_CHOICE],
       chatMentions: [teams],
     });
     const user = userEvent.setup();
     const { queryClient } = mount(server, EDITABLE);
     await sectionLoaded();
     await screen.findByText("@Traycer Triage Bot");
-    await user.click(switchNamed("Linear"));
+    await user.click(switchNamed("Jira"));
 
     server.state.chatMentions = [
       {
@@ -545,7 +545,7 @@ describe("an unsaved switch", () => {
     await queryClient.invalidateQueries();
     await screen.findByText("@Traycer Night Triage");
 
-    expect(isChecked(switchNamed("Linear"))).toBe(false);
+    expect(isChecked(switchNamed("Jira"))).toBe(false);
     expect(pendingFields()).toBe("Channels");
   });
 });
@@ -830,8 +830,8 @@ describe("an editor whose bot was once not found", () => {
       bindings: [
         binding("b1", "channel:C1", [{ kind: "mention", parameters: {} }]),
       ],
-      descriptors: [LINEAR_DESCRIPTOR],
-      mentions: [LINEAR_CHOICE],
+      descriptors: [JIRA_DESCRIPTOR],
+      mentions: [JIRA_CHOICE],
     });
     const refuse = (failure: typeof NOT_FOUND | null): void => {
       server.state.channelsFailure = failure;
@@ -842,7 +842,7 @@ describe("an editor whose bot was once not found", () => {
     if (fromTheStart) refuse(NOT_FOUND);
     const { queryClient } = mount(server, EDITABLE);
     if (!fromTheStart) {
-      await screen.findByRole("switch", { name: "Linear" });
+      await screen.findByRole("switch", { name: "Jira" });
       await idle(queryClient);
       refuse(NOT_FOUND);
       await act(() => queryClient.invalidateQueries());
@@ -856,7 +856,7 @@ describe("an editor whose bot was once not found", () => {
       window.dispatchEvent(new Event("focus"));
     });
 
-    expect(await screen.findByRole("switch", { name: "Linear" })).toBeTruthy();
+    expect(await screen.findByRole("switch", { name: "Jira" })).toBeTruthy();
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Slack" }));
@@ -941,8 +941,8 @@ describe("what a Telegram press reads again", () => {
   async function opsAfter(init: Partial<Server["state"]>, act: Press) {
     const server = createServer({
       channels: [NOT_IN_TELEGRAM],
-      descriptors: [LINEAR_DESCRIPTOR],
-      mentions: [LINEAR_CHOICE],
+      descriptors: [JIRA_DESCRIPTOR],
+      mentions: [JIRA_CHOICE],
       ...init,
     });
     const user = userEvent.setup();

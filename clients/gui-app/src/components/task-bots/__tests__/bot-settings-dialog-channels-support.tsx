@@ -44,16 +44,16 @@ import {
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 
-/** Linear with mentions that can be narrowed to a team. */
-export const MENTIONED_LINEAR: ConnectorTriggerDescriptor = {
-  provider: "linear",
+/** Jira with mentions that can be narrowed to a project. */
+export const MENTIONED_JIRA: ConnectorTriggerDescriptor = {
+  provider: "jira",
   bindingSchema: {
     triggers: [],
-    scopeKinds: ["team"],
+    scopeKinds: ["project"],
     mentionScope: {
       key: "all",
-      label: "All connected teams",
-      narrowKind: "team",
+      label: "All connected projects",
+      narrowKind: "project",
     },
   },
   installs: [{ installKey: "L1", accountDisplayName: "Acme" }],

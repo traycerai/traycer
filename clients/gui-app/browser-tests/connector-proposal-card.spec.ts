@@ -18,6 +18,10 @@ type ProposalScene =
   | "phone-chat"
   | "linear-chat-1"
   | "linear-chat-waiting"
+  | "linear-chat-admin"
+  | "linear-chat-admin-reading"
+  | "linear-chat-no-teams"
+  | "linear-chat-no-teams-reading"
   | "github-chat-1"
   | "github-chat-waiting";
 
@@ -218,7 +222,7 @@ for (const theme of THEMES) {
         hasTouch: viewport.width === 390,
       });
 
-      test("Sentry approval, viewer, connected and phone scenes fit without overflow", async ({
+      test("Sentry approval, viewer, connected, phone and Linear need scenes fit without overflow", async ({
         page,
       }) => {
         await openFixture(page, theme);
@@ -251,6 +255,11 @@ for (const theme of THEMES) {
             text: "You can't change connectors in Acme Team",
           },
           { scene: "chat-2", text: "Connected · Acme" },
+          { scene: "linear-chat-admin", text: "Needs a Linear admin · Acme" },
+          {
+            scene: "linear-chat-no-teams",
+            text: "Connected · Acme · No Linear teams yet",
+          },
         ];
 
         for (const { scene, text } of staticScenes) {
@@ -392,6 +401,33 @@ for (const viewport of VIEWPORTS) {
         declined.width,
       ]);
       expect([connects.x, connects.width]).toEqual([waited.x, waited.width]);
+    });
+  }
+
+  for (const [scene, names] of [
+    ["linear-chat-admin-reading", ["Copy link for an admin", "Cancel"]],
+    ["linear-chat-no-teams-reading", ["Open Linear"]],
+  ] as const) {
+    test(`${scene} at ${String(viewport.width)}px: nothing lands where an answer stood`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await openScene(page, scene);
+      const buttons = cardFrame(page).getByRole("button");
+      await expect(buttons).toHaveText(["Not now", "Connect"]);
+      await nextFrames(page, 2);
+      const answersEnd = Math.max(
+        ...(await Promise.all((await buttons.all()).map(boxOf))).map(
+          (box) => box.y + box.height,
+        ),
+      );
+
+      await page.evaluate(() => window.__connectorProposalCard?.release());
+
+      await expect(buttons).toHaveText([...names]);
+      await nextFrames(page, 2);
+      for (const button of await buttons.all())
+        expect((await boxOf(button)).y).toBeGreaterThanOrEqual(answersEnd);
     });
   }
 }

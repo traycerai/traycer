@@ -68,7 +68,6 @@ const OPEN_TRIP: ReturnView = {
   line: null,
   workspace: null,
   approvedPlace: null,
-  asksForEvents: false,
   bots: [],
 };
 
@@ -85,6 +84,7 @@ const SERVICES: ConnectorServicesResult = {
       },
     ],
   },
+  readAt: 1,
   error: null,
   isPending: false,
   isError: false,
@@ -96,6 +96,7 @@ const SERVICES: ConnectorServicesResult = {
   isViewAllowed: () => true,
   fetchStatus: "idle",
   refetch: () => Promise.resolve(),
+  reread: () => Promise.resolve(false),
 };
 
 beforeEach(() => {

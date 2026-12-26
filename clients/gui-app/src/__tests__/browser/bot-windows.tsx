@@ -303,6 +303,7 @@ function answer(
             },
           ],
           chatMentions: null,
+          waitingNames: [],
           githubRemoved: false,
           canEdit: true,
         },
