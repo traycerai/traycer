@@ -418,6 +418,11 @@ async function row(title: string): Promise<HTMLElement> {
   return parent;
 }
 
+const disabledRestoreIn = (element: HTMLElement): Promise<HTMLElement> =>
+  within(element).findByText("Restore artifact", {
+    selector: "button[disabled]",
+  });
+
 const restoreIn = (element: HTMLElement): HTMLElement =>
   within(element).getByRole("button", { name: "Restore artifact" });
 
@@ -584,7 +589,7 @@ describe("the Deleted tile on records", () => {
 
     fireEvent.click(button);
     await act(() => sent.promise);
-    expect(restoreIn(await row("Plan")).hasAttribute("disabled")).toBe(true);
+    expect(await disabledRestoreIn(await row("Plan"))).toBe(button);
 
     await act(async () => {
       reply.resolve(answer(plan, "queued"));
@@ -762,8 +767,7 @@ describe("the Deleted tile on records", () => {
       view.rerender(tileElement());
       state.selected = true;
       view.rerender(tileElement());
-      const button = restoreIn(await row("Plan"));
-      expect(button.hasAttribute("disabled")).toBe(true);
+      const button = await disabledRestoreIn(await row("Plan"));
       if (outcome === "queued") {
         held.resolve(answer(plan, "queued"));
         expect(
@@ -828,7 +832,7 @@ describe("the Deleted tile on records", () => {
     fireEvent.click(button);
     fireEvent.click(button);
     await act(() => sent.promise);
-    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(await disabledRestoreIn(await row("Plan"))).toBe(button);
     expect(state.listCursors).toHaveLength(before);
     const request = {
       epicId: "epic-a",
