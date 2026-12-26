@@ -30,9 +30,8 @@ import { isMac } from "@/lib/keybindings/platform";
  *   with focus, only when that composer is what mounts there, and only for
  *   the account the restored tab was bound under. Anything else drops the
  *   kept text. Nothing is ever sent.
- * - The message box can take the text before the chat has answered. Should that
- *   box go while the chat is still awaited, keeping starts again, for the
- *   chat's own box (`keepStartupKeysAgain`).
+ * - If the window leaves a proven local chat before its editor opens,
+ *   its owner can save the text into that chat's draft instead.
  * - Once the text is delivered or dropped, a key still held from before does
  *   not repeat into the app: it acts again only when pressed again, so a held
  *   Enter cannot send what was delivered.
@@ -71,7 +70,7 @@ type Binding =
 interface Keeper {
   text: string;
   keeping: boolean;
-  /** Delivered or dropped: nothing is kept until keeping starts again. */
+  /** Delivered or dropped for good. */
   finished: boolean;
   binding: Binding;
   /** The account the window was first seen signed in as. */
@@ -81,7 +80,11 @@ interface Keeper {
    * still down. Their auto-repeats are swallowed once it has finished.
    */
   readonly held: Set<string>;
-  readonly startListening: () => void;
+  /** An interrupted local draft can never fall back to remote delivery. */
+  originalHost?: string;
+  protectedHost?: string;
+  backup?: StartupBackup;
+  retryMove?: () => boolean;
   readonly stopKeeping: () => void;
   readonly stopGuarding: () => void;
 }
@@ -126,6 +129,7 @@ export function keepStartupKeys(win: Window): void {
     if (isPartOfTyping(event)) return;
     if (!isTextKey(event)) return endKeeping(current);
     current.text += event.key;
+    if (current.text === event.key) notifyStartupEditors();
     current.held.delete(event.code);
     // The key now belongs to the message box: no other listener acts on it.
     event.preventDefault();
@@ -184,7 +188,6 @@ export function keepStartupKeys(win: Window): void {
     binding: { kind: "unbound" },
     userId: null,
     held: new Set(),
-    startListening,
     stopKeeping: () => {
       win.removeEventListener("keydown", onKeyDown, { capture: true });
       win.removeEventListener("pointerdown", onEnd, { capture: true });
@@ -198,29 +201,93 @@ export function keepStartupKeys(win: Window): void {
   };
 }
 
-/**
- * Starts keeping again for `tile`, signed in as `userId`: its message box took
- * what was typed so far and then went, with the chat still to come. Changes
- * nothing while text is still kept.
- */
-export function keepStartupKeysAgain(
+interface StartupBackup {
+  readonly hostId: string;
+  readonly userId: string;
+  readonly canSave: () => boolean;
+  /** Null on success, or a retry for the same edit if main refused it. */
+  readonly observeEdit?: () => () => (() => boolean) | null;
+  readonly save: (text: string) => (() => boolean) | null;
+}
+
+/** Registered only for the proven local owner, outside the host gate. */
+export function protectStartupKeys(
   tile: StartupChatTile,
-  userId: string,
-): void {
+  backup: StartupBackup,
+): () => void {
+  const current = live();
+  if (current?.binding.kind !== "chat" || !sameTile(tile, current.binding.tile))
+    return () => {};
+  if (
+    current.originalHost !== undefined &&
+    current.originalHost !== backup.hostId
+  )
+    return () => {};
+  current.protectedHost ??= backup.hostId;
+  if (backup.hostId !== current.protectedHost) return () => {};
+  current.backup = backup;
+  notifyStartupEditors();
+  return () => {
+    if (current.backup === backup) {
+      delete current.backup;
+      notifyStartupEditors();
+    }
+  };
+}
+
+/** Capture the original row before the editor takes the words. The authored
+ * transaction is synchronous, including main's response on desktop. */
+export function observeStartupDelivery(
+  tile: StartupChatTile | null,
+): (() => void) | undefined {
+  const current = live();
+  if (!tile || !hasStartupText(tile) || !current) return;
+  const observe = current.backup?.observeEdit?.();
+  if (!observe) return;
+  return () => {
+    const retry = observe();
+    if (retry) current.retryMove = retry;
+    else delete current.retryMove;
+  };
+}
+
+function interrupt(current: Keeper): void {
+  const { backup, text, userId } = current;
+  finish(current);
+  if (text && backup?.userId === userId && backup.canSave()) {
+    const retry = backup.save(text);
+    if (retry) current.retryMove = retry;
+  }
+}
+
+/** A move must publish this draft before main opens the destination. Leave
+ * the keys available for ordinary delivery while waiting for a claim. */
+export function saveStartupKeysBeforeMove(tabId: string): boolean {
   const current = keeper;
-  if (current === null || current.keeping || current.text.length > 0) return;
-  current.keeping = true;
-  current.finished = false;
-  current.binding = { kind: "chat", tile };
-  current.userId = userId;
-  current.startListening();
+  if (
+    current?.binding.kind !== "chat" ||
+    current.binding.tile.viewTabId !== tabId
+  )
+    return true;
+  if (current.retryMove) {
+    if (!current.retryMove()) return false;
+    delete current.retryMove;
+  }
+  const { backup, text } = current;
+  if (!text) return true;
+  if (!backup || backup.userId !== current.userId || !backup.canSave())
+    return false;
+  interrupt(current);
+  return !current.retryMove;
 }
 
 /** Ends keeping and forgets the kept text. Nothing is shown. */
 function finish(current: Keeper): void {
   endKeeping(current);
   current.finished = true;
+  delete current.backup;
   current.text = "";
+  notifyStartupEditors();
   if (current.held.size === 0) current.stopGuarding();
 }
 
@@ -232,11 +299,23 @@ function live(): Keeper | null {
  * Names the chat tile the window restored with focus, or `null` when the
  * restored tab does not show a chat, which drops the kept text.
  */
-export function bindStartupKeysToChat(tile: StartupChatTile | null): void {
+export function bindStartupKeysToChat(
+  tile:
+    | (StartupChatTile & {
+        readonly hostId?: string;
+        readonly localDraftOwnerUserId?: string;
+      })
+    | null,
+): void {
   const current = live();
   if (current === null || current.binding.kind !== "unbound") return;
   if (tile === null) return finish(current);
   current.binding = { kind: "chat", tile };
+  if (tile.hostId !== undefined) {
+    current.originalHost = tile.hostId;
+    if (tile.localDraftOwnerUserId !== undefined)
+      current.protectedHost = tile.hostId;
+  }
 }
 
 /**
@@ -259,6 +338,7 @@ export function bindStartupKeysToAccount(userId: string): void {
  * else while it was starting.
  */
 export function dropStartupKeys(): void {
+  if (keeper) delete keeper.retryMove;
   const current = live();
   if (current !== null) finish(current);
 }
@@ -281,7 +361,7 @@ export function dropStartupKeysUnless(tile: StartupChatTile | null): void {
   const current = live();
   if (current === null || current.binding.kind !== "chat") return;
   if (tile !== null && sameTile(tile, current.binding.tile)) return;
-  finish(current);
+  interrupt(current);
 }
 
 /**
@@ -292,7 +372,96 @@ export function dropStartupKeysUnless(tile: StartupChatTile | null): void {
 export function dropStartupKeysFor(tile: StartupChatTile): void {
   const current = live();
   if (current === null || current.binding.kind !== "chat") return;
-  if (sameTile(tile, current.binding.tile)) finish(current);
+  if (sameTile(tile, current.binding.tile)) interrupt(current);
+}
+
+const editors = new Set<() => void>();
+
+function notifyStartupEditors(): void {
+  editors.forEach((notify) => notify());
+}
+
+export function subscribeStartupEditors(notify: () => void): () => void {
+  if (!live()) return () => {};
+  editors.add(notify);
+  return () => {
+    editors.delete(notify);
+  };
+}
+
+/** Dropping an obsolete backup must never turn a protected local target into
+ * an unrestricted one. The owner reinstalls it when the desktop claim lands. */
+export function startupEditorBlocked(
+  tile: StartupChatTile | null,
+  hostId: string | undefined,
+): boolean {
+  const current = live();
+  if (
+    !tile ||
+    current?.binding.kind !== "chat" ||
+    !sameTile(tile, current.binding.tile)
+  )
+    return false;
+  if (
+    current.originalHost !== undefined &&
+    hostId !== undefined &&
+    current.originalHost !== hostId
+  )
+    return true;
+  if (current.protectedHost === undefined) return false;
+  return (
+    (hostId !== undefined && hostId !== current.protectedHost) ||
+    current.backup?.canSave() !== true
+  );
+}
+
+/** A failed local identity read or a foreign row cannot receive an edit.
+ * A genuinely remote chat still has its ordinary editor delivery path. */
+export function rejectLocalStartupTarget(
+  tile: StartupChatTile,
+  localHostId: string | null,
+): void {
+  const current = live();
+  if (current?.binding.kind !== "chat" || !sameTile(current.binding.tile, tile))
+    return;
+  if (
+    current.protectedHost !== undefined &&
+    current.protectedHost !== localHostId
+  )
+    finish(current);
+}
+
+/** Only a matching pane holding actual words needs to wait for a claim. */
+export function hasStartupText(tile: StartupChatTile | null): boolean {
+  const current = live();
+  return (
+    tile !== null &&
+    current?.binding.kind === "chat" &&
+    sameTile(tile, current.binding.tile) &&
+    current.text.length > 0
+  );
+}
+
+/** The first layout may need another frame for a New divider or a wrapped
+ * draft. Leave the original key listener in place until the box is visible. */
+export function drainStartupKeys(
+  tile: StartupChatTile,
+  userId: string | null,
+  hostId: string,
+): string | null {
+  const current = live();
+  if (
+    !current ||
+    !hasStartupText(tile) ||
+    current.userId !== userId ||
+    userId === null ||
+    startupEditorBlocked(tile, hostId)
+  )
+    return null;
+  const text = current.text;
+  current.text = "";
+  notifyStartupEditors();
+  return text;
 }
 
 /**
@@ -304,10 +473,12 @@ export function dropStartupKeysFor(tile: StartupChatTile): void {
 export function takeStartupKeys(
   tile: StartupChatTile,
   userId: string | null,
+  hostId: string | undefined,
 ): string | null {
   const current = live();
   if (current === null || current.binding.kind !== "chat") return null;
   if (!sameTile(tile, current.binding.tile)) return null;
+  if (startupEditorBlocked(tile, hostId)) return null;
   const text = userId !== null && userId === current.userId ? current.text : "";
   finish(current);
   return text.length > 0 ? text : null;

@@ -236,7 +236,6 @@ interface BridgeHookProps {
   readonly editorRef: { current: ComposerPromptEditorHandle | null };
   readonly editorReadyTick: number;
   readonly awaitingRestoredChat?: boolean;
-  readonly hasPendingEdit?: () => boolean;
 }
 
 function renderBridgeHook(initial: BridgeHookProps) {
@@ -247,7 +246,6 @@ function renderBridgeHook(initial: BridgeHookProps) {
         followsStoredDraft: true,
         hostId: "host-1",
         awaitingRestoredChat: props.awaitingRestoredChat,
-        hasPendingEdit: props.hasPendingEdit,
         editorRef: props.editorRef,
         editorReadyTick: props.editorReadyTick,
         chatTitle: null,
@@ -948,61 +946,6 @@ describe("same-owner host refresh while the restored edit is provisional", () =>
     expect(row.draftId).toBe(initial.draftId);
     expect(row.hostRevision).toBe(2);
     expect(row.content).toEqual(doc("local words"));
-    expect(fixture.handle.getJSON()).toEqual(doc("local words"));
-  });
-
-  it("a confirmed provisional edit follows that same dirty-content precedence", async () => {
-    const chatId = "same-owner-refresh-restored";
-    const address = epic1Chat(chatId);
-    const { initial, newer } = await installHead(chatId);
-    const fixture = createFakeComposerPromptEditorHandle({
-      ready: true,
-      content: initial.portable.content,
-      selection: null,
-      isEmpty: false,
-      onFocus: null,
-      onClear: null,
-    });
-    let pendingEdit = false;
-    renderBridgeHook({
-      chatId,
-      editorRef: fixture.editorRef,
-      editorReadyTick: 1,
-      awaitingRestoredChat: true,
-      hasPendingEdit: () => pendingEdit,
-    });
-
-    // ChatComposer holds this document in its editor while the verdict is
-    // pending; it does not call the ordinary draft-store change handler yet.
-    act(() => {
-      fixture.setContent(doc("local words"), { from: 12, to: 12 });
-      pendingEdit = true;
-    });
-    await act(async () => {
-      await applyIncomingDraftDocument(newer);
-    });
-
-    // The accepted host revision is visible in the row during the pending
-    // window, while the editor still owns the local provisional words.
-    const whilePending = readComposerDraftSnapshot(address);
-    expect(whilePending.hostRevision).toBe(2);
-    expect(whilePending.content).toEqual(doc("newer host head"));
-    expect(fixture.handle.getJSON()).toEqual(doc("local words"));
-
-    // This is ChatComposer's confirmation write (chat-composer.tsx): on a
-    // writable verdict it promotes the editor document into the ordinary
-    // draft store. The live control above establishes the normal rule: a
-    // dirty local document wins over this newer same-owner refresh.
-    act(() => {
-      useComposerDraftStore
-        .getState()
-        .setSnapshot(address, fixture.handle.getJSON(), { from: 12, to: 12 });
-      recordComposerAuthoredEdit(address);
-    });
-
-    const confirmed = readComposerDraftSnapshot(address);
-    expect(confirmed.hostRevision).toBe(2);
-    expect(confirmed.content).toEqual(doc("local words"));
     expect(fixture.handle.getJSON()).toEqual(doc("local words"));
   });
 });

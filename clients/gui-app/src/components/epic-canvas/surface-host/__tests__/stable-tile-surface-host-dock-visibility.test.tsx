@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
@@ -8,11 +8,6 @@ import {
 import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture";
-import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
-import {
-  SelectedRestoredChatDraftContext,
-  type BoundRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -20,21 +15,6 @@ import {
   pane,
   TEST_HOST_ID,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
-
-// The dock's composer reports whether the pane it sits in reads as shown, as a
-// message box deciding whether to take a drop would.
-vi.mock("@/components/chat/composer/chat-composer", async () => {
-  const { usePaneVisible } =
-    await import("@/components/epic-tabs/pane-visibility-context");
-  return {
-    ChatComposer: () => (
-      <div
-        data-testid="dock-composer"
-        data-pane-visible={String(usePaneVisible())}
-      />
-    ),
-  };
-});
 
 const CHAT_ID = "chat-1";
 const VIEW_TAB_ID = "tab-1";
@@ -83,18 +63,6 @@ afterEach(() => {
   resetTileSurfaceGeometryCoordinatorForTesting();
 });
 
-/** A restore whose editor the window may edit until `mayEdit` is turned off. */
-function pendingRestore(state: { mayEdit: boolean }): BoundRestoredChatDraft {
-  return {
-    tile: TILE,
-    hostId: TEST_HOST_ID,
-    canRetain: () => true,
-    mayConfirm: () => false,
-    mayEdit: () => state.mayEdit,
-  };
-}
-
-/** Publishes the chat's slot as in front (`presented`) or behind another tab. */
 function publish(presented: boolean): void {
   act(() => {
     publishTileSurfaceEnvironment(
@@ -105,56 +73,33 @@ function publish(presented: boolean): void {
   });
 }
 
-function mountHost(
-  binding: BoundRestoredChatDraft,
-  paneVisible: boolean,
-): void {
+function mountHost(): void {
   render(
-    <PaneVisibilityContext value={paneVisible}>
-      <WindowsBridgeContext
-        value={{
-          bridge: null,
-          hasHydrated: true,
-          restoredChat: { tile: TILE, localHostId: TEST_HOST_ID },
-        }}
-      >
-        <SelectedRestoredChatDraftContext value={binding}>
-          <StableTileSurfaceHost renderRecordBody={() => null} />
-        </SelectedRestoredChatDraftContext>
-      </WindowsBridgeContext>
-    </PaneVisibilityContext>,
+    <WindowsBridgeContext
+      value={{
+        bridge: null,
+        hasHydrated: true,
+        restoredChat: { tile: TILE, localHostId: TEST_HOST_ID },
+      }}
+    >
+      <StableTileSurfaceHost
+        renderRecordBody={() => <textarea aria-label="Chat editor" />}
+      />
+    </WindowsBridgeContext>,
   );
 }
 
-function dockReadsShown(): string | undefined {
-  return screen.getByTestId("dock-composer").dataset.paneVisible;
-}
-
-it("reads a restored chat's dock as shown while its tab is in front", () => {
-  const edit = { mayEdit: true };
-  publish(true);
-  mountHost(pendingRestore(edit), true);
-  expect(dockReadsShown()).toBe("true");
-});
-
-it("reads the dock as hidden once another tab is in front, though it keeps its editor", () => {
-  const edit = { mayEdit: true };
-  publish(true);
-  mountHost(pendingRestore(edit), true);
-  const editor = screen.getByTestId("dock-composer");
-
-  // The person switches to another chat: this one is no longer presented and
-  // no longer the window's editable restore, and nothing live replaces it.
-  edit.mayEdit = false;
+it("the saved focused tab alone cannot show a chat before its slot presents it", () => {
   publish(false);
-
-  expect(screen.getByTestId("dock-composer")).toBe(editor);
-  expect(dockReadsShown()).toBe("false");
-});
-
-it("reads the dock as hidden in a pane that is not on screen, even while presented", () => {
-  const edit = { mayEdit: true };
+  mountHost();
+  const record = screen.getByTestId("stable-tile-surface-record-chat-1");
+  expect(record.getAttribute("aria-hidden")).toBe("true");
+  expect(screen.queryByRole("textbox")).toBeNull();
   publish(true);
-  mountHost(pendingRestore(edit), false);
-  expect(dockReadsShown()).toBe("false");
+  expect(record.getAttribute("aria-hidden")).toBe("false");
+  const editor = screen.getByRole("textbox");
+  publish(false);
+  expect(record.getAttribute("aria-hidden")).toBe("true");
+  publish(true);
+  expect(screen.getByRole("textbox")).toBe(editor);
 });

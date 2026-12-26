@@ -1,9 +1,5 @@
 import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
-import {
-  SelectedRestoredChatDraftContext,
-  type BoundRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
 import { DndContext } from "@dnd-kit/core";
@@ -422,6 +418,16 @@ const heldCreate = ackHeld
 let requestCounter = 0;
 const handlers: MockHandlerMap<HostRpcRegistry> = {
   ...sendableCodexHandlers,
+  // The accepted chat checks for inherited folders after its own empty
+  // binding arrives. This task has none and the host is reachable.
+  ...(noFolder
+    ? {
+        "worktree.listBindingsForEpic": () => ({
+          rows: [],
+          folderlessCwd: null,
+        }),
+      }
+    : {}),
   ...(pendingMode
     ? {
         "drafts.putBlob": async () => {
@@ -548,11 +554,9 @@ export function OwnershipAnswer(props: {
   return prepared ? <>{props.children}</> : null;
 }
 
-// Remount the tab host with the selected task as the window's startup draft.
+// Remount the tab host with the selected task as the window's startup chat.
 // The live sessions and the tab store survive, as they do on a warm return.
-const useRestore = create<{ readonly draft: BoundRestoredChatDraft | null }>(
-  () => ({ draft: null }),
-);
+const useRestore = create<{ readonly id: string | null }>(() => ({ id: null }));
 
 interface NewDraftShortcutApi {
   readonly restoreFocusedTask: () => void;
@@ -586,16 +590,7 @@ window.__newDraftShortcut = {
   restoreFocusedTask: () => {
     const tile = focusedChatTile();
     if (tile === null) throw new Error("A focused chat is required");
-    useRestore.setState({
-      draft: {
-        tile,
-        hostId: localHost.hostId,
-        canRetain: () => true,
-        mayConfirm: () => true,
-        mayEdit: () =>
-          focusedChatTile()?.tileInstanceId === tile.tileInstanceId,
-      },
-    });
+    useRestore.setState({ id: tile.tileInstanceId });
   },
   activeSurface: () => {
     const surface = document.querySelector(
@@ -761,7 +756,7 @@ function ReadLayoutOnSwitch() {
 
 /** The app column's content viewport, inside the shell's focus coordinator. */
 export function AppSurface(): ReactElement {
-  const restored = useRestore((state) => state.draft);
+  const restored = useRestore((state) => state.id);
   return (
     <PrimaryFocusCoordinatorProvider>
       <div className="flex h-safe-dvh flex-col">
@@ -771,10 +766,8 @@ export function AppSurface(): ReactElement {
               <SideTabStrip edge="left" ownsTitleBar={false} />
             ) : null}
             <TopLevelSurfaceActivationProvider>
-              <SelectedRestoredChatDraftContext value={restored}>
-                <TopLevelTabHost key={restored?.tile.tileInstanceId} />
-                {restored !== null && <ReadLayoutOnSwitch />}
-              </SelectedRestoredChatDraftContext>
+              <TopLevelTabHost key={restored} />
+              {restored !== null && <ReadLayoutOnSwitch />}
             </TopLevelSurfaceActivationProvider>
           </DndContext>
           <LandingTerminalHost />

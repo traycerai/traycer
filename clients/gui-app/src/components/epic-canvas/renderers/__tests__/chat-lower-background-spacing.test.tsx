@@ -135,12 +135,8 @@ import {
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
-import {
-  RestoredChatComposerOwner,
-  RestoredChatComposerSnapshot,
-} from "@/components/chat/composer/restored-chat-composer";
+import { OpeningChatComposerOwner } from "@/components/chat/composer/opening-chat-composer";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { SAMPLE_QUEUE } from "@/components/sample-workspace/sample-workspace-scene";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
@@ -520,7 +516,7 @@ describe("composer top-corner join under the dock frame", () => {
     expect(composerShellClasses()).not.toContain("rounded-t-none");
   });
 
-  it("squares the restored-draft composer shell top corners when the dock frame holds a queued message", () => {
+  it("squares the new task composer shell top corners when the dock frame holds a queued message", () => {
     const base = surfacesProps();
     const tile = {
       epicId: EPIC_ID,
@@ -528,26 +524,23 @@ describe("composer top-corner join under the dock frame", () => {
       viewTabId: TAB_ID,
       tileInstanceId: "tile-1",
     };
-    const binding: BoundRestoredChatDraft = {
+    const binding = {
       tile,
       hostId: HOST_ID,
-      canRetain: () => true,
-      mayConfirm: () => true,
-      mayEdit: () => true,
     };
 
     renderInChatTile(
-      <RestoredChatComposerOwner
-        binding={binding}
-        showPending
-        liveRouteMatches
-        livePresented
-        maySettle
+      <OpeningChatComposerOwner
+        tile={binding.tile}
+        hostId={binding.hostId}
+        preLive={null}
+        topJoin={null}
+        routeMatches
+        presented
         liveReadOnly={false}
         composing={false}
       >
         <ComposerStartupTileContext value={tile}>
-          <RestoredChatComposerSnapshot tile={tile} verdict="writable" />
           <ChatLowerInteractionSurfaces
             {...base}
             queue={{
@@ -556,7 +549,7 @@ describe("composer top-corner join under the dock frame", () => {
             }}
           />
         </ComposerStartupTileContext>
-      </RestoredChatComposerOwner>,
+      </OpeningChatComposerOwner>,
     );
 
     expect(composerShellClasses()).toContain("rounded-t-none");

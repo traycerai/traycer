@@ -3,11 +3,13 @@ import type { StartupChatTile } from "@/lib/composer/startup-keys";
 
 /**
  * Text typed while the window was starting, offered to the editor beneath
- * once it is ready (`lib/composer/startup-keys.ts`). `take` answers at most
- * once with text; `null` means there is nothing for this editor.
+ * once it is ready. Each chunk goes to this editor once, including words
+ * typed while its containing list finishes layout.
  */
 export interface ComposerStartupText {
-  readonly take: () => string | null;
+  readonly blocked?: boolean;
+  readonly observe?: () => (() => void) | undefined;
+  readonly take: (preparing: boolean) => string | null;
 }
 
 export const ComposerStartupTextContext =

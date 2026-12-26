@@ -17,18 +17,6 @@ import {
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 import type { ChipSummary } from "./support/task-drag-probe.ts";
 
-// A chat restored at startup whose saved conversation has not arrived keeps
-// its message box mounted in the stable surface host's dock. Switching to
-// another chat hides it, and a drop aimed at the box on screen must not reach
-// it: Build runner's tab lands in Release helper's box, and Release helper's
-// own tab and own Bots row land nowhere, in no editor and no saved draft.
-// After the drops, bringing Build runner back to the front shows its editor
-// as it was.
-//
-// The fixture is the real `StableTileSurfaceHost`, `TileSurfaceSlot` and
-// `RestoredChatComposerOwner` with the real `ChatComposer` in the dock, a
-// restore that stays pending, the real task column and the real
-// `RootDndProvider`. Every press and move is real input by coordinates.
 //
 // Pictures: attached to the test; TASK_DRAG_SHOTS_DIR=<dir> also writes them
 // into <dir>.
@@ -116,7 +104,7 @@ test.beforeEach(async () => {
     await page.getByTestId("epic-rail-bots").click();
   }
   await expect(botRow(page, OTHER_BOT_ID)).toBeVisible();
-  // Build runner, restored and pending, is in front with its own editor.
+  // Build runner, restored, is in front with its own editor.
   await expect(record(page, RUNNER_TILE_ID).getByRole("textbox")).toBeVisible();
   // The person switches to Release helper: Build runner's restored editor
   // stays mounted behind it, still pending.
@@ -209,7 +197,7 @@ test("Build runner's tab onto the visible box lands in Release helper's editor o
     from: tab(page, "runner"),
     over: async () => {
       await expect(page.getByText("Drop to attach")).toBeVisible();
-      await picture(page, testInfo, "restored-pending-tab-over-box");
+      await picture(page, testInfo, "restored-tab-over-box");
     },
   });
   await nextFrames(page, 4);
@@ -221,32 +209,24 @@ test("Build runner's tab onto the visible box lands in Release helper's editor o
     .toMatchObject([{ contextType: "chat", key: OTHER_BOT_ID }]);
   expect(await editorText(page, RUNNER_TILE_ID)).toBe("");
   expect(await draftOf(page, OTHER_BOT_ID)).toEqual([]);
-  await expectRunnerEditorUntouched(
-    page,
-    testInfo,
-    "restored-pending-tab-dropped",
-  );
+  await expectRunnerEditorUntouched(page, testInfo, "restored-tab-dropped");
 });
 
-test("Release helper's own tab on its box lands nowhere, not in the pending editor", async () => {
+test("Release helper's own tab on its box lands nowhere, not in the hidden editor", async () => {
   const testInfo = test.info();
   const page = getPage();
   await dragTo(page, {
     from: tab(page, "release"),
     over: async () => {
       await expect(page.getByText("Drop to attach")).toHaveCount(0);
-      await picture(page, testInfo, "restored-pending-own-tab-over-box");
+      await picture(page, testInfo, "restored-own-tab-over-box");
     },
   });
   await expectNothingAnywhere(page);
-  await expectRunnerEditorUntouched(
-    page,
-    testInfo,
-    "restored-pending-own-tab-dropped",
-  );
+  await expectRunnerEditorUntouched(page, testInfo, "restored-own-tab-dropped");
 });
 
-test("Release helper's own Bots row on its box lands nowhere, not in the pending editor", async () => {
+test("Release helper's own Bots row on its box lands nowhere, not in the hidden editor", async () => {
   const testInfo = test.info();
   const page = getPage();
   await dragTo(page, {
@@ -256,9 +236,5 @@ test("Release helper's own Bots row on its box lands nowhere, not in the pending
     },
   });
   await expectNothingAnywhere(page);
-  await expectRunnerEditorUntouched(
-    page,
-    testInfo,
-    "restored-pending-own-row-dropped",
-  );
+  await expectRunnerEditorUntouched(page, testInfo, "restored-own-row-dropped");
 });

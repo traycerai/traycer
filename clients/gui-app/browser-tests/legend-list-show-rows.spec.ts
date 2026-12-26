@@ -15,7 +15,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // rest a little short until a few frames have painted.
 
 /** What a press at the middle of the list would have landed on in one frame. */
-type Landing = "row" | "list" | "scroller" | "outside";
+type Landing = "row" | "list" | "scroller" | "outside" | "chat-cover";
 
 interface Opening {
   /** One entry for each frame in which the rows were built and unseen. */
@@ -105,6 +105,12 @@ function followRows({
   const landing = (list: Element): Landing => {
     const { left, top, width, height } = list.getBoundingClientRect();
     const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+    if (
+      hit?.matches('[data-testid="chat-tile-preparing"]') &&
+      list.closest('[data-testid="chat-tile"][inert]')
+    ) {
+      return "chat-cover";
+    }
     if (hit === null || !list.contains(hit)) return "outside";
     if (hit === list) return "scroller";
     return hit.closest("[data-row-key]") === null ? "list" : "row";
@@ -136,13 +142,15 @@ async function showRows(page: Page, press: boolean): Promise<void> {
   await rowsShown(page);
 }
 
-/** Every press on unseen rows landed inside the list and on none of its rows.
- *  Not on the scroller itself either: the chat takes a press on it for one on
- *  the scrollbar. */
-async function expectNoRowPressed(page: Page): Promise<void> {
+/** The list catches presses unless the chat is still behind its loading
+ *  cover. The scroller itself would count as a scrollbar press. */
+async function expectNoRowPressed(
+  page: Page,
+  target: "list" | "chat-cover",
+): Promise<void> {
   const unseen = await page.evaluate(() => window.__opening?.unseen ?? []);
   expect(unseen.length).toBeGreaterThan(0);
-  expect(unseen.filter((landing) => landing !== "list")).toEqual([]);
+  expect(unseen.filter((landing) => landing !== target)).toEqual([]);
 }
 
 const traceEventSchema = z.object({
@@ -206,7 +214,7 @@ for (const way of WAYS) {
     }) => {
       await openPage(page, way);
       await showRows(page, true);
-      await expectNoRowPressed(page);
+      await expectNoRowPressed(page, "list");
     });
 
     test("a pointer that rests on the list is over a row once the rows are shown", async ({
@@ -238,12 +246,16 @@ test("a press reaches no unseen row of a chat that opens", async ({ page }) => {
   );
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
   await page.evaluate(() => window.__eyeProbe?.chooseView(true));
-  await expect(page.getByTestId("chat-tile")).toBeVisible();
+  // Leave the pointer still as the loading cover gives way to the rows.
+  await page.getByTestId("chat-tile").hover();
   await page.evaluate(followRows, {
     listId: "chat-messages-scroll",
     press: true,
   });
   await page.evaluate(() => window.__eyeProbe?.answer());
   await rowsShown(page);
-  await expectNoRowPressed(page);
+  await expectNoRowPressed(page, "chat-cover");
+  await expect(page.getByTestId("chat-tile-preparing")).toHaveCount(0);
+  const list = page.getByTestId("chat-messages-scroll");
+  await expect(list.locator("[data-row-key]:hover")).toHaveCount(1);
 });

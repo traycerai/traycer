@@ -15,7 +15,7 @@ import {
   composerText,
   draftStore,
   keyEvent,
-  restoredPlacementUi,
+  keys,
   savedDraft,
   savedText,
   seen,
@@ -36,16 +36,11 @@ import {
 installChatTileStartupHandoffHooks();
 
 describe("text typed before the chat's host answers", () => {
-  it("admits the pending document as the later ordinary edit after another window edits the same chat", async () => {
+  it("keeps the newer draft from another window and adds the prefix once", async () => {
     const user = userEvent.setup();
-    const view = render(restoredPlacementUi("pending", false, null));
-    const editor = await screen.findByRole("textbox");
-
-    await user.click(editor);
-    await user.keyboard("local until confirmed");
-    expect(editor.textContent).toContain("local until confirmed");
+    const view = render(tileUi(TILE, false, undefined));
+    await user.keyboard(" local");
     expect(savedDraft()).toBeUndefined();
-
     bindComposerDraftHost(address, answers.tabHostId);
     expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
     expect(answers.authoredEdits).toEqual([]);
@@ -65,29 +60,12 @@ describe("text typed before the chat's host answers", () => {
       );
     });
     expect(savedText()).toContain("other window");
-    expect(editor.textContent).toContain("local until confirmed");
-
-    view.rerender(restoredPlacementUi("writable", true, null));
-    expect(await screen.findByRole("textbox")).toBe(editor);
-    expect(savedText()).toContain("local until confirmed");
-    expect(editor.textContent).toContain("local until confirmed");
+    view.rerender(tileUi(TILE, true, undefined));
+    expect((await screen.findByRole("textbox")).textContent).toBe(
+      "other window local",
+    );
+    expect(savedText()).toContain("other window local");
     expect(answers.authoredEdits).toEqual([address]);
-  });
-
-  it("admits the draft when the writable chat temporarily replaces its editor", async () => {
-    const user = userEvent.setup();
-    const view = render(restoredPlacementUi("pending", false, null));
-    const editor = await screen.findByRole("textbox");
-    await user.click(editor);
-    await user.keyboard("draft before interview");
-    expect(savedDraft()).toBeUndefined();
-
-    view.rerender(restoredPlacementUi("writable", false, null));
-
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(savedText()).toContain("draft before interview");
-    expect(answers.authoredEdits).toEqual([address]);
-    expect(answers.submitDraft).not.toHaveBeenCalled();
   });
 
   it("keeps the restored editor beside async requests and yields to a legacy interview", async () => {
@@ -102,17 +80,10 @@ describe("text typed before the chat's host answers", () => {
       },
       null,
     );
-    const view = render(restoredPlacementUi("pending", true, null));
-
-    const editor = await screen.findByRole("textbox");
-    expect(editor.textContent).toContain("saved");
-    expect(answers.submit?.sendDisabled).toBe(true);
-    await user.click(editor);
+    const view = render(tileUi(TILE, false, undefined));
+    expect(screen.queryByRole("textbox")).toBeNull();
     await user.keyboard(" + unsent");
-    expect(editor.textContent).toContain("saved + unsent");
     expect(savedText()).not.toContain("unsent");
-    expect(answers.submit?.sendDisabled).toBe(true);
-
     answers.openRequests = [
       inputRequest(
         "question",
@@ -129,14 +100,15 @@ describe("text typed before the chat's host answers", () => {
         payload: { name: "API_TOKEN" },
       },
     ];
-    view.rerender(restoredPlacementUi("writable", true, null));
-    expect(await screen.findByRole("textbox")).toBe(editor);
+    view.rerender(tileUi(TILE, true, undefined));
+    expect((await screen.findByRole("textbox")).textContent).toBe(
+      "saved + unsent",
+    );
     // The requests are read where they are answered: their count is told to
     // a screen reader, and the dock's line shows their chip.
     expect(
       screen.getAllByRole("status").map((node) => node.textContent),
     ).toContain("3 need you");
-    expect(editor.textContent).toContain("saved + unsent");
     expect(answers.submit?.sendDisabled).toBe(false);
 
     const pendingInterview: PendingInterviewView = {
@@ -153,7 +125,7 @@ describe("text typed before the chat's host answers", () => {
       ],
       assistantMessageId: null,
     };
-    view.rerender(restoredPlacementUi("writable", true, pendingInterview));
+    view.rerender(tileUi(TILE, true, { pendingInterview }));
 
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByTestId("interview-card")).toBeTruthy();
@@ -170,20 +142,16 @@ describe("text typed before the chat's host answers", () => {
     try {
       await openDesktopPreferences(main.bridge);
       const user = userEvent.setup();
-      const view = render(restoredPlacementUi("pending", false, null));
-      const editor = await screen.findByRole("textbox");
-
-      await user.click(editor);
+      const view = render(tileUi(TILE, false, undefined));
+      expect(screen.queryByRole("textbox")).toBeNull();
       await user.keyboard("unsent text");
-      expect(editor.textContent).toContain("unsent text");
-
       await act(async () => {
         await main.openWindow("window-2").clear({ requestId: "clear" });
       });
-      await waitFor(() => expect(editor.textContent).toBe(""));
+      expect(keys.takeStartupKeys(TILE, "user-1", undefined)).toBeNull();
 
-      view.rerender(restoredPlacementUi("writable", true, null));
-      expect(await screen.findByRole("textbox")).toBe(editor);
+      view.rerender(tileUi(TILE, true, undefined));
+      await screen.findByRole("textbox");
       expect(composerText()).toBe("");
       expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
       expect(answers.authoredEdits).toEqual([]);

@@ -152,7 +152,8 @@ export function deriveHarnessModelPickerPresentation(
     context: maxModeContext,
   });
   const isLoading =
-    harnessesPending || (selectedHarnessAvailable && modelsPending);
+    heldModelName.length === 0 &&
+    (harnessesPending || (selectedHarnessAvailable && modelsPending));
   const { profileLabel, profileAccentDot } = pickerProfilePresentation(input);
 
   return {

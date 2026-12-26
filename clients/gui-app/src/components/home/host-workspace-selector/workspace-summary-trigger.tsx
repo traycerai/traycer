@@ -23,6 +23,24 @@ import { WorkspaceBranchLabel } from "./workspace-branch-label";
 const NOOP = (): void => undefined;
 const NOOP_ADD = (): Promise<boolean> => Promise.resolve(false);
 
+function folderSummary(
+  items: ReadonlyArray<WorkspaceRunItem>,
+  bindingResolved: boolean,
+  inheritedFolder: string | null | undefined,
+) {
+  // Resolve by the marked `isPrimary` row, not array order: the host
+  // normalizes binding flags without reordering entries, so the collapsed
+  // chip must agree with the primary pin/row rather than always reading
+  // position 0.
+  const primary =
+    items.length === 0
+      ? null
+      : (items.find((item) => item.isPrimary) ?? items[0]);
+  const busy =
+    primary?.metadataPending ?? (!bindingResolved || inheritedFolder === "");
+  return { primary, busy };
+}
+
 /**
  * In-epic collapsed summary: `📁 folder · branch (+N)` from `items[0]`, the mode
  * glyph, and a missing indicator. Interactive (opens the folder-rows popover)
@@ -35,6 +53,7 @@ export function WorkspaceSummaryTrigger(
     readonly readOnly: boolean;
     /** Why the folders are read-only, shown above the inspect-only list. */
     readonly readOnlyNote?: string;
+    readonly inheritedFolder?: string | null | undefined;
     readonly bindingResolved: boolean;
     readonly draftPending?: boolean;
     readonly ref?: Ref<HTMLButtonElement>;
@@ -45,19 +64,17 @@ export function WorkspaceSummaryTrigger(
     readOnly,
     readOnlyNote,
     bindingResolved,
+    inheritedFolder,
     draftPending,
     className,
     ref,
     ...rest
   } = props;
-  // Resolve by the marked `isPrimary` row, not array order: the host
-  // normalizes binding flags without reordering entries, so the collapsed
-  // chip must agree with the primary pin/row rather than always reading
-  // position 0.
-  const primary =
-    items.length === 0
-      ? null
-      : (items.find((item) => item.isPrimary) ?? items[0]);
+  const { primary, busy } = folderSummary(
+    items,
+    bindingResolved,
+    inheritedFolder,
+  );
   const extraCount = Math.max(0, items.length - 1);
   const anyMissing = items.some((item) => item.missing);
   const [readOnlyPopoverOpen, setReadOnlyPopoverOpen] = useState(false);
@@ -68,6 +85,7 @@ export function WorkspaceSummaryTrigger(
       type="button"
       ref={ref}
       data-testid="workspace-summary-trigger"
+      aria-busy={busy}
       aria-disabled={readOnly && items.length === 0 ? true : undefined}
       className={cn(
         "inline-flex min-w-0 max-w-full items-center gap-2 rounded-md px-1.5 py-1 text-ui-sm text-muted-foreground opacity-70 transition-[background-color,opacity] hover:bg-accent/50 hover:opacity-100 focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:opacity-60",
@@ -79,7 +97,10 @@ export function WorkspaceSummaryTrigger(
       {...rest}
     >
       {primary === null ? (
-        <SummaryEmptyState bindingResolved={bindingResolved} />
+        <SummaryEmptyState
+          inherited={inheritedFolder}
+          bindingResolved={bindingResolved}
+        />
       ) : (
         <>
           {anyMissing ? (
@@ -209,8 +230,13 @@ function ReadOnlyNote(props: { readonly note: string | undefined }) {
   );
 }
 
-function SummaryEmptyState(props: { readonly bindingResolved: boolean }) {
-  if (props.bindingResolved) {
+function SummaryEmptyState(props: {
+  readonly inherited: string | null | undefined;
+  readonly bindingResolved: boolean;
+}) {
+  if (props.inherited)
+    return <span className="truncate">{props.inherited}</span>;
+  if (props.bindingResolved && props.inherited !== "") {
     return <span className="text-current/70">No folder attached</span>;
   }
   return (

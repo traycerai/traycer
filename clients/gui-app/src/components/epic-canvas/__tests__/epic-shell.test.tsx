@@ -25,7 +25,6 @@ import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
-import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { resetTileSurfaceEnvironmentRegistryForTesting } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
@@ -152,7 +151,7 @@ vi.mock("@/components/epic-canvas/panels/epic-connection-toasts", () => ({
 }));
 
 // The live canvas is a stub that still publishes each seeded tile's real
-// slot; `RestoredCanvasGeometry` (the pre-handle canvas) stays real.
+// slot. The loading canvas stays real.
 vi.mock(
   "@/components/epic-canvas/canvas/tile-canvas",
   async (importOriginal) => ({
@@ -927,18 +926,16 @@ describe("<EpicShell />", () => {
             <EpicSessionPresentationContext.Provider
               value={{ ...presentation, desktopOwnershipClaimed: true }}
             >
-              <SelectedRestoredChatDraftContext value={RESTORED}>
-                <StableTileSurfaceHost
-                  renderRecordBody={() => <div data-testid="live-body" />}
-                />
-                {withSession ? (
-                  <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-                    {shell}
-                  </TestEpicSessionTab>
-                ) : (
-                  shell
-                )}
-              </SelectedRestoredChatDraftContext>
+              <StableTileSurfaceHost
+                renderRecordBody={() => <div data-testid="live-body" />}
+              />
+              {withSession ? (
+                <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+                  {shell}
+                </TestEpicSessionTab>
+              ) : (
+                shell
+              )}
             </EpicSessionPresentationContext.Provider>
           </TooltipProvider>
         </QueryClientProvider>
@@ -950,7 +947,7 @@ describe("<EpicShell />", () => {
       { kind: "failed" as const, targetHostId: null, card: true },
       { kind: "failed" as const, targetHostId: "host-b", card: true },
     ])(
-      "keeps one dock and editor from the saved geometry through the live handle ($kind, target $targetHostId)",
+      "waits for the session before placing the restored chat ($kind, target $targetHostId)",
       async ({ kind, targetHostId, card }) => {
         const queryClient = new QueryClient();
         const presentation = buildPresentation({
@@ -960,27 +957,15 @@ describe("<EpicShell />", () => {
         });
         const view = render(renderRestored(presentation, queryClient, false));
 
-        const editor = await screen.findByLabelText("Restored draft");
-        const dock = editor.closest("[data-restored-chat-composer]");
-        expect(
-          screen
-            .getByTestId("stable-tile-surface-record-restored-tile")
-            .contains(dock),
-        ).toBe(true);
-        expect(screen.getByTestId("tile-canvas-loading")).toBeTruthy();
+        expect(screen.queryByLabelText("Restored draft")).toBeNull();
         expect(screen.queryByTestId("live-body")).toBeNull();
         expect(screen.queryByTestId("epic-repoint-failure") !== null).toBe(
           card,
         );
-        const parent = editor.parentElement;
 
         view.rerender(renderRestored(presentation, queryClient, true));
 
         expect(await screen.findByTestId("live-body")).toBeTruthy();
-        expect(screen.getByLabelText("Restored draft")).toBe(editor);
-        expect(editor.parentElement).toBe(parent);
-        expect(editor.closest("[data-restored-chat-composer]")).toBe(dock);
-        expect(editor.isConnected).toBe(true);
 
         queryClient.clear();
       },

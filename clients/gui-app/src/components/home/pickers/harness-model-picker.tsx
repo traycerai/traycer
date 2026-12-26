@@ -1,3 +1,4 @@
+import { useSavedModelName } from "@/components/chat/chat-model-label";
 import { useStore } from "zustand";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
@@ -935,8 +936,16 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   });
   const selectedModels = selected.models;
   const modelsPending = selected.pending;
+  const savedModelName = useSavedModelName({
+    edited: useStore(store, (s) => s.pendingSettingsEmit),
+    selection,
+    raw: useStore(store, (s) => s.values.selection),
+    target: targetHostId,
+    catalog: selectedModelsQuery.data,
+    placeholder: selectedModelsQuery.isPlaceholderData,
+  });
   const heldModelName = useStore(store, (s) =>
-    s.sandboxRunTarget === null ? "" : chipModelName(s),
+    s.sandboxRunTarget === null ? savedModelName : chipModelName(s),
   );
   const harnessesPending = harnessesQueryPending(
     readsTarget,

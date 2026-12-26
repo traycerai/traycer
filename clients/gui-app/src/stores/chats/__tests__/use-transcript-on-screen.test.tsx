@@ -295,6 +295,37 @@ describe("useTranscriptOnScreen", () => {
     },
   );
 
+  it.each(["focused", "detailed"] as const)(
+    "holds a narrow restored %s chat until the saved row has its body",
+    (wanted) => {
+      const chat = chatOf(60, () => false);
+      const { session, handle } = createHarness(wanted, true);
+      const opening: ViewOpening = {
+        ...AT_ROW_5,
+        savedPlace: {
+          mode: "free-scrolling",
+          anchorMessageId: "u-10",
+          anchorIndex: 10,
+          offset: 0,
+        },
+      };
+      const { result } = renderHook(() =>
+        useTranscriptOnScreen(handle, wanted, null, {
+          opening,
+          newestFirst: true,
+          waitForFirstPage: true,
+        }),
+      );
+      const stream = streamAt(session, 0);
+      act(() => deliver(stream, wanted, chat, 30));
+      expect(result.current.loaded).toBe(false);
+      expect(stream.ranges.at(-1)).toMatchObject({ fromOrdinal: 10 });
+      act(() => answerLastAsk(stream, chat));
+      expect(result.current.loaded).toBe(true);
+      handle.dispose();
+    },
+  );
+
   it("draws a chat that opens in Detailed at a saved place with its snapshot", () => {
     const harness = createHarness("detailed", true);
     const { handle } = harness;

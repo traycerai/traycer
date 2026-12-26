@@ -1,5 +1,5 @@
 import {
-  createContext,
+  useLayoutEffect,
   useCallback,
   useEffect,
   useMemo,
@@ -7,7 +7,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useRouterState } from "@tanstack/react-router";
-import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
@@ -30,61 +29,24 @@ import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
 import {
   composerDraftRowIsForeign,
   readComposerDraftSnapshot,
-  type DraftSelection,
 } from "@/stores/composer/composer-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
-import type { StartupChatTile } from "@/lib/composer/startup-keys";
+import type { StartupChatTile } from "./startup-keys";
+import { protectOwnedStartupText } from "./protect-owned-startup-text";
 
-export interface RestoredChatDraft {
-  readonly mayEdit: () => boolean;
-  /**
-   * Whether text typed before the chat answered may still be stored as its
-   * draft once the waiting ends without an answer: the records it would go to
-   * are those of the account the box opened under.
-   */
-  readonly mayKeep?: () => boolean;
-  /**
-   * Whether the chat is still to come and in front, so that its own box may
-   * yet take what is typed once this one is gone.
-   */
-  readonly awaitsChat?: () => boolean;
-  readonly onConfirmation?: (confirm: () => void) => () => void;
-  /**
-   * A draft whose chat is not there to take it yet, with what the box needs
-   * meanwhile: a new task's message box before its create is answered.
-   */
-  readonly unsent?: UnsentChatDraft;
-}
-
-/** What an unsent chat's box shows and keeps before the chat exists. */
-export interface UnsentChatDraft {
-  /** The document the box starts from when it mounts meanwhile. */
-  readonly start: JsonContent | null;
-  /** Where the caret was in `start`. */
-  readonly startSelection: DraftSelection | null;
-  /** Keeps each edit's document, the box's only copy outside the editor. */
-  readonly hold: (content: JsonContent) => void;
-  /** Keeps where the caret is in the document `hold` kept. */
-  readonly holdSelection: (selection: DraftSelection) => void;
-  /** What the empty box says, or `null` for the chat's own words. */
-  readonly placeholder: string | null;
-  /** The box draws Send alone, without the pickers that wait for a chat. */
-  readonly sendOnly: boolean;
-}
-
-export interface BoundRestoredChatDraft extends RestoredChatDraft {
+export interface StartupDraftOwner {
   readonly tile: StartupChatTile;
   readonly hostId: string;
+  readonly userId: string;
+  readonly mayEdit: () => boolean;
   readonly canRetain: () => boolean;
   readonly mayConfirm: () => boolean;
+  readonly maySaveOnRemoval: () => boolean;
 }
-
-export const SelectedRestoredChatDraftContext =
-  createContext<BoundRestoredChatDraft | null>(null);
 
 function provesDraftOwner(
   tile: EpicCanvasTileRef | undefined,
@@ -107,16 +69,12 @@ function ownsDraftRow(restored: RestoredWindowChat): boolean {
   );
 }
 
-/**
- * The pending editor owns only the local draft of the tile acknowledged by
- * this window's restore. Its edit callback checks the live scope as well as
- * the render-time identity because a paste or an extension can finish late.
- */
-export function useRestoredChatDraft(
+/** A saved local owner can keep interrupted typing even if its host is down. */
+export function useStartupDraftOwner(
   epicId: string,
   viewTabId: string,
   tileInstanceId: string,
-): BoundRestoredChatDraft | null {
+): StartupDraftOwner | null {
   const restored = useRestoredWindowChat();
   const namedHost = useHostDirectoryEntry(restored?.localHostId ?? null);
   const localHostId = useReactiveLocalHostId();
@@ -201,8 +159,28 @@ export function useRestoredChatDraft(
       hostId: restored.localHostId,
       canRetain,
       mayConfirm,
-      mayKeep: () =>
-        accountWriteLifetimeCurrent(lifetime) && ownsDraftRow(restored),
+      userId: admittedUser,
+      maySaveOnRemoval: () => {
+        const state = useEpicCanvasStore.getState();
+        const remaining =
+          state.canvasByTabId[viewTabId]?.tilesByInstanceId[tileInstanceId];
+        if (remaining !== undefined) return mayConfirm();
+        // The tab or tile was just removed. The synchronous store subscriber
+        // still has its last proven identity through this notification.
+        const auth = useAuthStore.getState();
+        const directory = getHostBindingSnapshot()?.directory;
+        return (
+          admitsLocalPlane(auth.status) &&
+          auth.profile?.userId === admittedUser &&
+          accountWriteLifetimeCurrent(lifetime) &&
+          ownsDraftRow(restored) &&
+          matchesLocalHost(
+            restored.localHostId,
+            directory?.getLocalHostId() ?? null,
+            directory?.findById(restored.localHostId)?.kind,
+          )
+        );
+      },
       mayEdit: () =>
         canRetain() &&
         ownsDraftRow(restored) &&
@@ -262,18 +240,18 @@ function matchesRestoredView(
   );
 }
 
-function useSelectedRestoredChatDraft(): BoundRestoredChatDraft | null {
+function useSelectedStartupDraft(): StartupDraftOwner | null {
   const restore = useRestoredWindowChat();
-  return useRestoredChatDraft(
+  return useStartupDraftOwner(
     restore?.tile.epicId ?? "",
     restore?.tile.viewTabId ?? "",
     restore?.tile.tileInstanceId ?? "",
   );
 }
 
-export function useClaimedRestoredChatDraft(
-  draft: BoundRestoredChatDraft | null,
-): BoundRestoredChatDraft | null {
+export function useProtectStartupDraft(
+  draft: StartupDraftOwner | null,
+): StartupDraftOwner | null {
   const controller = getEpicSessionController();
   const epicId = draft?.tile.epicId;
   const tabId = draft?.tile.viewTabId;
@@ -294,15 +272,17 @@ export function useClaimedRestoredChatDraft(
     if (claimed || draft?.mayEdit() !== true) return;
     controller.claimRestoredTab(draft.tile.epicId, draft.tile.viewTabId);
   }, [claimed, controller, draft]);
-  return useMemo(() => {
-    if (!claimed || draft === null) return null;
-    return {
-      ...draft,
-      // A registry eviction can make a still-open tab reclaim its slot. The
-      // document stays in this window until the tab or draft owner leaves.
-      mayConfirm: () => readClaim() && draft.mayConfirm(),
-    };
+  useLayoutEffect(() => {
+    if (draft === null) return;
+    return protectOwnedStartupText(draft, () => {
+      const tile = draft.tile;
+      const removed =
+        useEpicCanvasStore.getState().canvasByTabId[tile.viewTabId]
+          ?.tilesByInstanceId[tile.tileInstanceId] === undefined;
+      return (removed ? claimed : readClaim()) && draft.maySaveOnRemoval();
+    });
   }, [claimed, draft, readClaim]);
+  return claimed ? draft : null;
 }
 
 /**
@@ -310,10 +290,10 @@ export function useClaimedRestoredChatDraft(
  * other. Takes the router rather than reading it from context, as
  * `useStartPageShown` does for the same reader.
  */
-export function useShownRestoredChatDraft(
+export function useStartupDraftProtection(
   router: AppRouter,
-): BoundRestoredChatDraft | null {
-  const draft = useSelectedRestoredChatDraft();
+): StartupDraftOwner | null {
+  const draft = useSelectedStartupDraft();
   const restoredPathname =
     draft === null
       ? null
@@ -329,7 +309,7 @@ export function useShownRestoredChatDraft(
   const onboardingDone = useOnboardingStore(
     (state) => state.completedAt !== null,
   );
-  return useClaimedRestoredChatDraft(
+  return useProtectStartupDraft(
     onboardingDone && onRestoredRoute ? draft : null,
   );
 }

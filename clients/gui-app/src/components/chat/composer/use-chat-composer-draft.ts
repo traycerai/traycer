@@ -57,7 +57,6 @@ interface UseChatComposerDraftArgs {
    */
   readonly followsStoredDraft: boolean;
   readonly awaitingRestoredChat?: boolean;
-  readonly hasPendingEdit?: (() => boolean) | undefined;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   /** Bumped by the owner when `ComposerPromptEditor` fires `onEditorReady`. */
   readonly editorReadyTick: number;
@@ -82,8 +81,7 @@ interface UseChatComposerDraftArgs {
 }
 
 export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
-  const { awaitingRestoredChat, followsStoredDraft, hasPendingEdit, hostId } =
-    args;
+  const { awaitingRestoredChat, followsStoredDraft, hostId } = args;
   // The row this box reads: none while it does not follow the stored draft.
   const storedAddress = followsStoredDraft ? args.address : undefined;
   const setSelectionInStore = useComposerDraftStore(
@@ -216,20 +214,17 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     const owner = readDraftOwnerLifetimeSnapshot();
     const ownerChanged = !sameDraftOwner(owner, appliedOwnerRef.current);
     const resetEpoch = draft?.resetEpoch ?? -1;
-    // An edit not yet in its account's row holds the box until it lands,
-    // after an account change as before one.
-    const locallyEdited = hasPendingEdit?.() === true;
     if (
       !cleared &&
-      (locallyEdited ||
-        (!ownerChanged && resetEpoch === appliedResetEpochRef.current))
+      !ownerChanged &&
+      resetEpoch === appliedResetEpochRef.current
     )
       return;
     appliedClearRef.current = clears;
     appliedResetEpochRef.current = resetEpoch;
     appliedOwnerRef.current = owner;
     showDraft(editor, draft, cleared || ownerChanged, shown);
-  }, [editorRef, address, followsStoredDraft, hasPendingEdit]);
+  }, [editorRef, address, followsStoredDraft]);
   useEffect(() => {
     applyPendingDraft();
   }, [

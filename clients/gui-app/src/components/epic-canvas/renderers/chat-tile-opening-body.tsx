@@ -16,7 +16,7 @@ import { SeededChatTimeline } from "@/components/chat/chat-timeline";
 import { CHAT_TRANSCRIPT_RAIL_ROOM_CLASS } from "@/components/chat/chat-transcript-column";
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
 import { shouldMountChatTurnMinimap } from "@/components/chat/chat-turn-minimap-logic";
-import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
+import { OpeningComposerContext } from "@/components/chat/composer/opening-chat-composer-context";
 import {
   CourierFloatingEye,
   CourierViewEyeScope,
@@ -74,7 +74,7 @@ export function OpeningChatTranscript(props: {
   readonly chat: OpeningChat;
   readonly liveDrawn: boolean;
 }): ReactNode {
-  const owner = use(RestoredComposerContext);
+  const owner = use(OpeningComposerContext);
   const opening = useChatTileOpening(props.chat, true);
   const { chatId } = props.chat;
   const waitedForSandbox = usePendingSandboxSendStore((state) =>
@@ -189,7 +189,7 @@ export function OpeningTranscript(props: {
         {top}
         <div
           data-chat-pane=""
-          className="relative flex min-h-0 flex-1 flex-col [anchor-name:--restored-chat-pane] [container-type:size]"
+          className="relative flex min-h-0 flex-1 flex-col [anchor-name:--opening-chat-pane] [container-type:size]"
         >
           <CourierSkinContext value={courierSkin}>
             <div

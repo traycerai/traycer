@@ -390,7 +390,7 @@ test("keys pressed right behind a switch land in the arriving task's message box
   // The box these keys reach is the one the record holds beside its chat, as
   // it does for a restored draft.
   await expect(
-    second.record.locator("[data-restored-chat-dock-pane]").locator(BOX),
+    second.record.locator("[data-chat-lower-surfaces-overlay]").locator(BOX),
   ).toBeFocused();
 
   await switchAndTypeAtOnce(first, "xyz");
@@ -823,7 +823,7 @@ async function restyledInChats(): Promise<readonly [number, number]> {
 }
 
 test.describe("return to the task restored at startup", () => {
-  const dock = "[data-restored-chat-dock-pane]";
+  const dock = "[data-chat-lower-surfaces-overlay]";
   test.beforeAll(async () => {
     await show(first);
     const original = await first.box.elementHandle();

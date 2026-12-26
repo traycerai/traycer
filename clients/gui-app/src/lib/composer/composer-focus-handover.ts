@@ -12,8 +12,8 @@ let handedOverChatId: string | null = null;
 export function handOverComposerFocus(boxId: string, chatId: string): void {
   const box = document.activeElement
     ?.closest("[data-composer-editor]")
-    ?.closest("[data-restored-chat-composer]");
-  if (box?.getAttribute("data-restored-chat-composer") === boxId)
+    ?.closest("[data-opening-chat-composer]");
+  if (box?.getAttribute("data-opening-chat-composer") === boxId)
     handedOverChatId = chatId;
 }
 

@@ -61,7 +61,7 @@ import {
 import {
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
-} from "@/components/chat/composer/restored-chat-composer";
+} from "@/components/chat/composer/opening-chat-composer";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { setMobileApp } from "@/lib/mobile-app";
 import {
@@ -474,7 +474,7 @@ const CHAT_BOX: OpeningComposerPreLive = {
   workspaceControls: null,
   onSubmitMessage: null,
   topSpacing: "normal",
-  restoredDraft: {
+  openingDraft: {
     mayEdit: () => true,
     unsent: {
       start: null,

@@ -1,5 +1,5 @@
 /**
- * An unsent chat's message box (`RestoredChatDraft.unsent`): a new task's box
+ * An unsent chat's message box (`OpeningChatDraft.unsent`): a new task's box
  * before its create is answered. It starts from the text it was given, hands
  * each edit to its owner instead of saving a draft, counts what is typed as a
  * message though no stored row says so, and draws the toolbar as it is. Setup:
@@ -13,7 +13,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { STUB_ANNOTATION_ELEMENT } from "@/lib/browser-view/annotation/__tests__/browser-annotation-fixtures";
-import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import {
   address,
   answers,
@@ -84,8 +84,8 @@ function storedAnnotation(): BrowserAnnotationRecord {
 function unsentDraft(
   start: JsonContent | null,
   hold: (content: JsonContent) => void,
-  onConfirmation: RestoredChatDraft["onConfirmation"],
-): RestoredChatDraft {
+  onConfirmation: OpeningChatDraft["onConfirmation"],
+): OpeningChatDraft {
   return {
     mayEdit: () => true,
     onConfirmation,
@@ -102,10 +102,9 @@ function unsentDraft(
 
 /** The new task's box before its chat draws its own, as the opening record mounts it. */
 async function openingBox(
-  restoredDraft: RestoredChatDraft | undefined,
+  openingDraft: OpeningChatDraft | undefined,
 ): Promise<ReactNode> {
-  const { OpeningChatComposerOwner } =
-    await import("../restored-chat-composer");
+  const { OpeningChatComposerOwner } = await import("../opening-chat-composer");
   const { ThemeProvider } = await import("@/providers/theme-provider");
   return (
     <QueryClientProvider client={queryClient}>
@@ -126,7 +125,7 @@ async function openingBox(
               sendDisabledNotice: "toast",
               activeTurnStatus: "running",
               stopDisabled: false,
-              restoredDraft,
+              openingDraft,
             }}
             routeMatches
             presented
@@ -174,7 +173,6 @@ async function mountConfirmable(
       };
     },
   );
-  if (draft.unsent === undefined) throw new Error("expected an unsent draft");
   const view = render(
     await openingBox({
       ...draft,
@@ -241,7 +239,6 @@ describe("an unsent chat's message box", () => {
   it("starts with the caret where the held text left it", async () => {
     const hold = vi.fn<(content: JsonContent) => void>();
     const draft = unsentDraft(doc("Fix the build"), hold, undefined);
-    if (draft.unsent === undefined) throw new Error("expected an unsent draft");
     // After "Fix": position 1 opens the paragraph, then three characters.
     render(
       await openingBox({
@@ -267,7 +264,6 @@ describe("an unsent chat's message box", () => {
         (selection: { readonly from: number; readonly to: number }) => void
       >();
     const draft = unsentDraft(null, hold, undefined);
-    if (draft.unsent === undefined) throw new Error("expected an unsent draft");
     render(
       await openingBox({
         ...draft,
@@ -381,18 +377,12 @@ describe("an unsent chat's message box", () => {
     );
   });
 
-  it("draws the real model picker, where an ordinary restored draft draws the loading one", async () => {
+  it("draws the real model picker before the new task answers", async () => {
     answers.showToolbar = true;
     answers.harnesses = [harnessRow("claude", {})];
-    const view = await mountUnsent(null, vi.fn());
+    await mountUnsent(null, vi.fn());
 
     expect(await screen.findByRole("button", { name: "sonnet" })).toBeTruthy();
-
-    view.rerender(await openingBox({ mayEdit: () => true }));
-
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "sonnet" })).toBeNull(),
-    );
   });
 });
 
@@ -426,7 +416,7 @@ describe("an unsent chat's box at the create's answer", () => {
     });
     expect(storedRow()).toBe(kept);
 
-    view.rerender(await openingBox({ mayEdit: () => true }));
+    view.rerender(await openingBox(undefined));
     await waitFor(() => {
       const shown = screen.getByRole("textbox").textContent;
       expect(shown).toContain("earlier");
@@ -455,7 +445,7 @@ describe("an unsent chat's box at the create's answer", () => {
     });
     expect(storedRow()).toBe(kept);
 
-    view.rerender(await openingBox({ mayEdit: () => true }));
+    view.rerender(await openingBox(undefined));
     await waitFor(() =>
       expect(screen.getByRole("textbox").textContent).toContain("mine"),
     );
@@ -475,7 +465,7 @@ describe("an unsent chat's box at the create's answer", () => {
       confirm();
     });
     expect(storedRow()).toBe(before);
-    view.rerender(await openingBox({ mayEdit: () => true }));
+    view.rerender(await openingBox(undefined));
 
     await waitFor(() =>
       expect(screen.getByRole("textbox").textContent).toContain("earlier"),
@@ -514,7 +504,7 @@ describe("an unsent chat's box at the create's answer", () => {
     });
     expect(storedRow()).toBe(kept);
 
-    view.rerender(await openingBox({ mayEdit: () => true }));
+    view.rerender(await openingBox(undefined));
     await waitFor(() => {
       const shown = screen.getByRole("textbox").textContent;
       expect(shown).toContain("earlier");

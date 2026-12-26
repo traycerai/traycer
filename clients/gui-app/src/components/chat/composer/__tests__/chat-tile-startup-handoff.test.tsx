@@ -1,18 +1,10 @@
-/**
- * Text typed while the window starts, before the chat's host answers: the
- * dock keeps the same editor through the live snapshot, and the toolbar says
- * nothing about a default provider until the chat confirms its own. Setup:
- * `chat-tile-startup-handoff-test-support.tsx`.
- */
 import {
   address,
   answers,
-  dockOrder,
   draftStore,
   harnessRow,
   installChatTileStartupHandoffHooks,
   providerRow,
-  restoredPlacementUi,
   savedText,
   setCommittedSettings,
   TILE,
@@ -26,7 +18,7 @@ import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundat
 installChatTileStartupHandoffHooks();
 
 describe("text typed before the chat's host answers", () => {
-  it("keeps the same editor, parent and text in the dock while the live rows and composer slot arrive", async () => {
+  it("waits for the live rows and keeps the draft followed by startup text", async () => {
     const user = userEvent.setup();
     draftStore.useComposerDraftStore.getState().setSnapshot(
       address,
@@ -38,37 +30,12 @@ describe("text typed before the chat's host answers", () => {
       },
       null,
     );
-    const view = render(restoredPlacementUi("pending", false, null));
-    const editor = await screen.findByRole("textbox");
-    const parent = editor.parentElement;
-    const dock = editor.closest("[data-restored-chat-composer]");
-    if (dock === null) throw new Error("the pending editor has no dock");
-    expect(dockOrder(dock)).toEqual(["rows:empty", "editor"]);
-
-    await user.click(editor);
-    await user.keyboard(" + unsent");
-    expect(editor.textContent).toContain("saved + unsent");
-    expect(savedText()).not.toContain("unsent");
-
-    view.rerender(restoredPlacementUi("pending", true, null));
-    expect(await screen.findByTestId("live-lower-row")).toBeTruthy();
-
-    expect(screen.getByRole("textbox")).toBe(editor);
-    expect(editor.parentElement).toBe(parent);
-    expect(editor.closest("[data-restored-chat-composer]")).toBe(dock);
-    expect(dockOrder(dock)).toEqual(["rows:live", "editor"]);
-    expect(document.activeElement).toBe(editor);
-    await user.keyboard(" and more");
-    expect(editor.textContent).toContain("saved + unsent and more");
-
-    view.rerender(restoredPlacementUi("writable", true, null));
-
-    expect(screen.getByRole("textbox")).toBe(editor);
-    expect(editor.parentElement).toBe(parent);
-    expect(editor.closest("[data-restored-chat-composer]")).toBe(dock);
-    expect(dockOrder(dock)).toEqual(["rows:live", "editor"]);
-    expect(savedText()).toContain("saved + unsent and more");
-    expect(answers.submit?.sendDisabled).toBe(false);
+    const view = render(tileUi(TILE, false, undefined));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await user.keyboard(" new");
+    view.rerender(tileUi(TILE, true, undefined));
+    expect((await screen.findByRole("textbox")).textContent).toBe("saved new");
+    expect(savedText()).toContain("saved new");
   });
 
   describe("a signed-out default provider before the chat's own settings are confirmed", () => {
@@ -111,14 +78,14 @@ describe("text typed before the chat's host answers", () => {
 
     it("says nothing about the default provider while pending, nor once the chat confirms a different one", async () => {
       signedOutCodexAndSignedInClaude();
-      const view = render(restoredPlacementUi("pending", false, null));
-      await screen.findByRole("textbox");
+      const view = render(tileUi(TILE, false, undefined));
+      expect(screen.queryByRole("textbox")).toBeNull();
 
       expect(answers.signedOutToast).not.toHaveBeenCalled();
       expect(screen.queryByTestId("provider-reauth-banner")).toBeNull();
 
       setCommittedSettings(settingsOf("claude"));
-      view.rerender(restoredPlacementUi("writable", true, null));
+      view.rerender(tileUi(TILE, true, undefined));
       await screen.findByRole("textbox");
 
       expect(answers.signedOutToast).not.toHaveBeenCalled();
@@ -127,7 +94,7 @@ describe("text typed before the chat's host answers", () => {
 
     it("control: the provider the toolbar falls back to is the signed-out one", async () => {
       signedOutCodexAndSignedInClaude();
-      render(restoredPlacementUi("pending", false, null));
+      render(tileUi(TILE, true, undefined));
       await screen.findByRole("textbox");
 
       expect(answers.submit?.toolbarStore.getState().selection.harnessId).toBe(
@@ -137,11 +104,11 @@ describe("text typed before the chat's host answers", () => {
 
     it("control: a signed-out provider the chat itself confirmed still gets the notice and banner", async () => {
       signedOutCodexAndSignedInClaude();
-      const view = render(restoredPlacementUi("pending", false, null));
-      await screen.findByRole("textbox");
+      const view = render(tileUi(TILE, false, undefined));
+      expect(screen.queryByRole("textbox")).toBeNull();
 
       setCommittedSettings(settingsOf("codex"));
-      view.rerender(restoredPlacementUi("writable", true, null));
+      view.rerender(tileUi(TILE, true, undefined));
 
       expect(await screen.findByTestId("provider-reauth-banner")).toBeTruthy();
       expect(answers.signedOutToast).toHaveBeenCalledTimes(1);

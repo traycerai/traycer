@@ -1,13 +1,11 @@
 import "fake-indexeddb/auto";
 import { cleanup, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { RestoredCanvasGeometry } from "@/components/epic-canvas/canvas/tile-canvas";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import {
   createRestoredChatWindow,
   openTasks,
   PROMPT_ANSWERS,
-  RESTORED_EPIC,
   RESTORED_HOST,
   signIn,
   type RestoredChatWindow,
@@ -35,31 +33,24 @@ afterEach(async () => {
 });
 
 function messageBox(): Element | null {
-  return document.querySelector("[data-restored-chat-composer] textarea");
+  return document.querySelector("textarea");
 }
 
 function taskArea() {
-  return (
-    <>
-      <StableTileSurfaceHost renderRecordBody={() => null} />
-      <RestoredCanvasGeometry
-        epicId={RESTORED_EPIC}
-        tabId={restored.savedTile.viewTabId}
-      />
-    </>
-  );
+  return <StableTileSurfaceHost renderRecordBody={() => null} />;
 }
 
-it("opens the restored chat's message box before any session answers", async () => {
+it("keeps the message box absent before any session answers", async () => {
   restored.start(PROMPT_ANSWERS, taskArea());
   await restored.firstLoadDone();
   signIn();
   await waitFor(() => {
-    expect(messageBox()).not.toBeNull();
+    expect(restored.boxDraft()?.tile).toEqual(restored.savedTile);
+    expect(messageBox()).toBeNull();
   });
 });
 
-it("opens it also when this computer's id arrives after the tasks", async () => {
+it("keeps it absent also when this computer's id arrives after the tasks", async () => {
   const localHostId = Promise.withResolvers<string | null>();
   restored.start(
     { ...PROMPT_ANSWERS, localHostId: localHostId.promise },
@@ -74,6 +65,7 @@ it("opens it also when this computer's id arrives after the tasks", async () => 
 
   localHostId.resolve(RESTORED_HOST);
   await waitFor(() => {
-    expect(messageBox()).not.toBeNull();
+    expect(restored.boxDraft()?.tile).toEqual(restored.savedTile);
+    expect(messageBox()).toBeNull();
   });
 });

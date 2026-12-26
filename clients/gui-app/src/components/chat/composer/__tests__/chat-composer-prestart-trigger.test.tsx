@@ -14,7 +14,7 @@ import type { ChatPrestartRuntimeRequest } from "@traycer/protocol/host/agent/gu
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import type {
   ChatBoxSandbox,
   RestingChatSandbox,
@@ -405,7 +405,7 @@ function composerElement() {
   return composerElementWith(undefined);
 }
 
-function composerElementWith(restoredDraft: RestoredChatDraft | undefined) {
+function composerElementWith(openingDraft: OpeningChatDraft | undefined) {
   return (
     <QueryClientProvider client={queryClient}>
       <ChatComposer
@@ -444,7 +444,7 @@ function composerElementWith(restoredDraft: RestoredChatDraft | undefined) {
         topSlot={null}
         restingSandbox={captured.resting}
         onStartSandbox={captured.onStartSandbox}
-        restoredDraft={restoredDraft}
+        openingDraft={openingDraft}
       />
     </QueryClientProvider>
   );

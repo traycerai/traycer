@@ -113,7 +113,6 @@ export function HostReadinessControllerProvider(props: {
    * (`useStartPageShown`): this controller sits above the router.
    */
   readonly startPageShown: boolean;
-  readonly restoredChatShown?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const binding = useHostBinding();
@@ -280,7 +279,6 @@ export function HostReadinessControllerProvider(props: {
           targetKind={targetKind}
           localBootIntent={localBootIntent}
           startPageShown={props.startPageShown}
-          restoredChatShown={props.restoredChatShown === true}
           shellAdmitted={shellAdmission.admitted}
           targetsThisMachine={targetsThisMachine}
           localHostId={localHostId}
@@ -320,7 +318,6 @@ function HostReadinessControllerContents(props: {
   readonly targetKind: HostTargetKind;
   readonly localBootIntent: boolean;
   readonly startPageShown: boolean;
-  readonly restoredChatShown: boolean;
   /** `useShellLocalPlaneAdmission`, the gate's own admission. */
   readonly shellAdmitted: boolean;
   /** `authorityAimsAtThisMachine`. */
@@ -481,18 +478,16 @@ function HostReadinessControllerContents(props: {
     return () => publishThisComputerStarting(false);
   }, [startPageAwaitingHost]);
   // Held until the ordinary ready latch takes over, even if the host never
-  // answers. A restored chat supplies its own local placement, so it does not
-  // wait for the authority either.
+  // answers.
   const openedBeforeHost = useOpenedBeforeHost(
-    props.restoredChatShown ||
-      admitsAppBeforeHost({
-        shellAdmitted: props.shellAdmitted,
-        requestContextRestored,
-        authorityAttached: props.authorityAttached,
-        removalPending: props.lifecycle.provisioning.removalPending,
-        awaitingDiscovery: props.awaitingDiscovery,
-        readiness: defaultHostReadiness,
-      }),
+    admitsAppBeforeHost({
+      shellAdmitted: props.shellAdmitted,
+      requestContextRestored,
+      authorityAttached: props.authorityAttached,
+      removalPending: props.lifecycle.provisioning.removalPending,
+      awaitingDiscovery: props.awaitingDiscovery,
+      readiness: defaultHostReadiness,
+    }),
     hasBeenDefaultHostReady,
   );
 

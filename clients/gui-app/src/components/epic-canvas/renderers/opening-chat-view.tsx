@@ -10,8 +10,8 @@ import {
 import {
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
-} from "@/components/chat/composer/restored-chat-composer";
-import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
+} from "@/components/chat/composer/opening-chat-composer";
+import { OpeningComposerContext } from "@/components/chat/composer/opening-chat-composer-context";
 import { SandboxReadyLineRoom } from "@/components/composer/sandbox-setup-line";
 import { OpeningBotContext } from "@/components/courier/use-courier-chat";
 import {
@@ -19,7 +19,7 @@ import {
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningTranscript } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
-import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import type { OpeningRows } from "@/stores/chats/rendered-messages";
@@ -90,7 +90,7 @@ export function OpeningChatView(props: {
     (composing: boolean) => reportChatTileComposing(instanceId, composing),
     [instanceId],
   );
-  const restoredDraft = useMemo(() => unsentDraft(nextMessage), [nextMessage]);
+  const openingDraft = useMemo(() => unsentDraft(nextMessage), [nextMessage]);
   const preLive = useMemo<OpeningComposerPreLive>(
     () => ({
       isActive,
@@ -98,20 +98,20 @@ export function OpeningChatView(props: {
       workspaceControls: computer,
       onSubmitMessage: null,
       topSpacing: "normal",
-      restoredDraft,
+      openingDraft,
       sendDisabled: true,
       sendDisabledHint: stillGoesOut ? SEND_OFF_REASON : null,
       sendDisabledNotice: "tooltip",
       activeTurnStatus: null,
       stopDisabled: true,
     }),
-    [computer, isActive, restoredDraft, settings, stillGoesOut],
+    [computer, isActive, openingDraft, settings, stillGoesOut],
   );
   return (
     // `contain-layout`: the box's sheet for a long message is laid out against
     // this view, as a chat's is.
     <div
-      className="relative h-full min-h-0 contain-layout [anchor-scope:--restored-chat-pane]"
+      className="relative h-full min-h-0 contain-layout [anchor-scope:--opening-chat-pane]"
       data-testid={props.testId}
     >
       <OpeningBotContext value={openingBot}>
@@ -141,7 +141,7 @@ function OpeningMessage(props: {
   readonly status: ReactNode;
 }): ReactNode {
   const { chat, rows, status } = props;
-  const owner = use(RestoredComposerContext);
+  const owner = use(OpeningComposerContext);
   const dockRows = owner?.dockRows ?? null;
   return (
     <>
@@ -181,7 +181,7 @@ function firstMessageRows(message: FirstMessage, userId: string): OpeningRows {
 
 const mayAlwaysEdit = (): boolean => true;
 
-function unsentDraft(box: NextMessageBox): RestoredChatDraft {
+function unsentDraft(box: NextMessageBox): OpeningChatDraft {
   const kept = box.read();
   return {
     mayEdit: mayAlwaysEdit,

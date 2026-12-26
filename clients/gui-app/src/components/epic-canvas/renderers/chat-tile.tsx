@@ -1,4 +1,10 @@
 import { unreadSource } from "@/components/courier/unread-reply";
+import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
+import {
+  ChatModelContext,
+  useChatModelScope,
+} from "@/components/chat/chat-model-label";
+import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
@@ -82,16 +88,22 @@ import {
 } from "@/components/courier/use-courier-chat";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
-import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
-import type { StartupChatTile } from "@/lib/composer/startup-keys";
+import { useFirstChatPaint } from "./use-first-chat-paint";
 import {
-  RestoredChatComposerSnapshot,
+  ChatFirstPaintContext,
+  ChatReadyForTypingContext,
+} from "@/components/chat/chat-first-paint";
+import { TranscriptShownContext } from "@/components/chat/transcript-shown-context";
+import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
+import {
+  dropStartupKeysFor,
+  type StartupChatTile,
+} from "@/lib/composer/startup-keys";
+import {
+  OpeningChatTerminal,
   ChatLowerDock,
-  RestoredChatLiveVerdict,
-  type RestoredChatVerdict,
-} from "@/components/chat/composer/restored-chat-composer";
-import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+} from "@/components/chat/composer/opening-chat-composer";
+import { OpeningComposerContext } from "@/components/chat/composer/opening-chat-composer-context";
 import {
   boxSandboxOf,
   sandboxLineTakesMove,
@@ -164,7 +176,10 @@ import {
 import { chatOpencodeLine } from "@/lib/chat/opencode-line";
 import { ChatRetirementHoldContext } from "@/components/chat/composer/chat-retirement-hold-context";
 import type { SetupCardWindowIdentity } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import { useMeasuredElement } from "@/hooks/ui/use-measured-element-height";
+import {
+  useMeasuredElement,
+  type MeasuredElement,
+} from "@/hooks/ui/use-measured-element-height";
 import {
   FORK_ON_SOURCE_HOST,
   useChatMessageActions,
@@ -466,7 +481,6 @@ import {
 import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   useBackgroundTranscript,
   type BackgroundTranscript,
@@ -769,6 +783,7 @@ import {
   AGENT_CHAT_NOTICE,
   ChatDockWorkspaceControls,
   ChatTileLowerSurfaces,
+  type ChatLowerAccessState,
   type ChatLowerRuntimeState,
 } from "./chat-tile-lower-surfaces";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -1425,7 +1440,7 @@ function ChatTileForChat(props: ChatTileProps) {
         data-node-id={props.node.id}
         className="flex h-full min-h-0 flex-col"
       >
-        <RestoredChatComposerTerminal {...props} sourceHostId={epicHostId} />
+        <ChatInputTerminal {...props} sourceHostId={epicHostId} />
         <ChatTileSetAside
           chatId={props.node.id}
           testId={`chat-tile-set-aside-${props.node.id}`}
@@ -1440,7 +1455,7 @@ function ChatTileForChat(props: ChatTileProps) {
         data-node-id={props.node.id}
         className="flex h-full min-h-0 flex-col"
       >
-        <RestoredChatComposerTerminal {...props} sourceHostId={epicHostId} />
+        <ChatInputTerminal {...props} sourceHostId={epicHostId} />
         <ChatTilePendingMove
           chatId={chatId}
           testId={`chat-tile-pending-move-${props.node.id}`}
@@ -1451,15 +1466,21 @@ function ChatTileForChat(props: ChatTileProps) {
   return <LiveChatTile {...props} />;
 }
 
-function RestoredChatComposerTerminal(
+function ChatInputTerminal(
   props: ChatTileProps & { readonly sourceHostId: string | null },
 ): ReactNode {
   const epicId = useOpenEpicId();
-  const owner = use(RestoredComposerContext);
+  const owner = use(OpeningComposerContext);
+  const {
+    viewTabId,
+    node: { id: chatId, instanceId: tileInstanceId },
+  } = props;
+  useLayoutEffect(() => {
+    dropStartupKeysFor({ epicId, chatId, viewTabId, tileInstanceId });
+  }, [epicId, chatId, viewTabId, tileInstanceId]);
   if (owner?.binding.hostId !== props.sourceHostId) return null;
   return (
-    <RestoredChatComposerSnapshot
-      verdict="refused"
+    <OpeningChatTerminal
       tile={{
         epicId,
         chatId: props.node.id,
@@ -1764,7 +1785,7 @@ function LiveChatIdentityMismatchNotice(props: {
   } as const;
   return (
     <>
-      <RestoredChatComposerTerminal
+      <ChatInputTerminal
         {...props.tileProps}
         sourceHostId={props.servingHostId}
       />
@@ -3539,7 +3560,11 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
     props.handle,
     props.statedChatAwaited === true ? null : wantedIndex,
     props.carriedMoveTranscript?.transcriptWindow ?? null,
-    { opening, newestFirst: useIsMobileViewport() },
+    {
+      opening,
+      newestFirst: useIsMobileViewport(),
+      waitForFirstPage: props.isLiveSession && props.liveMoveInPlace !== true,
+    },
   );
   const { store, reveal } = useSurfaceViewStore(
     transcriptSession,
@@ -4585,14 +4610,18 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     }),
     [view.currentEpicId, view.node.id, view.node.instanceId, view.viewTabId],
   );
-  const { composerRuntime, restoredVerdict, hasRestoredDock } =
-    useRestoredComposerForTile({
-      tile: startupTile,
-      hostId,
-      active: props.isActive,
-      view,
-    });
-
+  useRecordLocalDraftOwner(startupTile, hostId, view.handle, {
+    active: props.isActive,
+    isCopy: view.lower.access.isCopy,
+    messageInput: view.lower.access.messageInput,
+  });
+  const composerRuntime = view.lower.runtime;
+  const { hasOpeningDock, showDock, startupForEditor, paint } = useChatArrival(
+    view,
+    startupTile,
+    dock,
+    props.transcriptLayoutHandleRef,
+  );
   const { boxStateLine, footerLine } = useSandboxLinePlace(
     props.sandboxLine,
     view.lower.access.isViewer,
@@ -4603,8 +4632,6 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const tile = (
     <ChatAttachmentScopeContext.Provider value={attachmentScope}>
       <ChatDiffTargetContext.Provider value={diffOpener}>
-        {restoredVerdict}
-
         <ChatScrollToBlockContext.Provider value={scrollToTranscriptBlock}>
           <SubagentContinueAsChatContext.Provider
             value={subagentContinueAsChat}
@@ -4619,7 +4646,11 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                 data-node-id={view.node.id}
                 data-chat-keyboard-scroll-scope=""
                 data-active={props.isActive ? "true" : "false"}
-                className="flex h-full min-h-0 flex-col"
+                className={cn(
+                  "flex h-full min-h-0 flex-col",
+                  paint.hiddenClass,
+                )}
+                inert={paint.waiting}
                 onPointerDownCapture={clearComposerHighlight}
               >
                 {props.isLiveSession || copyOwnerKnown(tileChatOwner) ? (
@@ -4645,7 +4676,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                   data-chat-pane=""
                   className={cn(
                     "relative flex min-h-0 flex-1 flex-col [container-type:size]",
-                    { "[anchor-name:--restored-chat-pane]": hasRestoredDock },
+                    { "[anchor-name:--opening-chat-pane]": hasOpeningDock },
                   )}
                 >
                   <CourierSkinContext value={courierSkin}>
@@ -4801,11 +4832,11 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                         hidden={subagentDockView !== null}
                         dock={lowerSurfacesElement}
                       />
-                      {showChatComposer(composerRuntime) ? (
+                      {showDock ? (
                         <ChatLowerDock
                           tile={startupTile}
                           onElement={setLowerSurfacesElement}
-                          useRestoredDock={hasRestoredDock}
+                          useOpeningDock={hasOpeningDock}
                         >
                           <div className="pointer-events-none">
                             <SurfaceActivityProvider
@@ -4836,7 +4867,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                       value={view.lower.readOnlyReason}
                                     >
                                       <ComposerStartupTileContext
-                                        value={startupTile}
+                                        value={startupForEditor}
                                       >
                                         <ChatStateLineContext
                                           value={boxStateLine}
@@ -4966,30 +4997,39 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       <ChatSurfaceAttentionContext value={view.surfaceAttention}>
         <ChatSendOffReasonContext value={view.sendOffReason}>
           <ChatHoldDetailedRowContext value={holdRowInDetailed}>
-            <ChatUnreadScope
-              chatId={view.node.id}
-              bot={courierChat}
-              source={unreadSource({
-                bot: courierChat,
-                transcript: view.transcriptWindow,
-                currentSnapshot,
-                canAskHost,
-                live: props.isLiveSession,
-                peer: readerSession,
-                client: tabHostClient,
-                chatId: view.node.id,
-                epicId: view.currentEpicId,
-                focused: focusedLocate,
-                stream,
-              })}
-            >
-              {tile}
-            </ChatUnreadScope>
+            <ChatReadyForTypingContext value={paint.readyForTyping}>
+              <ChatFirstPaintContext value={paint.hold}>
+                <TranscriptShownContext value={paint.transcript}>
+                  <ChatModelContext value={view.modelScope}>
+                    <ChatUnreadScope
+                      chatId={view.node.id}
+                      bot={courierChat}
+                      source={unreadSource({
+                        bot: courierChat,
+                        transcript: view.transcriptWindow,
+                        currentSnapshot,
+                        canAskHost,
+                        live: props.isLiveSession,
+                        peer: readerSession,
+                        client: tabHostClient,
+                        chatId: view.node.id,
+                        epicId: view.currentEpicId,
+                        focused: focusedLocate,
+                        stream,
+                      })}
+                    >
+                      {tile}
+                    </ChatUnreadScope>
+                  </ChatModelContext>
+                </TranscriptShownContext>
+              </ChatFirstPaintContext>
+            </ChatReadyForTypingContext>
+            {paint.loading}
           </ChatHoldDetailedRowContext>
         </ChatSendOffReasonContext>
         <ChatReadReceipt
           chatId={view.node.id}
-          snapshotLoaded={view.snapshotLoaded}
+          snapshotLoaded={paint.receiptReady}
           failed={view.fatalClose !== null}
           isLiveSession={props.isLiveSession}
           messages={view.messages}
@@ -5033,142 +5073,88 @@ function ChatReadReceipt(props: ChatReadReceiptProps) {
   return null;
 }
 
-function useRestoredComposerForTile(input: {
-  readonly tile: StartupChatTile;
-  readonly hostId: string;
-  readonly active: boolean;
-  readonly view: {
+function useChatArrival(
+  view: {
     readonly handle: ChatSessionStoreHandle;
-    readonly fatalClose: FatalErrorDetails | null;
-    readonly droppedChatBox: RestoredChatVerdict | null;
+    readonly node: { readonly id: string };
     readonly lower: {
+      readonly access: ChatLowerAccessState;
       readonly runtime: ChatLowerRuntimeState;
-      readonly access: {
-        readonly isCopy: boolean;
-        readonly messageInput: boolean;
-      };
-      readonly readOnlyReason: ChatReadOnlyReason | null;
     };
-  };
-}) {
-  const { tile, hostId, active, view } = input;
-  useRecordLocalDraftOwner(tile, hostId, view.handle, {
-    active,
-    isCopy: view.lower.access.isCopy,
-    messageInput: view.lower.access.messageInput,
+    readonly drawsOpening: boolean;
+    readonly transcriptLoaded: boolean;
+    readonly fatalClose: FatalErrorDetails | null;
+    readonly preContent: ChatTilePreContentFrame | null;
+    readonly snapshotLoaded: boolean;
+  },
+  tile: StartupChatTile,
+  dock: MeasuredElement,
+  transcript: RefObject<ChatTranscriptLayoutHandle | null>,
+) {
+  const openingOwner = use(OpeningComposerContext);
+  const hasOpeningDock =
+    openingOwner !== null &&
+    openingOwner.binding.hostId === view.handle.servingHostId;
+
+  const terminal =
+    !view.snapshotLoaded && view.fatalClose?.code === CHAT_SET_ASIDE_CODE;
+  useLayoutEffect(() => {
+    if (terminal) dropStartupKeysFor(tile);
+  }, [tile, terminal]);
+  const { access, runtime } = view.lower;
+  const opening =
+    hasOpeningDock || view.drawsOpening || runtime.movingInPlace === true;
+  const paint = useFirstChatPaint({
+    loaded: view.transcriptLoaded,
+    opening,
+    dock,
+    transcript,
   });
-  const restoredOwner = use(RestoredComposerContext);
-  const restoredDraft =
-    restoredOwner?.pending === true ? restoredOwner.binding : null;
-  // A chat its host dropped has no session there until a message brings it
-  // back, so its copy takes the draft, once it is known who may write.
-  const draftHostId =
-    view.droppedChatBox === null || view.droppedChatBox === "pending"
-      ? view.handle.servingHostId
-      : hostId;
-  const composerRuntime = useMemo(
-    () =>
-      composerRuntimeForTile({
-        draft: restoredDraft,
-        tile,
-        hostId,
-        draftHostId,
-        active,
-        runtime: view.lower.runtime,
-        fatalClose: view.fatalClose,
-        isCopy: view.lower.access.isCopy,
-      }),
-    [
-      restoredDraft,
-      tile,
-      hostId,
-      draftHostId,
-      active,
-      view.lower.runtime,
-      view.fatalClose,
-      view.lower.access.isCopy,
-    ],
+  // The transcript has arrived. Mounting another pre-snapshot status here
+  // could show a stale connection verdict over a healthy, measured chat.
+  const loading = (
+    <div
+      className="absolute inset-0 grid place-items-center text-ui-sm text-muted-foreground"
+      data-testid="chat-tile-preparing"
+      role="status"
+    >
+      {view.preContent === null
+        ? "Loading a copy of this chat…"
+        : "Loading conversation…"}
+    </div>
   );
-
-  const restoredVerdict =
-    restoredDraft === null ? null : (
-      <RestoredChatLiveVerdict
-        tile={tile}
-        hostId={restoredDraft.hostId}
-        draftHostId={draftHostId}
-        droppedChatBox={view.droppedChatBox}
-        handle={view.handle}
-        messageInput={view.lower.access.messageInput}
-        isCopy={view.lower.access.isCopy}
-        readOnlyReason={view.lower.readOnlyReason}
-      />
-    );
   return {
-    composerRuntime,
-    restoredVerdict,
-    hasRestoredDock:
-      restoredOwner !== null &&
-      (restoredOwner.pending || restoredOwner.binding.hostId === draftHostId),
+    hasOpeningDock,
+    showDock: showChatComposer(runtime) && (opening || view.transcriptLoaded),
+    startupForEditor: access.isCopy && !access.parksEvictedSend ? null : tile,
+    paint: {
+      ...paint,
+      loading: paint.waiting ? (
+        <>
+          {loading}
+          {access.accessPending && access.onRetryAccess ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="absolute bottom-6 left-1/2 -translate-x-1/2"
+              onClick={access.onRetryAccess}
+            >
+              Retry access
+            </Button>
+          ) : null}
+        </>
+      ) : null,
+      hiddenClass: paint.waiting && "invisible opacity-0",
+      receiptReady: view.transcriptLoaded && !paint.waiting,
+    },
   };
-}
-
-/**
- * What the message box over the copy of a chat its host dropped makes of a
- * saved draft: it takes it, takes none, or stands once the reads of who may
- * write have answered. `null` for a chat that nobody's message brings back.
- */
-function droppedChatBoxOf(input: {
-  readonly parksSend: boolean;
-  readonly readsOnly: boolean;
-  readonly writersKnown: boolean;
-}): RestoredChatVerdict | null {
-  if (!input.parksSend) return null;
-  if (!input.readsOnly) return "writable";
-  return input.writersKnown ? "refused" : "pending";
-}
-
-function composerRuntimeForTile(input: {
-  readonly draft: BoundRestoredChatDraft | null;
-  readonly tile: StartupChatTile;
-  readonly hostId: string;
-  /** The host whose chat takes the draft now. */
-  readonly draftHostId: string | undefined;
-  readonly active: boolean;
-  readonly runtime: ChatLowerRuntimeState;
-  readonly fatalClose: FatalErrorDetails | null;
-  readonly isCopy: boolean;
-}): ChatLowerRuntimeState {
-  const {
-    draft,
-    tile,
-    hostId,
-    draftHostId,
-    active,
-    runtime,
-    fatalClose,
-    isCopy,
-  } = input;
-  if (draft !== null && draft.hostId !== draftHostId)
-    return { snapshotLoaded: false };
-  return !runtime.snapshotLoaded &&
-    active &&
-    fatalClose === null &&
-    !isCopy &&
-    draft?.hostId === hostId &&
-    draft.tile.epicId === tile.epicId &&
-    draft.tile.chatId === tile.chatId &&
-    draft.tile.viewTabId === tile.viewTabId &&
-    draft.tile.tileInstanceId === tile.tileInstanceId
-    ? { ...runtime, restoredDraft: draft }
-    : runtime;
 }
 
 function showChatComposer(runtime: ChatLowerRuntimeState): boolean {
   return (
     runtime.snapshotLoaded ||
     runtime.opening === true ||
-    runtime.movingInPlace === true ||
-    Boolean(runtime.restoredDraft)
+    runtime.movingInPlace === true
   );
 }
 
@@ -6336,16 +6322,17 @@ function useChatTileSessionViewModel(
   // when the epic has at least one workspace folder (the chat then runs local
   // against it). The workspace selector itself stays owner-scoped to the
   // chat's binding so sibling chat folders do not appear in this chip.
-  const workspaceAvailability = useChatWorkspaceAvailability({
-    isCopy,
-    resting: props.restingSandbox !== undefined,
-    dropped: props.evictedSend?.served,
-    opening: drawsOpening,
-    currentEpicId,
-    worktreeBinding: state.worktreeBinding,
-    snapshotLoaded: state.snapshotLoaded,
-    missingWorktreePaths: effectiveMissingPaths,
-  });
+  const { workspaceAvailability, inheritedFolder } =
+    useChatWorkspaceAvailability({
+      isCopy,
+      resting: props.restingSandbox !== undefined,
+      dropped: props.evictedSend?.served,
+      opening: drawsOpening,
+      currentEpicId,
+      worktreeBinding: state.worktreeBinding,
+      snapshotLoaded: state.snapshotLoaded,
+      missingWorktreePaths: effectiveMissingPaths,
+    });
   // The tile's own sends act on the serving host: its commands are followed,
   // and `ChatTileOnScreen` asks for them.
   const ownSends = actsOnServingHost({
@@ -6498,6 +6485,44 @@ function useChatTileSessionViewModel(
     renderedDisplayContext,
   );
   const chatSettingsSeed = state.chat?.settings ?? null;
+  const modelScope = useChatModelScope({
+    current: state.currentComposerSettings,
+    stillAuthorized: useCallback(() => {
+      const live = handle.store.getState();
+      return (
+        live.subscriberMayAct === true &&
+        effectiveChatAccessVerdict(live).kind === "allowed" &&
+        live.chat?.settings === chatSettingsSeed &&
+        live.chat.userId === state.chat?.userId &&
+        live.chat.hostId === chatHostId &&
+        live.chat.id === node.id &&
+        live.access?.canAct === true &&
+        live.access.ownerUserId === live.chat.userId
+      );
+    }, [handle, chatSettingsSeed, state.chat?.userId, chatHostId, node.id]),
+    node,
+    tabId: viewTabId,
+    epicId: currentEpicId,
+    hostId: chatHostId,
+    viewer: currentUserId,
+    owner: state.chat?.userId ?? null,
+    authorized:
+      !isCopy &&
+      !titleOwner.withheld &&
+      accessVerdict.kind === "allowed" &&
+      state.subscriberMayAct === true &&
+      handle.userId === currentUserId &&
+      handle.servingHostId === chatHostId &&
+      chatHostId !== POOL_HOST_ID &&
+      chatHostId === activeHostId &&
+      state.chat?.hostId === chatHostId &&
+      state.chat.id === node.id &&
+      state.access?.canAct === true &&
+      state.access.ownerUserId === state.chat.userId &&
+      (titleOwner.ownerUserId === null ||
+        titleOwner.ownerUserId === state.chat.userId),
+    settings: chatSettingsSeed,
+  });
   // Live, hidden or not: it picks the composer's seed, which a chat that loads
   // while hidden commits as its settings.
   const importedSourceProvider = useStore(
@@ -6567,8 +6592,7 @@ function useChatTileSessionViewModel(
       !closedInputNow().decision.closed,
     [closedInputNow, inputClosed, sandboxFooterBlocksComposer],
   );
-  // The one slot every restorer below writes: the one this tile's composer
-  // writes, a restored editor's included.
+  // Every restorer below writes to the same draft as the tile’s composer.
   const restoreDraftTarget = useChatRestoreDraftTarget({
     tile: {
       epicId: currentEpicId,
@@ -7725,8 +7749,6 @@ function useChatTileSessionViewModel(
   // This only chooses local capture while the read-only pool serves the chat.
   // The host's fresh access verdict still decides whether a captured send goes.
   const ownerAdmitsViewer = useChatOwnerAdmits(state.chat?.userId, readsTeams);
-  const teamsKnown =
-    useEnvironmentListQuery(readsTeams ? "at-once" : false).data !== undefined;
   // An agent's chat takes no person's message. The copy says so in its verdict
   // to the chat's creator only, and names the kind to everyone.
   const isAgentChat = useStore(
@@ -8343,12 +8365,18 @@ function useChatTileSessionViewModel(
           onBindingCommitted: clearMissingPathsAfterBindingCommit,
           onMoveToHost: picksHost ? moveToPickedHost : null,
           readOnly: inputClosed,
-          folderless: assistantTask,
+          folderless: assistantTask || isFolderlessWorkspace,
+          inheritedFolder:
+            queueEditWorkspace === null && openingBinding === null
+              ? inheritedFolder
+              : null,
         }}
       />
     ),
     [
       assistantTask,
+      isFolderlessWorkspace,
+      inheritedFolder,
       unwrittenNewBot,
       activeHostId,
       currentEpicId,
@@ -8962,13 +8990,9 @@ function useChatTileSessionViewModel(
     currentEpicId,
     snapshotLoaded: state.snapshotLoaded,
     courierChat,
+    modelScope,
     transcriptLoaded,
     drawsOpening,
-    droppedChatBox: droppedChatBoxOf({
-      parksSend: evictedSend?.parks === true,
-      readsOnly,
-      writersKnown: teamsKnown,
-    }),
     /** Loaded, or drawn as loaded from a new task's first message. */
     drawnLoaded: state.snapshotLoaded || drawsOpening,
     /** The bot is working: its turn runs, or its first message is on its way. */
@@ -9574,7 +9598,10 @@ function useChatWorkspaceAvailability(args: {
   readonly worktreeBinding: WorktreeBinding | null;
   readonly snapshotLoaded: boolean;
   readonly missingWorktreePaths: ReadonlyArray<string>;
-}): WorkspaceComposerAvailability {
+}): {
+  workspaceAvailability: WorkspaceComposerAvailability;
+  inheritedFolder: string | null;
+} {
   const client = useTabHostClient();
   const sendsPastTabHost = args.isCopy || args.resting || args.dropped === true;
   const epicWorkspaces = useChatSendGateWorkspaceBindingsForClient({
@@ -9591,11 +9618,15 @@ function useChatWorkspaceAvailability(args: {
   // host's folders cannot decide that send: it serves the copy, or it is the
   // resting sandbox itself and answers nothing. A dropped chat's folders are
   // with its records, which its host brings back before it takes the message.
-  if (sendsPastTabHost || args.opening) return WORKSPACE_COMPOSER_READY;
+  if (sendsPastTabHost || args.opening)
+    return {
+      workspaceAvailability: WORKSPACE_COMPOSER_READY,
+      inheritedFolder: null,
+    };
   const epicWorkspaceCount =
     epicWorkspaces.data === undefined ? null : epicWorkspaces.data.rows.length;
 
-  return deriveWorktreeBindingWorkspaceAvailability(
+  const workspaceAvailability = deriveWorktreeBindingWorkspaceAvailability(
     args.worktreeBinding,
     args.snapshotLoaded,
     { count: epicWorkspaceCount, didResolutionFail: epicWorkspaces.isError },
@@ -9604,6 +9635,30 @@ function useChatWorkspaceAvailability(args: {
       hostRecoversMissing,
     ),
   );
+  const inheritedFolder =
+    args.snapshotLoaded && !args.worktreeBinding?.entries.length
+      ? inheritedFolderLabel(
+          epicWorkspaces.data?.rows,
+          epicWorkspaces.isError,
+          workspaceAvailability.status === "checking",
+        )
+      : null;
+  return { workspaceAvailability, inheritedFolder };
+}
+function inheritedFolderLabel(
+  rows:
+    | readonly {
+        readonly isPrimary?: boolean;
+        readonly workspacePath: string;
+      }[]
+    | undefined,
+  failed: boolean,
+  pending: boolean,
+): string | null {
+  const inherited = rows?.find((row) => row.isPrimary) ?? rows?.at(0);
+  if (inherited) return workspaceFolderName(inherited.workspacePath);
+  if (failed) return "Folders unavailable";
+  return pending ? "" : null;
 }
 
 /**

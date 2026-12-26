@@ -1,3 +1,4 @@
+import { useHoldChatPaint } from "./chat-first-paint";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
@@ -559,6 +560,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     reportShownOnceMeasured();
   }, [reportShownOnceMeasured]);
   const rowsHeld = useRowsHeldUnseen(shownListener);
+  useHoldChatPaint(drawsList && rowsHeld);
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);

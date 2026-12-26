@@ -26,9 +26,9 @@ import { getEpicSessionController } from "@/lib/registries/epic-session-controll
 import { epicPathname } from "@/lib/routes";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import {
-  useRestoredChatDraft,
-  useShownRestoredChatDraft,
-} from "../restored-chat-draft";
+  useStartupDraftOwner,
+  useStartupDraftProtection,
+} from "../startup-draft";
 
 const ACCOUNT = "user-owner";
 const OTHER_ACCOUNT = "user-other";
@@ -93,7 +93,7 @@ function RestoredWindow(props: { readonly children: ReactNode }): ReactNode {
 
 function renderRestoredDraft() {
   return renderHook(
-    () => useRestoredChatDraft(EPIC_ID, viewTabId, TILE_INSTANCE_ID),
+    () => useStartupDraftOwner(EPIC_ID, viewTabId, TILE_INSTANCE_ID),
     { wrapper: RestoredWindow },
   );
 }
@@ -159,7 +159,7 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
-describe("useRestoredChatDraft", () => {
+describe("useStartupDraftOwner", () => {
   it("admits only the restored, focused local chat owned by the installed account", () => {
     const { result } = renderRestoredDraft();
 
@@ -243,7 +243,7 @@ describe("useRestoredChatDraft", () => {
   });
 });
 
-describe("useShownRestoredChatDraft", () => {
+describe("useStartupDraftProtection", () => {
   beforeEach(() => {
     useOnboardingStore.getState().complete();
   });
@@ -257,7 +257,7 @@ describe("useShownRestoredChatDraft", () => {
     const view = renderHook(
       () => {
         draws += 1;
-        return useShownRestoredChatDraft(router);
+        return useStartupDraftProtection(router);
       },
       { wrapper: RestoredWindow },
     );
