@@ -228,12 +228,15 @@ function SessionActivityGlyph(props: {
       sideOffset={undefined}
       align={undefined}
     >
-      <StatusGlyph
-        status={props.session.working ? "running" : "background"}
-        className="mt-0.5 size-4"
-        testId={undefined}
-        label={label}
-      />
+      {/* The tooltip's trigger: the glyph itself takes no ref or handlers. */}
+      <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center">
+        <StatusGlyph
+          status={props.session.working ? "running" : "background"}
+          className="size-4"
+          testId={undefined}
+          label={label}
+        />
+      </span>
     </TooltipWrapper>
   );
 }
