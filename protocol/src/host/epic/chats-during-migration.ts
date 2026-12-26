@@ -39,17 +39,17 @@ const chatDuringMigrationSchema = lazySchema(() =>
     /**
      * The chat it stands under, always one of this answer. `null` when it
      * stands under none, and also when the chat above it is not in the answer:
-     * it is another person's, deleted, or not on this computer. `role` is
-     * `null` too in the second case, unless the chat is a bot already.
+     * it is another person's, deleted, or not on this computer. A worker has
+     * no `role` then either.
      */
     parentChatId: z.string().min(1).nullable(),
     /** Epoch milliseconds. */
     createdAt: z.number(),
     archived: z.boolean(),
     /**
-     * `null`: not certain yet. A worker or a thread has its role only when
-     * every chat above it has one, and a thread also only when its bot is in
-     * the answer as a bot.
+     * `null`: not certain yet. A worker or a thread has its role only when it
+     * leads to a bot of this answer: a worker through the chat it stands
+     * under, a thread directly to the bot it names.
      */
     role: chatRoleDuringMigrationSchema.nullable(),
   }),
