@@ -335,6 +335,20 @@ export class ConnectorListWorld {
     });
   }
 
+  private changeBindingState(
+    request: Extract<BotConnectorSettingsRequest, { op: "bindings.state" }>,
+  ): BotConnectorSettingsResult {
+    const { bindingId, paused } = request.write;
+    const { paused: _paused, ...running } = this.botDetails;
+    this.botDetails = paused ? { ...running, paused } : running;
+    const binding = this.bindingsOf(request.write).find(
+      ({ id }) => id === bindingId,
+    );
+    return binding === undefined
+      ? { kind: "not_found" }
+      : { kind: "ok", answer: { op: request.op, binding } };
+  }
+
   respondToBots(
     request: BotConnectorSettingsRequest,
   ): BotConnectorSettingsResult {
@@ -368,17 +382,8 @@ export class ConnectorListWorld {
           },
         };
       }
-      case "bindings.state": {
-        const { bindingId, paused } = request.write;
-        const { paused: _paused, ...running } = this.botDetails;
-        this.botDetails = paused ? { ...running, paused } : running;
-        const binding = this.bindingsOf(request.write).find(
-          ({ id }) => id === bindingId,
-        );
-        return binding === undefined
-          ? { kind: "not_found" }
-          : { kind: "ok", answer: { op: request.op, binding } };
-      }
+      case "bindings.state":
+        return this.changeBindingState(request);
       case "bindings.create": {
         const { binding } = request;
         const bot = this.bots.get(binding.provider) ?? 0;
@@ -569,6 +574,13 @@ export class ConnectorListWorld {
         request.body,
       );
     if (request.method === "GET") return this.read(route);
+    return this.writeService(route, request);
+  }
+
+  private writeService(
+    route: string,
+    request: EnvironmentTransportRequest,
+  ): EnvironmentTransportAnswer | Promise<EnvironmentTransportAnswer> {
     if (route === "mcp-servers") return this.saveServer(request.body);
     if (route === "mcp-servers/check") return this.check(request.body);
     if (route === "connector-services/gitlab/projects")

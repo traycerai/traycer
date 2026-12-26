@@ -8,6 +8,7 @@ import {
 
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
+const SETTINGS = { name: "Release helper settings" };
 const BOT_ID = "bot-row-idle";
 
 const WIDE = { name: "wide", width: 1280, height: 800, touch: false };
@@ -34,7 +35,7 @@ async function openTriggers(
     .getByTestId(`epic-sidebar-more-${BOT_ID}`)
     .click();
   await page.getByTestId(`task-panel-bot-edit-${BOT_ID}`).click();
-  const dialog = page.getByRole("dialog", { name: "Release helper settings" });
+  const dialog = page.getByRole("dialog", SETTINGS);
   await dialog.getByRole("tab", { name: "Triggers" }).click();
   await expect(
     dialog.getByRole("button", { name: "Add by hand" }),
@@ -662,9 +663,7 @@ test.describe("trigger form, by keyboard", () => {
     page,
   }) => {
     const form = await openNewForm(page, WIDE, "normal");
-    const dialog = page.getByRole("dialog", {
-      name: "Release helper settings",
-    });
+    const dialog = page.getByRole("dialog", SETTINGS);
     for (const [control, list] of [
       [placeControl(form), placeList(page)],
       [filter(form, "Level"), page.getByRole("menu")],
@@ -727,7 +726,7 @@ test("a low window keeps Save in view, and a field moved to above it", async ({
 
 /** Cancel and Save are whole inside the window, with nothing scrolled to them. */
 async function expectFootUnscrolled(form: Locator): Promise<void> {
-  const dialog = form.page().getByRole("dialog", { name: "Chat settings" });
+  const dialog = form.page().getByRole("dialog", SETTINGS);
   const scrolled = await dialog.evaluate((root) =>
     [root, ...root.querySelectorAll("*")].some((node) => node.scrollTop > 0),
   );
