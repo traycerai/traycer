@@ -1832,3 +1832,29 @@ test("search finds a known archived bot before the bot list answers", async ({
   await page.evaluate(() => window.__taskColumnProbe?.answerBots("empty"));
   await expect(empty).toBeVisible();
 });
+
+test("a message from a hidden archived bot is searchable before inventory answers", async ({
+  page,
+}) => {
+  await page.goto(fixture("task-column") + "?hold");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(() => {
+    window.__taskColumnProbe?.openSession();
+    window.__taskColumnProbe?.answerBots("archived-pending");
+    window.__taskColumnProbe?.answerSnapshot(false);
+  });
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  await expect(bots.getByText("Release helper")).toHaveCount(0);
+  await bots.getByTestId("task-panel-bots-search-input").fill("shipped");
+  await expect(
+    bots.getByTestId("task-panel-bots-search-message"),
+  ).toContainText("The release shipped");
+  await expect(
+    bots.getByText("Other bots and threads in this task"),
+  ).toBeVisible();
+  await expect(bots.getByText("Loading bots…")).toBeVisible();
+  await expect(bots.getByRole("button", { name: /^Bots/ })).not.toHaveText(
+    /\d/,
+  );
+  await expect(bots.getByTestId("task-panel-bots-search-empty")).toHaveCount(0);
+});

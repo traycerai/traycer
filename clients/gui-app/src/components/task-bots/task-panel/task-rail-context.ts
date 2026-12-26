@@ -26,9 +26,9 @@ export function useBotListPresentation(input: {
   readonly tabId: string;
   readonly first: string | undefined;
   readonly rowCount: number;
-  readonly hasArchivedRows?: boolean;
+  readonly hasContent?: boolean;
 }) {
-  const { epicId, tabId, first, rowCount, hasArchivedRows } = input;
+  const { epicId, tabId, first, rowCount, hasContent } = input;
   // A first Send creates a task with exactly one known bot. The chat
   // handoff can end before either inventory answers. Keep that one count
   // only for the same bot. Never infer a zero or a total for another list.
@@ -44,13 +44,10 @@ export function useBotListPresentation(input: {
   );
   if (chatPending) return { count: null, pending: true, notice: null };
   const count = incomplete && (waiting || !onlyBot) ? null : rowCount;
-  // Archived rows are visible in the archive view but never part of the
-  // active bot count. A late active list must not hide them.
+  // Archived rows and independent message searches can supply content
+  // before the active count is known. Only the chat holds them back.
   const pending =
-    status === "pending" &&
-    rowCount === 0 &&
-    !hasArchivedRows &&
-    opening === null;
+    status === "pending" && rowCount === 0 && !hasContent && opening === null;
   return {
     count,
     pending,

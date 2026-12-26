@@ -189,6 +189,7 @@ const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
+  "chat.search": { major: 1, minor: 1 },
   "epic.listChatRecords": { major: 1, minor: 8 },
   "epic.listCloudChats": { major: 1, minor: 6 },
   "epic.createChat": { major: 1, minor: 6 },
@@ -210,6 +211,41 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
     nextCursor: null,
   }),
   "epic.listCloudChats": () => ({ chats: [] }),
+  "chat.search": ({ query, tiers, roleFilter }) => ({
+    chatMatches: [],
+    chatNextCursor: null,
+    messageMatches:
+      query.includes("shipped") &&
+      roleFilter === "person" &&
+      tiers?.includes("reply")
+        ? [
+            {
+              epicId: EPIC_ID,
+              ownerUserId: OWNER_ID,
+              chatId: "task-column-bot",
+              title: "Release helper",
+              lifecycleState: "archived",
+              updatedAt: NOW - 60_000,
+              mark: null,
+              matchCount: 1,
+              best: {
+                messageId: "archived-reply",
+                tier: "reply",
+                createdAt: NOW - 60_000,
+                interAgent: false,
+                truncated: false,
+                snippet: {
+                  text: "The release shipped",
+                  highlights: [{ start: 12, end: 19 }],
+                },
+              },
+              messages: [],
+            },
+          ]
+        : [],
+    messageNextCursor: null,
+    indexState: "complete",
+  }),
   "terminal.list": () => ({
     sessions: [
       {
