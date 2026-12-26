@@ -8,10 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
-import {
-  officeArchivedByHost,
-  partitionOfficePopulation,
-} from "@/lib/comm-graph/office/office-population";
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import {
   compareHeat,
   OFFICE_SIGN_FONT_PX,
@@ -48,15 +45,14 @@ import {
 } from "@/lib/comm-graph/office/views/office-view";
 
 /**
- * NOTHING IN ANY WARD, AND NO ARCHIVE TALLY: what a case that is not about the
- * civic signs hands the resolver.
+ * NOTHING IN ANY WARD: what a case that is not about the civic signs hands the
+ * resolver.
  *
  * The storeys passed beside it are the real plan's, so a civic sign that does
  * appear still resolves against its own room - it just counts nobody.
  */
 const NO_CIVIC_COUNTS = {
   occupiedByRoom: new Map<string, number>(),
-  archivedByHost: new Map<string | null, number>(),
 };
 
 /** A stopped clock with motion unreduced: no sign in these cases blinks. */
@@ -1738,17 +1734,11 @@ describe("officeCivicSignText - the civic counter ladder", () => {
       signTile: { col: 2, row: 2 },
       seatIds: [],
       floorIndex: 0,
-      hostId: null,
       kerbTile: null,
       ...overrides,
-      // AFTER the spread and read off it, because `Partial<OfficeCivicRoom>`
-      // carries `hostScope?: undefined` and spreading it over a default would
-      // widen the field back to optional. One host's room is the default every
-      // view but the hall states; a case that wants the shared reading says so.
-      hostScope: overrides.hostScope ?? "host",
-      // Same shape and the same reason: a spread `Partial` would widen the
-      // field back to optional. "Walled" is the default because the rooms these
-      // cases letter are rooms; a case about a counter says so.
+      // AFTER the spread and read off it, because a spread `Partial` would
+      // widen the field back to optional. "Walled" is the default because the
+      // rooms these cases letter are rooms; a case about a counter says so.
       enclosure: overrides.enclosure ?? "walled",
     };
   }
@@ -1762,7 +1752,6 @@ describe("officeCivicSignText - the civic counter ladder", () => {
 
   const THREE_OF_FOUR: OfficeCivicTally = {
     occupiedByRoom: new Map([[WARD_ID, 3]]),
-    archivedByHost: new Map<string | null, number>(),
   };
 
   /**
@@ -1862,147 +1851,6 @@ describe("officeCivicSignText - the civic counter ladder", () => {
     ).toBe(COUNTER_RUNG);
   });
 
-  it("letters Archive · n from the partition's archived count at this cursor, not from walk-outs", () => {
-    // 200 is large enough that triage's 4% archive rate is a non-zero
-    // count (8 at seed 1), so a zero would not silently pass as "the
-    // sign said 0 and the tally was 0". The cursor is the fixture's own
-    // map: nobody has walked to a records door, and the number is still
-    // the building's.
-    const epic = makeTestEpic("triage", 200, 1);
-    const statusById = new Map(epic.statusById);
-    const partition = partitionOfficePopulation({
-      agents: epic.agents,
-      statusById,
-      previous: null,
-    });
-    const archivedByHost = officeArchivedByHost({
-      partition,
-      agents: epic.agents,
-      visibleAgentIds: new Set(epic.agents.map((person) => person.id)),
-      cursorMs: null,
-    });
-    const layout = OFFICE_VIEWS.floor.plan({
-      agents: epic.agents,
-      partition,
-      activityById: new Map(),
-      occupancy: new Map(),
-      needsCapacity: [],
-      viewport: { width: 1040, height: 700 },
-      previous: null,
-    });
-    const archive = layout.floors[0].civic.find(
-      (room) => room.kind === "archive",
-    );
-    if (archive === undefined) throw new Error("expected an archive room");
-    let independent = 0;
-    for (const person of epic.agents) {
-      if (person.hostId !== archive.hostId) continue;
-      if (statusById.get(person.id) !== "archived") continue;
-      independent += 1;
-    }
-    expect(independent).toBeGreaterThan(0);
-    const fromPartition = archivedByHost.get(archive.hostId) ?? 0;
-    expect(fromPartition).toBe(independent);
-    const rung = `${archive.name} · ${fromPartition}`;
-    const widthTiles = widthTilesFor(rung);
-    expect(measure(rung)).toBeLessThanOrEqual(
-      officePlateWidthPx(widthTiles, CIVIC_ZOOM),
-    );
-    expect(
-      civicText({
-        room: archive,
-        tally: {
-          occupiedByRoom: new Map(),
-          archivedByHost,
-        },
-        lod: 2,
-        widthTiles,
-      }),
-    ).toBe(rung);
-  });
-
-  /**
-   * THE SCOPE IS STATED, NEVER INFERRED FROM `hostId`, and this pair is why.
-   *
-   * `null` as a host means the UNATTRIBUTED building - a real host with agents
-   * and archived records of its own - so a resolver that read `null` as
-   * "everybody" would report that one slice on a shared room and the whole epic
-   * on an unattributed one. Both rooms below carry `hostId: null` and differ
-   * only in `hostScope`, and they must answer differently: that is the field
-   * doing work no reading of `hostId` could do.
-   *
-   * Mission control is the view with a shared room, because its single storey
-   * serves every host; every other view's storeys belong to one host each and
-   * their rooms stay `"host"`.
-   */
-  const THREE_HOST_ARCHIVE: OfficeCivicTally = {
-    occupiedByRoom: new Map<string, number>(),
-    archivedByHost: new Map<string | null, number>([
-      ["host-a", 5],
-      ["host-b", 7],
-      [null, 2],
-    ]),
-  };
-
-  it("reads one host's records on a per-host archive, whatever else the tally holds", () => {
-    const room = civicRoom({ kind: "archive", name: "Archive" });
-    expect(room.hostScope).toBe("host");
-    expect(room.hostId).toBeNull();
-    // Its own host is the unattributed one, so the answer is 2 - not 14, and
-    // not either named host's.
-    const rung = `${room.name} · 2`;
-    expect(
-      civicText({
-        room,
-        tally: THREE_HOST_ARCHIVE,
-        lod: 2,
-        widthTiles: widthTilesFor(rung),
-      }),
-    ).toBe(rung);
-  });
-
-  it("sums every host's records on a shared archive", () => {
-    const room = civicRoom({
-      kind: "archive",
-      name: "Records",
-      hostScope: "every-host",
-    });
-    const rung = `${room.name} · 14`;
-    expect(
-      civicText({
-        room,
-        tally: THREE_HOST_ARCHIVE,
-        lod: 2,
-        widthTiles: widthTilesFor(rung),
-      }),
-    ).toBe(rung);
-  });
-
-  it("counts a shared ward's seats once, whoever is in them", () => {
-    // The occupancy half needs no scope: `occupiedByRoom` is keyed by the ROOM,
-    // so a bed taken by a host-b agent in a hall every host shares is already
-    // counted against that room and not against a host. Pinned so that a future
-    // scope-aware occupancy read has to justify itself.
-    const shared = civicRoom({
-      kind: "infirmary",
-      name: "Medbay",
-      hostScope: "every-host",
-      seatIds: ["bed-0", "bed-1", "bed-2", "bed-3"],
-    });
-    const rung = `${shared.name} · 3 of 4`;
-    expect(
-      civicText({
-        room: shared,
-        tally: {
-          occupiedByRoom: new Map([[shared.civicRoomId, 3]]),
-          archivedByHost: THREE_HOST_ARCHIVE.archivedByHost,
-        },
-        lod: 2,
-        widthTiles: widthTilesFor(rung),
-      }),
-    ).toBe(rung);
-  });
-
   it("carries no count on the help desk at lod 2, even at a width a counter would fit", () => {
     const epic = makeTestEpic("one-team", 12, 1);
     const statusById = new Map(epic.statusById);
@@ -2024,27 +1872,18 @@ describe("officeCivicSignText - the civic counter ladder", () => {
       (room) => room.kind === "help-desk",
     );
     if (desk === undefined) throw new Error("expected a help-desk room");
-    // The queue in front of the desk IS the count. The real Floor
-    // help-desk has no seats, so a case that handed that room through
-    // would get `null` from the empty-`seatIds` branch and never
-    // exercise the help-desk rule. Seats and an occupancy entry make
-    // the kind the only reason the counter stays off.
-    const seated = {
-      ...desk,
-      seatIds: ["s1", "s2", "s3", "s4"],
-    };
-    const wouldBeCounter = `${desk.name} · 3 of 4`;
+    // The queue in front of the desk IS the count. It has no seats, and a
+    // room with none counts nothing rather than reading `0 of 0`.
+    expect(desk.seatIds).toHaveLength(0);
+    const wouldBeCounter = `${desk.name} · 0 of 0`;
     const widthTiles = widthTilesFor(wouldBeCounter);
     expect(measure(wouldBeCounter)).toBeLessThanOrEqual(
       officePlateWidthPx(widthTiles, CIVIC_ZOOM),
     );
     expect(
       civicText({
-        room: seated,
-        tally: {
-          occupiedByRoom: new Map([[desk.civicRoomId, 3]]),
-          archivedByHost: new Map<string | null, number>(),
-        },
+        room: desk,
+        tally: NO_CIVIC_COUNTS,
         lod: 2,
         widthTiles,
       }),
@@ -2123,7 +1962,6 @@ describe("officeSignsToDraw - the medbay beacon", () => {
     seatIds: ["bed-0"],
     floorIndex: 0,
     hostId: null,
-    hostScope: "host" as const,
     enclosure: "walled" as const,
     kerbTile: null,
   };
@@ -2160,7 +1998,6 @@ describe("officeSignsToDraw - the medbay beacon", () => {
       floors: [args.floor],
       civicTally: {
         occupiedByRoom,
-        archivedByHost: new Map<string | null, number>(),
       },
       clock: { nowMs: args.nowMs, reducedMotion: args.reducedMotion },
       signs: [civicSignOn(args.floor)],
@@ -2279,8 +2116,6 @@ describe("officeSignsToDraw - lod 1 fixture lettering gate (feedback round 1)", 
       signTile: { col: 2, row: 2 },
       seatIds: [],
       floorIndex: 0,
-      hostId: null,
-      hostScope: "host",
       enclosure: "walled",
       kerbTile: null,
       ...overrides,
@@ -2294,7 +2129,7 @@ describe("officeSignsToDraw - lod 1 fixture lettering gate (feedback round 1)", 
       widthTiles,
       text: room.name,
       ownerAgentId: null,
-      hostId: room.hostId,
+      hostId: null,
       agentIds: [],
       civicRoomId: room.civicRoomId,
     };
@@ -2376,7 +2211,6 @@ describe("officeSignsToDraw - lod 1 fixture lettering gate (feedback round 1)", 
     const sign = civicSign(room, wideWidth);
     const tally: OfficeCivicTally = {
       occupiedByRoom: new Map([[room.civicRoomId, 3]]),
-      archivedByHost: new Map(),
     };
     const drawn = officeSignsToDraw({
       floors: [floor],
@@ -2422,6 +2256,41 @@ describe("officeSignsToDraw - lod 1 fixture lettering gate (feedback round 1)", 
     expect(drawn).toEqual([]);
   });
 
+  it("letters the archive's name alone, at close-up only, beside a ward that counts", () => {
+    const archive = civicRoom({
+      kind: "archive",
+      civicRoomId: "civic/archive",
+      name: "Archive",
+    });
+    const ward = civicRoom({
+      kind: "infirmary",
+      civicRoomId: "civic/ward",
+      name: "Infirmary",
+      seatIds: ["bed-0", "bed-1", "bed-2", "bed-3"],
+      signTile: { col: 30, row: 2 },
+    });
+    const textsAt = (lod: 1 | 2): ReadonlyArray<string> =>
+      officeSignsToDraw({
+        floors: [emptyFloor({ civic: [archive, ward] })],
+        civicTally: {
+          occupiedByRoom: new Map([[ward.civicRoomId, 3]]),
+        },
+        clock: STILL_SIGN_CLOCK,
+        signs: [civicSign(archive, 20), civicSign(ward, 20)],
+        visibleAgentIds: new Set(),
+        statusById: new Map(),
+        nameById: new Map(),
+        hostNameById: new Map(),
+        zoom: 1,
+        measure,
+        projector: SHIFTED_PROJECTOR,
+        lod,
+      }).map((entry) => entry.text);
+
+    expect(textsAt(2)).toEqual(["Archive", "Infirmary · 3 of 4"]);
+    expect(textsAt(1)).toEqual(["Infirmary · 3 of 4"]);
+  });
+
   it("keeps a roadless infirmary's beacon lettered at office zoom even when its counter does not fit the plate", () => {
     const room = civicRoom({
       kind: "infirmary",
@@ -2441,7 +2310,6 @@ describe("officeSignsToDraw - lod 1 fixture lettering gate (feedback round 1)", 
     const sign = civicSign(room, narrowWidth);
     const tally: OfficeCivicTally = {
       occupiedByRoom: new Map([[room.civicRoomId, 3]]),
-      archivedByHost: new Map(),
     };
     const drawn = officeSignsToDraw({
       floors: [floor],
