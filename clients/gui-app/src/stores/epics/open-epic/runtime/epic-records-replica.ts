@@ -1,5 +1,8 @@
 import { replaceEqualDeep } from "@tanstack/react-query";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ConfirmedChatMutation,
+  UnlistedChatRows,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import type { RecordListRecencyPatch } from "@traycer/protocol/host/epic/record-list-revision";
 import type { ChatRecordDelta } from "@traycer-clients/shared/host-transport/chat-records-stream-client";
@@ -167,6 +170,7 @@ export interface EpicRecordsReplica {
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyUnlistedChatRows(change: UnlistedChatRows): void;
   peekChatIngestSeq(): number;
   markChatRecordListAuthoritative(): void;
   /**
@@ -1176,7 +1180,16 @@ export function createEpicRecordsReplica(
       publishRecordApply(
         chatTable,
         () => chatTable.applyConfirmedMutation(mutation),
-        (publication) => ({ chatRecords: publication.chatRecords }),
+        chatRecordPatch,
+      );
+    },
+
+    applyUnlistedChatRows(change): void {
+      if (isDisposed()) return;
+      publishRecordApply(
+        chatTable,
+        () => chatTable.applyUnlistedRows(change),
+        chatRecordPatch,
       );
     },
 

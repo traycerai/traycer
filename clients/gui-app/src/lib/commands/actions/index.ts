@@ -10,6 +10,7 @@ export { duplicateEpicTab } from "./duplicate-tab";
 export {
   goBack,
   goForward,
+  historyStepWaits,
   resolveEligibleHistoryTarget,
   type EligibleHistoryTarget,
   type HistoryNavRouter,

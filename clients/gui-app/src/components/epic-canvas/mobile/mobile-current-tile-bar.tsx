@@ -12,10 +12,12 @@ import {
 import type { TerminalTabControl } from "@/components/epic-canvas/canvas/use-terminal-tab-control";
 import { InlineTitleField } from "@/components/epic-canvas/mobile/inline-title-field";
 import { useTileTitleRename } from "@/components/epic-canvas/mobile/use-tile-title-rename";
+import { BotAvatarMenu } from "@/components/task-bots/bot-avatar-menu";
 import { Button } from "@/components/ui/button";
 import { SquareStack } from "lucide-react";
 import { useChatStreamSyncState } from "@/hooks/chats/use-chat-stream-sync-state";
 import { usePublishSurfaceSync } from "@/hooks/sync/use-publish-surface-sync";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useStreamSyncingSpell } from "@/hooks/sync/use-stream-syncing-spell";
 import { SURFACE_SYNC_RANK } from "@/stores/sync/surface-sync-store";
 import { NO_STREAM_SYNCING_SPELL } from "@/lib/sync/stream-syncing-state";
@@ -95,6 +97,7 @@ function MobileCurrentTileBarBody(
   // served by the Epic stream the outer strip covers. `null` for the rest, so
   // the hook is unconditional and simply resolves no session.
   const isChat = tile.type === "chat";
+  const assistantTask = useIsAssistantTask(epicId);
   // The chat's kind names the sync indicator: Bot, Thread or Agent.
   const chatTitleKind = useMaybeEpicStore<ChatTitleKind>(
     (state) => (isChat ? chatTitleKindIn(state, tile.id) : "chat"),
@@ -149,7 +152,9 @@ function MobileCurrentTileBarBody(
       />
     );
   }
-  const { icon } = label;
+  // The assistant's own chat: its avatar opens the bot's settings.
+  const hasAvatarMenu = assistantTask && isChat && chatTitleKind === "bot";
+  const icon = hasAvatarMenu ? null : label.icon;
   const titleClassName =
     "min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground";
   const chatId = tileChatId(tile);
@@ -182,6 +187,14 @@ function MobileCurrentTileBarBody(
         }
         className="flex min-h-11 w-full items-center gap-2 px-3"
       >
+        {hasAvatarMenu ? (
+          <BotAvatarMenu
+            epicId={epicId}
+            tile={tile}
+            size="default"
+            align="start"
+          />
+        ) : null}
         {onSwitch === null ? (
           <>
             {icon}

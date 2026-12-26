@@ -147,12 +147,14 @@ import {
 } from "@/stores/epics/canvas/store";
 import { useMergedPaneTabRefs } from "@/stores/epics/canvas/canvas-selectors";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
-import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
+import {
+  useEpicTabInTopLevelSplit,
+  usesModalTaskPanel,
+} from "@/stores/tabs/tab-split-mode";
 import { PaneEmphasis } from "@/components/epic-canvas/canvas/pane-emphasis";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import {
   useEpicArtifact,
-  useEpicChatRecordListAuthoritative,
   useEpicChatRetraction,
   useEpicPermissionRole,
   useEpicSnapshotLoaded,
@@ -202,12 +204,19 @@ import {
   TILE_KIND_PR_DIFF,
   TILE_KIND_SIMULATOR,
 } from "@/stores/epics/canvas/tile-kinds";
+import { BotAvatarMenu } from "@/components/task-bots/bot-avatar-menu";
 import {
+  OpenTaskPanelButton,
   TabStrip,
   type MergedTabStripState,
   type TabStripProps,
 } from "@/components/epic-canvas/canvas/tab-strip";
+import { useChatGoneFact } from "@/hooks/chats/use-chat-lookups";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  chatFactClosesTab,
+  type ChatGoneFact,
+} from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   revealChatInTaskPanel,
@@ -343,8 +352,11 @@ export const TabGroupView = memo(function TabGroupView(
   const taskPane = pane.role === "bots" || pane.role === "threads";
   // Hide the strip only for a lone, empty root pane - there is nothing to
   // act on. Every other pane keeps its strip with the split + close
-  // buttons; an empty pane inside a split still needs them.
-  const showTabStrip = pane.tabInstanceIds.length > 0 || canvasIsSplit;
+  // buttons; an empty pane inside a split still needs them. A fixed pane
+  // offers neither tabs nor a place to drop one.
+  const fixed = pane.fixed === true;
+  const showTabStrip =
+    !fixed && (pane.tabInstanceIds.length > 0 || canvasIsSplit);
 
   const handleSelectTab = useCallback(
     (groupId: string, tileTabId: string) => {
@@ -613,23 +625,35 @@ export const TabGroupView = memo(function TabGroupView(
             onPointerDownCapture={paneActivation.onPointerDownCapture}
             onPointerCancelCapture={paneActivation.onPointerCancelCapture}
           >
+            {fixed ? (
+              <div inert={readOnly}>
+                <FixedPaneBar
+                  epicId={epicId}
+                  tabId={tabId}
+                  chat={activeTab}
+                  onOpenBlankTab={() => {
+                    handleOpenBlankTab(pane.id);
+                  }}
+                />
+              </div>
+            ) : null}
             {showTabStrip ? (
               <div inert={readOnly}>
                 <TabStrip
                   epicId={epicId}
                   tabId={tabId}
                   groupId={pane.id}
-                  tabs={tabs}
-                  activeTabId={pane.activeTabId}
                   onSelectTab={handleSelectTab}
                   onCloseTab={handleCloseTab}
                   onPromotePreview={handlePromotePreview}
-                  onSplit={handleSplit}
-                  onCloseGroup={handleCloseGroup}
                   onOpenBlankTab={handleOpenBlankTab}
                   canRenameTabs={canRenameTabs}
                   taskPane={taskPane}
                   menuHandlers={menuHandlers}
+                  tabs={tabs}
+                  activeTabId={pane.activeTabId}
+                  onSplit={handleSplit}
+                  onCloseGroup={handleCloseGroup}
                 />
               </div>
             ) : null}
@@ -656,13 +680,15 @@ export const TabGroupView = memo(function TabGroupView(
                 tabId={tabId}
                 tabs={tabs}
               />
-              <div inert={readOnly}>
-                <PaneDropZone
-                  paneId={pane.id}
-                  viewTabId={tabId}
-                  tabCount={pane.tabInstanceIds.length}
-                />
-              </div>
+              {fixed ? null : (
+                <div inert={readOnly}>
+                  <PaneDropZone
+                    paneId={pane.id}
+                    viewTabId={tabId}
+                    tabCount={pane.tabInstanceIds.length}
+                  />
+                </div>
+              )}
             </div>
           </div>
           <PaneEmphasis activeInstanceId={activeTab?.instanceId ?? null} />
@@ -706,10 +732,72 @@ function resolveMergedActiveSelection(
   return { pane: fallbackPane, tab: fallbackTab };
 }
 
+/**
+ * Over a task's fixed chat, where another pane has its tabs: the bot's avatar
+ * and, while the chat alone fills a side-by-side task, the button of the
+ * task's panel. A double-click beside them opens a blank tab, as at the end of
+ * a strip.
+ */
+function FixedPaneBar(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly chat: EpicCanvasTileRef | null;
+  readonly onOpenBlankTab: () => void;
+}): ReactNode {
+  const { epicId, tabId, chat } = props;
+  const inSideBySide = useEpicTabInTopLevelSplit(tabId);
+  const alone = useEpicCanvasStore(
+    (s) => s.canvasByTabId[tabId]?.root?.kind === "pane",
+  );
+  return (
+    <div
+      data-testid="fixed-pane-bar"
+      className="relative flex h-12 shrink-0 items-center justify-center border-b border-canvas-border/70 bg-canvas"
+      onDoubleClick={(event) => {
+        if (event.target === event.currentTarget) props.onOpenBlankTab();
+      }}
+    >
+      {chat === null ? null : (
+        <BotAvatarMenu epicId={epicId} tile={chat} size="lg" align="center" />
+      )}
+      {inSideBySide && alone ? (
+        <div className="absolute inset-y-0 end-0 flex items-center px-1">
+          <OpenTaskPanelButton
+            onOpen={() => {
+              useMobileTaskPanelStore.getState().setOpen(tabId, true);
+            }}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The pane the merged view shows, and whether it holds the active one. Beside
+ * a fixed chat that chat can be active instead: the pane last active here then
+ * stays in front.
+ */
+function useMergedActivePane(
+  activePaneId: string | null,
+  paneIds: ReadonlySet<string>,
+  besideFixed: boolean,
+): { readonly shownPaneId: string | null; readonly globallyActive: boolean } {
+  const [lastActivePaneId, setLastActivePaneId] = useState(activePaneId);
+  if (!besideFixed) return { shownPaneId: activePaneId, globallyActive: true };
+  if (activePaneId === null || !paneIds.has(activePaneId)) {
+    return { shownPaneId: lastActivePaneId, globallyActive: false };
+  }
+  if (lastActivePaneId !== activePaneId) setLastActivePaneId(activePaneId);
+  return { shownPaneId: activePaneId, globallyActive: true };
+}
+
 interface MergedTabGroupViewProps {
   readonly epicId: string;
   readonly tabId: string;
   readonly root: TileLayoutNode;
+  /** Drawn beside the task's fixed chat, which can be the active pane instead. */
+  readonly besideFixed: boolean;
 }
 
 /**
@@ -721,7 +809,7 @@ interface MergedTabGroupViewProps {
 export const MergedTabGroupView = memo(function MergedTabGroupView(
   props: MergedTabGroupViewProps,
 ) {
-  const { epicId, tabId, root } = props;
+  const { epicId, tabId, root, besideFixed } = props;
   const presentation = use(EpicSessionPresentationContext);
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
@@ -771,20 +859,26 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
       };
     }, [panes]);
 
+  const { shownPaneId, globallyActive } = useMergedActivePane(
+    activePaneId,
+    paneIds,
+    besideFixed,
+  );
+
   const activeSelection = useMemo(
     () =>
       resolveMergedActiveSelection(
         panes,
         tabs,
-        activePaneId,
+        shownPaneId,
         paneIdByInstanceId,
       ),
-    [activePaneId, paneIdByInstanceId, panes, tabs],
+    [paneIdByInstanceId, panes, shownPaneId, tabs],
   );
 
   const anchorPane =
     activeSelection?.pane ??
-    panes.find((pane) => pane.id === activePaneId) ??
+    panes.find((pane) => pane.id === shownPaneId) ??
     panes[0];
   const activeTab = activeSelection?.tab ?? null;
   const lastPane = panes[panes.length - 1];
@@ -870,14 +964,16 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
   ]);
   const paneRootRef = useRef<HTMLDivElement | null>(null);
   const paneActivation = usePaneActivationOwnership({
-    active: true,
+    active: globallyActive,
     activate: activateAnchorPane,
   });
   const { claimFocus, claimPointerDown } = paneActivation;
   const parentPaneFocusProbe = usePaneFocusProbe();
   const isPaneFocused = useCallback(
-    () => parentPaneFocusProbe(),
-    [parentPaneFocusProbe],
+    () =>
+      parentPaneFocusProbe() &&
+      (!besideFixed || paneRootRef.current?.dataset.active === "true"),
+    [besideFixed, parentPaneFocusProbe],
   );
 
   useLayoutEffect(() => {
@@ -1012,7 +1108,7 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
             data-testid="tab-group"
             data-merged-pane="true"
             data-group-id={anchorPane.id}
-            data-active="true"
+            data-active={globallyActive ? "true" : "false"}
             tabIndex={-1}
             className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas"
             onFocusCapture={paneActivation.onFocusCapture}
@@ -1049,14 +1145,14 @@ export const MergedTabGroupView = memo(function MergedTabGroupView(
                     epicId={epicId}
                     tabId={tabId}
                     groupId={anchorPane.id}
-                    active
+                    active={globallyActive}
                   />
                 </div>
               ) : null}
               <PaneTabBodies
                 activeTab={activeTab}
                 epicId={epicId}
-                globallyActive
+                globallyActive={globallyActive}
                 pane={anchorPane}
                 retainedPanes={panes}
                 paneIdByInstanceId={paneIdByInstanceId}
@@ -1132,7 +1228,7 @@ function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
     const selected = activeTab.instanceId === tab.instanceId;
     const owningPaneId = paneIdByInstanceId?.get(tab.instanceId) ?? pane.id;
     const bodyGloballyActive =
-      paneIdByInstanceId !== undefined ? selected : globallyActive;
+      globallyActive && (paneIdByInstanceId === undefined || selected);
     // Hidden terminals, retained chats, and HTML tabs conceal
     // via `visibility` so the concealed body keeps its box -
     // xterm needs its dimensions, a chat reflowed at zero width
@@ -2399,6 +2495,7 @@ type PublishedChatFallbackOptions = {
     | "projectionHostId"
     | "isCloudKnown"
     | "cloudListAuthorizesChatAbsence"
+    | "cloudListAnswered"
   >;
 };
 
@@ -2642,6 +2739,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
         identity.cloudChats,
         identity.cloudChatsCloudAuthorized,
       ),
+      cloudListAnswered: identity.cloudChats.isSuccess,
     });
   const admission = poolCopyAdmission({
     isChat,
@@ -3362,7 +3460,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   );
   const role = useEpicPermissionRole();
   const snapshotLoaded = useEpicSnapshotLoaded();
-  const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
+  const chatGone = useChatGoneFact(activeTab.id);
   const liveArtifact = useEpicArtifact(activeTab.id);
   // Where the task is read through the index lane, the projection holds no
   // artifact rows, so a body hold is looked up whatever it says.
@@ -3437,7 +3535,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       isSelfDeleted,
       isPendingCreate,
       recordHeld: heldRecordIds.has(activeTab.id),
-      recordListAuthorizesChatAbsence: chatRecordListAuthoritative,
+      chatGone,
       retractedAsDeleted: tabRetraction === "deleted",
     },
   });
@@ -3734,8 +3832,10 @@ interface ComputeIsRemoteDeletedArgs {
   readonly isCloudKnown: boolean;
   /** Whether cloud-list absence is an answered fact, not pending/error. */
   readonly cloudListAuthorizesChatAbsence: boolean;
-  /** Whether the local record list has answered for this epic session. */
-  readonly recordListAuthorizesChatAbsence: boolean;
+  /** Whether the cloud list has answered this session, not merely cannot. */
+  readonly cloudListAnswered: boolean;
+  /** What says the chat is gone from this epic session, `null` for nothing. */
+  readonly chatGone: ChatGoneFact | null;
   /**
    * The record plane said this chat was DELETED (a `remove`
    * delta whose reason is `deleted`), as opposed to merely absent from a
@@ -3748,7 +3848,7 @@ function chatAbsenceIsAuthoritative(args: ComputeIsRemoteDeletedArgs): boolean {
   return (
     args.projectionHostId !== null &&
     args.cloudListAuthorizesChatAbsence &&
-    args.recordListAuthorizesChatAbsence
+    chatFactClosesTab(args.chatGone, args.cloudListAnswered)
   );
 }
 

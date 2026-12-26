@@ -1708,10 +1708,7 @@ export async function runHostStart(
   // The supervisor-owned stop the observer hands over to when the desktop
   // that owns this run is gone under a `stop` verdict
   // (`host/lifecycle-teardown.ts`). It acts only on `ownedChild`: the latest
-  // host child THIS supervisor spawned, tracked from the instant of spawn -
-  // not from `currentChild`, which is assigned only after the admission's
-  // remaining awaits, a window a committed teardown must not mistake for "no
-  // host".
+  // host child this supervisor spawned, including its end state.
   let ownedChild: OwnedHostChild | null = null;
   const teardown = createLifecycleTeardown({
     environment: opts.environment,
@@ -2634,8 +2631,10 @@ export async function runHostStart(
           spawnedWhileAdmitting.child.once("exit", (code, signal) =>
             recordEnding({ kind: "exit", code, signal }),
           );
-          // For the lifecycle teardown, from this instant rather than from
-          // `currentChild` (see `ownedChild`).
+          // Admission still awaits lock verification or grant acknowledgement.
+          // A signal in that window latches shutdown and skips the later stop
+          // check, so it must already be able to reach the child.
+          currentChild = spawnedWhileAdmitting.child;
           ownedChild = trackOwnedHostChild(spawnedWhileAdmitting.child);
           // Absent on injected test doubles as well as on a null pipe.
           const stderr = spawnedWhileAdmitting.child.stderr ?? null;
@@ -3075,7 +3074,6 @@ export async function runHostStart(
     // double-settling - it is now per-attempt state, which is what makes it
     // genuinely reusable rather than a one-shot latch on a process that was
     // about to exit anyway.
-    currentChild = child;
     let childFinalized = false;
     // Constructed SYNCHRONOUSLY, and fed by `recordEnding` — whose listeners
     // were attached inside the admission callback, at the spawn itself —

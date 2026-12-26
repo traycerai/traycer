@@ -49,7 +49,7 @@ import {
   UNREAD_NAME_CLASS,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
-import { StatusGlyph } from "@/components/notifications/status-glyph";
+import { LabelledStatusDot } from "@/components/notifications/status-dot";
 import {
   rowControlSize,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
@@ -1644,12 +1644,6 @@ function TaskBotRow(props: {
             isDragging && "opacity-60",
           )}
         >
-          {props.unread ? (
-            <span
-              aria-hidden
-              className="absolute start-0 inset-y-1 w-0.5 rounded-full bg-info"
-            />
-          ) : null}
           <BotMascot
             chatId={bot.chat.id}
             appearance={bot.chat.appearance ?? null}
@@ -2015,8 +2009,8 @@ function TaskThreadRow(props: {
 
 /**
  * A thread row's own marks (including its worker subtree): working dots or
- * background-waiting clock, needs-you dot or failed icon. An unread reply is
- * the row's bold name, not a mark.
+ * waiting ring, needs-you dot or failed icon. An unread reply is the row's
+ * bold name, not a mark.
  */
 function ThreadRowStateMarks(props: {
   readonly thread: TaskThreadSummary;
@@ -2038,21 +2032,11 @@ function ThreadRowStateMarks(props: {
         </TooltipWrapper>
       ) : null}
       {thread.activity === "waiting" ? (
-        <TooltipWrapper
+        <LabelledStatusDot
+          status="background"
           label="Waiting"
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span data-testid="thread-waiting-glyph" className="flex shrink-0">
-            <StatusGlyph
-              status="background"
-              className="size-3.5"
-              testId={undefined}
-              label="Waiting"
-            />
-          </span>
-        </TooltipWrapper>
+          testId="thread-waiting-glyph"
+        />
       ) : null}
       {thread.needsYou === null ? null : (
         <PanelNeedsYouDot reason={thread.needsYou} />
@@ -2401,8 +2385,7 @@ function TaskBotRowLine(props: {
       // The marks are laid out above the name's overlay, which covers the
       // row; they let every press and hover through to it, so a press on
       // the state opens the bot and the row's own tooltip says what it asks.
-      // The chip fits in the row's bottom padding without changing its height.
-      className={cn("pointer-events-none", bot.state.failed && "h-5 -mb-1")}
+      className="pointer-events-none"
     />
   );
 }

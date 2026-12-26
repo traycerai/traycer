@@ -118,6 +118,7 @@ const EVERY_REGION_HIDDEN: LayoutOverrides = {
   // Access, Model and Tool activity have no Shown - each floor is never
   // hidden.
   mic: { shown: "hidden" },
+  call: { shown: "hidden" },
   railBots: { shown: "hidden" },
   railTerminals: { shown: "hidden" },
   railBrowsers: { shown: "hidden" },
@@ -176,9 +177,9 @@ function keysReachableFromRows(region: RegionId): ReadonlyArray<string> {
 }
 
 describe("the region registry covers every region", () => {
-  it("lists all twenty-nine regions, grouped by surface", () => {
-    expect(LAYOUT_REGION_IDS).toHaveLength(29);
-    expect(new Set(LAYOUT_REGION_IDS).size).toBe(29);
+  it("lists all thirty regions, grouped by surface", () => {
+    expect(LAYOUT_REGION_IDS).toHaveLength(30);
+    expect(new Set(LAYOUT_REGION_IDS).size).toBe(30);
     const surfaceOrder = LAYOUT_REGION_IDS.map(
       (id) => regionFacts(id).surface,
     ).map((surface) =>

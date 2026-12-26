@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { PanelsTopLeft } from "lucide-react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { FactoryDashboardTab } from "@traycer/protocol/host/factory-dashboard";
 import { DashboardCopyDialog } from "@/components/factory-dashboard/dashboard-copy-dialog";
@@ -7,8 +8,10 @@ import { DashboardPeriodMenu } from "@/components/factory-dashboard/dashboard-pe
 import { DashboardResetDialog } from "@/components/factory-dashboard/dashboard-reset-dialog";
 import { OPEN_TAB_SELECTOR } from "@/components/factory-dashboard/use-keep-focus";
 import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { DashboardEdits } from "@/hooks/factory-dashboard/use-dashboard-edits";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import {
   useUsageImageExport,
   type UseUsageImageExportResult,
@@ -69,6 +72,11 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
   );
   const image = useDashboardImage(props);
   const at = tabs.findIndex((entry) => entry.tabId === tab.tabId);
+  const openAsTile =
+    onOpenAsTile === null ? null : () => onOpenAsTile(tab.tabId);
+  const [openFromRow, openFromMenu] = compact
+    ? [null, openAsTile]
+    : [openAsTile, null];
   return (
     <div className="flex shrink-0 items-center gap-1">
       <DashboardPeriodMenu
@@ -90,6 +98,7 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
           Change dashboard
         </Button>
       )}
+      <OpenInPanelButton onClick={openFromRow} />
       <DashboardMenu
         trigger={trigger}
         onChange={compact ? onChange : null}
@@ -123,9 +132,7 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
         onCopyImage={image.copyImage}
         onShareImage={image.shareImage}
         onDownloadImage={image.downloadImage}
-        onOpenAsTile={
-          onOpenAsTile === null ? null : () => onOpenAsTile(tab.tabId)
-        }
+        onOpenAsTile={openFromMenu}
         onAccountUsage={() => {
           props.onLeave?.();
           openSettings({
@@ -163,6 +170,35 @@ export function DashboardControls(props: DashboardControlsProps): ReactNode {
         onOpenChange={setCopying}
       />
     </div>
+  );
+}
+
+/**
+ * Looks and reads as an artifact card's own button for this in a chat, which
+ * can be dragged to a pane too. The dialog covers the panes, so this cannot.
+ */
+function OpenInPanelButton(props: {
+  readonly onClick: (() => void) | null;
+}): ReactNode {
+  const coarsePointer = useCoarsePointer();
+  if (props.onClick === null) return null;
+  return (
+    <TooltipWrapper
+      label="Open in panel"
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size={coarsePointer ? "icon-touch" : "icon-sm"}
+        aria-label="Open in panel"
+        onClick={props.onClick}
+      >
+        <PanelsTopLeft className="size-4" />
+      </Button>
+    </TooltipWrapper>
   );
 }
 

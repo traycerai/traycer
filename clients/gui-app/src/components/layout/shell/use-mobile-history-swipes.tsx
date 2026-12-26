@@ -8,6 +8,7 @@ import { useSwipeNavTransition } from "@/components/layout/shell/use-swipe-nav-t
 import {
   goBack,
   goForward,
+  historyStepWaits,
   resolveEligibleHistoryTarget,
 } from "@/lib/commands/actions";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
@@ -62,11 +63,15 @@ export function useMobileHistorySwipes(): ReactElement | null {
   // the screen shown travelling under the finger must be the screen the
   // committed step lands on, and only the action layer knows which one that
   // is. The transition receives the entry's stable KEY - the identity frozen
-  // screens are filed under - not its index, which re-stamping can move.
+  // screens are filed under - not its index, which re-stamping can move. A
+  // step that waits shows nothing travelling: the screen would arrive before
+  // the step did.
   const resolveDestination = useCallback(
-    (direction: EdgeNavDirection): string | null =>
-      resolveEligibleHistoryTarget(router, direction === "back" ? -1 : 1)
-        ?.key ?? null,
+    (direction: EdgeNavDirection): string | null => {
+      const step = direction === "back" ? -1 : 1;
+      if (historyStepWaits(router, step)) return null;
+      return resolveEligibleHistoryTarget(router, step)?.key ?? null;
+    },
     [router],
   );
   const transition = useSwipeNavTransition(
