@@ -26,9 +26,8 @@ let sandboxListReadOrder = 0;
 let lastAppliedListRead = 0;
 
 /**
- * The destroy answer still standing for this host. Only a sandbox-list read
- * sent after it, which lists the host in a state outside the destroy, drops
- * it. A hosts-table read never does.
+ * The destroy answer still standing for this host. Only a later sandbox read
+ * showing this host in a state outside the destroy drops it. A hosts-table read never does.
  */
 export function answeredDestroyState(hostId: string): HostSandboxState | null {
   return answeredDestroyMarks.get(hostId)?.state ?? null;
@@ -47,7 +46,7 @@ function isAnsweredDestroyState(
 }
 
 /**
- * The send order of a sandbox-list read. Called when the read is sent, before
+ * The shared send order of list and one-row reads. Called when the read is sent, before
  * it is awaited, so a response already in flight cannot outrank an answer
  * that landed while it was out.
  */
@@ -56,7 +55,7 @@ export function noteSandboxListReadStarted(): number {
   return sandboxListReadOrder;
 }
 
-/** Orders list dispatches within this window, independently of the clock. */
+/** Orders sandbox reads within this window, independently of the clock. */
 export function sandboxListReadBoundary(): number {
   return sandboxListReadOrder;
 }
@@ -85,6 +84,20 @@ export function releaseAnsweredDestroysCoveredByList(
     if (isAnsweredDestroyState(state)) kept.add(hostId);
     else answeredDestroyMarks.delete(hostId);
   }
+}
+
+/**
+ * Drops a host's destroy mark when a one-row read sent after the answer shows
+ * that host in a state outside the destroy, without touching any other host.
+ */
+export function releaseAnsweredDestroyCoveredByRow(
+  row: Pick<SandboxSummary, "hostId" | "state">,
+  readOrder: number,
+): void {
+  const mark = answeredDestroyMarks.get(row.hostId);
+  if (mark === undefined || readOrder <= mark.readOrder) return;
+  if (!isAnsweredDestroyState(row.state))
+    answeredDestroyMarks.delete(row.hostId);
 }
 
 /**
