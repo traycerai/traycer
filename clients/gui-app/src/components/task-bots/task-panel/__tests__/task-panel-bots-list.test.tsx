@@ -998,6 +998,47 @@ describe("Show archived", () => {
     expect(headings()).toEqual([]);
   });
 
+  it("opens an archived bot and an archived thread as they are, restoring neither", async () => {
+    mountBotsList([
+      ...SEED,
+      archived(thread("th-old", "botA", 60)),
+      archived(bot("botZ", 50)),
+    ]);
+    setShowArchived(true);
+    const openChatIds = () =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId]
+          ?.tilesByInstanceId ?? {},
+      ).map((tile) => tile?.id);
+    const user = userEvent.setup();
+    const botRowEl = screen.getByTestId("task-panel-archived-bot-row");
+
+    await user.click(within(botRowEl).getByRole("button", { name: /botZ/ }));
+    expect(openChatIds()).toContain("botZ");
+    expect(botRowEl.classList.contains("bg-foreground/6")).toBe(true);
+
+    await user.click(screen.getByTestId("task-panel-archived-thread-row"));
+    expect(openChatIds()).toContain("th-old");
+    expect(archiveChats.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("restores an archived bot from its Restore without opening it", async () => {
+    mountBotsList([...SEED, archived(bot("botZ", 50))]);
+    setShowArchived(true);
+    const before = useEpicCanvasStore.getState().canvasByTabId;
+
+    await userEvent
+      .setup()
+      .click(
+        within(screen.getByTestId("task-panel-archived-bot-row")).getByRole(
+          "button",
+          { name: "Restore" },
+        ),
+      );
+    expect(archiveChats.mutateAsync).toHaveBeenCalled();
+    expect(useEpicCanvasStore.getState().canvasByTabId).toBe(before);
+  });
+
   it("restores each archived thread on its own host", async () => {
     const moved = (id: string, botId: string) => ({
       ...archived(thread(id, botId, 60)),

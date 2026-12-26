@@ -926,7 +926,7 @@ describe("the projected header path", () => {
     },
   );
 
-  it("lists folded levels oldest first and disables archived and set-aside titles", async () => {
+  it("lists folded levels oldest first and disables only a set-aside title", async () => {
     warmEpic("task-1", deepPathRows());
     const session = __getOpenEpicRegistryForTests().peek("task-1");
     if (session === null) throw new Error("missing open task fixture");
@@ -941,11 +941,11 @@ describe("the projected header path", () => {
     const items = screen.getAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
       "Ancestor 1",
-      "Ancestor 2, archived",
+      "Ancestor 2",
       "Ancestor 3, Couldn't be updated",
       "Ancestor 4",
     ]);
-    expect(items[1]?.getAttribute("aria-disabled")).toBe("true");
+    expect(items[1]?.getAttribute("aria-disabled")).toBeNull();
     expect(items[2]?.getAttribute("aria-disabled")).toBe("true");
   });
 
@@ -1122,9 +1122,12 @@ describe("the projected header path", () => {
     },
   );
 
-  it.each(["archived", "set-aside"] as const)(
-    "vetoes a source press when its connected row becomes %s",
-    (closed) => {
+  it.each([
+    { closed: "archived", opens: true },
+    { closed: "set-aside", opens: false },
+  ] as const)(
+    "a source press when its connected row becomes $closed opens it: $opens",
+    ({ closed, opens }) => {
       warmEpic("task-1", nestedMenuRows());
       const session = __getOpenEpicRegistryForTests().peek("task-1");
       if (session === null) throw new Error("missing open task fixture");
@@ -1160,14 +1163,14 @@ describe("the projected header path", () => {
       );
       fireEvent.click(source);
 
-      expect(activePaneAndInstance(tabId)).toEqual(before);
+      if (!opens) expect(activePaneAndInstance(tabId)).toEqual(before);
       const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
       if (canvas === undefined) throw new Error("missing canvas state");
       expect(
         Object.values(canvas.tilesByInstanceId).some(
           (tile) => tile?.id === "thread-t",
         ),
-      ).toBe(false);
+      ).toBe(opens);
     },
   );
 });
