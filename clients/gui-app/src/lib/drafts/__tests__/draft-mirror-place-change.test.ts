@@ -560,6 +560,7 @@ describe("an open composer while its draft is being listed", () => {
     recordNegotiatedHostManifest(COMPUTER, {
       "drafts.list": { major: 2, minor: 2 },
       "drafts.upsert": { major: 2, minor: upsertMinor },
+      "drafts.deleteChecked": { major: 1, minor: 0 },
     });
   }
 
@@ -603,6 +604,53 @@ describe("an open composer while its draft is being listed", () => {
       },
     });
     expect(computer.rows.map(COMPOSER.textOf)).toEqual(["one new two three!"]);
+  });
+
+  it("queues the second personal checked save at the first reply's revision", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    const firstReply = Promise.withResolvers<void>();
+    computer.answersAfter = firstReply.promise;
+
+    typeAtEnd(editor, "!");
+    const firstFlush = session.flush([draftId]);
+    await vi.waitFor(() => expect(computer.upserts).toHaveLength(1));
+    expect(computer.upsertRequests).toHaveLength(1);
+
+    typeAtEnd(editor, "?");
+    const secondFlush = session.flush([draftId]);
+    await settle();
+    expect(computer.upsertRequests).toHaveLength(1);
+
+    firstReply.resolve();
+    await act(async () => {
+      await Promise.all([firstFlush, secondFlush]);
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(computer.upsertRequests).toMatchObject([
+      {
+        expectedRevision: 1,
+        draft: { portable: { content: typed("one two three!") } },
+      },
+      {
+        expectedRevision: 2,
+        draft: { portable: { content: typed("one two three!?") } },
+      },
+    ]);
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one two three!",
+      "one two three!?",
+    ]);
+    expect(computer.rows.map(COMPOSER.textOf)).toEqual(["one two three!?"]);
+    expect(COMPOSER.held()).toMatchObject({
+      text: "one two three!?",
+      hostRevision: 3,
+      unsaved: false,
+    });
   });
 
   it.each(["tombstone", "missing row"])(
@@ -704,6 +752,38 @@ describe("an open composer while its draft is being listed", () => {
       { portable: { content: typed("one new two three!") } },
     ]);
     expect(editor.state.doc.textContent).toBe("one new two three!");
+  });
+
+  it("marks a committed personal save clean when its lost reply is found at the listed revision", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    computer.loseNextUpsertReply = true;
+
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.flush([draftId]);
+    });
+    expect(computer.rows).toMatchObject([
+      { draftId, revision: 2, portable: { content: typed("one two three!") } },
+    ]);
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual(["one two three!"]);
+
+    await act(async () => {
+      await session.refresh();
+    });
+
+    expect(editor.state.doc.textContent).toBe("one two three!");
+    expect(COMPOSER.held()).toMatchObject({
+      text: "one two three!",
+      hostRevision: 2,
+      unsaved: false,
+    });
+    expect(session.listedDeleteWitness(draftId, 2)).not.toBeNull();
+    expect(computer.upsertRequests).toHaveLength(1);
+    expect(computer.upserts).toHaveLength(1);
   });
 
   it.each([5, 2])(

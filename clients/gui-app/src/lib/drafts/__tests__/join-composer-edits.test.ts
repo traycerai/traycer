@@ -1,23 +1,33 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
-import { describe, expect, it } from "vitest";
+import { Editor } from "@tiptap/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { joinComposerEdits } from "../join-composer-edits";
 
-function text(
-  value: string,
-  marks: JsonContent["marks"] | undefined,
-): JsonContent {
-  return marks === undefined
-    ? { type: "text", text: value }
-    : { type: "text", text: value, marks };
-}
+let editor: Editor;
 
-function paragraph(...content: JsonContent[]): JsonContent {
-  return { type: "paragraph", content };
-}
+beforeEach(() => {
+  editor = new Editor({
+    extensions: buildComposerExtensions({
+      pickerStore: createComposerPickerStore(),
+      getPlaceholder: () => "test",
+      onSubmit: { current: () => undefined },
+      slashProviderId: "claude",
+      getHasPastedImageBytes: () => null,
+      getIngestPastedComposerImages: () => null,
+    }),
+  });
+});
 
-function doc(...content: JsonContent[]): JsonContent {
-  return { type: "doc", content: [paragraph(...content)] };
+afterEach(() => editor.destroy());
+
+// Run the editor's transactions, including the trailing paragraph it inserts
+// after a code block, quote or list.
+function doc(html: string): JsonContent {
+  editor.commands.setContent(html);
+  return editor.getJSON();
 }
 
 function plainText(content: JsonContent): string {
@@ -35,9 +45,9 @@ const caret = (position: number): DraftSelection => ({
 
 describe("joinComposerEdits", () => {
   it("keeps the saved word replacement before the local replacement", () => {
-    const base = doc(text("start fox end", undefined));
-    const local = doc(text("start lynx end", undefined));
-    const saved = doc(text("start wolf end", undefined));
+    const base = doc("start fox end");
+    const local = doc("start lynx end");
+    const saved = doc("start wolf end");
 
     const joined = joinComposerEdits(base, local, caret(11), saved);
 
@@ -47,10 +57,10 @@ describe("joinComposerEdits", () => {
 
   it("applies the same correction just once even if typing continued", () => {
     const joined = joinComposerEdits(
-      doc(text("fix teh bug", undefined)),
-      doc(text("fix the bug!", undefined)),
+      doc("fix teh bug"),
+      doc("fix the bug!"),
       caret(13),
-      doc(text("fix the bug", undefined)),
+      doc("fix the bug"),
     );
     expect(plainText(joined.content)).toBe("fix the bug!");
     expect(joined.selection).toEqual(caret(13));
@@ -65,35 +75,41 @@ describe("joinComposerEdits", () => {
       type: "imageAttachment",
       attrs: { id: "image-b", fileName: "photo.png", hash: "a".repeat(64) },
     } satisfies JsonContent;
-    const base = doc(text("🙂 one two three", undefined));
-    const local = doc(
-      text("🙂 one ", undefined),
-      text("local", [{ type: "italic" }]),
-      file,
-      text(" two three!", undefined),
+    const base = doc("🙂 one two three");
+    editor.commands.setContent("<p>🙂 one <em>local</em> two three!</p>");
+    editor.commands.insertContentAt(1 + "🙂 one local".length, file);
+    const local = editor.getJSON();
+    editor.commands.setContent(
+      "<p>🙂 one two <strong>REMOTE</strong> three</p>",
     );
-    const saved = doc(
-      text("🙂 one two ", undefined),
-      text("REMOTE", [{ type: "bold" }]),
-      image,
-      text(" three", undefined),
-    );
+    editor.commands.insertContentAt(1 + "🙂 one two REMOTE".length, image);
+    const saved = editor.getJSON();
 
     const joined = joinComposerEdits(base, local, caret(25), saved);
     const inline = joined.content.content?.[0]?.content ?? [];
 
     expect(plainText(joined.content)).toBe("🙂 one local two REMOTE three!");
-    expect(inline).toContainEqual(file);
-    expect(inline).toContainEqual(image);
-    expect(inline).toContainEqual(text("local", [{ type: "italic" }]));
-    expect(inline).toContainEqual(text("REMOTE", [{ type: "bold" }]));
+    expect(inline.find((node) => node.type === file.type)).toMatchObject(file);
+    expect(inline.find((node) => node.type === image.type)).toMatchObject(
+      image,
+    );
+    expect(inline).toContainEqual({
+      type: "text",
+      text: "local",
+      marks: [{ type: "italic" }],
+    });
+    expect(inline).toContainEqual({
+      type: "text",
+      text: "REMOTE",
+      marks: [{ type: "bold" }],
+    });
     expect(joined.selection).toEqual(caret(33));
   });
 
   it("does not duplicate the same saved edit when it is reconciled again", () => {
-    const base = doc(text("one two three", undefined));
-    const local = doc(text("one two three!", undefined));
-    const saved = doc(text("one new two three", undefined));
+    const base = doc("one two three");
+    const local = doc("one two three!");
+    const saved = doc("one new two three");
     const first = joinComposerEdits(base, local, caret(15), saved);
 
     // The first merge made the saved document the next edit base.
@@ -109,9 +125,9 @@ describe("joinComposerEdits", () => {
   });
 
   it("keeps only the local addition when the saved draft was cleared", () => {
-    const base = doc(text("one two three", undefined));
-    const local = doc(text("one two three!", undefined));
-    const cleared = doc();
+    const base = doc("one two three");
+    const local = doc("one two three!");
+    const cleared = doc("");
 
     const joined = joinComposerEdits(base, local, caret(15), cleared);
 
@@ -126,10 +142,10 @@ describe("joinComposerEdits", () => {
     "keeps a local word replacement after the saved draft is deleted: %s",
     (before, after, expected) => {
       const joined = joinComposerEdits(
-        doc(text(before, undefined)),
-        doc(text(after, undefined)),
+        doc(before),
+        doc(after),
         caret(1),
-        doc(),
+        doc(""),
       );
       expect(plainText(joined.content)).toBe(expected);
     },
@@ -137,56 +153,45 @@ describe("joinComposerEdits", () => {
 
   it("keeps the caret at the start when the other device replaces the first word", () => {
     const joined = joinComposerEdits(
-      doc(text("cat middle end", undefined)),
-      doc(text("cat middle ending", undefined)),
+      doc("cat middle end"),
+      doc("cat middle ending"),
       caret(1),
-      doc(text("dog middle end", undefined)),
+      doc("dog middle end"),
     );
     expect(plainText(joined.content)).toBe("dog middle ending");
     expect(joined.selection).toEqual(caret(1));
   });
 
-  it("keeps only the unsent paragraph after deleting a draft with a code block, once across a later revision", () => {
-    const base: JsonContent = {
-      type: "doc",
-      content: [
-        { type: "codeBlock", content: [text("const count = 1;", undefined)] },
-        paragraph(text("sent paragraph", undefined)),
-      ],
-    };
-    const local: JsonContent = {
-      type: "doc",
-      content: [
-        { type: "codeBlock", content: [text("const count = 1;", undefined)] },
-        paragraph(text("sent paragraph", undefined)),
-        paragraph(text("unsent paragraph", undefined)),
-      ],
-    };
-    const first = joinComposerEdits(base, local, caret(48), doc());
-    expect(first.content.content).toEqual([
-      paragraph(text("unsent paragraph", undefined)),
-    ]);
+  it.each([
+    ["code block", "<pre><code>one</code></pre>"],
+    ["quote", "<blockquote><p>one</p></blockquote>"],
+    ["bullet list", "<ul><li><p>one</p></li></ul>"],
+    ["ordered list", "<ol><li><p>one</p></li></ol>"],
+  ])(
+    "keeps the note through deletion or consecutive updates to the %s",
+    (_, html) => {
+      const note = "<p>unsent paragraph</p>";
+      const base = doc(html);
+      expect(base.content?.at(-1)).toEqual({ type: "paragraph" });
+      const local = doc(html + note);
+      const end = caret(editor.state.doc.content.size - 1);
+      const newer = doc(html.replace("one", "second"));
+      const latest = doc(html.replace("one", "third"));
+      const cleared = joinComposerEdits(base, local, end, doc(""));
+      expect(cleared.content).toEqual(doc(note));
 
-    const newer = {
-      type: "doc",
-      content: [{ type: "codeBlock", content: [text("new code", undefined)] }],
-    };
-    const latest = {
-      type: "doc",
-      content: [
-        { type: "codeBlock", content: [text("latest code", undefined)] },
-      ],
-    };
-    const added = joinComposerEdits(base, local, caret(48), newer);
-    const updated = joinComposerEdits(
-      newer,
-      added.content,
-      added.selection,
-      latest,
-    );
-    expect(updated.content.content).toEqual([
-      ...latest.content,
-      paragraph(text("unsent paragraph", undefined)),
-    ]);
-  });
+      const added = joinComposerEdits(base, local, end, newer);
+      expect(added.content).toEqual(doc(html.replace("one", "second") + note));
+      const updated = joinComposerEdits(
+        newer,
+        added.content,
+        added.selection,
+        latest,
+      );
+      expect(updated.content).toEqual(doc(html.replace("one", "third") + note));
+      expect(updated.selection).toEqual(
+        caret(editor.state.doc.content.size - 1),
+      );
+    },
+  );
 });

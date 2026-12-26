@@ -149,19 +149,16 @@ function joinBlocks(
   const ours = local.content ?? [];
   const deleted = !contentHasInput(saved);
   const omit = new Set<number>();
-  if (deleted) {
-    const keys = (blocks: JsonContent[]) =>
-      blocks.map((block) => JSON.stringify(block));
-    let from = 0;
-    for (const edit of textChanges(keys(before), keys(ours))) {
-      for (let i = from; i < edit.from; i++) omit.add(i);
-      from = edit.to;
-    }
-    for (let i = from; i < ours.length; i++) omit.add(i);
-  } else if (jsonValuesEqual(before, ours.slice(0, before.length))) {
-    // A previous fallback put the saved document above the local one.
-    before.forEach((_, i) => omit.add(i));
+  // The editor's last empty paragraph becomes the local note, and appending
+  // blocks removes that paragraph. Match unchanged blocks independently.
+  const keys = (blocks: JsonContent[]) =>
+    blocks.map((block) => JSON.stringify(block));
+  let from = 0;
+  for (const edit of textChanges(keys(before), keys(ours))) {
+    for (let i = from; i < edit.from; i++) omit.add(i);
+    from = edit.to;
   }
+  for (let i = from; i < ours.length; i++) omit.add(i);
   const map = (offset: number) => {
     let start = 0;
     let removed = 0;

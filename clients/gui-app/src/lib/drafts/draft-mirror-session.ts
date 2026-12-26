@@ -564,6 +564,8 @@ export class DraftMirrorSession {
     this.clearAllTimers();
     this.waitingComposers.clear();
     this.checkedComposers.clear();
+    this.unansweredComposers.clear();
+    this.unavailableComposers.clear();
     for (const pending of this.sendChain.values()) pending.next = null;
     if (this.streamSession !== null) {
       this.sawSubscribeOpen = false;
@@ -2157,6 +2159,17 @@ export class DraftMirrorSession {
     this.checkedComposers.add(draftId);
   }
 
+  // Convergence and a recovered reply both install a version without a new
+  // upsert. Send and Clear need the same revision proof as after a normal ACK.
+  private rememberComposerRow(document: DraftDocument): void {
+    const { draftId, revision } = document;
+    this.rememberInstalledRevision(draftId, revision);
+    if (this.revisionOfHeld(draftId) > revision) return;
+    const held = this.holdRow(document, this.snapshotSeq);
+    if (this.listedStoreId) held.unlistedStoreId = this.listedStoreId;
+    this.onListed?.();
+  }
+
   private acknowledgeUnansweredSave(
     draftId: string,
     waiting: DraftDocument | DraftListTombstone,
@@ -2191,7 +2204,9 @@ export class DraftMirrorSession {
         });
         this.savedHere.set(draftId, waiting.revision);
         this.waitingComposers.delete(draftId);
+        this.rememberComposerRow(waiting);
         if (this.sink.isDirty(draftId)) this.scheduleRetry(draftId);
+        else this.checkedComposers.delete(draftId);
         return true;
       }
     }
@@ -2225,15 +2240,7 @@ export class DraftMirrorSession {
           // The next edit needs a fresh read just as it would after a save.
           this.checkedComposers.delete(draftId);
           this.waitingComposers.delete(draftId);
-          if (
-            "kind" in waiting &&
-            this.revisionOfHeld(draftId) <= waiting.revision
-          ) {
-            const held = this.holdRow(waiting, this.snapshotSeq);
-            if (this.listedStoreId) held.unlistedStoreId = this.listedStoreId;
-            this.rememberInstalledRevision(draftId, waiting.revision);
-            this.onListed?.();
-          }
+          if ("kind" in waiting) this.rememberComposerRow(waiting);
         },
       },
     );
@@ -2603,7 +2610,12 @@ export class DraftMirrorSession {
       });
     }
     if (this.writeIsRetired(draftId)) return;
-    if (this.keptInCloud())
+    if (
+      this.keptInCloud() ||
+      (ready.composerGeneration &&
+        storeId &&
+        supportsCheckedDraftSave(this.hostId))
+    )
       this.countWaitingSaveFrom(draftId, response.draft.revision);
     if (ready.changed.has(draftId)) {
       await this.acknowledgeChanged(ready, response, signal, storeId);
