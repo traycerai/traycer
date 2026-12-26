@@ -1,6 +1,5 @@
 import { useEffect } from "react";
 import {
-  matchQuery,
   queryOptions,
   useQueries,
   useQuery,
@@ -322,17 +321,7 @@ type LocalListChange = (
   list: SkillListAnswer | undefined,
 ) => SkillListAnswer | undefined;
 
-/** The Review confirmations on their way, each told of every local change made while it is out. */
-const confirmationsOut = new Set<
-  (changedFor: string | null, change: LocalListChange) => void
->();
-
-/**
- * Makes `change` in every list the person holds, and in the answer of each
- * Review confirmation still on its way (`useConfirmedSkillList`): that
- * answer may have been read before the store had the change, and must not
- * bring back what it took out.
- */
+/** Makes `change` in every list the person holds. */
 export function changeSkillListsLocally(
   queryClient: QueryClient,
   userId: string | null,
@@ -342,107 +331,6 @@ export function changeSkillListsLocally(
     { predicate: (query) => isSkillListOf(userId, query.queryKey) },
     change,
   );
-  for (const takeChange of confirmationsOut) takeChange(userId, change);
-}
-
-/**
- * The list a Review press (`reviewId`) is confirmed against.
- *
- * The press reads the list itself, under a key of its own rather than the
- * shared entry: no read already on its way can answer for it, no write's
- * refresh can drop it, and the same press asked twice joins its own read.
- *
- * While `stillAsked()` holds when it answers, the answer, a list or the
- * store's refusal, replaces the shared list, unless a read sent after the
- * press has reached it: that read is newer, and stays. A shared read sent
- * before the press is older, whenever it lands; one still on its way is
- * dropped, so it cannot land over the answer. The app's own changes are not
- * reads: one made while the answer was out is made in the answer too
- * (`changeSkillListsLocally`), and the answer still replaces the list.
- *
- * Resolves with the shared list as it then stands, or `undefined` when the
- * press's read failed or is no longer asked.
- */
-export function useConfirmedSkillList(
-  environmentId: string,
-): (
-  reviewId: number,
-  stillAsked: () => boolean,
-) => Promise<SkillListAnswer | undefined> {
-  const { auth, userId } = useSkillStoreViewer();
-  const queryClient = useQueryClient();
-  return async (reviewId, stillAsked) => {
-    if (auth === null || userId === null) return undefined;
-    const sharedKey = skillStoreQueryKeys.list(userId, environmentId);
-    const queryCache = queryClient.getQueryCache();
-    // Each read of a query has a promise of its own, so the one current at
-    // the press tells a read sent before it from every read sent after.
-    const readAtPress = queryCache.find({
-      queryKey: sharedKey,
-      exact: true,
-    })?.promise;
-    let newerLanded = false;
-    // Read through a call: a cache event sets it while the read is out.
-    const newerSincePress = (): boolean => newerLanded;
-    const stopWatching = queryCache.subscribe((event) => {
-      if (
-        event.type === "updated" &&
-        event.action.type === "success" &&
-        event.action.manual !== true &&
-        event.query.promise !== readAtPress &&
-        matchQuery({ queryKey: sharedKey, exact: true }, event.query)
-      )
-        newerLanded = true;
-    });
-    const localChanges: LocalListChange[] = [];
-    const takeLocalChange = (
-      changedFor: string | null,
-      change: LocalListChange,
-    ): void => {
-      if (changedFor === userId) localChanges.push(change);
-    };
-    confirmationsOut.add(takeLocalChange);
-    try {
-      const answer = await queryClient
-        .fetchQuery(
-          // `auth` only sends as the person the key already names.
-          // eslint-disable-next-line @tanstack/query/exhaustive-deps
-          queryOptions({
-            queryKey: skillStoreQueryKeys.reviewConfirmation(
-              userId,
-              environmentId,
-              reviewId,
-            ),
-            queryFn: () => readSkillList(auth, userId, environmentId),
-            // One answer for one press: a failure is not asked again, and
-            // nothing keeps the answer once the press has it.
-            retry: false,
-            gcTime: 0,
-          }),
-        )
-        // A failed confirmation opens nothing, whatever the failure.
-        .catch(() => undefined);
-      if (answer === undefined || !stillAsked()) return undefined;
-      if (!newerSincePress()) {
-        const shared = queryCache.find({ queryKey: sharedKey, exact: true });
-        if (
-          shared?.state.fetchStatus === "fetching" &&
-          shared.promise === readAtPress
-        )
-          await queryClient.cancelQueries({ queryKey: sharedKey, exact: true });
-        const confirmed = localChanges.reduce<SkillListAnswer | undefined>(
-          (list, change) => change(list),
-          answer,
-        );
-        if (!newerSincePress() && confirmed !== undefined)
-          queryClient.setQueryData<SkillListAnswer>(sharedKey, confirmed);
-      }
-      return queryClient.getQueryData<SkillListAnswer>(sharedKey);
-    } finally {
-      stopWatching();
-      confirmationsOut.delete(takeLocalChange);
-    }
-  };
 }
 
 /** The Deleted tab, newest deletion first. A refusal replaces the cached rows. */

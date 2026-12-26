@@ -176,58 +176,36 @@ function reviewOfRow(row: WaitingRow | undefined): ReviewSelection | null {
       };
 }
 
-/** What an ask opens once the list, read again, confirms it. */
-export type ConfirmedAsk =
-  | { readonly kind: "skill"; readonly skill: ListedSkill }
-  | {
-      readonly kind: "review";
-      readonly skill: ListedSkill;
-      readonly version: string;
-    }
-  | Extract<OpenOverList, { readonly kind: "history" }>;
-
 /**
- * What the bell's or a chat card's ask opens over `skills`, the list read
- * again, or null when that list no longer holds it: the skill while listed,
- * and a review while its change still waits, for an admin or a member, who
- * sees it without Accept or Decline. History is asked of a skill the list
- * may no longer hold, one removed since, so the page's reads of the list and
- * of Deleted decide what it shows.
+ * What the bell's or a chat card's ask opens over `skills`, or null when they
+ * do not hold it: the skill while listed, and a review while its change still
+ * waits, for an admin or a member, who sees it without Accept or Decline.
+ * History is asked of a skill the list may no longer hold, one removed since,
+ * so the page's reads of the list and of Deleted decide what it shows.
  */
-export function confirmedAsk(
+export function openOfAsk(
   asked: SkillReviewAsked,
   skills: readonly ListedSkill[],
-): ConfirmedAsk | null {
+): OpenOverList | null {
   const { skillId, opens } = asked;
   if (opens.kind === "history")
     return { kind: "history", skillId, version: opens.version };
   const skill = skills.find((entry) => entry.skillId === skillId);
   if (skill === undefined) return null;
-  if (opens.kind === "skill") return { kind: "skill", skill };
+  if (opens.kind === "skill") return { kind: "skill", skillId };
   return skill.waiting.some((change) => change.version === opens.version)
-    ? { kind: "review", skill, version: opens.version }
+    ? { kind: "review", skillId, version: opens.version, fromSkill: false }
     : null;
 }
 
-/** A confirmed review is valid over the displayed read that preceded it. */
-export interface ConfirmedReview {
-  readonly skill: ListedSkill;
-  readonly over: readonly ListedSkill[];
-  readonly updateCount: number;
-}
-
-/** The review asked for, from the confirmed read, while the displayed list is still the one before it. */
-export function shownFromConfirmed(
-  open: OpenOverList | null,
+/** What an ask opens where the page's reads show it already, or null while they do not. */
+export function heldAsk(
+  asked: SkillReviewAsked,
   skills: readonly ListedSkill[],
-  updateCount: number,
-  confirmed: ConfirmedReview | null,
-): ShownOverList | null {
-  return open?.kind === "review" &&
-    confirmed?.over === skills &&
-    confirmed.updateCount === updateCount
-    ? shownOverList(open, [confirmed.skill], [], undefined)
-    : null;
+  deleted: readonly DeletedRow[] | undefined,
+): OpenOverList | null {
+  const opens = openOfAsk(asked, skills);
+  return shownOverList(opens, skills, [], deleted) === null ? null : opens;
 }
 
 /**

@@ -10,7 +10,6 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  useConfirmedSkillList,
   useDeletedSkillsQuery,
   useRereadSkillStoreEachRound,
   useRereadSkillStoreOnFocus,
@@ -51,11 +50,9 @@ import {
 } from "./skill-list-view";
 import {
   shownOverList,
-  shownFromConfirmed,
   goneFromLists,
-  confirmedAsk,
-  type ConfirmedAsk,
-  type ConfirmedReview,
+  heldAsk,
+  openOfAsk,
   selectedWriteId,
   isListed,
   reviewPositionOf,
@@ -80,6 +77,7 @@ import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
+  ListedSkill,
   SkillDerivation,
   SkillList,
   SkillOwner,
@@ -581,7 +579,6 @@ function ReviewBack(props: { readonly onClose: () => void }): ReactNode {
 
 interface SkillListState {
   readonly data: SkillListAnswer | undefined;
-  readonly dataUpdateCount: number;
 }
 
 interface PageSelection {
@@ -592,7 +589,7 @@ interface PageSelection {
   readonly onDecided: (review: ReviewShown) => void;
   readonly openManually: (selection: OpenOverList) => void;
   readonly close: () => void;
-  /** Closes what is open and drops an ask that is not confirmed yet. */
+  /** Closes what is open and drops an ask that has not opened yet. */
   readonly clear: () => void;
   /**
    * How many asks have opened something here, so each opens its dialog
@@ -623,24 +620,16 @@ function usePageSelection(input: {
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const [askCount, setAskCount] = useState(0);
   const list = listState?.data;
-  const { confirmed, clearReview } = useBellReview(
+  const { clearReview } = useBellReview({
     environmentId,
-    listState,
+    skills: list?.skills,
+    deletedRows,
     setTab,
-    (asked) => {
+    openAsked: (asked) => {
       setAskCount((count) => count + 1);
-      if (asked.kind === "skill")
-        setOpen({ kind: "skill", skillId: asked.skill.skillId });
-      else if (asked.kind === "review")
-        setOpen({
-          kind: "review",
-          skillId: asked.skill.skillId,
-          version: asked.version,
-          fromSkill: false,
-        });
-      else setOpen(asked);
+      setOpen(asked);
     },
-  );
+  });
   const skills = list?.skills ?? [];
   const writing = useSkillWriteOnItsWay(selectedWriteId(open, environmentId));
   const onceClosed = openOnceClosed(open, skills);
@@ -648,14 +637,7 @@ function usePageSelection(input: {
     rows: waiting,
     listStatus,
     open,
-    shown:
-      shownOverList(open, skills, list?.traycerSkills ?? [], deletedRows) ??
-      shownFromConfirmed(
-        open,
-        skills,
-        listState?.dataUpdateCount ?? 0,
-        confirmed,
-      ),
+    shown: shownOverList(open, skills, list?.traycerSkills ?? [], deletedRows),
     onceClosed,
     writing,
   });
@@ -797,16 +779,18 @@ function reviewOf(
   );
 }
 
-function useBellReview(
-  environmentId: string,
-  listState: SkillListState | undefined,
-  setTab: (tab: SkillsPageTab) => void,
-  openAsked: (asked: ConfirmedAsk) => void,
-): {
-  readonly confirmed: ConfirmedReview | null;
-  readonly clearReview: () => void;
-} {
-  const [confirmed, setConfirmed] = useState<ConfirmedReview | null>(null);
+/** What the bell or a chat's card asks this page to open, until it is opened or let go. */
+function useBellReview(input: {
+  readonly environmentId: string;
+  /** The skills the page holds; undefined until its list is read, and when it was refused. */
+  readonly skills: readonly ListedSkill[] | undefined;
+  readonly deletedRows: readonly DeletedRow[] | undefined;
+  readonly setTab: (tab: SkillsPageTab) => void;
+  readonly openAsked: (asked: OpenOverList) => void;
+}): { readonly clearReview: () => void } {
+  const { environmentId, skills, deletedRows, setTab, openAsked } = input;
+  const list = useSkillListQuery(environmentId);
+  const deleted = useDeletedSkillsQuery(environmentId);
   const asked = useSkillReviewAsked(environmentId);
   const [review, setReview] = useState<SkillReviewIntent | null>(null);
   if (asked !== null && asked.id !== review?.id) {
@@ -814,71 +798,57 @@ function useBellReview(
     setTab(asked.review.opens.kind === "review" ? "needs-approval" : "skills");
   }
   const askedId = asked?.id ?? null;
+  // What an ask opens is read again behind it, as for a pressed row. The page
+  // that was opened for the ask has begun both reads already.
+  const rereadBehind = useEffectEvent(() => {
+    void list.refetch({ cancelRefetch: false });
+    void deleted.refetch({ cancelRefetch: false });
+  });
   useEffect(() => {
-    if (askedId !== null) acknowledgeSettingsOpenIntent(askedId);
+    if (askedId === null) return;
+    acknowledgeSettingsOpenIntent(askedId);
+    rereadBehind();
   }, [askedId]);
-  const list = listState?.data;
-  useAskedReview(
-    environmentId,
-    list === null || list === undefined ? null : review,
-    (asked) => {
-      if (asked.kind === "review")
-        setConfirmed({
-          skill: asked.skill,
-          over: list?.skills ?? [],
-          updateCount: listState?.dataUpdateCount ?? 0,
-        });
-      openAsked(asked);
-    },
-    (answered) =>
-      setReview((current) => (current?.id === answered ? null : current)),
-  );
-  return { confirmed, clearReview: () => setReview(null) };
-}
-
-function useAskedReview(
-  environmentId: string,
-  review: SkillReviewIntent | null,
-  openAsked: (asked: ConfirmedAsk) => void,
-  onAnswered: (reviewId: number) => void,
-): void {
-  const confirm = useConfirmedSkillList(environmentId);
-  const confirmPress = useEffectEvent(confirm);
-  const deleted = useDeletedSkillsQuery(environmentId);
-  const rereadDeleted = useEffectEvent(() => deleted.refetch());
-  const stillAsked = useEffectEvent(
-    (asked: SkillReviewIntent) =>
-      review?.id === asked.id && skillReviewStillAsked(asked),
+  // Once the store has let go of it, or the check above would take it again.
+  const pending = asked === null && skills !== undefined ? review : null;
+  const held =
+    pending === null || skills === undefined
+      ? null
+      : heldAsk(pending.review, skills, deletedRows);
+  if (pending !== null && held !== null) {
+    setReview(null);
+    if (skillReviewStillAsked(pending)) openAsked(held);
+  }
+  // A read from before the ask must not say that what it asks for is gone, so
+  // these begin anew. Only Deleted holds a skill removed since.
+  const readAnew = useEffectEvent((unheld: SkillReviewIntent) =>
+    Promise.all([
+      list.refetch(),
+      unheld.review.opens.kind === "history" ? deleted.refetch() : null,
+    ]),
   );
   const answer = useEffectEvent(
-    (asked: SkillReviewIntent, list: SkillListAnswer | undefined) => {
-      if (review?.id !== asked.id) return;
-      onAnswered(asked.id);
-      if (!skillReviewStillAsked(asked) || list === undefined || list === null)
-        return;
-      const opened = confirmedAsk(asked.review, list.skills);
-      if (opened === null) sayChangedWhileLooking();
-      else openAsked(opened);
+    (unheld: SkillReviewIntent, read: readonly ListedSkill[] | undefined) => {
+      setReview(null);
+      if (!skillReviewStillAsked(unheld) || read === undefined) return;
+      const opens = openOfAsk(unheld.review, read);
+      if (opens === null) sayChangedWhileLooking();
+      else openAsked(opens);
     },
   );
+  const unheld = held === null ? pending : null;
   useEffect(() => {
-    if (review === null) return undefined;
+    if (unheld === null) return undefined;
     let current = true;
-    // History may be asked of a skill removed since, which only Deleted
-    // holds, so Deleted is read again with the list: a read from before the
-    // removal, kept by a page that stayed open, must not decide.
-    const deletedReread =
-      review.review.opens.kind === "history" ? rereadDeleted() : null;
-    void Promise.all([
-      confirmPress(review.id, () => current && stillAsked(review)),
-      deletedReread,
-    ]).then(([list]) => {
-      if (current) answer(review, list);
+    void readAnew(unheld).then(([read]) => {
+      if (current)
+        answer(unheld, read.isSuccess ? read.data?.skills : undefined);
     });
     return () => {
       current = false;
     };
-  }, [review]);
+  }, [unheld]);
+  return { clearReview: () => setReview(null) };
 }
 
 /** How many skills wait, beside the tab's name; nothing at zero, as in the sidebar. */
