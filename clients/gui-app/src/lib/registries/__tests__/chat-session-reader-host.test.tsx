@@ -313,6 +313,8 @@ describe("a chat its host's list says was dropped, opened from that host", () =>
         refsIssuedAtSeq: null,
         publicIdStated: true,
         askedForViewer: OWNER_ID,
+        kept: [],
+        ended: [],
       });
     });
   }
