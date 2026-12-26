@@ -18,7 +18,7 @@ import {
 } from "@/lib/persist/phone-draft-commits";
 import type { WritePress } from "@/hooks/use-write-press";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
+import { composerDraftTakeSourceForContent } from "@/stores/composer/composer-draft-store";
 import {
   guardHostDispatch,
   hostDispatchIsCurrent,
@@ -2622,12 +2622,27 @@ export function captureMirroredDraftDelivery(
 }
 
 export function captureComposerDraftDeliveries(
-  address: ChatDraftAddress,
+  target:
+    | ChatDraftAddress
+    | {
+        readonly address: ChatDraftAddress;
+        readonly submittedContent: JsonContent;
+        readonly displayedDraftId?: string | null | undefined;
+      },
   hostId: string | null,
 ): { readonly draftDeliveries?: readonly DesktopDraftDelivery[] } {
+  const address = "address" in target ? target.address : target;
+  const submittedContent =
+    "submittedContent" in target ? target.submittedContent : undefined;
+  const displayedDraftId =
+    "displayedDraftId" in target ? target.displayedDraftId : undefined;
   const row = readComposerDraftSnapshot(address);
+  const effectiveDraftId =
+    displayedDraftId !== undefined && displayedDraftId !== null
+      ? displayedDraftId
+      : row.draftId;
   const delivery = captureMirroredDraftDelivery(
-    row.draftId,
+    effectiveDraftId,
     row.ownerHostId ?? hostId,
   );
   const ancestor = captureMirroredDraftDelivery(row.supersedes, hostId);
@@ -2639,7 +2654,11 @@ export function captureComposerDraftDeliveries(
           {
             ...delivery,
             sourceChatId: address.chatId,
-            source: composerDraftTakeSource(address),
+            source: composerDraftTakeSourceForContent(
+              address,
+              submittedContent,
+              displayedDraftId,
+            ),
           },
         ]),
     ...(ancestor === null
