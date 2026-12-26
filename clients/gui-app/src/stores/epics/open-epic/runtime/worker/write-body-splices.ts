@@ -4,63 +4,13 @@ import * as Y from "yjs";
 import { canonicalJsonStringify } from "@traycer/protocol/persistence/chat-sync/json";
 import {
   bodyChildIdentity,
+  bodyTextOperations,
+  type TextOperation,
   type BodyBlockTarget,
   type ChildPlacement,
 } from "@/lib/editor/place-uncovered-body-changes";
 import { joinTypedText } from "@/lib/editor/join-typed-text";
 import { isRecord } from "@/lib/editor/prosemirror-json";
-
-type TextOperation =
-  | { delete: number }
-  | { retain: number }
-  | { insert: string };
-
-/** Map shared source character-item spans onto the equal seed text. A cut can
- * contain disjoint edits to one leaf; the characters between them stay live. */
-function textChanges(
-  base: readonly Y.XmlText[],
-  local: readonly Y.XmlText[],
-): TextOperation[] {
-  const doc = base[0].doc;
-  if (doc === null) throw new Error("Expected integrated body text");
-  const store = doc.store;
-  const offsets = new Map<Y.Item, number>();
-  let length = 0;
-  for (const item of base.flatMap((leaf) => Y.getTypeChildren(leaf))) {
-    if (item.deleted || !item.countable) continue;
-    offsets.set(item, length);
-    length += item.length;
-  }
-  const ops: TextOperation[] = [];
-  let cursor = 0;
-  for (const item of local.flatMap((leaf) => Y.getTypeChildren(leaf))) {
-    if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
-    let start = 0;
-    while (start < item.length) {
-      const clock = item.id.clock + start;
-      const old =
-        clock < Y.getState(store, item.id.client)
-          ? Y.getItem(store, Y.createID(item.id.client, clock))
-          : undefined;
-      const count =
-        old === undefined
-          ? item.length - start
-          : Math.min(item.length - start, old.id.clock + old.length - clock);
-      const offset = old === undefined ? undefined : offsets.get(old);
-      if (old === undefined || offset === undefined) {
-        ops.push({ insert: item.content.str.slice(start, start + count) });
-      } else {
-        const at = offset + clock - old.id.clock;
-        if (at > cursor) ops.push({ delete: at - cursor });
-        ops.push({ retain: count });
-        cursor = at + count;
-      }
-      start += count;
-    }
-  }
-  if (cursor < length) ops.push({ delete: length - cursor });
-  return ops;
-}
 
 function textRuns(schema: Schema, text: Y.XmlText) {
   const delta: unknown = text.toDelta();
@@ -122,7 +72,7 @@ function writeText(
   local: readonly Y.XmlText[],
   seed: readonly Y.XmlText[],
 ): void {
-  applyTextChanges(seed, textChanges(base, local));
+  applyTextChanges(seed, bodyTextOperations(base, local));
   const original = seed.flatMap((leaf) => textRuns(schema, leaf));
   const desired = local.flatMap((leaf) => textRuns(schema, leaf));
   let i = 0;
@@ -357,6 +307,9 @@ export function writeBodyChildren(
         });
         break;
       }
+      case "insert-text":
+        part.seed.insert(part.at, part.text, {});
+        break;
       case "text":
         writeText(schema, [part.base], [part.local], [part.seed]);
         break;

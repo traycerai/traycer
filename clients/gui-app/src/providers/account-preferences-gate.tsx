@@ -14,7 +14,7 @@ import { startAccountPreferenceEdge } from "@/providers/account-preference-edge"
 import { useSavedTabsKnown } from "@/providers/use-saved-tabs-known";
 
 /** The longest a launch waits for the account's records and tabs before it shows the app. */
-export const ACCOUNT_LAUNCH_WAIT_MS = 2_000;
+export const ACCOUNT_LAUNCH_WAIT_MS = 1_000;
 
 export interface AccountPreferencesGateProps {
   readonly children: ReactNode;

@@ -234,7 +234,8 @@ export function courierSegmentKey(
 
 /**
  * The items a bot's turn draws with a time of their own: a request the
- * agent raised, in its shell's header or its outcome line. An interview, an
+ * agent raised, in its shell's header or its outcome line, and a failed turn,
+ * beside its name. An interview, an
  * approval that raised no request and an unchecked-command line carry no
  * time, so the run keeps its own.
  */
@@ -244,9 +245,19 @@ function isRequestItem(segment: MessageSegment): boolean {
     case "file_change":
     case "approval":
       return segment.request !== undefined;
+    case "error":
+      return true;
     default:
       return false;
   }
+}
+
+/**
+ * Whether `segment` has no time of its own: a line, or routing's notice that
+ * its error's card says, whichever of the two the host wrote last.
+ */
+function endsNoRun(segment: MessageSegment, row: ChatMessage): boolean {
+  return isCourierLine(segment) || segment.id === row.routingSettledNoticeId;
 }
 
 /** Whether the row is a post's line alone, with no bubble to hold a time. */
@@ -501,8 +512,7 @@ function walkTurn(
   }
   const run = walk.run;
   for (const segment of message.segments) {
-    // A line has no time and ends no run.
-    if (isCourierLine(segment)) continue;
+    if (endsNoRun(segment, message)) continue;
     const at = courierItemTime(segment, floor);
     floor = at;
     if (drawn?.has(segment) === false) continue;

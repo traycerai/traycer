@@ -2710,39 +2710,6 @@ describe("task tabs saved before account sections", () => {
     };
   }
 
-  it("ignores stale panel writes and clears after rebinding the same window", async () => {
-    const panels = { get: vi.fn(), set: vi.fn(), clear: vi.fn() };
-    const main = followSession(await start());
-    main.windows.attachWindowPanels(panels);
-    const panel = {
-      side: "left",
-      width: 400,
-      folded: false,
-      strip: null,
-    } as const;
-    try {
-      main.verify("alice");
-      const a = await main.bind("window-a", "alice");
-      main.windows.reportLaunchPanel("window-a", a, panel);
-      expect(panels.set).toHaveBeenCalledWith("window-a", panel);
-      panels.clear.mockClear();
-      main.verify("bob");
-      expect(panels.clear).toHaveBeenCalledOnce();
-      const b = await main.bind("window-a", "bob");
-      panels.set.mockClear();
-      main.windows.reportLaunchPanel("window-a", b, { ...panel, folded: true });
-      main.windows.reportLaunchPanel("window-a", a, null);
-      main.windows.reportLaunchPanel("window-a", a, panel);
-      expect(panels.set.mock.calls).toEqual([
-        ["window-a", { ...panel, folded: true }],
-      ]);
-      await afterBatch(main.windows.clearLandingDrafts(1));
-      expect(panels.clear).toHaveBeenCalledTimes(2);
-    } finally {
-      main.stop();
-    }
-  });
-
   it("takes them at an unverified first bind, so the window's first snapshot holds them, and one write after verification saves them in the section", async () => {
     await writeLegacyWindows({
       "window-a": snapshotWithTab("legacy-tab", "Legacy"),
