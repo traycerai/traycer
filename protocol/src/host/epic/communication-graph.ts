@@ -881,7 +881,9 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *
  * Read from cloud history, like `host.communicationGraph.subscribe`: a
  * computer relays the read on the caller's credential, and the pool answers
- * it itself. Every kind of row that stream carries is served.
+ * it itself. Every kind of row that stream carries is served but
+ * `host_agent_verb`, which is left out like any kind this version cannot
+ * represent.
  *
  * ## What a row leaves out
  *
@@ -891,6 +893,12 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * not read: a reader that needs it asks `host.communicationGraph.readDetails`
  * for the row's `eventId`. A live row still carries all four, so a reader that
  * holds a row from both keeps the live one's.
+ *
+ * A client hands on what a peer of its own version sent without parsing it, so
+ * an older build's row could still hold these keys. A view therefore reads this
+ * method and `readDetails` only through `readCommunicationGraphPage` and
+ * `readCommunicationGraphDetails`
+ * (`clients/shared/host-client/communication-graph-reads.ts`), which parse.
  *
  * ## Two orders
  *
@@ -963,6 +971,8 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *   `next`, means that the caller cannot be given it: it is withheld, deleted,
  *   was never there or cannot be represented. Do not go on from `next` to look
  *   for it.
+ * - It takes no idempotency key: a kept answer would hide the rows that arrived
+ *   since. A peer refuses a call with one.
  * - What a page does not hold proves nothing. An empty page is not the end, a
  *   partial page is not a deletion, a missing entry is not a deleted chat,
  *   and `unknown` is not "no such agent".
@@ -1056,6 +1066,7 @@ export const hostCommunicationGraphFeedPageEventSchemaV10 = lazySchema(() =>
       originRefId: true,
     })
     .extend({
+      kind: epicCommunicationGraphEventKindSchemaV10,
       /**
        * Which end is in the other task (`peerEpicId`), as the row's writer
        * recorded it, whatever this reader may see. Null on a same-task row, and
@@ -1182,6 +1193,13 @@ export const environmentCommunicationGraphReadPageV10 = defineRpcContract({
  *   larger. An answer of two or more never is.
  * - Reading is by the caller's rights at the time of the read. An event a page
  *   gave can be hidden since.
+ * - It takes no idempotency key: a kept answer could give an event the caller
+ *   may no longer read. A peer refuses a call with one.
+ *
+ * The response schema cannot see the request. Whoever takes an answer checks it
+ * with `answersEventDetailsRequest` before using it: the peer that relays the
+ * cloud's, and the client. One that fails is an unreadable answer, which may be
+ * asked again.
  *
  * OPTIONAL (`degrade: unsupported`), with nothing to read in its place. A peer
  * without the method, a cloud without the read, and a cloud that answers
@@ -1209,16 +1227,24 @@ export const hostCommunicationGraphEventDetailsRequestSchemaV10 = lazySchema(
 );
 
 export const hostCommunicationGraphEventDetailsSchemaV10 = lazySchema(() =>
-  z.object({
-    eventId: hostCommunicationGraphCursorEventIdSchemaV10,
-    /** Null when the event has no text. */
-    messageText: z.string().nullable(),
-    /** Null, with `originChatId` and `originRefId`, when the event has no
-     * origin and when this version does not know the origin's kind. */
-    originKind: epicCommunicationGraphOriginKindSchema.nullable(),
-    originChatId: z.string().nullable(),
-    originRefId: z.string().nullable(),
-  }),
+  z
+    .object({
+      eventId: hostCommunicationGraphCursorEventIdSchemaV10,
+      /** Null when the event has no text. */
+      messageText: z.string().nullable(),
+      /** Null when the event has no origin. For a kind of the cloud's that this
+       * version does not know, the serving peer keeps the entry and clears all
+       * three origin fields. */
+      originKind: epicCommunicationGraphOriginKindSchemaV10.nullable(),
+      originChatId: z.string().nullable(),
+      originRefId: z.string().nullable(),
+    })
+    .refine(
+      (entry) =>
+        entry.originKind !== null ||
+        (entry.originChatId === null && entry.originRefId === null),
+      "an entry without an origin kind has no origin at all",
+    ),
 );
 export type HostCommunicationGraphEventDetailsV10 = z.infer<
   typeof hostCommunicationGraphEventDetailsSchemaV10
@@ -1234,6 +1260,30 @@ export const hostCommunicationGraphEventDetailsResponseSchemaV10 = lazySchema(
 export type HostCommunicationGraphEventDetailsResponseV10 = z.infer<
   typeof hostCommunicationGraphEventDetailsResponseSchemaV10
 >;
+
+/**
+ * Whether a details answer keeps to the ids it was asked for: it settles at
+ * least one of them and no more than all, and its entries are of settled ids,
+ * each once and in the asked order.
+ */
+export function answersEventDetailsRequest(
+  answer: {
+    readonly entries: readonly { readonly eventId: string }[];
+    readonly settledCount: number;
+  },
+  eventIds: readonly string[],
+): boolean {
+  const { entries, settledCount } = answer;
+  if (settledCount < 1 || settledCount > eventIds.length) return false;
+  const settled = eventIds.slice(0, settledCount);
+  let from = 0;
+  for (const { eventId } of entries) {
+    const at = settled.indexOf(eventId, from);
+    if (at === -1) return false;
+    from = at + 1;
+  }
+  return true;
+}
 
 export const hostCommunicationGraphReadDetailsV10 = defineRpcContract({
   method: "host.communicationGraph.readDetails",

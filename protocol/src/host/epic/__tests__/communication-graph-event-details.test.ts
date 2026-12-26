@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  answersEventDetailsRequest,
   environmentCommunicationGraphEventDetailsRequestSchemaV10,
   hostCommunicationGraphEventDetailsRequestSchemaV10,
   hostCommunicationGraphEventDetailsResponseSchemaV10,
@@ -138,12 +139,68 @@ describe("communication graph event details responses", () => {
     expect(acceptsResponse({ ...answer, entries: [withoutText] })).toBe(false);
   });
 
-  it("refuses an origin kind it does not know", () => {
-    expect(
-      acceptsResponse({
-        ...answer,
-        entries: [{ ...entry, originKind: "workflow" }],
-      }),
-    ).toBe(false);
+  it.each(["workflow", "remote_host"])(
+    "refuses the origin kind %s",
+    (originKind) => {
+      expect(
+        acceptsResponse({ ...answer, entries: [{ ...entry, originKind }] }),
+      ).toBe(false);
+    },
+  );
+
+  it.each([{ originChatId: "chat-a" }, { originRefId: "message-1" }])(
+    "refuses %o without an origin kind",
+    (origin) => {
+      expect(
+        acceptsResponse({ ...answer, entries: [{ ...bareEntry, ...origin }] }),
+      ).toBe(false);
+    },
+  );
+});
+
+describe("an event details answer against its request", () => {
+  const A = eventId(1);
+  const B = eventId(2);
+  const C = eventId(3);
+
+  function answers(
+    asked: readonly string[],
+    answered: readonly string[],
+    settledCount: number,
+  ): boolean {
+    return answersEventDetailsRequest(
+      { entries: answered.map((id) => ({ eventId: id })), settledCount },
+      asked,
+    );
+  }
+
+  it.each([
+    { name: "every asked entry", asked: [A, B], got: [A, B], settled: 2 },
+    {
+      name: "a settled id in the middle without an entry",
+      asked: [A, B, C],
+      got: [A, C],
+      settled: 3,
+    },
+    { name: "nothing but settled ids", asked: [A, B], got: [], settled: 2 },
+    {
+      name: "fewer settled than asked",
+      asked: [A, B, C],
+      got: [A],
+      settled: 2,
+    },
+  ])("accepts $name", ({ asked, got, settled }) => {
+    expect(answers(asked, got, settled)).toBe(true);
+  });
+
+  it.each([
+    { name: "an entry past the settled count", got: [B], settled: 1 },
+    { name: "an id not asked", got: [C], settled: 2 },
+    { name: "the same entry twice", got: [A, A], settled: 2 },
+    { name: "entries in reversed order", got: [B, A], settled: 2 },
+    { name: "more settled than asked", got: [A, B], settled: 3 },
+    { name: "nothing settled", got: [], settled: 0 },
+  ])("refuses $name", ({ got, settled }) => {
+    expect(answers([A, B], got, settled)).toBe(false);
   });
 });
