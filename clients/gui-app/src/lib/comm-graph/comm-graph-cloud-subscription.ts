@@ -16,7 +16,8 @@ export type CommGraphCloudAvailability =
   | "available"
   | "unsupported";
 
-const RECONNECTING_RELAY_FAILOVER_MS = 15_000;
+/** How long a relay may be reconnecting while another can be asked. */
+export const RECONNECTING_RELAY_FAILOVER_MS = 15_000;
 
 /** The two halves of one directory update, installed together. */
 export interface CommGraphRelayReconciliation {
@@ -85,6 +86,8 @@ export class CommGraphCloudSubscriptionManager {
   private historyBoundary: number | null = null;
   private historyBoundaryInitialized = false;
   private historyCaughtUp = false;
+  private settledVersion = 0;
+  private publishedSettledVersion = 0;
   private availability: CommGraphCloudAvailability = "pending";
   private events: CommGraphEvent[] = [];
   private lastArrival: CommGraphEvent | null = null;
@@ -312,6 +315,14 @@ export class CommGraphCloudSubscriptionManager {
     return this.publishedRelayStatus;
   }
 
+  /**
+   * Every row up to this ingest version is in the snapshot or has been
+   * deleted, as last published. It never goes back.
+   */
+  getSettledVersion(): number {
+    return this.publishedSettledVersion;
+  }
+
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => {
@@ -461,6 +472,7 @@ export class CommGraphCloudSubscriptionManager {
   ): void {
     const prunedRowKeys = new Set<string>();
     if (frontier !== null) {
+      this.settledVersion = Math.max(this.settledVersion, frontier - 1);
       this.events = this.events.filter((event) => {
         if ((event.ingestVersion ?? 0) >= frontier) return true;
         prunedRowKeys.add(commGraphEventKey(event));
@@ -528,6 +540,7 @@ export class CommGraphCloudSubscriptionManager {
     if (cursor !== null && isCursorAfter(cursor, this.cursor)) {
       this.cursor = cursor;
     }
+    this.settledVersion = Math.max(this.settledVersion, headVersion);
     const boundary = this.historyBoundary;
     if (this.historyBoundaryInitialized && headVersion >= (boundary ?? 0)) {
       this.historyCaughtUp = true;
@@ -738,6 +751,7 @@ export class CommGraphCloudSubscriptionManager {
     this.clearDataCommitTimer();
     this.lastCommitAt = Date.now();
     this.publishedRelayStatus = this.relayStatus;
+    this.publishedSettledVersion = this.settledVersion;
     this.snapshot = {
       events: this.events,
       hosts: this.statusHostIds().map((hostId) => ({

@@ -76,49 +76,132 @@ describe("useCommGraphReadRelay", () => {
       attempt: null,
       missing: false,
       failed: true,
+      hasOther: true,
     });
 
     directory.entries = [host("host-a", 4001), host("host-b", 4002)];
     rerender();
-    expect(result.current).toEqual({
-      attempt: null,
-      missing: false,
-      failed: true,
-    });
-  });
-
-  it("asks a failed host again once it has left and come back, and no other", () => {
-    const { result, rerender } = renderRelay();
-    failTurn(result);
-    failTurn(result);
-
-    directory.entries = [HOST_A];
-    rerender();
-    expect(result.current.failed).toBe(true);
-
-    directory.entries = [HOST_A, HOST_B];
-    rerender();
-    expect(askedHost(result)).toBe("host-b");
-
-    failTurn(result);
-    expect(result.current.attempt).toBeNull();
     expect(result.current.failed).toBe(true);
   });
 
   it.each([
-    { changed: "version", entry: { ...HOST_B, version: "9.9.9" } },
-    { changed: "address", entry: host("host-b", 4003) },
-  ])("asks a failed host again once its $changed changes", ({ entry }) => {
+    { change: "leaves and comes back", between: [HOST_A] },
+    {
+      change: "changes its version",
+      between: [HOST_A, { ...HOST_B, version: "9.9.9" }],
+    },
+    {
+      change: "changes its address",
+      between: [HOST_A, host("host-b", 4003)],
+    },
+  ])("does not ask a failed host again when it $change", ({ between }) => {
     const { result, rerender } = renderRelay();
     failTurn(result);
     failTurn(result);
 
-    directory.entries = [HOST_A, entry];
+    directory.entries = between;
     rerender();
+    expect(result.current.failed).toBe(true);
+    directory.entries = [HOST_A, HOST_B];
+    rerender();
+
+    expect(result.current.attempt).toBeNull();
+    expect(result.current.failed).toBe(true);
+  });
+
+  it("ends failed when the first host leaves and returns during the next one's turn", () => {
+    const { result, rerender } = renderRelay();
+    failTurn(result);
+
+    directory.entries = [HOST_A];
+    rerender();
+    directory.entries = [HOST_A, HOST_B];
+    rerender();
+    expect(askedHost(result)).toBe("host-a");
+    failTurn(result);
+
+    expect(result.current.attempt).toBeNull();
+    expect(result.current.failed).toBe(true);
+  });
+
+  it("ends failed when both hosts leave and return in turn", () => {
+    const { result, rerender } = renderRelay();
+    failTurn(result);
+
+    directory.entries = [HOST_A];
+    rerender();
+    directory.entries = [HOST_A, HOST_B];
+    rerender();
+    directory.entries = [HOST_B];
+    rerender();
+    directory.entries = [HOST_A, HOST_B];
+    rerender();
+    expect(askedHost(result)).toBe("host-a");
+    failTurn(result);
+
+    expect(result.current.failed).toBe(true);
+  });
+
+  it("holds a failure against a host that is away when the last one fails", () => {
+    const { result, rerender } = renderRelay();
+    failTurn(result);
+    directory.entries = [HOST_A];
+    rerender();
+    failTurn(result);
+
+    directory.entries = [HOST_A, HOST_B];
+    rerender();
+
+    expect(result.current.attempt).toBeNull();
+    expect(result.current.failed).toBe(true);
+  });
+
+  it("gives every failed host another turn once a page is served", () => {
+    const { result } = renderRelay();
+    failTurn(result);
+    const held = attemptOf(result);
+
+    act(() => held.served());
+    expect(result.current.attempt).toBe(held);
+    failTurn(result);
+
     expect(askedHost(result)).toBe("host-b");
+    expect(result.current.failed).toBe(false);
+  });
+
+  it("gives no host another turn for a page served in a turn that is over", () => {
+    const { result } = renderRelay();
+    const over = attemptOf(result);
+    failTurn(result);
+
+    act(() => over.served());
+    failTurn(result);
+
+    expect(result.current.attempt).toBeNull();
+    expect(result.current.failed).toBe(true);
+  });
+
+  it("has another host only when more than the one being asked can relay", () => {
+    directory.entries = [HOST_A];
+    const { result, rerender } = renderRelay();
+    expect(result.current.hasOther).toBe(false);
+
+    directory.entries = [HOST_A, HOST_B];
+    rerender();
+    expect(result.current.hasOther).toBe(true);
+
+    directory.entries = [HOST_B];
+    rerender();
+    expect(result.current.hasOther).toBe(false);
+  });
+
+  it("still has another host once that one has failed", () => {
+    const { result } = renderRelay();
 
     failTurn(result);
-    expect(result.current.failed).toBe(true);
+
+    expect(askedHost(result)).toBe("host-a");
+    expect(result.current.hasOther).toBe(true);
   });
 
   it("ignores a failure of the host as it was dialed before", () => {
@@ -180,6 +263,7 @@ describe("useCommGraphReadRelay", () => {
       attempt: null,
       missing: false,
       failed: false,
+      hasOther: false,
     });
 
     directory.entries = [];
@@ -188,6 +272,7 @@ describe("useCommGraphReadRelay", () => {
       attempt: null,
       missing: true,
       failed: false,
+      hasOther: false,
     });
   });
 });

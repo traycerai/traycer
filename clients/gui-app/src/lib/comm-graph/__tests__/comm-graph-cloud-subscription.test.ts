@@ -560,6 +560,57 @@ describe("CommGraphCloudSubscriptionManager", () => {
     expect(recorded.requests).toHaveLength(1);
   });
 
+  it("settles up to a deletion boundary or a caught-up head, and never goes back", () => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+    );
+    manager.setRelayHostIds(["relay-a"]);
+    manager.attach();
+    const { handlers } = recorded.requests[0];
+    expect(manager.getSettledVersion()).toBe(0);
+
+    handlers.onSnapshot([], 9, 7);
+    expect(manager.getSettledVersion()).toBe(6);
+    handlers.onCaughtUp(null, 12);
+    expect(manager.getSettledVersion()).toBe(12);
+
+    handlers.onSnapshot([], 12, 3);
+    expect(manager.getSettledVersion()).toBe(12);
+    handlers.onCaughtUp(null, 5);
+    expect(manager.getSettledVersion()).toBe(12);
+    manager.detach();
+    expect(manager.getSettledVersion()).toBe(12);
+    manager.attach();
+    expect(manager.getSettledVersion()).toBe(12);
+  });
+
+  it("reports a settled version once it is published with its rows", () => {
+    vi.useFakeTimers();
+    const recorded = recordedOpener();
+    const manager = new CommGraphCloudSubscriptionManager(
+      "epic-1",
+      recorded.opener,
+      () => undefined,
+      1_000,
+    );
+    try {
+      manager.setRelayHostIds(["relay-a"]);
+      manager.attach();
+
+      recorded.requests[0].handlers.onSnapshot([], 9, 7);
+      expect(manager.getSettledVersion()).toBe(0);
+      vi.advanceTimersByTime(1_000);
+
+      expect(manager.getSettledVersion()).toBe(6);
+    } finally {
+      manager.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps duplicate cloud origin sequences independently addressable in playback", () => {
     const recorded = recordedOpener();
     const manager = synchronousManager(

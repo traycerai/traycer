@@ -10,6 +10,7 @@
  * redial through an unmounted component's stale transport dependencies.
  */
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -20,6 +21,7 @@ import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/hos
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   EMPTY_COMM_GRAPH_SNAPSHOT,
+  type CommGraphEvent,
   type CommGraphHostStatus,
   type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
@@ -27,6 +29,7 @@ import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-gr
 import {
   acquireCommGraphCloudSubscription,
   getCommGraphCloudSubscriptionManager,
+  heldCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
@@ -207,6 +210,11 @@ export function useCommGraphComposition(
 ): {
   readonly snapshot: CommGraphSnapshot;
   readonly history: CommGraphHistoryState;
+  /**
+   * Every row of the viewer feed up to this ingest version is in the snapshot
+   * or has been deleted.
+   */
+  readonly settledVersion: number;
 } {
   // Stable for this component's lifetime, and reads every host dependency live
   // on each dial - but only while this component is mounted to keep refreshing
@@ -308,6 +316,11 @@ export function useCommGraphComposition(
     () => cloudManager.getPublishedRelayStatus(),
     (): CommGraphHostStatus => "connecting",
   );
+  const settledVersion = useSyncExternalStore(
+    (listener) => cloudManager.subscribe(listener),
+    () => cloudManager.getSettledVersion(),
+    () => 0,
+  );
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
     // them only after the cloud relay has accounted for its initial history;
@@ -334,8 +347,34 @@ export function useCommGraphComposition(
     snapshot.initialHistoryCaughtUp && arm.historySettled,
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
-  return useMemo(() => ({ snapshot, history }), [history, snapshot]);
+  return useMemo(
+    () => ({ snapshot, history, settledVersion }),
+    [history, settledVersion, snapshot],
+  );
 }
+
+/**
+ * The rows the task's shared feed already holds, for a reader that cannot read
+ * for itself: it opens nothing. None while not `wanted`.
+ */
+export function useHeldCommGraphEvents(
+  epicId: string,
+  wanted: boolean,
+): ReadonlyArray<CommGraphEvent> {
+  const manager = wanted ? heldCommGraphCloudSubscriptionManager(epicId) : null;
+  const subscribe = useCallback(
+    (listener: () => void) => manager?.subscribe(listener) ?? noSubscription,
+    [manager],
+  );
+  const snapshot = useSyncExternalStore(
+    subscribe,
+    () => manager?.getSnapshot() ?? EMPTY_COMM_GRAPH_SNAPSHOT,
+    () => EMPTY_COMM_GRAPH_SNAPSHOT,
+  );
+  return snapshot.events;
+}
+
+function noSubscription(): void {}
 
 /**
  * A feed that cannot deliver says so even over history it already holds: its

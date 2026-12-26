@@ -27,6 +27,7 @@ import {
 import type { CommGraphReadAttempt } from "@/components/epic-canvas/comm-graph/use-comm-graph-read-relay";
 import {
   normalizeCloudEvent,
+  RECONNECTING_RELAY_FAILOVER_MS,
   type CommGraphCloudStreamStatus,
   type CommGraphCloudSubscriptionHandle,
   type CommGraphCloudSubscriptionOpener,
@@ -73,8 +74,8 @@ type PairCursor = HostCommunicationGraphCloudFeedCursor;
  *   the task's whole feed. The two sides have more chats than the reads cover
  *   (`pairReads`), the cloud answered `unavailable`, or the host predates the
  *   method.
- * - `denied`: the cloud says this person may not read the task. Nothing more
- *   is asked, of this host or another.
+ * - `denied`: the cloud has said that this person may not read the task.
+ *   Nothing is shown, and nothing more is asked, of this host or another.
  */
 export type PairConversationStatus =
   | "loading"
@@ -82,10 +83,18 @@ export type PairConversationStatus =
   | "fallback"
   | "denied";
 
+/**
+ * Where the live feed stands with the messages the newest pages could not
+ * place by themselves (`Unreplayed`): `running` while it replays them,
+ * `stalled` while it is reconnecting instead, and `done` once none waits.
+ */
+export type PairReplay = "done" | "running" | "stalled";
+
 export interface PairConversation {
   readonly status: PairConversationStatus;
   /** Every message shown so far, each once, in display order. */
   readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly replay: PairReplay;
   /** No message is left to read or held back: with no events, there are none. */
   readonly complete: boolean;
   readonly loadingOlder: boolean;
@@ -134,7 +143,8 @@ interface PairState {
   readonly unreplayed: Unreplayed | null;
   /** An older page is wanted and has not come back. */
   readonly olderAsked: boolean;
-  readonly ended: "fallback" | "denied" | null;
+  /** The cloud or a host does not serve this read. */
+  readonly unserved: boolean;
 }
 
 /**
@@ -153,8 +163,10 @@ const INITIAL: PairState = {
   deletedBelow: 0,
   unreplayed: null,
   olderAsked: false,
-  ended: null,
+  unserved: false,
 };
+
+const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
 
 function chunked<T>(items: ReadonlyArray<T>, size: number): T[][] {
   const chunks: T[][] = [];
@@ -219,8 +231,9 @@ function readFailureOf(error: unknown): PairReadFailure {
 }
 
 /**
- * One page of each of `asked`, or why there is none. An answer that settles the
- * batch by itself stops the reads still out, so none of them delays it.
+ * One page of each of `asked`, or why there is none. A denial stops the reads
+ * still out. Any other failure waits for them, as one of them can yet come back
+ * with a denial, which goes first.
  */
 async function readPages(input: {
   readonly client: HostClient<HostRpcRegistry>;
@@ -244,16 +257,13 @@ async function readPages(input: {
             },
             batch.signal,
           );
-          if (answer.result === "unavailable") {
-            batch.abort();
-            return "unserved";
-          }
+          if (answer.result === "unavailable") return "unserved";
           // Asked for again, a page that leads back to itself would never end.
           const leadsOn = before === null || cursorAfter(before, answer.before);
           return leadsOn ? answer : "failed";
         } catch (error) {
           const failure = readFailureOf(error);
-          if (failure !== "failed") batch.abort();
+          if (failure === "denied") batch.abort();
           return failure;
         }
       },
@@ -427,8 +437,10 @@ function usePages(args: {
   readonly isNewest: boolean;
   readonly cursorRef: RefObject<PairCursor | null>;
   readonly setState: Dispatch<SetStateAction<PairState>>;
+  readonly onDenied: () => void;
 }): void {
-  const { epicId, relay, client, asked, isNewest, cursorRef, setState } = args;
+  const { epicId, relay, client, asked, isNewest, cursorRef } = args;
+  const { setState, onDenied } = args;
   useEffect(() => {
     if (client === null || relay === null || asked === null) return;
     const batch = new AbortController();
@@ -439,12 +451,16 @@ function usePages(args: {
         relay.fail();
         return;
       }
+      if (answer.kind === "denied") {
+        onDenied();
+        return;
+      }
       if (answer.kind !== "pages") {
-        const end = answer.kind === "denied" ? "denied" : "fallback";
-        setState((current) => ({ ...current, ended: end }));
+        setState((current) => ({ ...current, unserved: true }));
         return;
       }
       const { pages } = answer;
+      relay.served();
       if (isNewest) {
         cursorRef.current = oldestCursor(
           pages.map((page) => page.resumeCursor),
@@ -456,22 +472,36 @@ function usePages(args: {
       over = true;
       batch.abort();
     };
-  }, [asked, client, cursorRef, epicId, isNewest, relay, setState]);
+  }, [asked, client, cursorRef, epicId, isNewest, onDenied, relay, setState]);
 }
 
 /**
  * Follows the task's cloud feed through `relay` from `cursorRef` on, moving the
  * cursor with each row and `caughtUp` it applies. With no relay it is closed.
+ *
+ * Returns whether the feed is reconnecting. As with the feed the task shares, a
+ * relay that stays so gives way when `hasOtherRelay`.
  */
 function useLiveTail(args: {
   readonly epicId: string;
   readonly sides: AgentConversationSides;
   readonly relay: CommGraphReadAttempt | null;
+  readonly hasOtherRelay: boolean;
   readonly opener: CommGraphCloudSubscriptionOpener;
   readonly cursorRef: RefObject<PairCursor | null>;
   readonly setState: Dispatch<SetStateAction<PairState>>;
-}): void {
-  const { epicId, sides, relay, opener, cursorRef, setState } = args;
+  readonly onDenied: () => void;
+}): boolean {
+  const { epicId, sides, relay, hasOtherRelay, opener, cursorRef } = args;
+  const { setState, onDenied } = args;
+  const [reconnecting, setReconnecting] = useState(false);
+  useEffect(() => {
+    if (relay === null || !reconnecting || !hasOtherRelay) return;
+    const timer = window.setTimeout(relay.fail, RECONNECTING_RELAY_FAILOVER_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [hasOtherRelay, reconnecting, relay]);
   useEffect(() => {
     if (relay === null) return;
     const moveTo = (cursor: PairCursor): void => {
@@ -519,11 +549,9 @@ function useLiveTail(args: {
             );
           },
           onStatus: (status) => {
-            if (status === "denied") {
-              setState((current) => ({ ...current, ended: "denied" }));
-            } else if (FEED_ENDED.has(status)) {
-              relay.fail();
-            }
+            setReconnecting(status === "reconnecting");
+            if (status === "denied") onDenied();
+            else if (FEED_ENDED.has(status)) relay.fail();
           },
         },
       });
@@ -536,9 +564,11 @@ function useLiveTail(args: {
     }
     return () => {
       closed = true;
+      setReconnecting(false);
       handle?.close();
     };
-  }, [cursorRef, epicId, opener, relay, setState, sides]);
+  }, [cursorRef, epicId, onDenied, opener, relay, setState, sides]);
+  return reconnecting;
 }
 
 /**
@@ -552,6 +582,9 @@ function useLiveTail(args: {
  * turn still had out is dropped, so it can neither add a row nor end the turn
  * after it. With no relay nothing is asked.
  *
+ * A denial is for the caller to keep (`onDenied`), so that a read started again
+ * for other sides does not ask for what this person has been refused.
+ *
  * The live cursor moves with the feed alone: an older page never touches it,
  * and a feed that redials resumes after the last row or `caughtUp` it applied.
  */
@@ -559,16 +592,21 @@ export function usePairConversation(args: {
   readonly epicId: string;
   readonly sides: AgentConversationSides;
   readonly relay: CommGraphReadAttempt | null;
+  /** Another host could be asked in the relay's place. */
+  readonly hasOtherRelay: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly opener: CommGraphCloudSubscriptionOpener;
   readonly visible: boolean;
+  readonly denied: boolean;
+  readonly onDenied: () => void;
 }): PairConversation {
-  const { epicId, sides, relay, client, opener, visible } = args;
+  const { epicId, sides, relay, client, opener, visible, denied, onDenied } =
+    args;
   const [state, setState] = useState<PairState>(INITIAL);
   const liveCursorRef = useRef<PairCursor | null>(null);
   const { reads, olderAsked, unreplayed } = state;
   const newest = useMemo(() => pairReads(sides), [sides]);
-  const ended = newest === null ? "fallback" : state.ended;
+  const unserved = newest === null || state.unserved;
   const older = useMemo(
     () => (reads === null ? null : leastFarBack(reads)),
     [reads],
@@ -580,7 +618,7 @@ export function usePairConversation(args: {
     return olderAsked && older !== null ? [older] : null;
   }, [newest, older, olderAsked, reads]);
 
-  const openRelay = ended === null ? relay : null;
+  const openRelay = denied || unserved ? null : relay;
   usePages({
     epicId,
     relay: openRelay,
@@ -589,6 +627,7 @@ export function usePairConversation(args: {
     isNewest: reads === null,
     cursorRef: liveCursorRef,
     setState,
+    onDenied,
   });
 
   const askOlder = useCallback(() => {
@@ -596,13 +635,15 @@ export function usePairConversation(args: {
   }, []);
 
   // The live tail: only while the tab is shown, resumed where it left off.
-  useLiveTail({
+  const reconnecting = useLiveTail({
     epicId,
     sides,
     relay: reads !== null && visible ? openRelay : null,
+    hasOtherRelay: args.hasOtherRelay,
     opener,
     cursorRef: liveCursorRef,
     setState,
+    onDenied,
   });
 
   const events = useMemo(
@@ -611,10 +652,29 @@ export function usePairConversation(args: {
   );
   const canAskOlder = client !== null && openRelay !== null && older !== null;
   return {
-    status: ended ?? (reads === null ? "loading" : "ready"),
-    events,
+    status: statusOf({ denied, unserved, loading: reads === null }),
+    events: denied ? NO_EVENTS : events,
+    replay: replayOf(unreplayed, reconnecting),
     complete: reads !== null && older === null && unreplayed === null,
     loadingOlder: canAskOlder && olderAsked,
     loadOlder: canAskOlder && !olderAsked ? askOlder : null,
   };
+}
+
+function statusOf(read: {
+  readonly denied: boolean;
+  readonly unserved: boolean;
+  readonly loading: boolean;
+}): PairConversationStatus {
+  if (read.denied) return "denied";
+  if (read.unserved) return "fallback";
+  return read.loading ? "loading" : "ready";
+}
+
+function replayOf(
+  unreplayed: Unreplayed | null,
+  reconnecting: boolean,
+): PairReplay {
+  if (unreplayed === null) return "done";
+  return reconnecting ? "stalled" : "running";
 }

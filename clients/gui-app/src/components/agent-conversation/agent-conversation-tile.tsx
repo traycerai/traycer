@@ -25,6 +25,7 @@ import {
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-read-relay";
 import {
   useCommGraphComposition,
+  useHeldCommGraphEvents,
   type CommGraphHistoryState,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
@@ -41,7 +42,10 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { usePairConversation } from "@/components/agent-conversation/use-pair-conversation";
+import {
+  usePairConversation,
+  type PairConversation,
+} from "@/components/agent-conversation/use-pair-conversation";
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -104,6 +108,11 @@ export function AgentConversationTile(props: {
   // task's whole feed for the rest of its life, from the messages already in.
   const [feedFrom, setFeedFrom] =
     useState<ReadonlyArray<CommGraphEvent> | null>(null);
+  // Kept here, over the pair body, which starts again when a side changes.
+  const [denied, setDenied] = useState(false);
+  const deny = useCallback(() => {
+    setDenied(true);
+  }, []);
   // One tree whether or not a side has gone, so the list underneath keeps its
   // place when the notice appears: the messages stay, since the log still
   // holds them, and a quiet line above says a side has gone, with Close.
@@ -133,6 +142,8 @@ export function AgentConversationTile(props: {
             sides={sides}
             active={active}
             visible={shown}
+            denied={denied}
+            onDenied={deny}
             onFallback={setFeedFrom}
           />
         )}
@@ -153,10 +164,13 @@ function PairConversationBody(props: {
   readonly sides: AgentConversationSides;
   readonly active: boolean;
   readonly visible: boolean;
+  /** The cloud has refused this person the task's messages. */
+  readonly denied: boolean;
+  readonly onDenied: () => void;
   /** Hands the messages already in to the whole feed. */
   readonly onFallback: (events: ReadonlyArray<CommGraphEvent>) => void;
 }): ReactNode {
-  const { node, sides, active, visible, onFallback } = props;
+  const { node, sides, active, visible, denied, onDenied, onFallback } = props;
   const source = useConversationRelay();
   const openTransport = useDurableStreamTransportFactory();
   const openerOverride = getCommGraphCloudSubscriptionOpenerOverride();
@@ -169,24 +183,21 @@ function PairConversationBody(props: {
     epicId: node.epicId,
     sides,
     relay: source.relay,
+    hasOtherRelay: source.hasOther,
     client: source.client,
     opener,
     visible,
+    denied,
+    onDenied,
   });
-  // When every host has failed the pages, the feed may still come through: it
-  // is another request, with its own redials.
-  const overToFeed =
-    pair.status === "fallback" || (source.failed && pair.status !== "denied");
-  useEffect(() => {
-    if (overToFeed) onFallback(pair.events);
-  }, [onFallback, overToFeed, pair.events]);
+  useHandoverToFeed({ epicId: node.epicId, sides, source, pair, onFallback });
   const arm = useEnvironmentArmGraphEvents(node.epicId);
   const armMessages = useMemo(
     () => pairArmMessages(arm.events, sides),
     [arm.events, sides],
   );
   const events = useMemo(
-    () => mergedPairEvents(pair.events, armMessages),
+    () => mergedEvents(pair.events, armMessages),
     [armMessages, pair.events],
   );
   const [previous, setPrevious] = useState<AgentConversation | null>(null);
@@ -219,17 +230,21 @@ function PairConversationBody(props: {
   );
   // Whether the list's first row is in view, as the list last said.
   const [startVisible, setStartVisible] = useState(false);
-  // Read back while something older is wanted: a message the tab was opened
-  // at, the place the reader left it, the top the reader is looking at, or any
-  // message at all, since a page can be empty and still lead to older ones.
+  // Read back while something older is wanted: the top the reader is looking
+  // at, or a message that is not in yet. That is the one the tab was opened at,
+  // the place the reader left it, or, for a reader looking at none at all, any:
+  // a page can be empty and still lead to older messages. The live feed can be
+  // about to bring it, so that comes first.
+  //
   // Asked again whenever the read can be (its relay back, a page landed), so
   // a reader resting at the top is not left waiting for a scroll.
   const { loadOlder, loadingOlder } = pair;
-  const wantsOlder =
+  const missesMessage =
     landing.pending ||
     restorePending ||
-    startVisible ||
-    conversation.rows.length === 0;
+    (visible && conversation.rows.length === 0);
+  const wantsOlder =
+    startVisible || (missesMessage && pair.replay !== "running");
   useEffect(() => {
     if (wantsOlder) loadOlder?.();
   }, [loadOlder, wantsOlder]);
@@ -241,7 +256,10 @@ function PairConversationBody(props: {
     [loadingOlder],
   );
   const history = pairHistoryState({
-    undeliverable: source.unavailable || pair.status === "denied",
+    undeliverable:
+      source.unavailable ||
+      pair.status === "denied" ||
+      pair.replay === "stalled",
     // Empty is only a fact once all of the pair's messages and every arm are in.
     settled:
       pair.status === "ready" &&
@@ -261,8 +279,41 @@ function PairConversationBody(props: {
   );
 }
 
+/**
+ * Hands the conversation over to the feed the task shares, with the messages
+ * already in, once the pair read cannot go on:
+ *
+ * - the cloud or a host does not serve it;
+ * - every host has failed it. The feed may still come through, as it is another
+ *   request, with its own redials;
+ * - nothing can be read for now, and that feed holds a message which is not in
+ *   here, brought for the graph.
+ *
+ * A denial is none of these: the feed has the same answer.
+ */
+function useHandoverToFeed(args: {
+  readonly epicId: string;
+  readonly sides: AgentConversationSides;
+  readonly source: ConversationRelay;
+  readonly pair: PairConversation;
+  readonly onFallback: (events: ReadonlyArray<CommGraphEvent>) => void;
+}): void {
+  const { epicId, sides, source, pair, onFallback } = args;
+  const feedEvents = useHeldCommGraphEvents(epicId, source.unavailable);
+  const feedHasMore = useMemo(
+    () => hasOtherPairEvents(feedEvents, sides, pair.events),
+    [feedEvents, pair.events, sides],
+  );
+  const over =
+    pair.status !== "denied" &&
+    (pair.status === "fallback" || source.failed || feedHasMore);
+  useEffect(() => {
+    if (over) onFallback(pair.events);
+  }, [onFallback, over, pair.events]);
+}
+
 /** The host this conversation's pages are read through, and its client. */
-function useConversationRelay(): {
+interface ConversationRelay {
   readonly relay: CommGraphReadAttempt | null;
   /** The relay's; without one it is the tab's own host's, and asks nothing. */
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -270,9 +321,13 @@ function useConversationRelay(): {
   readonly unavailable: boolean;
   /** Every host has failed the read. */
   readonly failed: boolean;
-} {
+  /** Another host could relay the read. */
+  readonly hasOther: boolean;
+}
+
+function useConversationRelay(): ConversationRelay {
   const { hostIds } = useCommGraphAgents(false);
-  const { attempt, missing, failed } = useCommGraphReadRelay(
+  const { attempt, missing, failed, hasOther } = useCommGraphReadRelay(
     hostIds,
     useEpicSessionHostId(),
   );
@@ -288,6 +343,7 @@ function useConversationRelay(): {
     client,
     unavailable: !authorized || missing,
     failed,
+    hasOther,
   };
 }
 
@@ -323,8 +379,8 @@ function savedReadingAnchor(node: AgentConversationTileRef): string | null {
 /**
  * The conversation from the task's whole communication log, through the
  * subscription the task already shares: what the tab reads when the pair
- * read cannot serve it. Messages the pair read already brought stay until the
- * log is in.
+ * read cannot serve it. A message the pair read already brought stays until the
+ * log has come past it, and then stands or goes with the log.
  */
 function FeedConversationBody(props: {
   readonly node: AgentConversationTileRef;
@@ -336,18 +392,17 @@ function FeedConversationBody(props: {
   const { node, held, sides, active, visible } = props;
   const { hostIds } = useCommGraphAgents(false);
   const tabHostId = useEpicSessionHostId();
-  const { snapshot, history } = useCommGraphComposition(
+  const { snapshot, history, settledVersion } = useCommGraphComposition(
     node.epicId,
     hostIds,
     tabHostId,
   );
   const events = useMemo(() => {
-    if (history === "complete" || held.length === 0) return snapshot.events;
-    return mergedPairEvents(
-      snapshot.events.filter((event) => isConversationMessage(sides, event)),
-      held,
+    const ahead = held.filter(
+      (event) => (event.ingestVersion ?? 0) > settledVersion,
     );
-  }, [held, history, sides, snapshot.events]);
+    return mergedEvents(snapshot.events, ahead);
+  }, [held, settledVersion, snapshot.events]);
   // The last conversation, handed back when the log grew only elsewhere.
   const [previous, setPrevious] = useState<AgentConversation | null>(null);
   const conversation = useMemo(
@@ -396,19 +451,31 @@ function pairArmMessages(
   return rows;
 }
 
+/** Whether `events` has a message of the pair's that is not in `shown`. */
+function hasOtherPairEvents(
+  events: ReadonlyArray<CommGraphEvent>,
+  sides: AgentConversationSides,
+  shown: ReadonlyArray<CommGraphEvent>,
+): boolean {
+  const seen = new Set(shown.map((event) => event.eventId));
+  return events.some(
+    (event) => !seen.has(event.eventId) && isConversationMessage(sides, event),
+  );
+}
+
 /**
- * The pair's messages from `pair` and those only `other` has, each event once,
- * in display order. With none to add it is `pair` as it is.
+ * `events` and those only `other` has, each event once, in display order. With
+ * none to add it is `events` as it is.
  */
-function mergedPairEvents(
-  pair: ReadonlyArray<CommGraphEvent>,
+function mergedEvents(
+  events: ReadonlyArray<CommGraphEvent>,
   other: ReadonlyArray<CommGraphEvent>,
 ): ReadonlyArray<CommGraphEvent> {
-  if (other.length === 0) return pair;
-  const seen = new Set(pair.map((event) => event.eventId));
+  if (other.length === 0) return events;
+  const seen = new Set(events.map((event) => event.eventId));
   const added = other.filter((event) => !seen.has(event.eventId));
-  if (added.length === 0) return pair;
-  return [...pair, ...added].sort(compareCommGraphEvents);
+  if (added.length === 0) return events;
+  return [...events, ...added].sort(compareCommGraphEvents);
 }
 
 /**

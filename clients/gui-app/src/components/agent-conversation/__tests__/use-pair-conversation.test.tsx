@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook, type RenderHookResult } from "@testing-library/react";
-import { describe, expect, it, vi, type Mock } from "vitest";
+import { useCallback, useState } from "react";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -18,7 +19,10 @@ import type {
   CommGraphCloudSubscriptionOpener,
   CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import {
+  normalizeCloudEvent,
+  RECONNECTING_RELAY_FAILOVER_MS,
+} from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type { AgentConversationSides } from "@/components/agent-conversation/agent-conversation-rows";
 import {
   usePairConversation,
@@ -179,13 +183,19 @@ function feed(
   return request;
 }
 
+/** What the first opened feed says of itself. */
+function report(tail: RecordedOpener, status: "live" | "reconnecting"): void {
+  act(() => feed(tail, 0).handlers.onStatus(status));
+}
+
 /** One host's turn. The same object for as long as the turn lasts. */
 interface Turn extends CommGraphReadAttempt {
   readonly fail: Mock<() => void>;
+  readonly served: Mock<() => void>;
 }
 
 function turn(hostId: string): Turn {
-  return { hostId, fail: vi.fn<() => void>() };
+  return { hostId, fail: vi.fn<() => void>(), served: vi.fn<() => void>() };
 }
 
 interface Relayed {
@@ -194,14 +204,28 @@ interface Relayed {
   readonly opener: CommGraphCloudSubscriptionOpener;
   readonly visible: boolean;
   readonly sides: AgentConversationSides;
+  readonly hasOtherRelay: boolean;
+  /** Refused before this mount; a denial the hook reports is kept besides. */
+  readonly denied: boolean;
+}
+
+/** A pair read, its denial kept as the tab keeps it. */
+function usePairUnderTab(current: Relayed): PairConversation {
+  const [refused, setRefused] = useState(false);
+  const onDenied = useCallback(() => {
+    setRefused(true);
+  }, []);
+  return usePairConversation({
+    epicId: EPIC_ID,
+    ...current,
+    denied: current.denied || refused,
+    onDenied,
+  });
 }
 
 /** A pair read through `props.relay`, which a rerender can move on. */
 function renderPair(props: Relayed) {
-  return renderHook(
-    (current: Relayed) => usePairConversation({ epicId: EPIC_ID, ...current }),
-    { initialProps: props },
-  );
+  return renderHook(usePairUnderTab, { initialProps: props });
 }
 
 function relayed(
@@ -209,7 +233,15 @@ function relayed(
   opener: CommGraphCloudSubscriptionOpener,
   relay: CommGraphReadAttempt,
 ): Relayed {
-  return { client, opener, relay, visible: true, sides: SIDES };
+  return {
+    client,
+    opener,
+    relay,
+    visible: true,
+    sides: SIDES,
+    hasOtherRelay: false,
+    denied: false,
+  };
 }
 
 function noFeed(): { readonly close: () => void } {
@@ -226,6 +258,17 @@ const UNAVAILABLE: PairResponse = {
   result: "unavailable",
   reason: "too-many-pairs",
 };
+
+/** What a host that predates the read answers. */
+function unserved(): HostRpcError {
+  return new HostRpcError({
+    code: "E_HOST_UNSUPPORTED",
+    message: "method not served",
+    requestId: "pair-read-unserved",
+    method: METHOD,
+    fatalDetails: null,
+  });
+}
 
 function forbidden(hostRefused: boolean): HostRpcError {
   return new HostRpcError({
@@ -284,6 +327,33 @@ function batchCursor(id: number): HostCommunicationGraphCloudFeedCursor {
 
 function rowIds(events: ReadonlyArray<{ readonly id: number }>): number[] {
   return events.map((row) => row.id);
+}
+
+interface Heads {
+  readonly pair: RenderHookResult<PairConversation, Relayed>;
+  readonly result: { readonly current: PairConversation };
+  readonly tail: RecordedOpener;
+  readonly props: Relayed;
+  readonly relay: Turn;
+}
+
+/** Two reads whose newest pages are `first` and `second`, their feed open. */
+async function renderHeads(
+  first: PairResponse,
+  second: PairResponse,
+): Promise<Heads> {
+  const fake = createClient((request) =>
+    isFirstRead(request) ? first : second,
+  );
+  const tail = createOpener();
+  const relay = turn("host-a");
+  const props = {
+    ...relayed(fake.client, tail.opener, relay),
+    sides: WIDE_SIDES,
+  };
+  const pair = renderPair(props);
+  await answered(fake, 2);
+  return { pair, result: pair.result, tail, props, relay };
 }
 
 /** The newest page's rows, one row older than it still to read. */
@@ -715,6 +785,7 @@ describe("usePairConversation", () => {
       relay: Turn,
     ): void {
       expect(pair.result.current.status).toBe("denied");
+      expect(pair.result.current.events).toEqual([]);
       expect(pair.result.current.loadOlder).toBeNull();
       expect(relay.fail).not.toHaveBeenCalled();
       const next = createClient(() => page([], null, null));
@@ -743,7 +814,7 @@ describe("usePairConversation", () => {
       expectDenied(pair, props, relay);
     });
 
-    it("is denied by an older page, keeping the rows and closing the feed", async () => {
+    it("is denied by an older page, showing no row and closing the feed", async () => {
       const fake = createClient((request) =>
         request.before === null ? NEWEST : Promise.reject(forbidden(false)),
       );
@@ -755,7 +826,6 @@ describe("usePairConversation", () => {
       loadOlder(pair.result);
       await answered(fake, 2);
 
-      expect(rowIds(pair.result.current.events)).toEqual([9]);
       expect(tail.close).toHaveBeenCalledTimes(1);
       expectDenied(pair, props, relay);
     });
@@ -770,9 +840,31 @@ describe("usePairConversation", () => {
 
       act(() => feed(tail, 0).handlers.onStatus("denied"));
 
-      expect(rowIds(pair.result.current.events)).toEqual([9]);
       expect(tail.close).toHaveBeenCalledTimes(1);
       expectDenied(pair, props, relay);
+    });
+
+    it.each([
+      { sides: "other sides", of: SIDES },
+      {
+        sides: "sides too many to read",
+        of: { a: chats("a", 11), b: chats("b", 11) },
+      },
+    ])("asks nothing when mounted refused, with $sides", ({ of }) => {
+      const fake = createClient(() => NEWEST);
+      const sent = vi.spyOn(fake.spine, "requestForWithSignal");
+      const tail = createOpener();
+      const { result } = renderPair({
+        ...relayed(fake.client, tail.opener, turn("host-a")),
+        sides: of,
+        denied: true,
+      });
+
+      expect(result.current.status).toBe("denied");
+      expect(result.current.events).toEqual([]);
+      expect(result.current.loadOlder).toBeNull();
+      expect(sent).not.toHaveBeenCalled();
+      expect(tail.calls).toHaveLength(0);
     });
 
     it("takes a refusal by the host itself as that host's failure", async () => {
@@ -799,24 +891,53 @@ describe("usePairConversation", () => {
       return { ...pair, fake, sent, tail, relay };
     }
 
-    it.each([{ deniedRead: 0 }, { deniedRead: 1 }])(
-      "is denied when read $deniedRead is and the other is unavailable",
-      async ({ deniedRead }) => {
-        const { result, fake, relay } = renderWide();
-        await answered(fake, 2);
-        const denied = fake.answers[deniedRead];
-        const unavailable = fake.answers[1 - deniedRead];
+    const NOT_SERVED: ReadonlyArray<{
+      readonly name: string;
+      readonly arrive: (held: Deferred<PairResponse>) => Promise<void>;
+    }> = [
+      {
+        name: "unavailable",
+        arrive: (held) => answer(held, UNAVAILABLE),
+      },
+      {
+        name: "not served by its host",
+        arrive: (held) => refuse(held, unserved()),
+      },
+    ];
 
-        await act(async () => {
-          denied.reject(forbidden(false));
-          unavailable.resolve(UNAVAILABLE);
-          await unavailable.promise;
-        });
+    it.each(
+      NOT_SERVED.flatMap((first) =>
+        [0, 1].map((firstRead) => ({ ...first, firstRead })),
+      ),
+    )(
+      "is denied after read $firstRead has answered $name",
+      async ({ arrive, firstRead }) => {
+        const { result, fake, sent, relay, tail } = renderWide();
+        await answered(fake, 2);
+
+        await arrive(fake.answers[firstRead]);
+        expect(sent.mock.calls[1 - firstRead]?.[3]?.aborted).toBe(false);
+        expect(result.current.status).toBe("loading");
+        await refuse(fake.answers[1 - firstRead], forbidden(false));
 
         expect(result.current.status).toBe("denied");
         expect(relay.fail).not.toHaveBeenCalled();
+        expect(tail.calls).toHaveLength(0);
       },
     );
+
+    it("falls back once the other read has brought its page", async () => {
+      const { result, fake, relay, tail } = renderWide();
+      await answered(fake, 2);
+
+      await answer(fake.answers[0], UNAVAILABLE);
+      await answer(fake.answers[1], page([narrow(9)], null, INITIAL_CURSOR));
+
+      expect(result.current.status).toBe("fallback");
+      expect(relay.fail).not.toHaveBeenCalled();
+      expect(relay.served).not.toHaveBeenCalled();
+      expect(tail.calls).toHaveLength(0);
+    });
 
     it("falls back when a rejection is followed by unavailable", async () => {
       const { result, fake, relay, tail } = renderWide();
@@ -830,26 +951,14 @@ describe("usePairConversation", () => {
       expect(tail.calls).toHaveLength(0);
     });
 
-    it.each([
-      {
-        name: "unavailable",
-        decide: (held: Deferred<PairResponse>) => answer(held, UNAVAILABLE),
-        status: "fallback",
-      },
-      {
-        name: "a denial",
-        decide: (held: Deferred<PairResponse>) =>
-          refuse(held, forbidden(false)),
-        status: "denied",
-      },
-    ])("gives up the read still out on $name", async ({ decide, status }) => {
+    it("gives up the read still out on a denial", async () => {
       const { result, fake, sent, relay, tail } = renderWide();
       await answered(fake, 2);
 
-      await decide(fake.answers[0]);
+      await refuse(fake.answers[0], forbidden(false));
 
       expect(sent.mock.calls[1]?.[3]?.aborted).toBe(true);
-      expect(result.current.status).toBe(status);
+      expect(result.current.status).toBe("denied");
       expect(relay.fail).not.toHaveBeenCalled();
       expect(tail.calls).toHaveLength(0);
     });
@@ -901,17 +1010,7 @@ describe("usePairConversation", () => {
   });
 
   it("falls back on a host that does not serve the read, keeping its relay", async () => {
-    const fake = createClient(() =>
-      Promise.reject(
-        new HostRpcError({
-          code: "E_HOST_UNSUPPORTED",
-          message: "method not served",
-          requestId: "pair-read-unserved",
-          method: METHOD,
-          fatalDetails: null,
-        }),
-      ),
-    );
+    const fake = createClient(() => Promise.reject(unserved()));
     const relay = turn("host-a");
     const { result } = renderPair(relayed(fake.client, noFeed, relay));
     await answered(fake, 1);
@@ -1052,25 +1151,6 @@ describe("usePairConversation", () => {
   );
 
   describe("the newest end of several reads", () => {
-    async function renderHeads(
-      first: PairPage,
-      second: PairPage,
-    ): Promise<{
-      readonly result: { readonly current: PairConversation };
-      readonly tail: RecordedOpener;
-    }> {
-      const fake = createClient((request) =>
-        isFirstRead(request) ? first : second,
-      );
-      const tail = createOpener();
-      const { result } = renderPair({
-        ...relayed(fake.client, tail.opener, turn("host-a")),
-        sides: WIDE_SIDES,
-      });
-      await answered(fake, 2);
-      return { result, tail };
-    }
-
     it("shows no row past the oldest page until the feed has replayed the newest", async () => {
       const { result, tail } = await renderHeads(
         page([wide(99)], null, pairCursor(100)),
@@ -1158,6 +1238,168 @@ describe("usePairConversation", () => {
         expect(rowIds(result.current.events)).toEqual([4, 6]);
       },
     );
+  });
+
+  it("tells its relay of each page served", async () => {
+    const fake = createClient((request) =>
+      request.before === null ? NEWEST : page([], null, null),
+    );
+    const relay = turn("host-a");
+    const { result } = renderPair(relayed(fake.client, noFeed, relay));
+    await answered(fake, 1);
+    expect(relay.served).toHaveBeenCalledTimes(1);
+
+    loadOlder(result);
+    await answered(fake, 2);
+
+    expect(relay.served).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { name: "failed", answer: () => Promise.reject(new Error("read failed")) },
+    { name: "unavailable", answer: () => UNAVAILABLE },
+  ])("tells its relay of no page for a $name read", async (read) => {
+    const fake = createClient(read.answer);
+    const relay = turn("host-a");
+    renderPair(relayed(fake.client, noFeed, relay));
+    await answered(fake, 1);
+
+    expect(relay.served).not.toHaveBeenCalled();
+  });
+
+  describe("a feed that keeps reconnecting", () => {
+    const HALF = RECONNECTING_RELAY_FAILOVER_MS / 2;
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** Row 99 shown, 102 held back, and time in the test's hands. */
+    async function renderReconnecting(hasOtherRelay: boolean) {
+      const heads = await renderHeads(
+        page([wide(99)], null, pairCursor(100)),
+        page([narrow(102)], null, pairCursor(102)),
+      );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const props = { ...heads.props, hasOtherRelay };
+      heads.pair.rerender(props);
+      return { ...heads, props };
+    }
+
+    function pass(milliseconds: number): void {
+      act(() => {
+        vi.advanceTimersByTime(milliseconds);
+      });
+    }
+
+    it("gives its relay's turn up after the failover time, counted from the first report", async () => {
+      const { tail, relay } = await renderReconnecting(true);
+
+      report(tail, "reconnecting");
+      pass(HALF);
+      report(tail, "reconnecting");
+      pass(HALF - 1);
+      expect(relay.fail).not.toHaveBeenCalled();
+      pass(1);
+
+      expect(relay.fail).toHaveBeenCalledTimes(1);
+    });
+
+    it("goes on from its cursor through the next relay, to the held row", async () => {
+      const { pair, result, tail, props } = await renderReconnecting(true);
+      act(() => feed(tail, 0).handlers.onEvent(wide(101)));
+      report(tail, "reconnecting");
+      pass(RECONNECTING_RELAY_FAILOVER_MS);
+      const next = turn("host-b");
+
+      pair.rerender({ ...props, relay: next });
+      expect(feed(tail, 1).hostId).toBe("host-b");
+      expect(feed(tail, 1).readSinceCursor()).toEqual(pairCursor(101));
+      expect(rowIds(result.current.events)).toEqual([99]);
+      // The new feed has not said it is reconnecting.
+      pass(RECONNECTING_RELAY_FAILOVER_MS);
+      expect(next.fail).not.toHaveBeenCalled();
+      act(() => feed(tail, 1).handlers.onCaughtUp(null, 102));
+
+      expect(rowIds(result.current.events)).toEqual([99, 101, 102]);
+    });
+
+    it("keeps its relay once live again", async () => {
+      const { tail, relay } = await renderReconnecting(true);
+
+      report(tail, "reconnecting");
+      pass(HALF);
+      report(tail, "live");
+      pass(RECONNECTING_RELAY_FAILOVER_MS);
+
+      expect(relay.fail).not.toHaveBeenCalled();
+    });
+
+    it("keeps its relay once the tab is hidden", async () => {
+      const { pair, tail, props, relay } = await renderReconnecting(true);
+
+      report(tail, "reconnecting");
+      pair.rerender({ ...props, visible: false });
+      pass(RECONNECTING_RELAY_FAILOVER_MS);
+
+      expect(relay.fail).not.toHaveBeenCalled();
+    });
+
+    it("waits for another relay to appear, and counts from then", async () => {
+      const { pair, tail, props, relay } = await renderReconnecting(false);
+
+      report(tail, "reconnecting");
+      pass(RECONNECTING_RELAY_FAILOVER_MS * 4);
+      expect(relay.fail).not.toHaveBeenCalled();
+      pair.rerender({ ...props, hasOtherRelay: true });
+      pass(RECONNECTING_RELAY_FAILOVER_MS - 1);
+      expect(relay.fail).not.toHaveBeenCalled();
+      pass(1);
+
+      expect(relay.fail).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("the replay of the held rows", () => {
+    it("runs, stalls while the feed reconnects, and is done once caught up", async () => {
+      const { result, tail } = await renderHeads(
+        page([wide(99)], null, pairCursor(100)),
+        page([narrow(102)], null, pairCursor(102)),
+      );
+      expect(result.current.replay).toBe("running");
+
+      report(tail, "reconnecting");
+      expect(result.current.replay).toBe("stalled");
+      report(tail, "live");
+      expect(result.current.replay).toBe("running");
+      act(() => feed(tail, 0).handlers.onCaughtUp(null, 102));
+
+      expect(result.current.replay).toBe("done");
+    });
+
+    it("is done with equal heads, whatever the feed does", async () => {
+      const { result, tail } = await renderHeads(
+        page([wide(99)], null, pairCursor(100)),
+        page([narrow(100)], null, pairCursor(100)),
+      );
+      expect(result.current.replay).toBe("done");
+
+      report(tail, "reconnecting");
+
+      expect(result.current.replay).toBe("done");
+    });
+
+    it("is no longer stalled once the tab is hidden", async () => {
+      const { pair, result, tail, props } = await renderHeads(
+        page([wide(99)], null, pairCursor(100)),
+        page([narrow(102)], null, pairCursor(102)),
+      );
+      report(tail, "reconnecting");
+
+      pair.rerender({ ...props, visible: false });
+
+      expect(result.current.replay).toBe("running");
+    });
   });
 
   it("drops only the rows below a deletion frontier", async () => {

@@ -65,9 +65,14 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-read-relay", () => {
   const relay = {
-    attempt: { hostId: "host-a", fail: () => undefined },
+    attempt: {
+      hostId: "host-a",
+      fail: () => undefined,
+      served: () => undefined,
+    },
     missing: false,
     failed: false,
+    hasOther: false,
   };
   return { useCommGraphReadRelay: () => relay };
 });
@@ -118,7 +123,9 @@ vi.mock(
       graph.feedListeners.add(listener);
       return () => graph.feedListeners.delete(listener);
     };
+    const held: ReadonlyArray<never> = [];
     return {
+      useHeldCommGraphEvents: () => held,
       useCommGraphComposition: () => {
         graph.fed = true;
         const rows = useSyncExternalStore(subscribe, () => graph.events);
@@ -126,7 +133,11 @@ vi.mock(
           () => ({ events: rows.map(normalize) }),
           [rows],
         );
-        return { snapshot, history: graph.pending ? "loading" : "complete" };
+        return {
+          snapshot,
+          history: graph.pending ? "loading" : "complete",
+          settledVersion: 0,
+        };
       },
     };
   },

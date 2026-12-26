@@ -340,8 +340,13 @@ function fixtureContent(): ReactNode {
 }
 
 /** One turn for the life of the page: a new object would be a new turn. */
-const PAIR_RELAY = { hostId: HOST_ID, fail: () => undefined };
+const PAIR_RELAY = {
+  hostId: HOST_ID,
+  fail: () => undefined,
+  served: () => undefined,
+};
 const PAIR_FEED = () => ({ close: () => undefined });
+const ignoreDenial = () => undefined;
 
 function PairConversationBrowserFixture(): ReactNode {
   const [selected, setSelected] = useState(true);
@@ -349,9 +354,12 @@ function PairConversationBrowserFixture(): ReactNode {
     epicId: EPIC_ID,
     sides: SIDES,
     relay: PAIR_RELAY,
+    hasOtherRelay: false,
     client: pairBrowserClient,
     opener: PAIR_FEED,
     visible: selected,
+    denied: false,
+    onDenied: ignoreDenial,
   });
   const conversation = agentConversation(pair.events, SIDES, null);
   const loadOlderRef = useRef(pair.loadOlder);

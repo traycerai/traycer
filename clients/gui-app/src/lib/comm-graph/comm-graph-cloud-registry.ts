@@ -70,6 +70,13 @@ export function getCommGraphCloudSubscriptionManager(
   return entry.manager;
 }
 
+/** The task's manager while one is held. Asking makes none. */
+export function heldCommGraphCloudSubscriptionManager(
+  epicId: string,
+): CommGraphCloudSubscriptionManager | null {
+  return entriesByEpicId.get(epicId)?.manager ?? null;
+}
+
 /** Registers a claim-free reader. See the local registry's equivalent. */
 export function observeCommGraphCloudSubscription(
   epicId: string,

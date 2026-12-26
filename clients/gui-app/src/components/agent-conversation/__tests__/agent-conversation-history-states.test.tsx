@@ -1,6 +1,13 @@
 import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  within,
+  type RenderResult,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
@@ -11,8 +18,17 @@ import { AgentConversationTile } from "@/components/agent-conversation/agent-con
 import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
-import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
-import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import {
+  __resetCommGraphCloudRegistryForTests,
+  acquireCommGraphCloudSubscription,
+  getCommGraphCloudSubscriptionManager,
+  releaseCommGraphCloudSubscription,
+} from "@/lib/comm-graph/comm-graph-cloud-registry";
+import {
+  RECONNECTING_RELAY_FAILOVER_MS,
+  type CommGraphCloudSubscriptionRequest,
+} from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -58,8 +74,12 @@ const SAVED_POSITION_IDENTITY = {
   chatId: `courier:${NODE.id}`,
   hostId: null,
 } as const;
-const EMPTY_ARM_EVENTS: ReadonlyArray<HostCommunicationGraphCloudFeedEvent> =
-  [];
+/** What the task's team environments serve. */
+const armFixture = vi.hoisted(
+  (): { events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent> } => ({
+    events: [],
+  }),
+);
 const feedConfiguration = vi.hoisted(
   (): {
     hostIds: ReadonlyArray<string>;
@@ -225,7 +245,7 @@ vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmGraphEvents: () => ({
-    events: EMPTY_ARM_EVENTS,
+    events: armFixture.events,
     historySettled: true,
   }),
   useEnvironmentArmChats: () => [],
@@ -282,22 +302,28 @@ function configureFeed(
   feedConfiguration.tabHostId = tabHostId;
   feedConfiguration.openerThrows = openerThrows;
 }
-function tile(handle: OpenEpicStoreHandle) {
+/** The tile as the selected tab of its pane, or behind another. */
+function tabTile(handle: OpenEpicStoreHandle, selected: boolean) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return (
     <QueryClientProvider client={client}>
       <EpicSessionContext value={handle}>
-        <AgentConversationTile
-          node={NODE}
-          viewTabId="conversation-tab"
-          paneId="conversation-pane"
-          isActive
-        />
+        <TabBodySelectedContext value={selected}>
+          <AgentConversationTile
+            node={NODE}
+            viewTabId="conversation-tab"
+            paneId="conversation-pane"
+            isActive
+          />
+        </TabBodySelectedContext>
       </EpicSessionContext>
     </QueryClientProvider>
   );
+}
+function tile(handle: OpenEpicStoreHandle) {
+  return tabTile(handle, true);
 }
 /** The task with the two bots, `secondChat` left out when it is not listed. */
 function openTask(secondChat: boolean): OpenEpicStoreHandle {
@@ -361,6 +387,77 @@ function setupWithThreads(count: number): void {
   const handle = openTask(true);
   addThreads(handle, count);
   render(tile(handle));
+}
+/** A message from `CHAT_A` numbered `id`, drawn as `messageText`. */
+function sent(
+  id: number,
+  messageText: string,
+): HostCommunicationGraphCloudFeedEvent {
+  return pairEvent({
+    id,
+    from: CHAT_A,
+    to: CHAT_B,
+    messageText,
+    originRefId: `receipt-${String(id)}`,
+  });
+}
+/** A newest page holding `events`, read when the feed stood at `head`. */
+function pageAt(
+  events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  head: number,
+): PairReadPageFixture {
+  return {
+    result: "page",
+    events,
+    before: null,
+    resumeCursor: pairCursor(head),
+  };
+}
+/**
+ * The four reads of ten chats a side, made at heads 100 and 102: row 99 can be
+ * placed at once, and row 102 waits for the feed to replay. `before` is where
+ * the first read's older messages end.
+ */
+function unevenReads(
+  placed: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  before: HostCommunicationGraphCloudFeedCursor | null,
+): PairReadPageFixture[] {
+  return [
+    { ...pageAt(placed, 100), before },
+    pageAt([sent(102, "Held row")], 102),
+    pageAt([], 100),
+    pageAt([], 100),
+  ];
+}
+/**
+ * Fills the feed the task shares with `events`, as the graph would, and leaves
+ * it closed with them held.
+ */
+async function holdInSharedFeed(
+  events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+): Promise<void> {
+  const opened = deferred<CommGraphCloudSubscriptionRequest>();
+  const claim = {};
+  getCommGraphCloudSubscriptionManager(EPIC_ID);
+  acquireCommGraphCloudSubscription(
+    EPIC_ID,
+    claim,
+    (request) => {
+      opened.resolve(request);
+      return { close: () => undefined };
+    },
+    ["host-a"],
+  );
+  const request = await opened.promise;
+  // The feed stands at its newest row: nothing later has passed it by.
+  const head = Math.max(...events.map((event) => event.ingestVersion));
+  act(() => {
+    request.handlers.onAvailability("available");
+    request.handlers.onSnapshot(events, head, null);
+    request.handlers.onCaughtUp(null, head);
+  });
+  await publish();
+  releaseCommGraphCloudSubscription(EPIC_ID, claim);
 }
 /**
  * Waits for the tile's first `count` reads and applies their answers. One at a
@@ -487,6 +584,7 @@ beforeEach(() => {
   pairReadFixture.requests = [];
   pairReadFixture.askedHosts = [];
   pairReadFixture.clientAvailable = true;
+  armFixture.events = [];
   chatMessagesFixture.captureCallbacks = false;
   chatMessagesFixture.drawnRows = 0;
   chatMessagesFixture.readerMoved = null;
@@ -995,7 +1093,11 @@ describe("agent conversation history states", () => {
     expectNotice("Loading this task's messages…");
     expectBubble("Drawn row");
 
-    await deliver(whole, [liveMessage("Whole feed row")]);
+    act(() => {
+      whole.handlers.onSnapshot([liveMessage("Whole feed row")], 110, null);
+      whole.handlers.onCaughtUp(null, 110);
+    });
+    await publish();
 
     expectNotice("");
     expect(screen.getByText("Whole feed row")).toBeTruthy();
@@ -1231,5 +1333,309 @@ describe("agent conversation history states", () => {
     await reads(1);
 
     expectUnavailable();
+  });
+
+  it("moves to another computer's feed when one never comes through, and draws the held row", async () => {
+    configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
+    pairReadFixture.pages = unevenReads([sent(99, "Placed row")], null);
+    setupWithThreads(9);
+    await reads(4);
+    const first = await openedFeed(0);
+    act(() => first.handlers.onStatus("reconnecting"));
+    expectUnavailable();
+    expect(screen.queryByText("Held row")).toBeNull();
+
+    await advanceLegendListTime(RECONNECTING_RELAY_FAILOVER_MS);
+    const second = await openedFeed(1);
+    expect(second.hostId).toBe("host-b");
+    act(() => {
+      second.handlers.onStatus("live");
+      second.handlers.onCaughtUp(null, 102);
+    });
+    await settleLegendList();
+
+    expect(screen.getByText("Held row")).toBeTruthy();
+    expectNotice("");
+  });
+
+  it("says the messages can't be loaded while the only computer's feed reconnects with a row held back", async () => {
+    pairReadFixture.pages = unevenReads([sent(99, "Placed row")], null);
+    setupWithThreads(9);
+    await reads(4);
+    const feed = await openedFeed(0);
+    expectNotice("");
+
+    act(() => feed.handlers.onStatus("reconnecting"));
+    await advanceLegendListTime(RECONNECTING_RELAY_FAILOVER_MS);
+    expectUnavailable();
+    expect(openerCalls.calls).toHaveLength(1);
+    act(() => {
+      feed.handlers.onStatus("live");
+      feed.handlers.onCaughtUp(null, 102);
+    });
+    await settleLegendList();
+
+    expectNotice("");
+    expect(screen.getByText("Held row")).toBeTruthy();
+  });
+
+  describe.each([
+    {
+      loss: "the session loses its verdict",
+      lose: () => act(() => useAuthStore.getState().setSignedOut()),
+      restore: () =>
+        act(() =>
+          useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []),
+        ),
+    },
+    {
+      loss: "no computer is left",
+      lose: (handle: OpenEpicStoreHandle, view: RenderResult) => {
+        configureFeed([], [], "host-a", false);
+        view.rerender(tile(handle));
+      },
+      restore: (handle: OpenEpicStoreHandle, view: RenderResult) => {
+        configureFeed(["host-a"], ["host-a"], "host-a", false);
+        view.rerender(tile(handle));
+      },
+    },
+  ])("once $loss", ({ lose, restore }) => {
+    it("draws what the task's shared feed holds in a tab opened then", async () => {
+      await holdInSharedFeed([sent(50, "Shared row")]);
+      const handle = openTask(true);
+      const view = render(<div />);
+      lose(handle, view);
+
+      view.rerender(tile(handle));
+      await settleLegendList();
+
+      expect(screen.getByText("Shared row")).toBeTruthy();
+      expect(pairReadFixture.requests).toHaveLength(0);
+    });
+
+    it("draws the shared feed's older message beside the newest page", async () => {
+      await holdInSharedFeed([sent(50, "Shared row")]);
+      pairReadFixture.pages = [onlyPage("Page row")];
+      const { handle, view } = setup(true, true);
+      await reads(1);
+      expect(screen.queryByText("Shared row")).toBeNull();
+
+      lose(handle, view);
+      await settleLegendList();
+
+      expect(screen.getByText("Shared row")).toBeTruthy();
+      expect(screen.getByText("Page row")).toBeTruthy();
+    });
+
+    it("stays with its pages when the shared feed has no message of the pair's they lack", async () => {
+      await holdInSharedFeed([
+        pairEvent({
+          id: 40,
+          from: "elsewhere-a",
+          to: "elsewhere-b",
+          messageText: "Another pair's row",
+          originRefId: "receipt-elsewhere",
+        }),
+        sent(101, "Page row"),
+      ]);
+      pairReadFixture.pages = [
+        pageAt([sent(60, "Older page row"), sent(101, "Page row")], 101),
+      ];
+      const { handle, view } = setup(true, true);
+      await reads(1);
+      await openedFeed(0);
+
+      lose(handle, view);
+      restore(handle, view);
+      await openedFeed(1);
+
+      expect(openerCalls.calls.map((call) => call.readSinceCursor())).toEqual([
+        pairCursor(101),
+        pairCursor(101),
+      ]);
+      expect(screen.getByText("Older page row")).toBeTruthy();
+      expect(screen.getByText("Page row")).toBeTruthy();
+    });
+
+    it("draws a message the shared feed brings afterwards", async () => {
+      await holdInSharedFeed([sent(101, "Page row")]);
+      pairReadFixture.pages = [onlyPage("Page row")];
+      const { handle, view } = setup(true, true);
+      await reads(1);
+      lose(handle, view);
+      await settleLegendList();
+      expect(screen.queryByText("Later row")).toBeNull();
+
+      await holdInSharedFeed([sent(150, "Later row")]);
+      await settleLegendList();
+
+      expect(screen.getByText("Later row")).toBeTruthy();
+    });
+  });
+
+  it("hides the drawn rows once the cloud forbids the feed, keeping a team environment's", async () => {
+    armFixture.events = [sent(60, "Environment row")];
+    pairReadFixture.pages = [onlyPage("Page row")];
+    const { handle } = setup(true, true);
+    await reads(1);
+    const feed = await openedFeed(0);
+    expect(screen.getByText("Page row")).toBeTruthy();
+
+    act(() => feed.handlers.onStatus("denied"));
+    await settleLegendList();
+    expect(screen.queryByText("Page row")).toBeNull();
+    expect(screen.getByText("Environment row")).toBeTruthy();
+    expectNotice(UNAVAILABLE_NOTICE);
+
+    act(() => addThreads(handle, 1));
+    await settleLegendList();
+
+    expect(screen.queryByText("Page row")).toBeNull();
+    expect(screen.getByText("Environment row")).toBeTruthy();
+    expect(pairReadFixture.requests).toHaveLength(1);
+    expect(openerCalls.calls).toHaveLength(1);
+  });
+
+  it("draws nothing the shared feed holds after a denial, also once the verdict is lost", async () => {
+    await holdInSharedFeed([sent(50, "Shared row")]);
+    pairReadFixture.pages = ["denied"];
+    setup(true, true);
+    await reads(1);
+
+    act(() => useAuthStore.getState().setSignedOut());
+    await settleLegendList();
+
+    expect(screen.queryByText("Shared row")).toBeNull();
+    expectUnavailable();
+    expect(openerCalls.calls).toHaveLength(0);
+  });
+
+  /**
+   * The tab's pages drew row `id` and `others`, and an older read handed them
+   * over.
+   */
+  async function handedOver(
+    id: number,
+    others: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  ): Promise<CommGraphCloudSubscriptionRequest> {
+    pairReadFixture.pages = [
+      {
+        ...pageAt([sent(id, "Handed row"), ...others], id),
+        before: pairCursor(2),
+      },
+      REFUSED_PAIRS,
+    ];
+    setup(true, true);
+    // The list reports its start in view once it has settled.
+    await reads(1);
+    await reads(2);
+    const whole = await wholeFeed(1);
+    await publish();
+    expect(screen.getByText("Handed row")).toBeTruthy();
+    return whole;
+  }
+  async function catchUp(
+    feed: CommGraphCloudSubscriptionRequest,
+    head: number,
+  ): Promise<void> {
+    act(() => feed.handlers.onCaughtUp(null, head));
+    await publish();
+  }
+
+  it("drops a handed-over row below a deletion boundary before any catch-up", async () => {
+    const whole = await handedOver(6, [sent(12, "Later row")]);
+
+    act(() => whole.handlers.onSnapshot([], 9, 7));
+    await publish();
+
+    expect(screen.queryByText("Handed row")).toBeNull();
+    expect(screen.getByText("Later row")).toBeTruthy();
+  });
+
+  it("drops a handed-over row the feed has come past without, for good", async () => {
+    const whole = await handedOver(8, []);
+
+    await catchUp(whole, 9);
+    expect(screen.queryByText("Handed row")).toBeNull();
+    act(() => whole.handlers.onStatus("reconnecting"));
+    await publish();
+
+    expect(screen.queryByText("Handed row")).toBeNull();
+  });
+
+  it("keeps a handed-over row until the feed has come past it", async () => {
+    const whole = await handedOver(12, []);
+
+    await catchUp(whole, 9);
+    expect(screen.getByText("Handed row")).toBeTruthy();
+    await catchUp(whole, 12);
+
+    expect(screen.queryByText("Handed row")).toBeNull();
+  });
+
+  it("follows empty pages only once the tab is shown", async () => {
+    pairReadFixture.pages = [emptyPageBefore(300), onlyPage("First message")];
+    const handle = openTask(true);
+    const view = render(tabTile(handle, false));
+    await reads(1);
+    expect(pairReadFixture.requests).toHaveLength(1);
+
+    view.rerender(tabTile(handle, true));
+    await reads(2);
+
+    expectBubble("First message");
+  });
+
+  it("asks for no older page while the replay can still bring the first row", async () => {
+    pairReadFixture.pages = unevenReads([], pairCursor(50));
+    // No list to report its start in view: only a missing message could ask.
+    chatMessagesFixture.captureCallbacks = true;
+    setupWithThreads(9);
+    await reads(4);
+    const feed = await openedFeed(0);
+    expect(pairReadFixture.requests).toHaveLength(4);
+    expectNotice("Loading this task's messages…");
+
+    await catchUp(feed, 102);
+
+    expect(chatMessagesFixture.drawnRows).toBe(1);
+    expect(pairReadFixture.requests).toHaveLength(4);
+  });
+
+  it("asks for an older page for a reader at the top while the replay runs", async () => {
+    pairReadFixture.pages = unevenReads(
+      [sent(99, "Placed row")],
+      pairCursor(50),
+    );
+    chatMessagesFixture.captureCallbacks = true;
+    setupWithThreads(9);
+    await reads(4);
+    await openedFeed(0);
+    const onStartVisibleChange = chatMessagesFixture.onListStartVisibleChange;
+    if (onStartVisibleChange === null)
+      throw new Error("list-start callback missing");
+
+    act(() => onStartVisibleChange(true));
+    await reads(5);
+
+    expect(pairReadFixture.requests[4]?.before).toEqual(pairCursor(50));
+  });
+
+  it("asks for no older page for a landing the replay holds back, until it stalls", async () => {
+    useAgentConversationFocus.getState().focus(NODE.id, "receipt-102");
+    pairReadFixture.pages = unevenReads(
+      [sent(99, "Placed row")],
+      pairCursor(50),
+    );
+    chatMessagesFixture.captureCallbacks = true;
+    setupWithThreads(9);
+    await reads(4);
+    const feed = await openedFeed(0);
+    expect(pairReadFixture.requests).toHaveLength(4);
+
+    act(() => feed.handlers.onStatus("reconnecting"));
+    await reads(5);
+
+    expect(pairReadFixture.requests[4]?.before).toEqual(pairCursor(50));
   });
 });
