@@ -240,29 +240,6 @@ export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
 }
 
-export function claimDesktopComposerSave(
-  accountId: string,
-  key: string,
-  draftId: string,
-  editId: string,
-): "stale" | "busy" | (() => void) {
-  const request = {
-    kind: "claim-composer-save" as const,
-    accountId,
-    address: { kind: "chat-composer" as const, key },
-    draftId,
-    editId,
-    attempt: uuidv4(),
-  };
-  const answer = callLandingRetirement({ ...request, release: false });
-  if (answer.kind !== "composer-save")
-    throw new Error("Desktop did not answer the composer save request");
-  if (answer.result !== "claimed") return answer.result;
-  return () => {
-    callLandingRetirement({ ...request, release: true });
-  };
-}
-
 export function authorDesktopDraft(
   edit: AuthoredDraftEdit,
   accountId: string,
@@ -338,18 +315,19 @@ export function acknowledgeDesktopDraftRestore(
 
 /** A host delete took `draftId` off the address's row. */
 export function releaseDesktopDraftSlot(
-  request: Omit<
-    Extract<LandingSendsRequest, { kind: "release-draft-slot" }>,
-    "kind"
-  >,
-): boolean {
-  return (
-    bridge !== null &&
+  address: DraftTakeAddress,
+  draftId: string,
+  clearRevision: number,
+  accountId: string,
+): void {
+  if (bridge !== null)
     callLandingRetirement({
       kind: "release-draft-slot",
-      ...request,
-    }).kind === "chat-draft-send-settled"
-  );
+      address,
+      draftId,
+      clearRevision,
+      accountId,
+    });
 }
 
 export function hasSavedLandingRecovery(

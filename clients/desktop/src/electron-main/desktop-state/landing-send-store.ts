@@ -6,7 +6,6 @@ import {
 } from "@traycer-clients/shared/draft-entry-operations";
 import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { z } from "zod";
-import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
@@ -269,11 +268,6 @@ export interface LandingSendsLedger {
     | null;
   installDraftRestore?(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void;
   currentDraftSlotId?(address: DraftTakeAddress): string | null;
-  pendingComposerEdit?(
-    address: DraftTakeAddress,
-    draftId: string,
-    editId: string,
-  ): boolean;
   sealRetiredDraftSlot?(address: DraftTakeAddress, draftId: string): void;
   reinstallDraftRestore?(
     restored: {
@@ -289,7 +283,6 @@ export interface LandingSendsLedger {
     address: DraftTakeAddress,
     draftId: string,
     clearRevision: number,
-    clearSharedEdit: boolean,
   ): void;
   prepareChatDraftTake?(source: DraftTakeSource): DraftTake | null;
   applyChatDraftTake?(take: DraftTake): void;
@@ -449,10 +442,6 @@ export class LandingSendStore {
    */
   private readonly acks = new Map<string, number>();
   private readonly takeAcks = new Map<string, Map<string, number>>();
-  private readonly composerWriters = new Map<
-    string,
-    { editId: string; windowId: string; attempt: string; expiresAt: number }
-  >();
   private readonly publishingDrafts = new Map<
     string,
     LandingDraftDeleteTarget
@@ -854,7 +843,6 @@ export class LandingSendStore {
     for (const windowId of this.takeAcks.keys())
       if (!live.has(windowId)) this.takeAcks.delete(windowId);
     // The fanned-out view carries the custody change to the windows left.
-    this.releaseComposerWriters((owner) => !live.has(owner));
     this.abandonChatTakes((owner) => !live.has(owner));
     this.prune();
   }
@@ -863,7 +851,6 @@ export class LandingSendStore {
     this.acks.delete(windowId);
     this.takeAcks.delete(windowId);
     const abandoned = this.abandonChatTakes((owner) => owner === windowId);
-    this.releaseComposerWriters((owner) => owner === windowId);
     let released = false;
     for (const [actionId, owner] of this.preparingImageRetries) {
       if (owner !== windowId) continue;
@@ -1221,78 +1208,11 @@ export class LandingSendStore {
     return this.viewOf(this.status.state);
   }
 
-  private releaseDraftSlot(
-    request: Extract<LandingSendsRequest, { kind: "release-draft-slot" }>,
-  ): LandingSendsAnswer {
-    const address = requestDraftAddress(request.accountId, request.address);
-    if (
-      !address ||
-      !this.isCurrentDraftAccount(request.accountId) ||
-      this.isRetiredAccount(request.accountId) ||
-      (request.expectedEditId &&
-        !this.options.ledger.pendingComposerEdit?.(
-          address,
-          request.draftId,
-          request.expectedEditId,
-        ))
-    )
-      return unchanged({ kind: "unavailable", reason: "draft slot changed" });
-    this.options.ledger.releaseDraftSlot?.(
-      address,
-      request.draftId,
-      request.clearRevision,
-      request.expectedEditId !== undefined,
-    );
-    return unchanged({ kind: "chat-draft-send-settled" });
-  }
-
-  private releaseComposerWriters(ended: (windowId: string) => boolean): void {
-    for (const [key, writer] of this.composerWriters)
-      if (ended(writer.windowId)) this.composerWriters.delete(key);
-  }
-
-  // Only the RPC in flight has a writer. Typing in a window never
-  // reserves the edit for it: another window can be the only one online.
-  private claimComposerSave(
-    request: Extract<LandingSendsRequest, { kind: "claim-composer-save" }>,
-    windowId: string | null,
-  ): "claimed" | "busy" | "stale" {
-    const { accountId, draftId, editId, attempt } = request;
-    const address = requestDraftAddress(accountId, request.address);
-    if (!windowId || address?.kind !== "chat-composer") return "stale";
-    const owner = this.composerWriters.get(address.key);
-    if (request.release) {
-      if (owner?.windowId === windowId && owner.attempt === attempt)
-        this.composerWriters.delete(address.key);
-      return "stale";
-    }
-    if (
-      !this.isCurrentDraftAccount(accountId) ||
-      !this.options.ledger.pendingComposerEdit?.(address, draftId, editId)
-    )
-      return "stale";
-    // A lost IPC reply must not leave a save reserved indefinitely.
-    const now = this.options.clock.now();
-    if (owner?.editId === editId && owner.expiresAt > now) return "busy";
-    this.composerWriters.set(address.key, {
-      editId,
-      windowId,
-      attempt,
-      expiresAt: now + UNARY_RESPONSE_TIMEOUT_MS,
-    });
-    return "claimed";
-  }
-
   call(
     request: LandingSendsRequest,
     windowId: string | null,
     copies: LandingDraftCopies,
   ): LandingSendsAnswer {
-    if (request.kind === "claim-composer-save")
-      return unchanged({
-        kind: "composer-save",
-        result: this.claimComposerSave(request, windowId),
-      });
     if (request.kind === "author-draft") {
       const { edit, accountId } = request;
       const address = requestDraftAddress(accountId, edit.address);
@@ -1336,8 +1256,20 @@ export class LandingSendStore {
       return this.acknowledgeDraftRestore(request.claim);
     if (request.kind === "read-chat-draft-return")
       return this.readChatDraftReturn(request);
-    if (request.kind === "release-draft-slot")
-      return this.releaseDraftSlot(request);
+    if (request.kind === "release-draft-slot") {
+      const address = requestDraftAddress(request.accountId, request.address);
+      if (
+        address !== null &&
+        this.isCurrentDraftAccount(request.accountId) &&
+        !this.isRetiredAccount(request.accountId)
+      )
+        this.options.ledger.releaseDraftSlot?.(
+          address,
+          request.draftId,
+          request.clearRevision,
+        );
+      return unchanged({ kind: "chat-draft-send-settled" });
+    }
     if (request.kind === "observe-taken-draft")
       return this.observeTakenDraft(request);
     if (request.kind === "ack" && request.takenDraftIds !== undefined)
@@ -3697,7 +3629,6 @@ export class LandingSendStore {
     this.supersededDraftIds.clear();
     this.supersededByDraftId.clear();
     this.admittedComposerIds.clear();
-    this.composerWriters.clear();
     this.servedComposerIds.clear();
     if (this.status.kind !== "ready") {
       this.emitRetirementChange();

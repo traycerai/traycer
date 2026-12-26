@@ -4413,36 +4413,8 @@ export class DesktopStateService {
           "retired")
     )
       return null;
-    // A deleted row's unsent suffix needs a new id. Only the window
-    // still looking at the exact edit above can install that successor.
-    if (expected.kind === "row" && expected.replaceDeleted) {
-      if (
-        address.kind !== "chat-composer" ||
-        expected.editId === null ||
-        edit.draftId === expected.draftId ||
-        taken !== undefined
-      )
-        return null;
-      const next = admitAuthoredDraftEdit(edit, null);
-      return next && { kind: "admit", slot: { ...next, leased: true } };
-    }
     const slot = admitAuthoredDraftEdit(edit, current);
     return slot === null ? null : { kind: "admit", slot };
-  }
-
-  pendingComposerEdit(
-    address: DraftTakeAddress,
-    draftId: string,
-    editId: string,
-  ): boolean {
-    const slot = this.draftTakeSlot(address);
-    if (slot?.draftId !== draftId || slot.editId !== editId) return false;
-    const row = parseMirroredDraftRow(slot.row);
-    return (
-      typeof row?.generation === "number" &&
-      typeof row.syncedGeneration === "number" &&
-      row.generation > row.syncedGeneration
-    );
   }
 
   /** The id the address's edits resolve onto now, if it holds one. */
@@ -4533,7 +4505,6 @@ export class DesktopStateService {
     address: DraftTakeAddress,
     draftId: string,
     clearRevision: number,
-    clearSharedEdit: boolean,
   ): void {
     if (clearRevision !== this.clearRevision) return;
     const slotKey = draftTakeSlotKey(address);
@@ -4546,16 +4517,6 @@ export class DesktopStateService {
     }
     if (resolved !== draftId) return;
     this.releasedDraftIds.set(slotKey, draftId);
-    if (clearSharedEdit) {
-      // No local additions survived the deletion. Publish the empty slot
-      // now, including to windows with no connection to the host.
-      this.installDraftTakeSlot(
-        address,
-        { draftId, row: null, editId: null, leased: true, used: false },
-        null,
-      );
-      return;
-    }
     this.runTurn(() => {
       const unit = this.loadedRecord({
         key: draftTakeRecordKey(address),

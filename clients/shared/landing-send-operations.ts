@@ -132,7 +132,6 @@ const draftRestoreExpectationSchema = z.discriminatedUnion("kind", [
     kind: z.literal("row"),
     draftId: idSchema,
     editId: idSchema.nullable(),
-    replaceDeleted: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal("empty") }),
 ]);
@@ -203,15 +202,6 @@ export type ConfirmedLandingDraftSource = z.infer<
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
   z.strictObject({
-    kind: z.literal("claim-composer-save"),
-    attempt: idSchema,
-    release: z.boolean(),
-    accountId: idSchema,
-    address: draftTakeAddressSchema,
-    draftId: idSchema,
-    editId: idSchema,
-  }),
-  z.strictObject({
     kind: z.literal("author-draft"),
     edit: authoredDraftEditSchema,
     accountId: idSchema,
@@ -242,7 +232,6 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("release-draft-slot"),
-    expectedEditId: idSchema.optional(),
     address: draftTakeAddressSchema,
     draftId: idSchema,
     clearRevision: z.number().int().nonnegative(),
@@ -425,10 +414,6 @@ export interface ChatDraftReturnDestination {
 }
 
 export type LandingSendsResponse =
-  | {
-      readonly kind: "composer-save";
-      readonly result: "claimed" | "busy" | "stale";
-    }
   | { readonly kind: "draft-authored"; readonly draftId: string }
   | {
       readonly kind: "draft-restored";

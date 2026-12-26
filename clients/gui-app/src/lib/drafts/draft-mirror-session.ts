@@ -90,12 +90,6 @@ export interface DraftDirtyWrite {
   /** The draft's chat or dialog is not open on this device. */
   readonly notOpenHere?: boolean;
   readonly composerGeneration?: () => number | null;
-  readonly composerEditId?: string | undefined;
-  readonly claimComposerSave?: () =>
-    | "busy"
-    | "stale"
-    | (() => void)
-    | undefined;
 }
 
 /** A draft held here for one computer, as a change of its place sees it. */
@@ -126,7 +120,6 @@ export interface QueuedDraftUpsert {
 
 /** One acknowledgement, as `DraftMirrorSink.rememberSynced` takes it. */
 export interface DraftSync extends DraftNumbering {
-  readonly savedEditId?: string | undefined;
   readonly savedContent?: JsonContent;
   readonly draftId: string;
   readonly hostRevision: number;
@@ -202,7 +195,6 @@ export interface DraftMirrorSink {
    */
   copySpentDraft(draftId: string): string | null;
   isDirty(draftId: string): boolean;
-  shareComposerEdits?(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
   pendingDeletesForHost(hostId: string): readonly PendingHostDelete[];
   composerReceipt?(draftId: string): PendingSubmittedDraftDelete | null;
@@ -523,20 +515,9 @@ export class DraftMirrorSession {
     }
   >();
 
-  private readonly composerSaves = new Map<string, () => void>();
-
-  composerClosed(draftId: string): void {
-    this.composerSaves.get(draftId)?.();
-    this.composerSaves.delete(draftId);
-  }
-
   composerOpened(draftId: string): void {
     this.checkedComposers.delete(draftId);
-    if (
-      (this.waitingComposers.has(draftId) ||
-        this.sink.shareComposerEdits?.(draftId)) &&
-      this.sink.isDirty(draftId)
-    )
+    if (this.waitingComposers.has(draftId) && this.sink.isDirty(draftId))
       this.noteDirty(draftId);
   }
 
@@ -656,7 +637,6 @@ export class DraftMirrorSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    for (const id of this.composerSaves.keys()) this.composerClosed(id);
     this.unsubscribeClear();
     this.resumeOnClear?.();
     // Fence the blob memo too, not just the bootstrap generation. An upload
@@ -1923,12 +1903,11 @@ export class DraftMirrorSession {
     });
     if (localDirty) {
       if (!applies) return;
-      await this.receiveWhileDirty(
-        frame.kind === "upsert"
-          ? frame.draft
-          : { draftId: frame.draftId, revision: frame.revision },
-        signal,
-      );
+      if (frame.kind === "upsert") {
+        this.seenWhileUnsaved.set(frame.draftId, frame.revision);
+        this.keepComposer(frame.draft);
+      } else
+        this.keepComposer({ draftId: frame.draftId, revision: frame.revision });
       return;
     }
     const replay =
@@ -1943,35 +1922,6 @@ export class DraftMirrorSession {
       return;
     }
     this.applyTombstone(frame, frame.storeSeq);
-  }
-
-  private async receiveWhileDirty(
-    draft: DraftDocument | DraftListTombstone,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const { draftId } = draft;
-    if ("kind" in draft) this.seenWhileUnsaved.set(draftId, draft.revision);
-    this.keepComposer(draft);
-    // Show a change or deletion before a sibling can send the old text.
-    // An in-flight save handles its own echo on acknowledgement.
-    if (
-      ("kind" in draft && draft.kind !== "chat-composer") ||
-      this.sendChain.has(draftId) ||
-      !this.sink.shareComposerEdits?.(draftId)
-    )
-      return;
-    try {
-      await this.reconcileWaiting(draftId, signal);
-    } catch (error) {
-      appLogger.warn(
-        "[draft-mirror] could not install shared composer update",
-        {
-          error: describeLogError(error),
-        },
-      );
-      if (this.isCurrentWrite(signal) && this.sink.isDirty(draftId))
-        this.scheduleRetry(draftId);
-    }
   }
 
   private applyTombstone(
@@ -2388,29 +2338,7 @@ export class DraftMirrorSession {
       this.noteDirty(draftId);
       return null;
     }
-    return this.saveOnce(entry, prepared, signal, checkedStoreId);
-  }
-
-  private async saveOnce(
-    entry: CollectedWrite,
-    prepared: DraftWrite,
-    signal: AbortSignal,
-    checkedStoreId: string | null,
-  ) {
-    const { draftId } = prepared;
-    const claim = entry.claimComposerSave?.();
-    if (claim === "stale") return null;
-    if (claim === "busy") {
-      this.scheduleRetry(draftId);
-      return null;
-    }
-    if (claim) this.composerSaves.set(draftId, claim);
-    try {
-      return await this.savePrepared(entry, prepared, signal, checkedStoreId);
-    } finally {
-      if (claim && this.composerSaves.get(draftId) === claim)
-        this.composerClosed(draftId);
-    }
+    return this.savePrepared(entry, prepared, signal, checkedStoreId);
   }
 
   private async savePrepared(
@@ -2789,7 +2717,6 @@ export class DraftMirrorSession {
       this.sink.rememberOwnComposer({
         draftId,
         savedContent: document.portable.content,
-        savedEditId: ready.composerEditId,
         hostRevision: document.revision,
         ownerHostId: document.ownerHostId,
         collectedGeneration: ready.generation,

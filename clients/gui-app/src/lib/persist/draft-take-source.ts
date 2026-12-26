@@ -131,23 +131,17 @@ export function staleOwnDraftProjection(
  * the address's edits onto it before this window's next edit asks.
  */
 export function releaseDeletedDraftSlot(
-  {
-    expectedEditId,
-    ...address
-  }: DraftTakeAddress & { readonly expectedEditId?: string | undefined },
+  address: DraftTakeAddress,
   draftId: string,
-): boolean {
+): void {
   const accountId = takeOwnerId();
-  return (
-    accountId !== null &&
-    releaseDesktopDraftSlot({
-      address: stampedTakeAddress(address, accountId),
+  if (accountId !== null)
+    releaseDesktopDraftSlot(
+      stampedTakeAddress(address, accountId),
       draftId,
-      clearRevision: preferenceStorage.editClearRevision(),
+      preferenceStorage.editClearRevision(),
       accountId,
-      ...(expectedEditId && { expectedEditId }),
-    })
-  );
+    );
 }
 
 /**
@@ -167,10 +161,7 @@ export function restoredDesktopDraft(
   const stamped = stampedTakeAddress(address, accountId);
   editorId ??= uuid();
   nextEdit += 1;
-  const draftId =
-    expected.kind === "row" && !expected.replaceDeleted
-      ? expected.draftId
-      : row.draftId;
+  const draftId = expected.kind === "row" ? expected.draftId : row.draftId;
   const edit = {
     address: stamped,
     draftId,
