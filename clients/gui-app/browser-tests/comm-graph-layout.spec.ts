@@ -198,6 +198,21 @@ async function rowFaults(
         box.right > holder.right + 0.5
       );
     };
+    /** How wide `name` is drawn: of its box, what nothing around it clips. */
+    const drawnWidth = (name: Element): number => {
+      let { left, right } = name.getBoundingClientRect();
+      for (
+        let around: Element | null = name;
+        around !== null && around !== list.parentElement;
+        around = around.parentElement
+      ) {
+        if (getComputedStyle(around).overflowX === "visible") continue;
+        const box = around.getBoundingClientRect();
+        left = Math.max(left, box.left);
+        right = Math.min(right, box.right);
+      }
+      return Math.max(0, right - left);
+    };
     /** What is wrong with the name of a message's sender or receiver. */
     const nameFault = (name: Element): string | null => {
       if (!name.checkVisibility({ visibilityProperty: true })) {
@@ -205,18 +220,33 @@ async function rowFaults(
       }
       if (name.getBoundingClientRect().width === 0) return "name has no width";
       if (outside(name)) return "name not in the list";
-      context.font = getComputedStyle(name).font;
-      const needed = context.measureText(
-        `${name.textContent.slice(0, 2)}\u2026`,
-      ).width;
-      if (
-        name.scrollHeight > name.clientHeight &&
-        name.clientWidth < Math.floor(needed)
-      ) {
-        return `${String(name.clientWidth)}px for its first two letters, which take ${String(Math.ceil(needed))}px`;
-      }
-      return null;
+      const style = getComputedStyle(name);
+      context.font = style.font;
+      context.letterSpacing =
+        style.letterSpacing === "normal" ? "0px" : style.letterSpacing;
+      const widthOf = (text: string): number => context.measureText(text).width;
+      const natural = widthOf(name.textContent);
+      const drawn = drawnWidth(name);
+      if (natural <= drawn + 0.5) return null;
+      const letters = Array.from(name.textContent);
+      const needed =
+        letters.length <= 2
+          ? natural
+          : widthOf(`${letters.slice(0, 2).join("")}\u2026`);
+      if (drawn >= Math.floor(needed)) return null;
+      return `${String(Math.floor(drawn))}px for its first two letters, which take ${String(Math.ceil(needed))}px`;
     };
+    /** The element of an end that holds the text of its name. */
+    const nameOf = (end: Element): Element | null =>
+      [end, ...end.querySelectorAll("*")].find(
+        (element) =>
+          element.closest("[aria-hidden]") === null &&
+          [...element.childNodes].some(
+            (node) =>
+              node.nodeType === Node.TEXT_NODE &&
+              node.textContent?.trim() !== "",
+          ),
+      ) ?? null;
     /** The kinds of ends the rows hold. */
     const kinds = new Set<string>();
     const kindOf = (end: Element): string => {
@@ -226,7 +256,7 @@ async function rowFaults(
     const endFaults = (end: Element | null): string[] => {
       if (end === null) return ["none"];
       kinds.add(kindOf(end));
-      const name = end.querySelector("span > span:not([aria-hidden])");
+      const name = nameOf(end);
       if (name === null) return ["no name"];
       const fault = nameFault(name);
       const found = fault === null ? [] : [fault];
@@ -239,6 +269,12 @@ async function rowFaults(
       );
       return end.contains(hit) ? found : [...found, "link cannot be clicked"];
     };
+    // The arrow stands between the two ends, or at the start of the
+    // receiver's.
+    const senderOf = (arrow: Element | undefined): Element | null =>
+      arrow?.previousElementSibling ??
+      arrow?.parentElement?.previousElementSibling?.firstElementChild ??
+      null;
     const scrolled = list.scrollTop;
     for (const [index, row] of rows.entries()) {
       const at = `row ${String(index + 1)}`;
@@ -246,11 +282,7 @@ async function rowFaults(
         (span) => span.textContent === "→",
       );
       for (const [side, end] of [
-        [
-          "sender",
-          arrow?.parentElement?.previousElementSibling?.firstElementChild ??
-            null,
-        ],
+        ["sender", senderOf(arrow)],
         ["receiver", arrow?.nextElementSibling ?? null],
       ] as const) {
         faults.push(
@@ -380,16 +412,19 @@ const CONTROLS = 'button, [role="slider"], [role="separator"]';
 /**
  * The bar's time is shown whole or not at all. A live graph has none to show:
  * the room held for one is measured, which is as wide as any. With no room it
- * wraps below its line, which cuts it off whole.
+ * wraps below its line, which cuts it off whole. A bar that is shown has that
+ * room.
  */
 async function timeFaults(page: Page): Promise<string[]> {
   return page.getByTestId("tile").evaluate((tile) => {
+    const bar = tile.querySelector('[data-testid="comm-graph-transport"]');
+    if (!bar?.checkVisibility({ visibilityProperty: true })) return [];
     const room = tile.querySelector(
       '[data-testid="comm-graph-transport-cursor-time-reserve"]',
     );
     const line = room?.parentElement?.parentElement;
-    if (!room || !line?.checkVisibility({ visibilityProperty: true }))
-      return [];
+    if (!room || !line) return ["no room for a time"];
+    if (!line.checkVisibility({ visibilityProperty: true })) return [];
     const box = room.getBoundingClientRect();
     const around = line.getBoundingClientRect();
     const isSeen =
@@ -442,15 +477,15 @@ for (const mode of ["office", "graph"] as const) {
         const faults: Record<string, string[]> = {};
         const walk = async (kind: PanelKind): Promise<void> => {
           for (const size of SIZES) {
-            await resize(page, size);
-            let found: string[] = [];
-            // Until the cell is whole, or to what is still wrong with it.
-            await expect
-              .poll(async () => (found = await cellFaults(page, mode, kind)), {
-                timeout: 2_000,
-              })
-              .toEqual([])
-              .catch(() => undefined);
+            let found: string[];
+            // One reading of the layout that stands still. A reading that
+            // fails is a fault of its cell.
+            try {
+              await resize(page, size);
+              found = await cellFaults(page, mode, kind);
+            } catch (error) {
+              found = [`could not be read: ${String(error).split("\n")[0]}`];
+            }
             if (found.length === 0) continue;
             const open = kind === "closed" ? "panel closed" : `${kind} panel`;
             faults[
