@@ -217,13 +217,22 @@ async function groupBy(user: UserEvent, choice: string): Promise<void> {
   await user.click(await screen.findByRole("menuitemradio", { name: choice }));
 }
 
-const CHANGELOG = ["changelog", "Claude Code", "~/.claude/skills/changelog"];
-const RELEASE_NOTES = [
-  "release-notes",
-  "Codex, Claude Code",
-  "~/.agents/skills/release-notes",
-];
-const DEPLOY = ["deploy", "Codex", "~/.codex/skills/deploy"];
+/** A row under its providers' heading, as the tab opens: the skill and its folder. */
+const CHANGELOG = ["changelog", "~/.claude/skills/changelog"];
+const RELEASE_NOTES = ["release-notes", "~/.agents/skills/release-notes"];
+const DEPLOY = ["deploy", "~/.codex/skills/deploy"];
+
+/** A row where no heading says who reads it, so a cell does. */
+function foundBy(providers: string, [name, folder]: string[]): string[] {
+  return [name, providers, folder];
+}
+
+const HEADS = ["Skill", "Folder"];
+const HEADS_WITH_FOUND_BY = ["Skill", "Found by", "Folder"];
+
+function heads(): string[] {
+  return screen.getAllByRole("columnheader").map(wordsIn);
+}
 
 function away(): Error {
   return new HostTransportFailureError({
@@ -246,19 +255,57 @@ afterEach(() => {
 });
 
 describe("the Installed tab", () => {
-  it("opens under a heading for each provider, in the app's order, with a shared skill under each that reads it", async () => {
+  it("opens with each skill once: under what one provider has to itself, in the app's order, then under what several share", async () => {
     laptop();
     show();
     expect(await rows()).toEqual([
-      ["Codex2"],
+      ["Codex1"],
       DEPLOY,
-      RELEASE_NOTES,
-      ["Claude Code2"],
+      ["Claude Code1"],
       CHANGELOG,
+      ["Codex and Claude Code1"],
       RELEASE_NOTES,
     ]);
     expect(screen.getByText("3 skills")).toBeTruthy();
     expect(screen.getByText(/from folders on Laptop, outside/)).toBeTruthy();
+  });
+
+  it("puts what fewer providers share before what more of them do", async () => {
+    const all = `${SHARED_FOLDER}/release-notes`;
+    const pair = [
+      `${HOME}/.claude/skills/lint`,
+      `${HOME}/.claude/skills/review`,
+    ];
+    computer("laptop", "Laptop", {
+      providers: [on("claude-code", []), on("codex", []), on("cursor", [])],
+      foldersOf: () => ({
+        codex: [all],
+        "claude-code": [all, ...pair],
+        cursor: [all, ...pair],
+      }),
+    });
+    show();
+    expect(await rows()).toEqual([
+      ["Claude Code and Cursor2"],
+      ["lint", "~/.claude/skills/lint"],
+      ["review", "~/.claude/skills/review"],
+      ["Codex, Claude Code and Cursor1"],
+      RELEASE_NOTES,
+    ]);
+  });
+
+  it('leaves "Found by" to the headings that say it, and draws it grouped by folder or not at all', async () => {
+    laptop();
+    const user = show();
+    await rows();
+    expect(heads()).toEqual(HEADS);
+    for (const choice of ["None", "Folder"]) {
+      await groupBy(user, choice);
+      expect(heads()).toEqual(HEADS_WITH_FOUND_BY);
+    }
+    await groupBy(user, "Provider");
+    expect(heads()).toEqual(HEADS);
+    expect(await skills()).toContainEqual(RELEASE_NOTES);
   });
 
   it("names the providers that read no skills", async () => {
@@ -278,7 +325,11 @@ describe("the Installed tab", () => {
     const user = show();
     await rows();
     await groupBy(user, "None");
-    expect(await rows()).toEqual([CHANGELOG, DEPLOY, RELEASE_NOTES]);
+    expect(await rows()).toEqual([
+      foundBy("Claude Code", CHANGELOG),
+      foundBy("Codex", DEPLOY),
+      foundBy("Codex, Claude Code", RELEASE_NOTES),
+    ]);
   });
 
   it("groups by folder, in the order of their paths", async () => {
@@ -288,15 +339,15 @@ describe("the Installed tab", () => {
     await groupBy(user, "Folder");
     expect(await rows()).toEqual([
       ["~/.agents/skills1"],
-      RELEASE_NOTES,
+      foundBy("Codex, Claude Code", RELEASE_NOTES),
       ["~/.claude/skills1"],
-      CHANGELOG,
+      foundBy("Claude Code", CHANGELOG),
       ["~/.codex/skills1"],
-      DEPLOY,
+      foundBy("Codex", DEPLOY),
     ]);
   });
 
-  it("filters by provider, offering them in the app's order", async () => {
+  it("filters by one provider at a time, in the app's order, which leaves its own heading and those it shares", async () => {
     laptop();
     const user = show();
     await rows();
@@ -307,8 +358,12 @@ describe("the Installed tab", () => {
     await user.click(
       within(filter).getByRole("checkbox", { name: /^Claude Code/ }),
     );
-    // Codex reads one of them too, and was not asked for.
-    expect(await rows()).toEqual([["Claude Code2"], CHANGELOG, RELEASE_NOTES]);
+    expect(await rows()).toEqual([
+      ["Claude Code1"],
+      CHANGELOG,
+      ["Codex and Claude Code1"],
+      RELEASE_NOTES,
+    ]);
     expect(filterButton().getAttribute("aria-label")).toBe("Filter, 1 on");
   });
 
@@ -377,10 +432,11 @@ describe("the Installed tab", () => {
       },
     });
     show();
-    expect(await skills()).toEqual([
-      ["both", "Antigravity", "~/.gemini/skills/both"],
-      ["own", "Antigravity", "/data/terminal/own"],
-      ["own", "Antigravity", "/data/work/own"],
+    expect(await rows()).toEqual([
+      ["Antigravity3"],
+      ["both", "~/.gemini/skills/both"],
+      ["own", "/data/terminal/own"],
+      ["own", "/data/work/own"],
     ]);
   });
 
@@ -422,9 +478,7 @@ describe("the Installed tab", () => {
     await user.click(screen.getByTestId("settings-host-switcher"));
     await user.click(await screen.findByRole("option", { name: /Studio/ }));
     await waitFor(async () => {
-      expect(await skills()).toEqual([
-        ["lint", "Codex", "~\\.codex\\skills\\lint"],
-      ]);
+      expect(await skills()).toEqual([["lint", "~\\.codex\\skills\\lint"]]);
     });
   });
 
@@ -438,7 +492,7 @@ describe("the Installed tab", () => {
       pick: { kind: "local", hostId: "studio", hostName: "Studio" },
     });
     show();
-    expect(await skills()).toEqual([["lint", "Codex", "~/.codex/skills/lint"]]);
+    expect(await skills()).toEqual([["lint", "~/.codex/skills/lint"]]);
   });
 
   it("keeps what other providers found when one cannot be read, and reads that one again", async () => {
@@ -520,7 +574,7 @@ describe("the Installed tab", () => {
 
     await user.click(await screen.findByTestId("settings-host-switcher"));
     await user.click(await screen.findByRole("option", { name: /Studio/ }));
-    expect(await skills()).toEqual([["lint", "Codex", "~/.codex/skills/lint"]]);
+    expect(await skills()).toEqual([["lint", "~/.codex/skills/lint"]]);
   });
 
   it("says that a computer is away, and tries it again", async () => {

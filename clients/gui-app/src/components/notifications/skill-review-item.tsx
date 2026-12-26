@@ -65,7 +65,7 @@ export function SkillReviewEnvironmentItem(props: {
     <ReviewRow
       testId="skill-review-environment-item"
       feedId={skillReviewRowFeedId(row)}
-      title={`${String(row.skills)} skills waiting for approval`}
+      title={`${String(row.skills)} skills need approval`}
       detail={`${row.latest.environmentName} · latest from ${authorNameInLine(row.latest.change.by)}`}
       at={row.latest.change.at}
       onReview={() => props.onReview(row)}

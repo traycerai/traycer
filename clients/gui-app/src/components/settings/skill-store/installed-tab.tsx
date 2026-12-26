@@ -10,6 +10,7 @@ import {
   useHostScopeFor,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { viewPickerHosts } from "@/components/settings/host-scope/view-host-choices";
 import { useAntigravityAccountTabsAllowed } from "@/components/settings/panels/antigravity-account-selection";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -68,9 +69,7 @@ function InstalledSkillsOn(props: {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <p className="max-w-[72ch] min-w-0 text-ui-sm text-pretty text-muted-foreground">
-        Skills your providers read from folders on{" "}
-        {host === null || picks ? "a computer" : host.name}, outside of
-        projects. Traycer lists them and changes none.
+        Skills in folders on {computerInLine(host)}. Only agents on it use them.
       </p>
       {/* The picker stands beside the table's search and is not part of it:
           the table goes while another computer is read, and the picker that
@@ -87,6 +86,11 @@ function InstalledSkillsOn(props: {
       </div>
     </div>
   );
+}
+
+function computerInLine(host: HostScopeOption | null): string {
+  if (host === null) return "a computer";
+  return host.isLocalMachine ? "this computer" : host.name;
 }
 
 function Reading(): ReactNode {
@@ -149,7 +153,7 @@ function FoundSkills(props: {
   if (skills.length === 0 && failed.length === 0 && !pending)
     return (
       <p className="text-ui-sm text-muted-foreground">
-        Your providers have no skills on this computer.
+        Your providers have no skills here.
       </p>
     );
   return (

@@ -51,7 +51,6 @@ import {
 import {
   WHO_GETS_IT,
   NO_OWN_HOST_FOR_AGENT_REVIEW,
-  WAITING_FOR_AN_ADMIN,
   authorName,
   authorNameInLine,
   ownerEnvironmentName,
@@ -62,7 +61,6 @@ import {
 import { authorValue } from "./author-value";
 import {
   ACCEPTING_RESTORES,
-  ONCE_ACCEPTED,
   READ_CHANGE_FAILED,
   REVIEW_DIFF_HEADINGS,
   acceptingStopsFollowingNotice,
@@ -332,7 +330,7 @@ function ReviewDialogHeader(props: {
   const singleSource = competing ? null : sourceUpdateName(props.change);
   let headerLead: string;
   if (competing) {
-    headerLead = `${String(props.waitingCount)} changes waiting`;
+    headerLead = `${String(props.waitingCount)} changes need approval`;
   } else if (singleSource !== null) {
     headerLead = `Update from ${singleSource}`;
   } else {
@@ -549,7 +547,7 @@ function CompetingReview(props: {
         <TabsList
           variant="line"
           size="wrap"
-          aria-label="Waiting proposals"
+          aria-label="Changes to choose from"
           className="w-full"
         >
           {props.changes.map((entry) => (
@@ -565,8 +563,8 @@ function CompetingReview(props: {
       </div>
       <p className="shrink-0 px-4 py-2 text-ui-xs text-muted-foreground">
         {props.changes.length === 2
-          ? "Accepting one drops the other."
-          : "Accepting one drops the others."}
+          ? "Approving one drops the other."
+          : "Approving one drops the others."}
       </p>
       {isNew ? (
         <CompetingNewSkillReview
@@ -774,19 +772,16 @@ function CompetingNewSkillReview(props: {
               </span>
             )}
             <span className="flex items-center gap-1.5">
-              <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
+              <span className="text-muted-foreground">Mode</span>
               <SkillModeSelect
                 look="boxed"
                 value={mode}
-                options={skillModeOptions(
-                  skillSourceOf(props.skill),
-                  props.skill.owner.kind === "user",
-                )}
+                options={skillModeOptions(skillSourceOf(props.skill))}
                 disabled={props.writing}
                 memberReadOnly={!props.skill.reviewer}
                 pending={false}
                 paused={null}
-                ariaLabel={ONCE_ACCEPTED}
+                ariaLabel="Mode"
                 onChange={setMode}
               />
             </span>
@@ -798,6 +793,7 @@ function CompetingNewSkillReview(props: {
             environmentId={props.environmentId}
             skillId={props.skill.skillId}
             version={version}
+            renderText={null}
           />
         </div>
       </TabsContent>
@@ -837,7 +833,8 @@ function CompetingFooter(props: {
   };
   const settle = useSkillSettle(props.environmentId, settleSkill);
   const movesOn = useContext(MovesOn);
-  if (!props.skill.reviewer) return <MemberFooter />;
+  if (!props.skill.reviewer)
+    return <MemberFooter environmentName={props.environmentName} />;
   const unavailable = !props.shown || props.writing;
   const pending = settle.isPending ? settle.variables.choice : null;
   const choose = (settlement: SkillSettlement): void => {
@@ -854,7 +851,7 @@ function CompetingFooter(props: {
   ]);
   const declineLabel =
     props.changes.length === 2 ? "Decline both" : "Decline all";
-  const acceptLabel = `Accept ${possessive(authorNameInLine(props.change.by))}`;
+  const acceptLabel = `Approve ${possessive(authorNameInLine(props.change.by))}`;
   return (
     <DialogFooter className="flex-row flex-wrap items-center justify-end gap-2">
       <Button
@@ -1028,7 +1025,7 @@ function ChangeReview(props: {
           onClose={props.onClose}
         />
       ) : (
-        <MemberFooter />
+        <MemberFooter environmentName={props.environmentName} />
       )}
     </>
   );
@@ -1204,6 +1201,7 @@ function NewSkillReview(props: {
                 environmentId={props.environmentId}
                 skillId={props.skill.skillId}
                 version={version}
+                renderText={null}
               />
             </div>
           </>
@@ -1222,7 +1220,7 @@ function NewSkillReview(props: {
           onClose={props.onClose}
         />
       ) : (
-        <MemberFooter />
+        <MemberFooter environmentName={props.environmentName} />
       )}
     </>
   );
@@ -1268,19 +1266,16 @@ function NewSkillReviewSummary(props: {
           </span>
         )}
         <span className="flex items-center gap-1.5">
-          <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
+          <span className="text-muted-foreground">Mode</span>
           <SkillModeSelect
             look="boxed"
             value={props.mode}
-            options={skillModeOptions(
-              skillSourceOf(props.skill),
-              props.skill.owner.kind === "user",
-            )}
+            options={skillModeOptions(skillSourceOf(props.skill))}
             disabled={false}
             memberReadOnly={!props.skill.reviewer}
             pending={false}
             paused={null}
-            ariaLabel={ONCE_ACCEPTED}
+            ariaLabel="Mode"
             onChange={props.onModeChange}
           />
         </span>
@@ -1321,11 +1316,11 @@ function DecisionNotes(props: {
   );
 }
 
-function MemberFooter(): ReactNode {
+function MemberFooter(props: { readonly environmentName: string }): ReactNode {
   return (
     <DialogFooter showCloseButton className="flex-row items-center">
       <span className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-        {WAITING_FOR_AN_ADMIN}
+        Waiting for an admin of {props.environmentName}.
       </span>
     </DialogFooter>
   );
@@ -1367,6 +1362,8 @@ function ReviewerFooter(props: {
   };
   const pending = settle.isPending ? settle.variables.choice : null;
   const { replacedBy } = props;
+  const approve = props.change.gone ? "Delete it" : "Approve";
+  const approveLabel = replacedBy === null ? approve : "Take theirs";
   const singleReviewPrompt = reviewSelectedWaitingPrompt(
     props.environmentName,
     [{ skill: props.skill, changes: [props.change] }],
@@ -1436,7 +1433,7 @@ function ReviewerFooter(props: {
           }
         >
           {pending === "accept" ? <MutedAgentSpinner /> : null}
-          {replacedBy !== null ? "Take theirs" : "Accept"}
+          {approveLabel}
         </Button>
       </TooltipWrapper>
     </DialogFooter>
@@ -1451,7 +1448,7 @@ function ReviewerFooter(props: {
  * environment holds an unapproved local rename.
  */
 function mergeRequest(name: string, publisher: string): string {
-  return `${publisher} updated ${name}, which we changed. Merge ${possessive(publisher)} update into ours and show me the result before you save it.`;
+  return `${publisher} updated ${name}, which we edited. Merge its update into ours and show me the result before you save it.`;
 }
 
 function AgentReviewAction(props: {

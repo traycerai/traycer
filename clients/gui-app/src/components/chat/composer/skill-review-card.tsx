@@ -124,8 +124,8 @@ function SkillTicks(props: {
                 })
               }
             />
-            <span className="min-w-0 flex-1 truncate">{name}</span>
-            <span className="shrink-0 text-ui-xs text-muted-foreground first-letter:uppercase">
+            <span className="max-w-3/4 shrink-0 truncate">{name}</span>
+            <span className="ms-auto min-w-0 truncate text-ui-xs text-muted-foreground first-letter:uppercase">
               {what}
             </span>
           </label>

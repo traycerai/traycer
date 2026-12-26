@@ -291,9 +291,7 @@ function SetModeMenu(props: {
       </DropdownMenu>
       {asking === null || question === null ? null : (
         <SetModeQuestionDialog
-          setting={asking}
-          title={question.title}
-          description={question.description}
+          {...question}
           disabled={busy}
           pending={props.pending}
           returnsTo={trigger}
