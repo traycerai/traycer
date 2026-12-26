@@ -132,6 +132,7 @@ const draftRestoreExpectationSchema = z.discriminatedUnion("kind", [
     kind: z.literal("row"),
     draftId: idSchema,
     editId: idSchema.nullable(),
+    replaceDeleted: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal("empty") }),
 ]);
@@ -203,6 +204,8 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
   z.strictObject({
     kind: z.literal("claim-composer-save"),
+    attempt: idSchema,
+    release: z.boolean(),
     accountId: idSchema,
     address: draftTakeAddressSchema,
     draftId: idSchema,
@@ -239,6 +242,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("release-draft-slot"),
+    expectedEditId: idSchema.optional(),
     address: draftTakeAddressSchema,
     draftId: idSchema,
     clearRevision: z.number().int().nonnegative(),
@@ -390,8 +394,6 @@ export interface LandingDraftDeleteTarget {
 
 /** What every window hears after each change. */
 export interface LandingSendsView {
-  /** A document that owned pending saves went away. */
-  readonly composerWriterRevision?: number;
   /** Changes when main’s chat draft takes or recoverable prompts change. */
   readonly displacedDraftRevision?: number;
   /** An unreadable import index holds older deliveries. */
@@ -423,7 +425,10 @@ export interface ChatDraftReturnDestination {
 }
 
 export type LandingSendsResponse =
-  | { readonly kind: "composer-save"; readonly allowed: boolean }
+  | {
+      readonly kind: "composer-save";
+      readonly result: "claimed" | "busy" | "stale";
+    }
   | { readonly kind: "draft-authored"; readonly draftId: string }
   | {
       readonly kind: "draft-restored";

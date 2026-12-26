@@ -13,6 +13,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { confirmTaskMessage } from "./chat-draft-send-recovery.fixture";
@@ -53,6 +54,7 @@ function makeComposerDraft(
   draftId: string,
   revision: number,
   text: string,
+  hostId: string,
 ): DraftDocument {
   return {
     draftId,
@@ -62,9 +64,9 @@ function makeComposerDraft(
     lastTouchedAt: revision * 10,
     workspace: null,
     supersedes: null,
-    ownerHostId: target.hostId,
+    ownerHostId: hostId,
     origin: "own",
-    adoption: { state: "adopted", hostId: target.hostId },
+    adoption: { state: "adopted", hostId },
     publication: {
       status: "unpublished",
       lastPublishedAt: null,
@@ -96,14 +98,40 @@ class SharedDraftHost {
     readonly release: PromiseWithResolvers<void>;
   } | null = null;
 
-  constructor(initial: DraftDocument) {
-    this.rows.set(initial.draftId, initial);
+  private readonly tombstones = new Map<string, number>();
+  private readonly storeId = crypto.randomUUID();
+  offline = false;
+
+  constructor(
+    initial: DraftDocument | null,
+    readonly hostId: string,
+  ) {
+    if (initial) this.rows.set(initial.draftId, initial);
+  }
+
+  remove(draftId: string) {
+    const revision = (this.rows.get(draftId)?.revision ?? 0) + 1;
+    this.tombstones.set(draftId, revision);
+    this.rows.delete(draftId);
+    this.sequence++;
+    return {
+      kind: "delete" as const,
+      draftId,
+      revision,
+      hasBinaryPayload: false,
+      storeSeq: this.sequence,
+    };
   }
 
   replaceFromOtherDevice(draftId: string, text: string): DraftDocument {
     const previous = this.rows.get(draftId);
     if (previous === undefined) throw new Error("expected a live host draft");
-    const next = makeComposerDraft(draftId, previous.revision + 1, text);
+    const next = makeComposerDraft(
+      draftId,
+      previous.revision + 1,
+      text,
+      this.hostId,
+    );
     this.sequence += 1;
     this.rows.set(draftId, next);
     return next;
@@ -124,7 +152,7 @@ class SharedDraftHost {
     const { recordNegotiatedHostManifest, resetNegotiatedManifests } =
       await import("@traycer-clients/shared/host-transport/negotiated-manifest-registry");
     harness.cleanup.push(resetNegotiatedManifests);
-    recordNegotiatedHostManifest(target.hostId, {
+    recordNegotiatedHostManifest(this.hostId, {
       "drafts.list": { major: 2, minor: 2 },
       "drafts.upsert": { major: 2, minor: 1 },
       "drafts.deleteChecked": { major: 1, minor: 0 },
@@ -139,9 +167,12 @@ class SharedDraftHost {
       "drafts.list",
       DRAFT_LIST_OPTIONS.callerVersion,
       () => ({
-        storeId: "9d9e5067-0325-43b9-b24c-5c2cce700a90",
+        storeId: this.storeId,
         drafts: [...this.rows.values()],
-        tombstones: [],
+        tombstones: [...this.tombstones].map(([draftId, revision]) => ({
+          draftId,
+          revision,
+        })),
         snapshotSeq: this.sequence,
       }),
     );
@@ -163,10 +194,17 @@ class SharedDraftHost {
         held.started.resolve();
         await held.release.promise;
       }
+      if (this.offline) throw new Error("host offline");
+      const deleted = this.tombstones.get(draft.draftId);
+      if (deleted !== undefined)
+        return {
+          outcome: "deleted" as const,
+          tombstone: { draftId: draft.draftId, revision: deleted },
+        };
       const current = this.rows.get(draft.draftId);
       if (
         expectedRevision !== undefined &&
-        current?.revision !== expectedRevision
+        (current?.revision ?? 0) !== expectedRevision
       ) {
         this.writes.push({
           windowId,
@@ -183,6 +221,7 @@ class SharedDraftHost {
         draft.draftId,
         (current?.revision ?? 0) + 1,
         text,
+        this.hostId,
       );
       this.rows.set(saved.draftId, saved);
       this.sequence += 1;
@@ -200,11 +239,11 @@ class SharedDraftHost {
       { major: 2, minor: 1 },
       handleWrite,
     );
-    const entry = { ...mockLocalHostEntry, hostId: target.hostId };
+    const entry = { ...mockLocalHostEntry, hostId: this.hostId };
     const client = new HostClient({
       registry: hostRpcRegistry,
       invalidator: createHostQueryInvalidator(new QueryClient()),
-      findHostById: (id) => (id === target.hostId ? entry : null),
+      findHostById: (id) => (id === this.hostId ? entry : null),
       messenger,
     });
     client.setRequestContext(
@@ -220,12 +259,12 @@ class SharedDraftHost {
     const subscribed = Promise.withResolvers<void>();
     const stream = drivenDraftStreamClient(subscribed.resolve);
     const session = renderer.mirror.acquireDraftMirrorSession({
-      hostId: target.hostId,
+      hostId: this.hostId,
       streamClient: stream.client,
       timing: { debounceMs: 60_000, maxWaitMs: 120_000, retryBackoffMs: 20 },
       client: client.createRequester(entry),
     });
-    renderer.mirror.bindComposerDraftHost(address, target.hostId);
+    renderer.mirror.bindComposerDraftHost(address, this.hostId);
     harness.cleanup.push(() => session.close());
     await subscribed.promise;
     return { session, stream };
@@ -237,7 +276,8 @@ const harness = createMirroredDraftDeliveryHarness();
 async function preparePair(draftId: string) {
   const { main, ledger, renderer: w1 } = await harness.start();
   const host = new SharedDraftHost(
-    makeComposerDraft(draftId, 1, "hello world"),
+    makeComposerDraft(draftId, 1, "hello world", target.hostId),
+    target.hostId,
   );
   const first = await host.attach(w1, "w1");
   const w2 = await harness.openRenderer(main, ledger, "w2");
@@ -319,25 +359,9 @@ it("sends the merged projection immediately after the sibling lists the newer ho
   await main.flush();
   expect(textOf(w2)).toBe("hello brave world locally");
 
-  const boxContent = w2.composer.readComposerDraftSnapshot(address).content;
-  const dispatched = w2.session.handle.store.getState().sendMessage({
-    content: sendable(boxContent),
-    sender: { type: "user", userId: target.accountId },
-    settings: PICKED_SETTINGS,
-    attachments: [],
-    deliveryPolicy: "auto",
-    restore: {
-      content: boxContent,
-      browserAnnotations: [],
-      ...w2.mirror.captureComposerDraftDeliveries(address, target.hostId),
-    },
-  });
-  if (dispatched === null) throw new Error("expected a chat send");
-  w2.composer.detachComposerDraftAfterDispatch(address);
-  confirmTaskMessage(w2, dispatched.messageId);
+  sendFromWindow(w2);
   await main.flush();
 
-  expect(plainText(boxContent)).toBe("hello brave world locally");
   expect(textOf(w2)).toBe("");
   expect(textOf(w1)).toBe("");
   expect(host.writes).toEqual([]);
@@ -426,4 +450,205 @@ it("schedules the surviving window's save when the author closes without another
       outcome: "saved",
     },
   ]);
+});
+
+function sendFromWindow(w2: Renderer) {
+  const boxContent = w2.composer.readComposerDraftSnapshot(address).content;
+  const dispatched = w2.session.handle.store.getState().sendMessage({
+    content: sendable(boxContent),
+    sender: { type: "user", userId: target.accountId },
+    settings: PICKED_SETTINGS,
+    attachments: [],
+    deliveryPolicy: "auto",
+    restore: {
+      content: boxContent,
+      browserAnnotations: [],
+      ...w2.mirror.captureComposerDraftDeliveries(address, target.hostId),
+    },
+  });
+  if (dispatched === null) throw new Error("expected a chat send");
+  w2.composer.detachComposerDraftAfterDispatch(address);
+  confirmTaskMessage(w2, dispatched.messageId);
+}
+
+it("saves a new edit from the other window after the author closes the tab", async () => {
+  const { main, ledger, renderer: w1 } = await harness.start();
+  const host = new SharedDraftHost(null, target.hostId);
+  const first = await host.attach(w1, "w1");
+  const w2 = await harness.openRenderer(main, ledger, "w2");
+  const second = await host.attach(w2, "w2");
+  typeInWindow(w1, "brand new unsaved draft");
+  await main.flush();
+  w1.mirror.unbindComposerDraftHost(address, target.hostId);
+  await first.session.flush(null);
+  await second.session.flush(null);
+  expect(host.writes).toEqual([
+    {
+      windowId: "w2",
+      text: "brand new unsaved draft",
+      outcome: "saved",
+      expectedRevision: 0,
+    },
+  ]);
+});
+
+it("saves an offline edit when only the other window reconnects to the task", async () => {
+  const { main, host, w1, first, second } = await preparePair("offline");
+  host.offline = true;
+  typeInWindow(w1, "hello world while offline");
+  await main.flush();
+  await first.session.flush(["offline"]);
+  w1.mirror.unbindComposerDraftHost(address, target.hostId);
+  w1.mirror.releaseDraftMirrorSession(target.hostId);
+  host.offline = false;
+  await second.session.refresh();
+  await second.session.flush(null);
+  expect(host.writes).toEqual([
+    {
+      windowId: "w2",
+      text: "hello world while offline",
+      outcome: "saved",
+      expectedRevision: 1,
+    },
+  ]);
+});
+
+it("saves on the destination computer when only the second window opens the moved task", async () => {
+  const { main, w1, w2 } = await preparePair("move");
+  const destination = new SharedDraftHost(null, "host-b");
+  typeInWindow(w1, "hello moved only w2 open");
+  await main.flush();
+  w1.mirror.unbindComposerDraftHost(address, target.hostId);
+  w1.mirror.releaseDraftMirrorSession(target.hostId);
+  w2.mirror.unbindComposerDraftHost(address, target.hostId);
+  const moved = await destination.attach(w2, "w2");
+  await moved.session.flush(null);
+  expect(destination.writes).toEqual([
+    {
+      windowId: "w2",
+      text: "hello moved only w2 open",
+      outcome: "saved",
+      expectedRevision: 0,
+    },
+  ]);
+});
+
+it("shares one replacement after a remote deletion and clears it everywhere on send", async () => {
+  const { main, ledger, w1, w2, host, first, second } =
+    await preparePair("removed");
+  typeInWindow(w1, "hello world locally");
+  await main.flush();
+  host.remove("removed");
+  await second.session.refresh();
+  await first.session.refresh();
+  await main.flush();
+  await Promise.all([first.session.flush(null), second.session.flush(null)]);
+  await main.flush();
+  expect(textOf(w1)).toBe(" locally");
+  expect(textOf(w2)).toBe(" locally");
+  const id = w2.composer.readComposerDraftSnapshot(address).draftId;
+  expect(id).not.toBe("removed");
+  expect(w1.composer.readComposerDraftSnapshot(address).draftId).toBe(id);
+  expect([...host.rows.keys()]).toEqual([id]);
+  expect(host.writes.filter((write) => write.outcome === "saved")).toHaveLength(
+    1,
+  );
+  const before = await harness.openRenderer(main, ledger, "w3");
+  expect(textOf(before)).toBe(" locally");
+  sendFromWindow(w2);
+  await main.flush();
+  expect(textOf(w1)).toBe("");
+  expect(textOf(w2)).toBe("");
+  const after = await harness.openRenderer(main, ledger, "w4");
+  expect(textOf(after)).toBe("");
+});
+
+it("acknowledges the saved edit when the computer normalized its paragraph breaks", async () => {
+  const { main, ledger, renderer: w1 } = await harness.start();
+  const host = new SharedDraftHost(
+    makeComposerDraft("leg-1", 2, "hello brave world", target.hostId),
+    target.hostId,
+  );
+  w1.composer.useComposerDraftStore.setState({
+    drafts: {
+      [chatDraftKey(address)]: {
+        ...w1.composer.readComposerDraftSnapshot(address),
+        draftId: "leg-1",
+        content: composerDoc("hello world locally"),
+        hostRevision: 1,
+        ownerHostId: target.hostId,
+        origin: "own",
+        generation: 1,
+        syncedGeneration: 0,
+      },
+    },
+  });
+  w1.composer.recordComposerAuthoredEdit(address);
+  await main.flush();
+
+  const w2 = await harness.openRenderer(main, ledger, "w2");
+  const second = await host.attach(w2, "w2");
+  // The first flush installs the join. Save it and prove a later
+  // flush has nothing left to send even after a round trip through main.
+  await second.session.flush(["leg-1"]);
+  expect(textOf(w2)).toBe("hello brave world\nhello world locally");
+  await second.session.flush(["leg-1"]);
+  await main.flush();
+  const snapshot = w2.composer.readComposerDraftSnapshot(address);
+  expect(snapshot.syncedGeneration).toBe(snapshot.generation);
+  await second.session.flush(["leg-1"]);
+  expect(host.writes.filter((write) => write.outcome === "saved")).toHaveLength(
+    1,
+  );
+  expect(w2.composer.readComposerDraftSnapshot(address).hostRevision).toBe(3);
+});
+
+it("keeps an acknowledged join when its dirty desktop projection arrives late", async () => {
+  const { main, w1, w2, host, second } = await preparePair("late");
+  typeInWindow(w1, "hello world locally");
+  await main.flush();
+  host.replaceFromOtherDevice("late", "hello brave world");
+  await second.session.refresh();
+  const store = w2.composer.useComposerDraftStore;
+  const { partialize, merge } = store.persist.getOptions();
+  if (!partialize || !merge) throw new Error("expected a persisted composer");
+  const delayed = partialize(store.getState());
+  expect(w2.composer.readComposerDraftSnapshot(address).hostRevision).toBe(2);
+  await second.session.flush(["late"]);
+  await main.flush();
+  expect(w2.composer.readComposerDraftSnapshot(address).hostRevision).toBe(3);
+  store.setState(merge(delayed, store.getState()));
+  expect(w2.composer.readComposerDraftSnapshot(address).hostRevision).toBe(3);
+  await second.session.flush(["late"]);
+  expect(host.writes).toHaveLength(1);
+});
+
+it("removes the sent text from a shared edit on stream before either window flushes", async () => {
+  const { main, w1, w2, host, second } = await preparePair("stream-delete");
+  typeInWindow(w1, "hello world locally");
+  await main.flush();
+  second.stream.emitFrame(host.remove("stream-delete"));
+  await main.flush();
+  expect(textOf(w2)).toBe(" locally");
+  expect(textOf(w1)).toBe(" locally");
+  expect(host.writes).toEqual([]);
+});
+
+it("releases a shared deleted draft with only local removals and lets the next edit start fresh", async () => {
+  const { main, w1, w2, host, second } = await preparePair("no-additions");
+  typeInWindow(w1, "hello");
+  await main.flush();
+  host.remove("no-additions");
+  await second.session.refresh();
+  await main.flush();
+  expect(textOf(w1)).toBe("");
+  expect(textOf(w2)).toBe("");
+  expect(host.writes).toEqual([]);
+  typeInWindow(w2, "new draft");
+  await main.flush();
+  const id = w2.composer.readComposerDraftSnapshot(address).draftId;
+  if (!id) throw new Error("expected a new draft");
+  expect(id).not.toBe("no-additions");
+  await second.session.flush([id]);
+  expect([...host.rows.keys()]).toEqual([id]);
 });

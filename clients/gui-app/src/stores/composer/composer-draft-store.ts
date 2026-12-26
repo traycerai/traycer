@@ -1920,6 +1920,22 @@ function rowsPreservedOverStaleOwnProjection(
     if (current === undefined) continue;
     const incoming = persisted[key];
     if (incoming === undefined) continue;
+    // An acknowledgement and the pending projection can have the same
+    // edit sequence. The earlier dirty copy must not restart that save.
+    if (
+      current.draftEditId &&
+      current.draftEditId === incoming.draftEditId &&
+      current.draftId === incoming.draftId &&
+      current.generation === current.syncedGeneration &&
+      incoming.generation > incoming.syncedGeneration &&
+      current.hostRevision >= incoming.hostRevision &&
+      (incoming.ownerHostId === null ||
+        current.ownerHostId === incoming.ownerHostId) &&
+      sameDraftNumbering(current, incoming)
+    ) {
+      kept[key] = current;
+      continue;
+    }
     const stale = staleOwnDraftProjection(
       { kind: "chat-composer", key },
       current,
@@ -2429,7 +2445,7 @@ export function reconcileComposerDraft(
     return;
   const joined = joinedComposerRow(row, saved);
   const next =
-    saved && desktopLandingSends() && row.draftEditId
+    desktopLandingSends() && row.draftEditId
       ? shareJoinedComposer(key, row, joined, draftId)
       : joined;
   if (!next) return;
@@ -2447,13 +2463,25 @@ function shareJoinedComposer(
   joined: DraftState,
   draftId: string,
 ): DraftState | null {
+  if (joined.draftId === null) {
+    // An empty join can release only the row it read. A sibling could
+    // already have added more text under the same draft id.
+    return releaseDeletedDraftSlot(
+      { kind: "chat-composer", key, expectedEditId: row.draftEditId },
+      draftId,
+    )
+      ? { ...joined, draftEditId: undefined }
+      : null;
+  }
   const expected = observedDraftSlot(key);
   const { returnedDraftDeliveries: _debts, ...payload } =
     persistedDraftRow(joined);
   const answer = restoredDesktopDraft(
     { kind: "chat-composer", key },
-    { ...payload, draftId },
-    expected,
+    { ...payload, draftId: joined.draftId },
+    expected.kind === "row" && joined.draftId !== draftId
+      ? { ...expected, replaceDeleted: true }
+      : expected,
     null,
   );
   if (answer.kind === "restored")
@@ -2709,6 +2737,7 @@ export function submittedDraftReceiptsForHost(
 
 /** One host acknowledgement of a composer draft, as `rememberSynced` takes it. */
 interface ComposerDraftSync extends DraftNumberingLine {
+  readonly savedEditId?: string | undefined;
   readonly savedContent?: JsonContent;
   readonly confirmedOwn?: boolean;
   readonly draftId: string;
@@ -2815,7 +2844,9 @@ function editBaseAfterSync(
 function acknowledgesComposerEdit(
   row: DraftState,
   savedContent: JsonContent | undefined,
+  savedEditId: string | undefined,
 ): boolean {
+  if (savedEditId !== undefined) return row.draftEditId === savedEditId;
   return (
     draftHome.kind !== "desktop" ||
     !row.draftEditId ||
@@ -2833,6 +2864,7 @@ function draftsWithSync(
     ownerHostId,
     confirmedOwn,
     savedContent,
+    savedEditId,
     numberedBy,
   }: ComposerDraftSync,
   installedAt: string | undefined,
@@ -2854,7 +2886,7 @@ function draftsWithSync(
     return drafts;
   const clearDirty =
     collectedGeneration >= current.generation &&
-    acknowledgesComposerEdit(current, savedContent);
+    acknowledgesComposerEdit(current, savedContent, savedEditId);
   // The lookup above matched on `draftId`, so this row is the same draft
   // line the ACK names; clamping is safe within it and only within it. A
   // different owner is a different numbering and replaces rather than

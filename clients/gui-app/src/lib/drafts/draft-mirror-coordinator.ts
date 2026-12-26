@@ -164,6 +164,7 @@ import {
   reconcileComposerDraft,
   renumberComposerDraft,
   useComposerDraftStore,
+  useComposerDraftProjection,
 } from "@/stores/composer/composer-draft-store";
 import type { TabRef } from "@/stores/tabs/types";
 import {
@@ -743,6 +744,8 @@ export function unbindComposerDraftHost(
   const key = chatDraftKey(address);
   if (composerHostByDraftKey.get(key) === hostId) {
     composerHostByDraftKey.delete(key);
+    const { draftId } = readComposerDraftSnapshot(address);
+    if (draftId) sessions.get(hostId)?.session.composerClosed(draftId);
   }
 }
 
@@ -2200,6 +2203,24 @@ function savedFromRevision(
   return sameDraftNumbering(draft, { numberedBy }) ? draft.hostRevision : 0;
 }
 
+// A moved chat keeps its id. The previous computer's revision cannot
+// authorize a write to the new computer, even at the same number.
+function composerSaveRevision(
+  hostId: string,
+  draft: DraftNumbering & {
+    readonly ownerHostId: string | null;
+    readonly hostRevision: number;
+  },
+): number {
+  if (
+    draft.ownerHostId !== null &&
+    draft.ownerHostId !== hostId &&
+    mirroredDraftPlace(hostId)?.kind !== "cloud"
+  )
+    return 0;
+  return savedFromRevision(hostId, draft);
+}
+
 function landingComposerWrite(hostId: string, draft: LandingDraftTab) {
   const pending = draft.pendingView;
   // A genuine body edit can sync before placement decides the local view.
@@ -2244,19 +2265,19 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
       notOpenHere: boundTo === undefined,
+      composerEditId: draft.draftEditId,
       claimComposerSave: () => {
         if (!desktopLandingSends() || !draft.draftEditId || !draft.draftId)
-          return true;
+          return undefined;
         const owner = currentDraftBlobOwnerId();
-        return (
-          owner !== null &&
-          claimDesktopComposerSave(
-            owner,
-            chatDraftKey(address),
-            draft.draftId,
-            draft.draftEditId,
-          )
-        );
+        return owner === null
+          ? "stale"
+          : claimDesktopComposerSave(
+              owner,
+              chatDraftKey(address),
+              draft.draftId,
+              draft.draftEditId,
+            );
       },
       composerGeneration: () => {
         const live = readComposerDraftSnapshot(address);
@@ -2274,7 +2295,7 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
           chatId: address.chatId,
           blockId: null,
         }),
-        revision: savedFromRevision(hostId, draft),
+        revision: composerSaveRevision(hostId, draft),
         lastTouchedAt: draft.lastTouchedAt,
         content: draft.content,
         selection: draft.selection,
@@ -2658,15 +2679,23 @@ export async function deleteDeliveredLandingDraft(
   }
 }
 
-useLandingSendStamps.subscribe(({ view }, previous) => {
-  if (
-    previous.view &&
-    view &&
-    previous.view.composerWriterRevision !== view.composerWriterRevision
-  ) {
-    for (const { draft } of collectComposerDirtyWrites())
-      if (draft.draftEditId && draft.draftId) routeLocalEdit(draft.draftId);
+// A sibling may close its tab before it ever starts a save. Arm the
+// ordinary debounce in every other window that still has this chat open.
+useComposerDraftProjection.subscribe(() => {
+  if (!desktopLandingSends()) return;
+  const { drafts } = useComposerDraftStore.getState();
+  for (const [key, hostId] of composerHostByDraftKey) {
+    const row = drafts[key];
+    if (
+      row?.draftEditId &&
+      row.draftId &&
+      row.generation > row.syncedGeneration
+    )
+      sessions.get(hostId)?.session.noteDirty(row.draftId);
   }
+});
+
+useLandingSendStamps.subscribe(({ view }, previous) => {
   if (previous.view !== null || view === null) return;
   for (const { session } of sessions.values()) void session.refresh();
 });
