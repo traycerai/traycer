@@ -5,10 +5,14 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { DndContext } from "@dnd-kit/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -90,22 +94,26 @@ const chip = (): HTMLElement | null =>
 const draggable = (): boolean =>
   chip()?.classList.contains("cursor-grab") === true;
 
+function renderReference(): void {
+  render(
+    <InIndexLaneTask>
+      <TooltipProvider>
+        <EpicViewTabContext value="tab-reference">
+          <DndContext>
+            <SpecReference data-epic-id={TASK_EPIC_ID} data-spec-id="doc">
+              The design
+            </SpecReference>
+          </DndContext>
+        </EpicViewTabContext>
+      </TooltipProvider>
+    </InIndexLaneTask>,
+  );
+}
+
 describe("a spec reference across a hold of the task's index", () => {
   it("stays a chip that neither opens nor drags, and does both again after", async () => {
     const lane = indexLaneWith([entryOf("doc", { title: "Design doc" })]);
-    render(
-      <InIndexLaneTask>
-        <TooltipProvider>
-          <EpicViewTabContext value="tab-reference">
-            <DndContext>
-              <SpecReference data-epic-id={TASK_EPIC_ID} data-spec-id="doc">
-                The design
-              </SpecReference>
-            </DndContext>
-          </EpicViewTabContext>
-        </TooltipProvider>
-      </InIndexLaneTask>,
-    );
+    renderReference();
     fireEvent.click(await screen.findByRole("button", { name: "The design" }));
     expect(spies.opened).toHaveLength(1);
     expect(draggable()).toBe(true);
@@ -128,5 +136,21 @@ describe("a spec reference across a hold of the task's index", () => {
     fireEvent.click(await screen.findByRole("button", { name: "The design" }));
     expect(spies.opened).toHaveLength(2);
     expect(draggable()).toBe(true);
+  });
+
+  it("becomes plain text once the hold ends on an artifact deleted during it", async () => {
+    const lane = indexLaneWith([entryOf("doc", { title: "Design doc" })]);
+    renderReference();
+    await screen.findByRole("button", { name: "The design" });
+    onTheLane(() => lane.setIndexConfirmed(false));
+    onTheLane(() => lane.remove([markerOf("doc")]));
+    expect(chip()).not.toBeNull();
+
+    onTheLane(() => lane.setIndexConfirmed(true));
+
+    await waitFor(() => expect(chip()).toBeNull());
+    fireEvent.click(screen.getByText("The design"));
+    expect(spies.opened).toEqual([]);
+    expect(spies.navigate).not.toHaveBeenCalled();
   });
 });

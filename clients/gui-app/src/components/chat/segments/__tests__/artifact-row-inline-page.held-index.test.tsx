@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { use, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { markerOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ArtifactRow } from "@/components/chat/segments/artifact-row";
@@ -247,6 +248,20 @@ describe("a chat turn's inline page across a hold of the task's index", () => {
     await user.click(screen.getByRole("button", { name: "Open in panel" }));
 
     expect(mocks.openTile).toHaveBeenCalledTimes(1);
+  });
+
+  it("says it was deleted, with nothing to open, once the hold ends on a page deleted during it", async () => {
+    renderRow(null);
+    const frame = await screen.findByTestId("sandbox-frame");
+    holdIndex();
+    act(() => rig.lane.remove([markerOf("page")]));
+    expect(screen.queryByTestId("sandbox-frame")).toBe(frame);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+
+    expect(await screen.findByText("This artifact was deleted.")).toBeTruthy();
+    expect(screen.queryByTestId("sandbox-frame")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open in panel" })).toBeNull();
   });
 
   it("keeps one mounted frame inside a task tab, and opens no page link during the hold", async () => {

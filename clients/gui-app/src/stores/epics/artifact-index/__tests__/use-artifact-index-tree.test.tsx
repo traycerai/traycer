@@ -303,6 +303,50 @@ describe("useArtifactIndexTree: the levels it holds", () => {
   });
 });
 
+describe("useArtifactIndexTree: while the index is withheld", () => {
+  it("draws an expanded level's kept rows and follows the window with no watch, then covers both once it ends", () => {
+    const opened = openOn(scrollEntries());
+    const session = opened.session;
+    const expanded: ReadonlySet<string> = new Set(["a00010"]);
+    const hook = renderHook(
+      (props: {
+        readonly expanded: ReadonlySet<string>;
+        readonly withheld: boolean;
+      }) =>
+        useArtifactIndexTree(
+          session,
+          { sort: SORT_BY_NAME, writes: NO_INDEX_WRITES, ...props },
+          TASK_ROOT,
+        ),
+      { initialProps: { expanded, withheld: false } },
+    );
+    opened.settle();
+    setWindow(opened, hook.result.current, 0, 20);
+    hook.rerender({ expanded: NONE, withheld: false });
+    opened.settle();
+    const watches = opened.lane.session.sentOfKind("watch").length;
+
+    hook.rerender({ expanded, withheld: true });
+    opened.settle();
+    setWindow(opened, hook.result.current, 5, 190);
+
+    expect(hook.result.current.rowAt(11)).toMatchObject({ expansionKey: "x" });
+    expect(opened.lane.session.sentOfKind("watch")).toHaveLength(watches);
+
+    hook.rerender({ expanded, withheld: false });
+    opened.settle();
+
+    expect(opened.lane.session.sentOfKind("watch")).toHaveLength(watches + 1);
+    expect(lastRanges(opened, under("a00010"))).toEqual([
+      { start: 0, count: 100 },
+    ]);
+    expect(lastRanges(opened, ROOT_LEVEL)).toEqual([
+      { start: 0, count: 100 },
+      { start: 100, count: 100 },
+    ]);
+  });
+});
+
 describe("useArtifactIndexTree: a 24,000-row root", () => {
   it("holds at most four ranges of the level, wherever the reader is", () => {
     const opened = openOn(rootEntries(24_000));

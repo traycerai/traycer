@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ChevronDown, ChevronRight, Folder, FolderOpen } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
+import { useStore } from "zustand";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import type { EpicIndexSort } from "@traycer/protocol/host/epic/index-subscribe";
 import {
@@ -34,6 +35,10 @@ import {
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  canonicalIndexLevelKey,
+  indexLevelOf,
+} from "@/stores/epics/artifact-index/artifact-index-store";
 import type {
   ArtifactIndexTreeRow,
   ArtifactIndexTreeStart,
@@ -43,7 +48,10 @@ import {
   useArtifactIndexTree,
   type ArtifactIndexTree,
 } from "@/stores/epics/artifact-index/use-artifact-index-tree";
-import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
+import {
+  readArtifactPin,
+  useArtifactPinOn,
+} from "@/stores/epics/artifact-index/use-artifact-pin";
 
 interface ArtifactChildIndexProps {
   readonly epicId: string;
@@ -78,7 +86,8 @@ const BODY_SCROLL_SELECTOR = "[data-artifact-body-scroll]";
  * children. Each row mirrors the sidebar's node identity (canonical kind icon +
  * color, status dot for status-bearing kinds) and is navigation-only: clicking
  * opens the child as a preview tile in the same tab. While the index is
- * withheld the rows last read stay, and open and drag nothing.
+ * withheld the rows last read stay, and open and drag nothing; the list asks
+ * for no others, so only a folder with rows already read expands.
  */
 export function ArtifactChildIndex(props: ArtifactChildIndexProps) {
   const session = useArtifactIndexDisplaySession();
@@ -189,9 +198,10 @@ function IndexedChildIndex(
   );
   const writes = useEpicStore((state) => state.indexWrites);
   const start = useChildIndexStart(session, parentId);
+  const withheld = useArtifactIndexSession() === null;
   const tree = useArtifactIndexTree(
     session,
-    { sort: UPDATED_DESC, expanded, writes },
+    { sort: UPDATED_DESC, expanded, writes, withheld },
     start,
   );
   const list = useRef<HTMLDivElement>(null);
@@ -252,7 +262,7 @@ function IndexedChildViewportRow(
 ) {
   const { row, offset } = props;
   const { ref, hold, onFocus, onBlur } = useArtifactIndexViewportRow({
-    session: props.session,
+    session: useArtifactIndexSession(),
     layout: props.tree.layout,
     rowKey: row.key,
     pinMount: props.pinMount,
@@ -277,14 +287,21 @@ function IndexedChildViewportRow(
 
 function IndexedChildRow(
   props: ArtifactChildIndexProps & {
+    readonly session: ArtifactIndexSession;
     readonly row: ArtifactIndexTreeRow;
     readonly onToggle: (row: ChildFolderTreeRow) => void;
   },
 ) {
-  const { row } = props;
-  const openable = useArtifactIndexSession() !== null;
+  const { session, row } = props;
+  const withheld = useArtifactIndexSession() === null;
+  const gone = useStore(
+    session.store,
+    () => row.kind === "artifact" && answeredGone(session, row.row.artifact.id),
+  );
   if (row.kind === "folder")
-    return <ChildFolderRow row={row} onToggle={props.onToggle} />;
+    return (
+      <ChildFolderRow session={session} row={row} onToggle={props.onToggle} />
+    );
   if (row.kind !== "artifact")
     return <Skeleton aria-hidden="true" className="my-1.5 h-5" />;
   const artifact = row.row.artifact;
@@ -299,16 +316,49 @@ function IndexedChildRow(
         title: artifact.title,
         status: indexArtifactStatus(artifact),
       }}
-      openable={openable}
+      openable={!withheld && !gone}
     />
   );
 }
 
+/**
+ * Whether the index, as confirmed now, answered that the artifact is gone. A
+ * pin another surface holds hears so before the level that lists the row is
+ * read again. With no answer yet, or only one from before a hold, the row
+ * stands.
+ */
+function answeredGone(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): boolean {
+  const { state } = readArtifactPin(session, artifactId, "row");
+  return (
+    (state === "deleted" || state === "unknownId") &&
+    session.pinAnswerConfirmed(artifactId)
+  );
+}
+
+/**
+ * A folder of the list. It expands where its row was read at the level's
+ * latest revision or, while the index is withheld, where rows of the level it
+ * opens are held already.
+ */
 function ChildFolderRow(props: {
+  readonly session: ArtifactIndexSession;
   readonly row: ChildFolderTreeRow;
   readonly onToggle: (row: ChildFolderTreeRow) => void;
 }) {
-  const { row, onToggle } = props;
+  const { session, row, onToggle } = props;
+  const withheld = useArtifactIndexSession() === null;
+  const opens = canonicalIndexLevelKey({
+    position: row.position,
+    sort: UPDATED_DESC,
+  });
+  const retained = useStore(
+    session.store,
+    (state) => (indexLevelOf(state, opens)?.ranges.length ?? 0) > 0,
+  );
+  const expandable = withheld ? retained : row.current;
   const Chevron = row.expanded ? ChevronDown : ChevronRight;
   const FolderIcon = row.expanded ? FolderOpen : Folder;
   const count = row.row.childCount;
@@ -316,7 +366,7 @@ function ChildFolderRow(props: {
     <button
       type="button"
       aria-expanded={row.expanded}
-      disabled={!row.expanded && !row.current}
+      disabled={!row.expanded && !expandable}
       onClick={() => onToggle(row)}
       data-testid={`artifact-child-index-folder-${row.row.path}`}
       className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-muted/50 disabled:opacity-60"

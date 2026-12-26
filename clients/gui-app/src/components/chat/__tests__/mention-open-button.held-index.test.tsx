@@ -3,7 +3,11 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mentionAttachmentFromAttrs } from "@traycer/protocol/common/composer-mention-attrs";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { indexPinOf } from "@/stores/epics/artifact-index/artifact-index-store";
 import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
@@ -87,41 +91,47 @@ afterEach(() => {
   disposeIndexLaneTask();
 });
 
+/** A sent message naming the artifact `doc`, once its chip holds the pin's answer. */
+async function mountMention(): Promise<FakeEpicIndexLane> {
+  const lane = indexLaneWith([entryOf("doc", { title: "Design doc" })]);
+  await attachIndexLane(lane);
+  const mention = mentionAttachmentFromAttrs({
+    contextType: "spec",
+    epicId: TASK_EPIC_ID,
+    id: "doc",
+    artifactId: "doc",
+    label: "Design doc",
+  });
+  if (mention === null) throw new Error("not a mention");
+  render(
+    <InIndexLaneTask>
+      <TooltipProvider>
+        <ChatUserMessageContent
+          content={`See @${mention.path} now`}
+          attachments={[mention]}
+          openMentions
+        />
+      </TooltipProvider>
+    </InIndexLaneTask>,
+  );
+  await waitFor(() => {
+    const session =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    expect(
+      session === null
+        ? null
+        : indexPinOf(session.store.getState(), "doc")?.answer,
+    ).toBeTruthy();
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  return lane;
+}
+
 describe("an artifact mention chip across a hold of the task's index", () => {
   it("keeps its title, says it can't be opened yet, and opens again after", async () => {
-    const lane = indexLaneWith([entryOf("doc", { title: "Design doc" })]);
-    await attachIndexLane(lane);
-    const mention = mentionAttachmentFromAttrs({
-      contextType: "spec",
-      epicId: TASK_EPIC_ID,
-      id: "doc",
-      artifactId: "doc",
-      label: "Design doc",
-    });
-    if (mention === null) throw new Error("not a mention");
-    render(
-      <InIndexLaneTask>
-        <TooltipProvider>
-          <ChatUserMessageContent
-            content={`See @${mention.path} now`}
-            attachments={[mention]}
-            openMentions
-          />
-        </TooltipProvider>
-      </InIndexLaneTask>,
-    );
-    await waitFor(() => {
-      const session =
-        getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
-      expect(
-        session === null
-          ? null
-          : indexPinOf(session.store.getState(), "doc")?.answer,
-      ).toBeTruthy();
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    const lane = await mountMention();
     await userEvent.click(chip());
     expect(spies.openTaskArtifact).toHaveBeenCalledTimes(1);
     expect(spies.toastError).not.toHaveBeenCalled();
@@ -144,5 +154,25 @@ describe("an artifact mention chip across a hold of the task's index", () => {
       await userEvent.click(chip());
       expect(spies.openTaskArtifact).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("says it is no longer in the task once the hold ends on an artifact deleted during it", async () => {
+    const lane = await mountMention();
+    onTheLane(() => lane.setIndexConfirmed(false));
+    onTheLane(() => lane.remove([markerOf("doc")]));
+    await userEvent.click(chip());
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This artifact can't be opened yet",
+    );
+    spies.toastError.mockReset();
+
+    onTheLane(() => lane.setIndexConfirmed(true));
+    await act(() => Promise.resolve());
+    await userEvent.click(chip());
+
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This artifact is no longer in the task",
+    );
+    expect(spies.openTaskArtifact).not.toHaveBeenCalled();
   });
 });
