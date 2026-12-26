@@ -278,6 +278,7 @@ import {
 } from "../app/screen-monitor";
 import { installTrackpadScrollPhaseMonitor } from "../app/trackpad-scroll-phase-monitor";
 import { hardenDefaultSession } from "../app/security";
+import { configureTouchIdPasskeys } from "../app/touch-id-passkeys";
 import {
   getRegisteredAccelerator,
   initGlobalShortcutsRegistry,
@@ -310,7 +311,7 @@ import {
 import { startPendingLoginItemRevisionMonitor } from "../host/pending-login-item-revision-monitor";
 import { hostManagesHostLoginItem } from "../app/host-login-item";
 import { retireCompetingCliRegistrationWithContender } from "../host/launch-repair-contender";
-import { DESKTOP_APP_NAME } from "../../config";
+import { DESKTOP_APP_NAME, DESKTOP_APP_USER_MODEL_ID } from "../../config";
 
 // Per-window fresh-snapshot query budget during `before-quit`. Each renderer,
 // on receiving `getFreshUnsyncedSnapshot`, first AWAITS its per-window
@@ -735,6 +736,9 @@ async function runOnReady(state: BootState): Promise<void> {
     timed("on-ready", "user-agent", () => configureUserAgent()),
     timed("on-ready", "host-resolver-doh", () => configureHostResolverDoH()),
     timed("on-ready", "harden-session", () => hardenDefaultSession()),
+    timed("on-ready", "touch-id-passkeys", () =>
+      configureTouchIdPasskeys(process.platform, DESKTOP_APP_USER_MODEL_ID),
+    ),
     // Before anything is wrapped: a Linux desktop with no keyring keeps keys
     // under safeStorage's fixed key, as Chrome does there.
     timed("on-ready", "browser-keystore", () => acceptKeyringlessKeystore()),
