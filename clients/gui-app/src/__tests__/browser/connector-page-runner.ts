@@ -18,7 +18,41 @@ import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fix
 import { createFakeEnvironmentCloudTransport } from "../../../__tests__/create-fake-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-const USER = createAuthenticatedUserFixture(undefined);
+const FIXTURE_AT = new Date("2024-01-01T00:00:00Z");
+const USER = createAuthenticatedUserFixture({
+  teamSubscriptions: [
+    {
+      id: "sub-team-a",
+      userID: null,
+      orgID: "team-a",
+      teamID: "team-a",
+      customerId: "cus-team-a",
+      createdAt: FIXTURE_AT,
+      updatedAt: FIXTURE_AT,
+      subscriptionExpiry: null,
+      trialEndsAt: null,
+      subscriptionStatus: "PRO",
+      hasPaymentMethod: true,
+      isInTrial: false,
+      rechargeRateSeconds: 3600,
+      totalPlanCredits: 0,
+      hasActiveBundle: false,
+      bundleSummary: {
+        bundleTotal: 0,
+        bundleConsumed: 0,
+        bundleRemaining: 0,
+      },
+      team: {
+        id: "team-a",
+        slug: "handle-a",
+        avatarUrl: null,
+        privacyMode: false,
+        createdAt: FIXTURE_AT,
+        updatedAt: FIXTURE_AT,
+      },
+    },
+  ],
+});
 
 function base64url(value: object): string {
   return btoa(JSON.stringify(value))
@@ -112,7 +146,7 @@ export class ConnectorPageRunner extends MockRunnerHost {
         email: "fixture@example.invalid",
       },
       { userId: USER.user.id, username: "Fixture" },
-      [],
+      [{ teamId: "team-a", slug: "handle-a", avatarUrl: null }],
     );
     return signedIn;
   }

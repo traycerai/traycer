@@ -1,3 +1,6 @@
+import { ToolsUnavailableState } from "../panels/mcp-tools-unavailable";
+import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
+import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
 import { useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { X } from "lucide-react";
@@ -227,7 +230,15 @@ function ListedTools(
       <ToolReads
         reading={reading}
         unread={unread}
-        empty={groups.length === 0}
+        empty={
+          groups.length === 0 ? (
+            <EmptyTools
+              lists={lists}
+              providers={using}
+              name={baseline.item?.key}
+            />
+          ) : null
+        }
         onRetry={() => {
           for (const list of unread) retryToolRead(list, hostId);
         }}
@@ -266,15 +277,68 @@ function ListedTools(
   );
 }
 
+function EmptyTools(props: {
+  readonly lists: readonly ToolListQuery[];
+  readonly providers: readonly ProviderId[];
+  readonly name: string | undefined;
+}): ReactNode {
+  const catalog = useProvidersList({ enabled: true, subscribed: true });
+  const discover = useProvidersMcpDiscover();
+  const rows = props.lists.flatMap((list, index) => {
+    const server = list.data?.servers.find((row) => row.name === props.name);
+    const providerId = props.providers.at(index);
+    return server && providerId ? [{ server, providerId }] : [];
+  });
+  // One provider may still find tools even if another has already failed.
+  const read =
+    rows.find(
+      ({ server }) => server.discoveryPending || server.status === "connecting",
+    ) ??
+    rows.find(
+      ({ server }) =>
+        server.status === "error" || server.status === "disconnected",
+    ) ??
+    rows.find(
+      ({ server }) =>
+        server.status === "needs_auth" ||
+        server.status === "config_only" ||
+        server.stdioDegraded,
+    );
+  if (!read) return <NoTools />;
+  const { providerId, server } = read;
+  const canDiscover = catalog.data?.providers
+    .find((row) => row.providerId === providerId)
+    ?.nativeCapabilities.mcp?.actionScopes.discover.includes("global");
+  return (
+    <ToolsUnavailableState
+      server={server}
+      pending={discover.isPending}
+      onLogin={null}
+      onRefresh={
+        canDiscover
+          ? () =>
+              discover.mutate({
+                providerId,
+                scope: "global",
+                workspaceRoot: null,
+                serverName: server.name,
+                forceRefresh: true,
+              })
+          : null
+      }
+    />
+  );
+}
+
 /** How the reads of the tools stand, where that needs saying. */
 function ToolReads(props: {
   readonly reading: boolean;
   readonly unread: readonly ToolListQuery[];
-  readonly empty: boolean;
+  readonly empty: ReactNode;
   readonly onRetry: () => void;
 }): ReactNode {
   if (props.reading) return <MutedAgentSpinner />;
-  if (props.unread.length === 0) return props.empty ? <NoTools /> : null;
+  if (props.unread.length === 0) return props.empty;
   return (
     <>
       <ConnectorLine tone="failed">Couldn't read the tools</ConnectorLine>

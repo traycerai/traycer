@@ -102,6 +102,22 @@ const LINEAR_USAGE: ConnectorUsageResponse = {
   ],
 };
 
+function isForcedDocsDiscovery(params: unknown): boolean {
+  if (typeof params !== "object" || params === null || !("native" in params))
+    return false;
+  const native = params.native;
+  return (
+    typeof native === "object" &&
+    native !== null &&
+    "kind" in native &&
+    "serverName" in native &&
+    "forceRefresh" in native &&
+    native.kind === "mcpDiscover" &&
+    native.serverName === "docs" &&
+    native.forceRefresh === true
+  );
+}
+
 const LINEAR_SERVICE = {
   catalogueId: "linear",
   tools: null,
@@ -588,6 +604,92 @@ describe("The MCP servers page", () => {
 
     expect(await screen.findByText("No tools listed yet")).toBeTruthy();
     expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("keeps the no-tools line when an older host omits the native MCP response", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [],
+        legacyNoNativeMcp: true,
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("No tools listed yet")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      state: "stopped",
+      status: "disconnected" as const,
+      reason: "The server is not running.",
+    },
+    {
+      state: "404",
+      status: "error" as const,
+      reason: "The server returned 404.",
+    },
+  ])(
+    "shows a $state reason and retries tools with a forced discovery",
+    async ({ status, reason }) => {
+      negotiateMethods(ALL_METHODS);
+      const stopped = {
+        ...hostMcpServer("docs", []),
+        status,
+        statusDetail: reason,
+      };
+      const discovered = hostMcpServer("docs", ["search"]);
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({
+          servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+          hostServers: [stopped],
+          discoverServer: () => discovered,
+        }),
+      );
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+      await press("docs", "Tools");
+      expect(await screen.findByText(reason)).toBeTruthy();
+      const retry = screen.getByRole("button", { name: "Retry" });
+      await setupConnectorUser().click(retry);
+
+      await waitFor(() =>
+        expect(
+          harness.paramsOf("providers.list").some(isForcedDocsDiscovery),
+        ).toBe(true),
+      );
+      expect(await screen.findByText("search")).toBeTruthy();
+      expect(screen.queryByText(reason)).toBeNull();
+    },
+  );
+
+  it("shows that a connected tool read is still checking instead of saying no tools exist", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        hostServers: [
+          {
+            ...hostMcpServer("docs", []),
+            status: "connecting",
+            discoveryPending: true,
+          },
+        ],
+      }),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("docs", "Tools");
+
+    expect(await screen.findByText("Connecting…")).toBeTruthy();
+    expect(screen.queryByText("No tools listed yet")).toBeNull();
   });
 
   it("offers Tools on a custom connector that is switched off, and its panel lists none and writes nothing", async () => {

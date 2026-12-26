@@ -1,3 +1,4 @@
+import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { useConnectorServiceRereads } from "@/hooks/environment/use-connector-service-rereads";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useWriteSlot } from "@/hooks/use-write-slot";
@@ -335,6 +336,7 @@ function McpPage(props: {
     <SettingsPanelShell
       title={CONNECTOR_LIST_COPY.title}
       description={reachLine ?? undefined}
+      descriptionIncludesScope={reachLine !== null}
       headerControls={props.headerControls}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
@@ -599,7 +601,7 @@ interface ExistingTokenConnector {
 interface CustomConnector {
   /** What the form starts with. */
   readonly text: string;
-  readonly opener: HTMLElement;
+  readonly activation: OverlayActivation;
 }
 
 function visibleConnectorDialogs(
@@ -819,7 +821,7 @@ function ConnectorWriteDialogs(props: {
         <AddConnectorDialog
           text={props.adding.text}
           services={props.offered}
-          returnFocusTo={props.adding.opener}
+          returnFocusTo={props.adding.activation}
           notice={null}
           fence={null}
           onConnect={props.onConnect}
@@ -1759,9 +1761,9 @@ function EnvironmentMcpServers({
     });
   };
   const onAddCustom = canEdit
-    ? (text: string, opener: HTMLElement): void => {
+    ? (text: string, activation: OverlayActivation): void => {
         startPress();
-        setAdding({ text, opener });
+        setAdding({ text, activation });
       }
     : null;
   const connectFromForm = (target: ConnectorFormTarget): void => {
@@ -1778,7 +1780,7 @@ function EnvironmentMcpServers({
     }
     const listing = listings.find(({ key }) => key === target.catalogueId);
     if (listing !== undefined && adding !== null)
-      pressConnector(listing, adding.opener);
+      pressConnector(listing, adding.activation.opener);
   };
   const writeDialogs = (
     <ConnectorWriteDialogs

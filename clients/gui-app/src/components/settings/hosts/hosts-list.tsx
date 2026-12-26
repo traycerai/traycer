@@ -79,6 +79,7 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
                 type="text"
                 value={props.query}
                 onChange={(event) => props.onQueryChange(event.target.value)}
+                inputMode="search"
                 placeholder="Search hosts"
                 aria-label="Search hosts"
                 autoComplete="off"
