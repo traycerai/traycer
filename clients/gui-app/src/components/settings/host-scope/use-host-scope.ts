@@ -111,6 +111,8 @@ export interface HostScope {
   readonly retryEntryStatus: (() => void) | null;
   /** Reference "now" for relative timestamps; ticks once a minute. */
   readonly nowMs: number;
+  /** This machine's host controller state, when backed by `HostOptions`. */
+  readonly localHost?: HostOptions["localHost"];
 }
 
 /**
@@ -196,11 +198,7 @@ function useSettingsHostOptions(): {
   const rawOptions = useHostOptions();
   const servingHostId = useEffectiveHostId();
   const { hostId: environmentHostId, isOwnComputer } =
-    useSettingsEnvironmentDefaultHost(
-      rawOptions,
-      servingHostId,
-      rawOptions.localHost.takingDown,
-    );
+    useSettingsEnvironmentDefaultHost(rawOptions, servingHostId);
   const ownHostId = isOwnComputer ? environmentHostId : null;
   const options = useMemo(
     () => normalizeOwnComputerOptions(rawOptions, ownHostId),
@@ -956,6 +954,7 @@ function useHostScopeWithOptions(
     accountHasRegisteredHost: false,
     retryEntryStatus: null,
     nowMs,
+    localHost: options.localHost,
   };
 }
 

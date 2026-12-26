@@ -6,6 +6,10 @@ import type {
   ServingPeer,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { SelectionKernelSnapshot } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
 
 /**
  * The renderer bridge is the sole writer of this in-memory projection.
@@ -27,6 +31,8 @@ export interface SelectionAuthorityStoreState {
   readonly noPeerPresentation: NoPeerPresentation | null;
   readonly leases: readonly HostLeaseSnapshot[];
   readonly departedHostIds: readonly string[];
+  readonly snapshotViewerGeneration: number;
+  readonly retiredDepartedHostIds: readonly string[];
   /**
    * The viewer key under which `ownTargetHostId` and `registeredTargetHostId`
    * were observed, so sign-out or an account switch invalidates them in the
@@ -62,6 +68,7 @@ export interface SelectionAuthorityStoreState {
   ) => void;
   readonly clearTargetHostObservations: () => void;
   readonly dropOwnTargetHost: () => void;
+  readonly retireDepartedForViewerChange: () => void;
   /** Back to detached. The bridge calls this on unmount; tests reuse it. */
   readonly reset: () => void;
 }
@@ -75,6 +82,8 @@ const DETACHED = {
   noPeerPresentation: null,
   leases: [] as readonly HostLeaseSnapshot[],
   departedHostIds: [] as readonly string[],
+  snapshotViewerGeneration: 0,
+  retiredDepartedHostIds: [] as readonly string[],
   targetObservationViewerKey: null as string | null,
   ownTargetHostId: null as string | null,
   registeredTargetHostId: null as string | null,
@@ -91,15 +100,45 @@ function resolveRegisteredTargetHostId(
   return sameViewer ? previousId : null;
 }
 
+function filterRetiredDepartedHostIds(
+  retired: readonly string[],
+  departed: readonly string[],
+  leases: readonly HostLeaseSnapshot[],
+): readonly string[] {
+  if (retired.length === 0) return retired;
+  const departedSet = new Set(departed);
+  const servingSet = new Set(
+    leases
+      .filter(
+        (lease) => lease.status === "ready" || lease.status === "degraded",
+      )
+      .map((lease) => lease.hostId),
+  );
+  return retired.filter(
+    (hostId) => departedSet.has(hostId) && !servingSet.has(hostId),
+  );
+}
+
 export const useSelectionAuthorityStore =
   create<SelectionAuthorityStoreState>()((set) => ({
     ...DETACHED,
     applyKernelSnapshot: (snapshot) => {
+      const viewerGeneration = currentViewerGeneration();
       set((state) => {
         const sameTarget =
           snapshot.attached &&
           snapshot.targetHostId !== null &&
           state.targetHostId === snapshot.targetHostId;
+        const departed = snapshot.departedHostIds ?? [];
+        const priorRetired =
+          state.snapshotViewerGeneration === viewerGeneration
+            ? state.retiredDepartedHostIds
+            : [
+                ...new Set([
+                  ...state.retiredDepartedHostIds,
+                  ...state.departedHostIds,
+                ]),
+              ];
         return {
           attached: snapshot.attached,
           fleetMembership: snapshot.fleetMembership,
@@ -108,7 +147,13 @@ export const useSelectionAuthorityStore =
           servingPeer: snapshot.servingPeer,
           noPeerPresentation: snapshot.noPeerPresentation,
           leases: snapshot.leases,
-          departedHostIds: snapshot.departedHostIds ?? [],
+          departedHostIds: departed,
+          snapshotViewerGeneration: viewerGeneration,
+          retiredDepartedHostIds: filterRetiredDepartedHostIds(
+            priorRetired,
+            departed,
+            snapshot.leases,
+          ),
           targetObservationViewerKey: sameTarget
             ? state.targetObservationViewerKey
             : null,
@@ -150,27 +195,63 @@ export const useSelectionAuthorityStore =
       });
     },
     clearTargetHostObservations: () => {
-      set((state) =>
-        state.targetObservationViewerKey === null &&
-        state.ownTargetHostId === null &&
-        state.registeredTargetHostId === null
-          ? state
-          : {
-              targetObservationViewerKey: null,
-              ownTargetHostId: null,
-              registeredTargetHostId: null,
-            },
-      );
+      const viewerGeneration = currentViewerGeneration();
+      set((state) => {
+        const nextRetired =
+          state.departedHostIds.length === 0
+            ? state.retiredDepartedHostIds
+            : [
+                ...new Set([
+                  ...state.retiredDepartedHostIds,
+                  ...state.departedHostIds,
+                ]),
+              ];
+        if (
+          state.targetObservationViewerKey === null &&
+          state.ownTargetHostId === null &&
+          state.registeredTargetHostId === null &&
+          state.snapshotViewerGeneration === viewerGeneration &&
+          nextRetired.length === state.retiredDepartedHostIds.length
+        ) {
+          return state;
+        }
+        return {
+          snapshotViewerGeneration: viewerGeneration,
+          retiredDepartedHostIds: nextRetired,
+          targetObservationViewerKey: null,
+          ownTargetHostId: null,
+          registeredTargetHostId: null,
+        };
+      });
     },
     dropOwnTargetHost: () => {
       set((state) =>
         state.ownTargetHostId === null ? state : { ownTargetHostId: null },
       );
     },
+    retireDepartedForViewerChange: () => {
+      const viewerGeneration = currentViewerGeneration();
+      set((state) => ({
+        snapshotViewerGeneration: viewerGeneration,
+        retiredDepartedHostIds:
+          state.departedHostIds.length === 0
+            ? state.retiredDepartedHostIds
+            : [
+                ...new Set([
+                  ...state.retiredDepartedHostIds,
+                  ...state.departedHostIds,
+                ]),
+              ],
+      }));
+    },
     reset: () => {
-      set(DETACHED);
+      set({ ...DETACHED, snapshotViewerGeneration: currentViewerGeneration() });
     },
   }));
+
+subscribeViewerGeneration(() => {
+  useSelectionAuthorityStore.getState().retireDepartedForViewerChange();
+});
 
 /**
  * The computer that serves the app, or `null` while Traycer cloud serves or

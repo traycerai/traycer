@@ -37,7 +37,6 @@ export function UnresolvedEnvironmentPage(): ReactNode {
   const { hostId, isOwnComputer } = useSettingsEnvironmentDefaultHost(
     scope,
     scope.activeHostId,
-    false,
   );
   const awaitedHost = isOwnComputer
     ? findHostOption(scope.hosts, hostId)

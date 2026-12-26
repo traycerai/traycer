@@ -42,7 +42,23 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 
 const OTHER_COMPUTER_IDS = [AWAY_HOST_ID, OTHER_HOST_ID] as const;
 const NO_LOCAL_HOST_ID = "__no-local-host__";
+const FOREIGN_HOST_ID = "host-foreign";
 const remoteStatusAnswers = new Map<string, number>();
+type HostListEvent = "session" | "directory" | "registry";
+type HostListEventOrder = readonly [
+  HostListEvent,
+  HostListEvent,
+  HostListEvent,
+];
+
+const HOST_LIST_EVENT_ORDERS = [
+  ["session", "directory", "registry"],
+  ["session", "registry", "directory"],
+  ["directory", "session", "registry"],
+  ["directory", "registry", "session"],
+  ["registry", "session", "directory"],
+  ["registry", "directory", "session"],
+] as const satisfies readonly HostListEventOrder[];
 
 function installThreeComputerAuthority() {
   return mountTestSelectionAuthority({
@@ -61,6 +77,18 @@ function installThreeComputerAuthority() {
 
 function installThreeAccountComputers(): void {
   setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: "restart-test-user",
+      username: "Restart Test",
+    },
+    profile: {
+      userId: "restart-test-user",
+      userName: "Restart Test",
+      email: "restart-test@example.test",
+    },
+  });
   const own = ownAccountItem("connectable");
   const others = OTHER_COMPUTER_IDS.map((hostId) => {
     const item = listItem(hostId, "connectable");
@@ -193,6 +221,15 @@ function expectUnresolvedOwnDefault(): void {
   expect(state.pick).toBeNull();
 }
 
+function expectOwnDefaultRetained(): void {
+  expect(useSettingsEnvironmentPickStore.getState().defaultHostId).toBe(
+    WINDOW_HOST_ID,
+  );
+  expect(useSettingsEnvironmentPickStore.getState().defaultHostIsOwn).toBe(
+    true,
+  );
+}
+
 async function openOwnLocalUpdates() {
   machine.place = { kind: "local" };
   const shell = mountShell(undefined);
@@ -204,6 +241,11 @@ async function openOwnLocalUpdates() {
   render(shell.tree());
   await showsMac("own Local environment has opened");
   await findSettingsElement("host-overview-tab-updates");
+  await waitFor(() =>
+    expect(useSelectionAuthorityStore.getState().registeredTargetHostId).toBe(
+      WINDOW_HOST_ID,
+    ),
+  );
   return authority;
 }
 
@@ -212,6 +254,7 @@ describe("Settings keeps the window's own computer through host restart", () => 
     cleanup();
     vi.restoreAllMocks();
     remoteStatusAnswers.clear();
+    world.listsFailed = false;
     useAuthStore.setState(useAuthStore.getInitialState(), true);
     vi.useRealTimers();
   });
@@ -344,6 +387,7 @@ describe("Settings keeps the window's own computer through host restart", () => 
       world.directory = world.directory.filter(
         (entry) => entry.hostId !== WINDOW_HOST_ID,
       );
+      authority.advance(FAILOVER_CANDIDATE_STABILITY_MS);
       syncAuthorityOptions(authority);
       return Promise.resolve();
     });
@@ -358,12 +402,15 @@ describe("Settings keeps the window's own computer through host restart", () => 
 
     await act(() => {
       world.directory = [mockLocalHostEntry, ...world.directory];
+      authority.advance(1);
       syncAuthorityOptions(authority);
       return Promise.resolve();
     });
     expect(world.localHostId).toBe(WINDOW_HOST_ID);
-    expect(screen.getByTestId("host-identity-card").textContent).toContain(
-      MAC_NAME,
+    await waitFor(() =>
+      expect(screen.getByTestId("host-identity-card").textContent).toContain(
+        MAC_NAME,
+      ),
     );
     expect(useSettingsEnvironmentPickStore.getState().defaultHostId).toBe(
       WINDOW_HOST_ID,
@@ -383,6 +430,126 @@ describe("Settings keeps the window's own computer through host restart", () => 
     });
     expectOwnUpdatesOnly();
   });
+
+  it("keeps the own target when its lease recovers before either host list", async () => {
+    const authority = await openOwnLocalUpdates();
+    expectOwnUpdatesOnly();
+
+    await act(() => {
+      authority.expectRestart(WINDOW_HOST_ID);
+      authority.loseSession(WINDOW_HOST_ID);
+      world.registry = world.registry.filter(
+        (item) => item.hostId !== WINDOW_HOST_ID,
+      );
+      world.directory = world.directory.filter(
+        (entry) => entry.hostId !== WINDOW_HOST_ID,
+      );
+      authority.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    await waitForRemoteStatusAnswer(OTHER_HOST_ID);
+    expectNoRemoteHostControls();
+    expect(useSettingsEnvironmentPickStore.getState().defaultHostId).toBe(
+      WINDOW_HOST_ID,
+    );
+    expect(useSettingsEnvironmentPickStore.getState().defaultHostIsOwn).toBe(
+      true,
+    );
+
+    await act(() => {
+      authority.connectComputer(WINDOW_HOST_ID);
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    expectNoRemoteHostControls();
+    expect(
+      screen.queryByTestId(`host-auto-update-${OTHER_HOST_ID}`),
+    ).toBeNull();
+    expect(useSettingsEnvironmentPickStore.getState().defaultHostId).toBe(
+      WINDOW_HOST_ID,
+    );
+    expect(useSettingsEnvironmentPickStore.getState().defaultHostIsOwn).toBe(
+      true,
+    );
+
+    await act(() => {
+      world.registry = [ownAccountItem("connectable"), ...world.registry];
+      world.directory = [mockLocalHostEntry, ...world.directory];
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    await waitFor(() => expectOwnUpdatesOnly());
+  });
+
+  it.each(HOST_LIST_EVENT_ORDERS)(
+    "keeps the own target through list and session loss/recovery order %j",
+    async (lossOrder) => {
+      const authority = await openOwnLocalUpdates();
+      expectOwnUpdatesOnly();
+
+      for (const event of lossOrder) {
+        await act(() => {
+          if (event === "session") {
+            authority.expectRestart(WINDOW_HOST_ID);
+            authority.loseSession(WINDOW_HOST_ID);
+            authority.connectComputer(OTHER_HOST_ID);
+            authority.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+          } else if (event === "directory") {
+            world.directory = world.directory.filter(
+              (entry) => entry.hostId !== WINDOW_HOST_ID,
+            );
+          } else {
+            world.registry = world.registry.filter(
+              (item) => item.hostId !== WINDOW_HOST_ID,
+            );
+          }
+          syncAuthorityOptions(authority);
+          return Promise.resolve();
+        });
+        expectNoRemoteHostControls();
+        expectOwnDefaultRetained();
+      }
+
+      await waitForRemoteStatusAnswer(OTHER_HOST_ID);
+      expectNoRemoteHostControls();
+      expectOwnDefaultRetained();
+
+      for (const event of lossOrder) {
+        await act(() => {
+          if (event === "session") {
+            authority.connectComputer(WINDOW_HOST_ID);
+          } else if (event === "directory") {
+            world.directory = [mockLocalHostEntry, ...world.directory];
+          } else {
+            world.registry = [ownAccountItem("connectable"), ...world.registry];
+          }
+          syncAuthorityOptions(authority);
+          return Promise.resolve();
+        });
+        if (event === "session") {
+          expect(servingComputerHostIdOf(authority.snapshot())).toBe(
+            OTHER_HOST_ID,
+          );
+          expect(
+            authority
+              .snapshot()
+              .leases.find((lease) => lease.hostId === WINDOW_HOST_ID)?.status,
+          ).toBe("ready");
+        }
+        expectNoRemoteHostControls();
+        expectOwnDefaultRetained();
+      }
+
+      await act(() => {
+        authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+        syncAuthorityOptions(authority);
+        return Promise.resolve();
+      });
+      await waitFor(() => expectOwnUpdatesOnly());
+    },
+  );
 
   it("holds the own Local Updates page through three refused dials and ordered failover", async () => {
     const authority = await openOwnLocalUpdates();
@@ -494,6 +661,7 @@ describe("Settings does not infer another computer's environment from failover",
     cleanup();
     vi.restoreAllMocks();
     remoteStatusAnswers.clear();
+    world.listsFailed = false;
     useAuthStore.setState(useAuthStore.getInitialState(), true);
   });
 
@@ -542,6 +710,264 @@ describe("Settings does not infer another computer's environment from failover",
     expect(
       screen.queryByTestId(`host-auto-update-${OTHER_HOST_ID}`),
     ).toBeNull();
+  });
+
+  it("holds the own target while its lease is connecting through a list gap", async () => {
+    const authority = await openOwnLocalUpdates();
+    await act(() => {
+      world.registry = world.registry.filter(
+        (item) => item.hostId !== WINDOW_HOST_ID,
+      );
+      world.directory = world.directory.filter(
+        (entry) => entry.hostId !== WINDOW_HOST_ID,
+      );
+      authority.loseSession(WINDOW_HOST_ID);
+      authority.connectComputer(OTHER_HOST_ID);
+      authority.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    expect(
+      authority
+        .snapshot()
+        .leases.find((lease) => lease.hostId === WINDOW_HOST_ID)?.status,
+    ).toBe("connecting");
+    await waitForRemoteStatusAnswer(OTHER_HOST_ID);
+    expectNoRemoteHostControls();
+    expectOwnDefaultRetained();
+  });
+
+  it("holds the own target while lists fail, then releases it when they settle empty", async () => {
+    const authority = await openOwnLocalUpdates();
+    await act(() => {
+      authority.goCold(WINDOW_HOST_ID);
+      world.registry = world.registry.filter(
+        (item) => item.hostId !== WINDOW_HOST_ID,
+      );
+      world.directory = world.directory.filter(
+        (entry) => entry.hostId !== WINDOW_HOST_ID,
+      );
+      world.listsFailed = true;
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    await waitForRemoteStatusAnswer(OTHER_HOST_ID);
+    expectNoRemoteHostControls();
+    expectOwnDefaultRetained();
+
+    await act(() => {
+      world.listsFailed = false;
+      world.options = null;
+      authority.advance(1);
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
+        kind: "local",
+        hostId: OTHER_HOST_ID,
+        hostName: MAC_NAME,
+      }),
+    );
+    await screen.findByTestId(`host-auto-update-${OTHER_HOST_ID}`);
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+  });
+
+  it("releases a departed own target when the viewer changes", async () => {
+    machine.place = { kind: "local" };
+    const shell = mountShell(undefined);
+    installThreeAccountComputers();
+    world.registry = world.registry.filter(
+      (item) => item.hostId !== WINDOW_HOST_ID,
+    );
+    installRemoteEnvironmentClients();
+    const authority = installThreeComputerAuthority();
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-a", username: "User A" },
+      profile: {
+        userId: "user-a",
+        userName: "User A",
+        email: "user-a@example.test",
+      },
+    });
+    useSettingsEnvironmentPickStore.setState({ pick: null });
+    useHostsPageStore.setState({ tab: "updates" });
+    render(shell.tree());
+    await waitFor(() => expectOwnDefaultRetained());
+    await waitFor(() =>
+      expect(useSelectionAuthorityStore.getState().ownTargetHostId).toBe(
+        WINDOW_HOST_ID,
+      ),
+    );
+
+    await act(async () => {
+      authority.goCold(WINDOW_HOST_ID);
+      await Promise.resolve();
+      authority.advance(0);
+      world.directory = world.directory.filter(
+        (entry) => entry.hostId !== WINDOW_HOST_ID,
+      );
+      syncAuthorityOptions(authority);
+    });
+    await waitForRemoteStatusAnswer(OTHER_HOST_ID);
+    await waitFor(() => expectOwnDefaultRetained());
+    expect(authority.snapshot().targetHostId).toBe(WINDOW_HOST_ID);
+    expect(authority.snapshot().departedHostIds).toContain(WINDOW_HOST_ID);
+    expectNoRemoteHostControls();
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-b", username: "User B" },
+        profile: {
+          userId: "user-b",
+          userName: "User B",
+          email: "user-b@example.test",
+        },
+      });
+    });
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().defaultHostId).toBe(
+        OTHER_HOST_ID,
+      ),
+    );
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
+        kind: "local",
+        hostId: OTHER_HOST_ID,
+        hostName: MAC_NAME,
+      }),
+    );
+    await screen.findByTestId(`host-auto-update-${OTHER_HOST_ID}`);
+    expect(authority.snapshot().targetHostId).toBe(WINDOW_HOST_ID);
+    expect(authority.snapshot().departedHostIds).toContain(WINDOW_HOST_ID);
+  });
+
+  it("releases the own default during local teardown while stale host rows remain", async () => {
+    const authority = await openOwnLocalUpdates();
+    await act(() => {
+      authority.goCold(WINDOW_HOST_ID);
+      setRegistryOffline(WINDOW_HOST_ID);
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(servingComputerHostIdOf(authority.snapshot())).toBe(OTHER_HOST_ID),
+    );
+    await waitForRemoteStatusAnswer(OTHER_HOST_ID);
+    await waitFor(() => expect(world.options).not.toBeNull());
+    const options = world.options;
+    if (options === null) throw new Error("Host options did not settle");
+
+    await act(() => {
+      world.options = {
+        ...options,
+        localHost: { running: false, settingUp: false, takingDown: true },
+      };
+      authority.advance(1);
+      return Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
+        kind: "local",
+        hostId: OTHER_HOST_ID,
+        hostName: MAC_NAME,
+      }),
+    );
+    await screen.findByTestId(`host-auto-update-${OTHER_HOST_ID}`);
+    expect(
+      screen.queryByTestId(`host-auto-update-${WINDOW_HOST_ID}`),
+    ).toBeNull();
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+  });
+
+  it("releases a dead foreign target without prior local evidence", async () => {
+    const authority = await openOwnLocalUpdates();
+    await act(() => {
+      authority.goCold(WINDOW_HOST_ID);
+      world.registry = world.registry.filter(
+        (item) => item.hostId !== WINDOW_HOST_ID,
+      );
+      world.directory = world.directory.filter(
+        (entry) => entry.hostId !== WINDOW_HOST_ID,
+      );
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    await waitForRemoteStatusAnswer(OTHER_HOST_ID);
+    expectOwnDefaultRetained();
+
+    await act(async () => {
+      const foreignFleet = [
+        {
+          hostId: FOREIGN_HOST_ID,
+          kind: "local" as const,
+          teamOwned: false,
+          route: "relay" as const,
+        },
+        ...authority
+          .fleetComputers()
+          .filter((host) => host.hostId !== WINDOW_HOST_ID)
+          .map((host) => ({
+            ...host,
+            kind: "remote" as const,
+            teamOwned: false,
+            route: "relay" as const,
+          })),
+      ];
+      authority.publishFleet(foreignFleet, FOREIGN_HOST_ID);
+      authority.goCold(FOREIGN_HOST_ID);
+      await Promise.resolve();
+      authority.advance(0);
+      syncAuthorityOptions(authority);
+    });
+    expect(authority.snapshot().targetHostId).toBe(FOREIGN_HOST_ID);
+    expect(
+      authority
+        .snapshot()
+        .leases.find((lease) => lease.hostId === FOREIGN_HOST_ID)?.status,
+    ).toBe("dead");
+    expect(useSelectionAuthorityStore.getState().departedHostIds).not.toContain(
+      FOREIGN_HOST_ID,
+    );
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().defaultHostId).toBe(
+        OTHER_HOST_ID,
+      ),
+    );
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
+        kind: "local",
+        hostId: OTHER_HOST_ID,
+        hostName: MAC_NAME,
+      }),
+    );
+
+    await act(() => {
+      authority.goCold(OTHER_HOST_ID);
+      world.registry = world.registry.filter(
+        (item) => item.hostId !== OTHER_HOST_ID,
+      );
+      world.directory = world.directory.filter(
+        (entry) => entry.hostId !== OTHER_HOST_ID,
+      );
+      authority.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
+        kind: "local",
+        hostId: AWAY_HOST_ID,
+        hostName: MAC_NAME,
+      }),
+    );
+    await screen.findByTestId(`host-auto-update-${AWAY_HOST_ID}`);
+    expect(
+      screen.queryByTestId(`host-auto-update-${OTHER_HOST_ID}`),
+    ).toBeNull();
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
   });
 
   it("keeps the own target unresolved across the unlisted local restart gap, then opens it on return", async () => {
@@ -603,8 +1029,10 @@ describe("Settings does not infer another computer's environment from failover",
     const authority = await openOwnLocalUpdates();
     expectOwnUpdatesOnly();
 
-    await act(() => {
+    await act(async () => {
       authority.goCold(WINDOW_HOST_ID);
+      await Promise.resolve();
+      authority.advance(0);
       world.registry = world.registry.filter(
         (item) => item.hostId !== WINDOW_HOST_ID,
       );
@@ -612,9 +1040,17 @@ describe("Settings does not infer another computer's environment from failover",
         (entry) => entry.hostId !== WINDOW_HOST_ID,
       );
       syncAuthorityOptions(authority);
-      return Promise.resolve();
     });
     expect(authority.snapshot().targetHostId).toBe(WINDOW_HOST_ID);
+    await waitFor(() =>
+      expect(servingComputerHostIdOf(authority.snapshot())).toBe(OTHER_HOST_ID),
+    );
+    expect(authority.snapshot().effectiveHostId).toBe(OTHER_HOST_ID);
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().defaultHostId).toBe(
+        OTHER_HOST_ID,
+      ),
+    );
     await waitFor(() =>
       expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
         kind: "local",

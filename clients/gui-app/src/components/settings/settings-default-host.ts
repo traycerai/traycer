@@ -37,6 +37,9 @@ export interface SettingsEnvironmentHostList {
   readonly hosts: readonly SettingsEnvironmentHostOption[];
   readonly isLoading: boolean;
   readonly listsFailed: boolean;
+  readonly localHost?: {
+    readonly takingDown: boolean;
+  };
 }
 
 export const SettingsDefaultHost = createContext<SettingsPageHost | null>(null);
@@ -83,12 +86,21 @@ function isUnlistedTargetOwn(input: {
 }): boolean {
   if (input.list.isLoading || input.list.listsFailed) return true;
   if (input.lease === null) return false;
-  if (input.lease.status === "restarting-expected") return true;
-  if (input.wasRegistered) return false;
   if (input.lease.status !== "dead") return true;
+  if (input.wasRegistered) return false;
   return input.knownOwn || input.departedHostIds.includes(input.targetHostId);
 }
 
+/**
+ * Settings holds `targetHostId` as this window's own computer whenever a
+ * non-sandbox row still lists it (as local, previously observed own, or
+ * registry-only with a lease), whenever either host list is loading or failed,
+ * or whenever its lease is not `dead` (`ready`, `degraded`,
+ * `restarting-expected`, or `connecting`), releasing it only on sign-out,
+ * viewer or target change, local teardown, an explicit `removed` lease, or a
+ * `dead` lease once both settled lists omit it (or a `dead` foreign target with
+ * no prior local evidence).
+ */
 export function isOwnEnvironmentTarget(input: {
   readonly list: SettingsEnvironmentHostList;
   readonly targetHostId: string | null;
@@ -205,8 +217,8 @@ function useSyncOwnTargetObservation(input: {
 export function useSettingsEnvironmentDefaultHost(
   list: SettingsEnvironmentHostList,
   fallbackHostId: string | null,
-  localHostTakingDown: boolean,
 ): SettingsEnvironmentDefaultHost {
+  const localHostTakingDown = list.localHost?.takingDown === true;
   const page = useContext(SettingsDefaultHost);
   const viewerGeneration = useSyncExternalStore(
     subscribeViewerGeneration,
@@ -223,8 +235,14 @@ export function useSettingsEnvironmentDefaultHost(
     (state) => state.targetHostId,
   );
   const leases = useSelectionAuthorityStore((state) => state.leases);
-  const departedHostIds = useSelectionAuthorityStore(
+  const rawDepartedHostIds = useSelectionAuthorityStore(
     (state) => state.departedHostIds,
+  );
+  const snapshotViewerGeneration = useSelectionAuthorityStore(
+    (state) => state.snapshotViewerGeneration,
+  );
+  const retiredDepartedHostIds = useSelectionAuthorityStore(
+    (state) => state.retiredDepartedHostIds,
   );
   const signedOutAfterSession = useAuthStore(
     (state) =>
@@ -242,6 +260,25 @@ export function useSettingsEnvironmentDefaultHost(
       state.targetObservationViewerKey !== null &&
       state.targetObservationViewerKey.includes(":admitted:"),
   );
+  const signedOut = signedOutAfterSession || signedOutFromObservedViewer;
+  const departedHostIds = useMemo(
+    () =>
+      viewerChanged ||
+      signedOut ||
+      snapshotViewerGeneration !== viewerGeneration
+        ? []
+        : rawDepartedHostIds.filter(
+            (hostId) => !retiredDepartedHostIds.includes(hostId),
+          ),
+    [
+      rawDepartedHostIds,
+      retiredDepartedHostIds,
+      signedOut,
+      snapshotViewerGeneration,
+      viewerChanged,
+      viewerGeneration,
+    ],
+  );
   const ownTargetHostId = useSelectionAuthorityStore((state) =>
     state.targetObservationViewerKey === viewerKey
       ? state.ownTargetHostId
@@ -252,7 +289,6 @@ export function useSettingsEnvironmentDefaultHost(
       ? state.registeredTargetHostId
       : null,
   );
-  const signedOut = signedOutAfterSession || signedOutFromObservedViewer;
   const ownHostId =
     !signedOut &&
     targetHostId !== null &&
