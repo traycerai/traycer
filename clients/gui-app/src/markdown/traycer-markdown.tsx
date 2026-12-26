@@ -194,12 +194,14 @@ export function TraycerMarkdown({
     isStreaming && openFence === null && lastBlock !== undefined
       ? computeStreamingTailCarry(markdownText, lastBlock.raw)
       : null;
+  const hasTrailingWhitespace = tailCarry?.hasTrailingWhitespace ?? false;
   const syntheticCount = tailCarry?.syntheticCount ?? -1;
   const closingRun = tailCarry?.closingRun ?? -1;
 
   const lastBlockRehypePlugins = useMemo<PluggableList>(() => {
     if (syntheticCount < 0 || closingRun < 0) return settledRehypePlugins;
     const withTail = withStreamingArtifactTailCarry(productPlugins, {
+      hasTrailingWhitespace,
       syntheticCount,
       closingRun,
     });
@@ -207,6 +209,7 @@ export function TraycerMarkdown({
     return [rehypeRaw, ...withTail, sanitizeEntry, rehypeTailmarkMarkerPolicy];
   }, [
     closingRun,
+    hasTrailingWhitespace,
     productPlugins,
     sanitizeEntry,
     settledRehypePlugins,

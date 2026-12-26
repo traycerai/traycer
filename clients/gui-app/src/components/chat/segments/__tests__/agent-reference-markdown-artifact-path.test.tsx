@@ -683,4 +683,79 @@ describe("a bare artifact path in agent-reference markdown", () => {
       mustExist: false,
     });
   });
+
+  it.each([
+    ["nested open inline code", `- first\n  - \`${PLAN_PREFIX}`, true, null],
+    ["nested ordinary text", "- first\n  - second", true, null],
+    ["nested settled ordinary text", "- first\n  - second", false, null],
+    ["nested open bare artifact", `- first\n  - ${PLAN_PREFIX}`, true, null],
+    [
+      "nested closed inline artifact",
+      `- first\n  - \`${PLAN_PREFIX}1234\``,
+      true,
+      `${PLAN_PREFIX}1234`,
+    ],
+    [
+      "nested settled artifact",
+      `- first\n  - ${PLAN_PREFIX}1234`,
+      false,
+      `${PLAN_PREFIX}1234`,
+    ],
+    ["raw HTML open code", `See <code>${PLAN_PREFIX}`, true, null],
+    [
+      "raw HTML code continues while open",
+      `See <code>${PLAN_PREFIX}1234`,
+      true,
+      null,
+    ],
+    [
+      "raw HTML code closes",
+      `See <code>${PLAN_PREFIX}1234</code>`,
+      true,
+      `${PLAN_PREFIX}1234`,
+    ],
+    [
+      "raw HTML code is complete when settled",
+      `See <code>${PLAN_PREFIX}1234`,
+      false,
+      `${PLAN_PREFIX}1234`,
+    ],
+    [
+      "ellipsis terminates the path",
+      `See ${PLAN_PREFIX}1234...`,
+      true,
+      `${PLAN_PREFIX}1234`,
+    ],
+    ["single final dot remains open", `See ${PLAN_PREFIX}1234.`, true, null],
+    [
+      "comma terminates the path",
+      `See ${PLAN_PREFIX}1234,`,
+      true,
+      `${PLAN_PREFIX}1234`,
+    ],
+  ] as const)(
+    "handles %s without malformed markdown crashes",
+    (_name, markdown, isStreaming, expectedPath) => {
+      const openFileLink = vi
+        .fn<MarkdownLinkPolicy["openFileLink"]>()
+        .mockReturnValue(true);
+      const view = renderWithPolicy(
+        markdown,
+        stubPolicy(openFileLink),
+        isStreaming,
+      );
+      const buttons = artifactButtons(view.container);
+      expect(buttons).toHaveLength(expectedPath === null ? 0 : 1);
+      if (expectedPath !== null) {
+        fireEvent.click(buttons[0]);
+        expect(openFileLink).toHaveBeenCalledWith({
+          path: expectedPath,
+          line: null,
+          col: null,
+          isDirectory: false,
+          mustExist: false,
+        });
+      }
+    },
+  );
 });
