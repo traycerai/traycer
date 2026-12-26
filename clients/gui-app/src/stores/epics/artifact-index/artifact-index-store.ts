@@ -112,6 +112,8 @@ export interface IndexPin {
   readonly answer: ArtifactPinAnswer | null;
   /** The grade `answer` was given at. */
   readonly answeredGrade: EpicIndexPinGrade | null;
+  /** The confirmation in which the lane gave `answer`, if it stood then. */
+  readonly answeredUnder: number | null;
   /** The last answer this device heard for the id, for drawing while it waits. */
   readonly previous: ArtifactPinAnswer | null;
   /**
@@ -515,6 +517,7 @@ export function voidIndexForEpoch(
             grade: pin.grade,
             answer: null,
             answeredGrade: null,
+            answeredUnder: null,
             previous: null,
             retainedContent: null,
           },
@@ -552,6 +555,7 @@ export function unconfirmIndex(state: ArtifactIndexState): ArtifactIndexState {
                 ...pin,
                 answer: null,
                 answeredGrade: null,
+                answeredUnder: null,
                 previous: pin.answer,
               },
         ],
@@ -880,6 +884,7 @@ export function setIndexPinGrade(
       grade,
       answer: null,
       answeredGrade: null,
+      answeredUnder: null,
       previous,
       retainedContent: null,
     };
@@ -945,6 +950,7 @@ export function applyIndexPinAnswer(
         grade: pin.grade,
         answer: mapped,
         answeredGrade: grade,
+        answeredUnder: presentConfirmation(state),
         previous: mapped,
         retainedContent: retainedContentAfter(pin, mapped, grade),
       },
@@ -968,6 +974,7 @@ export function clearIndexPinAnswer(
         grade: null,
         answer: null,
         answeredGrade: null,
+        answeredUnder: null,
         previous: pin.answer ?? pin.previous,
       },
     },

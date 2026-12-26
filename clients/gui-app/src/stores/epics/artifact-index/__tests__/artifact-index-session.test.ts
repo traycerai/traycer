@@ -470,6 +470,40 @@ describe("artifact index session: pins", () => {
     );
   });
 
+  it("does not confirm a held pin answer when it strips the content", () => {
+    const r = openRig(rootEntries(1));
+    const id = "a00000";
+    r.session.acquirePin(id, "row");
+    const releaseContent = r.session.acquirePin(id, "content");
+    r.settle();
+    expect(r.session.pinAnswerConfirmed(id)).toBe(true);
+
+    r.lane.setIndexConfirmed(false);
+    r.lane.upsert([entryOf(id, { title: "Heard during the hold" })]);
+    r.settle();
+    expect(indexPinOf(r.session.store.getState(), id)?.answer).toMatchObject({
+      state: "live",
+      row: { artifact: { title: "Heard during the hold" } },
+      content: { coverage: "unavailable" },
+    });
+
+    r.lane.mode = "queued";
+    releaseContent();
+    r.lane.setIndexConfirmed(true);
+    r.settle();
+
+    expect(r.session.store.getState().indexConfirmed).toBe(true);
+    expect(indexPinOf(r.session.store.getState(), id)?.answer).toMatchObject({
+      state: "live",
+      row: { artifact: { title: "Heard during the hold" } },
+      content: null,
+    });
+    expect(r.session.pinAnswerConfirmed(id)).toBe(false);
+    r.lane.flush();
+    r.settle();
+    expect(r.session.pinAnswerConfirmed(id)).toBe(true);
+  });
+
   it("leaves a content holder pending on a row-grade answer while a row holder is live", () => {
     const r = openRig(rootEntries(3));
     r.session.acquirePin("a00000", "row");

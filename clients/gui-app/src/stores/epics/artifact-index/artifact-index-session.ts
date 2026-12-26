@@ -396,8 +396,6 @@ export function createArtifactIndexSession(
   /** Ids on the wire to be pinned again at their grade on the next flush. */
   const reanswers = new Set<string>();
   const recentAnswers = new Map<string, ArtifactPinAnswer>();
-  /** Each answer taken while the index was confirmed: the confirmation it came under. */
-  const answeredUnder = new WeakMap<ArtifactPinAnswer, number>();
   const sizer = createIndexMemorySizer();
   const rowBound: IndexCacheTarget = {
     maxCachedRows: CACHED_INDEX_ROWS,
@@ -1080,11 +1078,9 @@ export function createArtifactIndexSession(
 
   function pinAnswerConfirmed(artifactId: string): boolean {
     const state = store.getState();
-    const answer = indexPinOf(state, artifactId)?.answer ?? null;
+    const pin = indexPinOf(state, artifactId);
     return (
-      answer !== null &&
-      state.indexConfirmed &&
-      answeredUnder.get(answer) === state.indexConfirmations
+      state.indexConfirmed && pin?.answeredUnder === state.indexConfirmations
     );
   }
 
@@ -1357,14 +1353,7 @@ export function createArtifactIndexSession(
       return;
     }
     if (store.getState().indexConfirmed) reanswers.delete(artifactId);
-    // Stamp the answer before notifying subscribers.
-    update((state) => {
-      const next = applyIndexPinAnswer(state, artifactId, grade, answer);
-      const applied = indexPinOf(next, artifactId)?.answer ?? null;
-      if (next !== state && applied !== null && next.indexConfirmed)
-        answeredUnder.set(applied, next.indexConfirmations);
-      return next;
-    });
+    update((state) => applyIndexPinAnswer(state, artifactId, grade, answer));
   }
 
   function settleLocate(requestId: string, outcome: IndexLocateOutcome): void {

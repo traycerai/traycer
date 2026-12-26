@@ -317,6 +317,43 @@ describe("the phone's Delete on an artifact row", () => {
     );
   });
 
+  it("keeps a Search Delete title while the pin drops from content to row", async () => {
+    await drawResult(searchFinds, TARGET);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected the index session");
+    const releaseContent = session.acquirePin(TARGET, "content");
+    await waitFor(() =>
+      expect(session.store.getState().pins[TARGET]?.answer).toMatchObject({
+        state: "live",
+        content: { coverage: "unavailable" },
+      }),
+    );
+    await openDelete(TARGET);
+    const dialog = within(screen.getByRole("dialog"));
+    dialog.getByText('Delete "Far ticket"?');
+
+    act(() => {
+      rig.lane.session.hold();
+      releaseContent();
+    });
+    await waitFor(() =>
+      expect(session.store.getState().pins[TARGET]?.answer).toMatchObject({
+        state: "live",
+        content: null,
+      }),
+    );
+
+    dialog.getByText('Delete "Far ticket"?');
+    expect(isDisabled(confirmButton())).toBe(false);
+    const grades = rig.lane.session
+      .sentOfKind("pin")
+      .flatMap((frame) => frame.pins)
+      .filter((pin) => pin.artifactId === TARGET)
+      .map((pin) => pin.grade);
+    expect(grades).toEqual(["content", "row"]);
+  });
+
   interface HeldTypeAnswer {
     readonly release: (response: EpicIndexSearchTitlesResponse) => void;
   }
