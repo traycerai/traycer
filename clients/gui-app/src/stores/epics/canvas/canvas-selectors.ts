@@ -146,7 +146,8 @@ export function useEpicArtifactRecords(
 export interface TileRefLivenessCheck {
   readonly hasLiveRecord: (id: string) => boolean;
   readonly isCloudKnown: (id: string) => boolean;
-  readonly recordListAuthorizesChatAbsence: boolean;
+  /** Whether a chat with no record is gone, as far as the caller's act needs (`chatGoneFact`). */
+  readonly isChatGone: (id: string) => boolean;
 }
 
 /**
@@ -199,7 +200,7 @@ export function isTileRefRecordLive(
   if (hasLiveRecord(ref.id)) return true;
   if (ref.type !== "chat") return false;
   if (isCloudKnown(ref.id)) return true;
-  return !liveness.recordListAuthorizesChatAbsence;
+  return !liveness.isChatGone(ref.id);
 }
 
 export function makeSelectEpicCanvas(tabId: string | undefined) {

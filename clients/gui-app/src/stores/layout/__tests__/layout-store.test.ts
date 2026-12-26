@@ -330,7 +330,7 @@ describe("useLayoutStore", () => {
       const { arrangement } = getLayoutSnapshot();
 
       expect(arrangement.toolbarLeft).toEqual(["attachImage", "access"]);
-      expect(arrangement.toolbarRight).toEqual(["model", "mic"]);
+      expect(arrangement.toolbarRight).toEqual(["model", "mic", "call"]);
     });
   });
 
@@ -684,6 +684,46 @@ describe("useLayoutStore", () => {
       ]);
       expect(snapshot.overrides).toEqual({});
     });
+
+    it.each([
+      {
+        record: "stored before Call existed, the microphone moved first",
+        stored: ["mic", "model"],
+        overrides: {},
+        right: ["mic", "model", "call"],
+        call: "shown",
+      },
+      {
+        record: "stored before Call existed, in the default order",
+        stored: ["model", "mic"],
+        overrides: {},
+        right: ["model", "mic", "call"],
+        call: "shown",
+      },
+      {
+        record: "with Call moved first and hidden",
+        stored: ["call", "model", "mic"],
+        overrides: { call: { shown: "hidden" } },
+        right: ["call", "model", "mic"],
+        call: "hidden",
+      },
+    ])(
+      "places Call in the toolbar of a record $record",
+      async ({ stored, overrides, right, call }) => {
+        await rehydrateFrom({
+          basePreset: "default",
+          overrides,
+          arrangement: { ...DEFAULT_ARRANGEMENT, toolbarRight: stored },
+        });
+
+        const snapshot = getLayoutSnapshot();
+        expect(snapshot.arrangement.toolbarRight).toEqual(right);
+        expect(
+          effectiveLayoutValues(snapshot.basePreset, snapshot.overrides).call
+            .shown,
+        ).toBe(call);
+      },
+    );
 
     it("takes another window's write through the storage event", async () => {
       writeLayoutRecord({

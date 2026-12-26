@@ -390,10 +390,7 @@ if (WORKING_TASKS.length > 0) {
           byEpic: new Map(
             WORKING_TASKS.map((task) => {
               const agents = new Set([`${taskId(task)}-agent`]);
-              return [
-                taskId(task),
-                { working: agents, turn: agents, doing: new Map() },
-              ] as const;
+              return [taskId(task), { working: agents, turn: agents }] as const;
             }),
           ),
           stateFrameSeenThisEpoch: true,

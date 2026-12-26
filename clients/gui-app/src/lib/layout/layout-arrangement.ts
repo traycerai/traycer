@@ -349,6 +349,7 @@ export const TOOLBAR_REGION_IDS: ReadonlyArray<ToolbarRegionId> = [
   "access",
   "model",
   "mic",
+  "call",
 ];
 
 export const DEFAULT_TOOLBAR_LEFT: ReadonlyArray<ToolbarRegionId> = [
@@ -360,6 +361,7 @@ export const DEFAULT_TOOLBAR_LEFT: ReadonlyArray<ToolbarRegionId> = [
 export const DEFAULT_TOOLBAR_RIGHT: ReadonlyArray<ToolbarRegionId> = [
   "model",
   "mic",
+  "call",
 ];
 
 /**

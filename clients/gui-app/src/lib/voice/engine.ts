@@ -16,10 +16,21 @@
  * no-op, so an added fact cannot be silently ignored.
  */
 export interface VoiceEngineEvents {
-  /** A fragment of what the person said, as the vendor transcribed it. */
-  readonly onInputTranscriptDelta: (text: string) => void;
-  /** A fragment of what the voice said. */
-  readonly onOutputTranscriptDelta: (text: string) => void;
+  /**
+   * A fragment of what the person said, as the vendor transcribed it, and when
+   * they began to say it: a fragment can arrive long after it was said. Every
+   * time here is in milliseconds on the session's own clock, which both
+   * directions share; `null` when the vendor did not say.
+   */
+  readonly onInputTranscriptDelta: (
+    text: string,
+    beganAt: number | null,
+  ) => void;
+  /** A fragment of what the voice said, and when it had said it. */
+  readonly onOutputTranscriptDelta: (
+    text: string,
+    endedAt: number | null,
+  ) => void;
   /**
    * The vendor handed a spoken request to the app: the utterance boundary.
    * The id is the delegation's, which the app's commentary and thinking

@@ -27,7 +27,12 @@ import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-stri
 import { useSideTabLiveAgents } from "@/components/layout/tabs/side-strip/side-tab-live-agents";
 import { UnreadWord } from "@/components/layout/tabs/side-strip/unread-word";
 import { StripAgentGroup } from "@/components/layout/tabs/side-strip/strip-agent-group";
-import { LiveAgentsListedContext } from "@/components/layout/tabs/side-strip/strip-agents-mode";
+import {
+  LiveAgentsListedContext,
+  useBotsUnderTasks,
+} from "@/components/layout/tabs/side-strip/strip-agents-mode";
+import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
+import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
 import { StripNeedsYouScope } from "@/components/layout/tabs/side-strip/strip-needs-you-scope";
 import {
   failuresDrawnIn,
@@ -300,6 +305,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
   });
   const openTabs = useOpenTaskTabs();
   const openTaskId = useOpenTaskId();
+  const botsUnderTasks = useBotsUnderTasks();
 
   // A phase row's `epicId` is a phase id and names no epic, so it is left out
   // of the indicators' question. The open tabs' tasks are in it whether or not
@@ -439,6 +445,16 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
           createdSortAvailable={createdSortAvailable}
           relevanceAvailable={searching}
           compact
+          viewItems={
+            <DropdownMenuCheckboxItem
+              checked={botsUnderTasks}
+              onCheckedChange={(checked) => {
+                writeArrangementField("sideTabView", checked ? "bots" : "tabs");
+              }}
+            >
+              Show bots and threads
+            </DropdownMenuCheckboxItem>
+          }
         />
         <FilterButton
           count={historyFilterActiveCount(search)}

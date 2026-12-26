@@ -2922,6 +2922,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     Then **`Side tab view`** (`arrangement.sideTabView`: Tabs only, the default, or Tabs, bots and threads), drawn as two pictures of the list from the real rows and the sample agents.
     `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this." - and `Side tab view` while they sit at the top - "Set Placement to Left or Right to use this."; each stored value is kept.
     `Side tab view` is the one Tabs row the installed mobile app draws, and it is live in the phone layout whatever Placement is: that layout always lists its tasks at a side.
+    The phone sidebar's sort menu writes the same field with a **Show bots and threads** tick under its sorts.
     Tabs, bots and threads lists a task's live bots and threads under its row wherever a list has room: the desktop's expanded task list (every open task) and its split pairs, and the phone layout's task history (the task on screen lists them all, another open task those waiting on the person). A worker is never listed, its bot or thread shows its state.
     The collapsed rail groups its tiles in sections and nests nothing.
     The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
@@ -2937,9 +2938,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     Wherever a label names the place, it is the tab strip: a reading's `Position` of Status bar or Tab strip, and "Tab strip, left" in the index.
     Only the top strip draws Home, left of the tabs, so its row says "When no task is open", true at every placement: Shown decides where closing the last task lands, whether the Home command opens Home, and what shows with no task open.
   - **Composer, Chat and Sidebar details.**
-    The phone layout's toolbar lists are what it draws, unordered: Attach on the left, Model (Reasoning control; Style applies on wider windows) and the Microphone on the right; a list with no member is not drawn.
+    The phone layout's toolbar lists are what it draws, unordered: Attach on the left, Model (Reasoning control; Style applies on wider windows), the Microphone and Call on the right; a list with no member is not drawn.
     Model's Style and Reasoning control say they matter only for models with several effort levels.
     While General > Voice input is off, the Microphone row is dimmed and disabled with "Turn on Voice input in General settings to use this." (C4).
+    The Call row is always live and says "Shows in a bot's chat when calls are available.": no setting decides that. Hidden takes away the button alone; a running call keeps its row in the message box.
     Context usage opens with Pin breakdown, then under it Chip style (disabled while pinned) and Breakdown rows (disabled while not pinned); its state word is "Pinned" while pinned (C1).
     In the phone layout the Minimap row says "Shows on wider windows with a mouse.", once: its Side row adds nothing of its own. The installed app has no Minimap row.
     On the rail, Bots and the last panel shown cannot be hidden or set to Auto ("Bots always stays shown." and "One panel always stays shown.", the rail menu's rule too), and a stack row is dimmed while fewer than two of its panels are shown (T3).
@@ -3132,8 +3134,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`DiffLineDeltas`, shared with the panel).
     `Shown / Hidden` only for a control whose job has a second route: paste and
     drag-drop attach images, and the dictation chord starts voice input
-    (`Hidden` here is NOT `voiceInputEnabled` off). There is no compact
-    button: a conversation is compacted with `/compact` in the composer.
+    (`Hidden` here is NOT `voiceInputEnabled` off). Call is the one exception:
+    nothing else starts a call, but a call costs credits while it is on, and a
+    person who never calls should not have to keep the button. There is no
+    compact button: a conversation is compacted with `/compact` in the composer.
   - **Which pill is open is per CHAT, and is never written back.** `Chip` says
     how a chat OPENS; one glance at a folded row must not redefine that for
     every chat, so what the user opened is a glance rather than a preference.

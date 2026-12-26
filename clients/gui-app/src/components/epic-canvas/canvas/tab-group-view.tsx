@@ -155,7 +155,6 @@ import { PaneEmphasis } from "@/components/epic-canvas/canvas/pane-emphasis";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import {
   useEpicArtifact,
-  useEpicChatRecordListAuthoritative,
   useEpicChatRetraction,
   useEpicPermissionRole,
   useEpicSnapshotLoaded,
@@ -205,12 +204,19 @@ import {
   TILE_KIND_PR_DIFF,
   TILE_KIND_SIMULATOR,
 } from "@/stores/epics/canvas/tile-kinds";
+import { BotAvatarMenu } from "@/components/task-bots/bot-avatar-menu";
 import {
+  OpenTaskPanelButton,
   TabStrip,
   type MergedTabStripState,
   type TabStripProps,
 } from "@/components/epic-canvas/canvas/tab-strip";
+import { useChatGoneFact } from "@/hooks/chats/use-chat-lookups";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  chatFactClosesTab,
+  type ChatGoneFact,
+} from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   revealChatInTaskPanel,
@@ -589,18 +595,6 @@ export const TabGroupView = memo(function TabGroupView(
     ],
   );
 
-  const stripProps = {
-    epicId,
-    tabId,
-    groupId: pane.id,
-    onSelectTab: handleSelectTab,
-    onCloseTab: handleCloseTab,
-    onPromotePreview: handlePromotePreview,
-    onOpenBlankTab: handleOpenBlankTab,
-    canRenameTabs,
-    taskPane,
-    menuHandlers,
-  };
   const activeTab = useMemo<EpicCanvasTileRef | null>(() => {
     if (tabs.length === 0) return null;
     const activeInstanceId = resolveActivePaneTab(
@@ -631,11 +625,31 @@ export const TabGroupView = memo(function TabGroupView(
             onPointerDownCapture={paneActivation.onPointerDownCapture}
             onPointerCancelCapture={paneActivation.onPointerCancelCapture}
           >
-            {fixed ? <FixedPaneStrip {...stripProps} inert={readOnly} /> : null}
+            {fixed ? (
+              <div inert={readOnly}>
+                <FixedPaneBar
+                  epicId={epicId}
+                  tabId={tabId}
+                  chat={activeTab}
+                  onOpenBlankTab={() => {
+                    handleOpenBlankTab(pane.id);
+                  }}
+                />
+              </div>
+            ) : null}
             {showTabStrip ? (
               <div inert={readOnly}>
                 <TabStrip
-                  {...stripProps}
+                  epicId={epicId}
+                  tabId={tabId}
+                  groupId={pane.id}
+                  onSelectTab={handleSelectTab}
+                  onCloseTab={handleCloseTab}
+                  onPromotePreview={handlePromotePreview}
+                  onOpenBlankTab={handleOpenBlankTab}
+                  canRenameTabs={canRenameTabs}
+                  taskPane={taskPane}
+                  menuHandlers={menuHandlers}
                   tabs={tabs}
                   activeTabId={pane.activeTabId}
                   onSplit={handleSplit}
@@ -718,37 +732,43 @@ function resolveMergedActiveSelection(
   return { pane: fallbackPane, tab: fallbackTab };
 }
 
-const NO_TABS: ReadonlyArray<EpicCanvasTileRef> = [];
-
 /**
- * Over a fixed chat that fills a side-by-side task: the strip without a tab,
- * for its button of the task's panel.
+ * Over a task's fixed chat, where another pane has its tabs: the bot's avatar
+ * and, while the chat alone fills a side-by-side task, the button of the
+ * task's panel. A double-click beside them opens a blank tab, as at the end of
+ * a strip.
  */
-function FixedPaneStrip({
-  inert,
-  ...strip
-}: Omit<
-  TabStripProps,
-  "tabs" | "activeTabId" | "onSplit" | "onCloseGroup" | "onOpenTaskPanel"
-> & { readonly inert: boolean }): ReactNode {
-  const { tabId } = strip;
+function FixedPaneBar(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly chat: EpicCanvasTileRef | null;
+  readonly onOpenBlankTab: () => void;
+}): ReactNode {
+  const { epicId, tabId, chat } = props;
   const inSideBySide = useEpicTabInTopLevelSplit(tabId);
   const alone = useEpicCanvasStore(
     (s) => s.canvasByTabId[tabId]?.root?.kind === "pane",
   );
-  if (!inSideBySide || !alone) return null;
   return (
-    <div inert={inert}>
-      <TabStrip
-        {...strip}
-        tabs={NO_TABS}
-        activeTabId={null}
-        onSplit={null}
-        onCloseGroup={null}
-        onOpenTaskPanel={() => {
-          useMobileTaskPanelStore.getState().setOpen(tabId, true);
-        }}
-      />
+    <div
+      data-testid="fixed-pane-bar"
+      className="relative flex h-12 shrink-0 items-center justify-center border-b border-canvas-border/70 bg-canvas"
+      onDoubleClick={(event) => {
+        if (event.target === event.currentTarget) props.onOpenBlankTab();
+      }}
+    >
+      {chat === null ? null : (
+        <BotAvatarMenu epicId={epicId} tile={chat} size="lg" align="center" />
+      )}
+      {inSideBySide && alone ? (
+        <div className="absolute inset-y-0 end-0 flex items-center px-1">
+          <OpenTaskPanelButton
+            onOpen={() => {
+              useMobileTaskPanelStore.getState().setOpen(tabId, true);
+            }}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -2475,6 +2495,7 @@ type PublishedChatFallbackOptions = {
     | "projectionHostId"
     | "isCloudKnown"
     | "cloudListAuthorizesChatAbsence"
+    | "cloudListAnswered"
   >;
 };
 
@@ -2718,6 +2739,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
         identity.cloudChats,
         identity.cloudChatsCloudAuthorized,
       ),
+      cloudListAnswered: identity.cloudChats.isSuccess,
     });
   const admission = poolCopyAdmission({
     isChat,
@@ -3438,7 +3460,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   );
   const role = useEpicPermissionRole();
   const snapshotLoaded = useEpicSnapshotLoaded();
-  const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
+  const chatGone = useChatGoneFact(activeTab.id);
   const liveArtifact = useEpicArtifact(activeTab.id);
   // Where the task is read through the index lane, the projection holds no
   // artifact rows, so a body hold is looked up whatever it says.
@@ -3513,7 +3535,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       isSelfDeleted,
       isPendingCreate,
       recordHeld: heldRecordIds.has(activeTab.id),
-      recordListAuthorizesChatAbsence: chatRecordListAuthoritative,
+      chatGone,
       retractedAsDeleted: tabRetraction === "deleted",
     },
   });
@@ -3810,8 +3832,10 @@ interface ComputeIsRemoteDeletedArgs {
   readonly isCloudKnown: boolean;
   /** Whether cloud-list absence is an answered fact, not pending/error. */
   readonly cloudListAuthorizesChatAbsence: boolean;
-  /** Whether the local record list has answered for this epic session. */
-  readonly recordListAuthorizesChatAbsence: boolean;
+  /** Whether the cloud list has answered this session, not merely cannot. */
+  readonly cloudListAnswered: boolean;
+  /** What says the chat is gone from this epic session, `null` for nothing. */
+  readonly chatGone: ChatGoneFact | null;
   /**
    * The record plane said this chat was DELETED (a `remove`
    * delta whose reason is `deleted`), as opposed to merely absent from a
@@ -3824,7 +3848,7 @@ function chatAbsenceIsAuthoritative(args: ComputeIsRemoteDeletedArgs): boolean {
   return (
     args.projectionHostId !== null &&
     args.cloudListAuthorizesChatAbsence &&
-    args.recordListAuthorizesChatAbsence
+    chatFactClosesTab(args.chatGone, args.cloudListAnswered)
   );
 }
 

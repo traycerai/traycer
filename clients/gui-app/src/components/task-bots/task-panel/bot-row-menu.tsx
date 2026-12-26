@@ -121,9 +121,21 @@ export function BotRowMenuContent(props: {
   ]);
 }
 
-/** Edit bot, Skills and, where the row offers it, New thread. */
-function leadingEntries(
-  target: BotRowMenuTarget,
+type BotSettingsTarget = Pick<
+  BotRowMenuTarget,
+  "epicId" | "opener" | "holdAnchor" | "openSkills"
+> & { readonly bot: { readonly id: string } };
+
+/** The row menu's Edit bot and Skills alone, for a bot without a row. */
+export function BotSettingsMenuContent(props: {
+  readonly target: BotSettingsTarget;
+  readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
+}): ReactNode {
+  return props.render(settingsEntries(props.target));
+}
+
+function settingsEntries(
+  target: BotSettingsTarget,
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const { epicId, bot } = target;
   const edit: SidebarRowMenuEntry = {
@@ -161,10 +173,18 @@ function leadingEntries(
     },
     onSelect: target.openSkills,
   };
-  if (!target.offersThread) return [edit, skills];
+  return [edit, skills];
+}
+
+/** Edit bot, Skills and, where the row offers it, New thread. */
+function leadingEntries(
+  target: BotRowMenuTarget,
+): ReadonlyArray<SidebarRowMenuEntry> {
+  const { epicId, bot } = target;
+  const settings = settingsEntries(target);
+  if (!target.offersThread) return settings;
   return [
-    edit,
-    skills,
+    ...settings,
     {
       kind: "item",
       id: "new-thread",

@@ -1598,9 +1598,11 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         within(botRow("botA")).getByTestId("bot-activity-word").textContent,
       ).toMatch(/^Idle/);
       const threadRow = screen.getByTestId("task-panel-thread-row");
+      const waitingDot = within(threadRow).getByTestId("thread-waiting-glyph");
+      expect(waitingDot.getAttribute("data-status-dot")).toBe("background");
       expect(
-        within(threadRow).getByTestId("thread-waiting-glyph"),
-      ).toBeTruthy();
+        within(threadRow).getByRole("status").getAttribute("aria-label"),
+      ).toBe("Waiting");
     });
 
     it("keeps a failed thread on the thread row, not on its working bot", () => {
@@ -1680,14 +1682,13 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         word: /^[A-Za-z]+/.exec(
           within(row).getByTestId("bot-activity-word").textContent,
         )?.[0],
-        bar: row.querySelector(".bg-info") !== null,
         bold: within(row)
           .getByRole("button", { name: new RegExp(`^Bot ${id}`) })
           .className.includes(UNREAD_NAME_CLASS),
       };
     };
-    const replied = { word: "Replied", bar: true, bold: true };
-    const idle = { word: "Idle", bar: false, bold: false };
+    const replied = { word: "Replied", bold: true };
+    const idle = { word: "Idle", bold: false };
 
     expect(reading("botA")).toEqual(replied);
     expect(reading("botB")).toEqual(replied);

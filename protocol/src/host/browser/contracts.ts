@@ -5408,3 +5408,21 @@ export const browserScreencastV213 = defineStreamRpcContract({
   serverFrameSchema: browserScreencastServerFrameSchema,
   clientFrameSchema: browserScreencastClientFrameSchema,
 });
+
+/**
+ * From 2.14 the host queues long typing for every tab, one shown in the
+ * desktop app included, so a viewer may let more letters go unanswered. An
+ * older host drops what is over 32 waiting steps, and tells nobody. The frames
+ * are 2.13's.
+ */
+export const BROWSER_SCREENCAST_LONG_TYPING_MINOR = 14;
+export const browserScreencastV214 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_LONG_TYPING_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameSchema,
+  clientFrameSchema: browserScreencastClientFrameSchema,
+});

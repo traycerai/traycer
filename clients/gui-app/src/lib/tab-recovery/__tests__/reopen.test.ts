@@ -50,6 +50,14 @@ const mocks = vi.hoisted(() => {
         pendingCreateArtifactIds: ReadonlySet<string>,
       ) => boolean
     >(),
+    preservedTileAwaitsChat:
+      vi.fn<
+        (preserved: {
+          readonly node: EpicCanvasTileRef;
+        }) => { readonly session: string; readonly chatId: string } | null
+      >(),
+    whenChatAnswered:
+      vi.fn<(session: string, chatId: string) => Promise<void>>(),
     prepareSavedDraft:
       vi.fn<
         (item: ClosedHeaderTab, stillCurrent: () => boolean) => Promise<boolean>
@@ -111,6 +119,11 @@ vi.mock("@/lib/tab-navigation/intents", () => ({
 
 vi.mock("@/lib/commands/actions/history-navigation", () => ({
   preservedTileRecordIsLive: mocks.preservedTileRecordIsLive,
+  preservedTileAwaitsChat: mocks.preservedTileAwaitsChat,
+}));
+
+vi.mock("@/lib/chats/ensure-chats-held", () => ({
+  whenChatAnswered: mocks.whenChatAnswered,
 }));
 
 vi.mock("@/lib/terminals/plain-terminal-presentation-invalidation", () => ({
@@ -210,6 +223,9 @@ beforeEach(() => {
   mocks.navigateToTabIntent.mockReset();
   mocks.preservedTileRecordIsLive.mockReset();
   mocks.preservedTileRecordIsLive.mockImplementation(() => true);
+  mocks.preservedTileAwaitsChat.mockReset();
+  mocks.preservedTileAwaitsChat.mockReturnValue(null);
+  mocks.whenChatAnswered.mockReset();
   mocks.prepareSavedDraft.mockReset();
   mocks.prepareSavedDraft.mockResolvedValue(true);
   mocks.landingDrafts.length = 0;
@@ -421,6 +437,87 @@ describe("reopenClosedTab", () => {
     expect(restoredTaskCanvas().tilesByInstanceId).toEqual({
       [CHAT_A.instanceId]: CHAT_A,
     });
+  });
+
+  it("waits for a chat being read, and leaves it out once it is gone", async () => {
+    const canvas = canvasHolding([SPEC_A, CHAT_A]);
+    useTabRecoveryHistory.setState({
+      entries: [epicEntry({ id: "entry-1", bulk: false, canvas })],
+      ready: true,
+    });
+    mocks.preservedTileAwaitsChat.mockImplementation((preserved) =>
+      preserved.node.instanceId === CHAT_A.instanceId
+        ? { session: "session", chatId: CHAT_A.id }
+        : null,
+    );
+    let answer: () => void = () => undefined;
+    mocks.whenChatAnswered.mockReturnValue(
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      }),
+    );
+
+    const reopened = reopenClosedTab(router("/epics/other/other-tab"));
+    await Promise.resolve();
+    expect(mocks.restoreClosedHeaderTabs).not.toHaveBeenCalled();
+    expect(mocks.whenChatAnswered).toHaveBeenCalledWith("session", CHAT_A.id);
+    mocks.preservedTileRecordIsLive.mockImplementation(
+      (preserved) => preserved.node.instanceId !== CHAT_A.instanceId,
+    );
+    answer();
+    await reopened;
+
+    expect(restoredTaskCanvas().tilesByInstanceId).toEqual({
+      [SPEC_A.instanceId]: SPEC_A,
+    });
+  });
+
+  it("waits for the chats of several tasks at once, and not for an open one", async () => {
+    const task = (number: number): ClosedHeaderTab => ({
+      kind: "epic",
+      index: number,
+      tab: {
+        tabId: `tab-${number}`,
+        epicId: `epic-${number}`,
+        name: "Task",
+      },
+      canvas: canvasHolding([
+        { ...CHAT_A, id: `chat-${number}`, instanceId: `inst-${number}` },
+      ]),
+    });
+    useTabRecoveryHistory.setState({
+      entries: [
+        {
+          id: "entry-1",
+          kind: "header",
+          bulk: true,
+          items: [task(1), task(2), task(3)],
+        },
+      ],
+      ready: true,
+    });
+    mocks.canvasState.openTabOrder.push("tab-3");
+    mocks.preservedTileAwaitsChat.mockImplementation((preserved) => ({
+      session: "session",
+      chatId: preserved.node.id,
+    }));
+    const answers: Array<() => void> = [];
+    mocks.whenChatAnswered.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+
+    const reopened = reopenClosedTab(router("/epics/other/other-tab"));
+    await Promise.resolve();
+
+    expect(mocks.whenChatAnswered.mock.calls.map((call) => call[1])).toEqual([
+      "chat-1",
+      "chat-2",
+    ]);
+    for (const answer of answers) answer();
+    await reopened;
   });
 
   it("does not restore a draft removed while it is being prepared", async () => {

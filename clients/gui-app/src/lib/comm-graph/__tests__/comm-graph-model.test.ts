@@ -2,10 +2,19 @@ import { describe, expect, it } from "vitest";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   aggregateCommGraphEdges,
+  aggregateCommGraphNodeEdges,
+  commGraphAgentNodeId,
+  commGraphEventNodes,
+  commGraphPairId,
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
 } from "@/lib/comm-graph/comm-graph-model";
-import { layoutCommGraphNodes } from "@/lib/comm-graph/comm-graph-layout";
+import {
+  commGraphTopology,
+  layoutCommGraphNodes,
+  sameCommGraphTopology,
+  type CommGraphLayoutNode,
+} from "@/lib/comm-graph/comm-graph-layout";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 
 function a2a(
@@ -49,7 +58,7 @@ describe("aggregateCommGraphEdges", () => {
 
     expect(edges).toHaveLength(1);
     const pair = edges[0];
-    expect(pair.id).toBe("a<->b");
+    expect(pair.id).toBe("1:a:b");
     // Canonical endpoints, so they do not depend on which direction spoke first.
     expect([pair.agentAId, pair.agentBId]).toEqual(["a", "b"]);
     // Last activity is the newest row on the pair in EITHER direction.
@@ -75,7 +84,7 @@ describe("aggregateCommGraphEdges", () => {
     );
 
     expect(edges).toHaveLength(1);
-    expect(edges[0].id).toBe("a<->b");
+    expect(edges[0].id).toBe(commGraphPairId("a", "b"));
     // Pure lineage: nothing here is an unanswered ask.
     expect(edges[0].hasOpenThread).toBe(false);
   });
@@ -167,9 +176,10 @@ describe("aggregateCommGraphEdges", () => {
       AGENT_IDS,
     );
 
-    expect(edges.find((edge) => edge.id === "a<->b")?.hasOpenThread).toBe(
-      false,
-    );
+    expect(
+      edges.find((edge) => edge.id === commGraphPairId("a", "b"))
+        ?.hasOpenThread,
+    ).toBe(false);
   });
 
   it("re-opens a reused responseId when every row shares one timestamp", () => {
@@ -191,7 +201,10 @@ describe("aggregateCommGraphEdges", () => {
       AGENT_IDS,
     );
 
-    expect(edges.find((edge) => edge.id === "a<->b")?.hasOpenThread).toBe(true);
+    expect(
+      edges.find((edge) => edge.id === commGraphPairId("a", "b"))
+        ?.hasOpenThread,
+    ).toBe(true);
   });
 
   it("keeps a post-rollback request open when its clock reads EARLIER than the reply", () => {
@@ -213,7 +226,10 @@ describe("aggregateCommGraphEdges", () => {
       AGENT_IDS,
     );
 
-    expect(edges.find((edge) => edge.id === "a<->b")?.hasOpenThread).toBe(true);
+    expect(
+      edges.find((edge) => edge.id === commGraphPairId("a", "b"))
+        ?.hasOpenThread,
+    ).toBe(true);
   });
 
   it("uses cloud ingestion order when an origin row id is reused", () => {
@@ -248,7 +264,10 @@ describe("aggregateCommGraphEdges", () => {
       AGENT_IDS,
     );
 
-    expect(edges.find((edge) => edge.id === "a<->b")?.hasOpenThread).toBe(true);
+    expect(
+      edges.find((edge) => edge.id === commGraphPairId("a", "b"))
+        ?.hasOpenThread,
+    ).toBe(true);
   });
 
   it("closes a same-timestamp request that its reply follows by row id", () => {
@@ -266,9 +285,10 @@ describe("aggregateCommGraphEdges", () => {
       AGENT_IDS,
     );
 
-    expect(edges.find((edge) => edge.id === "a<->b")?.hasOpenThread).toBe(
-      false,
-    );
+    expect(
+      edges.find((edge) => edge.id === commGraphPairId("a", "b"))
+        ?.hasOpenThread,
+    ).toBe(false);
   });
 
   it("does not let one host's reply close another host's identical responseId", () => {
@@ -288,7 +308,10 @@ describe("aggregateCommGraphEdges", () => {
       AGENT_IDS,
     );
 
-    expect(edges.find((edge) => edge.id === "a<->b")?.hasOpenThread).toBe(true);
+    expect(
+      edges.find((edge) => edge.id === commGraphPairId("a", "b"))
+        ?.hasOpenThread,
+    ).toBe(true);
   });
 
   it("re-opens a reused responseId when the newest send is unanswered", () => {
@@ -309,7 +332,10 @@ describe("aggregateCommGraphEdges", () => {
       AGENT_IDS,
     );
 
-    expect(edges.find((edge) => edge.id === "a<->b")?.hasOpenThread).toBe(true);
+    expect(
+      edges.find((edge) => edge.id === commGraphPairId("a", "b"))
+        ?.hasOpenThread,
+    ).toBe(true);
   });
 
   it("skips rows whose endpoints have no node to attach to", () => {
@@ -350,14 +376,12 @@ describe("commGraphPeerTaskStubs", () => {
     );
 
     expect(stubs).toEqual([
-      { agentId: "foreign-1", peerEpicId: "epic-x", firstSeenAt: 10 },
-      { agentId: "foreign-2", peerEpicId: "epic-y", firstSeenAt: 20 },
+      { nodeId: "peer:6:epic-x:foreign-1", peerEpicId: "epic-x" },
+      { nodeId: "peer:6:epic-y:foreign-2", peerEpicId: "epic-y" },
     ]);
   });
 
-  it("dedupes by agent id, keeping the first appearance", () => {
-    // The same foreign agent named again on a later row must not produce a
-    // second stub, or overwrite the task/timestamp the first row recorded.
+  it("keeps one stub for a foreign agent named on several rows", () => {
     const stubs = commGraphPeerTaskStubs(
       [
         a2a({
@@ -372,14 +396,14 @@ describe("commGraphPeerTaskStubs", () => {
           timestamp: 20,
           senderAgentId: "foreign-1",
           receiverAgentId: "b",
-          peerEpicId: "epic-x-later",
+          peerEpicId: "epic-x",
         }),
       ],
       LOCAL_AGENT_IDS,
     );
 
     expect(stubs).toEqual([
-      { agentId: "foreign-1", peerEpicId: "epic-x", firstSeenAt: 10 },
+      { nodeId: "peer:6:epic-x:foreign-1", peerEpicId: "epic-x" },
     ]);
   });
 
@@ -468,13 +492,13 @@ describe("commGraphPeerTaskStubs", () => {
     );
 
     expect(stubs).toEqual([
-      { agentId: "foreign-1", peerEpicId: "epic-x", firstSeenAt: 20 },
+      { nodeId: "peer:6:epic-x:foreign-1", peerEpicId: "epic-x" },
     ]);
   });
 
   it("folds a cross-task row onto an edge once the stub id is added to the drawable set", () => {
     // The whole point of the stand-in: with its id added to the set
-    // `aggregateCommGraphEdges` draws over, the cross-task row is no longer
+    // `aggregateCommGraphNodeEdges` draws over, the cross-task row is no longer
     // skipped as an edge to nowhere.
     const events = [
       a2a({
@@ -487,14 +511,141 @@ describe("commGraphPeerTaskStubs", () => {
     ];
     const stubs = commGraphPeerTaskStubs(events, LOCAL_AGENT_IDS);
     const drawableIds = new Set([
-      ...LOCAL_AGENT_IDS,
-      ...stubs.map((stub) => stub.agentId),
+      "agent:a",
+      "agent:b",
+      ...stubs.map((stub) => stub.nodeId),
     ]);
 
-    const edges = aggregateCommGraphEdges(events, drawableIds);
+    const edges = aggregateCommGraphNodeEdges(
+      events,
+      LOCAL_AGENT_IDS,
+      drawableIds,
+    );
 
     expect(edges).toHaveLength(1);
-    expect([edges[0].agentAId, edges[0].agentBId]).toEqual(["a", "foreign-1"]);
+    expect([edges[0].agentAId, edges[0].agentBId]).toEqual([
+      "agent:a",
+      "peer:6:epic-x:foreign-1",
+    ]);
+  });
+});
+
+describe("commGraphPairId", () => {
+  it.each([
+    [
+      ["a", "b<->c"],
+      ["a<->b", "c"],
+    ],
+    [
+      ["1:a", "b"],
+      ["1", "a:b"],
+    ],
+  ])("tells the pair %j from the pair %j", (first, second) => {
+    expect(commGraphPairId(first[0], first[1])).not.toBe(
+      commGraphPairId(second[0], second[1]),
+    );
+  });
+});
+
+describe("cross-task stand-ins", () => {
+  const LOCAL = new Set(["a", "b"]);
+  const FROM_B = a2a({
+    id: 1,
+    timestamp: 10,
+    senderAgentId: "x",
+    receiverAgentId: "a",
+    peerEpicId: "B",
+  });
+  const FROM_C = a2a({
+    id: 2,
+    timestamp: 20,
+    senderAgentId: "x",
+    receiverAgentId: "a",
+    peerEpicId: "C",
+  });
+
+  /** The edges over this task's agents and the stand-ins `events` call for. */
+  function edgesWithStandIns(events: ReadonlyArray<CommGraphEvent>) {
+    const stubs = commGraphPeerTaskStubs(events, LOCAL);
+    return {
+      stubs,
+      edges: aggregateCommGraphNodeEdges(
+        events,
+        LOCAL,
+        new Set(["agent:a", "agent:b", ...stubs.map((stub) => stub.nodeId)]),
+      ),
+    };
+  }
+
+  it.each([
+    ["B then C", [FROM_B, FROM_C]],
+    ["C then B", [FROM_C, FROM_B]],
+  ])(
+    "gives the same agent id in two tasks a stand-in and an edge each, %s",
+    (_order, events) => {
+      const { stubs, edges } = edgesWithStandIns(events);
+
+      expect(stubs.map((stub) => stub.peerEpicId)).toEqual(["B", "C"]);
+      expect(edges).toHaveLength(2);
+      expect(
+        stubs.map(
+          (stub) =>
+            edges.find(
+              (edge) => edge.id === commGraphPairId("agent:a", stub.nodeId),
+            )?.events,
+        ),
+      ).toEqual([[FROM_B], [FROM_C]]);
+    },
+  );
+
+  it.each([
+    ["both ends in this task", "a", "b"],
+    ["neither end in this task", "x", "y"],
+  ])(
+    "keeps the recorded ends of a row with %s",
+    (_case, senderAgentId, receiverAgentId) => {
+      const row = a2a({
+        id: 1,
+        timestamp: 10,
+        senderAgentId,
+        receiverAgentId,
+        peerEpicId: "B",
+      });
+
+      expect(commGraphEventNodes(row, LOCAL)).toEqual({
+        senderAgentId: `agent:${senderAgentId}`,
+        receiverAgentId: `agent:${receiverAgentId}`,
+      });
+      expect(commGraphPeerTaskStubs([row], LOCAL)).toEqual([]);
+    },
+  );
+
+  it("lays a stand-in out beside the agent its rows run to", () => {
+    const [{ nodeId }] = commGraphPeerTaskStubs([FROM_B], LOCAL);
+
+    const topology = commGraphTopology(
+      [{ id: "a", parentId: null, createdAt: 1 }],
+      [{ nodeId, peerEpicId: "B" }],
+      [FROM_B],
+    );
+
+    expect(Array.from(topology.pairs.keys())).toEqual([
+      commGraphPairId("agent:a", nodeId),
+    ]);
+  });
+
+  it("keeps an unknown sender naming no task off the stand-in for that id", () => {
+    const sameTask = a2a({
+      id: 3,
+      timestamp: 30,
+      senderAgentId: "x",
+      receiverAgentId: "a",
+      peerEpicId: null,
+    });
+
+    const { edges } = edgesWithStandIns([FROM_B, sameTask]);
+
+    expect(edges.map((edge) => edge.events)).toEqual([[FROM_B]]);
   });
 });
 
@@ -603,6 +754,76 @@ describe("layoutCommGraphNodes", () => {
   });
 });
 
+describe("commGraphTopology", () => {
+  const ROOT: CommGraphLayoutNode = { id: "a", parentId: null, createdAt: 1 };
+  const CHILD: CommGraphLayoutNode = { id: "b", parentId: "a", createdAt: 2 };
+  const OTHER: CommGraphLayoutNode = { id: "c", parentId: null, createdAt: 3 };
+  const NODES = [ROOT, CHILD, OTHER];
+  const AB = a2a({ id: 1, timestamp: 10 });
+  const AC = a2a({ id: 2, timestamp: 20, receiverAgentId: "c" });
+  const BC = a2a({
+    id: 3,
+    timestamp: 30,
+    senderAgentId: "b",
+    receiverAgentId: "c",
+  });
+  const HELD = commGraphTopology(NODES, [], [AB, AC]);
+
+  it("names a pair's endpoints the same way whoever spoke first", () => {
+    const topology = commGraphTopology(
+      NODES,
+      [],
+      [a2a({ id: 1, timestamp: 10, senderAgentId: "b", receiverAgentId: "a" })],
+    );
+
+    expect(Array.from(topology.pairs)).toEqual([
+      [
+        commGraphPairId("agent:a", "agent:b"),
+        { agentAId: "agent:a", agentBId: "agent:b" },
+      ],
+    ]);
+  });
+
+  it("is the same for the same nodes and pairs in another order", () => {
+    const swapped = commGraphTopology([OTHER, CHILD, ROOT], [], [AC, AB]);
+
+    expect(sameCommGraphTopology(HELD, swapped)).toBe(true);
+  });
+
+  it.each([
+    [
+      "a changed parent",
+      commGraphTopology(
+        [ROOT, { ...CHILD, parentId: null }, OTHER],
+        [],
+        [AB, AC],
+      ),
+    ],
+    [
+      "a changed creation time",
+      commGraphTopology(
+        [ROOT, { ...CHILD, createdAt: 4 }, OTHER],
+        [],
+        [AB, AC],
+      ),
+    ],
+    ["a new pair", commGraphTopology(NODES, [], [AB, AC, BC])],
+    ["a pair gone", commGraphTopology(NODES, [], [AB])],
+    ["another pair in place of one", commGraphTopology(NODES, [], [AB, BC])],
+  ])("differs on %s", (_change, next) => {
+    expect(sameCommGraphTopology(HELD, next)).toBe(false);
+  });
+
+  it("differs on a node gone", () => {
+    // `OTHER` is in no pair here, so the pairs are alike and only the nodes
+    // differ.
+    const withOther = commGraphTopology(NODES, [], [AB]);
+    const without = commGraphTopology([ROOT, CHILD], [], [AB]);
+
+    expect(sameCommGraphTopology(withOther, without)).toBe(false);
+  });
+});
+
 /**
  * ADDENDUM 7: an edge carries no statistics - its one adornment is the
  * "awaiting reply" chip (plus dashing), and this flag is the whole of what
@@ -645,5 +866,122 @@ describe("open-thread lifecycle - the edge's only adornment", () => {
       AGENT_IDS,
     );
     expect(edges[0].hasOpenThread).toBe(false);
+  });
+});
+
+/** A local agent may hold, as its id, what reads as a stand-in's. */
+describe("an agent's id spelled like a stand-in's node id", () => {
+  const LOOKALIKE = "peer:1:B:x";
+  const LOCAL = new Set(["a", LOOKALIKE]);
+  const LOCAL_PAIR = a2a({
+    id: 1,
+    timestamp: 10,
+    senderAgentId: LOOKALIKE,
+    receiverAgentId: "a",
+  });
+  const FROM_TASK_B = a2a({
+    id: 2,
+    timestamp: 20,
+    senderAgentId: "x",
+    receiverAgentId: "a",
+    peerEpicId: "B",
+  });
+  const ROWS = [LOCAL_PAIR, FROM_TASK_B];
+  const STAND_INS = [{ nodeId: "peer:1:B:x", peerEpicId: "B" }];
+
+  it("keeps the local agent's node apart from the stand-in", () => {
+    expect(commGraphAgentNodeId(LOOKALIKE)).toBe("agent:peer:1:B:x");
+    expect(commGraphPeerTaskStubs(ROWS, LOCAL)).toEqual(STAND_INS);
+  });
+
+  it("gives the graph an edge for each, with its own row", () => {
+    const edges = aggregateCommGraphNodeEdges(
+      ROWS,
+      LOCAL,
+      new Set(["agent:a", "agent:peer:1:B:x", "peer:1:B:x"]),
+    );
+
+    expect(
+      edges.map(({ agentAId, agentBId, events }) => ({
+        agentAId,
+        agentBId,
+        events,
+      })),
+    ).toEqual([
+      {
+        agentAId: "agent:a",
+        agentBId: "agent:peer:1:B:x",
+        events: [LOCAL_PAIR],
+      },
+      { agentAId: "agent:a", agentBId: "peer:1:B:x", events: [FROM_TASK_B] },
+    ]);
+  });
+
+  it("lays out three nodes and two pairs, a child under its parent's node", () => {
+    const topology = commGraphTopology(
+      [
+        { id: "a", parentId: null, createdAt: 1 },
+        { id: LOOKALIKE, parentId: "a", createdAt: 2 },
+      ],
+      STAND_INS,
+      ROWS,
+    );
+
+    expect(topology.nodes).toEqual([
+      { id: "agent:a", parentId: null, createdAt: 1 },
+      { id: "agent:peer:1:B:x", parentId: "agent:a", createdAt: 2 },
+      {
+        id: "peer:1:B:x",
+        parentId: null,
+        createdAt: Number.POSITIVE_INFINITY,
+      },
+    ]);
+    expect(Array.from(topology.pairs.values())).toEqual([
+      { agentAId: "agent:a", agentBId: "agent:peer:1:B:x" },
+      { agentAId: "agent:a", agentBId: "peer:1:B:x" },
+    ]);
+  });
+
+  it("gives the office, which draws agents alone, the local pair's edge only", () => {
+    const edges = aggregateCommGraphEdges(ROWS, LOCAL);
+
+    expect(edges.map((edge) => edge.events)).toEqual([[LOCAL_PAIR]]);
+    expect([edges[0].agentAId, edges[0].agentBId]).toEqual(["a", LOOKALIKE]);
+  });
+
+  it("draws one edge between the two local agents when both are in this task, whatever task the row names", () => {
+    const row = a2a({
+      id: 3,
+      timestamp: 30,
+      senderAgentId: LOOKALIKE,
+      receiverAgentId: "a",
+      peerEpicId: "B",
+    });
+
+    expect(
+      aggregateCommGraphNodeEdges(
+        [row],
+        LOCAL,
+        new Set(["agent:a", "agent:peer:1:B:x"]),
+      ).map((edge) => edge.id),
+    ).toEqual([commGraphPairId("agent:a", "agent:peer:1:B:x")]);
+    expect(
+      aggregateCommGraphEdges([row], LOCAL).map((edge) => edge.id),
+    ).toEqual([commGraphPairId("a", LOOKALIKE)]);
+  });
+
+  it("has no node for an end a row does not name", () => {
+    const row = a2a({ id: 4, timestamp: 40, senderAgentId: null });
+
+    expect(commGraphEventNodes(row, new Set(["b"]))).toEqual({
+      senderAgentId: null,
+      receiverAgentId: "agent:b",
+    });
+    expect(
+      commGraphEventNodes(
+        a2a({ id: 5, timestamp: 50, receiverAgentId: null }),
+        LOCAL,
+      ),
+    ).toEqual({ senderAgentId: "agent:a", receiverAgentId: null });
   });
 });

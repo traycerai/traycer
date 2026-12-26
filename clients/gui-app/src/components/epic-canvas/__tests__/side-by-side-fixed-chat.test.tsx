@@ -240,6 +240,10 @@ function parts(): readonly [HTMLElement, HTMLElement] {
   return [chat, rest];
 }
 
+function avatarIn(part: HTMLElement): HTMLElement {
+  return within(part).getByRole("button", { name: "Bot actions for Tracy" });
+}
+
 function tabIds(): ReadonlyArray<string | undefined> {
   return screen.queryAllByRole("tab").map((tab) => tab.dataset.tabId);
 }
@@ -258,6 +262,8 @@ describe("a fixed chat in a task shown side by side", () => {
     const [chat, rest] = parts();
     expect(within(chat).getByTestId(`body-${CHAT.id}`)).toBeTruthy();
     expect(within(chat).queryByTestId("tab-strip")).toBeNull();
+    expect(avatarIn(chat)).toBeTruthy();
+    expect(within(chat).queryByTestId("tab-strip-task-panel")).toBeNull();
     expect(
       within(rest)
         .getAllByRole("tab")
@@ -305,7 +311,7 @@ describe("a fixed chat in a task shown side by side", () => {
     ]);
   });
 
-  it("puts a strip with the task panel's button over a chat left alone", () => {
+  it("puts the avatar and the task panel's button over a chat left alone", () => {
     open(canvasWithFixedChat());
 
     fireEvent.contextMenu(screen.getAllByRole("tab")[0]);
@@ -314,11 +320,12 @@ describe("a fixed chat in a task shown side by side", () => {
     const only = screen.getByTestId("tab-group");
     expect(within(only).getByTestId(`body-${CHAT.id}`)).toBeTruthy();
     expect(tabIds()).toEqual([]);
-    fireEvent.click(screen.getByTestId("tab-strip-task-panel"));
+    expect(avatarIn(only)).toBeTruthy();
+    fireEvent.click(within(only).getByTestId("tab-strip-task-panel"));
     expect(screen.getByTestId("mobile-task-panel-drawer")).toBeTruthy();
   });
 
-  it("opens a blank tab beside a chat left alone from that strip", () => {
+  it("opens a blank tab beside a chat left alone from its bar, not from the avatar", () => {
     open({
       root: { ...pane("p-chat", [CHAT.instanceId]), role: "bots", fixed: true },
       activePaneId: "p-chat",
@@ -326,7 +333,9 @@ describe("a fixed chat in a task shown side by side", () => {
       sizesByGroupId: {},
     });
 
-    fireEvent.doubleClick(screen.getByTestId("tab-strip-end"));
+    fireEvent.doubleClick(avatarIn(screen.getByTestId("tab-group")));
+    expect(collectPanes(canvas().root)).toHaveLength(1);
+    fireEvent.doubleClick(screen.getByTestId("fixed-pane-bar"));
 
     const panes = collectPanes(canvas().root);
     expect(panes.map((each) => each.fixed === true)).toEqual([true, false]);

@@ -1,4 +1,3 @@
-import { BACKGROUND_ACTIVITY_TITLE } from "@/components/notifications/notification-indicator-icon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
@@ -710,7 +709,7 @@ describe("Running on the Overview", () => {
     );
   });
 
-  it("lists a working agent first, each agent under its own state's glyph", () => {
+  it("lists a working agent first, each agent with its state's dot", () => {
     renderWithProviders(
       overview(null, {
         agents: [
@@ -731,13 +730,13 @@ describe("Running on the Overview", () => {
       within(group)
         .getAllByRole("listitem")
         .map((item) => [
-          within(item).getByRole("img").getAttribute("aria-label"),
-          within(item).getByRole("button").textContent,
+          item.textContent,
+          within(item).getByRole("status").getAttribute("aria-label"),
         ]),
     ).toEqual([
-      ["Working", "Tester"],
-      [BACKGROUND_ACTIVITY_TITLE, "Planner"],
-      [BACKGROUND_ACTIVITY_TITLE, "Builder"],
+      ["Tester", "Working"],
+      ["Planner", "Waiting"],
+      ["Builder", "Waiting"],
     ]);
   });
 

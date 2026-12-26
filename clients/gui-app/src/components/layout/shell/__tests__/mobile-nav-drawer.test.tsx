@@ -1645,6 +1645,27 @@ describe("MobileNavDrawer", () => {
       expect(button.textContent).toBe("2");
     });
 
+    it("sets whether bots and threads nest under tasks from the sort menu", async () => {
+      renderDrawer();
+      const trigger = await screen.findByRole("button", {
+        name: "Sort: Most recent",
+      });
+      const toggle = async (): Promise<void> => {
+        fireEvent.keyDown(trigger, { key: "Enter" });
+        fireEvent.click(
+          await screen.findByRole("menuitemcheckbox", {
+            name: "Show bots and threads",
+          }),
+        );
+      };
+
+      await toggle();
+      expect(useLayoutStore.getState().arrangement.sideTabView).toBe("bots");
+
+      await toggle();
+      expect(useLayoutStore.getState().arrangement.sideTabView).toBe("tabs");
+    });
+
     it("clears the filters from the filter surface, keeping the search and sort, and Done closes it", async () => {
       rememberSearch({
         query: "match",

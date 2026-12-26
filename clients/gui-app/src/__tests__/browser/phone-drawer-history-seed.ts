@@ -3,6 +3,7 @@ import type {
   ListTaskLight,
   ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
 import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -14,6 +15,7 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { tabItemId, type StripItem } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
+import { feedRowInChat, warmEpicChats } from "./side-tab-strip-seed";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -53,6 +55,54 @@ function recentAt(index: number, nowMs: number): number {
   if (index === 2) return nowMs - 14 * DAY_MS;
   if (index < 12) return nowMs - (index + 1) * 2 * HOUR_MS;
   return nowMs - (index - 9) * DAY_MS;
+}
+
+/** "Recent 2", the one task with an agent working before any bots are seeded. */
+const HISTORY_ACTIVITY = {
+  [phoneHistoryTaskId(4)]: { working: ["agent-a"], turn: ["agent-a"] },
+};
+
+/**
+ * Live bots and threads for two listed tasks: the one in front ("Recent 3") has
+ * a working bot, a failed bot and a working thread, and "Recent 1" has a bot
+ * waiting on an approval. Call after `seedPhoneDrawerHistory`, whose activity
+ * this adds to. Returns the cloud feed's rows behind the waiting and failed
+ * states, for the page to publish with any others.
+ */
+export function seedPhoneDrawerBots() {
+  const front = phoneHistoryTaskId(5);
+  const behind = phoneHistoryTaskId(3);
+  const bot = (id: string, title: string) =>
+    chatProjection(id, { title, chatKind: "bot" });
+  warmEpicChats(front, [
+    bot(`${front}-planner`, "Release planner"),
+    bot(`${front}-verifier`, "Build verifier"),
+    chatProjection(`${front}-thread`, {
+      title: "Rollback question",
+      chatKind: "thread",
+    }),
+  ]);
+  warmEpicChats(behind, [bot(`${behind}-editor`, "Copy editor")]);
+  const working = [`${front}-planner`, `${front}-thread`];
+  __setAgentActivityStateForTests(
+    { ...HISTORY_ACTIVITY, [front]: { working, turn: working } },
+    "local",
+    "connected",
+  );
+  return [
+    feedRowInChat(
+      { epicId: front, minutesAgo: 12, kind: { stopped: "failed" } },
+      "verifier",
+    ),
+    feedRowInChat(
+      {
+        epicId: behind,
+        minutesAgo: 4,
+        kind: { prompt: "approval", agentTitle: "Copy editor" },
+      },
+      "editor",
+    ),
+  ];
 }
 
 const ENVIRONMENTS = ["env-personal", "env-acme"] as const;
@@ -165,13 +215,7 @@ export async function seedPhoneDrawerHistory(input: {
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
   });
-  __setAgentActivityStateForTests(
-    {
-      [phoneHistoryTaskId(4)]: { working: ["agent-a"], turn: ["agent-a"] },
-    },
-    "local",
-    "connected",
-  );
+  __setAgentActivityStateForTests(HISTORY_ACTIVITY, "local", "connected");
   input.queryClient.setQueryData(
     [
       ...hostQueryKeys.method(

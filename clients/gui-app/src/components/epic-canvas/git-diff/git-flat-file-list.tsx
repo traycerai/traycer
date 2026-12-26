@@ -1,10 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import {
+  Fragment,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  type ReactNode,
+} from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import type { GitChangedFile } from "@traycer/protocol/host";
 import { sortGitPanelFlatFiles } from "@/lib/git/panel-file-rendering";
 import { NO_HIGHLIGHT, type HighlightRanges } from "@/lib/git/path-highlight";
 import type { GitDiffRepositoryContext } from "@/stores/epics/canvas/types";
 import { FileRow } from "./file-row";
+import { GitListScrollerContext } from "./git-list-scroller-context";
+import { GitWindowedFileRows } from "./git-windowed-file-rows";
 
 export interface GitFlatFileListProps {
   readonly epicId: string;
@@ -65,6 +75,7 @@ export function GitFlatFileList(props: GitFlatFileListProps): ReactNode {
     [unsortedFiles],
   );
 
+  const listScroller = useContext(GitListScrollerContext);
   const virtuosoRef = useRef<VirtuosoHandle | null>(null);
   const activeIndex = useMemo(
     () =>
@@ -121,21 +132,19 @@ export function GitFlatFileList(props: GitFlatFileListProps): ReactNode {
   );
 
   if (!props.virtualized) {
+    if (listScroller !== null) {
+      return (
+        <GitWindowedFileRows
+          files={files}
+          listScroller={listScroller}
+          renderRow={renderItem}
+        />
+      );
+    }
     return (
       <div data-testid="git-flat-file-list">
-        {files.map((file) => (
-          <GitFlatFileListItem
-            key={file.path}
-            epicId={epicId}
-            viewTabId={viewTabId}
-            hostId={hostId}
-            runningDir={runningDir}
-            repositoryContext={repositoryContext}
-            file={file}
-            activeFilePath={activeFilePath}
-            pathRangesByPath={pathRangesByPath}
-            nestedRows={props.nestedRows}
-          />
+        {files.map((file, index) => (
+          <Fragment key={file.path}>{renderItem(index, file)}</Fragment>
         ))}
       </div>
     );

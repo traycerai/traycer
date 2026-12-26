@@ -765,7 +765,7 @@ describe("normalizeArrangement", () => {
 
     expect(arrangement.toolbarLeft).toEqual(["attachImage", "access"]);
     // Re-inserted at its canonical position rather than appended after `mic`.
-    expect(arrangement.toolbarRight).toEqual(["model", "mic"]);
+    expect(arrangement.toolbarRight).toEqual(["model", "mic", "call"]);
   });
 
   it("re-inserts a dock row the arrangement lost", () => {
@@ -1057,7 +1057,7 @@ describe("resolvePersistedArrangement", () => {
     });
 
     expect(arrangement.toolbarLeft).toEqual(["access", "attachImage"]);
-    expect(arrangement.toolbarRight).toEqual(["model", "mic"]);
+    expect(arrangement.toolbarRight).toEqual(["model", "mic", "call"]);
   });
 
   it("materialises every provider and keeps the order the stored pair had", () => {
