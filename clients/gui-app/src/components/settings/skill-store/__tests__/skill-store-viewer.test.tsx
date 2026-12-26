@@ -32,6 +32,8 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  PICKER_NAME,
+  whoGetsItButtonName,
 } from "./skill-store-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 
@@ -120,7 +122,7 @@ async function addSkillComesOn(): Promise<void> {
 }
 
 function appliesToOf(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByRole("button", { name: /^Applies to/ });
+  return within(dialog).getByRole("button", { name: whoGetsItButtonName() });
 }
 
 async function restoreThisVersionOf(
@@ -184,7 +186,7 @@ describe("the Skills page for a viewer of the team", () => {
     },
     { state: "that is Frozen", fields: { mode: "frozen" as const } },
   ])(
-    "has Applies to, Restore this version and Delete off on a skill $state, each saying the viewer's reason",
+    "has Who gets it, Restore this version and Delete off on a skill $state, each saying the viewer's reason",
     async ({ fields }) => {
       const shell = shellOf(notes(fields));
       mountSkillsPage(shell, "team", "viewer");
@@ -192,7 +194,7 @@ describe("the Skills page for a viewer of the team", () => {
       const dialog = await openSkill(user, "notes");
 
       await expectLocked(user, appliesToOf(dialog));
-      expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
       await expectLocked(user, await restoreThisVersionOf(user, dialog));
       await expectBinLocked(user, dialog, "notes");
 
@@ -200,7 +202,7 @@ describe("the Skills page for a viewer of the team", () => {
     },
   );
 
-  it("leaves Applies to on a followed skill an admin's", async () => {
+  it("leaves Who gets it on a followed skill an admin's", async () => {
     mountSkillsPage(
       shellOf(
         notes({

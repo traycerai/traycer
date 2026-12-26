@@ -147,7 +147,7 @@ describe("the Needs approval table", () => {
     expect(rowsIn(strip)).toEqual([
       ["beta", "Deletion", "Dana", "All of traycerai", "15m"],
       ["alpha", "Change", "Scribe", "Bot · Release bot", "5m"],
-      ["gamma", "Where it applies", "Dana", "Task · Release 2.1", "3m"],
+      ["gamma", "Who gets it", "Dana", "Task · Release 2.1", "3m"],
     ]);
     // An agent who asked has the bot's sign, and a person has none.
     const signOf = (row: HTMLElement) =>
@@ -250,7 +250,7 @@ describe("the Needs approval table", () => {
     expect(within(review).queryByText("First proposal.")).toBeNull();
     expect(await within(review).findByText("second line")).toBeTruthy();
     expect(within(review).queryByText("first line")).toBeNull();
-    expect(within(review).getByText("Applies to")).toBeTruthy();
+    expect(within(review).getByText("Who gets it")).toBeTruthy();
     expect(within(review).getByText("All of traycerai")).toBeTruthy();
     const choice = labeledModeSelectOf(review, "Once accepted");
     expect(modeValue(choice)).toBe("Supervised");

@@ -149,7 +149,7 @@ describe("a bot's table", () => {
     const environments = await findListRow("gamma");
     expect(environments.textContent).toContain("AcmeAll of Acme");
     expect((await findListRow("beta")).textContent).toContain(
-      "EverywhereEverywhere",
+      "Acme and PersonalEvery agent in Acme, and in each member's Personal.",
     );
     expect(await tooltipOf(within(environments).getByText("Acme"))).toBe(
       "All of Acme",
@@ -160,7 +160,7 @@ describe("a bot's table", () => {
     expect(sortOf("Inherited from")).toBe("descending");
   });
 
-  it("filters and groups by where each comes from, with the environment and Everywhere folded unless ticked", async () => {
+  it("filters and groups by where each comes from, with the environment and everyone folded unless ticked", async () => {
     const shell = shellWithReleaseBot();
     shell.skills = world();
     const user = mountBesideReleaseBot(shell, "admin");
@@ -171,7 +171,7 @@ describe("a bot's table", () => {
       "Own1",
       "Release 2.11",
       "Acme1",
-      "Everywhere1",
+      "Acme and Personal1",
     ]);
     await user.keyboard("{Escape}");
 
@@ -179,7 +179,7 @@ describe("a bot's table", () => {
 
     await showsRows("delta", "alpha");
     expect(
-      ["Own", "Release 2.1", "Acme", "Everywhere"].map((label) =>
+      ["Own", "Release 2.1", "Acme1", "Acme and Personal"].map((label) =>
         heading(label).getAttribute("aria-expanded"),
       ),
     ).toEqual(["true", "true", "false", "false"]);
@@ -188,11 +188,13 @@ describe("a bot's table", () => {
       "Release 2.1Task",
     );
 
-    await user.click(box(await openFilter(user), "Everywhere"));
+    await user.click(box(await openFilter(user), "Acme and Personal"));
     await user.keyboard("{Escape}");
 
     await showsRows("beta");
-    expect(heading("Everywhere").getAttribute("aria-expanded")).toBe("true");
+    expect(heading("Acme and Personal").getAttribute("aria-expanded")).toBe(
+      "true",
+    );
     expect(screen.getByText("1 of 4")).toBeTruthy();
 
     await user.type(searchBox(), "nothing like it");

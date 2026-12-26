@@ -26,6 +26,7 @@ import {
   waitingChange,
   type ListedSkill,
   type Place,
+  PICKER_NAME,
 } from "./skill-store-test-support";
 
 const TYPING_PAUSE_MS = 200;
@@ -116,7 +117,7 @@ async function openSkillAndPanel(
   await user.click(await findListRow(skillName));
   const dialog = await screen.findByRole("dialog", { name: skillName });
   await user.click(appliesToButton(dialog, reachText));
-  return screen.findByRole("dialog", { name: "Applies to" });
+  return screen.findByRole("dialog", { name: PICKER_NAME });
 }
 
 /** The panel's tasks and bots from the top down, each with its box; a task that is only named over its bots without one. */
@@ -226,7 +227,7 @@ describe("what a skill applies to now, in the panel", () => {
     await user.click(
       await waitFor(() => appliesToButton(dialog, "Only Release bot")),
     );
-    const again = await screen.findByRole("dialog", { name: "Applies to" });
+    const again = await screen.findByRole("dialog", { name: PICKER_NAME });
     await within(again).findByRole("checkbox", { name: "Roadmap" });
     expect(rowsIn(again)).toEqual([
       "Release 2.1",
@@ -292,8 +293,8 @@ describe("what a skill applies to now, in the panel", () => {
   });
 });
 
-describe("Applies to in an opened skill", () => {
-  it("shows Applies to with its reach, replaces Widen to, offers team options and narrows checkboxes via search", async () => {
+describe("Who gets it in an opened skill", () => {
+  it("shows Who gets it with its reach, replaces Widen to, offers team options and narrows checkboxes via search", async () => {
     const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
     mountSkillsPage(shell, "team", "admin");
     const user = setupUser();
@@ -307,12 +308,12 @@ describe("Applies to in an opened skill", () => {
     const trigger = appliesToButton(dialog, "All of Acme");
     await user.click(trigger);
 
-    const panel = await screen.findByRole("dialog", { name: "Applies to" });
+    const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
     expect(
       within(panel).getByRole("checkbox", { name: "All of Acme" }),
     ).toBeTruthy();
     expect(
-      within(panel).getByRole("checkbox", { name: "Everywhere" }),
+      within(panel).getByRole("checkbox", { name: "Acme and Personal" }),
     ).toBeTruthy();
     expect(
       await within(panel).findByRole("checkbox", { name: "Roadmap" }),
@@ -343,7 +344,7 @@ describe("Applies to in an opened skill", () => {
     ).toBeTruthy();
   });
 
-  it("omits Everywhere on a Personal skill", async () => {
+  it("offers no team-and-Personal box on a Personal skill", async () => {
     const shell = shellWithSkill(
       listedSkill({
         skillId: "own-notes",
@@ -358,7 +359,7 @@ describe("Applies to in an opened skill", () => {
       within(panel).getByRole("checkbox", { name: "All of Personal" }),
     ).toBeTruthy();
     expect(
-      within(panel).queryByRole("checkbox", { name: "Everywhere" }),
+      within(panel).queryByRole("checkbox", { name: / and Personal$/ }),
     ).toBeNull();
     expect(
       await within(panel).findByRole("checkbox", { name: "Journal" }),
@@ -373,14 +374,14 @@ describe("Applies to in an opened skill", () => {
     const panel = await openSkillAndPanel(user, "notes", "All of Acme");
     await user.click(within(panel).getByRole("button", { name: "Apply" }));
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
     });
     expect(shell.writes()).toEqual([]);
 
     const reopened = await (async () => {
       const dialog = screen.getByRole("dialog", { name: "notes" });
       await user.click(appliesToButton(dialog, "All of Acme"));
-      return screen.findByRole("dialog", { name: "Applies to" });
+      return screen.findByRole("dialog", { name: PICKER_NAME });
     })();
 
     const allOf = within(reopened).getByRole("checkbox", {
@@ -449,7 +450,7 @@ describe("Applies to in an opened skill", () => {
             { kind: "bot", taskId: "task-release", chatId: "chat-release" },
           ],
         },
-        reason: "Applies to: Only Release bot",
+        reason: "Who gets it: Only Release bot",
       },
     ]);
   });
@@ -484,7 +485,7 @@ describe("Applies to in an opened skill", () => {
         skillId: "notes",
         base: "notes-v1",
         appliesTo: { kind: "environment" },
-        reason: "Applies to: All of Acme",
+        reason: "Who gets it: All of Acme",
       },
     ]);
   });
@@ -496,7 +497,7 @@ describe("Applies to in an opened skill", () => {
     const finishWrite = shell.hold("write");
     const panel = await openSkillAndPanel(user, "notes", "All of Acme");
     await user.click(
-      within(panel).getByRole("checkbox", { name: "Everywhere" }),
+      within(panel).getByRole("checkbox", { name: "Acme and Personal" }),
     );
     await user.click(within(panel).getByRole("button", { name: "Apply" }));
     const button = appliesToButton(
@@ -512,7 +513,7 @@ describe("Applies to in an opened skill", () => {
     await user.keyboard("{Enter}");
 
     expect(document.activeElement).toBe(button);
-    expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
     expect(shell.writes()).toHaveLength(1);
     finishWrite();
   });
@@ -559,7 +560,7 @@ describe("Applies to in an opened skill", () => {
             { kind: "bot", taskId: "task-release", chatId: "chat-release" },
           ],
         },
-        reason: "Applies to: Only Release bot +1",
+        reason: "Who gets it: Only Release bot +1",
       },
     ]);
   });
@@ -574,7 +575,7 @@ describe("Applies to in an opened skill", () => {
 
       const panel = await openSkillAndPanel(user, "notes", "All of Acme");
       await user.click(
-        within(panel).getByRole("checkbox", { name: "Everywhere" }),
+        within(panel).getByRole("checkbox", { name: "Acme and Personal" }),
       );
       await user.click(within(panel).getByRole("button", { name: "Apply" }));
 
@@ -622,7 +623,7 @@ describe("Applies to in an opened skill", () => {
     ).toBeTruthy();
   });
 
-  it("draws Applies to off, saying why, while a visible change waits, and opens no panel when it is pressed", async () => {
+  it("draws Who gets it off, saying why, while a visible change waits, and opens no panel when it is pressed", async () => {
     const shell = shellWithSkill(
       teamSkill({
         skillId: "notes",
@@ -643,6 +644,6 @@ describe("Applies to in an opened skill", () => {
     );
     expect(await tooltipOf(trigger)).toBe(UNAVAILABLE_WHILE_WAITING);
     await user.click(trigger);
-    expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
   });
 });

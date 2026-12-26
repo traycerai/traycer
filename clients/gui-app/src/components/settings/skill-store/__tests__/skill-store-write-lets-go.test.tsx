@@ -28,6 +28,7 @@ import {
   type Place,
   type SkillMode,
   type SkillStoreShell,
+  PICKER_NAME,
 } from "./skill-store-test-support";
 import {
   CHANGE,
@@ -79,7 +80,7 @@ function isModeOff(dialog: HTMLElement): boolean {
   return modeSelectOf(dialog).getAttribute("aria-disabled") === "true";
 }
 
-/** "Applies to" is off by `aria-disabled` alone: natively disabled, it could not take the keyboard back. */
+/** "Who gets it" is off by `aria-disabled` alone: natively disabled, it could not take the keyboard back. */
 function isAppliesToOff(dialog: HTMLElement, reach: string): boolean {
   const button = appliesToButton(dialog, reach);
   expect(button.hasAttribute("disabled")).toBe(false);
@@ -110,7 +111,7 @@ function shellAppliedTo(places: readonly Place[]): SkillStoreShell {
   return shell;
 }
 
-/** Opens "Applies to" where it says `reach`, ticks `box` and applies, answering the question a narrowing asks. */
+/** Opens "Who gets it" where it says `reach`, ticks `box` and applies, answering the question a narrowing asks. */
 async function applyTo(
   user: UserEvent,
   dialog: HTMLElement,
@@ -121,7 +122,7 @@ async function applyTo(
   },
 ): Promise<void> {
   await user.click(appliesToButton(dialog, change.reach));
-  const panel = await screen.findByRole("dialog", { name: "Applies to" });
+  const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
   await user.click(
     await within(panel).findByRole("checkbox", { name: change.box }),
   );
@@ -238,7 +239,7 @@ describe("a mode change whose answer says what it left", () => {
   );
 });
 
-describe("an Applies to change whose answer says what it left", () => {
+describe("a change of who gets a skill whose answer says what it left", () => {
   it("says the new places at once, and sends the next change on the version the answer made", async () => {
     const shell = shellAppliedTo([WHOLE_ENVIRONMENT]);
     shell.onWrite = () =>
@@ -327,14 +328,14 @@ describe("an Applies to change whose answer says what it left", () => {
       where: "it goes to everyone",
       before: WHOLE_ENVIRONMENT,
       reach: "All of Acme",
-      box: "Everywhere",
+      box: "Acme and Personal",
       narrows: false,
-      reachAfter: "Everywhere",
+      reachAfter: "Acme and Personal",
     },
     {
       where: "it was on everyone",
       before: { kind: "all_users" },
-      reach: "Everywhere",
+      reach: "Acme and Personal",
       box: "All of Acme",
       narrows: true,
       reachAfter: "All of Acme",
@@ -355,7 +356,7 @@ describe("an Applies to change whose answer says what it left", () => {
     expect(isAppliesToOff(dialog, change.reachAfter)).toBe(false);
   });
 
-  it("keeps Applies to off until Personal's list is read, for a team's skill changed from the Personal page", async () => {
+  it("keeps Who gets it off until Personal's list is read, for a team's skill changed from the Personal page", async () => {
     const teamNotes = (places: readonly Place[], version: string) => ({
       ...notesAt(places, version),
       owner: {
@@ -427,7 +428,7 @@ describe("an Applies to change whose answer says what it left", () => {
       reachAfter: "Only Release bot",
     },
   ])(
-    "keeps Applies to off until the list is read where $where",
+    "keeps Who gets it off until the list is read where $where",
     async (change) => {
       const shell = shellAppliedTo([change.before]);
       shell.onWrite = () => {

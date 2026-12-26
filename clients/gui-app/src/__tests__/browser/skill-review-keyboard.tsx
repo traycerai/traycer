@@ -34,8 +34,8 @@ import { createPageQueryClient } from "./page-query-client";
  * is accepted only through "Replace & accept". The store settles whatever it is
  * asked to.
  *
- * A fourth skill, `runbook`, has nothing waiting, so its dialog offers "Applies
- * to", with one bot to narrow it to. After the window event `hold-writes`, a
+ * A fourth skill, `runbook`, has nothing waiting, so its dialog offers "Who gets
+ * it", with one bot to narrow it to. After the window event `hold-writes`, a
  * write is answered only once `answer-writes` is sent.
  *
  * SIGN-IN IS FAKED: the window's real `AuthService` is signed in with a token

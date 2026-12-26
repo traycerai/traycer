@@ -33,7 +33,7 @@ export function skill(
   });
 }
 
-/** Skills on the environment, Everywhere, a task and bots, newest first as listed here. */
+/** Skills on the environment, everyone, a task and bots, newest first as listed here. */
 export function world(): ListedSkill[] {
   return [
     skill("gamma", [WHOLE_ENVIRONMENT], 5),

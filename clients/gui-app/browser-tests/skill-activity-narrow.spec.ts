@@ -31,7 +31,7 @@ function partsOf(table: Locator, happened: string): Locator {
 }
 
 const ROWS = [
-  "Edited · Applies to changed",
+  "Edited · Changed who gets it",
   "Pull request #1234 merged",
   "Created",
   "Pull request #7 raised",
@@ -369,7 +369,7 @@ test("says a skill's name whole on hover where it is cut, and nothing over one t
   await page.clock.runFor(2_000);
   await expect(tooltip).toHaveCount(0);
 
-  await partsOf(table, "Edited · Applies to changed").nth(0).hover();
+  await partsOf(table, "Edited · Changed who gets it").nth(0).hover();
   await page.clock.runFor(2_000);
   await expect(tooltip).toHaveText("release-notes-and-changelog-checklist");
 });

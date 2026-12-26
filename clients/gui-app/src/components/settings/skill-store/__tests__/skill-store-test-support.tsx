@@ -32,6 +32,7 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { WHO_GETS_IT } from "@/lib/skill-store/skill-store-words";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import {
   PERSONAL_PICK,
@@ -1344,14 +1345,22 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
-/** The "Applies to" button of an opened skill, by the reach it says. */
+/** What the picker is called, and Add skill's field that opens it. */
+export const PICKER_NAME = "Applies to";
+
+/** The name of an opened skill's button that says who gets it, whatever it says. */
+export function whoGetsItButtonName(): RegExp {
+  return new RegExp(`^${WHO_GETS_IT}`);
+}
+
+/** The "Who gets it" button of an opened skill, by the reach it says. */
 export function appliesToButton(
   container: HTMLElement,
   reachText: string,
 ): HTMLElement {
   const escaped = reachText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return within(container).getByRole("button", {
-    name: new RegExp(`^Applies to\\s*${escaped}$`),
+    name: new RegExp(`^${WHO_GETS_IT}\\s*${escaped}$`),
   });
 }
 

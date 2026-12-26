@@ -228,7 +228,7 @@ describe("the review of a change", () => {
     expect(diffLines().added).toEqual([]);
   });
 
-  it("says when a change renames the skill or moves where it applies, sharing one line when both", async () => {
+  it("says when a change renames the skill or moves who gets it, sharing one line when both", async () => {
     const bot: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
     const shell = shellWaiting(
       [waitingChange({ version: "w1", name: "renamed" })],
@@ -307,7 +307,7 @@ describe("the review of a change", () => {
       const header = headerOf(review);
       expect(within(header).getByText(/^Change from Scribe/)).toBeTruthy();
       expect(
-        within(header).queryByText(/^(Only |All of |Everywhere)/),
+        within(header).queryByText(/^(Only |All of )| and Personal$/),
       ).toBeNull();
     });
 

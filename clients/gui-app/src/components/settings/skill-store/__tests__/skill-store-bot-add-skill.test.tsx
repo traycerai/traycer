@@ -17,6 +17,7 @@ import {
   searchBoxText,
   unmountSkillsPage,
   type Place,
+  PICKER_NAME,
 } from "./skill-store-test-support";
 import {
   box,
@@ -95,7 +96,7 @@ async function giveDeployNotes(dialog: HTMLElement): Promise<void> {
 
 function appliesTo(dialog: HTMLElement, reach: string): HTMLElement {
   return within(dialog).getByRole("button", {
-    name: new RegExp(`^Applies to\\s*${reach}$`),
+    name: new RegExp(`^${PICKER_NAME}\\s*${reach}$`),
   });
 }
 
@@ -105,8 +106,12 @@ async function pressInAppliesTo(
   dialog: HTMLElement,
   boxes: readonly string[],
 ): Promise<void> {
-  await user.click(within(dialog).getByRole("button", { name: /^Applies to/ }));
-  const panel = await screen.findByRole("dialog", { name: "Applies to" });
+  await user.click(
+    within(dialog).getByRole("button", {
+      name: new RegExp(`^${PICKER_NAME}`),
+    }),
+  );
+  const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
   for (const name of boxes)
     await user.click(await within(panel).findByRole("checkbox", { name }));
   await user.click(within(panel).getByRole("button", { name: "Apply" }));
@@ -118,7 +123,7 @@ describe("Add skill from a bot's table", () => {
     addsDeployNotesOn(shell, releaseBot);
     const user = await openBotTable(shell, "admin");
     await groupBy(user, "Inherited from");
-    await user.click(box(await openFilter(user), "Everywhere"));
+    await user.click(box(await openFilter(user), "Acme and Personal"));
     await user.keyboard("{Escape}");
     await user.type(searchBox(), "gam");
 
@@ -132,7 +137,7 @@ describe("Add skill from a bot's table", () => {
     expect(searchBoxText()).toBe("");
     expect(chips()).toEqual([]);
     expect(wholeListLink("Acme")).toBeTruthy();
-    expect(heading("Acme").getAttribute("aria-expanded")).toBe("true");
+    expect(heading("Acme1").getAttribute("aria-expanded")).toBe("true");
     expect(shell.writes()).toMatchObject([
       {
         kind: "create",

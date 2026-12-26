@@ -86,7 +86,7 @@ describe("the tasks and bots a skill applies to, by task", () => {
 });
 
 describe("ticking Applies to boxes", () => {
-  it("makes All of and Everywhere each stand alone and clears them when a task or bot is ticked", () => {
+  it("makes All of and everyone each stand alone and clears them when a task or bot is ticked", () => {
     const onlyRelease = tick(ENVIRONMENT, RELEASE_BOT, true);
     expect(onlyRelease).toEqual({ kind: "only", places: [RELEASE_BOT] });
 
@@ -264,10 +264,10 @@ describe("wire shapes and reason", () => {
         [...openedPlaces],
         "Acme",
       ),
-    ).toBe("Applies to: Only Release bot +1");
+    ).toBe("Who gets it: Only Release bot +1");
   });
 
-  it("builds create places for an environment, Everywhere and a bot or task", () => {
+  it("builds create places for an environment, everyone and a bot or task", () => {
     expect(createPlaces(ENVIRONMENT, "env-acme")).toEqual([
       { kind: "environment", environmentId: "env-acme" },
     ]);

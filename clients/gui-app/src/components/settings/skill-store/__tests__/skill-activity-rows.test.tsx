@@ -269,14 +269,14 @@ describe("History's runs of saves", () => {
       says: "Edited",
     },
     {
-      what: "a change of where it applies",
+      what: "a change of who gets it",
       between: { by: scribe, text: false, places: true },
-      says: "Applies to changed",
+      says: "Changed who gets it",
     },
     {
       what: "a save that edits and moves",
       between: { by: scribe, places: true },
-      says: "Edited · Applies to changed",
+      says: "Edited · Changed who gets it",
     },
     {
       what: "a deletion",

@@ -38,6 +38,7 @@ import {
   waitingChange,
   type ListedSkill,
   openNeedsApproval,
+  whoGetsItButtonName,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -275,7 +276,7 @@ describe("what Delete tells a member, and what the store's answer says afterward
     expect(shell.writes()).toEqual([]);
   });
 
-  it("stops an Everywhere skill here and says both, and History does not list it", async () => {
+  it("stops a skill everyone gets here and says both, and History does not list it", async () => {
     const shell = shellOf(everywhere({}));
     shell.onWrite = () => {
       shell.skills = [
@@ -325,7 +326,7 @@ describe("what Delete tells a member, and what the store's answer says afterward
   });
 
   it.each(["supervised", "frozen"] as const)(
-    "offers a reviewer Applies to and an ordinary deletion on a %s Everywhere skill, and Cancel writes nothing",
+    "offers a reviewer Who gets it and an ordinary deletion on a %s skill everyone gets, and Cancel writes nothing",
     async (mode) => {
       const shell = shellOf(everywhere({ reviewer: true, mode }));
       mountSkillsPage(shell, "team", "admin");
@@ -333,7 +334,7 @@ describe("what Delete tells a member, and what the store's answer says afterward
       const dialog = await openNotes(user);
       expect(
         within(dialog)
-          .getByRole("button", { name: /^Applies to/ })
+          .getByRole("button", { name: whoGetsItButtonName() })
           .hasAttribute("disabled"),
       ).toBe(false);
       const question = await askToDelete(user, dialog);

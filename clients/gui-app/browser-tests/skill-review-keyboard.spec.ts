@@ -7,7 +7,10 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // mounted inside a modal window by the `skill-review-keyboard` fixture, over
 // three waiting changes, listed oldest first: `alpha`, `bravo` and
 // `imported-notes`. A fourth skill, `runbook`, has nothing waiting: the keyboard
-// stays on its "Applies to" while a change of it is written.
+// stays on its "Who gets it" while a change of it is written.
+
+/** What the picker that the "Who gets it" button opens is called. */
+const PICKER_NAME = "Applies to";
 
 async function openNeedsApproval(page: Page): Promise<Locator> {
   await page.goto(fixture("skill-review-keyboard"));
@@ -94,17 +97,22 @@ test("is on the review itself once it steps to the next change, and on the Needs
   ).toBeFocused();
 });
 
-/** Opens `runbook` from the Shared tab; the "Applies to" button of its dialog. */
+/** Opens `runbook` from the Shared tab; the "Who gets it" button of its dialog. */
 async function openAppliesTo(page: Page): Promise<Locator> {
   await page.goto(fixture("skill-review-keyboard"));
   await page.getByRole("button", { name: "runbook", exact: true }).click();
   return page
     .getByRole("dialog", { name: "runbook" })
-    .getByRole("button", { name: /^Applies to/ });
+    .getByRole("button", { name: /^Who gets it/ });
 }
 
 for (const change of [
-  { way: "wider", box: "Everywhere", asks: false, says: "Everywhere" },
+  {
+    way: "wider",
+    box: "Acme and Personal",
+    asks: false,
+    says: "Acme and Personal",
+  },
   {
     way: "narrower, through the question",
     box: "Release bot",
@@ -112,14 +120,14 @@ for (const change of [
     says: "Only Release bot",
   },
 ]) {
-  test(`is on "Applies to" while it is set ${change.way}, and once that is written`, async ({
+  test(`is on "Who gets it" while it is set ${change.way}, and once that is written`, async ({
     page,
   }) => {
     const appliesTo = await openAppliesTo(page);
     await page.evaluate(() => window.dispatchEvent(new Event("hold-writes")));
 
     await press(page, appliesTo);
-    const panel = page.getByRole("dialog", { name: "Applies to" });
+    const panel = page.getByRole("dialog", { name: PICKER_NAME });
     await panel.getByRole("checkbox", { name: change.box }).focus();
     await page.keyboard.press("Space");
     await press(page, panel.getByRole("button", { name: "Apply" }));
@@ -143,7 +151,7 @@ for (const change of [
   });
 }
 
-test('is on "Applies to" when that is written while its panel is still closing', async ({
+test('is on "Who gets it" when that is written while its panel is still closing', async ({
   page,
 }) => {
   const appliesTo = await openAppliesTo(page);
@@ -156,8 +164,8 @@ test('is on "Applies to" when that is written while its panel is still closing',
   await page.evaluate(() => window.dispatchEvent(new Event("hold-writes")));
 
   await press(page, appliesTo);
-  const panel = page.getByRole("dialog", { name: "Applies to" });
-  await panel.getByRole("checkbox", { name: "Everywhere" }).focus();
+  const panel = page.getByRole("dialog", { name: PICKER_NAME });
+  await panel.getByRole("checkbox", { name: "Acme and Personal" }).focus();
   await page.keyboard.press("Space");
   const apply = panel.getByRole("button", { name: "Apply" });
   await press(page, apply);

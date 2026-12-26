@@ -38,6 +38,7 @@ import {
   mountSkillsPageWithHandlers,
   tooltipOf,
   unmountSkillsPage,
+  PICKER_NAME,
 } from "./skill-store-test-support";
 import { chips, openFilter } from "./skill-store-list-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
@@ -111,7 +112,9 @@ describe("Add skill dialog", () => {
     expect(within(dialog).getByText("deploy-notes")).toBeTruthy();
     expect(within(dialog).getByText("Checklist before shipping.")).toBeTruthy();
     expect(
-      within(dialog).getByRole("button", { name: "Applies to All of Acme" }),
+      within(dialog).getByRole("button", {
+        name: `${PICKER_NAME} All of Acme`,
+      }),
     ).toBeTruthy();
 
     await user.click(within(dialog).getByRole("button", { name: "Replace" }));
@@ -139,17 +142,17 @@ describe("Add skill dialog", () => {
 
     await user.click(
       await within(dialog).findByRole("button", {
-        name: "Applies to All of Acme",
+        name: `${PICKER_NAME} All of Acme`,
       }),
     );
-    const panel = await screen.findByRole("dialog", { name: "Applies to" });
+    const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
     await user.click(
       await within(panel).findByRole("checkbox", { name: "Release bot" }),
     );
     await user.click(within(panel).getByRole("button", { name: "Apply" }));
     expect(
       await within(dialog).findByRole("button", {
-        name: "Applies to Only Release bot",
+        name: `${PICKER_NAME} Only Release bot`,
       }),
     ).toBeTruthy();
 
@@ -486,11 +489,11 @@ describe("Add skill dialog", () => {
         .hasAttribute("disabled"),
     ).toBe(true);
     const appliesTo = within(dialog).getByRole("button", {
-      name: "Applies to All of Acme",
+      name: `${PICKER_NAME} All of Acme`,
     });
     expect(appliesTo.getAttribute("aria-disabled")).toBe("true");
     await user.click(appliesTo);
-    expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
 
     releaseWrite();
     await waitFor(() => {

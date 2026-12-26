@@ -345,8 +345,8 @@ describe("the History tab", () => {
     expect(rowsOf(table).map(readRow)).toEqual(
       rowsSaying([
         ["triage", "Restored", "Scribe", "3m"],
-        ["notes", "Edited · Applies to changed", "Ada", "5m"],
-        ["checks", "Applies to changed", "Scribe", "10m"],
+        ["notes", "Edited · Changed who gets it", "Ada", "5m"],
+        ["checks", "Changed who gets it", "Scribe", "10m"],
         ["checks", "Edited", "Scribe", "20m"],
         ["checks", "Created", "Scribe", "30m"],
         ["triage", "Deleted", "Dana", "40m"],
@@ -719,10 +719,10 @@ describe("the History tab", () => {
     {
       left: "a move to where this environment is not",
       kind: "changed",
-      happened: "Applies to changed",
+      happened: "Changed who gets it",
     },
   ] as const)(
-    "opens $left on the skill as it was and where it applied, with nothing beside it",
+    "opens $left on the skill as it was and who got it, with nothing beside it",
     async ({ kind, happened }) => {
       const shell = new SkillStoreShell();
       const { readAt, at } = clock();
@@ -801,12 +801,12 @@ describe("the History tab", () => {
     expect(happenedIn(table)).toEqual([
       "Edited",
       "Deleted",
-      "Applies to changed",
+      "Changed who gets it",
     ]);
     expect(rowsOf(table).map(openerOf)).toEqual([null, null, null]);
   });
 
-  it("shows the old and new chips when only where a skill applies changed", async () => {
+  it("shows the old and new chips when only who gets a skill changed", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.addVersion(
@@ -845,7 +845,7 @@ describe("the History tab", () => {
     const user = userEvent.setup();
 
     const table = await openHistory(user);
-    const dialog = await openRow(user, rowSaying(table, "Applies to changed"));
+    const dialog = await openRow(user, rowSaying(table, "Changed who gets it"));
 
     expect(await within(dialog).findByText("No file changes.")).toBeTruthy();
     expect(within(dialog).getByText("All of traycerai")).toBeTruthy();
