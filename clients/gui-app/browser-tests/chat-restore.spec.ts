@@ -387,16 +387,24 @@ test("both chunks land at the saved caret and undo together", async ({
   await expect(input).toHaveText("abcd");
 });
 
-for (const { kept, before, after } of [
+for (const { kept, page: option, before, moves } of [
   {
     kept: "the name alone",
+    page: "nameOnly",
     before: "Sonnet, Thinking High, Fast on",
-    after: "Sonnet, Thinking High, Fast on, Work",
+    moves: false,
+  },
+  {
+    kept: "a row without the chat's effort and speed",
+    page: "olderRow",
+    before: "Sonnet, Thinking High, Fast on, Work",
+    moves: false,
   },
   {
     kept: "another name for the effort and the account",
+    page: "stale",
     before: "Sonnet, Thinking Highest, Fast on, Old name",
-    after: "Sonnet, Thinking High, Fast on, Work",
+    moves: true,
   },
 ]) {
   test(`a tab that kept ${kept} takes the computer's answer`, async ({
@@ -405,7 +413,7 @@ for (const { kept, before, after } of [
     await page.goto(
       fixture("chat-unlabelled-closed") +
         "?restore&personal&known&holdReads&" +
-        (kept === "the name alone" ? "nameOnly" : "stale"),
+        option,
     );
     await page.waitForFunction(() => window.__restoreChat !== undefined);
     await page.evaluate(() => window.__restoreChat?.arrive());
@@ -414,9 +422,10 @@ for (const { kept, before, after } of [
     await expect(chip).toHaveAccessibleName(before);
     const drawn = await chip.boundingBox();
     await page.evaluate(() => window.__restoreChat?.models());
-    await expect(chip).toHaveAccessibleName(after);
-    if (kept === "the name alone")
-      expect(await chip.boundingBox()).toEqual(drawn);
+    await expect(chip).toHaveAccessibleName(
+      "Sonnet, Thinking High, Fast on, Work",
+    );
+    if (!moves) expect(await chip.boundingBox()).toEqual(drawn);
   });
 }
 
@@ -428,7 +437,7 @@ for (const action of ["click", "Enter", "kept look", "control"]) {
         fixture("chat-unlabelled-closed") +
           "?restore&typed&personal" +
           (action === "control" ? "" : "&holdReads") +
-          (action === "kept look" ? "&known" : ""),
+          (action === "kept look" ? "&known&olderRow" : ""),
       );
       await page.waitForFunction(() => window.__restoreChat !== undefined);
       await page.keyboard.type("Keep my settings");

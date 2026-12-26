@@ -610,14 +610,26 @@ const MODEL_LABEL = parseChatModelLook({
   label: MODEL.label,
   ...(options.has("personal") && !options.has("nameOnly")
     ? {
-        model: options.has("stale")
-          ? {
-              ...MODEL,
-              supportedReasoningEfforts: [
-                { id: "high", label: "Highest", description: null },
-              ],
-            }
-          : MODEL,
+        model: {
+          ...MODEL,
+          ...(options.has("stale")
+            ? {
+                supportedReasoningEfforts: [
+                  { id: "high", label: "Highest", description: null },
+                ],
+              }
+            : {}),
+          // A row from before the chat's effort and speed were offered.
+          ...(options.has("olderRow")
+            ? {
+                defaultReasoningEffort: "low",
+                supportedReasoningEfforts: [
+                  { id: "low", label: "Low", description: null },
+                ],
+                supportedServiceTiers: [],
+              }
+            : {}),
+        },
         account: {
           profileId: "personal-account",
           accentColor: null,

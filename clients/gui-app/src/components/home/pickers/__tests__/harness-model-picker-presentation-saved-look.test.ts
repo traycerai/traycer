@@ -22,7 +22,10 @@ const MODEL: ModelOption = {
   ],
   metadata: {
     maxMode: {
-      chat: [{ reasoningEffort: "medium", fast: false }],
+      chat: [
+        { reasoningEffort: null, fast: false },
+        { reasoningEffort: "medium", fast: false },
+      ],
       judge: [],
       fastServiceTierId: null,
     },
@@ -84,6 +87,31 @@ describe("the model chip before the computer's lists are there", () => {
       profileAccentDot: KEPT.account,
       isLoading: false,
     });
+  });
+
+  it("names an effort and a speed that the kept row does not list yet", () => {
+    const own = { selectedModel: null, effort: "xhigh", tier: "priority" };
+    expect(chipOf({ ...own, savedLook: KEPT })).toMatchObject({
+      reasoningLabel: "Extra high",
+      reasoningStep: { index: null, count: 2 },
+      activeServiceTierLabel: "Fast",
+      maxModeRequired: false,
+    });
+    const plain = { ...MODEL, supportedReasoningEfforts: [] };
+    expect(
+      chipOf({ ...own, savedLook: { ...KEPT, model: plain } }),
+    ).toMatchObject({ reasoningLabel: "Extra high", reasoningStep: null });
+  });
+
+  it("draws the default for an effort that the answer does not list", () => {
+    expect(
+      chipOf({
+        savedLook: { ...KEPT, waiting: false },
+        selectedModel: null,
+        effort: "xhigh",
+        tier: "priority",
+      }),
+    ).toMatchObject({ reasoningLabel: "Some", serviceTierActive: false });
   });
 
   it("draws the model's default for a chat with no effort of its own", () => {

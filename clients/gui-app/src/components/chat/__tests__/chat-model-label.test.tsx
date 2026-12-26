@@ -1,5 +1,9 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type {
+  HarnessModelSelection,
+  ModelOption,
+} from "@/components/home/data/landing-options";
 import { recordBackedArtifactTileSchema as schema } from "@/stores/epics/canvas/tile-schema/artifact-tile";
 import {
   ChatModelContext,
@@ -7,7 +11,11 @@ import {
   useSavedModelLook,
 } from "../chat-model-label";
 import type { ChatModelLook } from "@/stores/epics/canvas/tile-schema/chat-model-look";
-import { guiAgentModelOptionSchema } from "@traycer/protocol/host/agent/gui/unary-schemas";
+import {
+  guiAgentModelOptionSchema,
+  guiHarnessOptionSchema,
+} from "@traycer/protocol/host/agent/gui/unary-schemas";
+import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
 const auth = vi.hoisted(() => ({ userId: "me" }));
 const save = vi.hoisted(() =>
@@ -91,7 +99,6 @@ const keptModel = {
   deprecationNotice: null,
   metadata: { ultracodeOffered: true },
 };
-/** Its row, which a pick by an older id of it names too. */
 const account = { profileId: "row", accentColor: null, label: "Work" };
 /** What the tab of a chat on that account keeps. */
 const kept = {
@@ -112,31 +119,93 @@ function keeping(look: ChatModelLook | undefined) {
   if (read === null) throw new Error("the tile was dropped");
   return { ...tile, modelLabel: read.modelLabel };
 }
-const LISTED: Record<string, (typeof model)[]> = Object.fromEntries(
-  ["m", "another"].map((slug) => [slug, [{ ...model, slug }]]),
-);
+const LISTED: Record<string, (typeof model)[]> = {
+  ...Object.fromEntries(
+    ["m", "another"].map((slug) => [slug, [{ ...model, slug }]]),
+  ),
+  // The same model under another id than some chats hold it by.
+  alias: [
+    { ...model, metadata: { ...model.metadata, resolvedModel: "claude-m" } },
+  ],
+  none: [],
+};
+const HARNESS = guiHarnessOptionSchema.parse({
+  id: "claude",
+  label: "Claude Code",
+  enabled: true,
+  available: true,
+  error: null,
+  modes: ["gui"],
+  requiresApiKey: false,
+  supportedPermissionModes: ["supervised"],
+  authStatus: "authenticated",
+  availabilityPending: false,
+});
+/** What a chat's message box was given, and what it shows for it once its
+ * lists have answered `models`. Signed out, it starts on the default account. */
+function picksOf(
+  raw: HarnessModelSelection,
+  models: readonly ModelOption[] | undefined,
+  signedOut: boolean,
+) {
+  const store = createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: "chat",
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: raw,
+      reasoning: "",
+      serviceTier: "",
+    },
+    onSettingsChange: null,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId: "host",
+  });
+  store.getState().setDefaultAccount({
+    hostId: "host",
+    harnessId: raw.harnessId,
+    profileId: "default",
+  });
+  store.getState().setCatalog({
+    ...store.getState().catalog,
+    defaultsSignedOutAccount: signedOut,
+    harnesses: [HARNESS],
+    models: models ?? [],
+    modelsLoaded: models !== undefined,
+  });
+  const { selection, values } = store.getState();
+  return { selection, raw: values.selection };
+}
 function Name(props: {
   readonly target: string;
   readonly slug: string;
   readonly profile: string | null;
-  readonly edit?: string;
-  readonly retained?: boolean;
+  readonly pick?: string;
+  readonly edited?: boolean;
+  readonly signedOut?: boolean;
+  /** The message box has yet to take the list. */
+  readonly late?: boolean;
   readonly accounts?: typeof account | null;
 }) {
-  const pick = {
-    ...selection,
-    modelSlug: props.edit ?? selection.modelSlug,
-    profileId: props.profile,
-  };
+  const models = props.slug ? LISTED[props.slug] : undefined;
+  const picks = picksOf(
+    {
+      ...selection,
+      modelSlug: props.pick ?? selection.modelSlug,
+      profileId: props.profile,
+    },
+    props.late ? undefined : models,
+    props.signedOut === true,
+  );
   const look = useSavedModelLook({
+    ...picks,
     target: props.target,
-    selection: pick,
-    raw: pick,
     placeholder: false,
-    edited: !!props.edit && !props.retained,
-    catalog: props.slug
-      ? { harnessId: "claude", models: LISTED[props.slug] }
-      : undefined,
+    edited: props.edited === true,
+    catalog: models && { harnessId: picks.selection.harnessId, models },
     account: props.accounts ?? null,
     accountAnswered: props.accounts !== undefined,
   });
@@ -159,12 +228,18 @@ function Chat(props: {
   readonly target?: string;
   readonly slug?: string;
   readonly profile?: string;
+  readonly model?: string;
+  readonly shown?: Partial<Parameters<typeof Name>[0]>;
   readonly accounts?: typeof account | null;
 }) {
   const profile = props.profile ?? null;
   const scope = useChatModelScope({
     ...original,
-    settings: { ...settings, profileId: profile },
+    settings: {
+      ...settings,
+      model: props.model ?? settings.model,
+      profileId: profile,
+    },
     ...props.changes,
   });
   return (
@@ -173,7 +248,9 @@ function Chat(props: {
         profile={profile}
         target={props.target ?? "host"}
         slug={props.slug ?? ""}
+        pick={props.model}
         accounts={props.accounts}
+        {...props.shown}
       />
     </ChatModelContext>
   );
@@ -221,8 +298,10 @@ it("shows the kept marks until each list answers, and then only the answer", () 
   expect(marks()).toBe("Kept low, no account, waiting");
   rerender(<Chat {...chat} slug="m" />);
   expect(marks()).toBe("Low, Kept account, answered");
-  rerender(<Chat {...chat} slug="another" />);
-  expect(marks()).toBe("no effort, Kept account, answered");
+  for (const late of [true, false]) {
+    rerender(<Chat {...chat} slug="another" shown={{ late }} />);
+    expect(marks()).toBe("no effort, Kept account, answered");
+  }
   rerender(<Chat {...chat} changes={{ node, viewer: "guest" }} />);
   expect(marks()).toBe("no effort, no account, waiting");
 });
@@ -263,6 +342,43 @@ it.each([
     expect(idle.size).toBe(0);
   },
 );
+it.each(["m[1m]", "claude-m", "claude-m[1m]"])(
+  "keeps the row of a model the list has under another id than %s",
+  (slug) => {
+    render(<Chat changes={{}} model={slug} slug="alias" />);
+    expect(screen.getByText("New name")).toBeTruthy();
+    idle.forEach((run) => run());
+    expect(save).toHaveBeenCalledOnce();
+    cleanup();
+
+    const node = keeping(save.mock.lastCall?.[1]);
+    const { rerender } = render(<Chat changes={{ node }} model={slug} />);
+    expect(screen.getByText("New name")).toBeTruthy();
+    expect(marks()).toBe("Low, no account, waiting");
+    rerender(<Chat changes={{ node }} model={slug} slug="alias" />);
+    expect(marks()).toBe("Low, no account, answered");
+    expect(idle.size).toBe(0);
+  },
+);
+it("keeps what it has while the computer lists no model at all", () => {
+  render(<Chat changes={{ node: keeping(kept) }} profile="work" slug="none" />);
+  expect(idle.size).toBe(0);
+});
+it.each([
+  { answer: "a changed account", shown: { profile: "personal" } },
+  { answer: "the default account", shown: { signedOut: true } },
+])("keeps nothing that $answer has for the chat's own", ({ shown }) => {
+  render(
+    <Chat
+      changes={{ node: keeping(kept) }}
+      profile="work"
+      slug="another"
+      accounts={account}
+      shown={shown}
+    />,
+  );
+  expect(idle.size).toBe(0);
+});
 it("keeps no account for a chat on this computer's own sign-in, which can be another by then", () => {
   render(<Chat changes={{}} slug="m" accounts={account} />);
   expect(marks()).toBe("Low, Work, answered");
@@ -387,7 +503,7 @@ it("shows the explicit choice before its catalogue answers without learning a na
     const scope = useChatModelScope({ ...original, node });
     return (
       <ChatModelContext value={scope}>
-        <Name target="host" profile={null} slug="" edit="edited-id" />
+        <Name target="host" profile={null} slug="" pick="edited-id" edited />
       </ChatModelContext>
     );
   }
@@ -412,8 +528,8 @@ it.each([false, true])(
             target="host"
             profile={null}
             slug=""
-            edit="retained-id"
-            retained={retained}
+            pick="retained-id"
+            edited={!retained}
           />
         </ChatModelContext>
       );

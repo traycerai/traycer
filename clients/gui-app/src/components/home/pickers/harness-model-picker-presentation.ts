@@ -1,4 +1,5 @@
 import {
+  advertisedServiceTierOption,
   findReasoningLabel,
   findReasoningOptionsForModel,
   normalizeReasoningForModel,
@@ -6,6 +7,7 @@ import {
   findModelLabel,
   type HarnessModelSelection,
   type ModelOption,
+  type ReasoningLevelOption,
 } from "@/components/home/data/landing-options";
 import type {
   ReasoningFooterConfig,
@@ -177,8 +179,9 @@ interface ChipSource extends Pick<
   HarnessModelPickerPresentationInput,
   "selectedModel" | "reasoningFooter" | "serviceTierFooter" | "maxModeContext"
 > {
-  /** No row has named the pick's effort and speed yet, and one still may. */
-  readonly unnamed: boolean;
+  /** The model's list is still to answer. An effort or a speed that no row
+   *  names is then the chat's own, and is named as it is. */
+  readonly waiting: boolean;
 }
 
 /** The pick's own values on the model's row, or on the saved one before it. */
@@ -186,56 +189,60 @@ function chipSource(input: HarnessModelPickerPresentationInput): ChipSource {
   const { savedLook, reasoningFooter, serviceTierFooter, maxModeContext } =
     input;
   const model = savedLook?.model ?? null;
-  if (input.selectedModel || model === null)
-    return {
-      ...input,
-      unnamed: !input.selectedModel && savedLook?.waiting === true,
-    };
+  const waiting = !input.selectedModel && savedLook?.waiting === true;
+  if (input.selectedModel || model === null) return { ...input, waiting };
+  const options = findReasoningOptionsForModel(model);
   const effort = (value: string) =>
-    normalizeReasoningForModel(value, model, "model-default");
+    waiting && value !== ""
+      ? value
+      : normalizeReasoningForModel(value, model, "model-default");
   return {
-    unnamed: false,
+    waiting,
     selectedModel: model,
     reasoningFooter: reasoningFooter && {
       ...reasoningFooter,
       value: effort(reasoningFooter.value),
-      options: findReasoningOptionsForModel(model),
+      options,
     },
     serviceTierFooter: serviceTierFooter && {
       ...serviceTierFooter,
       selectedModel: model,
     },
-    maxModeContext:
-      maxModeContext?.kind === "chat" && maxModeContext.tuple !== null
-        ? {
-            kind: "chat",
-            tuple: {
-              ...maxModeContext.tuple,
-              reasoningEffort:
-                effort(maxModeContext.tuple.reasoningEffort ?? "") || null,
-            },
-          }
-        : maxModeContext,
+    maxModeContext: maxModeOnRow(maxModeContext, effort, options),
+  };
+}
+
+/** An unknown tuple for an effort that the row says nothing about. */
+function maxModeOnRow(
+  context: MaxModeContext | undefined,
+  effort: (value: string) => string,
+  options: ReadonlyArray<ReasoningLevelOption>,
+): MaxModeContext | undefined {
+  if (context?.kind !== "chat" || context.tuple === null) return context;
+  const own = effort(context.tuple.reasoningEffort ?? "");
+  const known = own === "" || options.some(({ id }) => id === own);
+  return {
+    kind: "chat",
+    tuple: known ? { ...context.tuple, reasoningEffort: own || null } : null,
   };
 }
 
 function chipEffortLabel(source: ChipSource): string | null {
-  const footer = source.reasoningFooter;
+  const { reasoningFooter: footer, waiting } = source;
   if (footer === null) return null;
-  if (footer.options.length > 0)
-    return findReasoningLabel(footer.value, footer.options);
-  return source.unnamed && footer.value !== ""
-    ? effortLabel(footer.value, null)
-    : null;
+  const { value, options } = footer;
+  if (waiting && value !== "" && !options.some(({ id }) => id === value))
+    return effortLabel(value, null);
+  return options.length > 0 ? findReasoningLabel(value, options) : null;
 }
 
 function chipTierLabel(source: ChipSource): string | null {
-  const footer = source.serviceTierFooter;
+  const { serviceTierFooter: footer, waiting } = source;
   if (footer === null) return null;
-  if (source.unnamed) return footer.value.trim() ? UNNAMED_TIER_LABEL : null;
-  return (
-    selectedServiceTierOption(footer.value, footer.selectedModel)?.label ?? null
-  );
+  const { value, selectedModel } = footer;
+  const named = advertisedServiceTierOption(value, selectedModel) !== null;
+  if (waiting && !named) return value.trim() ? UNNAMED_TIER_LABEL : null;
+  return selectedServiceTierOption(value, selectedModel)?.label ?? null;
 }
 
 export function pickerProfilePresentation({

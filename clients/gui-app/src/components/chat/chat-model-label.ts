@@ -1,5 +1,6 @@
 import { createContext, use, useLayoutEffect, useMemo } from "react";
 import {
+  findSelectedModel,
   modelDisplayLabel,
   type HarnessModelSelection,
   type ModelOption,
@@ -122,8 +123,9 @@ export function useChatModelScope(input: {
   ]);
 }
 
-/** The picker may normalize a choice or heal an alias. Neither is evidence
- * for the name of the saved slug. The hint never joins the model list. */
+/** `raw` is the pick the message box holds, `selection` what it shows for it:
+ * another model where the list no longer has that one, another provider where
+ * that one can't run. */
 export interface ModelLookInput {
   readonly target: string;
   readonly placeholder: boolean;
@@ -133,7 +135,7 @@ export interface ModelLookInput {
   readonly catalog:
     | { readonly harnessId: string; readonly models: readonly ModelOption[] }
     | undefined;
-  /** The pick's account, and whether the providers have answered for it. */
+  /** The shown pick's account, and whether the providers have answered for it. */
   readonly account: ProfileAccentDotInput | null;
   readonly accountAnswered: boolean;
 }
@@ -149,111 +151,139 @@ export interface SavedModelLook {
 
 export function useSavedModelLook(input: ModelLookInput): SavedModelLook {
   const scope = use(ChatModelContext);
-  const { catalog, account, accountAnswered } = input;
-  const exact = isOwnPick(scope, input);
-  const answered =
-    exact && !input.placeholder && catalog?.harnessId === scope?.harnessId;
-  const row = answered
-    ? catalog?.models.find(
-        (m) => m.harnessId === scope?.harnessId && m.slug === scope.slug,
-      )
-    : undefined;
-  const saved = useMemo(() => savedLookOf(scope), [scope]);
-  const shownAccount = accountAnswered ? account : (saved?.account ?? null);
+  const own = holdsOwnPick(scope, input) ? scope : null;
+  const saved = useMemo(() => savedLookOf(own), [own]);
+  const { answered, row, heard } = modelAnswer(own, input);
+  const { shown: account, kept: keptAccount } = accountOf(own, input, saved);
   useLayoutEffect(() => {
-    if (!scope || !exact) return;
-    const look = lookToKeep(scope, {
-      label: answered ? row && modelDisplayLabel(row) : saved?.label,
-      model: answered ? row : saved?.model,
-      account: shownAccount ?? undefined,
+    if (own === null) return;
+    const look = lookToKeep(own, {
+      label: heard ? row && modelDisplayLabel(row) : saved?.label,
+      model: heard ? row : saved?.model,
+      account: keptAccount,
     });
     if (sameChatModelLook(saved, look)) return;
-    // A selection, session or permission change cancels the old answer before
+    // A pick, session or permission change cancels the old answer before
     // idle. The write also requires the very same tile in the same tab.
     return whenIdle(() => {
       if (
-        useAuthStore.getState().profile?.userId === scope.viewer &&
-        scope.stillAuthorized()
+        useAuthStore.getState().profile?.userId === own.viewer &&
+        own.stillAuthorized()
       )
-        saveChatModelLabel(scope, look);
+        saveChatModelLabel(own, look);
     });
-  }, [scope, exact, answered, row, saved, shownAccount]);
-  if (!exact)
+  }, [own, heard, row, saved, keptAccount]);
+  if (own === null || !showsPick(input))
     return {
       name: editedSlug(scope, input),
       model: null,
       waiting: false,
       account,
     };
+  if (!answered)
+    return {
+      name: saved?.label ?? own.slug,
+      model: saved?.model ?? null,
+      waiting: true,
+      account,
+    };
   // Once the selected harness has answered, let the picker handle a
   // missing model just as it does for an ordinary chat.
-  return answered
-    ? {
-        name: row === undefined ? "" : modelDisplayLabel(row),
-        model: row ?? null,
-        waiting: false,
-        account: shownAccount,
-      }
-    : { ...waitingLook(scope, saved), account: shownAccount };
-}
-
-function waitingLook(
-  scope: Scope | null,
-  saved: ChatModelLook | undefined,
-): Omit<SavedModelLook, "account"> {
   return {
-    name: saved?.label ?? scope?.slug ?? "",
-    model: saved?.model ?? null,
-    waiting: true,
+    name: row === null ? "" : modelDisplayLabel(row),
+    model: row,
+    waiting: false,
+    account,
   };
 }
 
-function isOwnPick(scope: Scope | null, input: ModelLookInput): boolean {
+/** The message box still holds the chat's own pick, on its own computer. */
+function holdsOwnPick(
+  scope: Scope | null,
+  { target, raw }: ModelLookInput,
+): boolean {
   return (
     scope !== null &&
     scope.slug !== "" &&
-    scope.hostId === input.target &&
-    [input.selection, input.raw].every(
-      (pick) =>
-        pick.harnessId === scope.harnessId &&
-        pick.modelSlug === scope.slug &&
-        pick.profileId === scope.profileId,
-    )
+    scope.hostId === target &&
+    raw.harnessId === scope.harnessId &&
+    raw.modelSlug === scope.slug &&
+    raw.profileId === scope.profileId
   );
 }
 
-/** What the lists answered, or the tab kept, before it is cut down to a look. */
-type LookParts = Omit<ChatModelLook, "key" | "model"> & {
-  readonly model?: ModelOption;
-};
+function showsAccount({ selection, raw }: ModelLookInput): boolean {
+  return (
+    selection.harnessId === raw.harnessId &&
+    selection.profileId === raw.profileId
+  );
+}
 
-/** Each part as its own list last had it. A `null` profile is whichever account
- * the computer is signed in to by then, so no account is kept for it. */
+function showsPick(input: ModelLookInput): boolean {
+  return (
+    showsAccount(input) && input.selection.modelSlug === input.raw.modelSlug
+  );
+}
+
+/** What the list of the pick's own account says of it. It isn't `heard` on the
+ * pick while it lists no model at all. */
+function modelAnswer(own: Scope | null, input: ModelLookInput) {
+  const { catalog, placeholder, raw } = input;
+  const models =
+    own !== null &&
+    showsAccount(input) &&
+    !placeholder &&
+    catalog?.harnessId === own.harnessId
+      ? catalog.models
+      : null;
+  const row = models && findSelectedModel(models, raw);
+  return { answered: models !== null, row, heard: !!models?.length };
+}
+
+/** The account to draw, and the one to keep: never another pick's. */
+function accountOf(
+  own: Scope | null,
+  input: ModelLookInput,
+  saved: ChatModelLook | undefined,
+) {
+  if (own === null || !showsAccount(input))
+    return { shown: input.account, kept: saved?.account };
+  const shown = input.accountAnswered
+    ? input.account
+    : (saved?.account ?? null);
+  return { shown, kept: shown };
+}
+
+/** What the lists answered, or the tab kept, before it is cut down to a look. */
+interface LookParts {
+  readonly label: string | null | undefined;
+  readonly model: ModelOption | null | undefined;
+  readonly account: ProfileAccentDotInput | null | undefined;
+}
+
+/** Each part as its own list last had it. The row is kept under the chat's own
+ * id of the model. A `null` profile is whichever account the computer is signed
+ * in to by then, so no account is kept for it. */
 function lookToKeep(
-  { key, profileId }: Scope,
-  { account, ...named }: LookParts,
+  { key, slug, profileId }: Scope,
+  { label, model, account }: LookParts,
 ): ChatModelLook | undefined {
-  const parts = {
-    ...named,
-    account: profileId === null ? undefined : account,
+  const look = {
+    ...(label && { label }),
+    ...(model && { model: { ...model, slug } }),
+    ...(account && profileId !== null && { account }),
   };
-  const known = Object.entries(parts).filter(([, part]) => part !== undefined);
-  return known.length === 0
+  return Object.keys(look).length === 0
     ? undefined
-    : (parseChatModelLook({ key, ...Object.fromEntries(known) }) ?? undefined);
+    : (parseChatModelLook({ key, ...look }) ?? undefined);
 }
 
 function savedLookOf(scope: Scope | null): ChatModelLook | undefined {
   const saved = scope?.saved;
   if (!scope || saved?.key !== scope.key) return undefined;
-  const { model } = saved;
-  return lookToKeep(scope, {
-    ...saved,
-    model:
-      model?.harnessId === scope.harnessId && model.slug === scope.slug
-        ? model
-        : undefined,
-  });
+  const { label, model, account } = saved;
+  const own = model?.harnessId === scope.harnessId && model.slug === scope.slug;
+  return lookToKeep(scope, { label, model: own ? model : null, account });
 }
 
 function editedSlug(scope: Scope | null, input: ModelLookInput): string {
