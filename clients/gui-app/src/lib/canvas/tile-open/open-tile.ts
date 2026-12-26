@@ -20,6 +20,7 @@ import type {
 } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { isChatPendingMoveOnHost } from "@/stores/epics/open-epic/projection-helpers";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import {
@@ -60,6 +61,7 @@ import {
   resolveTileOpen,
 } from "./resolve-tile-open";
 import { markTileOpenRequested } from "./tile-open-provenance";
+import { tileToSave } from "./tile-to-save";
 
 /**
  * Runs the prepared focus target without a route write. For the two callers
@@ -241,17 +243,17 @@ function isSingleTileCanvas(tabId: string): boolean {
 }
 
 function openTileThrough(
-  intent: TileOpenIntent,
+  asked: TileOpenIntent,
   navigateNested: NavigateNestedFocus,
   options: OpenTileOptions,
   execute: (args: ExecuteTileOpenArgs) => NestedFocusTarget | null,
 ): NestedFocusTarget | null {
-  if (opensPendingMove(intent)) return null;
+  if (opensPendingMove(asked)) return null;
   // Resolve the header tab FIRST: for an `{ epicId }` target this can create
   // one, and the resolver needs THAT tab's canvas.
   const tabId = resolveHeaderTabId(
-    intent,
-    options.createTab && intent.addressAuthority?.focusOnly !== true,
+    asked,
+    options.createTab && asked.addressAuthority?.focusOnly !== true,
   );
   if (tabId === null) return null;
   // Recorded here rather than inside the executor because THIS is the seam a
@@ -260,10 +262,14 @@ function openTileThrough(
   // in this session, not what the placement decided. A tile the persisted
   // layout restored never reaches this line, which is the whole distinction.
   // See `tile-open-provenance.ts`.
-  if (intent.addressAuthority === undefined)
-    markTileOpenRequested(intent.node.instanceId);
+  if (asked.addressAuthority === undefined)
+    markTileOpenRequested(asked.node.instanceId);
   const store = useEpicCanvasStore.getState();
   const epicId = store.tabsById[tabId]?.epicId ?? null;
+  const intent: TileOpenIntent =
+    epicId === null
+      ? asked
+      : { ...asked, node: tileToSave(epicId, asked.node) };
   // When opening a moved chat on its current host, swap any remaining stale
   // tab for the same bot on an old host in place so one bot never has two open
   // tabs on different hosts, and a saved published copy of the chat likewise.
@@ -337,12 +343,12 @@ export function opensPendingMove(intent: TileOpenIntent): boolean {
 }
 
 /**
- * Whether the epic's open session lists this agent as pending its move into
- * chats, on the host the open names. A same-id agent moving on another host
- * is not this one, so it refuses nothing here. `hostId: null` and a record
- * with no host match any host. `false` when the epic has no open session: the
- * chat tile's own gate holds a pending chat's session closed once the tile
- * mounts.
+ * Whether the epic's open session, as it is drawn ({@link taskAsDrawn}), lists
+ * this agent as pending its move into chats, on the host the open names. A
+ * same-id agent moving on another host is not this one, so it refuses nothing
+ * here. `hostId: null` and a record with no host match any host. `false` when
+ * the epic has no open session: the chat tile's own gate holds a pending
+ * chat's session closed once the tile mounts.
  */
 export function isOpenEpicChatPendingMove(
   epicId: string,
@@ -351,7 +357,8 @@ export function isOpenEpicChatPendingMove(
 ): boolean {
   const handle = getOpenEpicRegistry().peek(epicId);
   if (handle === null) return false;
-  return isChatPendingMoveOnHost(handle.store.getState().chats, chatId, hostId);
+  const { chats } = taskAsDrawn(handle.store.getState());
+  return isChatPendingMoveOnHost(chats, chatId, hostId);
 }
 
 /**

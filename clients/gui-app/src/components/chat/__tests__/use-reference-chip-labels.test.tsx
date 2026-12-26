@@ -7,6 +7,11 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useReferenceChipLabels } from "@/components/chat/use-reference-chip-labels";
+import {
+  coolAllEpics,
+  rowAhead,
+  warmEpicAhead,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   __getOpenEpicRegistryForTests,
@@ -16,6 +21,7 @@ import { TraycerChatReference } from "@/markdown/components/traycer-chat-referen
 import type { ReferenceChipLabels } from "@/markdown/drawn-markdown";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 const host = vi.hoisted(() => {
@@ -64,6 +70,17 @@ function chat(id: string, title: string): ChatProjection {
   };
 }
 
+function labelsIn(handle: OpenEpicStoreHandle | null): ReferenceChipLabels {
+  const { result } = renderHook(() => useReferenceChipLabels(), {
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicSessionContext value={handle}>{props.children}</EpicSessionContext>
+      </QueryClientProvider>
+    ),
+  });
+  return result.current();
+}
+
 /** The labels as read with a task of one titled and one untitled chat open. */
 function labelsOfOpenTask(): ReferenceChipLabels {
   const handle = newEmptyEpicSession(TASK_ID, "host-a").handle;
@@ -76,19 +93,12 @@ function labelsOfOpenTask(): ReferenceChipLabels {
       },
     },
   });
-  const { result } = renderHook(() => useReferenceChipLabels(), {
-    wrapper: (props: { readonly children: ReactNode }) => (
-      <QueryClientProvider client={new QueryClient()}>
-        <EpicSessionContext value={handle}>{props.children}</EpicSessionContext>
-      </QueryClientProvider>
-    ),
-  });
-  return result.current();
+  return labelsIn(handle);
 }
 
 afterEach(() => {
   cleanup();
-  __getOpenEpicRegistryForTests().disposeAll();
+  coolAllEpics();
   resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
 });
@@ -100,6 +110,22 @@ describe("useReferenceChipLabels with an open task", () => {
     expect(labels.ofChat(TASK_ID, TITLED_ID)).toBe("Release plan");
     expect(labels.ofChat(TASK_ID, UNTITLED_ID)).toBe("New bot");
     expect(labels.ofReference(UNTITLED_ID, "text")).toBe("New bot");
+  });
+
+  it("names the chats that came ahead of the task's list as that will name them", () => {
+    const { listed } = warmEpicAhead(TASK_ID, [
+      rowAhead(TITLED_ID, { title: "Release plan" }),
+      rowAhead(UNTITLED_ID, { title: "", chatKind: "thread" }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(TASK_ID);
+    const names = () =>
+      [TITLED_ID, UNTITLED_ID].map((id) =>
+        labelsIn(handle).ofChat(TASK_ID, id),
+      );
+    expect(names()).toEqual(["Release plan", "New thread"]);
+
+    listed();
+    expect(names()).toEqual(["Release plan", "New thread"]);
   });
 
   it("has no title for a chat nothing here names", () => {
