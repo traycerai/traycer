@@ -341,8 +341,13 @@ export function TableRow({
         if (onOpen === null || !(press.target instanceof Element)) return;
         // A list or a dialog that a control opened is this row's in React, not on the page.
         if (!press.currentTarget.contains(press.target)) return;
-        if (press.target.closest("[data-slot=row-controls]") === null)
-          onOpen(press);
+        if (press.target.closest("[data-slot=row-controls]") !== null) return;
+        // What the row opens gives the keyboard back to what had it. A press
+        // beside the name would have left that to the panel around the table.
+        press.currentTarget
+          .querySelector<HTMLElement>("[data-slot=row-opener]")
+          ?.focus({ preventScroll: true });
+        onOpen(press);
       }}
     >
       {props.children}

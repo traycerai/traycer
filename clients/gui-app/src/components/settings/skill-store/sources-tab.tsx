@@ -144,7 +144,11 @@ function AgentsSwitch(props: {
             aria-label={AGENTS_CHANGE}
             checked={on}
             disabled={!props.reviewer}
-            onCheckedChange={(next) => turn.mutate(next)}
+            // Not `disabled`: the keyboard stays on it while its press is on its way.
+            aria-disabled={turn.isPending || undefined}
+            onCheckedChange={(next) => {
+              if (!turn.isPending) turn.mutate(next);
+            }}
           />
         </AdminOnly>
       </span>

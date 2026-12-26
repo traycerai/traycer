@@ -25,11 +25,15 @@ import {
   type SkillFolderListing,
 } from "./skill-files";
 
+type RenderText = (path: string, text: string | null) => ReactNode;
+
 /** The Skill tab: the files of the copy in use here, and the chosen file's text. */
 export function SkillFilesTab(props: {
   readonly environmentId: string;
   readonly skillId: string;
   readonly version: UseQueryResult<SkillVersion>;
+  /** Draws a file's text, null for one that is not text; null to only show it. */
+  readonly renderText: RenderText | null;
 }): ReactNode {
   const [chosenPath, setChosenPath] = useState<string | null>(null);
   const { version } = props;
@@ -63,6 +67,7 @@ export function SkillFilesTab(props: {
           skillId={props.skillId}
           version={data.version}
           file={file}
+          renderText={props.renderText}
         />
       )}
     />
@@ -180,12 +185,19 @@ export function SkillFileText(props: {
   readonly skillId: string;
   readonly version: string;
   readonly file: SkillVersionFile;
+  readonly renderText: RenderText | null;
 }): ReactNode {
   const text = useSkillFileTextQuery(props.environmentId, props.skillId, {
     version: props.version,
     sha256: props.file.sha256,
   });
-  return <ReadFileText path={props.file.path} text={text} />;
+  return (
+    <ReadFileText
+      path={props.file.path}
+      text={text}
+      renderText={props.renderText}
+    />
+  );
 }
 
 function TraycerSkillFileText(props: {
@@ -196,14 +208,15 @@ function TraycerSkillFileText(props: {
     props.environmentId,
     props.file.sha256,
   );
-  return <ReadFileText path={props.file.path} text={text} />;
+  return <ReadFileText path={props.file.path} text={text} renderText={null} />;
 }
 
 function ReadFileText(props: {
   readonly path: string;
   readonly text: UseQueryResult<string | null>;
+  readonly renderText: RenderText | null;
 }): ReactNode {
-  const { text } = props;
+  const { text, renderText } = props;
   if (text.isError) {
     return (
       <TeamReadFailed
@@ -213,7 +226,11 @@ function ReadFileText(props: {
     );
   }
   if (text.data === undefined) return <MutedAgentSpinner />;
-  return <SkillFilePreview path={props.path} text={text.data} />;
+  return renderText === null ? (
+    <SkillFilePreview path={props.path} text={text.data} />
+  ) : (
+    renderText(props.path, text.data)
+  );
 }
 
 /**

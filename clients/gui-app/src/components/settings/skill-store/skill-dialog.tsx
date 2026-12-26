@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ExternalLink, XIcon } from "lucide-react";
 import {
   useSkillHistoryQuery,
@@ -8,6 +8,7 @@ import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autof
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import {
   Dialog,
   DialogClose,
@@ -36,6 +37,7 @@ import {
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
+  type BotPlace,
   authorName,
   authorNameInLine,
   ownerEnvironmentName,
@@ -51,11 +53,15 @@ import {
   deletedLine,
   derivedFromLine,
   pullRequestLine,
+  MADE_HERE_MARK,
   sourceMark,
   waitingLine,
   type SkillMark,
 } from "./skill-dialog-words";
-import { SkillFilesTab } from "./skill-files-tab";
+import { EditableSkillFile, SkillFileOnGitHub } from "./skill-file-edit";
+import { SkillFilePreview, SkillFilesTab } from "./skill-files-tab";
+import { gitHubEditUrl } from "./skill-repository";
+import { useSkillEditing } from "./use-skill-editing";
 import { SkillHistory, SkillHistoryTab } from "./skill-history-tab";
 import { SkillHeaderAppliesTo } from "./skill-header-applies-to";
 import { ownedHere, type DeletedRow } from "./skill-list-model";
@@ -92,6 +98,8 @@ export function SkillDialog(props: {
   /** The page's environment: in Personal a team's skill says whose it is. */
   readonly environment: SkillsPickEnvironment;
   readonly skill: SkillWithCopy;
+  /** Whose list it was opened over; null over the whole one. */
+  readonly bot: BotPlace | null;
   /** The version a chat's card asked for: the dialog opens on History with it chosen. */
   readonly historyAt: string | null;
   readonly onClose: () => void;
@@ -110,58 +118,91 @@ export function SkillDialog(props: {
   // History's own read: a copy's source is History's first entry, and the
   // header names it too.
   const history = useSkillHistoryQuery(environmentId, skill.skillId);
+  const editing = useSkillEditing(environmentId, skill, version.data);
+  const [asksToDiscard, setAsksToDiscard] = useState(false);
+  const drawText = (path: string, text: string | null) => {
+    if (editing !== null)
+      return <EditableSkillFile path={path} text={text} editing={editing} />;
+    if (skill.source === null || !skillIsFollowed(skill))
+      return <SkillFilePreview path={path} text={text} />;
+    return (
+      <SkillFileOnGitHub
+        path={path}
+        text={text}
+        url={gitHubEditUrl(skill.source, path)}
+      />
+    );
+  };
   return (
-    <SkillDialogFrame
-      name={skill.inUse.name}
-      marks={copyMarks(
-        skill,
-        team === null ? null : (team.name ?? "A team"),
-        history.data?.derivedFrom ?? null,
-        props.openSource,
-      )}
-      appliesTo={
-        <CopyAppliesTo pageEnvironmentId={environmentId} skill={skill} />
-      }
-      controls={
-        <>
-          <SkillSettingPicker
+    <>
+      <SkillDialogFrame
+        name={skill.inUse.name}
+        marks={copyMarks(
+          skill,
+          team === null ? null : (team.name ?? "A team"),
+          history.data?.derivedFrom ?? null,
+          props.openSource,
+        )}
+        appliesTo={
+          <CopyAppliesTo pageEnvironmentId={environmentId} skill={skill} />
+        }
+        controls={
+          <>
+            <SkillSettingPicker
+              environmentId={environmentId}
+              skill={skill}
+              look="boxed"
+              onReview={props.onReview}
+            />
+            <SkillSwitchAndBin
+              place="opened"
+              environment={environment}
+              bot={props.bot}
+              skill={skill}
+              onDeleted={props.onClose}
+            />
+          </>
+        }
+        lines={
+          <SkillOpenChanges
             environmentId={environmentId}
             skill={skill}
-            look="boxed"
             onReview={props.onReview}
           />
-          <SkillSwitchAndBin
-            place="opened"
-            environment={environment}
-            skill={skill}
-            onDeleted={props.onClose}
+        }
+        files={
+          <SkillFilesTab
+            environmentId={environmentId}
+            skillId={skill.skillId}
+            version={version}
+            renderText={drawText}
           />
-        </>
-      }
-      lines={
-        <SkillOpenChanges
-          environmentId={environmentId}
-          skill={skill}
-          onReview={props.onReview}
-        />
-      }
-      files={
-        <SkillFilesTab
-          environmentId={environmentId}
-          skillId={skill.skillId}
-          version={version}
-        />
-      }
-      history={
-        <SkillHistoryTab
-          environmentId={environmentId}
-          skill={skill}
-          openedAt={props.historyAt}
-        />
-      }
-      opensOnHistory={props.historyAt !== null}
-      onClose={props.onClose}
-    />
+        }
+        history={
+          <SkillHistoryTab
+            environmentId={environmentId}
+            skill={skill}
+            openedAt={props.historyAt}
+          />
+        }
+        opensOnHistory={props.historyAt !== null}
+        onClose={() => {
+          if (editing?.unsaved === true) setAsksToDiscard(true);
+          else props.onClose();
+        }}
+      />
+      <ConfirmDestructiveDialog
+        open={asksToDiscard}
+        onOpenChange={setAsksToDiscard}
+        title="Discard unsaved changes?"
+        description={null}
+        cascadeSummary={null}
+        actionLabel="Discard changes"
+        isPending={false}
+        blockedReason={null}
+        onConfirm={props.onClose}
+      />
+    </>
   );
 }
 
@@ -215,7 +256,7 @@ function whileChangeWaits(skill: SkillWithCopy): string | null {
   return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
 }
 
-/** Marks beside an opened skill's name: source chip, Customized (when edited), and derivation link. */
+/** Marks beside an opened skill's name: source chip, Edited here, and derivation link. */
 function copyMarks(
   skill: SkillWithCopy,
   team: string | null,
@@ -237,7 +278,7 @@ function importedMarks(
   source: SkillWithCopy["source"],
   mode: SkillMode,
 ): readonly SkillMark[] {
-  if (source === null) return [];
+  if (source === null) return [MADE_HERE_MARK];
   return source.customized
     ? [sourceMark(source), customizedMark(source, mode)]
     : [sourceMark(source)];
@@ -283,6 +324,7 @@ export function RemovedSkillDialog(props: {
           environmentId={props.environmentId}
           skillId={skill.skillId}
           version={version}
+          renderText={null}
         />
       }
       history={

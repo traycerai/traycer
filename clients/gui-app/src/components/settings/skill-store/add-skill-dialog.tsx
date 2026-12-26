@@ -850,7 +850,7 @@ function ReadSkillForm(props: {
           {proposes || !props.reviewer ? null : (
             <ModeField
               mode={mode}
-              options={skillModeOptions(null, props.environment.personal)}
+              options={skillModeOptions(null)}
               disabled={pending}
               onMode={setMode}
             />

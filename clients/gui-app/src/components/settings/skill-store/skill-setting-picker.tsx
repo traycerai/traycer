@@ -17,12 +17,10 @@ import {
   skillIsFollowed,
   skillName,
   skillSettingOf,
-  type SkillSetting,
   type SkillWithCopy,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
-import { takeAgainDescription, takeAgainTitle } from "./skill-dialog-words";
+import { pausedWords, replaceEditsQuestion } from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
 import { replacedOnAutoUpdate, settingOptions } from "./skill-setting-options";
 
@@ -59,6 +57,7 @@ export function SkillSettingPicker(props: {
         disabled={writing}
         memberReadOnly={!skill.reviewer}
         pending={setMode.isPending}
+        paused={pausedWords(skill)}
         ariaLabel={
           props.look === "boxed" ? "Mode" : `Mode of ${skillName(skill)}`
         }
@@ -70,10 +69,8 @@ export function SkillSettingPicker(props: {
       />
       {asks && editedFrom !== null ? (
         <SetModeQuestionDialog
-          setting="auto_update"
-          title={takeAgainTitle(editedFrom)}
-          description={takeAgainDescription(
-            editedFrom,
+          {...replaceEditsQuestion(
+            [skillName(skill)],
             skill.owner.kind === "user",
           )}
           disabled={writing}
@@ -91,10 +88,9 @@ export function SkillSettingPicker(props: {
 
 /** Asked before a mode does more than say who decides: it replaces edits, or takes changes in or out of use. */
 export function SetModeQuestionDialog(props: {
-  /** The mode it goes on to. */
-  readonly setting: SkillSetting;
   readonly title: string;
   readonly description: string;
+  readonly action: string;
   readonly disabled: boolean;
   readonly pending: boolean;
   /** What the keyboard goes back to: the list whose choice asked is gone by then. */
@@ -141,7 +137,7 @@ export function SetModeQuestionDialog(props: {
             onClick={props.onConfirm}
           >
             {props.pending ? <MutedAgentSpinner /> : null}
-            {skillModeLabel(props.setting)}
+            {props.action}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -123,7 +123,7 @@ export function SkillsFrom(props: {
   readonly onShow: () => void;
 }): ReactNode {
   const { rows } = props;
-  const off = rows.filter((row) => !isOn(row)).length;
+  const off = rows.filter((row) => row.off !== null).length;
   return (
     <>
       <Fact>
@@ -143,8 +143,4 @@ export function SkillsFrom(props: {
       {off === 0 ? null : <Fact>{off} off</Fact>}
     </>
   );
-}
-
-function isOn({ skill, off }: ListRow): boolean {
-  return skill === null ? off === null : skill.inUse.on;
 }
