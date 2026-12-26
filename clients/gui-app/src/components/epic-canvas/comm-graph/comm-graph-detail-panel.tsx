@@ -23,6 +23,8 @@ import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import {
   commGraphCursorForEvent,
   commGraphEventKey,
@@ -55,7 +57,15 @@ export interface CommGraphDetailPanelProps {
   readonly initialHistoryCaughtUp: boolean;
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+  /** Where the position asked for stands: `events` are drawn at the shown one. */
+  readonly heldState: CommGraphHeldFeed["state"];
   readonly emptyLabel: string;
+  /**
+   * What stands before the oldest row, and in the place of `emptyLabel`; `null`
+   * where `events` begin at the first message.
+   */
+  readonly olderNote: string | null;
   readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
@@ -85,7 +95,7 @@ interface DrawnRows {
   readonly end: number;
   /** Whether the backlog behind `events` was in, or nothing was to come. */
   readonly settled: boolean;
-  /** The person's own moves of the play position, as counted when last read. */
+  /** The person's own moves of the play position that `events` followed. */
   readonly jumps: number;
   /** Rises each time the reader is to be taken to the newest row. */
   readonly openings: number;
@@ -217,7 +227,10 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     emptyLabel,
     epicId,
     events,
+    foreignEndOf,
+    heldState,
     initialHistoryCaughtUp,
+    olderNote,
     onClose,
     onJump,
     onJumpToCreated,
@@ -230,7 +243,14 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   const eventListRef = useRef<HTMLDivElement | null>(null);
   const jumps = useCommGraphJumps(epicId);
   const [held, setHeld] = useState(NOTHING_DRAWN);
-  const drawn = nextDrawnRows(held, events, initialHistoryCaughtUp, jumps);
+  // A move counts when it is made, and its rows can take longer to come. Until
+  // they do, whatever changes here is the feed's doing.
+  const drawn = nextDrawnRows(
+    held,
+    events,
+    initialHistoryCaughtUp,
+    heldState === "ready" ? jumps : held.jumps,
+  );
   if (drawn !== held) setHeld(drawn);
 
   // One step more at each end the reader is within a view's height of.
@@ -300,7 +320,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
           data-testid={`${testId}-empty`}
           className="px-3 py-4 text-ui-xs text-muted-foreground"
         >
-          {emptyLabel}
+          {olderNote ?? emptyLabel}
         </p>
       ) : (
         <CommGraphReaderPlace list={eventListRef}>
@@ -310,12 +330,22 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
             className="min-h-0 flex-1 overflow-y-auto"
             onScroll={drawMore}
           >
+            {olderNote === null || drawn.start > 0 ? null : (
+              <p
+                data-comm-graph-list-note=""
+                data-testid={`${testId}-older-note`}
+                className="px-2.5 py-2 text-ui-xs text-muted-foreground"
+              >
+                {olderNote}
+              </p>
+            )}
             {drawn.events.slice(drawn.start, drawn.end).map((event) => (
               <CommGraphEventRow
                 key={commGraphEventKey(event)}
                 event={event}
                 epicId={epicId}
                 agentNames={agentNames}
+                foreignEnd={foreignEndOf(event)}
                 testIdPrefix="comm-graph-detail"
                 canOpenAgent={canOpenAgentForEvent(event)}
                 canJump={canJump(event)}

@@ -20,7 +20,11 @@ import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import type {
+  CommGraphAgentNode,
+  CommGraphForeignEndOf,
+} from "@/lib/comm-graph/comm-graph-model";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
@@ -30,6 +34,8 @@ export interface CommGraphAgentDetailPanelProps {
   readonly agent: CommGraphAgentNode;
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+  readonly held: Pick<CommGraphHeldFeed, "older" | "state">;
   /** Already filtered to this agent, in merged-array order. */
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly initialHistoryCaughtUp: boolean;
@@ -59,6 +65,8 @@ export function CommGraphAgentDetailPanel(
     canJumpToCreated,
     canJumpToSender,
     epicId,
+    foreignEndOf,
+    held,
     initialHistoryCaughtUp,
     events,
     onClose,
@@ -68,8 +76,25 @@ export function CommGraphAgentDetailPanel(
     onOpenAgent,
     onOpenAgentId,
   } = props;
-  const noun = chatNoun(useChatTitleKind(agent.id));
+  const recordedKind = useChatTitleKind(agent.id);
+  const noun = chatNoun(agent.cardKind ?? recordedKind);
   const openLabel = `Open ${noun}`;
+  const iconNode = {
+    id: agent.id,
+    instanceId: agent.id,
+    type: agent.kind,
+    name: agent.name,
+    hostId: agent.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
+  };
+  const workerIcon = (
+    <EpicNodeTabIcon
+      node={iconNode}
+      epicId={epicId}
+      variant="live"
+      className="size-3.5 shrink-0"
+      defaultIcon={<WorkerMark className="size-3.5" />}
+    />
+  );
   return (
     <CommGraphDetailPanel
       ariaLabel={`Activity for ${agent.name}`}
@@ -86,35 +111,19 @@ export function CommGraphAgentDetailPanel(
             }}
             mascotSize={14}
             thread={null}
-            worker={
-              <EpicNodeTabIcon
-                node={{
-                  id: agent.id,
-                  instanceId: agent.id,
-                  type: agent.kind,
-                  name: agent.name,
-                  hostId: agent.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
-                }}
-                epicId={epicId}
-                variant="live"
-                className="size-3.5 shrink-0"
-                defaultIcon={<WorkerMark className="size-3.5" />}
-              />
-            }
+            worker={workerIcon}
             fallback={
-              <EpicNodeTabIcon
-                node={{
-                  id: agent.id,
-                  instanceId: agent.id,
-                  type: agent.kind,
-                  name: agent.name,
-                  hostId: agent.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
-                }}
-                epicId={epicId}
-                variant="live"
-                className="size-3.5 shrink-0"
-                defaultIcon={undefined}
-              />
+              agent.cardKind === "agent" ? (
+                workerIcon
+              ) : (
+                <EpicNodeTabIcon
+                  node={iconNode}
+                  epicId={epicId}
+                  variant="live"
+                  className="size-3.5 shrink-0"
+                  defaultIcon={undefined}
+                />
+              )
             }
           />
           <span className="min-w-0 truncate">{agent.name}</span>
@@ -143,7 +152,12 @@ export function CommGraphAgentDetailPanel(
       initialHistoryCaughtUp={initialHistoryCaughtUp}
       epicId={epicId}
       agentNames={agentNames}
+      foreignEndOf={foreignEndOf}
+      heldState={held.state}
       emptyLabel={`No captured activity for this ${noun} yet. The graph records messages between agents and broker notices.`}
+      olderNote={
+        held.older === "more" ? "Earlier messages are not loaded" : null
+      }
       canOpenAgentForEvent={canOpenAgentForEvent}
       canJump={canJump}
       onJump={onJump}

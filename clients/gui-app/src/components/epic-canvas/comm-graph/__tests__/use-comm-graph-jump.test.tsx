@@ -22,6 +22,8 @@ import {
 } from "@/lib/canvas/tile-open/open-tile";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import { commGraphForeignEndAmong } from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 
 /**
  * A mutable directory with the surface the jump hook reads: `findById` answers
@@ -118,6 +120,11 @@ const AGENT_NAMES: ReadonlyMap<string, string> = new Map(
   AGENTS.map((node) => [node.id, node.name]),
 );
 
+const FOREIGN_END_OF = commGraphForeignEndAmong(
+  new Set(AGENTS.map((node) => node.id)),
+);
+const HELD = heldFeedOf({});
+
 // Stable, as the compiled graph tile hands them down: a fresh callback per
 // render would re-render the surface for a reason the app never has.
 function ignoreClose(): void {}
@@ -133,6 +140,8 @@ function JumpSurface() {
       agentNames={AGENT_NAMES}
       events={EVENTS}
       epicId="epic-1"
+      foreignEndOf={FOREIGN_END_OF}
+      held={HELD}
       initialHistoryCaughtUp
       canOpenAgentForEvent={jump.canOpenAgentForEvent}
       canJump={jump.canJump}

@@ -60,6 +60,8 @@ import type { CommGraphTileViewState } from "@/stores/epics/canvas/types";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type { TileFindAdapter } from "@/stores/tile-find";
+import { commGraphForeignEndAmong } from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 
 const EPIC_ID = "epic-office-bot-mascots";
 const HOST_ID = "host-1";
@@ -303,6 +305,10 @@ describe("CommGraphOfficeCanvas bot mascots", () => {
             asOfEvents={[]}
             agentIds={new Set(agents.map((entry) => entry.id))}
             events={[]}
+            foreignEndOf={commGraphForeignEndAmong(
+              new Set(agents.map((entry) => entry.id)),
+            )}
+            held={heldFeedOf({})}
             hosts={[]}
             initialHistoryCaughtUp
             playing={false}

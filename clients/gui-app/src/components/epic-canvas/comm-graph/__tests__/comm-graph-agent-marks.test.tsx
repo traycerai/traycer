@@ -47,7 +47,11 @@ import { MarkTask } from "@/components/task-bots/__tests__/mark-task";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphForeignEndAmong,
+  type CommGraphAgentNode,
+} from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 
 const EPIC_ID = "epic-graph-marks";
 
@@ -82,6 +86,7 @@ function localData(agentId: string): CommGraphLocalAgentNodeData {
     agentId,
     kind: "chat",
     name: "Agent",
+    isCardWorker: false,
     archived: false,
     hostStatus: "live",
     activityTier: null,
@@ -172,6 +177,8 @@ function renderPanel(subject: CommGraphAgentNode): HTMLElement {
       agent={subject}
       epicId={EPIC_ID}
       agentNames={new Map()}
+      foreignEndOf={commGraphForeignEndAmong(new Set())}
+      held={heldFeedOf({})}
       events={[]}
       initialHistoryCaughtUp
       canOpenAgentForEvent={none}

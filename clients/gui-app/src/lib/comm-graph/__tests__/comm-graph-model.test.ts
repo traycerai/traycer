@@ -394,6 +394,7 @@ describe("commGraphPeerTaskStubs", () => {
         }),
       ],
       LOCAL_AGENT_IDS,
+      commGraphForeignEndAmong(LOCAL_AGENT_IDS),
     );
 
     expect(stubs).toEqual([
@@ -421,6 +422,7 @@ describe("commGraphPeerTaskStubs", () => {
         }),
       ],
       LOCAL_AGENT_IDS,
+      commGraphForeignEndAmong(LOCAL_AGENT_IDS),
     );
 
     expect(stubs).toEqual([
@@ -440,6 +442,7 @@ describe("commGraphPeerTaskStubs", () => {
         }),
       ],
       LOCAL_AGENT_IDS,
+      commGraphForeignEndAmong(LOCAL_AGENT_IDS),
     );
 
     expect(stubs).toEqual([]);
@@ -460,6 +463,7 @@ describe("commGraphPeerTaskStubs", () => {
         }),
       ],
       LOCAL_AGENT_IDS,
+      commGraphForeignEndAmong(LOCAL_AGENT_IDS),
     );
 
     expect(stubs).toEqual([]);
@@ -483,6 +487,7 @@ describe("commGraphPeerTaskStubs", () => {
         }),
       ],
       LOCAL_AGENT_IDS,
+      commGraphForeignEndAmong(LOCAL_AGENT_IDS),
     );
 
     expect(stubs).toEqual([]);
@@ -510,6 +515,7 @@ describe("commGraphPeerTaskStubs", () => {
         }),
       ],
       LOCAL_AGENT_IDS,
+      commGraphForeignEndAmong(LOCAL_AGENT_IDS),
     );
 
     expect(stubs).toEqual([
@@ -530,7 +536,11 @@ describe("commGraphPeerTaskStubs", () => {
         peerEpicId: "epic-x",
       }),
     ];
-    const stubs = commGraphPeerTaskStubs(events, LOCAL_AGENT_IDS);
+    const stubs = commGraphPeerTaskStubs(
+      events,
+      LOCAL_AGENT_IDS,
+      commGraphForeignEndAmong(LOCAL_AGENT_IDS),
+    );
     const drawableIds = new Set([
       "agent:a",
       "agent:b",
@@ -541,6 +551,7 @@ describe("commGraphPeerTaskStubs", () => {
       events,
       LOCAL_AGENT_IDS,
       drawableIds,
+      commGraphForeignEndAmong(LOCAL_AGENT_IDS),
     );
 
     expect(edges).toHaveLength(1);
@@ -587,13 +598,18 @@ describe("cross-task stand-ins", () => {
 
   /** The edges over this task's agents and the stand-ins `events` call for. */
   function edgesWithStandIns(events: ReadonlyArray<CommGraphEvent>) {
-    const stubs = commGraphPeerTaskStubs(events, LOCAL);
+    const stubs = commGraphPeerTaskStubs(
+      events,
+      LOCAL,
+      commGraphForeignEndAmong(LOCAL),
+    );
     return {
       stubs,
       edges: aggregateCommGraphNodeEdges(
         events,
         LOCAL,
         new Set(["agent:a", "agent:b", ...stubs.map((stub) => stub.nodeId)]),
+        commGraphForeignEndAmong(LOCAL),
       ),
     };
   }
@@ -639,17 +655,24 @@ describe("cross-task stand-ins", () => {
           receiverAgentId: `agent:${receiverAgentId}`,
         },
       );
-      expect(commGraphPeerTaskStubs([row], LOCAL)).toEqual([]);
+      expect(
+        commGraphPeerTaskStubs([row], LOCAL, commGraphForeignEndAmong(LOCAL)),
+      ).toEqual([]);
     },
   );
 
   it("lays a stand-in out beside the agent its rows run to", () => {
-    const [{ nodeId }] = commGraphPeerTaskStubs([FROM_B], LOCAL);
+    const [{ nodeId }] = commGraphPeerTaskStubs(
+      [FROM_B],
+      LOCAL,
+      commGraphForeignEndAmong(LOCAL),
+    );
 
     const topology = commGraphTopology(
       [{ id: "a", parentId: null, createdAt: 1 }],
       [{ nodeId, peerEpicId: "B" }],
       [FROM_B],
+      commGraphForeignEndAmong(LOCAL),
     );
 
     expect(Array.from(topology.pairs.keys())).toEqual([
@@ -669,6 +692,65 @@ describe("cross-task stand-ins", () => {
     const { edges } = edgesWithStandIns([FROM_B, sameTask]);
 
     expect(edges.map((edge) => edge.events)).toEqual([[FROM_B]]);
+  });
+});
+
+describe("a row whose foreign end is told", () => {
+  const LOCAL = new Set(["a", "b"]);
+  /** Both ids exist here; the sender the row means is the other task's. */
+  const ROW = a2a({ id: 1, timestamp: 10, peerEpicId: "B" });
+  const toldSender = () => "sender" as const;
+  const STAND_IN = "peer:1:B:a";
+
+  it("has no stand-in while the local agent is not known", () => {
+    const row = a2a({
+      id: 1,
+      timestamp: 10,
+      senderAgentId: "x",
+      receiverAgentId: "not-known",
+      peerEpicId: "B",
+    });
+
+    expect(commGraphPeerTaskStubs([row], LOCAL, toldSender)).toEqual([]);
+  });
+
+  it("runs to the stand-in between two ids that both exist here", () => {
+    expect(commGraphPeerTaskStubs([ROW], LOCAL, toldSender)).toEqual([
+      { nodeId: STAND_IN, peerEpicId: "B" },
+    ]);
+    expect(commGraphEventNodes(ROW, toldSender)).toEqual({
+      senderAgentId: STAND_IN,
+      receiverAgentId: "agent:b",
+    });
+  });
+
+  it("draws its edge to the stand-in", () => {
+    const edges = aggregateCommGraphNodeEdges(
+      [ROW],
+      LOCAL,
+      new Set(["agent:a", "agent:b", STAND_IN]),
+      toldSender,
+    );
+
+    expect(edges.map((edge) => edge.id)).toEqual([
+      commGraphPairId("agent:b", STAND_IN),
+    ]);
+  });
+
+  it("lays the stand-in out beside the local agent", () => {
+    const topology = commGraphTopology(
+      [
+        { id: "a", parentId: null, createdAt: 1 },
+        { id: "b", parentId: null, createdAt: 2 },
+      ],
+      [{ nodeId: STAND_IN, peerEpicId: "B" }],
+      [ROW],
+      toldSender,
+    );
+
+    expect(Array.from(topology.pairs.keys())).toEqual([
+      commGraphPairId("agent:b", STAND_IN),
+    ]);
   });
 });
 
@@ -790,13 +872,15 @@ describe("commGraphTopology", () => {
     senderAgentId: "b",
     receiverAgentId: "c",
   });
-  const HELD = commGraphTopology(NODES, [], [AB, AC]);
+  const FOREIGN_END_OF = commGraphForeignEndAmong(new Set(["a", "b", "c"]));
+  const HELD = commGraphTopology(NODES, [], [AB, AC], FOREIGN_END_OF);
 
   it("names a pair's endpoints the same way whoever spoke first", () => {
     const topology = commGraphTopology(
       NODES,
       [],
       [a2a({ id: 1, timestamp: 10, senderAgentId: "b", receiverAgentId: "a" })],
+      FOREIGN_END_OF,
     );
 
     expect(Array.from(topology.pairs)).toEqual([
@@ -808,7 +892,12 @@ describe("commGraphTopology", () => {
   });
 
   it("covers the same nodes and pairs in another order", () => {
-    const swapped = commGraphTopology([OTHER, CHILD, ROOT], [], [AC, AB]);
+    const swapped = commGraphTopology(
+      [OTHER, CHILD, ROOT],
+      [],
+      [AC, AB],
+      FOREIGN_END_OF,
+    );
 
     expect(commGraphLayoutCovers(HELD, swapped)).toBe(true);
   });
@@ -820,6 +909,7 @@ describe("commGraphTopology", () => {
         [ROOT, { ...CHILD, parentId: null }, OTHER],
         [],
         [AB, AC],
+        FOREIGN_END_OF,
       ),
     ],
     [
@@ -828,33 +918,43 @@ describe("commGraphTopology", () => {
         [ROOT, { ...CHILD, createdAt: 4 }, OTHER],
         [],
         [AB, AC],
+        FOREIGN_END_OF,
       ),
     ],
-    ["a new pair", commGraphTopology(NODES, [], [AB, AC, BC])],
-    ["another pair in place of one", commGraphTopology(NODES, [], [AB, BC])],
+    ["a new pair", commGraphTopology(NODES, [], [AB, AC, BC], FOREIGN_END_OF)],
+    [
+      "another pair in place of one",
+      commGraphTopology(NODES, [], [AB, BC], FOREIGN_END_OF),
+    ],
   ])("does not cover %s", (_change, next) => {
     expect(commGraphLayoutCovers(HELD, next)).toBe(false);
   });
 
   it("does not cover a new node", () => {
-    const smaller = commGraphTopology([ROOT, CHILD], [], [AB]);
+    const smaller = commGraphTopology([ROOT, CHILD], [], [AB], FOREIGN_END_OF);
 
     expect(
-      commGraphLayoutCovers(smaller, commGraphTopology(NODES, [], [AB])),
+      commGraphLayoutCovers(
+        smaller,
+        commGraphTopology(NODES, [], [AB], FOREIGN_END_OF),
+      ),
     ).toBe(false);
   });
 
   it("covers a pair gone", () => {
     expect(
-      commGraphLayoutCovers(HELD, commGraphTopology(NODES, [], [AB])),
+      commGraphLayoutCovers(
+        HELD,
+        commGraphTopology(NODES, [], [AB], FOREIGN_END_OF),
+      ),
     ).toBe(true);
   });
 
   it("covers a node gone", () => {
     // `OTHER` is in no pair here, so the pairs are alike and only the nodes
     // differ.
-    const withOther = commGraphTopology(NODES, [], [AB]);
-    const without = commGraphTopology([ROOT, CHILD], [], [AB]);
+    const withOther = commGraphTopology(NODES, [], [AB], FOREIGN_END_OF);
+    const without = commGraphTopology([ROOT, CHILD], [], [AB], FOREIGN_END_OF);
 
     expect(commGraphLayoutCovers(withOther, without)).toBe(true);
   });
@@ -927,7 +1027,9 @@ describe("an agent's id spelled like a stand-in's node id", () => {
 
   it("keeps the local agent's node apart from the stand-in", () => {
     expect(commGraphAgentNodeId(LOOKALIKE)).toBe("agent:peer:1:B:x");
-    expect(commGraphPeerTaskStubs(ROWS, LOCAL)).toEqual(STAND_INS);
+    expect(
+      commGraphPeerTaskStubs(ROWS, LOCAL, commGraphForeignEndAmong(LOCAL)),
+    ).toEqual(STAND_INS);
   });
 
   it("gives the graph an edge for each, with its own row", () => {
@@ -935,6 +1037,7 @@ describe("an agent's id spelled like a stand-in's node id", () => {
       ROWS,
       LOCAL,
       new Set(["agent:a", "agent:peer:1:B:x", "peer:1:B:x"]),
+      commGraphForeignEndAmong(LOCAL),
     );
 
     expect(
@@ -961,6 +1064,7 @@ describe("an agent's id spelled like a stand-in's node id", () => {
       ],
       STAND_INS,
       ROWS,
+      commGraphForeignEndAmong(LOCAL),
     );
 
     expect(topology.nodes).toEqual([
@@ -999,6 +1103,7 @@ describe("an agent's id spelled like a stand-in's node id", () => {
         [row],
         LOCAL,
         new Set(["agent:a", "agent:peer:1:B:x"]),
+        commGraphForeignEndAmong(LOCAL),
       ).map((edge) => edge.id),
     ).toEqual([commGraphPairId("agent:a", "agent:peer:1:B:x")]);
     expect(

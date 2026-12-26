@@ -74,9 +74,11 @@ import {
 } from "@/components/epic-canvas/comm-graph/comm-graph-agent-node";
 import type { CommGraphFlowEdge } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
 import {
+  commGraphForeignEndAmong,
   commGraphPeerTaskStubs,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { DEFAULT_COMM_GRAPH_VIEW } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
@@ -140,6 +142,7 @@ const SAME_TASK_EVENT = event({
 const STAND_IN_ID = commGraphPeerTaskStubs(
   [CROSS_TASK_EVENT],
   new Set([AGENT.id]),
+  commGraphForeignEndAmong(new Set([AGENT.id])),
 )[0].nodeId;
 
 /** The canvas over `AGENT` alone, with `events` as its whole feed. */
@@ -162,6 +165,10 @@ function renderCanvasOf(
           agents={agents}
           agentIds={new Set(agents.map((agent) => agent.id))}
           events={events}
+          foreignEndOf={commGraphForeignEndAmong(
+            new Set(agents.map((agent) => agent.id)),
+          )}
+          held={heldFeedOf({})}
           placedEvents={events}
           asOfEvents={events}
           hosts={[]}
