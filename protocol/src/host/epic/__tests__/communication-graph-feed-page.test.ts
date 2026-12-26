@@ -5,7 +5,7 @@ import {
   hostCommunicationGraphFeedPageResponseSchemaV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 
-/** A position in a page's order: when a row was sent. */
+/** A position in a page's order: a row's stored time and id. */
 const position = {
   capturedAt: 123,
   eventId: "018f2e34-1234-7abc-8def-0123456789a4",

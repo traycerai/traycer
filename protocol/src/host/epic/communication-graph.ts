@@ -504,7 +504,10 @@ export const hostCommunicationGraphCloudFeedEventSchema = lazySchema(() =>
     /** The cloud's ingestion-order position for this row; half of its cursor. */
     ingestVersion: z.number().int().nonnegative(),
     kind: epicCommunicationGraphEventKindSchema,
-    /** Origin host wall clock at capture, epoch millis. */
+    /**
+     * The feed's stored time, epoch millis: the time the origin host gave, or
+     * the time the row reached the feed when that is earlier.
+     */
     capturedAt: z.number().int(),
     senderAgentId: z.string().nullable(),
     receiverAgentId: z.string().nullable(),
@@ -802,8 +805,8 @@ const hostCommunicationGraphArrivalCursorSchemaV10 = lazySchema(() =>
 );
 
 /**
- * A position in a feed page's order: when an event was sent. An arrival cursor
- * has no `capturedAt`, so neither is ever read as the other.
+ * A position in a feed page's order: a stored time and an event id. An arrival
+ * cursor has no `capturedAt`, so neither is ever read as the other.
  */
 const hostCommunicationGraphFeedPagePositionSchemaV10 = lazySchema(() =>
   z.object({
@@ -880,11 +883,21 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *
  * ## Two orders
  *
- * A page goes by when a row was sent, `(capturedAt, eventId)`. The live feed
- * goes by when it arrived, `(ingestVersion, eventId)`. A computer that was
- * offline uploads old rows late, so a new arrival can belong anywhere in a
- * page's order. `capturedAt` is the clock of the computer that sent the row.
- * Ids are compared as strings.
+ * A page goes by the time the feed stores for a row, `(capturedAt, eventId)`.
+ * The live feed goes by when it arrived, `(ingestVersion, eventId)`. A computer
+ * that was offline uploads old rows late, so a new arrival can belong anywhere
+ * in a page's order. Ids are compared as strings.
+ *
+ * The stored time is the one the sending computer gave, or the time the row
+ * reached the feed when that is earlier. "Reached" is by the feed's own clock:
+ * the newest server time any upload of the feed ran at. A computer whose clock
+ * is behind has its rows where its clock says. One whose clock is ahead has
+ * them at the feed's clock, where many can share one millisecond. Rows stored
+ * before there was this bound keep the time their computer gave.
+ *
+ * Build a row's position from the `capturedAt` a page or the live feed gave
+ * for it, never from a time a computer claimed. The two can differ, and a read
+ * at the claimed time can miss the row.
  *
  * ## Paging
  *
@@ -897,9 +910,9 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *   highest event id there is, `00000000-0000-7000-8000-000000000000` or
  *   `ffffffff-ffff-7fff-bfff-ffffffffffff`. A stored row can have either, so
  *   `includeCursor` matters:
- *   - sent at T or later: `after` the lowest, `includeCursor: true`;
- *   - sent before T: `before` the lowest, `includeCursor: false`;
- *   - sent at T or before: `before` the highest, `includeCursor: true`.
+ *   - from T on: `after` the lowest, `includeCursor: true`;
+ *   - before T: `before` the lowest, `includeCursor: false`;
+ *   - up to and including T: `before` the highest, `includeCursor: true`.
  * - Go by `next`, never by the number of rows. It is the position the page
  *   covered up to, counting the rows it served and those it withheld. Send it
  *   back with `includeCursor: false` to continue the same way. Null alone
@@ -929,9 +942,9 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *   rows, bytes or chats leaves it out. Only two things do: a `kind` this
  *   version cannot represent, and being hidden from the caller while the page
  *   is read.
- * - To find the nearest row from a position, such as the first one sent at T
- *   or later, ask with `maxRows: 1` and follow `next` through empty pages
- *   until a page has a row or `next` is null.
+ * - To find the nearest row from a position, such as the first one from T
+ *   on, ask with `maxRows: 1` and follow `next` through empty pages until a
+ *   page has a row or `next` is null.
  * - To read one row by its position, ask with its `capturedAt` and `eventId`
  *   as the cursor, `includeCursor: true` and `maxRows: 1`. That row is the
  *   first one judged, so one read answers. A page with that `eventId` is the
@@ -1087,7 +1100,7 @@ export const hostCommunicationGraphFeedPageResponseSchemaV10 = lazySchema(() =>
     /** The task's id as the cloud spells it, on every page: the `taskId` of
      * this task's own entries in `chats`. */
     taskId: z.string().min(1),
-    /** Oldest sent first in both directions; at most the request's `maxRows`. */
+    /** Oldest first in both directions; at most the request's `maxRows`. */
     events: z.array(hostCommunicationGraphFeedPageEventSchemaV10).max(1_000),
     /** Where the read continues in the asked direction. Null once the oldest
      * (`before`) or the newest row (`after`) was reached. */
