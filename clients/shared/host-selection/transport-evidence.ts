@@ -24,6 +24,7 @@
  * could pass. Callers state the outcome they observed, from the error the
  * attempt itself produced.
  */
+import type { RemoteSessionEvidence } from "@traycer/protocol/host-transport/remote/session";
 import type {
   HostSignIn,
   LiveSessionAnnouncement,
@@ -223,12 +224,6 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
    * caller may turn into a liveness test.
    */
   private readonly liveSessions = new Map<string, LiveSessionAnnouncement>();
-  // The local ACK precedes the ready announcement. Only that same connection
-  // can take its state, even if the leg dies while subscriptions reopen.
-  private readonly openingSignIns = new Map<
-    string,
-    { sessionId: string; hostSignIn: HostSignIn }
-  >();
   /**
    * Hears a remote-relay dial attempt settle. A failure here is the same
    * report the session makes beside its dial-failure line (refusal,
@@ -341,17 +336,76 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     transportKind: SelectionTransportKind,
     hostInstanceId: string | null | undefined,
   ): void {
-    const opening = this.openingSignIns.get(hostId);
-    const session: LiveSessionAnnouncement = {
+    this.acceptSession({
       hostId,
       sessionId,
       transportKind,
       ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+    });
+  }
+
+  /**
+   * One reporter per local mux. The host can answer before subscriptions
+   * reopen, when the relay has no live session yet. Hold that answer on
+   * this opening only, and discard it even if the socket never gets ready.
+   */
+  localSessionEvidence(
+    isCurrent: () => boolean,
+  ): RemoteSessionEvidence<"local-ws"> & {
+    reportHostSignIn(
+      hostId: string,
+      sessionId: string,
+      hostSignIn: HostSignIn,
+    ): void;
+    endOpening(): void;
+  } {
+    let opening:
+      | { hostId: string; sessionId: string; hostSignIn: HostSignIn }
+      | undefined;
+    return {
+      reportHostSignIn: (hostId, sessionId, hostSignIn) => {
+        if (!isCurrent()) return;
+        if (this.liveSessions.has(sessionId))
+          this.reportHostSignIn(hostId, sessionId, hostSignIn);
+        else opening = { hostId, sessionId, hostSignIn };
+      },
+      endOpening: () => {
+        opening = undefined;
+      },
+      sessionEstablished: (
+        hostId,
+        sessionId,
+        transportKind,
+        hostInstanceId,
+      ) => {
+        const pending = opening;
+        opening = undefined;
+        this.acceptSession({
+          hostId,
+          sessionId,
+          transportKind,
+          ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+          ...(pending?.hostId === hostId &&
+          pending.sessionId === sessionId &&
+          isCurrent()
+            ? { hostSignIn: pending.hostSignIn }
+            : {}),
+        });
+      },
+      sessionLost: (...args) => this.sessionLost(...args),
+      reportDialSuccess: (...args) => this.reportDialSuccess(...args),
+      reportDialRefusal: (...args) => this.reportDialRefusal(...args),
+      reportDialHostAbsent: (...args) => this.reportDialHostAbsent(...args),
+      reportHostAbsenceEnded: (...args) => this.reportHostAbsenceEnded(...args),
+      reportDialIndeterminate: (...args) =>
+        this.reportDialIndeterminate(...args),
+      reportRestartIntent: (...args) => this.reportRestartIntent(...args),
+      reportFinalStop: (...args) => this.reportFinalStop(...args),
     };
-    if (transportKind === "local-ws" && opening?.sessionId === sessionId) {
-      session.hostSignIn = opening.hostSignIn;
-      this.openingSignIns.delete(hostId);
-    }
+  }
+
+  private acceptSession(session: LiveSessionAnnouncement): void {
+    const { hostId, sessionId } = session;
     this.liveSessions.set(sessionId, session);
     // Newest established wins outright: a host that opens a second session
     // while the first is still up is a host whose CURRENT session is the new
@@ -383,11 +437,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     hostSignIn: HostSignIn,
   ): void {
     const session = this.liveSessions.get(sessionId);
-    if (session === undefined) {
-      this.openingSignIns.set(hostId, { sessionId, hostSignIn });
-      return;
-    }
-    if (session.hostId !== hostId || session.transportKind !== "local-ws")
+    if (session?.hostId !== hostId || session.transportKind !== "local-ws")
       return;
     if (this.target)
       this.target.reportHostSignIn(hostId, sessionId, hostSignIn);

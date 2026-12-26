@@ -686,6 +686,10 @@ export function buildHostStreamClient(
               bearerAtAcquire.identity.userId === params.userId;
             const live = (): boolean =>
               sameAccount() && identityCurrent() && sameGeneration();
+            let currentOpening: (() => boolean) | null = null;
+            const evidence = transportEvidenceRelay.localSessionEvidence(
+              () => currentOpening?.() === true,
+            );
             const admission = new LocalStreamAdmission({
               hostId,
               userId: params.userId,
@@ -724,7 +728,21 @@ export function buildHostStreamClient(
                   : null;
               },
               auth: admission.auth,
-              prepareOpen: admission.prepareOpen.bind(admission),
+              prepareOpen: async (...args) => {
+                const open = await admission.prepareOpen(...args);
+                if (!open) return null;
+                currentOpening = open.mayContinue;
+                return {
+                  ...open,
+                  onEnded: () => {
+                    if (currentOpening === open.mayContinue) {
+                      currentOpening = null;
+                      evidence.endOpening();
+                    }
+                    open.onEnded();
+                  },
+                };
+              },
               onLegacyRequired,
               onHostCredentialState: (
                 state,
@@ -740,8 +758,8 @@ export function buildHostStreamClient(
                   signInState ?? state,
                   canProvision,
                 );
-                if (signedIn !== null && live())
-                  transportEvidenceRelay.reportHostSignIn(hostId, sessionId, {
+                if (signedIn !== null)
+                  evidence.reportHostSignIn(hostId, sessionId, {
                     userId: params.userId,
                     signedIn,
                   });
@@ -755,13 +773,15 @@ export function buildHostStreamClient(
               streamRegistry: hostStreamRpcRegistry,
               webSocketFactory: browserStreamWebSocketFactory,
               requestId: uuidv4,
-              evidence: transportEvidenceRelay,
+              evidence,
               clientIdentity: getGuiClientIdentity(),
               livenessProbe: null,
               ...dialTraceFor(hostId, "host-stream"),
             });
             session.onClosed(() => {
               closed = true;
+              currentOpening = null;
+              evidence.endOpening();
               provisioner.close();
             });
             return session;

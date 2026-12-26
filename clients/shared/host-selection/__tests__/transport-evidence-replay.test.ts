@@ -281,15 +281,69 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     fixture.dispose();
   });
 
+  it("does not mix two accounts opening the same computer before either is ready", async () => {
+    const fixture = buildFixture(true);
+    const { relay } = fixture;
+    const first = relay.localSessionEvidence(() => true);
+    const second = relay.localSessionEvidence(() => true);
+    const loss = { userId: "acct-1", signedIn: false };
+    const active = { userId: "acct-2", signedIn: true };
+    first.reportHostSignIn(HOST_ID, "a", loss);
+    second.reportHostSignIn(HOST_ID, "b", active);
+    first.sessionEstablished(HOST_ID, "a", "local-ws", "run-a");
+    second.sessionEstablished(HOST_ID, "b", "local-ws", "run-b");
+    relay.sessionEstablished("pool", "cloud", "pool-direct", null);
+    const { kernel, client } = fixture.newKernel();
+    relay.bind(kernel);
+    const attach = vi.spyOn(client, "attach");
+    await kernel.start();
+    expect(attach.mock.calls[0][1]).toEqual([
+      expect.objectContaining({ sessionId: "a", hostSignIn: loss }),
+      expect.objectContaining({ sessionId: "b", hostSignIn: active }),
+      expect.objectContaining({ sessionId: "cloud" }),
+    ]);
+    expect(fixture.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    fixture.dispose();
+  });
+
+  it.each(["socket", "account"])(
+    "drops a pre-ready sign-in when the %s goes away",
+    async (cause) => {
+      const fixture = buildFixture(true);
+      const { relay } = fixture;
+      let current = true;
+      const local = relay.localSessionEvidence(() => current);
+      local.reportHostSignIn(HOST_ID, "opening", {
+        userId: "acct-1",
+        signedIn: false,
+      });
+      if (cause === "socket") local.endOpening();
+      else current = false;
+      local.sessionEstablished(HOST_ID, "opening", "local-ws", "run");
+      relay.sessionEstablished("pool", "cloud", "pool-direct", null);
+      const { kernel, client } = fixture.newKernel();
+      relay.bind(kernel);
+      const attach = vi.spyOn(client, "attach");
+      await kernel.start();
+      expect(attach.mock.calls[0][1][0]).not.toHaveProperty("hostSignIn");
+      expect(fixture.engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: HOST_ID,
+      });
+      fixture.dispose();
+    },
+  );
+
   it("includes a local host's latest sign-in only with the live session that reported it", async () => {
     const fixture = buildFixture(false);
     const { relay } = fixture;
     const hostSignIn = { userId: "acct-1", signedIn: false };
-    relay.reportHostSignIn(HOST_ID, "gone", hostSignIn);
-    relay.sessionEstablished(HOST_ID, "gone", "local-ws", null);
+    const local = relay.localSessionEvidence(() => true);
+    local.reportHostSignIn(HOST_ID, "gone", hostSignIn);
+    local.sessionEstablished(HOST_ID, "gone", "local-ws", null);
     relay.sessionLost(HOST_ID, "gone", "local-ws");
-    relay.reportHostSignIn(HOST_ID, "live", hostSignIn);
-    relay.sessionEstablished(HOST_ID, "live", "local-ws", null);
+    local.reportHostSignIn(HOST_ID, "live", hostSignIn);
+    local.sessionEstablished(HOST_ID, "live", "local-ws", null);
     const first = fixture.newKernel();
     const release = relay.bind(first.kernel);
     const attach = vi.spyOn(first.client, "attach");
@@ -391,8 +445,9 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
       const release = relay.bind(first.kernel);
       await first.kernel.start();
       relay.sessionEstablished("pool", "pool", "pool-direct", null);
-      relay.reportHostSignIn(HOST_ID, "local", { userId: "acct-1", signedIn });
-      relay.sessionEstablished(HOST_ID, "local", "local-ws", null);
+      const local = relay.localSessionEvidence(() => true);
+      local.reportHostSignIn(HOST_ID, "local", { userId: "acct-1", signedIn });
+      local.sessionEstablished(HOST_ID, "local", "local-ws", null);
       const peer = engine.attach("other", {
         attachSeq: engine.allocateAttachSeq("other"),
         callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
