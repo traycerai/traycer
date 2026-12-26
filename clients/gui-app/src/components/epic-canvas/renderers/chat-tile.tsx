@@ -868,10 +868,7 @@ import {
 } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
-import {
-  statedChatTitleKind,
-  type ChatTitleKind,
-} from "@/lib/bots-in-tasks/chat-title-kind";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { ThreadStartTileScope } from "@/components/courier/thread-start-tile-scope";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -5260,16 +5257,16 @@ function selectTranscriptFields(session: ChatSessionState) {
  * its bot; any other chat keeps the session record's parent, which for a
  * worker is the chat that started it. A chat whose record states no parent (a
  * bot, a published copy) forks with none, whatever its owner's row says.
- * In the assistant task a worker is not forked at all.
+ * In the assistant task no chat is forked at all.
  */
 function chatForkParent(input: {
   readonly projected: ChatProjection | null;
   readonly cloudRow: CloudChatSummaryV13 | null;
   readonly sessionSaysThread: boolean;
   readonly sessionParentId: string | null;
-  readonly assistantTaskWorker: boolean;
+  readonly assistantTask: boolean;
 }): ChatForkParent {
-  if (input.assistantTaskWorker) return { kind: "none" };
+  if (input.assistantTask) return { kind: "none" };
   if (input.sessionParentId === null) return { kind: "known", parentId: null };
   const facts = input.projected ?? input.cloudRow;
   if (facts === null && input.sessionSaysThread) {
@@ -5570,9 +5567,9 @@ function useChatTileSessionViewModel(
     taskId: currentEpicId,
     enabled: projectedRecord === null,
   });
-  const sessionRoleKind = useStore(
+  const sessionSaysThread = useStore(
     handle.store,
-    (s) => effectiveChatRole(s).kind,
+    (s) => effectiveChatRole(s).kind === "thread",
   );
   // A chat whose STATED kind is agent takes no person's message, from anyone
   // and switches in place when the record is labelled. A chat of
@@ -7067,29 +7064,21 @@ function useChatTileSessionViewModel(
     [chatHostId, currentEpicId, forkCloudChats.data, forkOwnerUserId, node.id],
   );
   const assistantTask = useIsAssistantTask(currentEpicId);
-  // A row the task does not hold yet has its stated kind in the cloud list, and
-  // with neither the chat's own host says it.
-  const forkKind =
-    projectedRecord === null && forkCloudRow !== null
-      ? statedChatTitleKind(forkCloudRow)
-      : chatKind;
-  const assistantTaskWorker =
-    assistantTask && (forkKind === "agent" || sessionRoleKind === "agent");
   const forkParent = useMemo(
     () =>
       chatForkParent({
         projected: projectedRecord,
         cloudRow: forkCloudRow,
-        sessionSaysThread: sessionRoleKind === "thread",
+        sessionSaysThread,
         sessionParentId,
-        assistantTaskWorker,
+        assistantTask,
       }),
     [
-      assistantTaskWorker,
+      assistantTask,
       forkCloudRow,
       projectedRecord,
       sessionParentId,
-      sessionRoleKind,
+      sessionSaysThread,
     ],
   );
   const {
@@ -8404,7 +8393,7 @@ function useChatTileSessionViewModel(
     pendingInterview?.assistantMessageId ?? null;
   const forkFromPendingInterview = useMemo(
     () =>
-      assistantTaskWorker || forkPendingInterviewAssistantMessageId === null
+      assistantTask || forkPendingInterviewAssistantMessageId === null
         ? null
         : (mode: ChatForkMode) =>
             forkAtAssistantMessage(
@@ -8414,7 +8403,7 @@ function useChatTileSessionViewModel(
               FORK_ON_SOURCE_HOST,
             ),
     [
-      assistantTaskWorker,
+      assistantTask,
       forkPendingInterviewAssistantMessageId,
       forkAtAssistantMessage,
       pendingInterview?.blockId,
@@ -8674,7 +8663,7 @@ function useChatTileSessionViewModel(
       currentEpicId,
       onSubmitMessage: submitMessage,
       supplyFiles: supplyComposerFiles,
-      onSideChat: startSideChatFromComposer,
+      onSideChat: assistantTask ? null : startSideChatFromComposer,
       onClone: cloneChat,
       onSettingsChange: onComposerSettingsChange,
       keptPicks: composerKeptPicks,
@@ -8702,6 +8691,7 @@ function useChatTileSessionViewModel(
       currentEpicId,
       submitMessage,
       supplyComposerFiles,
+      assistantTask,
       startSideChatFromComposer,
       cloneChat,
       onComposerSettingsChange,

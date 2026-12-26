@@ -500,10 +500,13 @@ export interface ChatLowerComposerState {
     input: ChatComposerSubmitInput,
   ) => boolean | Promise<boolean>;
   readonly supplyFiles: ComposerFilesSupply;
-  /** `/btw` / `/side`: ask aside (`startSideChat`); see the composer's `onSideChat`. */
-  readonly onSideChat: (
-    input: ChatComposerSideChatInput,
-  ) => boolean | Promise<boolean>;
+  /**
+   * `/btw` / `/side`: ask aside (`startSideChat`); see the composer's
+   * `onSideChat`. `null` in the assistant task, which holds one chat.
+   */
+  readonly onSideChat:
+    | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
+    | null;
   readonly onClone: () => void;
   readonly onSettingsChange: ChatComposerProps["onSettingsChange"];
   readonly keptPicks?: ChatComposerProps["keptPicks"];
