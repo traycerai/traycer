@@ -1,5 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -121,21 +127,27 @@ describe("the panel's list while a search is on its way", () => {
     expect(within(again).getByText("Loading…")).toBeTruthy();
   });
 
-  it("keeps the rows of the search before, their list and the focus in it until the answer, then starts a new list", async () => {
+  it("keeps the rows of the search before in their list, inert, until the answer, then starts a new list", async () => {
     const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
     shell.placesPageSize = 3;
     const { panel } = await openPanelWithNothingOnTop(shell);
-    const box = await within(panel).findByRole("checkbox", { name: "Roadmap" });
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
     const before = paneOf(panel);
+    expect(before.hasAttribute("inert")).toBe(false);
     const answer = shell.hold("places");
-    box.focus();
 
     await sendSearch(shell, panel, "review");
 
-    expect(document.activeElement).toBe(box);
     expect(rowsIn(panel)).toEqual(["[ ] Roadmap", "[ ] Release bot"]);
-    expect(within(panel).queryByText("Loading…")).toBeNull();
+    // The one "Loading…" is said to a screen reader and not shown.
+    expect(
+      within(panel).getByText("Loading…").matches('[role="status"].sr-only'),
+    ).toBe(true);
+    // The same element, so it stays scrolled where it was.
     expect(paneOf(panel)).toBe(before);
+    // Neither jsdom nor a role query acts on `inert`, so the attribute is all
+    // that shows here. `skill-review-keyboard.spec.ts` shows what it does.
+    expect(before.hasAttribute("inert")).toBe(true);
     fireEvent.scroll(before);
     expect(searchesSent(shell)).toEqual([
       ["", null],
@@ -147,7 +159,58 @@ describe("the panel's list while a search is on its way", () => {
       expect(rowsIn(panel)).toEqual(["[ ] Review bot"]);
     });
     // A new element starts at its top, however far the one before was scrolled.
-    expect(paneOf(panel)).not.toBe(before);
+    const after = paneOf(panel);
+    expect(after).not.toBe(before);
+    expect(after.hasAttribute("inert")).toBe(false);
+    expect(within(panel).queryByText("Loading…")).toBeNull();
+  });
+
+  it("holds the rows from the first letter, and lets them go when the words are back before a search goes out", async () => {
+    const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
+    const { panel } = await openPanelWithNothingOnTop(shell);
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+    const pane = paneOf(panel);
+    const search = within(panel).getByRole("searchbox");
+
+    fireEvent.change(search, { target: { value: "r" } });
+
+    expect(pane.hasAttribute("inert")).toBe(true);
+    expect(searchesSent(shell)).toEqual([["", null]]);
+
+    fireEvent.change(search, { target: { value: "" } });
+
+    expect(pane.hasAttribute("inert")).toBe(false);
+    await vi.advanceTimersByTimeAsync(TYPING_PAUSE_MS);
+    expect(searchesSent(shell)).toEqual([["", null]]);
+  });
+
+  it("keeps the rows of an earlier search inert when it is answered while more is typed", async () => {
+    const shell = shellWithSkill(teamSkill({ skillId: "notes" }));
+    const { panel } = await openPanelWithNothingOnTop(shell);
+    await within(panel).findByRole("checkbox", { name: "Roadmap" });
+    const answer = shell.hold("places");
+    await sendSearch(shell, panel, "rev");
+
+    // From here the typing pause runs out only when the test says so.
+    vi.setTimerTickMode("manual");
+    fireEvent.change(within(panel).getByRole("searchbox"), {
+      target: { value: "review" },
+    });
+    await act(async () => {
+      answer();
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    expect(rowsIn(panel)).toEqual(["[ ] Review bot"]);
+    expect(searchesSent(shell)).toHaveLength(2);
+    expect(paneOf(panel).hasAttribute("inert")).toBe(true);
+
+    vi.setTimerTickMode("interval");
+    await vi.advanceTimersByTimeAsync(TYPING_PAUSE_MS);
+    await waitFor(() => {
+      expect(paneOf(panel).hasAttribute("inert")).toBe(false);
+    });
+    expect(searchesSent(shell).at(-1)).toEqual(["review", null]);
   });
 
   it("keeps the rows on top, with the others, until a typed search is answered", async () => {
