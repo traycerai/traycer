@@ -96,20 +96,36 @@ it.each([
   },
 );
 
-it("after a send, keeps what is typed over a draft from another device under its id", async () => {
-  const { main, ledger, renderer } = await sentChat();
-  const second = await openRenderer(main, ledger, "w2");
-  await renderer.mirror.applyIncomingDraftDocument(FROM_PHONE);
-  await main.flush();
+it.each([
+  { seen: true, expected: editedContent },
+  { seen: false, expected: typed("listed only in W2") },
+])(
+  "keeps the phone draft id after a send and replaces only text the writer saw (seen $seen)",
+  async ({ seen, expected }) => {
+    const { main, ledger, renderer } = await sentChat();
+    const second = await openRenderer(main, ledger, "w2");
+    await renderer.mirror.applyIncomingDraftDocument(FROM_PHONE);
+    await main.flush();
 
-  type(second, address, editedContent);
-  await main.flush();
-  await typeInAnotherChat(main, renderer);
+    if (seen) {
+      await second.mirror.applyIncomingDraftDocument(FROM_PHONE);
+      await main.flush();
+      expect(boxOf(second)).toEqual({
+        draftId: "from-phone",
+        content: PHONE_TEXT,
+      });
+    } else {
+      expect(boxOf(second).draftId).toBeNull();
+    }
+    type(second, address, editedContent);
+    await main.flush();
+    await typeInAnotherChat(main, renderer);
 
-  const edited = { draftId: "from-phone", content: editedContent };
-  expect(boxOf(second)).toEqual(edited);
-  expect(boxOf(renderer)).toEqual(edited);
-});
+    const edited = { draftId: "from-phone", content: expected };
+    expect(boxOf(second)).toEqual(edited);
+    expect(boxOf(renderer)).toEqual(edited);
+  },
+);
 
 it.each(["the window that shows it", "a window that has not heard of it"])(
   "keeps text typed after a send when another device's draft reaches %s",
@@ -137,10 +153,16 @@ it("keeps sent text out of the box when a window saves it late under the id it w
   const { main, ledger, renderer } = await sentChat();
   const release = parkComposerProjection(main, "w2");
   const second = await openRenderer(main, ledger, "w2");
-  type(second, address, editedContent);
+  second.composer.useComposerDraftStore
+    .getState()
+    .setSnapshot(address, editedContent, null);
+  const provisionalId = boxOf(second).draftId;
+  expect(provisionalId).not.toBeNull();
+  second.composer.recordComposerAuthoredEdit(address);
   await main.flush();
   expect(boxOf(renderer).content).toEqual(editedContent);
-  expect(boxOf(renderer).draftId).not.toBe(boxOf(second).draftId);
+  expect(boxOf(renderer).draftId).not.toBe(provisionalId);
+  expect(boxOf(second).draftId).toBe(boxOf(renderer).draftId);
 
   await send(main, renderer);
   second.composer.useComposerDraftStore

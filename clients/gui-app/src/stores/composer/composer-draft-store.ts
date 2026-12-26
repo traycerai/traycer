@@ -1,3 +1,4 @@
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { draftsDeleteCheckedRequestSchema } from "@traycer/protocol/host/drafts/schemas";
 import { isMobileApp } from "@/lib/mobile-app";
 import {
@@ -45,6 +46,7 @@ import {
   desktopDraftDeliverySchema,
   parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
+  type PendingComposerSave,
   type ChatDraftRestoreClaim,
   type DraftRestoreExpectation,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -57,6 +59,7 @@ import {
   routedRecordStorage,
 } from "@/lib/persist/routed-persist";
 import {
+  pendingDesktopComposerSaves,
   desktopLandingDraftAdmission,
   desktopAllowedDraftIds,
   desktopLandingSends,
@@ -126,6 +129,10 @@ import {
   stripBase64ImageNodesWithSelection,
 } from "@/lib/composer/strip-base64-image-nodes";
 import {
+  hasPendingBase64Images,
+  preservePendingBase64Images,
+} from "@/lib/composer/preserve-pending-base64-images";
+import {
   type CanvasAnnotationsByDraft,
   canvasDraftKey,
   desktopCanvasAnnotationImageHashes,
@@ -166,11 +173,16 @@ export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 const EDIT_BASE = Symbol("composerEditBase");
 // What the box had when this window began to type. That can be text of another
 // window, newer than the base. A save of exactly it is in the box already.
+const TYPED_ON = Symbol("composerBefore");
 const EDIT_START = Symbol("composerEditStart");
+// A sibling can receive the save first. It needs the writer's starting
+// text to join that echo, but its own next edit starts on the visible box.
+const PROJECTED_START = Symbol("projectedComposerEditStart");
 
 const editFrom = (content: JsonContent | undefined) => ({
   [EDIT_BASE]: content,
   [EDIT_START]: content,
+  [PROJECTED_START]: undefined,
 });
 
 // Every keystroke in an unsaved edit has the same immutable base. Strip
@@ -187,7 +199,9 @@ function savedEditBase(content: JsonContent): JsonContent {
 
 export interface DraftState {
   readonly [EDIT_BASE]?: JsonContent | undefined;
+  readonly [TYPED_ON]?: JsonContent | undefined;
   readonly [EDIT_START]?: JsonContent | undefined;
+  readonly [PROJECTED_START]?: JsonContent | undefined;
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
   readonly draftEditId?: string | undefined;
   readonly returnedDraftDeliveries?:
@@ -1333,6 +1347,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
+        keepDesktopPendingImagesAcrossDeletedSlots(drafts, currentState.drafts);
         keepPendingPastes(drafts, currentState.drafts, scopedState);
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(scopedState);
@@ -1495,21 +1510,65 @@ export function composerDraftTakeSource(address: ChatDraftAddress) {
 }
 
 export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
+  recordComposerTransaction(address, () => undefined);
+}
+
+// React can have received a projection before the editor draws it. Use
+// the editor transaction's document even on the next key before paint.
+export function recordComposerTransaction(
+  address: ChatDraftAddress,
+  readBefore: () => JsonContent | undefined,
+): void {
+  if (!desktopLandingSends()) return;
   const key = chatDraftKey(address);
   const draft = readComposerDraftSnapshot(address);
   const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
-  const draftEditId = authoredDesktopDraft(
+  const before = readBefore() ?? draft[TYPED_ON];
+  const authored = authoredDesktopDraft(
     { kind: "chat-composer", key },
     draft.draftId,
     row,
+    before && savedEditBase(before),
   );
-  if (draftEditId !== null)
-    useComposerDraftStore.setState((state) => ({
-      drafts: {
-        ...state.drafts,
-        [key]: { ...draft, draftEditId },
-      },
-    }));
+  if (!authored) return;
+  const parsedJoined =
+    authored.joined &&
+    parsePersistedComposerDrafts({
+      [key]: parseMirroredDraftRow(authored.joined),
+    })[key];
+  const joined =
+    parsedJoined && withPreservedPendingBase64Images(parsedJoined, draft);
+  const next = {
+    ...draft,
+    ...(joined && {
+      ...editFrom(undefined),
+      ...joined,
+      generation: draft.generation,
+      syncedGeneration: draft.syncedGeneration,
+      browserAnnotations: draft.browserAnnotations,
+      resetEpoch:
+        draft.resetEpoch +
+        Number(!jsonValuesEqual(draft.content, joined.content)),
+      revision: draft.revision + 1,
+    }),
+    draftEditId: authored.draftEditId,
+    [TYPED_ON]: undefined,
+    ...(isJsonContent(authored.saving, 0) && {
+      [EDIT_START]: authored.saving,
+      [PROJECTED_START]: undefined,
+    }),
+  };
+  useComposerDraftStore.setState((state) => ({
+    drafts: { ...state.drafts, [key]: next },
+  }));
+  // After Send, main can admit the edit under the successor's id. The
+  // original notification scheduled a save for the provisional id.
+  if (
+    next.draftId &&
+    next.draftId !== draft.draftId &&
+    next.generation > next.syncedGeneration
+  )
+    notifyDraftLocalEdit(next.draftId);
 }
 
 /**
@@ -1780,12 +1839,16 @@ function sameRowConflictBase(
   }
   const parsed = parsePersistedComposerDrafts({ [key]: saved })[key];
   if (parsed === undefined || parsed.draftId !== conflict.draftId) return null;
+  const withPendingImages =
+    before === undefined
+      ? parsed
+      : withPreservedPendingBase64Images(parsed, before);
   const canvas = (before?.browserAnnotations ?? []).filter(
     (record) => record.source.kind !== "browser",
   );
   return {
-    ...parsed,
-    browserAnnotations: [...parsed.browserAnnotations, ...canvas],
+    ...withPendingImages,
+    browserAnnotations: [...withPendingImages.browserAnnotations, ...canvas],
   };
 }
 
@@ -1824,13 +1887,78 @@ function projectDraftRow(key: string, row: DraftState | undefined): void {
   });
 }
 
+function withPreservedPendingBase64Images(
+  incoming: DraftState,
+  local: DraftState,
+): DraftState {
+  const preserved = preservePendingBase64Images(
+    local.content,
+    local.selection,
+    incoming.content,
+    incoming.selection,
+  );
+  if (
+    preserved.content === incoming.content &&
+    preserved.selection === incoming.selection
+  ) {
+    return incoming;
+  }
+  return {
+    ...incoming,
+    content: preserved.content,
+    selection: preserved.selection,
+  };
+}
+
+function keepDesktopPendingImagesAcrossDeletedSlots(
+  drafts: Partial<Record<string, DraftState>>,
+  current: ComposerDraftStore["drafts"],
+): void {
+  if (draftHome.kind !== "desktop" || isDraftOwnerResetting()) return;
+  for (const [key, heldDraft] of Object.entries(current)) {
+    if (
+      heldDraft === undefined ||
+      heldDraft.draftId === null ||
+      drafts[key] !== undefined ||
+      !hasPendingBase64Images(heldDraft.content)
+    ) {
+      continue;
+    }
+    const preserved = preservePendingBase64Images(
+      heldDraft.content,
+      heldDraft.selection,
+      EMPTY_COMPOSER_CONTENT,
+      null,
+    );
+    drafts[key] = {
+      ...detachedSubmittedRow(heldDraft),
+      content: preserved.content,
+      selection: preserved.selection,
+      draftId: mintSendableComposerDraftId(),
+      draftEditId: undefined,
+      generation: 1,
+      syncedGeneration: 0,
+      resetEpoch:
+        heldDraft.resetEpoch +
+        Number(!jsonValuesEqual(heldDraft.content, preserved.content)),
+      revision: heldDraft.revision + 1,
+    };
+  }
+}
+
 function persistedDraftRow(draft: DraftState): DraftState {
+  const start = draft[EDIT_START] ?? draft[PROJECTED_START];
   return {
     ...draft,
     ...(draftHome.kind === "desktop" &&
-      draft.generation > draft.syncedGeneration &&
-      draft[EDIT_BASE] && {
-        desktopEditBase: savedEditBase(draft[EDIT_BASE]),
+      draft.generation > draft.syncedGeneration && {
+        ...(draft[EDIT_BASE] && {
+          desktopEditBase: savedEditBase(draft[EDIT_BASE]),
+        }),
+        ...(start &&
+          start !== draft[EDIT_BASE] && {
+            desktopEditStart: savedEditBase(start),
+          }),
       }),
     browserAnnotations: draft.browserAnnotations.filter(
       (record) => record.source.kind === "browser",
@@ -1905,16 +2033,40 @@ function replacementRows(
 ): Partial<Record<string, DraftState>> {
   if (draftHome.kind !== "desktop") return read;
   const rows = { ...read };
-  for (const [key, next] of Object.entries(read)) {
+  for (const [key, rawNext] of Object.entries(read)) {
     const current = held[key];
+    if (rawNext === undefined || current === undefined) continue;
+    const next =
+      current.draftId !== null
+        ? withPreservedPendingBase64Images(rawNext, current)
+        : rawNext;
+    rows[key] = next;
     if (
-      next === undefined ||
-      current === undefined ||
-      next.resetEpoch > current.resetEpoch ||
-      JSON.stringify(next.content) === JSON.stringify(current.content)
+      next.draftId !== current.draftId &&
+      next.resetEpoch > current.resetEpoch
     )
       continue;
-    rows[key] = { ...next, resetEpoch: current.resetEpoch + 1 };
+    if (
+      next.draftId === current.draftId &&
+      next.draftEditId === current.draftEditId &&
+      jsonValuesEqual(next.content, current.content)
+    ) {
+      rows[key] = { ...next, resetEpoch: current.resetEpoch };
+    } else if (
+      next.resetEpoch <= current.resetEpoch &&
+      !jsonValuesEqual(next.content, current.content)
+    ) {
+      rows[key] = { ...next, resetEpoch: current.resetEpoch + 1 };
+    } else if (
+      next !== rawNext &&
+      jsonValuesEqual(next.content, current.content)
+    ) {
+      rows[key] = {
+        ...next,
+        selection: current.selection,
+        resetEpoch: current.resetEpoch,
+      };
+    }
   }
   return rows;
 }
@@ -2044,9 +2196,13 @@ function parsePersistedComposerDrafts(
       savedGeneration === value.syncedGeneration;
     drafts[key] = {
       ...(draftHome.kind === "desktop" &&
-        !hostAcknowledged &&
-        isJsonContent(value.desktopEditBase, 0) && {
-          [EDIT_BASE]: value.desktopEditBase,
+        !hostAcknowledged && {
+          ...(isJsonContent(value.desktopEditBase, 0) && {
+            [EDIT_BASE]: value.desktopEditBase,
+          }),
+          ...(isJsonContent(value.desktopEditStart, 0) && {
+            [PROJECTED_START]: value.desktopEditStart,
+          }),
         }),
       content: value.content,
       selection: value.selection,
@@ -2322,6 +2478,7 @@ function forkedDraft(
   return {
     ...current,
     draftId,
+    [TYPED_ON]: draftHome.kind === "desktop" ? current.content : undefined,
     draftEditId: undefined,
     hostRevision: 0,
     ownerHostId: null,
@@ -2388,7 +2545,10 @@ function touchLocalComposerDraft(
   const started =
     current.generation === current.syncedGeneration
       ? editFrom(current.content)
-      : { [EDIT_START]: current[EDIT_START] ?? current.content };
+      : {
+          [EDIT_START]: current[EDIT_START] ?? current.content,
+          [PROJECTED_START]: undefined,
+        };
   const edit = () =>
     useComposerDraftStore.setState((state) => {
       return {
@@ -2397,6 +2557,8 @@ function touchLocalComposerDraft(
           [key]: {
             ...current,
             ...started,
+            [TYPED_ON]:
+              draftHome.kind === "desktop" ? current.content : undefined,
             content: patch.content,
             selection: patch.selection,
             draftId,
@@ -2433,27 +2595,205 @@ function touchLocalComposerDraft(
   return draftId;
 }
 
+// A host revision after an outstanding save can already build on it.
+// Wait for the acknowledged base, never for typing. A closed renderer
+// has no further notices, so also check the claim's lifetime independently.
+const delayedJoins = new Map<
+  string,
+  { candidate: ComposerCandidate; cancel: () => void }
+>();
+// A delayed echo is evidence about its own save, not a replacement
+// for an already observed later revision on that same numbering line.
+function newerWaiting(
+  waiting: ComposerCandidate | undefined,
+  incoming: ComposerCandidate,
+) {
+  if (!waiting || !incoming) return false;
+  if ("deletedRevision" in waiting) {
+    return "deletedRevision" in incoming
+      ? waiting.hostId === incoming.hostId &&
+          waiting.deletedRevision > incoming.deletedRevision
+      : waiting.hostId === incoming.ownerHostId &&
+          waiting.deletedRevision > incoming.revision;
+  }
+  if ("deletedRevision" in incoming)
+    return (
+      waiting.ownerHostId === incoming.hostId &&
+      waiting.revision > incoming.deletedRevision
+    );
+  return (
+    waiting.ownerHostId === incoming.ownerHostId &&
+    sameDraftNumbering(waiting, incoming) &&
+    waiting.revision > incoming.revision
+  );
+}
+function deferComposerJoin(
+  address: ChatDraftAddress,
+  draftId: string,
+  candidate: ComposerCandidate,
+  revision: number,
+) {
+  let queued = false;
+  const resume = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      if (delayedJoins.get(draftId)?.cancel !== cancel) return;
+      cancel();
+      applyComposerCandidate(address, draftId, candidate, true);
+    });
+  };
+  const unsubscribe = useComposerDraftStore.subscribe(() => {
+    const current = readComposerDraftSnapshot(address);
+    if (current.draftId !== draftId || current.hostRevision !== revision)
+      resume();
+  });
+  const timer = setTimeout(resume, 250);
+  function cancel() {
+    unsubscribe();
+    clearTimeout(timer);
+    delayedJoins.delete(draftId);
+  }
+  delayedJoins.set(draftId, { candidate, cancel });
+}
+type SavedComposer = Extract<DraftDocument, { kind: "chat-composer" }> &
+  DraftNumbering;
+
+type ComposerCandidate =
+  | SavedComposer
+  | { readonly deletedRevision: number; readonly hostId: string }
+  | null;
+
+function rowForReconciliation(
+  key: string,
+  visible: DraftState,
+  serialized: string | null,
+) {
+  const rawShared =
+    serialized &&
+    parsePersistedComposerDrafts({ [key]: parseMirroredDraftRow(serialized) })[
+      key
+    ];
+  const shared =
+    rawShared && withPreservedPendingBase64Images(rawShared, visible);
+  // A sibling may already have advanced the base without the projection
+  // being delivered here. Never reconcile a stale view over that proof.
+  return shared &&
+    shared.draftId === visible.draftId &&
+    shared.hostRevision > visible.hostRevision &&
+    continuesComposerLine(visible, shared)
+    ? {
+        ...shared,
+        resetEpoch: visible.resetEpoch,
+        browserAnnotations: visible.browserAnnotations,
+        ...editFrom(
+          shared.generation === shared.syncedGeneration
+            ? shared.content
+            : shared[EDIT_BASE],
+        ),
+      }
+    : visible;
+}
+
+function pendingJoin(
+  row: DraftState,
+  saved: SavedComposer | null,
+  pending: readonly PendingComposerSave[],
+) {
+  const relevant = pending.filter(
+    (save) =>
+      save.revision >= row.hostRevision &&
+      (saved
+        ? save.hostId === saved.ownerHostId &&
+          save.cloud === (saved.numberedBy === "cloud")
+        : !row.ownerHostId || row.ownerHostId === save.hostId),
+  );
+  const echo =
+    saved &&
+    relevant.some(
+      (save) =>
+        save.revision + 1 === saved.revision &&
+        isJsonContent(save.content, 0) &&
+        sameDraftHostContent(save.content, saved.portable.content),
+    );
+  if (echo) return "echo";
+  return relevant.some((save) => !saved || saved.revision > save.revision + 1)
+    ? "wait"
+    : "ready";
+}
+
+function outdatedCandidate(
+  row: DraftState,
+  candidate: ComposerCandidate,
+): boolean {
+  if (!candidate) return false;
+  if ("deletedRevision" in candidate)
+    return (
+      (row.ownerHostId !== null && row.ownerHostId !== candidate.hostId) ||
+      row.hostRevision >= candidate.deletedRevision
+    );
+  return (
+    sameDraftNumbering(row, candidate) &&
+    row.ownerHostId === candidate.ownerHostId &&
+    row.hostRevision >= candidate.revision
+  );
+}
+
+function reconcileWithSaves(
+  key: string,
+  address: ChatDraftAddress,
+  visible: DraftState,
+  candidate: ComposerCandidate,
+) {
+  const draftId = visible.draftId;
+  const saved = candidate && "deletedRevision" in candidate ? null : candidate;
+  if (!draftId) return null;
+  const owner = desktopLandingSends() ? currentDraftOwner() : null;
+  const status = owner
+    ? pendingDesktopComposerSaves(owner, key, draftId)
+    : null;
+  const row = rowForReconciliation(key, visible, status?.row ?? null);
+  if (outdatedCandidate(row, candidate)) return null;
+  const waiting = delayedJoins.get(draftId);
+  if (newerWaiting(waiting?.candidate, candidate)) return null;
+  waiting?.cancel();
+  const outcome = pendingJoin(row, saved, status?.saves ?? []);
+  if (outcome === "wait") {
+    deferComposerJoin(address, draftId, candidate, row.hostRevision);
+    return null;
+  }
+  const joined = joinedComposerRow(row, saved, outcome === "echo");
+  return { joined, row };
+}
+
 export function reconcileComposerDraft(
   address: ChatDraftAddress,
   draftId: string,
-  saved:
-    | (Extract<DraftDocument, { kind: "chat-composer" }> & DraftNumbering)
-    | null,
+  candidate: ComposerCandidate,
+): void {
+  applyComposerCandidate(address, draftId, candidate, false);
+}
+
+function applyComposerCandidate(
+  address: ChatDraftAddress,
+  draftId: string,
+  candidate: ComposerCandidate,
+  deferred: boolean,
 ): void {
   const key = writableChatDraftKey(address);
   if (key === null || composerDraftWriteIsRetired(draftId)) return;
   const { drafts } = useComposerDraftStore.getState();
-  const row = drafts[key];
+  const visible = drafts[key];
   if (
-    row?.draftId !== draftId ||
-    row.generation <= row.syncedGeneration ||
-    (saved &&
-      sameDraftNumbering(row, saved) &&
-      row.ownerHostId === saved.ownerHostId &&
-      row.hostRevision >= saved.revision)
+    visible?.draftId !== draftId ||
+    (!deferred && visible.generation <= visible.syncedGeneration)
   )
     return;
-  const joined = joinedComposerRow(row, saved);
+  // An acknowledgement can make the row clean while a newer update is
+  // queued. Its confirmed content is the base for that update.
+  const result = reconcileWithSaves(key, address, visible, candidate);
+  if (!result) return;
+  const { row, joined } = result;
   const next =
     desktopLandingSends() && row.draftEditId
       ? shareJoinedComposer(key, row, joined, draftId)
@@ -2477,19 +2817,28 @@ function shareJoinedComposer(
     // An empty join can release only the row it read. A sibling could
     // already have added more text under the same draft id.
     return releaseDeletedDraftSlot(
-      { kind: "chat-composer", key, expectedEditId: row.draftEditId },
+      {
+        kind: "chat-composer",
+        key,
+        expectedEditId: row.draftEditId,
+        expectedHostRevision: row.hostRevision,
+      },
       draftId,
     )
       ? { ...joined, draftEditId: undefined }
       : null;
   }
-  const expected = observedDraftSlot(key);
+  const expected = {
+    kind: "row" as const,
+    draftId,
+    editId: row.draftEditId ?? null,
+  };
   const { returnedDraftDeliveries: _debts, ...payload } =
     persistedDraftRow(joined);
   const answer = restoredDesktopDraft(
     { kind: "chat-composer", key },
     { ...payload, draftId: joined.draftId },
-    expected.kind === "row" && joined.draftId !== draftId
+    joined.draftId !== draftId
       ? { ...expected, replaceDeleted: true }
       : expected,
     null,
@@ -2532,15 +2881,21 @@ function joinedComposerRow(
   saved:
     | (Extract<DraftDocument, { kind: "chat-composer" }> & DraftNumbering)
     | null,
+  echo: boolean,
 ): DraftState {
   const incoming = saved?.portable.content ?? EMPTY_COMPOSER_CONTENT;
-  const start = row[EDIT_START];
+  const start = row[EDIT_START] ?? row[PROJECTED_START];
   const startedOnSaved =
     saved !== null &&
-    start !== undefined &&
-    sameDraftHostContent(start, incoming);
+    (echo ||
+      (start !== undefined &&
+        (draftHome.kind !== "desktop" ||
+          (row.hostRevision + 1 === saved.revision &&
+            continuesComposerLine(row, saved))) &&
+        sameDraftHostContent(start, incoming)));
+  const base = startedOnSaved ? incoming : row[EDIT_BASE];
   const joined = joinComposerEdits(
-    startedOnSaved ? incoming : row[EDIT_BASE],
+    row.generation === row.syncedGeneration ? row.content : base,
     row.content,
     row.selection,
     incoming,
@@ -2846,14 +3201,24 @@ function continuesComposerLine(
 
 function editAfterSync(
   current: DraftState,
+  sync: ComposerDraftSync,
   sameLine: boolean,
-  revision: number,
-  savedContent: JsonContent | undefined,
 ) {
-  return savedContent === undefined ||
-    (sameLine && current.hostRevision > revision)
-    ? {}
-    : editFrom(savedContent);
+  const { savedContent, savedEditId, hostRevision, collectedGeneration } = sync;
+  if (!acknowledgesComposerEdit(current, savedContent, savedEditId)) {
+    // An earlier save can establish a newer base. It cannot settle the
+    // visible edit or tell us what its writer saw when they began typing.
+    if (!sameLine || current.hostRevision >= hostRevision) return null;
+    return { clearDirty: false, edit: { [EDIT_BASE]: savedContent } };
+  }
+  if (collectedGeneration >= current.generation)
+    return { clearDirty: true, edit: editFrom(undefined) };
+  const edit =
+    savedContent === undefined ||
+    (sameLine && current.hostRevision > hostRevision)
+      ? {}
+      : editFrom(savedContent);
+  return { clearDirty: false, edit };
 }
 
 // A projection from another window starts its local generation at one.
@@ -2874,18 +3239,10 @@ function acknowledgesComposerEdit(
 
 function draftsWithSync(
   drafts: Partial<Record<string, DraftState>>,
-  {
-    draftId,
-    hostRevision,
-    collectedGeneration,
-    ownerHostId,
-    confirmedOwn,
-    savedContent,
-    savedEditId,
-    numberedBy,
-  }: ComposerDraftSync,
+  sync: ComposerDraftSync,
   installedAt: string | undefined,
 ): Partial<Record<string, DraftState>> {
+  const { draftId, hostRevision, ownerHostId, confirmedOwn, numberedBy } = sync;
   const found = installedAt ?? rowKeyIndex.find(drafts, draftId);
   if (found === undefined) return drafts;
   const current = drafts[found];
@@ -2901,21 +3258,19 @@ function draftsWithSync(
     current.generation > current.syncedGeneration
   )
     return drafts;
-  const clearDirty =
-    collectedGeneration >= current.generation &&
-    acknowledgesComposerEdit(current, savedContent, savedEditId);
   // The lookup above matched on `draftId`, so this row is the same draft
   // line the ACK names; clamping is safe within it and only within it. A
   // different owner is a different numbering and replaces rather than
   // clamps, exactly as landing does, and a null on either side is
   // "not known to be different" - which clamps, the safe half. So is the
   // cloud's count against the computer's own.
-  const sameLine = continuesComposerLine(current, { numberedBy, ownerHostId });
+  const sameLine = continuesComposerLine(current, sync);
+  const settled = editAfterSync(current, sync, sameLine);
+  if (!settled) return drafts;
+  const { clearDirty, edit } = settled;
   return withRowAt(drafts, found, {
     ...current,
-    ...(clearDirty
-      ? editFrom(undefined)
-      : editAfterSync(current, sameLine, hostRevision, savedContent)),
+    ...edit,
     origin: syncedOrigin(
       current,
       hostRevision,
