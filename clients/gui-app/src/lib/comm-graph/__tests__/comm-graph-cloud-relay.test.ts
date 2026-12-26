@@ -1,0 +1,149 @@
+import { describe, expect, it } from "vitest";
+import { armEvent } from "@/hooks/environment/__tests__/arm-pool-test-support";
+import {
+  CommGraphCloudRelay,
+  type CommGraphRelayTurn,
+} from "@/lib/comm-graph/comm-graph-cloud-relay";
+import {
+  CommGraphCloudSubscriptionManager,
+  type CommGraphCloudSubscriptionRequest,
+} from "@/lib/comm-graph/comm-graph-cloud-subscription";
+
+interface RecordedRelay {
+  readonly relay: CommGraphCloudRelay;
+  readonly turns: CommGraphRelayTurn[];
+  readonly closedHostIds: string[];
+  /** What `isExhausted()` answered each time the change callback was told. */
+  readonly exhaustedAtChange: boolean[];
+}
+
+function recordedRelay(): RecordedRelay {
+  const turns: CommGraphRelayTurn[] = [];
+  const closedHostIds: string[] = [];
+  const exhaustedAtChange: boolean[] = [];
+  const relay: CommGraphCloudRelay = new CommGraphCloudRelay(
+    "epic-1",
+    (turn) => {
+      turns.push(turn);
+      return {
+        close: () => {
+          closedHostIds.push(turn.hostId);
+        },
+      };
+    },
+    () => {
+      exhaustedAtChange.push(relay.isExhausted());
+    },
+  );
+  return { relay, turns, closedHostIds, exhaustedAtChange };
+}
+
+describe("CommGraphCloudRelay", () => {
+  it.each(["unsupported", "unreachable"] as const)(
+    "does not hear %s from a turn that is over",
+    (status) => {
+      const { relay, turns, closedHostIds } = recordedRelay();
+      relay.setRelayHostIds(["relay-a", "relay-b"]);
+      relay.attach();
+      turns[0].report("unreachable");
+
+      turns[0].report(status);
+
+      expect(turns.map((turn) => turn.hostId)).toEqual(["relay-a", "relay-b"]);
+      expect(turns[0].isCurrent()).toBe(false);
+      expect(turns[1].isCurrent()).toBe(true);
+      expect(relay.getRelayHostId()).toBe("relay-b");
+      expect(closedHostIds).toEqual(["relay-a"]);
+    },
+  );
+
+  it("is not exhausted before it is attached", () => {
+    const { relay } = recordedRelay();
+    relay.setRelayHostIds(["relay-a", "relay-b"]);
+
+    expect(relay.isExhausted()).toBe(false);
+  });
+
+  it("is not exhausted with no hosts to ask", () => {
+    const { relay } = recordedRelay();
+    relay.setRelayHostIds([]);
+    relay.attach();
+
+    expect(relay.isExhausted()).toBe(false);
+  });
+
+  it("is exhausted only once every host has ended its turn, until it is detached", () => {
+    const { relay, turns, exhaustedAtChange } = recordedRelay();
+    relay.setRelayHostIds(["relay-a", "relay-b"]);
+    relay.attach();
+    expect(relay.isExhausted()).toBe(false);
+
+    turns[0].report("unreachable");
+    expect(relay.isExhausted()).toBe(false);
+
+    turns[1].report("unreachable");
+    expect(relay.isExhausted()).toBe(true);
+    expect(exhaustedAtChange.at(-1)).toBe(true);
+
+    relay.detach();
+    expect(relay.isExhausted()).toBe(false);
+  });
+
+  it("is not unsupported when one host was only unreachable, attached or not", () => {
+    const { relay, turns } = recordedRelay();
+    relay.setRelayHostIds(["relay-a", "relay-b"]);
+    relay.attach();
+    turns[0].report("unsupported");
+    turns[1].report("unreachable");
+    expect(relay.isExhausted()).toBe(true);
+    expect(relay.isUnsupported()).toBe(false);
+
+    relay.detach();
+    expect(relay.isUnsupported()).toBe(false);
+
+    relay.setRelayHostIds(["relay-a"]);
+    expect(relay.isUnsupported()).toBe(false);
+  });
+});
+
+describe("CommGraphCloudSubscriptionManager and a relay that gave way", () => {
+  it("takes nothing more from it", () => {
+    const requests: CommGraphCloudSubscriptionRequest[] = [];
+    const manager = new CommGraphCloudSubscriptionManager(
+      "epic-1",
+      (request) => {
+        requests.push(request);
+        return { close: () => undefined };
+      },
+      () => undefined,
+      0,
+    );
+    manager.setRelayHostIds(["relay-a", "relay-b"]);
+    manager.attach();
+    const stale = requests[0].handlers;
+    stale.onSnapshot([armEvent("event-10", 10)], 10, null);
+    stale.onStatus("unreachable");
+    expect(requests.map((request) => request.hostId)).toEqual([
+      "relay-a",
+      "relay-b",
+    ]);
+    const before = manager.getSnapshot();
+
+    stale.onAvailability("available");
+    expect(manager.getSnapshot()).toBe(before);
+    expect(manager.getAvailability()).toBe("pending");
+
+    stale.onSnapshot([armEvent("event-11", 11)], 11, null);
+    expect(manager.getSnapshot()).toBe(before);
+
+    stale.onEvent(armEvent("event-12", 12));
+    expect(manager.getSnapshot()).toBe(before);
+
+    stale.onCaughtUp({ ingestVersion: 13, eventId: "event-13" }, 13);
+    expect(manager.getSnapshot()).toBe(before);
+    expect(requests[1].readSinceCursor()).toEqual({
+      ingestVersion: 10,
+      eventId: "event-10",
+    });
+  });
+});
