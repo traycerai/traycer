@@ -1,14 +1,22 @@
 import "../../../../../__tests__/test-browser-apis";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import {
+  REVIEW_BOT,
+  TYPING_PAUSE_MS,
+  openSkillAndPanel,
+  paneOf,
+  rowsIn,
+  setupUser,
+  shellWithSkill,
+  skillAppliedTo,
+  teamSkill,
+} from "./skill-store-applies-to-test-support";
+import {
   ACME_PLACE,
   ENVIRONMENT_ID,
-  PERSONAL_PLACE,
   SIGNED_IN_USER,
-  SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
   appliesToButton,
@@ -24,24 +32,14 @@ import {
   UNAVAILABLE_WHILE_WAITING,
   unmountSkillsPage,
   waitingChange,
-  type ListedSkill,
   type Place,
 } from "./skill-store-test-support";
-
-const TYPING_PAUSE_MS = 200;
 
 const RELEASE_BOT: Place = {
   kind: "bot",
   taskId: "task-release",
   chatId: "chat-release",
   name: "Release bot",
-};
-
-const REVIEW_BOT: Place = {
-  kind: "bot",
-  taskId: "task-review",
-  chatId: "chat-review",
-  name: "Review bot",
 };
 
 const HIDDEN_BOT: Place = {
@@ -67,82 +65,6 @@ afterEach(() => {
   unmountSkillsPage();
   vi.useRealTimers();
 });
-
-function setupUser(): UserEvent {
-  return userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
-}
-
-function teamPlaces() {
-  return [
-    environmentRow(ACME_PLACE),
-    environmentRow(PERSONAL_PLACE),
-    taskRow("task-roadmap", "Roadmap", ACME_PLACE),
-    botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
-    botRow("task-review", "chat-review", "Review bot", ACME_PLACE),
-    taskRow("task-journal", "Journal", PERSONAL_PLACE),
-  ];
-}
-
-function teamSkill(
-  fields: Partial<ListedSkill> & { readonly skillId: string },
-): ListedSkill {
-  return listedSkill({
-    owner: { kind: "team", name: "Acme", environmentId: ENVIRONMENT_ID },
-    ...fields,
-  });
-}
-
-function shellWithSkill(skill: ListedSkill): SkillStoreShell {
-  const shell = new SkillStoreShell();
-  shell.skills = [skill];
-  shell.places = teamPlaces();
-  if (skill.inUse !== null) {
-    shell.addVersion(
-      skill.inUse.version,
-      {
-        "SKILL.md": `---\nname: ${skill.inUse.name}\ndescription: Notes.\n---\n`,
-      },
-      { name: skill.inUse.name },
-    );
-  }
-  return shell;
-}
-
-async function openSkillAndPanel(
-  user: UserEvent,
-  skillName: string,
-  reachText: string,
-): Promise<HTMLElement> {
-  await user.click(await findListRow(skillName));
-  const dialog = await screen.findByRole("dialog", { name: skillName });
-  await user.click(appliesToButton(dialog, reachText));
-  return screen.findByRole("dialog", { name: "Applies to" });
-}
-
-/** The panel's tasks and bots from the top down, each with its box; a task that is only named over its bots without one. */
-function rowsIn(panel: HTMLElement): readonly string[] {
-  return within(panel)
-    .queryAllByRole("listitem")
-    .map((row) => {
-      const box = within(row).queryByRole("checkbox");
-      if (box === null) return row.textContent;
-      const ticked = box.getAttribute("aria-checked") === "true";
-      return `${ticked ? "[x]" : "[ ]"} ${row.textContent}`;
-    });
-}
-
-function skillAppliedTo(places: readonly Place[]): ListedSkill {
-  return teamSkill({
-    skillId: "notes",
-    inUse: {
-      version: "notes-v1",
-      name: "notes",
-      description: null,
-      places: [...places],
-      changedAt: minutesAgo(10),
-    },
-  });
-}
 
 describe("what a skill applies to now, in the panel", () => {
   it("stands on top, ticked, each bot under its task, before the list has loaded, and not again where the list loads it", async () => {
@@ -184,8 +106,7 @@ describe("what a skill applies to now, in the panel", () => {
     await within(panel).findByRole("checkbox", { name: "Journal" });
     expect(rowsIn(panel)).toEqual([...onTop, "[ ] Journal"]);
 
-    const pane = within(panel).getAllByRole("list")[0].parentElement;
-    if (pane === null) throw new Error("the list scrolls in nothing");
+    const pane = paneOf(panel);
     fireEvent.scroll(pane);
     await waitFor(() => {
       expect(shell.callsTo("places")).toHaveLength(2);

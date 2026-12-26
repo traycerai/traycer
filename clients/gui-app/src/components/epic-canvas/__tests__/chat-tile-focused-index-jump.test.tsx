@@ -27,6 +27,7 @@ import type { Message } from "@traycer/protocol/persistence/epic/messages";
 import {
   advanceLegendListFrames,
   advanceLegendListTime,
+  setLegendListDayHeadingHeight,
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -327,6 +328,9 @@ function expectAskedOnlyInDetailed(): void {
 
 beforeEach(() => {
   resetQueueEditTileTest();
+  // A cold target can carry a day label until its predecessor loads.
+  // Chrome measures one 16px line plus 8px above and 18px below.
+  setLegendListDayHeadingHeight(42);
   evictChatTabStateForEpic(EPIC_ID);
   hostState.turnRunning = false;
   useToolOpenStore.setState({ openIds: new Set() });

@@ -514,7 +514,7 @@ function BotLine({ bot }: { readonly bot: PickableBot }): ReactNode {
   );
 }
 
-function NewBotLine(): ReactNode {
+export function NewBotLine(): ReactNode {
   return (
     <>
       {/* As wide as a mascot, so the names line up. */}

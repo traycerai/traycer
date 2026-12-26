@@ -19,6 +19,11 @@ export const TILE_KIND_MANAGED_COMMAND_OUTPUT = "managed-command-output";
  * `CommGraphTileRef`).
  */
 export const TILE_KIND_COMM_GRAPH = "comm-graph";
+/**
+ * A task's Bots list with each row's workers behind it. Epic-scoped like
+ * `comm-graph`: it reads the open task's chats, so it carries no host binding.
+ */
+export const TILE_KIND_BOTS_DEPTH = "bots-depth";
 export const TILE_KIND_DASHBOARD = "dashboard";
 /** Epic-scoped recovery surface for retained artifact deletions. */
 export const TILE_KIND_DELETED_ARTIFACTS = "deleted-artifacts";
@@ -77,6 +82,7 @@ export type TileKindId =
   | typeof TILE_KIND_SNAPSHOT_DIFF
   | typeof TILE_KIND_MANAGED_COMMAND_OUTPUT
   | typeof TILE_KIND_COMM_GRAPH
+  | typeof TILE_KIND_BOTS_DEPTH
   | typeof TILE_KIND_DASHBOARD
   | typeof TILE_KIND_DELETED_ARTIFACTS
   | typeof TILE_KIND_PUBLISHED_CHAT
@@ -104,6 +110,7 @@ export const isTileKind = makeLiteralGuard<TileKindId>({
   [TILE_KIND_SNAPSHOT_DIFF]: true,
   [TILE_KIND_MANAGED_COMMAND_OUTPUT]: true,
   [TILE_KIND_COMM_GRAPH]: true,
+  [TILE_KIND_BOTS_DEPTH]: true,
   [TILE_KIND_DASHBOARD]: true,
   [TILE_KIND_DELETED_ARTIFACTS]: true,
   [TILE_KIND_PUBLISHED_CHAT]: true,

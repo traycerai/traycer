@@ -81,6 +81,18 @@ async function record(page: Page) {
   await installFrameReader(page);
   return page.evaluateHandle(() => {
     const frames: Frame[] = [];
+    function rowText(el: HTMLElement) {
+      const text = el.innerText;
+      // A partial day's first row can start with a date and a paragraph break.
+      const heading = el.querySelector<HTMLElement>(
+        ":scope > [data-courier-day-heading]:first-child",
+      );
+      if (!heading) return text;
+      const prefix = heading.innerText + "\n";
+      return text.startsWith(prefix)
+        ? text.slice(prefix.length).replace(/^\n/, "")
+        : text;
+    }
     function readRows(n: HTMLElement | null, box: DOMRect | undefined) {
       const visible: Drawn[] = [];
       const ordinals: number[] = [];
@@ -104,8 +116,7 @@ async function record(page: Page) {
           if (!id) {
             ph++;
             ordinals.push(Number(el.dataset.ordinal));
-          } else
-            visible.push({ id, text: el.innerText, y: rect.top - box.top });
+          } else visible.push({ id, text: rowText(el), y: rect.top - box.top });
         }
       return { visible, ph, ordinals };
     }

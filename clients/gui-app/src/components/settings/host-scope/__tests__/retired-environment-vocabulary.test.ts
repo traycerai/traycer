@@ -44,6 +44,7 @@ const COPY_ATTRIBUTES = new Set([
   "label",
   "message",
   "placeholder",
+  "subtitle",
   "title",
   "tooltip",
 ]);
@@ -54,8 +55,10 @@ const COPY_PROPERTIES = new Set([
   "label",
   "loading",
   "message",
+  "metaLine",
   "pending",
   "problem",
+  "subtitle",
   "success",
   "title",
 ]);
@@ -90,7 +93,8 @@ const VOCABULARY: ReadonlyArray<VocabularyCell> = [
   {
     replaces: "Individual, Teams",
     matches: [{ copy: "Individual", kind: "exact-label" }],
-    guidance: "Teams remains the Environments page group heading.",
+    guidance:
+      "Teams remains the Environments page group heading. Individual is retired as a name for Personal; it is still the kind line under Personal, as Team is under a team.",
   },
   {
     replaces:
@@ -180,17 +184,18 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     texts: ["Local"],
   },
   // Approved Round 3 Environments UX prototype copy for Local environments and local folder skills.
+  // "Individual" is the kind line under Personal, as "Team" is under a team.
   {
     file: "components/settings/environment/environment-sidebar-switcher.tsx",
-    texts: ["Local"],
+    texts: ["Individual", "Local"],
   },
   {
     file: "components/settings/environments/environments-page.tsx",
-    texts: ["Local"],
+    texts: ["Individual", "Local"],
   },
   {
     file: "components/settings/environments/environments-page-model.ts",
-    texts: ["Local"],
+    texts: ["Individual", "Local"],
   },
   {
     file: "components/settings/panels/provider-skill-source-badge.ts",
@@ -753,6 +758,22 @@ describe("retired environment vocabulary", () => {
         .filter((hit) => !hasExactAllowance(hit))
         .map((hit) => hit.copy),
     ).toEqual(["Local"]);
+  });
+
+  it("allows Individual only as the kind line under Personal", () => {
+    const kindLines =
+      'const row = { subtitle: "Individual", metaLine: "Individual" }; const Row = () => <Item subtitle="Individual" />;';
+    const unallowedIn = (file: string): string[] =>
+      scanSourceText(kindLines, file)
+        .filter((hit) => !hasExactAllowance(hit))
+        .map((hit) => hit.copy);
+
+    expect(
+      unallowedIn("components/settings/environments/environments-page.tsx"),
+    ).toEqual([]);
+    expect(
+      unallowedIn("components/settings/host-scope/host-switcher.tsx"),
+    ).toEqual(["Individual", "Individual", "Individual"]);
   });
 
   it("finds no retired person-facing copy in host chooser and sandbox surfaces", () => {

@@ -102,6 +102,28 @@ function watchOpening(selector: string): void {
     childList: true,
     attributeFilter: ["data-row-key"],
   });
+  const showsPreparing = (scroller: HTMLElement, view: DOMRect): boolean => {
+    const cover = '[data-testid="chat-tile-preparing"]';
+    const label = scroller
+      .closest('[data-testid="chat-tile"][inert]')
+      ?.parentElement?.querySelector(cover);
+    const headline = label?.querySelector("p") ?? label;
+    return (
+      headline?.textContent === "Loading conversation…" &&
+      (
+        headline.querySelector(".working-text-shimmer") ?? headline
+      ).checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      }) &&
+      document
+        .elementFromPoint(
+          view.left + view.width / 2,
+          view.top + view.height / 2,
+        )
+        ?.closest(cover) === label
+    );
+  };
   const read = (): void => {
     const scroller = document.querySelector<HTMLElement>(selector);
     if (scroller === null) {
@@ -139,22 +161,9 @@ function watchOpening(selector: string): void {
         }),
       );
     if (seen) building.disconnect();
-    const label = scroller
-      .closest('[data-testid="chat-tile"][inert]')
-      ?.parentElement?.querySelector('[data-testid="chat-tile-preparing"]');
-    const preparing =
-      label?.textContent === "Loading conversation…" &&
-      label.checkVisibility({
-        opacityProperty: true,
-        visibilityProperty: true,
-      }) &&
-      document.elementFromPoint(
-        view.left + view.width / 2,
-        view.top + view.height / 2,
-      ) === label;
     opening.frames.push({
       seen,
-      preparing,
+      preparing: showsPreparing(scroller, view),
       tops: Object.fromEntries(
         built.map(({ key, box }) => [key, box.top - view.top]),
       ),

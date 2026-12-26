@@ -1272,6 +1272,10 @@ import {
   epicMigrationLessonSettingsV10,
 } from "@traycer/protocol/host/epic/migration-lesson";
 import {
+  epicChangeChatRoleV10,
+  epicPreviewChatRoleChangeV10,
+} from "@traycer/protocol/host/epic/chat-role-change";
+import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
   workspaceMentionFilesV10,
@@ -1594,10 +1598,6 @@ import {
   providersSettingsFileStatusV10,
   providersSettingsFileStatusV11,
 } from "@traycer/protocol/host/provider-settings-file/contracts";
-import {
-  chatAutoArchiveGetV10,
-  chatAutoArchiveSetV10,
-} from "@traycer/protocol/host/chat-auto-archive/contracts";
 import {
   permissionAllowsListUpgradeV10ToV11,
   permissionAllowsListUpgradeV11ToV12,
@@ -7782,35 +7782,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // The account-wide chat auto-archive setting, proxied like `autoPolicy.*`.
-  // Optional capabilities, never floor methods - see
-  // `chat-auto-archive/contracts.ts`.
-  "chatAutoArchive.get": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: chatAutoArchiveGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "chatAutoArchive.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: chatAutoArchiveSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   // The host's live "Allow in this chat" passes (Permissions > Allowed).
   // Optional capabilities, never floor methods - see
   // `permission-allows/contracts.ts`.
@@ -10859,6 +10830,36 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       },
       downgradePathsFromLatest: {},
     },
+  },
+  // Optional (non-floor) capabilities: making a chat a bot, a worker or a
+  // thread (`epic/chat-role-change.ts`). Names of their own rather than a
+  // minor of `epic.reparentChat`: a host states the versions of the protocol
+  // it is built with, and an optional name only when it has code for it.
+  "epic.previewChatRoleChange": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicPreviewChatRoleChangeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.changeChatRole": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicChangeChatRoleV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
   },
   // Optional (non-floor) capability: on-demand publication coverage for a chat
   // this host OWNS, so the fork dialog can tell a user BEFORE they fork that a

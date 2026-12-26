@@ -94,6 +94,7 @@ describe("PaneOpener categorized root", () => {
     "Threads",
     "Workers",
     "Worker office",
+    "Bots in 3D",
     "Files",
     "Diff",
     "Artifacts",
@@ -209,6 +210,7 @@ describe("PaneOpener categorized root", () => {
     await press("ArrowDown", "Deleted artifacts");
     await press("ArrowLeft", "Artifacts");
     await press("ArrowUp", "Files");
+    await press("ArrowUp", "Bots in 3D");
     await press("ArrowUp", "Workers");
     await press("ArrowUp", "Bots");
     // Up from the first row of a column wraps to the last row of that column.
