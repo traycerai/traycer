@@ -62,13 +62,15 @@ export function useOpenCloudTaskChat(
           sessionHostId,
         });
       const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(epicId);
-      if (tabId !== null) {
-        tagTabsOpenedBeforeTheirCopy(epicId, tabId, ref);
-        replaceCopiesOfListedChat(tabId, ref, chat.identity.ownerUserId);
-      }
-      if (openInMobileTile(epicId, ref, mobileTarget)) return;
-      if (pane === "bots") openInBotsPane(epicId, ref);
-      else openInSidePane(epicId, ref);
+      if (tabId !== null) tagTabsOpenedBeforeTheirCopy(epicId, tabId, ref);
+      const keptCopy =
+        tabId === null
+          ? null
+          : replaceCopiesOfListedChat(tabId, ref, chat.identity.ownerUserId);
+      const opened = keptCopy ?? ref;
+      if (openInMobileTile(epicId, opened, mobileTarget)) return;
+      if (pane === "bots") openInBotsPane(epicId, opened);
+      else openInSidePane(epicId, opened);
     },
     [directory, epicId, mobileTarget, sessionHostId],
   );

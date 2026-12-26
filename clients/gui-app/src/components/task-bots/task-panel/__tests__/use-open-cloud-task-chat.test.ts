@@ -128,7 +128,7 @@ describe("useOpenCloudTaskChat", () => {
     expect(selectedInstanceIds(tabId)).toEqual(["pre-head"]);
   });
 
-  it("does not give up the bot's copy for a tab another owner holds at its address", () => {
+  it("shows the bot's copy, not the tab another owner holds at its address", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab(TASK_ID, "Task");
     store.openBotsPaneTileInTab(tabId, SAVED_COPY);
@@ -147,5 +147,6 @@ describe("useOpenCloudTaskChat", () => {
       { type: "published-chat", ownerUserId: "teammate" },
       { instanceId: "other-owner", ownerUserId: "someone-else" },
     ]);
+    expect(selectedInstanceIds(tabId)).toEqual([SAVED_COPY.instanceId]);
   });
 });

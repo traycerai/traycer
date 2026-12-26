@@ -4,6 +4,7 @@ import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
   type EpicCanvasTileRef,
+  type PublishedChatTileRef,
 } from "@/stores/epics/canvas/types";
 
 /**
@@ -33,24 +34,31 @@ export function replacePublishedCopyTabs(
  * {@link replacePublishedCopyTabs} for a chat of `ownerUserId` opened from its
  * row. The tile of a chat with nothing in Traycer cloud names no owner, so its
  * row does.
+ *
+ * Returns the copy that stays because the tab at the chat's address is another
+ * owner's. The row opens that copy: its own ref would land on the other tab.
  */
 export function replaceCopiesOfListedChat(
   tabId: string,
   node: EpicCanvasTileRef,
   ownerUserId: string,
-): void {
-  if (node.type !== "chat") return;
-  replaceCopiesOf(tabId, node, { userId: ownerUserId, hostId: node.hostId });
+): PublishedChatTileRef | null {
+  if (node.type !== "chat") return null;
+  return replaceCopiesOf(tabId, node, {
+    userId: ownerUserId,
+    hostId: node.hostId,
+  });
 }
 
 function replaceCopiesOf(
   tabId: string,
   node: EpicCanvasTileRef,
   owner: { readonly userId: string; readonly hostId: string },
-): void {
+): PublishedChatTileRef | null {
   const store = useEpicCanvasStore.getState();
   const canvas = store.canvasByTabId[tabId];
-  if (canvas === undefined) return;
+  if (canvas === undefined) return null;
+  let kept: PublishedChatTileRef | null = null;
   for (const pane of collectPanes(canvas.root)) {
     for (const instanceId of pane.tabInstanceIds) {
       const tile = canvas.tilesByInstanceId[instanceId];
@@ -67,8 +75,11 @@ function replaceCopiesOf(
         ...node,
         instanceId: uuidv4(),
       });
+      const after = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (after?.tilesByInstanceId[instanceId] !== undefined) kept ??= tile;
     }
   }
+  return kept;
 }
 
 /**
