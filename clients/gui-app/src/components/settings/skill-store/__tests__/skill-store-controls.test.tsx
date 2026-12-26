@@ -23,6 +23,8 @@ import {
   waitingChange,
   type SkillMode,
   openNeedsApproval,
+  REVIEW_ALL_NAME,
+  selectionBar,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -288,7 +290,9 @@ describe("a waiting change on Needs approval", () => {
       );
 
       for (const name of ["Review with an agent", "Decline", "Accept"])
-        expect(within(table).getByRole("button", { name })).toBeTruthy();
+        expect(
+          within(selectionBar()).getByRole("button", { name }),
+        ).toBeTruthy();
       expect(screen.queryByText(AN_ADMIN_DECIDES)).toBeNull();
     },
   );
@@ -305,9 +309,7 @@ describe("a waiting change on Needs approval", () => {
 
     expect(needsApprovalRowButton(table, "release-notes", false)).toBeTruthy();
     expect(within(table).queryByRole("checkbox")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Review with an agent" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: REVIEW_ALL_NAME })).toBeNull();
     expect(screen.getByText(AN_ADMIN_DECIDES)).toBeTruthy();
   });
 });

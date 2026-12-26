@@ -2,6 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { consumeSettingsEscape } from "@/components/settings/settings-escape-consumers";
 import {
   branchSkillSource,
   importedSkill,
@@ -16,7 +17,7 @@ import {
   skillWithCopy,
 } from "./skill-list-world";
 import { writableRepository } from "./skill-repository-world";
-import { groupBy, heading } from "./skill-store-list-test-support";
+import { groupBy, heading, searchBox } from "./skill-store-list-test-support";
 import {
   ENVIRONMENT_ID,
   SkillStoreShell,
@@ -35,6 +36,8 @@ import {
   minutesAgo,
   type ListedSkill,
   type ShellAnswer,
+  querySelectionBar,
+  selectionBar,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -273,29 +276,95 @@ async function setMode(user: UserEvent, mode: RegExp): Promise<void> {
 }
 
 describe("the skills that are ticked", () => {
-  it("are counted over the table in place of its heads, and none is opened", async () => {
+  it("are counted in a bar after the table, under heads that stay, and none is opened", async () => {
     mountSkillsPage(shellOfEveryKind(), "team", "admin");
     const user = userEvent.setup();
     await tick(user, "notes", "deploy");
 
-    expect(screen.getByText("2 selected")).toBeTruthy();
-    // The heads give way to the actions, and only a screen reader keeps their names.
+    expect(within(selectionBar()).getByText("2 selected")).toBeTruthy();
+    // Not in the table, so that no row moves for it.
     expect(
-      within(screen.getByRole("columnheader", { name: "Mode" })).queryByRole(
-        "button",
-      ),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Mode" })).toBeNull();
+      screen
+        .getByRole("table", { name: "Skills" })
+        .compareDocumentPosition(selectionBar()),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByRole("button", { name: "Mode" })).toBeTruthy();
     expect(noDialogIsOpen()).toBe(true);
 
     await user.click(screen.getByRole("checkbox", { name: "Clear selection" }));
-    expect(screen.queryByText(/selected$/)).toBeNull();
-    expect(screen.getByRole("button", { name: "Mode" })).toBeTruthy();
+    expect(querySelectionBar()).toBeNull();
 
     await user.click(
       screen.getByRole("checkbox", { name: "Select all skills shown" }),
     );
     expect(screen.getByText("5 selected")).toBeTruthy();
+  });
+
+  it.each<{ way: string; takeOff: (user: UserEvent) => Promise<void> }>([
+    {
+      way: "Clear",
+      takeOff: (user) =>
+        user.click(
+          within(selectionBar()).getByRole("button", { name: "Clear" }),
+        ),
+    },
+    { way: "Escape", takeOff: (user) => user.keyboard("{Escape}") },
+    {
+      way: "the box over the table",
+      takeOff: (user) =>
+        user.click(screen.getByRole("checkbox", { name: "Clear selection" })),
+    },
+  ])(
+    "lose every tick to $way, which leaves the keyboard on the box over the table",
+    async ({ takeOff }) => {
+      mountSkillsPage(shellOfEveryKind(), "team", "admin");
+      const user = userEvent.setup();
+      await tick(user, "notes", "deploy");
+
+      await takeOff(user);
+
+      expect(querySelectionBar()).toBeNull();
+      expect([isTicked("notes"), isTicked("deploy")]).toEqual([false, false]);
+      expect(document.activeElement).toBe(
+        screen.getByRole("checkbox", { name: "Select all skills shown" }),
+      );
+    },
+  );
+
+  it("leave the keyboard on the box of the last row that is unticked by hand", async () => {
+    mountSkillsPage(shellOfEveryKind(), "team", "admin");
+    const user = userEvent.setup();
+    await tick(user, "notes");
+
+    await user.keyboard(" ");
+
+    expect(querySelectionBar()).toBeNull();
+    expect(document.activeElement).toBe(box("notes"));
+  });
+
+  it("take the Escape that would close the Settings window while the keyboard is in the table", async () => {
+    mountSkillsPage(shellOfEveryKind(), "team", "admin");
+    const user = userEvent.setup();
+    await findListRow("notes");
+    // The window asks this before it closes.
+    const taken = (): boolean => {
+      let answer = false;
+      act(() => {
+        answer = consumeSettingsEscape();
+      });
+      return answer;
+    };
+    act(() => box("notes").focus());
+    expect(taken()).toBe(false);
+
+    await user.keyboard(" ");
+    act(() => searchBox().focus());
+    expect(taken()).toBe(false);
+    expect(isTicked("notes")).toBe(true);
+
+    act(() => box("notes").focus());
+    expect(taken()).toBe(true);
+    expect(querySelectionBar()).toBeNull();
   });
 
   it("leave out what a folded heading hides when all that is shown is selected", async () => {

@@ -35,6 +35,7 @@ import {
   waitingChange,
   type ListedSkill,
   openNeedsApproval,
+  REVIEW_ALL_NAME,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -320,9 +321,7 @@ describe("the Needs approval table", () => {
 
     expect(screen.getByText("An admin decides on these.")).toBeTruthy();
     expect(within(strip).queryAllByRole("checkbox")).toEqual([]);
-    expect(
-      screen.queryByRole("button", { name: "Review with an agent" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: REVIEW_ALL_NAME })).toBeNull();
 
     await user.click(needsApprovalRowButton(strip, "style-guide", false));
     const review = await screen.findByRole("dialog", { name: "style-guide" });

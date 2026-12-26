@@ -27,9 +27,10 @@ import {
   unmountSkillsPage,
   waitingChange,
   openNeedsApproval,
+  querySelectionBar,
+  selectionBar,
 } from "./skill-store-test-support";
 import {
-  SELECTED_COUNT,
   newSkillProposal,
   ordinaryChangeSkill,
   customizedRepositoryUpdate,
@@ -76,7 +77,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await tickSkill(user, strip, "alpha");
     await tickSkill(user, strip, "beta");
-    expect(within(strip).getByText("2 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("2 selected")).toBeTruthy();
 
     shell.skills = [{ ...alpha, waiting: [] }, beta];
     await act(async () => {
@@ -87,7 +88,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     await waitFor(() =>
       expect(queryNeedsApprovalRowButton(strip, "alpha", false)).toBeNull(),
     );
-    expect(within(strip).getByText("1 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
 
     shell.skills = [
       ordinaryChangeSkill(
@@ -116,7 +117,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         .getByRole("checkbox", { name: "Select beta" })
         .getAttribute("aria-checked"),
     ).toBe("true");
-    expect(within(strip).getByText("1 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
   });
 
   it("auto-closes the bulk confirmation dialog if a background refetch resolves the competing row", async () => {
@@ -134,7 +135,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
     await screen.findByRole("dialog", { name: "Accept selected changes?" });
 
     shell.skills = [triage, { ...competing, waiting: [] }];
@@ -163,7 +166,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
     const confirm = await screen.findByRole("dialog", {
       name: "Accept selected changes?",
     });
@@ -192,7 +197,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull(),
     );
     expect(needsApprovalRowButton(strip, "review-rules", false)).toBeTruthy();
-    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
+    expect(querySelectionBar()).toBeNull();
   });
 
   it("reports a partial bulk accept when one change is stale, and clears selection", async () => {
@@ -223,7 +228,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
 
     expect(
       await findNotice(
@@ -234,7 +241,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       expect(queryNeedsApprovalRowButton(strip, "deploy", false)).toBeNull(),
     );
     expect(needsApprovalRowButton(strip, "triage", false)).toBeTruthy();
-    expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull();
+    expect(querySelectionBar()).toBeNull();
   });
 
   it("counts changes, not skills, when it declined only some of them", async () => {
@@ -253,7 +260,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
-    await user.click(within(strip).getByRole("button", { name: "Decline" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Decline" }),
+    );
     const confirm = await screen.findByRole("dialog", {
       name: "Decline selected changes?",
     });
@@ -283,14 +292,14 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
 
     expect(
       await findNotice("This changed while you were looking."),
     ).toBeTruthy();
-    await waitFor(() =>
-      expect(within(strip).queryByText(SELECTED_COUNT)).toBeNull(),
-    );
+    await waitFor(() => expect(querySelectionBar()).toBeNull());
   });
 
   it("shows an error notice and keeps selection and confirmation dialog intact when every write fails", async () => {
@@ -311,7 +320,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
     const confirm = await screen.findByRole("dialog", {
       name: "Accept 2 selected changes?",
     });
@@ -333,7 +344,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     ).toBe(false);
     await user.click(within(stillOpen).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(within(strip).getByText("2 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("2 selected")).toBeTruthy();
   });
 
   it.each(["succeed", "fail"] as const)(
@@ -403,7 +414,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       );
       const releaseWrite = shell.hold("write");
       try {
-        await user.click(within(strip).getByRole("button", { name: "Accept" }));
+        await user.click(
+          within(selectionBar()).getByRole("button", { name: "Accept" }),
+        );
         await waitFor(() => expect(shell.callsTo("write")).toHaveLength(6));
 
         activeSignIn = signedOutSignIn;
@@ -560,7 +573,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     ).toBeNull();
 
     await user.click(selectBeta);
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
     await waitFor(() =>
       expect(
@@ -585,7 +600,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         name: "Select all waiting changes",
       }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
 
     expect(
       await findNotice("Couldn't accept the selected changes."),
@@ -593,7 +610,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     expect(
       noticeIsShown("Accepted 0 of 2. The rest changed or couldn't be saved."),
     ).toBe(false);
-    expect(within(strip).getByText("2 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("2 selected")).toBeTruthy();
   });
 
   it("auto-closes the bulk confirmation dialog when a selected customized update is replaced by a newer version", async () => {
@@ -614,7 +631,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "imported-notes");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
     await screen.findByRole("dialog", { name: "Accept 2 selected changes?" });
 
     shell.skills = [
@@ -640,7 +659,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(shell.writes()).toEqual([]);
-    expect(within(strip).getByText("1 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
     expect(
       within(strip)
         .getByRole("checkbox", { name: "Select triage" })
@@ -671,7 +690,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "imported-notes");
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
     await screen.findByRole("dialog", { name: "Accept 2 selected changes?" });
 
     shell.skills = [
@@ -693,7 +714,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(shell.writes()).toEqual([]);
-    expect(within(strip).getByText("1 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
     expect(
       within(strip)
         .getByRole("checkbox", { name: "Select triage" })
@@ -730,7 +751,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         name: "Select all waiting changes",
       }),
     );
-    expect(within(strip).getByText("2 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("2 selected")).toBeTruthy();
 
     shell.skills = [
       {
@@ -754,7 +775,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     });
 
     await waitFor(() =>
-      expect(within(strip).getByText("1 selected")).toBeTruthy(),
+      expect(within(selectionBar()).getByText("1 selected")).toBeTruthy(),
     );
     expect(
       within(strip)
@@ -767,7 +788,9 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         .getAttribute("aria-checked"),
     ).toBe("true");
 
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
 
     await waitFor(() => expect(shell.writes()).toHaveLength(1));
     expect(shell.writes()).toEqual([

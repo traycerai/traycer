@@ -23,6 +23,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  selectionBar,
 } from "./skill-store-test-support";
 import { box, chips, openFilter } from "./skill-store-list-test-support";
 import { tickSkill } from "./skill-needs-approval-test-support";
@@ -92,7 +93,7 @@ describe("the table over Needs approval", () => {
 
     await user.click(box(filter, "Change"));
     await listsInOrder(table, "beta", "alpha");
-    expect(within(table).getByText("1 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
     await user.click(box(filter, "Dana"));
     await listsInOrder(table, "beta");
     await user.keyboard("{Escape}");
@@ -100,7 +101,7 @@ describe("the table over Needs approval", () => {
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     await listsInOrder(table, "beta", "gamma", "delta", "alpha");
-    expect(within(table).getByText("2 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("2 selected")).toBeTruthy();
   });
 
   it("finds a skill by its name, and says so when none matches", async () => {
@@ -163,7 +164,7 @@ describe("the table over Needs approval", () => {
       }),
     );
 
-    expect(within(table).getByText("2 selected")).toBeTruthy();
+    expect(within(selectionBar()).getByText("2 selected")).toBeTruthy();
   });
 
   it("puts the rows under headings by what waits", async () => {

@@ -33,6 +33,7 @@ import {
   unmountSkillsPage,
   waitingChange,
   openNeedsApproval,
+  selectionBar,
 } from "./skill-store-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
@@ -649,7 +650,9 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     await user.click(
       within(strip).getByRole("checkbox", { name: "Select deploy-checks" }),
     );
-    await user.click(within(strip).getByRole("button", { name: "Accept" }));
+    await user.click(
+      within(selectionBar()).getByRole("button", { name: "Accept" }),
+    );
 
     const confirm = await screen.findByRole("dialog", {
       name: "Accept 1 selected change?",
