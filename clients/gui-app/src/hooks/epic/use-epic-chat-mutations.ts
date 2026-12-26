@@ -45,6 +45,7 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
   enactedOwnerHostId,
+  readRecordWriteServingHostId,
   useEpicRecordLifecycleMutationClient,
   useEpicRecordMutationClient,
   type EpicRecordMutationContext,
@@ -70,11 +71,15 @@ import {
   toastFromHostErrorWithDetail,
 } from "@/lib/host-error-toast";
 import {
+  isSleepingSandboxWriteFailure,
   toastFromOwnerHostBatchWriteFailuresWithUnconfirmed,
-  toastFromOwnerHostWriteError,
+  toastFromTargetedOwnerHostWriteError,
+  toastOwnerSandboxAsleep,
   type OwnerHostBatchWriteCopy,
   type OwnerHostBatchWriteOutcome,
 } from "@/lib/owner-host-write-error-toast";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
+import { chatNoun } from "@/lib/display-title";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { invalidateChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
@@ -997,6 +1002,22 @@ export function useThreadPlacement() {
   });
 }
 
+function chatMutationNoun(
+  target: { readonly epicId: string; readonly chatId: string } | undefined,
+): string {
+  if (target === undefined) return "agent";
+  const handle = getOpenEpicRegistry().peek(target.epicId);
+  if (handle === null) return "agent";
+  return chatNoun(chatTitleKindIn(handle.store.getState(), target.chatId));
+}
+
+function renameOwnerHostId(
+  ctx: EpicRecordMutationContext | undefined,
+  variables: RenameChatMutationInput | undefined,
+): string | null {
+  return ctx?.hostId ?? variables?.hostId ?? null;
+}
+
 /** Rename the authoritative record on its owning host. */
 export function useEpicRenameChat() {
   const client = useEpicRecordMutationClient();
@@ -1030,8 +1051,19 @@ export function useEpicRenameChat() {
           invalidateEpicChatRecords(queryClient, hostId);
         }
       },
-      onError: (error) => {
-        toastFromHostError(error, "Couldn't rename agent.");
+      onError: (error, variables, ctx) => {
+        const hostId = renameOwnerHostId(ctx, variables);
+        if (
+          isSleepingSandboxWriteFailure(error, {
+            ownerHostId: hostId,
+            servingHostId: hostId,
+          })
+        ) {
+          toastOwnerSandboxAsleep();
+          return;
+        }
+        const noun = chatMutationNoun(variables);
+        toastFromHostError(error, `Couldn't rename ${noun}.`);
       },
     },
   });
@@ -1227,11 +1259,16 @@ function useEpicArchiveChatMutation(
           }
         }
         if (failurePresentation === "individual") {
-          toastFromOwnerHostWriteError(
+          const noun = chatMutationNoun(variables);
+          toastFromTargetedOwnerHostWriteError(
             error,
             variables.archived
-              ? "Couldn't archive agent."
-              : "Couldn't unarchive agent.",
+              ? `Couldn't archive ${noun}.`
+              : `Couldn't unarchive ${noun}.`,
+            {
+              ownerHostId: ctx?.hostId ?? variables.hostId,
+              servingHostId: ctx?.servingHostId ?? null,
+            },
           );
         }
       },
@@ -1293,6 +1330,7 @@ export function useEpicArchiveChats(): UseMutationResult<
   ArchiveChatsMutationInput
 > {
   const archiveChat = useEpicArchiveChatMutation("aggregate");
+  const sessionClient = useEpicSessionHostClient();
   return useMutation<
     ArchiveChatsMutationResult,
     Error,
@@ -1321,6 +1359,7 @@ export function useEpicArchiveChats(): UseMutationResult<
       // host wrote the cloud row for a gone owner, and `updated: false` there
       // means the row already had that state. The per-record mutation reports
       // it as accepted, so the batch counts it as applied.
+      const sessionHostId = sessionClient?.getActiveHostId() ?? null;
       let unconfirmedRows = 0;
       const outcomes = results.flatMap(
         (result, index): OwnerHostBatchWriteOutcome[] => {
@@ -1340,6 +1379,11 @@ export function useEpicArchiveChats(): UseMutationResult<
             {
               kind: "agent",
               hostId: chat.hostId,
+              servingHostId: readRecordWriteServingHostId(
+                chat.hostId,
+                "epic.setChatArchived",
+                sessionHostId,
+              ),
               selectedRows: coveredRows,
               error:
                 result.status === "rejected"
@@ -1646,7 +1690,15 @@ function useEpicDeleteChatMutation(
           .getState()
           .unmarkArtifactSelfDeleted(variables.chatId);
         if (failurePresentation === "individual") {
-          toastFromOwnerHostWriteError(error, "Couldn't delete agent.");
+          const noun = chatMutationNoun(variables);
+          toastFromTargetedOwnerHostWriteError(
+            error,
+            `Couldn't delete ${noun}.`,
+            {
+              ownerHostId: ctx?.hostId ?? variables.hostId,
+              servingHostId: ctx?.servingHostId ?? null,
+            },
+          );
         }
       },
     },

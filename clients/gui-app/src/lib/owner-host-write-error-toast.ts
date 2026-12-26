@@ -21,6 +21,8 @@ import {
   toastHostUnknownOutcome,
   toastIndeterminateHostWrite,
 } from "@/lib/host/host-write-notice";
+import { readSelectionFleetSnapshot } from "@/lib/host/owner-gone-write-routing";
+import { isSandboxSleeping } from "@/lib/sandboxes/sandbox-host-away";
 export { toastIndeterminateHostWrite } from "@/lib/host/host-write-notice";
 
 /**
@@ -28,15 +30,81 @@ export { toastIndeterminateHostWrite } from "@/lib/host/host-write-notice";
  * that cannot be reached reads a single line rather than a stack of them.
  */
 const OWNER_HOST_UNREACHABLE_TOAST_ID = "owner-host-unreachable-notice";
+const OWNER_SANDBOX_ASLEEP_TOAST_ID = "owner-sandbox-asleep-notice";
 
 export const OWNER_HOST_UNREACHABLE_NOTICE =
   "Traycer can't reach that host right now, so nothing on it was changed. Try again once it is reachable.";
+
+export const OWNER_SANDBOX_ASLEEP_NOTICE =
+  "That sandbox is asleep, so nothing on it was changed. Wake the sandbox first, then try again.";
+
+const OWNER_SANDBOX_ASLEEP_BATCH_HOSTS_NOTICE =
+  "Those sandboxes are asleep, so nothing on them was changed. Wake them first, then try again.";
 
 const OWNER_HOST_UNREACHABLE_BATCH_ONE_HOST_NOTICE =
   "Traycer can't reach the host these agents run on, so nothing on it was changed. Try again once it is reachable.";
 
 const OWNER_HOST_UNREACHABLE_BATCH_HOSTS_NOTICE =
   "Traycer can't reach the hosts these agents run on, so nothing on them was changed. Try again once they are reachable.";
+
+export interface OwnerHostWriteTarget {
+  readonly ownerHostId: string | null;
+  readonly servingHostId: string | null;
+}
+
+const UNTARGETED_OWNER_HOST_WRITE: OwnerHostWriteTarget = {
+  ownerHostId: null,
+  servingHostId: null,
+};
+
+function isPreDispatchUnavailableFailure(error: HostRpcError): boolean {
+  return (
+    !(error instanceof HostRequestAbortedError) &&
+    !mayHaveReachedHost(error) &&
+    (error.code === "E_COMPUTER_NEEDED" ||
+      error.requestId === "client-unavailable" ||
+      error.requestId === "client-preflight")
+  );
+}
+
+function isStandInMissingOwnerRecord(
+  error: HostRpcError,
+  target: OwnerHostWriteTarget,
+): boolean {
+  return (
+    target.ownerHostId !== null &&
+    target.servingHostId !== null &&
+    target.servingHostId !== target.ownerHostId &&
+    error.code === "RPC_ERROR" &&
+    error.message.startsWith("RECORD_NOT_FOUND:")
+  );
+}
+
+/**
+ * Whether `error` failed because `target.ownerHostId` is a sleeping sandbox:
+ * either the write could not reach or dispatch to the sleeping sandbox itself,
+ * or a stand-in computer had no cloud record it could write on the sleeping
+ * sandbox's behalf.
+ */
+export function isSleepingSandboxWriteFailure(
+  error: HostRpcError,
+  target: OwnerHostWriteTarget,
+): boolean {
+  if (!isSandboxSleeping(target.ownerHostId, readSelectionFleetSnapshot())) {
+    return false;
+  }
+  return (
+    isOwnerHostUnreachableFailure(error) ||
+    isPreDispatchUnavailableFailure(error) ||
+    isStandInMissingOwnerRecord(error, target)
+  );
+}
+
+export function toastOwnerSandboxAsleep(): void {
+  toast.message(OWNER_SANDBOX_ASLEEP_NOTICE, {
+    id: OWNER_SANDBOX_ASLEEP_TOAST_ID,
+  });
+}
 
 /**
  * Whether this failure proves the request never reached the host.
@@ -76,6 +144,18 @@ export function toastFromOwnerHostWriteError(
   error: HostRpcError,
   fallback: string,
 ): void {
+  toastFromTargetedOwnerHostWriteError(
+    error,
+    fallback,
+    UNTARGETED_OWNER_HOST_WRITE,
+  );
+}
+
+export function toastFromTargetedOwnerHostWriteError(
+  error: HostRpcError,
+  fallback: string,
+  target: OwnerHostWriteTarget,
+): void {
   // Its press's sign-in ended: said only where that press's notice shows.
   if (error instanceof SettingsSaveSignInEndedError) {
     toastFromHostError(error, fallback);
@@ -83,6 +163,10 @@ export function toastFromOwnerHostWriteError(
   }
   if (mayHaveReachedHost(error)) {
     toastIndeterminateHostWrite();
+    return;
+  }
+  if (isSleepingSandboxWriteFailure(error, target)) {
+    toastOwnerSandboxAsleep();
     return;
   }
   if (isOwnerHostUnreachableFailure(error)) {
@@ -107,6 +191,7 @@ export function toastFromOwnerHostWriteError(
 export interface OwnerHostBatchWriteOutcome {
   readonly kind: "agent" | "artifact";
   readonly hostId: string | null;
+  readonly servingHostId?: string | null;
   readonly selectedRows: number;
   readonly error: HostRpcError | PoolReplacementAbandonedWriteError | null;
 }
@@ -206,7 +291,7 @@ export function toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
   const singleCount =
     unconfirmed.reportBySelectedRow === true ? attempted : counted.length;
   if (singleCount === 1 && unconfirmedRows === 0) {
-    toastSingleBatchFailure(errors[0], copy.single, toastId);
+    toastSingleBatchFailure(failed[0], errors[0], copy.single, toastId);
     return;
   }
   const failures = errors.filter(
@@ -239,17 +324,15 @@ export function toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
   }
   const notChanged = selectedRowsOf(failed);
   const applied = attempted - notChanged;
-  if (
-    applied === 0 &&
-    counted.every((outcome) => outcome.kind === "agent") &&
-    allFailuresWereUnreachable
-  ) {
-    toast.message(
-      ownerHostsUnreachableBatchNotice(
-        counted.map((outcome) => outcome.hostId),
-      ),
-      { id: toastId },
-    );
+  const untouchedNotice = untouchedAgentBatchNotice({
+    applied,
+    hasLocalFailure,
+    allFailuresWereUnreachable,
+    counted,
+    failed,
+  });
+  if (untouchedNotice !== null) {
+    toast.message(untouchedNotice, { id: toastId });
     return;
   }
   const summary =
@@ -259,6 +342,43 @@ export function toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
     return;
   }
   toast.error(summary, toastOptions);
+}
+
+function untouchedAgentBatchNotice(input: {
+  readonly applied: number;
+  readonly hasLocalFailure: boolean;
+  readonly allFailuresWereUnreachable: boolean;
+  readonly counted: readonly OwnerHostBatchWriteOutcome[];
+  readonly failed: readonly OwnerHostBatchWriteOutcome[];
+}): string | null {
+  if (
+    input.applied !== 0 ||
+    input.hasLocalFailure ||
+    !input.counted.every((outcome) => outcome.kind === "agent")
+  ) {
+    return null;
+  }
+  const hostIds = input.counted.map((outcome) => outcome.hostId);
+  if (input.failed.every(isSleepingSandboxBatchOutcome)) {
+    return ownerSandboxesAsleepBatchNotice(hostIds);
+  }
+  return input.allFailuresWereUnreachable
+    ? ownerHostsUnreachableBatchNotice(hostIds)
+    : null;
+}
+
+function isSleepingSandboxBatchOutcome(
+  outcome: OwnerHostBatchWriteOutcome,
+): boolean {
+  const { error } = outcome;
+  return (
+    error !== null &&
+    !(error instanceof PoolReplacementAbandonedWriteError) &&
+    isSleepingSandboxWriteFailure(error, {
+      ownerHostId: outcome.hostId,
+      servingHostId: outcome.servingHostId ?? null,
+    })
+  );
 }
 
 function toastUnconfirmedBatchWithoutRefusals(
@@ -303,6 +423,7 @@ function unconfirmedBatchSummary(
 }
 
 function toastSingleBatchFailure(
+  outcome: OwnerHostBatchWriteOutcome,
   error: HostRpcError | PoolReplacementAbandonedWriteError,
   copy: string,
   toastId: string,
@@ -315,8 +436,19 @@ function toastSingleBatchFailure(
   } else if (mayHaveReachedHost(error)) {
     toastHostUnknownOutcome(toastId);
   } else {
-    toastFromOwnerHostWriteError(error, copy);
+    toastFromTargetedOwnerHostWriteError(error, copy, {
+      ownerHostId: outcome.hostId,
+      servingHostId: outcome.servingHostId ?? null,
+    });
   }
+}
+
+function ownerSandboxesAsleepBatchNotice(
+  ownerHostIds: readonly (string | null)[],
+): string {
+  return new Set(ownerHostIds).size === 1
+    ? OWNER_SANDBOX_ASLEEP_NOTICE
+    : OWNER_SANDBOX_ASLEEP_BATCH_HOSTS_NOTICE;
 }
 
 /**
