@@ -212,16 +212,13 @@ const CITY_FOOT_RING_ROWS = 3;
  * `Bus stop` and `Warehouse` are bands for a weaker reason than the hospital's -
  * nothing is promised about either position - and one strong one, the plates.
  *
- * `Warehouse` IS A BAND TOO, and it started out packed. It is a door, nothing
- * drives to it, and nothing about its position is promised - so the shelf looked
- * like the right place for it, and the plan said so. What the shelf cannot
- * promise is the ROW its plate hangs on. Measured at a thousand
- * agents with the warehouse packed: its plate landed one row from the hospital's
- * and the two overprinted by 8.4 px at office zoom, and a shelf placement is not
- * something a population can be chosen to avoid - it is wherever that district's
- * blocks happen to leave a gap. As a band its row is known, which is what makes
- * the plate clearances below a construction rather than a hope. It is as wide as
- * its own plate, which is what `ARCHIVE_SIGN_WIDTH_TILES` says.
+ * `Warehouse` IS A BAND TOO. It is a door, nothing drives to it, and nothing
+ * about its position is promised except the ROW its plate hangs on: one row from
+ * the hospital's, the two overprint by 8.4 px at office zoom. A shelf packer
+ * cannot promise a row, since it puts a block wherever that district's blocks
+ * leave a gap. As a band its row is known, which is what makes the plate
+ * clearances below a construction rather than a hope. It is as wide as its own
+ * plate, which is what `ARCHIVE_SIGN_WIDTH_TILES` says.
  *
  * `Bus stop` is a shelter of its own at the lane - two tiles of shelter, and the
  * seats on the pavement row in front of them, the same reading Campus's benches
@@ -1258,7 +1255,6 @@ function buildCityCivic(args: CityCivicArgs): CityCivic {
         .filter((seat) => seat.civicRoomId === wardId)
         .map((seat) => seat.seatId),
       floorIndex,
-      hostId,
       enclosure: "walled",
       // The lane tile beside the ward's own door, one step from it.
       kerbTile: { col: args.bounds.col, row: wardDoor.row },
@@ -1280,7 +1276,6 @@ function buildCityCivic(args: CityCivicArgs): CityCivic {
         .filter((seat) => seat.civicRoomId === stopId)
         .map((seat) => seat.seatId),
       floorIndex,
-      hostId,
       // OPEN: a shelter and a row of chairs on a pavement. Nothing here is a
       // building, and the tiles the seats stand on are walkable street.
       enclosure: "open",
@@ -1297,7 +1292,6 @@ function buildCityCivic(args: CityCivicArgs): CityCivic {
       // Standing at a counter is not sitting down, so it carries no seats.
       seatIds: [],
       floorIndex,
-      hostId,
       // OPEN: these bounds ARE the reception counter, two tiles of furniture in
       // the middle of an open park.
       enclosure: "open",
@@ -1312,7 +1306,6 @@ function buildCityCivic(args: CityCivicArgs): CityCivic {
       name: "Warehouse",
       seatIds: [],
       floorIndex,
-      hostId,
       // WALLED: a shed is a building, and its bounds carry its own back wall.
       enclosure: "walled",
       // Nothing drives to the archive.

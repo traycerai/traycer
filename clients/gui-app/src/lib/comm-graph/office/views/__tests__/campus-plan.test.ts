@@ -2443,7 +2443,6 @@ describe("campus civic plate width", () => {
       name: "Sick bay",
       seatIds: [],
       floorIndex: 0,
-      hostId: null,
       enclosure: "walled",
       kerbTile: null,
     };

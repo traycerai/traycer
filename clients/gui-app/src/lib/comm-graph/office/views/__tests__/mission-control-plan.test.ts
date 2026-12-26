@@ -2306,7 +2306,10 @@ describe("mission-control cold review: one hall for every host", () => {
     // THE SEATS ARE THE HALL'S AND THE AGENT IS HOST-A'S, which is the whole
     // finding: under a host filter these two never meet.
     for (const bed of beds) expect(bed.hostId).toBeNull();
-    expect(ward.hostId).toBeNull();
+    const hall = planned.layout.floors.find((floor) =>
+      floor.civic.some((room) => room.civicRoomId === ward.civicRoomId),
+    );
+    expect(hall?.hostId).toBeNull();
 
     const root = rootAgent(epic.agents);
     const patients = epic.agents

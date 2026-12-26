@@ -571,10 +571,10 @@ export interface OfficeCivicRoom {
    * Stable across plans: `"<host>/civic/<kind>"`, and the host is the only thing
    * outside the kind that names it.
    *
-   * NO FLOOR ORDINAL, which this carried until read X. A floor or district index
-   * is a POSITION in the partition's host-id ordering, so a host arriving
-   * lexically earlier renamed every later floor's rooms and seats, the book
-   * adopted nothing, and patients holding beds were re-seated into each other's.
+   * NO FLOOR ORDINAL. A floor or district index is a POSITION in the partition's
+   * host-id ordering, so a host arriving lexically earlier would rename every
+   * later floor's rooms and seats: the book would adopt nothing, and patients
+   * holding beds would be re-seated into each other's.
    *
    * WHAT THE UNIQUENESS RESTS ON, because it is not a prohibition in this
    * contract: every producer shipped today builds ONE civic pool per host. The
@@ -635,7 +635,6 @@ export interface OfficeCivicRoom {
   /** Beds or lounge chairs, in seat-id order; empty for the help desk and the archive. */
   readonly seatIds: ReadonlyArray<string>;
   readonly floorIndex: number;
-  readonly hostId: string | null;
   /**
    * Where a vehicle stops for this room - a tile of the floor's `road` - or
    * `null` where nothing drives to it. Carried by the PLAN because the road is

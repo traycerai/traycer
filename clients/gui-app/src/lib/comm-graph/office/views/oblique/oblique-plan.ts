@@ -760,7 +760,11 @@ function sign(geometry: Geometry, value: ObliqueSign): void {
  * RIGHTWARDS from the door along the wall row - rightwards because the door is in
  * the near outer wall at `building.col` and there is no wall to the left of it.
  */
-function civicSign(geometry: Geometry, room: OfficeCivicRoom): void {
+function civicSign(
+  geometry: Geometry,
+  room: OfficeCivicRoom,
+  hostId: string | null,
+): void {
   geometry.signs.push({
     kind: "civic",
     tile: room.signTile,
@@ -768,7 +772,7 @@ function civicSign(geometry: Geometry, room: OfficeCivicRoom): void {
       room.kind === "archive" ? ARCHIVE_SIGN_WIDTH_TILES : room.bounds.cols,
     text: room.name,
     ownerAgentId: null,
-    hostId: room.hostId,
+    hostId,
     agentIds: [],
     civicRoomId: room.civicRoomId,
   });
@@ -1167,7 +1171,6 @@ function buildPlazaCivic(
       name: "Dispensary",
       seatIds: beds.map((seat) => seat.seatId),
       floorIndex,
-      hostId,
       // OPEN, like everything else on a plaza. The bay is an AREA of the plaza
       // floor, not a building on it: measured at 309 agents its top row is 1 of
       // 17 blocked. What IS blocked down its left is the run of GLASS
@@ -1198,7 +1201,6 @@ function buildPlazaCivic(
       // Standing at a counter is not sitting down, so it carries no seats.
       seatIds: [],
       floorIndex,
-      hostId,
       // OPEN: the counter and the tile the queue stands on.
       enclosure: "open",
       kerbTile: kerbBelow(road, deskDoor.col),
@@ -1227,7 +1229,6 @@ function buildPlazaCivic(
       name: "Records",
       seatIds: [],
       floorIndex,
-      hostId,
       // OPEN: one tile, and it is a door in the plaza's edge.
       enclosure: "open",
       // Nobody is collected from the archive.
@@ -1690,7 +1691,9 @@ function materializeStorey(context: PlanContext, storey: Storey): void {
     : null;
   if (civic !== null) {
     for (const seat of civic.seats) geometry.seats.set(seat.seatId, seat);
-    for (const room of civic.rooms) civicSign(geometry, room);
+    for (const room of civic.rooms) {
+      civicSign(geometry, room, building.hostId);
+    }
   }
   const spotTiles = new Set(
     spots.map((item) => `${item.tile.col}/${item.tile.row}`),

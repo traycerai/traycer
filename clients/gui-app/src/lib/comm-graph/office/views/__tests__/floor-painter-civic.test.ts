@@ -214,7 +214,6 @@ function civicRoom(overrides: {
     name: overrides.kind,
     seatIds: [],
     floorIndex: 0,
-    hostId: null,
     kerbTile: null,
   };
 }

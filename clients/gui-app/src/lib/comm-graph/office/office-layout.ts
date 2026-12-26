@@ -193,11 +193,8 @@ const AREA_SIGN_COL_OFFSET = 4;
  * THE ARCHIVE'S PLATE, in tiles: the one civic sign whose room cannot size it.
  *
  * The archive is a door in the outer wall, one tile wide, and a one-tile plate
- * can say nothing. Four holds every view's word for it, hung one tile left of
- * the door so the plate is centred over it - to within the half tile an
- * even span always is. FIVE WOULD REACH THE ENTRANCE: the building's own front
- * door stands two tiles to the archive's left, and a plate across it would read
- * as naming the way out.
+ * can say nothing. Four holds every view's word for it. Where it hangs is each
+ * view's own: its `signTile` says, and why.
  */
 export const ARCHIVE_SIGN_WIDTH_TILES = 4;
 /** One corridor tile between two rooms, stacked or side by side. */
@@ -2939,14 +2936,10 @@ function addWallFittings(
  * `<host>/civic/<kind>`; `SEAT_ID_NONE` stands in for the host a floor does not
  * have.
  *
- * NO FLOOR ORDINAL, which this carried until read X. A floor's index is its
- * position in the partition's host-id ordering, so a lexically earlier host
- * renamed every later floor's civic rooms and seats, and the book dropped the
- * claims held in them. Measured on the Floor view: host-b's four rooms and six
- * seats all ten ids lost, its civic floor index going 0 -> 1, with or without a
- * previous layout to carry. A host owns one room of each kind - measured, no
- * `(hostId, kind)` collision in any view at 12, 309 or 1,000 - so the ordinal
- * was instability with nothing to show for it.
+ * NO FLOOR ORDINAL. A floor's index is its position in the partition's host-id
+ * ordering, so a host arriving lexically earlier would rename every later
+ * floor's civic rooms and seats, and the book would drop the claims held in
+ * them. A host owns one room of each kind, so the two together name it.
  */
 function civicRoomIdOf(hostId: string | null, kind: OfficeCivicKind): string {
   return [hostId ?? SEAT_ID_NONE, "civic", kind].join("/");
@@ -3013,7 +3006,6 @@ function buildCivicRecord(request: CivicRoomRequest): CivicBuild {
       name: spec.name,
       seatIds: seats.map((seat) => seat.seatId),
       floorIndex,
-      hostId,
       // WALLED, because `buildCivicRoom` gives every room this builder serves a
       // shell - `buildRoomShell` on the same bounds, walls and door - before the
       // record is made. The shell is why the bounds are 10x9 and 17x7 here
@@ -3188,7 +3180,6 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
       name: "Front desk",
       seatIds: [],
       floorIndex,
-      hostId: build.hostId,
       // OPEN: these bounds are the RECEPTION COUNTER, a piece of furniture
       // standing in the lobby. Its tiles are blocked because a counter is
       // solid, and a painter that read that as a wall would box in the one
@@ -3219,7 +3210,6 @@ function fitFloor(request: FloorFitRequest): PlacedFloor {
       name: "Archive",
       seatIds: [],
       floorIndex,
-      hostId: build.hostId,
       // OPEN: one tile, and that tile is a DOOR in the building's own outer
       // wall. The wall is the building's, not this room's.
       enclosure: "open",
@@ -3616,12 +3606,12 @@ function visitTileOf(
  * tiles is 22 px at office zoom and 51 at close-up, and `Infirmary` measures
  * 69. At the ward's own six tiles the word fits from zoom 0.73 and
  * `Infirmary · 3 of 7` (130 px) fits at close-up's 154. The width is what
- * decides whether the counter this layer exists to show can ever be read.
+ * decides whether a ward's count can ever be read.
  *
  * The archive is the exception, and it is one because it is a DOOR rather than
  * a room: its bounds are the single tile the records door stands in, and a
  * one-tile plate can say nothing at all. {@link ARCHIVE_SIGN_WIDTH_TILES} is
- * what its counter needs, centred on the door by the record's own `signTile`.
+ * what its name needs, running rightwards from the record's own `signTile`.
  */
 function civicSignWidthTiles(room: OfficeCivicRoom): number {
   if (room.kind === "archive") return ARCHIVE_SIGN_WIDTH_TILES;

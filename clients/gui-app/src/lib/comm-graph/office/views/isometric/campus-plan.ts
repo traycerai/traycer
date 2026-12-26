@@ -786,7 +786,6 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
         .filter((seat) => seat.civicRoomId === wardId)
         .map((seat) => seat.seatId),
       floorIndex,
-      hostId,
       // WALLED: the ward is a building. Its top row is its back wall at every
       // population - 17 of 17 blocked at 309 - and the aisle down its first
       // column is the way in, which is why the walls it gets are filtered by
@@ -813,7 +812,6 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
         .filter((seat) => seat.civicRoomId === benchesId)
         .map((seat) => seat.seatId),
       floorIndex,
-      hostId,
       // OPEN: a row of benches on the courtyard lawn. Every tile of these
       // bounds is walkable - 0 of 16 blocked at 309 - and there is no structure
       // here to draw. Not the same claim as the desk's below: this one is open
@@ -834,7 +832,6 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
       // Standing at a counter is not sitting down, so it carries no seats.
       seatIds: [],
       floorIndex,
-      hostId,
       // OPEN, AND THIS IS THE ONE THE PAINTER GOT WRONG. These bounds ARE the
       // existing reception counter: two tiles of solid furniture, blocked
       // exactly as a wall is blocked, in the middle of an open gate. Reading
@@ -854,7 +851,6 @@ function buildCampusCivic(args: CampusCivicArgs): CampusCivic {
       name: "Records",
       seatIds: [],
       floorIndex,
-      hostId,
       // WALLED: the records hut is a building, four by three, with its door on
       // its last row. Top row 4 of 4 blocked; its first column is blocked for
       // the rows BETWEEN the corners and open at the last one, which is the

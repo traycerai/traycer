@@ -9205,15 +9205,13 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
       context.skip("this view has no road or infirmary yet (K2)");
       return;
     }
-    const infirmaries = layout.floors
-      .flatMap((floor) => floor.civic)
-      .filter((room) => room.kind === "infirmary");
-    const targetRoom = infirmaries.find(
-      (room) => room.hostId === "replace-host-a",
-    );
-    const otherRoom = infirmaries.find(
-      (room) => room.hostId === "replace-host-b",
-    );
+    const infirmaryOf = (hostId: string) =>
+      layout.floors
+        .filter((floor) => floor.hostId === hostId)
+        .flatMap((floor) => floor.civic)
+        .find((room) => room.kind === "infirmary");
+    const targetRoom = infirmaryOf("replace-host-a");
+    const otherRoom = infirmaryOf("replace-host-b");
     if (
       targetRoom === undefined ||
       otherRoom === undefined ||
@@ -10714,7 +10712,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
           name: "Front desk",
           seatIds: [],
           floorIndex: 0,
-          hostId: floor.hostId,
           // A COUNTER, which is what this fixture stands in for.
           enclosure: "open",
           kerbTile: floor.receptionTile,
