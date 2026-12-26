@@ -14,7 +14,9 @@
 import type { ChatKind } from "@traycer/protocol/host/bot/schemas";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import {
+  commGraphAgentAt,
   compareCommGraphSortKeys,
+  type CommGraphEnd,
   type CommGraphEvent,
   type CommGraphEventEnds,
 } from "@/lib/comm-graph/comm-graph-events";
@@ -156,8 +158,6 @@ export interface CommGraphPeerTaskStub {
   readonly peerEpicId: string;
 }
 
-export type CommGraphEnd = "sender" | "receiver";
-
 /** Which end of a row is in its other task; `null` with none, or none known. */
 export type CommGraphForeignEndOf = (
   event: CommGraphEvent,
@@ -197,9 +197,9 @@ export function commGraphEventForeignAgent(
   event: CommGraphEvent,
   foreignEnd: CommGraphEnd | null,
 ): { readonly agentId: string; readonly peerEpicId: string } | null {
-  const { peerEpicId, receiverAgentId, senderAgentId } = event;
+  const { peerEpicId } = event;
   if (peerEpicId === null || foreignEnd === null) return null;
-  const agentId = foreignEnd === "sender" ? senderAgentId : receiverAgentId;
+  const agentId = commGraphAgentAt(event, foreignEnd);
   return agentId === null ? null : { agentId, peerEpicId };
 }
 

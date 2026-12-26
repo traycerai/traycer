@@ -64,6 +64,7 @@ import {
 } from "@/components/epic-canvas/comm-graph/comm-graph-direction-label";
 import {
   commGraphEventDirection,
+  type CommGraphEnd,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphEventRowId } from "@/lib/comm-graph/comm-graph-timeline";
@@ -75,7 +76,6 @@ import {
 import {
   commGraphEventForeignAgent,
   commGraphPeerTaskFallbackLabel,
-  type CommGraphEnd,
 } from "@/lib/comm-graph/comm-graph-model";
 
 export interface CommGraphEventRowProps {

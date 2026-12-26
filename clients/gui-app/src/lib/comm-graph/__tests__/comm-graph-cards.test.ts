@@ -4,8 +4,10 @@ import {
   commGraphForeignEnds,
   type CommGraphListedChats,
 } from "@/lib/comm-graph/comm-graph-cards";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphEnd } from "@/lib/comm-graph/comm-graph-model";
+import type {
+  CommGraphEnd,
+  CommGraphEvent,
+} from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import type { StretchChat } from "@/lib/comm-graph/held-stretch";
 import {

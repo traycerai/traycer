@@ -3,11 +3,13 @@
  * chat list does not hold, and which end of a message is in another task.
  */
 import { knownHarnessId } from "@/lib/chat/sender-display";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type {
+  CommGraphEnd,
+  CommGraphEvent,
+} from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphForeignEndAmong,
   type CommGraphAgentNode,
-  type CommGraphEnd,
   type CommGraphForeignEndOf,
 } from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
