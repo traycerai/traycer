@@ -317,7 +317,9 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
   // The list is mounted by the real hook; a delta that needs the list read
   // again leaves its query fetching, and any other leaves it settled.
   async function listWithTheirChat(): Promise<Harness> {
-    const harness = createHarness(() => [row("theirs", false, LOCAL_HOST)]);
+    const harness = createHarness(() => [
+      { ...row("theirs", false, LOCAL_HOST), chatKind: "bot" },
+    ]);
     await mountList(harness);
     expect(harness.queryClient.isFetching()).toBe(0);
     return harness;
@@ -377,6 +379,38 @@ describe("invalidateCloudChatListOnRecordDelta", () => {
 
     expect(apply(harness, delta)).toBe(false);
   });
+
+  it("reads the list again when a collaborator's listed chat changes kind", async () => {
+    const harness = await listWithTheirChat();
+    const delta = upsert("theirs", "someone-else", "task");
+    if (delta.kind !== "upsert") throw new Error("expected an upsert");
+
+    expect(
+      apply(harness, {
+        ...delta,
+        record: { ...delta.record, chatKind: "agent" },
+      }),
+    ).toBe(true);
+  });
+
+  it.each([
+    { label: "same kind", chatKind: "bot" as const },
+    { label: "no kind", chatKind: undefined },
+  ])(
+    "does not refetch for a collaborator's $label row",
+    async ({ chatKind }) => {
+      const harness = await listWithTheirChat();
+      const delta = upsert("theirs", "someone-else", "task");
+      if (delta.kind !== "upsert") throw new Error("expected an upsert");
+
+      expect(
+        apply(harness, {
+          ...delta,
+          record: { ...delta.record, chatKind },
+        }),
+      ).toBe(false);
+    },
+  );
 
   it("leaves a task with no cached list alone", () => {
     const harness = createHarness(() => []);

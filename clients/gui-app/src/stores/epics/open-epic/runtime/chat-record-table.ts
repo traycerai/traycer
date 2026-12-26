@@ -256,6 +256,21 @@ function isOlderThanHeld(
   );
 }
 
+/**
+ * Whether an answer that also gave `other` for the same chat reference says
+ * nothing newer with `record`: an earlier copy, or an older revision of the
+ * same copy.
+ */
+function isOlderInAnswer(
+  record: StatedChatRecord,
+  other: HeldChatRecordRow,
+): boolean {
+  return (
+    watermarkRank(record.ownerEpoch) < watermarkRank(other.ownerEpoch) ||
+    isOlderThanHeld(record, other)
+  );
+}
+
 function holdChatRecord(
   row: HeldChatRecordRow & ChatRecordFirstMessageFields,
 ): HeldChatRecordRow {
@@ -469,7 +484,11 @@ function preserveBatchCreatorOwnership(
   candidate: HeldChatRecordRow,
   earlier: HeldChatRecordRow | null,
 ): HeldChatRecordRow {
-  if (earlier === null || candidate.revision !== earlier.revision)
+  if (
+    earlier === null ||
+    candidate.revision !== earlier.revision ||
+    candidate.ownerEpoch !== earlier.ownerEpoch
+  )
     return candidate;
   const carryExternal =
     !candidate.external && canCarryExternal(candidate, earlier);
@@ -483,10 +502,7 @@ function preserveBatchCreatorOwnership(
     origin: isSameRevisionCreatorOwnershipChange(candidate, earlier)
       ? "own"
       : candidate.origin,
-    firstMessageAt:
-      candidate.ownerEpoch === earlier.ownerEpoch
-        ? mergeFirstMessageAt(candidate, earlier)
-        : candidate.firstMessageAt,
+    firstMessageAt: mergeFirstMessageAt(candidate, earlier),
     docResident: candidate.docResident ?? earlier.docResident,
     chatKind:
       candidate.chatKind ??
@@ -538,8 +554,9 @@ function upsertReplacesHeld(
 
 /**
  * Whether `candidate` states the kind `held` is missing at the same revision:
- * a row held from a reply that did not carry it. A chat's kind is written
- * once, so a row of the same revision fills it and never replaces it.
+ * a row held from a reply that did not carry it. A chat's kind changes only
+ * with its revision, so a row of the same revision fills it and never replaces
+ * it.
  */
 function fillsMissingKind(
   candidate: HeldChatRecordRow,
@@ -661,7 +678,7 @@ const THREAD_ORIGIN_FIELDS = [
   "anchorAt",
 ] as const;
 
-/** Older views can omit immutable origin fields on the same copy. */
+/** Older views can omit origin fields of the same copy at the same revision. */
 function fillsMissingThreadOrigin(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
@@ -732,35 +749,78 @@ function fillLandedChatFacts(
   };
 }
 
+/**
+ * Whether the row replacing `held` leaves the chat at the place `held` has: its
+ * kind, parent, thread bot and anchor. They change together and only with the
+ * revision, so only a higher revision that states a kind moves a chat whose
+ * kind is held. A row without a kind comes from a view that does not know the
+ * place, whatever else it names.
+ */
+function keepsHeldPlace(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): boolean {
+  return (
+    held.chatKind !== undefined &&
+    (candidate.chatKind === undefined || candidate.revision <= held.revision)
+  );
+}
+
+/** `candidate` at the place `held` has, with what `held` lacks of it filled. */
+function atHeldPlace(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): HeldChatRecordRow {
+  return {
+    ...candidate,
+    parentChatId: held.parentChatId,
+    // The kind is the named parent's, so another parent's is not taken.
+    parentKind:
+      candidate.parentChatId === held.parentChatId
+        ? candidate.parentKind
+        : held.parentKind,
+    chatKind: held.chatKind,
+    ...fillThreadOriginFields(
+      held,
+      fillsMissingThreadOrigin(candidate, held) ? candidate : held,
+    ),
+  };
+}
+
+/**
+ * `candidate` where either row is of an external conversation. Such a thread
+ * never changes its kind, and a row that omits the conversation keeps it only
+ * under the same parent.
+ */
+function landedExternalThread(
+  candidate: HeldChatRecordRow,
+  held: HeldChatRecordRow,
+): HeldChatRecordRow {
+  const carryExternal =
+    !candidate.external && canCarryExternal(candidate, held);
+  return {
+    ...candidate,
+    chatKind: held.chatKind === "thread" ? "thread" : candidate.chatKind,
+    external: carryExternal ? held.external : candidate.external,
+    threadOf: carryExternal ? held.threadOf : candidate.threadOf,
+  };
+}
+
 /** A replacement can omit facts already known about this copy. */
 function landedChatRow(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
 ): HeldChatRecordRow {
-  const carryExternal =
-    (candidate.external === null || candidate.external === undefined) &&
-    canCarryExternal(candidate, held);
-  let external = candidate.external;
-  if (carryExternal) {
-    external = held.external;
+  let row = candidate;
+  if (candidate.external || held.external) {
+    row = landedExternalThread(candidate, held);
+  } else if (keepsHeldPlace(candidate, held)) {
+    row = atHeldPlace(candidate, held);
   }
   return {
-    ...candidate,
-    parentKind: landedParentKind(candidate, held),
-    firstMessageAt: mergeFirstMessageAt(candidate, held),
-    chatKind:
-      (held.chatKind === "thread" &&
-        candidate.chatKind === "bot" &&
-        candidate.parentChatId === null &&
-        candidate.threadOf === undefined &&
-        !held.external) ||
-      (external !== null &&
-        external !== undefined &&
-        held.chatKind !== "thread")
-        ? candidate.chatKind
-        : (held.chatKind ?? candidate.chatKind),
-    external,
-    threadOf: carryExternal ? held.threadOf : candidate.threadOf,
+    ...row,
+    parentKind: landedParentKind(row, held),
+    firstMessageAt: mergeFirstMessageAt(row, held),
   };
 }
 
@@ -1262,12 +1322,8 @@ export function createChatRecordTable(
         const key = chatRefKey(record);
         if (confirmedDeletions.has(key) || table.isAbsorbed(record)) continue;
         const existing = identities.get(key);
-        if (
-          existing !== undefined &&
-          watermarkRank(record.ownerEpoch) < watermarkRank(existing.ownerEpoch)
-        ) {
+        if (existing !== undefined && isOlderInAnswer(record, existing))
           continue;
-        }
         identities.set(key, record);
       }
       table.mapRetainedRows((row) => {
@@ -1485,25 +1541,19 @@ export function createChatRecordTable(
       const stated = records.filter(statesWatermark);
       reconcileExternalSnapshot(stated, issuedAtSeq, firstViewerSnapshot);
       const snapshotRows = new Map<string, HeldChatRecordRow>();
-      const snapshotObservations = new Map<string, HeldChatRecordRow>();
       for (const record of stated) {
         const key = chatRefKey(record);
-        const observationKey = sessionKeyOf([
-          record.ownerUserId,
-          record.chatId,
-          record.originHostId,
-          String(record.revision),
-        ]);
         if (confirmedDeletions.has(key)) continue;
+        const earlier = snapshotRows.get(key);
+        if (earlier !== undefined && isOlderInAnswer(record, earlier)) continue;
         const candidate = preserveBatchCreatorOwnership(
           preserveEqualRevisionCreatorOwnership(
             holdChatRecord(record),
             table.retainedRow(key),
             snapshotViewer === "same",
           ),
-          snapshotObservations.get(observationKey) ?? null,
+          earlier ?? null,
         );
-        snapshotObservations.set(observationKey, candidate);
         snapshotRows.set(key, candidate);
       }
       const result = published(

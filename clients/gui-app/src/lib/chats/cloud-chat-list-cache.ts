@@ -104,9 +104,10 @@ export function invalidateCloudChatList(
 
 /**
  * Reads the viewer's list again when a record delta shows a collaborator's
- * chat other than the cached list holds it: removed, gone private, or shared
- * and not yet listed. Only a mismatch reads it again, and a read never sends
- * a record delta, so a refetch settles it rather than repeating.
+ * chat other than the cached list holds it: removed, gone private, shared and
+ * not yet listed, or of another kind. Only a mismatch reads it again, and a
+ * read never sends a record delta, so a refetch settles it rather than
+ * repeating.
  */
 export function invalidateCloudChatListOnRecordDelta(
   queryClient: QueryClient,
@@ -141,7 +142,11 @@ function listMissesRecordDelta(
   );
   if (delta.kind === "remove") return row !== undefined;
   if (row === undefined) return delta.record.visibility === "task";
-  return row.visibility !== delta.record.visibility;
+  const { visibility, chatKind } = delta.record;
+  return (
+    row.visibility !== visibility ||
+    (chatKind !== undefined && row.chatKind !== chatKind)
+  );
 }
 
 /**
