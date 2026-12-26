@@ -170,7 +170,6 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     noteCrashedGuest: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
-    observeGuestTouch: () => undefined,
     takeGuestMouse: (_entry, mouse, pressSender) => {
       saidPressSender.push(pressSender);
       return taken.has(mouse) ? "taken" : "other";
@@ -612,7 +611,6 @@ describe("BrowserViewEntryFactory", () => {
       noteCrashedGuest: () => undefined,
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
-      observeGuestTouch: () => undefined,
       observeGuestMouse: () => false,
       takeGuestMouse: () => "other",
       takeMisroutedPress: () => undefined,
