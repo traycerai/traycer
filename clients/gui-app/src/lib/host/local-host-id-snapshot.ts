@@ -17,3 +17,12 @@ import { getHostBindingSnapshot } from "@/lib/host/runtime";
 export function readLocalHostIdSnapshot(): string | null {
   return getHostBindingSnapshot()?.directory.getLocalHostId() ?? null;
 }
+
+/**
+ * The name this app shows for a computer, read the same way; `null` when the
+ * directory does not hold it.
+ */
+export function readHostNameSnapshot(hostId: string): string | null {
+  const label = getHostBindingSnapshot()?.directory.findById(hostId)?.label;
+  return label === undefined || label.length === 0 ? null : label;
+}

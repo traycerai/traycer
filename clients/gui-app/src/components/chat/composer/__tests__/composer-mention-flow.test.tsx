@@ -58,6 +58,8 @@ function fileMention(path: string): FileMentionAttachment {
     relPath: path,
     absolutePath: `/abs/${path}`,
     workspacePath: "/abs",
+    hostId: null,
+    hostName: null,
     label: path,
     description: "",
   };

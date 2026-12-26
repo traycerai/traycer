@@ -5,6 +5,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer/composer-content-renderer";
 import { imageAttachmentLabelsForDoc } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
+import { composerDocumentJson } from "@/components/chat/composer/editor/extensions/dropped-path-extension";
 import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
@@ -12,6 +13,10 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { composerClipboardTextSerializer } from "@/lib/composer/composer-clipboard";
 import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
 import { chatMention } from "./chat-mention-fixture";
+import {
+  droppedPathDocument,
+  DROPPED_PATH_RECORD,
+} from "./dropped-path-test-support";
 
 const TINY_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
@@ -28,6 +33,48 @@ afterEach(() => {
 });
 
 describe("sent chip clipboard twins", () => {
+  it("pastes a whole dropped path with its facts and drops them for a partial path", () => {
+    const source = makeEditor(createComposerPickerStore());
+    source.commands.setContent(
+      droppedPathDocument(DROPPED_PATH_RECORD, "data/orders.csv"),
+    );
+    source.commands.setTextSelection({ from: 1, to: 16 });
+    const wholeHtml = source.view.serializeForClipboard(
+      source.state.selection.content(),
+    ).dom.innerHTML;
+    const wholePaste = makeEditor(createComposerPickerStore());
+    fireEvent.paste(wholePaste.view.dom, {
+      clipboardData: clipboardData({ "text/html": wholeHtml }),
+    });
+    expect(wholePaste.getJSON().content[0].content?.[0]?.marks).toEqual([
+      {
+        type: "code",
+        attrs: {
+          droppedPath: {
+            hostId: "H1",
+            hostName: "Ava's Mac",
+            path: "/Users/ava/work/app/data/orders.csv",
+            text: "data/orders.csv",
+          },
+        },
+      },
+    ]);
+
+    const partialPaste = makeEditor(createComposerPickerStore());
+    source.commands.setTextSelection({ from: 1, to: 5 });
+    const partialHtml = source.view.serializeForClipboard(
+      source.state.selection.content(),
+    ).dom.innerHTML;
+    fireEvent.paste(partialPaste.view.dom, {
+      clipboardData: clipboardData({
+        "text/html": partialHtml,
+      }),
+    });
+    expect(
+      composerDocumentJson(partialPaste).content?.[0]?.content?.[0]?.marks,
+    ).toEqual([{ type: "code" }]);
+  });
+
   it("carries each chip's clipboard text and the attributes a prompt box parses", () => {
     const { container } = renderMessage(TWIN_MESSAGE);
 

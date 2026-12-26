@@ -52,11 +52,18 @@ vi.mock("sonner", () => ({
   },
 }));
 
+const hostBinding = vi.hoisted(() => ({ current: null as object | null }));
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  getHostBindingSnapshot: () => hostBinding.current,
+}));
+
 afterEach(() => {
   cleanup();
   vi.mocked(toast.error).mockClear();
   vi.restoreAllMocks();
   vi.useRealTimers();
+  hostBinding.current = null;
 });
 
 /**
@@ -67,6 +74,137 @@ afterEach(() => {
  * ownership races, position mapping, undo grouping, and unmount liveness).
  */
 describe("composer path paste/drop integration (real editor)", () => {
+  describe("dropped-path computer identity", () => {
+    it("records the local computer and full path for a real file drop", async () => {
+      setLocalHostBinding("H1", "Ava's Mac");
+      const fileDrops = makeFileDrops({
+        resolveDroppedFilePaths: () =>
+          Promise.resolve(["/repo/data/orders.csv"]),
+        copyDroppedFilePaths: (paths) => Promise.resolve([...paths]),
+      });
+      const handleRef = await mountedHandle(fileDrops, {
+        mentionRoots: ["/repo"],
+      });
+      const file = new File(["csv"], "orders.csv", { type: "text/csv" });
+
+      fireEvent.drop(screen.getByTestId("composer-editor"), {
+        dataTransfer: makeFileTransfer([file]),
+      });
+      await flushMicrotasks();
+
+      expect(pathSpanTexts(handleRef.current)).toEqual(["data/orders.csv"]);
+      expect(
+        handleRef.current?.getJSON().content?.[0]?.content?.[0]?.marks,
+      ).toEqual([
+        {
+          type: "code",
+          attrs: {
+            droppedPath: {
+              hostId: "H1",
+              hostName: "Ava's Mac",
+              path: "/repo/data/orders.csv",
+              text: "data/orders.csv",
+            },
+          },
+        },
+      ]);
+    });
+
+    it("records each path independently when two files are dropped", async () => {
+      setLocalHostBinding("H1", "Ava's Mac");
+      const fileDrops = makeFileDrops({
+        resolveDroppedFilePaths: (files) =>
+          Promise.resolve(files.map((file) => `/repo/data/${file.name}`)),
+        copyDroppedFilePaths: (paths) => Promise.resolve([...paths]),
+      });
+      const handleRef = await mountedHandle(fileDrops, {
+        mentionRoots: ["/repo"],
+      });
+      const files = [
+        new File(["a"], "a.csv", { type: "text/csv" }),
+        new File(["b"], "b.csv", { type: "text/csv" }),
+      ];
+
+      fireEvent.drop(screen.getByTestId("composer-editor"), {
+        dataTransfer: makeFileTransfer(files),
+      });
+      await flushMicrotasks();
+
+      const textNodes =
+        handleRef.current?.getJSON().content?.[0]?.content ?? [];
+      expect(pathSpanTexts(handleRef.current)).toEqual([
+        "data/a.csv",
+        "data/b.csv",
+      ]);
+      expect(
+        textNodes
+          .filter((node) => node.text?.startsWith("data/"))
+          .map((node) => node.marks?.[0]?.attrs?.droppedPath),
+      ).toEqual([
+        {
+          hostId: "H1",
+          hostName: "Ava's Mac",
+          path: "/repo/data/a.csv",
+          text: "data/a.csv",
+        },
+        {
+          hostId: "H1",
+          hostName: "Ava's Mac",
+          path: "/repo/data/b.csv",
+          text: "data/b.csv",
+        },
+      ]);
+    });
+
+    it.each([
+      {
+        name: "without a local id",
+        hostId: null,
+        hostName: "Ava's Mac",
+        expected: { type: "code" },
+      },
+      {
+        name: "without a known name",
+        hostId: "H1",
+        hostName: null,
+        expected: {
+          type: "code",
+          attrs: {
+            droppedPath: {
+              hostId: "H1",
+              hostName: null,
+              path: "/repo/data/orders.csv",
+              text: "data/orders.csv",
+            },
+          },
+        },
+      },
+    ])(
+      "saves the correct facts $name",
+      async ({ hostId, hostName, expected }) => {
+        setLocalHostBinding(hostId, hostName);
+        const fileDrops = makeFileDrops({
+          resolveDroppedFilePaths: () =>
+            Promise.resolve(["/repo/data/orders.csv"]),
+          copyDroppedFilePaths: (paths) => Promise.resolve([...paths]),
+        });
+        const handleRef = await mountedHandle(fileDrops, {
+          mentionRoots: ["/repo"],
+        });
+        const file = new File(["csv"], "orders.csv", { type: "text/csv" });
+
+        fireEvent.drop(screen.getByTestId("composer-editor"), {
+          dataTransfer: makeFileTransfer([file]),
+        });
+        await flushMicrotasks();
+
+        expect(
+          handleRef.current?.getJSON().content?.[0]?.content?.[0]?.marks,
+        ).toEqual([expected]);
+      },
+    );
+  });
+
   describe("native-only clipboard fallback", () => {
     it("inserts a native VS Code file path when the DOM clipboard is empty", async () => {
       const readNativeClipboardFilePaths = vi.fn(() =>
@@ -982,6 +1120,21 @@ function paragraphWithCodeSpan(path: string): JsonContent {
         ],
       },
     ],
+  };
+}
+
+function setLocalHostBinding(
+  hostId: string | null,
+  hostName: string | null,
+): void {
+  hostBinding.current = {
+    directory: {
+      getLocalHostId: () => hostId,
+      findById: (requestedHostId: string) =>
+        requestedHostId === hostId && hostName !== null
+          ? { label: hostName }
+          : undefined,
+    },
   };
 }
 
