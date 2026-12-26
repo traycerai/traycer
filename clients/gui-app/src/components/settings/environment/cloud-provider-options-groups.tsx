@@ -55,7 +55,8 @@ import {
   type EnvironmentOverrideHost,
 } from "./environment-host-controls-model";
 
-const DEFAULT_TIMEOUT_SECONDS = 60;
+/** The timeout all of a host's providers share, unless one has its own. */
+const SAME_FOR_ALL_LABEL = "Same for all providers (60 s)";
 
 const NATIVE_SUBAGENTS_PROVIDERS: ReadonlySet<ProviderId> = new Set([
   "claude-code",
@@ -235,15 +236,17 @@ function useOptionsView(): OptionsView {
   return view;
 }
 
-/** What an option amounts to: the stored value, or what applies without one. */
+/**
+ * What an option amounts to: the stored value, or a switch's default. Null is
+ * no template, or the timeout shared by all providers, which a stored 60 s is
+ * not: it stays when the shared one changes.
+ */
 function optionValue(
   key: ProviderOptionKey,
   value: ProviderOptionsValue,
 ): boolean | number | string | null {
   if (isSwitchOption(key)) return value[key] ?? SWITCH_DEFAULTS[key];
-  return key === "claudeSessionNameTemplate"
-    ? (value.claudeSessionNameTemplate ?? null)
-    : (value.catalogProbeTimeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS);
+  return value[key] ?? null;
 }
 
 function describeOption(
@@ -253,7 +256,8 @@ function describeOption(
   const effective = optionValue(key, value);
   if (typeof effective === "boolean") return effective ? "On" : "Off";
   if (typeof effective === "number") return `${effective} s`;
-  return effective ?? "Not set";
+  if (effective !== null) return effective;
+  return key === "claudeSessionNameTemplate" ? "Not set" : SAME_FOR_ALL_LABEL;
 }
 
 /** A host that stores the environment's own value is not a difference. */
@@ -312,6 +316,9 @@ function resetConfirmLabel(args: {
   // A template is free text: the preview shows it, the button names whose it is.
   if (args.option === "claudeSessionNameTemplate") {
     return `Use ${args.environmentName}’s template on ${args.hostName}`;
+  }
+  if (args.fallback === SAME_FOR_ALL_LABEL) {
+    return `Use the shared timeout on ${args.hostName}`;
   }
   return null;
 }
@@ -646,7 +653,7 @@ function ModelListTimeoutRow(): ReactNode {
             <SelectContent>
               {offersSameForAll ? (
                 <SelectItem value={SAME_FOR_ALL}>
-                  Same for all providers ({DEFAULT_TIMEOUT_SECONDS} s)
+                  {SAME_FOR_ALL_LABEL}
                 </SelectItem>
               ) : null}
               {catalogTimeoutOptions(null, ownTimeout).map((option) => (

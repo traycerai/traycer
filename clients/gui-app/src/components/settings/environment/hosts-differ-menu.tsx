@@ -6,6 +6,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { HostPickerMenuItem } from "./environment-host-controls";
 import type { EnvironmentOverrideHost } from "./environment-host-controls-model";
 
@@ -57,7 +58,10 @@ export function HostsDifferMenu(props: {
             osFilter={null}
             fieldSummary={value}
             selected={false}
-            onPick={props.onOpenHost}
+            onPick={(hostId) => {
+              useSettingsEnvironmentPickStore.getState().endFollows();
+              props.onOpenHost(hostId);
+            }}
           />
         ))}
       </DropdownMenuContent>

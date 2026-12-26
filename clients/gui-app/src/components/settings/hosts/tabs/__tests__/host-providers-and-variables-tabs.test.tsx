@@ -4197,7 +4197,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     expect(authCalls).toHaveLength(0);
   });
 
-  it("resets only the owning provider_options group, deletes when empty, resets paired Claude launch fields together, and surfaces reset conflict/unbound/rejection feedback", async () => {
+  it("resets only the chosen provider option, deletes when empty, and surfaces reset conflict/unbound/rejection feedback", async () => {
     const envItems: EnvironmentConfigurationItem[] = [
       configurationItem({
         kind: "provider_options",

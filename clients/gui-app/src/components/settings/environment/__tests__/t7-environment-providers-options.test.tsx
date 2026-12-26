@@ -22,6 +22,7 @@ import {
   EnvironmentHostsCompleteContext,
   type EnvironmentOverrideHost,
 } from "@/components/settings/environment/environment-host-controls-model";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { providerOptionsValueSchema } from "@/hooks/environment/use-provider-environment-items";
 import { configurationPackValueSchema } from "@/hooks/environment/team/configuration-item-values";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
@@ -162,13 +163,20 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     const subagents = await openMenu("Allow native subagents: 2 hosts differ");
     expect(within(subagents).getByText("Off on these hosts")).toBeTruthy();
     expect(within(subagents).getAllByRole("menuitem")).toHaveLength(2);
+    const waitingFollow = useSettingsEnvironmentPickStore
+      .getState()
+      .startFollow();
     await userEvent.click(
       within(subagents).getByRole("menuitem", { name: /macbook-air/ }),
     );
     expect(opened).toEqual(["host-b"]);
+    // The pick is the person's newest act, so the waiting follow lost its turn.
+    expect(useSettingsEnvironmentPickStore.getState().acts).toBeGreaterThan(
+      waitingFollow,
+    );
   });
 
-  it("lists a host whose template reads like the words for no template", async () => {
+  it("lists a host that stores what the environment only falls back to", async () => {
     const harness = await mountProvidersPage({
       items: () => [],
       extraHandlers: {},
@@ -178,7 +186,10 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       () =>
         jsonEnvironmentAnswer({
           overrides: [
-            override("host-a", { claudeSessionNameTemplate: "Not set" }),
+            override("host-a", {
+              claudeSessionNameTemplate: "Not set",
+              catalogProbeTimeoutSeconds: 60,
+            }),
           ],
         }),
     );
@@ -201,6 +212,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(
       await screen.findByRole("button", {
         name: "Session name template: 1 host differs",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "Model list timeout: 1 host differs",
       }),
     ).toBeTruthy();
   });
@@ -824,6 +840,41 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         (option) => option.textContent,
       ),
     ).toEqual(["60 s", "90 s", "120 s", "180 s"]);
+  });
+
+  it("names the shared timeout as what a host's own 60 seconds goes back to", async () => {
+    const harness = await mountProvidersPage({
+      items: () => [],
+      extraHandlers: {},
+    });
+    render(
+      <CloudProviderOptionsGroups
+        environmentId="env-a"
+        providerId="claude-code"
+        items={[]}
+        canEdit
+        mode={{
+          kind: "host",
+          hostId: reachableHost.hostId,
+          hostDisplayName: "Mac",
+          environmentName: "Acme",
+          overrideRow: override(reachableHost.hostId, {
+            catalogProbeTimeoutSeconds: 60,
+          }),
+        }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Use default" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByText("Same for all providers (60 s)"),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByRole("button", {
+        name: "Use the shared timeout on Mac",
+      }),
+    ).toBeTruthy();
   });
 
   it("mirrors authn's provider_options rule: a template is a string or absent, and a timeout is 1..300", () => {
