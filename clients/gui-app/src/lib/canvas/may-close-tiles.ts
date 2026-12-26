@@ -4,7 +4,6 @@ import {
   tileWithUnsentWords,
 } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tabCanvases } from "@/stores/epics/canvas/tile-modal";
 
 /**
  * Whether the person goes on with closing these tiles of a task's tab. A
@@ -29,9 +28,6 @@ export function mayCloseTiles(
 
 /** {@link mayCloseTiles} for all that a task's tab shows. */
 export function mayCloseTaskTab(tabId: string): boolean {
-  const canvases = tabCanvases(useEpicCanvasStore.getState(), tabId);
-  return mayCloseTiles(
-    tabId,
-    canvases.flatMap((canvas) => Object.keys(canvas.tilesByInstanceId)),
-  );
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  return mayCloseTiles(tabId, Object.keys(canvas?.tilesByInstanceId ?? {}));
 }

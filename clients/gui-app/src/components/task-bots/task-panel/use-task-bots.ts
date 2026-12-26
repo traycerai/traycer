@@ -46,6 +46,7 @@ import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
   type EpicCanvasState,
+  type EpicCanvasTileRef,
   type MobileSecondaryTile,
 } from "@/stores/epics/canvas/types";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
@@ -494,9 +495,13 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
  * failed (`TaskThreadSummary.failed`). Reads without meeting the task's
  * threads, so a row that only shows the task leaves its threads unread. A
  * failure does not depend on what runs or waits, so neither is read here: an
- * agent starting or stopping counts nothing again.
+ * agent starting or stopping counts nothing again. A bot or thread in `drawn`
+ * is left out: a row of its own shows its failure.
  */
-export function useOpenTaskFailedCount(epicId: string): number {
+export function useOpenTaskFailedCount(
+  epicId: string,
+  drawn: ReadonlySet<string>,
+): number {
   const rows = useOpenTaskChatRows();
   const failures = useTaskChatFailures(epicId, rows);
   const anyFailed = [...failures.values()].includes(true);
@@ -508,9 +513,9 @@ export function useOpenTaskFailedCount(epicId: string): number {
   });
   let count = 0;
   for (const bot of bots) {
-    if (bot.state.failed) count += 1;
+    if (bot.state.failed && !drawn.has(bot.chat.id)) count += 1;
     for (const thread of bot.threads) {
-      if (thread.failed) count += 1;
+      if (thread.failed && !drawn.has(thread.chat.id)) count += 1;
     }
   }
   return count;
@@ -812,6 +817,11 @@ export function useChatInActivePane(
 
 /** The chat whose tab from the task's bots pane is on screen, if any. */
 export function useFrontBotChatId(tabId: string): string | null {
+  const front = useFrontBotTile(tabId);
+  return front?.type === "chat" ? front.id : null;
+}
+
+export function useFrontBotTile(tabId: string): EpicCanvasTileRef | null {
   const screen = usePanelCanvasScreen();
   return useEpicCanvasStore((state) => {
     const canvas = state.canvasByTabId[tabId];
@@ -823,6 +833,6 @@ export function useFrontBotChatId(tabId: string): string | null {
       state.mobileSecondaryTileByTabId[tabId],
       screen,
     ).find((tile) => tile.paneId === pane.id);
-    return front?.ref.type === "chat" ? front.ref.id : null;
+    return front?.ref ?? null;
   });
 }

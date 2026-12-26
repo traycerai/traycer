@@ -65,30 +65,33 @@ function spokenWords(text: string): string {
 }
 
 /**
- * The acknowledgement lines a sentence can be held to, as their letters and
- * digits (lowercased), from the lines a mint named. Computed once per mint.
- * A line counts when it has letters and is one sentence: a line with a
+ * The acknowledgement lines a sentence can be held to, from the lines a mint
+ * named. A line counts when it has letters and is one sentence: a line with a
  * terminal mark inside it would be heard as two sentences, neither of them
  * the line. None usable means no utterance could ever close.
  */
-export function acknowledgementForms(
+export function usableAcknowledgements(
   lines: ReadonlyArray<string>,
 ): ReadonlyArray<string> {
-  return lines
-    .filter(
-      (line) =>
-        sentencePieces(line).filter((piece) => spokenLetters(piece).length > 0)
-          .length === 1,
-    )
-    .map(spokenLetters);
+  return lines.filter(
+    (line) =>
+      sentencePieces(line).filter((piece) => spokenLetters(piece).length > 0)
+        .length === 1,
+  );
+}
+
+/** A moment of a call: how much the person had said (an input position), and when. */
+export interface CallMoment {
+  readonly position: number;
+  readonly at: number;
 }
 
 /**
  * The sentence of the voice's output transcript being heard: its text so
- * far, and its letters as the deltas that brought them, each with how much
- * the person had said (an input position) when it came and whether it began
- * a word. The vendor marks no turn, so what the voice says is told sentence
- * by sentence, against the acknowledgement lines the mint named.
+ * far, and its letters as the deltas that brought them, each with the moment
+ * it came and whether it began a word. The vendor marks no turn, so what the
+ * voice says is told sentence by sentence, against the acknowledgement lines
+ * the mint named.
  */
 export interface OutputSentence {
   readonly text: string;
@@ -97,7 +100,7 @@ export interface OutputSentence {
 
 interface SentencePart {
   readonly letters: string;
-  readonly began: number;
+  readonly began: CallMoment;
   /**
    * The text before its first letter or digit does not end in one, or that
    * first letter is a capital: a word, not the rest of one.
@@ -108,12 +111,11 @@ interface SentencePart {
 export const NO_OUTPUT_SENTENCE: OutputSentence = { text: "", parts: [] };
 
 /**
- * Hears one output transcript delta, `said` being how much the person has
- * said so far (an input position), `forms` the acknowledgement lines'
- * letters ({@link acknowledgementForms}). Returns the sentence after it,
- * and, for each acknowledgement the delta ends, the input position it began
- * at: the person's words before it are one utterance, and words that came
- * while it was said belong to the next.
+ * Hears one output transcript delta that came at `now`, against the
+ * acknowledgement `lines` ({@link usableAcknowledgements}). Returns the
+ * sentence after it, and, for each acknowledgement the delta ends, the moment
+ * it began: the person's words before it are one utterance
+ * (`createUtteranceBoundary`).
  *
  * A sentence ends at a terminal mark and may span deltas. It is an
  * acknowledgement when its letters and digits are one of the lines', from
@@ -126,14 +128,14 @@ export const NO_OUTPUT_SENTENCE: OutputSentence = { text: "", parts: [] };
  */
 export function hearOutput(
   sentence: OutputSentence,
-  forms: ReadonlyArray<string>,
+  lines: ReadonlyArray<string>,
   delta: string,
-  said: number,
+  now: CallMoment,
 ): {
   readonly sentence: OutputSentence;
-  readonly closes: ReadonlyArray<number>;
+  readonly closes: ReadonlyArray<CallMoment>;
 } {
-  const closes: number[] = [];
+  const closes: CallMoment[] = [];
   let { text, parts } = sentence;
   for (const piece of sentencePieces(delta)) {
     const first = piece.search(/[\p{L}\p{N}]/u);
@@ -143,7 +145,7 @@ export function hearOutput(
         ...parts,
         {
           letters: spokenLetters(piece),
-          began: said,
+          began: now,
           opensWord:
             !/[\p{L}\p{N}]$/u.test(before) ||
             /\p{Lu}/u.test(piece.charAt(first)),
@@ -152,7 +154,7 @@ export function hearOutput(
     }
     text += piece;
     if (!/[.!?]$/.test(piece)) continue;
-    const began = acknowledgementStart(parts, forms);
+    const began = acknowledgementStart(parts, lines);
     if (began !== null) closes.push(began);
     text = "";
     parts = [];
@@ -172,8 +174,9 @@ function sentencePieces(text: string): ReadonlyArray<string> {
  */
 function acknowledgementStart(
   parts: ReadonlyArray<SentencePart>,
-  forms: ReadonlyArray<string>,
-): number | null {
+  lines: ReadonlyArray<string>,
+): CallMoment | null {
+  const forms = lines.map(spokenLetters);
   const start = parts.findIndex(
     (part, index) =>
       part.opensWord &&

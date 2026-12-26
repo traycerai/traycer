@@ -286,7 +286,19 @@ function revisitAfterEviction(host: HostTranscript, minor: number) {
       false,
     );
 
-    const again = readRow(harness, host, SAVED_ROW);
+    let downloaded = 0;
+    if (minor === HELD_LINE) {
+      const before = harness.requests().length;
+      harness.handle.store.getState().reportVisibleTranscriptRange({
+        fromOrdinal: SAVED_ROW,
+        toOrdinal: SAVED_ROW + 1,
+      });
+      expect(harness.requests()).toHaveLength(before);
+    } else {
+      const again = readRow(harness, host, SAVED_ROW);
+      expect(again.up).toBe(0);
+      downloaded = again.down;
+    }
     expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(host));
     const seated = harness.handle.store.getState().transcriptWindow.records;
     expect(
@@ -295,8 +307,8 @@ function revisitAfterEviction(host: HostTranscript, minor: number) {
     expect(
       events.map(({ eventId }) => seated.events.get(eventId)?.record),
     ).toEqual(events);
-    expect(oldTurnRequests(harness)).toHaveLength(2);
-    return again;
+    expect(oldTurnRequests(harness)).toHaveLength(minor === HELD_LINE ? 1 : 2);
+    return { downloaded, messages, events };
   } finally {
     harness.handle.dispose();
   }
@@ -320,27 +332,17 @@ describe("chat session store over a real chat stream", () => {
     );
     const below = revisitAfterEviction(host, BELOW_HELD_LINE);
     const on = revisitAfterEviction(host, HELD_LINE);
-    const { messages, events } = below.range;
-    expect(on.up).toBeGreaterThan(0);
-    expect(on.range.messages).toEqual([]);
-    expect(on.range.events).toEqual([]);
-    expect(on.range.omitted).toHaveLength(messages.length + events.length);
-
-    const saved = below.down - on.down;
+    const { messages, events } = below;
+    expect(on.downloaded).toBe(0);
     const messageBytes = messages.reduce(
       (sum, message) => sum + recordByteLength(message),
       0,
     );
-    expect(saved).toBeGreaterThanOrEqual(messageBytes);
-    // The omission list itself occupies part of the space freed by the events.
     const eventBytes = events.reduce(
       (sum, event) => sum + recordByteLength(event),
       0,
     );
-    const omissionBytes = utf8ByteLength(JSON.stringify(on.range.omitted));
-    expect(saved + omissionBytes).toBeGreaterThanOrEqual(
-      messageBytes + eventBytes,
-    );
+    expect(below.downloaded).toBeGreaterThanOrEqual(messageBytes + eventBytes);
   });
 
   it.each([BELOW_HELD_LINE, HELD_LINE])(

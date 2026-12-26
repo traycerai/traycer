@@ -17,6 +17,7 @@ import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import type { AgentHostProjection } from "@/hooks/epic/use-agent-host-projection";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { isLeftPanelAvailable } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -68,6 +69,8 @@ import { sandboxIdleClockRuns } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   tabSurfaceKey,
@@ -487,13 +490,14 @@ function HostFilesAction(props: {
   const setHost = useSurfaceHostSelectionStore((state) => state.setSelection);
   const fileTreeShown = useRegionValue("railFileTree", "shown") === "shown";
   const taskFilesReachable = useTaskPanelViewReachable("artifacts");
-  const assistantTask = useIsAssistantTask(props.epicId);
+  const hasFileTree = isLeftPanelAvailable(
+    "file-tree",
+    useIsAssistantTask(props.epicId),
+  );
   // A host's files open in File Tree and the task's in Artifacts, so with that
   // panel off the action would land on another panel and show none of them.
-  // The phone's drawer offers Artifacts whatever the rail says. The
-  // assistant's screen has no panels at all.
-  if (assistantTask) return null;
-  if (props.hostId !== null && !fileTreeShown) return null;
+  // The phone's drawer offers Artifacts whatever the rail says.
+  if (props.hostId !== null && !(hasFileTree && fileTreeShown)) return null;
   if (props.hostId === null && !taskFilesReachable) return null;
   return (
     <Button
@@ -505,7 +509,13 @@ function HostFilesAction(props: {
         if (tabId === null) return;
         if (props.hostId !== null)
           setHost(tabSurfaceKey("file-tree", tabId), props.hostId);
-        openPanel(tabId, props.hostId === null ? "artifacts" : "file-tree");
+        const targetPanel = props.hostId === null ? "artifacts" : "file-tree";
+        if (usesModalTaskPanel(tabId)) {
+          useEpicLeftPanelStore.getState().setActivePanelId(tabId, targetPanel);
+          useMobileTaskPanelStore.getState().setOpen(tabId, true);
+        } else {
+          openPanel(tabId, targetPanel);
+        }
       }}
     >
       {props.hostId === null ? TASK_FILES : FILES}

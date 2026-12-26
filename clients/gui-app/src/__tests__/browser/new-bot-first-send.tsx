@@ -26,6 +26,7 @@ import type {
   CreateChatResponseV18,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { enableTestCalls, measuredReply } from "./first-send-calls";
 import { createPageQueryClient } from "./page-query-client";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -78,9 +79,11 @@ import "@/index.css";
 
 interface NewBotProbe {
   readonly createRequested: () => boolean;
+  readonly listBot: () => void;
   readonly answerCreate: () => void;
   readonly refuseCreate: () => void;
   readonly streamConnected: () => boolean;
+  readonly finish: () => void;
   readonly deliverFirstSnapshot: () => void;
   /** The same chat, longer by one message for each text. */
   readonly deliverMoreMessages: (texts: ReadonlyArray<string>) => void;
@@ -147,10 +150,14 @@ useComposerRunSettingsStore
   .getState()
   .setEpicRunSettings(EPIC_ID, HOST_ID, RUN_SETTINGS, Date.now());
 
+const CALL = new URLSearchParams(location.search).get("call") === "1";
+if (CALL) enableTestCalls();
+
 let liveCallbacks: ChatStreamCallbacks | null = null;
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   liveCallbacks = callbacks;
   return {
+    spokenSendProtocolSupported: () => CALL,
     sendAction: () => undefined,
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
@@ -213,7 +220,10 @@ function moreMessages(texts: ReadonlyArray<string>): Chat["messages"] {
   }));
 }
 
-function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
+function deliverSnapshot(
+  moreTexts: ReadonlyArray<string>,
+  finished: boolean,
+): void {
   if (createRequest === null || liveCallbacks === null)
     throw new Error("the new bot's chat is not open yet");
   const now = Date.now();
@@ -237,7 +247,13 @@ function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
         settings: RUN_SETTINGS,
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: [...firstMessage(createRequest), ...moreMessages(moreTexts)],
+        messages: [
+          ...firstMessage(createRequest),
+          ...moreMessages(moreTexts),
+          ...(finished
+            ? [measuredReply("reply", "The login test passes.", now)]
+            : []),
+        ],
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
@@ -247,8 +263,8 @@ function deliverSnapshot(moreTexts: ReadonlyArray<string>): void {
       accessVerdict: { kind: "allowed" },
       publication: { kind: "published" },
       queue: { status: "idle", items: [] },
-      runStatus: "running",
-      turnInProgress: true,
+      runStatus: finished ? "idle" : "running",
+      turnInProgress: !finished,
       sendWouldQueue: false,
       activeTurn: null,
       pendingApprovals: [],
@@ -462,6 +478,41 @@ createRoot(container).render(<RouterProvider router={router} />);
 
 window.__newBotProbe = {
   createRequested: () => createRequest !== null,
+  listBot: () => {
+    if (createRequest === null) throw new Error("no create to list");
+    const now = Date.now();
+    const record = {
+      chatId: createRequest.chatId,
+      ownerUserId: OWNER_ID,
+      originHostId: HOST_ID,
+      title: createRequest.title,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      createdAt: now,
+      updatedAt: now,
+      archived: false,
+      archivedAt: null,
+      runSettingsSummary: null,
+      revision: 1,
+      visibility: "private" as const,
+      origin: "own" as const,
+      docResident: false,
+      head: null,
+      evicted: false,
+      pendingMove: false,
+      ownerEpoch: 0,
+    };
+    SESSION.store.getState().applyChatRecords(
+      [
+        {
+          ...record,
+          chatKind: "bot",
+          oldHistory: { version: 1, state: "new" },
+        },
+      ],
+      null,
+    );
+  },
   answerCreate: () => {
     if (createRequest === null) throw new Error("no create to answer");
     createAnswer.resolve({
@@ -485,8 +536,9 @@ window.__newBotProbe = {
     createRequest = null;
   },
   streamConnected: () => liveCallbacks !== null,
-  deliverFirstSnapshot: () => deliverSnapshot([]),
-  deliverMoreMessages: deliverSnapshot,
+  deliverFirstSnapshot: () => deliverSnapshot([], false),
+  finish: () => deliverSnapshot([], true),
+  deliverMoreMessages: (texts) => deliverSnapshot(texts, false),
   openingRetired: () =>
     useInitialChatHandoffStore.getState().sentDrafts.size === 0,
 };

@@ -9619,43 +9619,6 @@ describe("holding two fingers on an embedded page until a pinch is decided", () 
     expect(await movesSent(true)).toEqual([1, 1, 1]);
   });
 
-  it("keeps a late 8 px move on an embedded page whole, and times the app's own move before a lift by the lift", async () => {
-    const tab = await embedHoldTab(Promise.resolve(ALLOWED_POLICY));
-    await tab.sendPaired("touchStart", [FIRST], 100);
-    await tab.sendPaired("touchStart", [FIRST, SECOND], 100.01);
-    tab.report(["landed", "joined", "taken", "scroll"]);
-    const up = (px: number) => [
-      { ...FIRST, y: FIRST.y - px },
-      { ...SECOND, y: SECOND.y - px },
-    ];
-    await tab.sendPaired("touchMove", up(20), 100.026);
-    /** What a step sends to the embedded page, and when. */
-    const sentBy = async (
-      type: TouchCommand["type"],
-      points: TouchCommand["touchPoints"],
-      seconds: number,
-    ) => {
-      const before = tab.harness.touchCommands().length;
-      await tab.sendPaired(type, points, seconds);
-      return tab.harness
-        .touchCommands()
-        .slice(before)
-        .filter(({ sessionId }) => sessionId === tab.embedSession())
-        .map(({ params }) => ({
-          type: params["type"],
-          seconds: params["timestamp"],
-        }));
-    };
-
-    expect(await sentBy("touchMove", up(28), 100.151)).toEqual([
-      { type: "touchMove", seconds: 100.151 },
-    ]);
-    expect(await sentBy("touchEnd", up(28).slice(0, 1), 100.3)).toEqual([
-      { type: "touchMove", seconds: 100.3 },
-      { type: "touchEnd", seconds: 100.3 },
-    ]);
-  });
-
   describe("two fingers that go one way on an embedded page of a tab a phone holds", () => {
     type Finger = TouchCommand["touchPoints"][number];
     const DENSITY = PHONE_DENSITY.scale;
@@ -9850,6 +9813,36 @@ describe("holding two fingers on an embedded page until a pinch is decided", () 
 
       expect(sent.map(({ type }) => type)).toEqual(["touchMove", "touchEnd"]);
       expect(sent[0]?.fingers).toEqual(places(80, -70, 180, -70));
+    });
+
+    it("times the small move by the move before it: the last one sent, or the true places that go right before the lift", async () => {
+      const liftedAfter = async (words: readonly string[]) => {
+        const tab = await landedTab();
+        const moved = await tab.move(up(120), 100.2);
+        tab.report(words);
+        // 80 ms or more after the move, so that the lift keeps its own time.
+        await tab.sendPaired("touchEnd", [up(120)[0]], 100.3);
+        return { moved, lifted: tab.sent() };
+      };
+      const timed = (
+        sent: ReadonlyArray<{ readonly type: unknown; readonly at: number }>,
+      ) => sent.map(({ type, at }) => ({ type, at }));
+
+      const nothingOwed = await liftedAfter(["landed", "joined", "taken"]);
+      const owed = await liftedAfter(["landed", "joined", "taken", "still"]);
+
+      expect(timed(nothingOwed.lifted)).toEqual([
+        { type: "touchMove", at: nothingOwed.moved.at(-1)?.at },
+        { type: "touchEnd", at: 100.3 },
+      ]);
+      expect(timed(owed.lifted)).toEqual([
+        { type: "touchMove", at: 100.3 },
+        { type: "touchMove", at: 100.3 },
+        { type: "touchEnd", at: 100.3 },
+      ]);
+      expect(owed.lifted[0]?.fingers).toEqual(places(80, -70, 180, -70));
+      const times = [...owed.moved, ...owed.lifted].map(({ at }) => at);
+      expect(times).toEqual([...times].sort((a, b) => a - b));
     });
 
     it('sends true places from the first command, undivided, when the page has said "kept" before the fingers go up', async () => {
@@ -10463,7 +10456,7 @@ describe("holding two fingers on an embedded page until a pinch is decided", () 
         at: params["timestamp"],
       }));
     };
-    return { swipeTo };
+    return { report: tab.report, swipeTo };
   }
 
   /** A step with the first finger `way` px up, and the second one `behind` it. */
@@ -10489,16 +10482,51 @@ describe("holding two fingers on an embedded page until a pinch is decided", () 
     );
   });
 
-  it("sends the 18 px that follow a merged swipe of 92 px in two steps", async () => {
+  it("sends the 18 px that follow a merged swipe of 92 px 100 ms later in four steps", async () => {
     const { swipeTo } = await pairedSwipe();
     await swipeTo(FIRST.y - 92, 100.2);
 
     const sent = await swipeTo(FIRST.y - 110, 100.3);
 
     expect(sent).toEqual([
+      swiped(96.5, PASSES_PX, 100.225),
       swiped(101, PASSES_PX, 100.25),
+      swiped(105.5, PASSES_PX, 100.275),
       swiped(110, PASSES_PX, 100.3),
     ]);
+  });
+
+  it("sends the step past the slop as one move 160 ms after the landing, and cuts what follows by time", async () => {
+    const { swipeTo } = await pairedSwipe();
+
+    const passing = await swipeTo(FIRST.y - 20, 100.17);
+    const following = await swipeTo(FIRST.y - 28, 100.295);
+
+    const passed = 100.01 + (0.16 * PASSES_PX) / 20;
+    // The first finger alone, and then both. The second stays behind by the slop.
+    expect(passing).toEqual([
+      swiped(PASSES_PX, PASSES_PX, passed),
+      swiped(20, PASSES_PX, 100.17),
+    ]);
+    expect(following).toEqual(
+      [1, 2, 3, 4].map((part) =>
+        swiped(20 + 2 * part, PASSES_PX, 100.17 + 0.03125 * part),
+      ),
+    );
+  });
+
+  it("sends a swipe of 8 px that comes 125 ms after a scroll in four steps", async () => {
+    const { report, swipeTo } = await pairedSwipe();
+    await swipeTo(FIRST.y - 40, 100.03);
+    report(["landed", "joined", "taken", "scroll"]);
+
+    const sent = await swipeTo(FIRST.y - 48, 100.155);
+
+    expect(sent).toEqual(
+      [1, 2, 3, 4].map((part) =>
+        swiped(40 + 2 * part, PASSES_PX, 100.03 + 0.03125 * part),
+      ),
+    );
   });
 
   it("puts no finger more than 12 px ahead when a pinch of 74 px each way comes in one move", async () => {
@@ -10589,8 +10617,8 @@ describe("holding two fingers on an embedded page until a pinch is decided", () 
       words: [],
       first: { id: 1, x: 110, y: 200 },
       second: { id: 2, x: 210, y: 200 },
-      // The first finger's start, then four of at most 12 px.
-      count: 5,
+      // The first finger's start, then five, as 133 ms of the 190 remain.
+      count: 6,
       y: -10,
     },
     {
@@ -10598,8 +10626,8 @@ describe("holding two fingers on an embedded page until a pinch is decided", () 
       words: [],
       first: { id: 1, x: 90, y: 200 },
       second: { id: 2, x: 230, y: 200 },
-      // The first finger's start, then as many as keep them together.
-      count: 4,
+      // The first finger's start, then as many as the time left of 190 ms asks.
+      count: 5,
       // Of the 60, what the parting accounts for is held back.
       y: 10,
     },

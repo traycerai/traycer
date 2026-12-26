@@ -42,7 +42,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   devices.
  * - `account-wide` - methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
- *   (`epic.getChatTitle`), the notification cloud feed
+ *   (`epic.getChatTitle`), a task's deleted chats (`epic.readDeletedChats`),
+ *   the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
  *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
  *   `chatAutoArchive.*` (the account's auto-archive policy), a dashboard's
@@ -88,8 +89,9 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`),
  *   the change hints for both catalogs (`host.catalog.subscribe`),
  *   its agent graph feed (`host.communicationGraph.subscribe`), the agent
- *   a reference names (`agent.resolveReference`), and a canvas with its board
- *   edits (`canvas.subscribe`, `epic.editArtboard`).
+ *   a reference names (`agent.resolveReference`), a canvas with its board
+ *   edits (`canvas.subscribe`, `epic.editArtboard`), and an artifact's share
+ *   (`epic.getArtifactShare`, `epic.updateArtifactShare`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it runs and has the chat, the pool otherwise. Which one is the
  *   caller's choice; both are allowed here. The
@@ -637,6 +639,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.fallback.runManualRung": "target-host",
   "chat.feedbackDraft.decide": "target-host",
   "chat.feedbackDraft.preview": "target-host",
+  "chat.unreadReplies": "target-host-live-pool-at-rest",
   "chat.locateRow": "target-host-live-pool-at-rest",
   "chat.mcpApp.callTool": "target-host",
   "chat.mcpApp.readResource": "target-host",
@@ -802,6 +805,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.editComment": "addressed-peer",
   "epic.fetchArtifactAttachment": "addressed-peer",
   "epic.finishArtifactImage": "addressed-peer",
+  "epic.getArtifactShare": "addressed-peer",
   "epic.getChatRunSettings": "target-host",
   "epic.getChatRunSettingsBatch": "target-host",
   "epic.getChatTitle": "account-wide",
@@ -856,6 +860,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // (`CHAT_INDEX_UNAVAILABLE` on `chat.subscribe`).
   "epic.readCloudChatPart": "target-host-live-pool-at-rest",
   "epic.readCloudChatPayload": "target-host",
+  "epic.readDeletedChats": "account-wide",
   // Only the host that owns a bot can say whether a thread's starting message
   // is still in its chat; the pool holds no answer for it.
   "epic.readThreadStarts": "target-host",
@@ -885,6 +890,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // The task move asks each computer about its own chats and folders.
   "epic.move.sourceFacts": "target-host",
   "courier.lastSends": "target-host",
+  "epic.updateArtifactShare": "addressed-peer",
   "epic.updateArtifactStatus": "addressed-peer",
   "epic.updateChatProfile": "target-host",
   "epic.updateChatRunSettings": "target-host",

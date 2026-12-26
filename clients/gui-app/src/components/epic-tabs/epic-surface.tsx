@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-session-body";
 import { MobileEpicHeaderActionsBinder } from "@/components/epic-canvas/mobile/epic-mobile-header-actions";
 import { ArtifactFolderActivationBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
+import { SidebarKeybindingBridge } from "@/components/epic-canvas/sidebar/sidebar-keybinding-bridge";
+import { EpicSurfaceContainerContext } from "@/components/epic-tabs/epic-surface-container-context";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
-import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
@@ -21,6 +22,7 @@ import { SimulatorCatalogProvider } from "@/components/epic-canvas/renderers/sim
 import { ChangeHostDialogMount } from "@/components/epic-canvas/renderers/change-host-dialog-mount";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import { useMessageBoxOnlyGuard } from "@/components/epic-tabs/task-create-pending";
+import { useEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import { cn } from "@/lib/utils";
 
 interface EpicSurfaceProps {
@@ -37,15 +39,15 @@ interface EpicSurfaceProps {
  */
 export function EpicSurface(props: EpicSurfaceProps) {
   const isMobile = useIsMobileViewport();
-  const assistantTask = useIsAssistantTask(props.epicId);
+  const inTopLevelSplit = useEpicTabInTopLevelSplit(props.tabId);
+  const inSideBySide = !isMobile && inTopLevelSplit;
   const sidebarSide = useArrangementValue("sidebarSide");
-  // Phones present one full-screen surface at a time: the epic sidebar
-  // (artifact/chat/terminal tree + resize rail) is dropped below md so the
-  // pane container spans the full width. Its navigation re-homes into the
-  // mobile tile switcher. Desktop (>=768px) is unaffected.
-  // The assistant's task has none at any width: its one chat is the screen.
+  // Phones and side-by-side tasks drop the inline epic sidebar column so the
+  // task canvas gets the full pane width. On phones navigation re-homes into
+  // the mobile tile switcher; in desktop side-by-side view the same modal
+  // task panel drawer opens in front of the task pane.
   const sidebarColumn =
-    isMobile || assistantTask ? null : (
+    isMobile || inSideBySide ? null : (
       <EpicSidebarColumn
         epicId={props.epicId}
         tabId={props.tabId}
@@ -68,22 +70,23 @@ export function EpicSurface(props: EpicSurfaceProps) {
                   tab but the router boots at `/`, leaving the route-active
                   effects below unmounted. Self-gates on mobile, so desktop
                   registers nothing either way. */}
-              <MobileEpicHeaderActionsBinder
-                epicId={props.epicId}
-                tabId={props.tabId}
-              />
+              <MobileEpicHeaderActionsBinder tabId={props.tabId} />
               <ArtifactFolderActivationBridge tabId={props.tabId} />
               <EpicSurfaceRoute epicId={props.epicId} tabId={props.tabId}>
                 <EpicSurfaceSheets
                   tabId={props.tabId}
                   sidebarSide={sidebarSide}
                   sidebar={sidebarColumn}
+                  inSideBySide={inSideBySide}
                 >
                   <EpicRouteSessionBody
                     epicId={props.epicId}
                     tabId={props.tabId}
                   />
                 </EpicSurfaceSheets>
+                {inSideBySide ? (
+                  <SidebarKeybindingBridge tabId={props.tabId} />
+                ) : null}
                 <AgentBrowserPip
                   epicId={props.epicId}
                   viewTabId={props.tabId}
@@ -145,27 +148,31 @@ export function EpicSurfaceSheets(props: {
   readonly sidebarSide: EdgeSide;
   readonly sidebar: ReactNode;
   readonly children: ReactNode;
+  readonly inSideBySide?: boolean;
 }): ReactNode {
-  const { tabId, sidebarSide, sidebar } = props;
+  const { tabId, sidebarSide, sidebar, inSideBySide } = props;
+  const [surfaceElement, setSurfaceElement] = useState<HTMLDivElement | null>(
+    null,
+  );
   // The chat's message box may be drawn here or in its hosted record
   // (`StableTileSurfaceHost`): both take the guard.
   const messageBoxOnly = useMessageBoxOnlyGuard(tabId);
   // Hosted chat bodies (`StableTileSurfaceHost`) paint at rects the geometry
   // coordinator reads inside a ResizeObserver callback, and a ResizeObserver
-  // reports SIZE changes only. Moving the sidebar to the other side moves the
-  // content sheet by the panel's width without resizing it, so without this
-  // the chat body stays at its old x, drawn over the panel - the
-  // same position-only move `TopLevelTabHost` handles for "Reverse views".
-  // Layout effect: the re-read has to see this commit's order before paint.
+  // reports SIZE changes only. Moving the sidebar to the other side or
+  // entering/leaving side-by-side mode moves the content sheet without
+  // necessarily resizing it, so without this the chat body stays at its old
+  // rect. Layout effect: the re-read has to see this commit's order before paint.
   useLayoutEffect(() => {
     remeasureTileSurfaceGeometry();
-  }, [sidebarSide]);
+  }, [sidebarSide, inSideBySide]);
   return (
     <div
+      ref={setSurfaceElement}
       data-shell-sheet="task"
       style={{ anchorName: browserGuestCssSheetAnchorName(tabId) }}
       className={cn(
-        "flex min-h-0 min-w-0 flex-1 flex-row md:overflow-clip",
+        "relative flex min-h-0 min-w-0 flex-1 flex-row md:overflow-clip",
         messageBoxOnly.className,
       )}
       data-epic-surface={tabId}
@@ -179,7 +186,9 @@ export function EpicSurfaceSheets(props: {
         data-epic-content-pane
         className="relative flex min-h-0 min-w-0 flex-1 flex-col md:overflow-clip md:bg-canvas"
       >
-        {props.children}
+        <EpicSurfaceContainerContext value={surfaceElement}>
+          {props.children}
+        </EpicSurfaceContainerContext>
       </div>
       {sidebarSide === "right" ? sidebar : null}
     </div>

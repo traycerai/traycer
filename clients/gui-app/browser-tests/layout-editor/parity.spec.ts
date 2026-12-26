@@ -20,7 +20,7 @@ import { waitUntil } from "../support/layout-editor/waits.ts";
 //      became one function in L-77, so comparing them with each other could
 //      not fail for any input (L-85). Three live surfaces answer for
 //      fifteen of the twenty regions: the sample rail (nine), the composer
-//      toolbar in presentation mode (four, since L-136 retired the harness
+//      toolbar in presentation mode (five, since L-136 retired the harness
 //      label), and the dock's compact strip at Chip size (four, since L-98
 //      put the sample workspace on the real dock and L-139 added Todo to it;
 //      the Message queue is not a region since G1-G2).

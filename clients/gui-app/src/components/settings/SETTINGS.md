@@ -1075,9 +1075,10 @@ Account; the rest is the app itself.
   `RETIRED_SETTINGS_SECTION_IDS`: `/settings/diagnostics` opens Hosts on its
   Diagnostics tab (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
 - **Worktrees** (section id `worktrees`, route `/settings/worktrees`) sits
-  directly under Hosts, for every pick. It shows one host's worktrees and
-  names that host in its description, and on a phone in the scope line too.
-  Its header holds a host picker (`host-scope/worktrees-host-picker.tsx`) over
+  directly under Hosts, for every pick. The header names the host in the
+  picker or, when there is no picker, in the description. This keeps the
+  picker in place when the name changes. Phones also show the host in the
+  scope line. The picker (`panels/worktrees-panel-shell.tsx`) lists
   the picked environment's hosts, agent sandboxes included. The choice is the
   same host scope Hosts uses (`useHostScope`), so each page opens on the host
   the other showed. Picking a sandbox does not wake it. With no other host to
@@ -2918,8 +2919,12 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
   - **Surface rows.**
     Some rows belong to a SURFACE rather than to a region, because what they place is not a region; `regions/area-rows.ts` lists them in order with what each depends on, and `inspector/rows/surface-placement-rows.tsx` draws them.
     The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Tab overflow`** (`taskTabLayout`).
-    `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this."; its stored value is kept.
-    A side strip has no view to choose: the desktop's expanded task list is plain rows, its collapsed rail groups the tiles in sections, and the phone layout's strip lists each task's live agents.
+    Then **`Side tab view`** (`arrangement.sideTabView`: Tabs only, the default, or Tabs, bots and threads), drawn as two pictures of the list from the real rows and the sample agents.
+    `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this." - and `Side tab view` while they sit at the top - "Set Placement to Left or Right to use this."; each stored value is kept.
+    `Side tab view` is the one Tabs row the installed mobile app draws, and it is live in the phone layout whatever Placement is: that layout always lists its tasks at a side.
+    The phone sidebar's sort menu writes the same field with a **Show bots and threads** tick under its sorts.
+    Tabs, bots and threads lists a task's live bots and threads under its row wherever a list has room: the desktop's expanded task list (every open task) and its split pairs, and the phone layout's task history (the task on screen lists them all, another open task those waiting on the person). A worker is never listed, its bot or thread shows its state.
+    The collapsed rail groups its tiles in sections and nests nothing.
     The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Agent holds **`Highlight unread messages`** (`arrangement.highlightUnread`: All updates or Important only, All updates by default), offered on every layout: which unread messages make a task, a bot and the bot's open tab bold and put a task in To review.
@@ -2933,9 +2938,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     Wherever a label names the place, it is the tab strip: a reading's `Position` of Status bar or Tab strip, and "Tab strip, left" in the index.
     Only the top strip draws Home, left of the tabs, so its row says "When no task is open", true at every placement: Shown decides where closing the last task lands, whether the Home command opens Home, and what shows with no task open.
   - **Composer, Chat and Sidebar details.**
-    The phone layout's toolbar lists are what it draws, unordered: Attach on the left, Model (Reasoning control; Style applies on wider windows) and the Microphone on the right; a list with no member is not drawn.
+    The phone layout's toolbar lists are what it draws, unordered: Attach on the left, Model (Reasoning control; Style applies on wider windows), the Microphone and Call on the right; a list with no member is not drawn.
     Model's Style and Reasoning control say they matter only for models with several effort levels.
     While General > Voice input is off, the Microphone row is dimmed and disabled with "Turn on Voice input in General settings to use this." (C4).
+    The Call row is always live and says "Shows in a bot's chat when calls are available.": no setting decides that. Hidden takes away the button alone; a running call keeps its row in the message box.
     Context usage opens with Pin breakdown, then under it Chip style (disabled while pinned) and Breakdown rows (disabled while not pinned); its state word is "Pinned" while pinned (C1).
     In the phone layout the Minimap row says "Shows on wider windows with a mouse.", once: its Side row adds nothing of its own. The installed app has no Minimap row.
     On the rail, Bots and the last panel shown cannot be hidden or set to Auto ("Bots always stays shown." and "One panel always stays shown.", the rail menu's rule too), and a stack row is dimmed while fewer than two of its panels are shown (T3).
@@ -3128,8 +3134,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`DiffLineDeltas`, shared with the panel).
     `Shown / Hidden` only for a control whose job has a second route: paste and
     drag-drop attach images, and the dictation chord starts voice input
-    (`Hidden` here is NOT `voiceInputEnabled` off). There is no compact
-    button: a conversation is compacted with `/compact` in the composer.
+    (`Hidden` here is NOT `voiceInputEnabled` off). Call is the one exception:
+    nothing else starts a call, but a call costs credits while it is on, and a
+    person who never calls should not have to keep the button. There is no
+    compact button: a conversation is compacted with `/compact` in the composer.
   - **Which pill is open is per CHAT, and is never written back.** `Chip` says
     how a chat OPENS; one glance at a folded row must not redefine that for
     every chat, so what the user opened is a glance rather than a preference.
@@ -7896,8 +7904,34 @@ level`, `Host log level` and the host's log tails described the selected host.
   host resolver's cloud-unavailable path is a plain `RPC_ERROR` on this
   transport, so `isTransientHostRpcFailure` cannot classify it - the card
   offers Retry unconditionally instead).
+  - **Two panes under one top bar: Models and Sandboxes.** Model cost is an
+    estimate at list prices and a sandbox charge is billed, so no figure on
+    the page adds the two. The top bar holds what both panes obey: the
+    "Usage for" picker, the window picker and the date-range label, which
+    names the days the open pane's own read covers. The host filter and the
+    image actions are drawn on Models only; a picked host is kept while
+    Sandboxes is open, which ignores it, because charges are per account and
+    not per host. Models opens first and the choice is not saved. The tabs
+    are drawn only while Sandboxes can be read, that is with a resolved owner
+    and off the `local-only` plane; otherwise the page is the Models content
+    alone.
+    - **Models** is everything the bullets below describe.
+    - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) leads with
+      "Sandbox charges", which covers every sandbox charged in the period,
+      then lists them largest charge first. The list is read ten at a time
+      from `host.usage.sandboxSummary` (`useSandboxUsagePages`, which a task's
+      list uses too), and "Show more" reads the next page.
+      A row's name selects that sandbox and draws its `ResourceCharts` under
+      the list, with `HistoricalSandboxDetails` for a destroyed one. The
+      owner-wide `host.usage.sandboxResources` read is kept for its roster,
+      which names the destroyed sandboxes; its totals are never drawn. When
+      it fails, the rows it would have named stay, with a Retry under the
+      list. The installed mobile app draws no resource charts, so its rows
+      select nothing.
   - **Ticket 11 dashboard build-out (t3code shape).** Window picker
-    (7/30/90 days) + a date-range label beside it + cost/token toggle;
+    (7/30/90 days) + a date-range label beside it; a cost/token/turns toggle
+    in the daily chart's header row, beside its Harness/Model toggle, which
+    the activity calendar follows too;
     per-harness cost split under the headline (share bar, % of cost, token
     total - colors keyed off the same series scale as the chart's legend);
     a per-day stacked chart (harness breakdown, custom SVG/CSS per the

@@ -13,11 +13,12 @@ import { browserFieldRectSchema } from "@traycer/protocol/host/browser/field-rea
 import type { NativeCaptureTouchGestureReport } from "@traycer/protocol/host/browser/native-capture";
 import {
   boxOutOfFrame,
-  caretOutOfFrame,
   frameViewSchema,
   intoFrame,
+  isCutByFrame,
   outOfFrame,
   viewThrough,
+  wholeBoxOutOfFrame,
   type FrameView,
 } from "@traycer/protocol/host/browser/touch-frame-view";
 import { config } from "../../../config";
@@ -33,6 +34,11 @@ const TOUCH_GESTURE_WORLD = "traycerTouchGesture";
 const TOUCH_GESTURE_BINDING = "traycerTouchGestureReport";
 const MAX_URL_LENGTH = 65_536;
 const MAX_LINK_TEXT_LENGTH = 4_096;
+/**
+ * Outside any picture: the viewer draws no handle for an end there, and cuts
+ * the box its bar stands at to the picture.
+ */
+const BESIDE_PICTURE = 10_000;
 const TOUCH_SELECTION_FRAME_MS = 16;
 const OPEN_LINK_AIMS = 2;
 export const LONG_PRESS_DELAY_MS = 500;
@@ -92,6 +98,7 @@ export interface DesktopTouchGesturesPort {
   ) => Promise<unknown>;
   readonly readPageScale: () => Promise<number>;
   readonly readDensityScale: () => number;
+  readonly pictureWidth: () => number;
   /** What one px of an embedded page of another process takes in the tab's own. */
   readonly embedZoom: () => number;
   readonly triggerContextMenuClick: (
@@ -262,11 +269,12 @@ function desktopTouchGestureSource(): string {
       const box = frameBox(element);
       if (!box) return null;
       show(box.x, box.y, box.scale);
+      const around = shownAround(element, null);
       clip = {
-        left: Math.max(clip?.left ?? -Infinity, box.x),
-        top: Math.max(clip?.top ?? -Infinity, box.y),
-        right: Math.min(clip?.right ?? Infinity, box.x + box.width),
-        bottom: Math.min(clip?.bottom ?? Infinity, box.y + box.height),
+        left: Math.max(clip?.left ?? -Infinity, box.x, around.left),
+        top: Math.max(clip?.top ?? -Infinity, box.y, around.top),
+        right: Math.min(clip?.right ?? Infinity, box.x + box.width, around.right),
+        bottom: Math.min(clip?.bottom ?? Infinity, box.y + box.height, around.bottom),
       };
       win = element.ownerDocument.defaultView;
     }
@@ -545,7 +553,7 @@ function desktopTouchGestureSource(): string {
     const padRight = parseFloat(style.paddingRight) || 0, padBottom = parseFloat(style.paddingBottom) || 0;
     const line = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 16) * 1.2;
     const before = element.value.slice(0, offset);
-    let x, top, covered = false;
+    let x, top, covered = false, hidden = false;
     if (element.localName === "input") {
       // Not clientLeft: it is rounded, and in Chrome 159 a one-line field's holds the padding too.
       const [borderTop, borderBottom, borderLeft] = [style.borderTopWidth, style.borderBottomWidth, style.borderLeftWidth].map((side) => parseFloat(side) || 0);
@@ -572,6 +580,7 @@ function desktopTouchGestureSource(): string {
           }, offset, atStart)
         : null;
       covered = drawn && !row;
+      hidden = !!row && !!row.hidden;
       let lines = 0, used = 0;
       if (row && !row.hidden) used = measure(style, element.value.slice(row.first, offset));
       else before.split("\n").forEach((paragraph, index) => {
@@ -592,7 +601,7 @@ function desktopTouchGestureSource(): string {
         top = row.hidden === "above" ? Math.min(top, -line) : Math.max(top, element.offsetHeight);
       }
     }
-    return { left: bounds.left + x * scale, top: bounds.top + top * scale, width: 0, height: line * scale, covered };
+    return { left: bounds.left + x * scale, top: bounds.top + top * scale, width: 0, height: line * scale, covered, hidden };
   };
   // Which way a sign runs, where Unicode's table is sure of it. Numbers run from
   // left to right too, but don't decide the direction of a paragraph.
@@ -755,19 +764,131 @@ function desktopTouchGestureSource(): string {
     answer.isLastDrawn = !!last;
     return { first: first || answer.first, last: last || answer.last };
   };
-  const ownSelection = () => {
+  // An end's parent as the page is drawn: through slots and out of shadow roots.
+  const drawnParent = (node) => {
+    const parent = node.assignedSlot || node.parentNode;
+    const element = parent && parent.nodeType === 11 ? parent.host : parent;
+    return element && element.nodeType === 1 ? element : null;
+  };
+  // Whether an element's box holds what stands \`leaving\` (absolute or fixed) in it.
+  const holds = (style, leaving) => {
+    if (leaving === "absolute" && style.position !== "static") return true;
+    if (style.display === "inline") return false;
+    return [style.transform, style.translate, style.rotate, style.scale, style.perspective, style.filter, style.backdropFilter].some((value) => value && value !== "none") ||
+      /paint|layout|strict|content/.test(style.contain) || /transform|translate|rotate|scale|perspective|filter/.test(style.willChange);
+  };
+  // Which of its axes an element cuts its content off on, or null.
+  const cutsOff = (element, style, control, { body, documentElement }) => {
+    if (element === control) return { element, x: true, y: true };
+    if (element.namespaceURI !== "http://www.w3.org/1999/xhtml" || /^(inline|ruby.*|table|inline-table|table-(row|column|header|footer).*)$/.test(style.display)) return null;
+    if (element === body) {
+      // Its overflow is the window's while the root element has none of its own.
+      const root = getComputedStyle(documentElement);
+      if (root.overflowX === "visible" && root.overflowY === "visible") return null;
+    }
+    const paint = /paint|strict|content/.test(style.contain);
+    const cuts = (overflow) => paint || (overflow !== "visible" && (overflow !== "clip" || /^(0px)?$/.test(style.overflowClipMargin || "")));
+    const x = cuts(style.overflowX), y = cuts(style.overflowY);
+    return x || y ? { element, x, y } : null;
+  };
+  // What cuts off a node, up to the root element. The window does too: the
+  // viewer sees to that itself.
+  const cutsAround = (node, control) => {
+    const cuts = [];
+    const page = node.ownerDocument;
+    let leaving = null;
+    for (let element = node.nodeType === 1 ? node : drawnParent(node); element && element !== page.documentElement; element = drawnParent(element)) {
+      const style = getComputedStyle(element), isOnTop = element.matches(":modal, :popover-open");
+      if (style.display !== "contents" && (!leaving || holds(style, leaving))) {
+        const cut = cutsOff(element, style, control, page);
+        if (cut) cuts.push(cut);
+        leaving = style.position === "absolute" || style.position === "fixed" ? style.position : null;
+      }
+      if (isOnTop) break;
+    }
+    return cuts;
+  };
+  // An element's box inside its borders and scrollbars, as drawn. One that is
+  // turned or squeezed cuts off no less than what is outside its whole box.
+  const insideOf = (element) => {
+    const box = element.getBoundingClientRect(), { offsetWidth, offsetHeight } = element;
+    const scale = box.width / offsetWidth;
+    if (!(scale > 0 && Math.abs(box.height / offsetHeight / scale - 1) <= 0.02 + 0.5 / offsetWidth + 0.5 / offsetHeight)) return box;
+    const left = box.left + element.clientLeft * scale, top = box.top + element.clientTop * scale;
+    return { left, top, right: left + element.clientWidth * scale, bottom: top + element.clientHeight * scale };
+  };
+  // The walk up reads styles, and the ends are read in every frame.
+  const CUTS_KEPT_MS = 500;
+  const keptCuts = new WeakMap();
+  // The part of its document that the boxes around a node leave to see.
+  const shownAround = (node, control) => {
+    const now = performance.now();
+    let kept = keptCuts.get(node);
+    if (!kept || now - kept.at >= CUTS_KEPT_MS) keptCuts.set(node, kept = { at: now, cuts: cutsAround(node, control) });
+    const shown = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+    for (const { element, x, y } of kept.cuts) {
+      const inside = insideOf(element);
+      if (x) { shown.left = Math.max(shown.left, inside.left); shown.right = Math.min(shown.right, inside.right); }
+      if (y) { shown.top = Math.max(shown.top, inside.top); shown.bottom = Math.min(shown.bottom, inside.bottom); }
+    }
+    return shown;
+  };
+  const isCutOff = ({ caret, node, offset, control }) => {
+    if (caret.hidden) return true;
+    const shown = shownAround(node, control);
+    // One that stands on an edge shows: whole px of the sizes are 1 px off at most.
+    const isBeside = (box) => box.left < shown.left - 1 || box.left > shown.right + 1;
+    const isOutOfRows = (box) => box.top + box.height < shown.top - 1 || box.top > shown.bottom + 1;
+    if (isOutOfRows(caret)) return true;
+    if (!isBeside(caret)) return false;
+    // The spaces where a row wraps go on past the box's edge, unseen.
+    if (node.nodeType !== 3) return true;
+    let at = offset;
+    while (at > 0 && /\s/.test(node.data[at - 1])) at -= 1;
+    if (at === 0 || at === offset) return true;
+    const range = document.createRange();
+    range.setStart(node, at);
+    const box = [...range.getClientRects()].find((rect) => rect.height > 0);
+    return !box || Math.abs(box.top - caret.top) > 1 || isBeside(box);
+  };
+  const selectedEnds = () => {
     const active = deepActive();
     if (textControl(active)) {
       const start = active.selectionStart, end = active.selectionEnd;
       if (start === null || end === null || start === end) return null;
       const { first, last } = readControlSelection(active, start, end);
-      return first && last ? { start: toTile(first), end: toTile(last), editable: writableControl(active) } : null;
+      if (!first || !last) return null;
+      return {
+        first: { caret: first, node: active, offset: start, control: active },
+        last: { caret: last, node: active, offset: end, control: active },
+        editable: writableControl(active),
+      };
     }
     const marks = marked();
     if (!marks || marks.collapsed) return null;
-    const first = caretBox(marks.range, true), last = caretBox(marks.range, false);
+    const { range } = marks;
+    const first = caretBox(range, true), last = caretBox(range, false);
     if (!first || !last) return null;
-    return { start: toTile(first), end: toTile(last), editable: !!editableElement(marks.range.commonAncestorContainer) };
+    return {
+      first: { caret: first, node: range.startContainer, offset: range.startOffset, control: null },
+      last: { caret: last, node: range.endContainer, offset: range.endOffset, control: null },
+      editable: !!editableElement(range.commonAncestorContainer),
+    };
+  };
+  const boxesOf = ({ first, last, editable }) => ({ start: toTile(first.caret), end: toTile(last.caret), editable });
+  const selectionBoxes = () => {
+    const ends = selectedEnds();
+    return ends && boxesOf(ends);
+  };
+  const ownSelection = () => {
+    const ends = selectedEnds();
+    if (!ends) return null;
+    const start = isCutOff(ends.first), end = isCutOff(ends.last);
+    // Whether the frame cuts one off, only the app knows.
+    if (!start && !end && !(isEmbed && drag)) return boxesOf(ends);
+    const { anchor } = drag || {}, { first } = ends;
+    const moving = !anchor ? null : first.node === (anchor.control || anchor.node) && first.offset === anchor.offset ? "end" : "start";
+    return { ...boxesOf(ends), cut: { start, end, moving } };
   };
   // An embed's comes with how it is shown, and not at all if that is unknown.
   const readSelection = () => {
@@ -979,14 +1100,14 @@ function desktopTouchGestureSource(): string {
   // contextmenu for it, which comes before the click. A selection the press did
   // not change was there before, or the page kept Chrome from making one.
   addEventListener("mousedown", trusted((event) => {
-    secondPress = event.detail === 2 ? { event, menu: null, before: JSON.stringify(readSelection()) } : null;
+    secondPress = event.detail === 2 ? { event, menu: null, before: JSON.stringify(selectionBoxes()) } : null;
   }), true);
   addEventListener("click", trusted((event) => {
     const press = secondPress;
     if (!press || event.detail !== 2 || event.pointerType !== "touch") return;
     raiseMenu(event, null, null, () => {
       if (press.event.defaultPrevented || press.menu?.defaultPrevented) return false;
-      const selection = readSelection();
+      const selection = selectionBoxes();
       return selection !== null && JSON.stringify(selection) !== press.before;
     });
   }), true);
@@ -1393,7 +1514,7 @@ function desktopTouchGestureSource(): string {
     moveHandle: (which, phase, x, y) => {
       if (phase === "start") {
         drag = null;
-        const selection = readSelection();
+        const selection = selectionBoxes();
         if (!selection) return false;
         const box = selection[which];
         const active = deepActive();
@@ -1534,10 +1655,22 @@ const selectionSchema = z
     end: browserFieldRectSchema,
     editable: z.boolean(),
     view: frameViewSchema.optional(),
+    cut: z
+      .object({
+        start: z.boolean(),
+        end: z.boolean(),
+        moving: z.enum(["start", "end"]).nullable(),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .nullable();
 type ToldSelection = z.infer<typeof selectionSchema>;
+/** Both ends at their true places, even when a field, panel or frame clips one. */
+type TouchSelectionRead =
+  | (Omit<NonNullable<ToldSelection>, "view"> & { readonly frame?: FrameView })
+  | null;
 
 const reportSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ready") }).strict(),
@@ -1719,7 +1852,7 @@ export class DesktopTouchGestures {
   private installing: Promise<void> | null = null;
   private awaitingContact = false;
   private gliding = false;
-  private selection: TouchSelectionReport = null;
+  private selection: TouchSelectionRead = null;
   private menu: {
     readonly report: TouchMenuReport;
     readonly id: number;
@@ -2868,7 +3001,54 @@ export class DesktopTouchGestures {
     this.owedSelection = null;
   }
 
-  private pushSelection(selection: TouchSelectionReport): void {
+  /**
+   * The selection as the viewer is told it. As in Chrome Android, an end that
+   * is scrolled out of its panel has no handle, and the bar stands at the
+   * other end. A held handle stays: without it the viewer ends the drag.
+   */
+  private toldSelection(
+    read: NonNullable<TouchSelectionRead>,
+  ): NonNullable<TouchSelectionReport> {
+    const { cut, frame, ...selection } = read;
+    if (cut === undefined) return selection;
+    const held = this.handleDrag?.which ?? null;
+    const protectedEnd = (end: "start" | "end"): boolean =>
+      held !== null && (held === end || cut.moving === end);
+    const isHidden = (end: "start" | "end"): boolean =>
+      cut[end] && !protectedEnd(end);
+    const place = (which: "start" | "end"): typeof selection.start => {
+      const box = selection[which];
+      if (!protectedEnd(which) || !frame?.clip) return box;
+      const { left, right, top, bottom } = frame.clip;
+      return {
+        ...box,
+        x: Math.min(Math.max(box.x, left), right),
+        y: Math.min(Math.max(box.y, top - box.height), bottom),
+      };
+    };
+    const start = place("start");
+    const end = place("end");
+    const left = -BESIDE_PICTURE;
+    const right = BESIDE_PICTURE;
+    if (isHidden("start") && isHidden("end"))
+      return {
+        ...selection,
+        start: { ...start, x: left },
+        end: { ...end, x: right },
+      };
+    // The nearer side keeps the bar near the end that shows.
+    const beside = (shown: typeof start): typeof start => ({
+      ...shown,
+      x: shown.x < this.port.pictureWidth() / 2 ? left : right,
+    });
+    if (isHidden("start")) return { ...selection, start: beside(end), end };
+    if (isHidden("end")) return { ...selection, start, end: beside(start) };
+    return { ...selection, start, end };
+  }
+
+  /** Sends now when a frame has passed since the last, else once it has. */
+  private pushSelection(read: NonNullable<TouchSelectionRead>): void {
+    const selection = this.toldSelection(read);
     const last = this.lastSelectionAt;
     const now = this.port.now();
     if (last === null || now - last >= TOUCH_SELECTION_FRAME_MS) {
@@ -2906,7 +3086,7 @@ export class DesktopTouchGestures {
     this.emitGesture({ kind: "touchSelection", selection });
   }
 
-  private setSelection(selection: TouchSelectionReport): void {
+  private setSelection(selection: TouchSelectionRead): void {
     if (selection === null && this.selection === null) return;
     this.selection = selection;
     if (!this.handlesShown) return;
@@ -3281,19 +3461,27 @@ export class DesktopTouchGestures {
   private selectionOf(
     speaker: EmbedSpeaker | null,
     told: ToldSelection,
-  ): TouchSelectionReport {
+  ): TouchSelectionRead {
     if (speaker !== null) speaker.told = told;
     if (told === null) return null;
-    const { start, end, editable } = told;
-    if (speaker === null) return { start, end, editable };
+    const { view: _view, ...selection } = told;
+    if (speaker === null) return selection;
     const view = this.viewOf(speaker, told);
-    return (
-      view && {
-        start: caretOutOfFrame(view, start),
-        end: caretOutOfFrame(view, end),
-        editable,
-      }
-    );
+    if (view === null) return null;
+    const { editable, cut } = selection;
+    const start = wholeBoxOutOfFrame(view, selection.start);
+    const end = wholeBoxOutOfFrame(view, selection.end);
+    const isStartCut = cut?.start === true || isCutByFrame(view, start);
+    const isEndCut = cut?.end === true || isCutByFrame(view, end);
+    // Even within the one-pixel tolerance, a drag needs the exact frame
+    // edge. The viewer drops a handle as soon as it leaves the picture.
+    return {
+      start,
+      end,
+      editable,
+      frame: view,
+      cut: { start: isStartCut, end: isEndCut, moving: cut?.moving ?? null },
+    };
   }
 
   /** Asks anew how the embeds around `speaker` are shown. */
@@ -3421,7 +3609,7 @@ export class DesktopTouchGestures {
     return parsed.success && parsed.data.result.value;
   }
 
-  private async evaluateReadSelection(): Promise<TouchSelectionReport> {
+  private async evaluateReadSelection(): Promise<TouchSelectionRead> {
     const { speaker } = this;
     const [raw] = await Promise.all([
       this.evaluate("globalThis.traycerTouchGesture?.read() ?? null", false),
@@ -3434,7 +3622,7 @@ export class DesktopTouchGestures {
     return this.selection;
   }
 
-  private async evaluateSelectAll(): Promise<TouchSelectionReport> {
+  private async evaluateSelectAll(): Promise<TouchSelectionRead> {
     const { speaker } = this;
     const raw = await this.evaluate(
       "globalThis.traycerTouchGesture?.selectAll() ?? null",

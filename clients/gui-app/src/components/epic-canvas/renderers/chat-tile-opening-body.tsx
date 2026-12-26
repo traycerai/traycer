@@ -278,6 +278,7 @@ export function OpeningTranscript(props: {
  * shows them until its own binding.
  */
 export function OpeningWorkspaceControls(props: {
+  readonly usageChip: ReactNode;
   readonly chat: OpeningChat;
   readonly viewTabId: string;
 }): ReactNode {
@@ -314,7 +315,7 @@ export function OpeningWorkspaceControls(props: {
           />
         </div>
       }
-      usageChip={null}
+      usageChip={props.usageChip}
     />
   );
 }

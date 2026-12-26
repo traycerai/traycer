@@ -1,3 +1,13 @@
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useFocusedLocate } from "@/hooks/chats/use-chat-locate-row";
+import type {
+  ChatUnreadRepliesRequest,
+  ChatUnreadRepliesResponse,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { unreadSource } from "@/components/courier/unread-reply";
+import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger } from "@/lib/logger";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
@@ -5,7 +15,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { fetchRemoteHosts } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  useHostBinding,
+} from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createAppQueryClient } from "@/lib/query-client";
 import { currentWindowCanProveRow } from "@/components/chat/chat-follow-window-proof";
@@ -30,6 +44,8 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import {
@@ -547,8 +563,13 @@ const BOT_WORK = Number(params.get("botWork") ?? 0);
 /** `?botTurnSends=N`: N such sends in each of the bot's turns, for one. */
 const BOT_TURN_SENDS = Number(params.get("botTurnSends") ?? 1);
 
+// Mix runs of skill updates with uneven replies and day boundaries so a
+// page can join a lone skill to the run on the previous page.
+const MIXED_SENDS = params.has("mixedSends");
+
 function botSendAt(index: number): number {
-  return 1_000_000 + index * 10;
+  const days = MIXED_SENDS ? Math.floor(index / 16) : 0;
+  return 1_000_000 + index * 10 + days * DAY_MS;
 }
 
 const BOT_SEND_READING =
@@ -564,8 +585,30 @@ function botSendBlocks(
   name: string,
   timestamp: number,
 ): AssistantRecord["blocks"] {
+  const index = Number.parseInt(name, 10);
+  if (MIXED_SENDS && index % 12 < 5) {
+    const [tool] = toolBlocks(sendId, timestamp, null);
+    if (tool.type !== "tool_call") throw new Error("Expected a tool call");
+    return [
+      {
+        ...tool,
+        toolName: "traycer_save_skill",
+        skillChange: {
+          operation: "update",
+          environmentId: "env-1",
+          skillId: `skill-${name}`,
+          version: "v2",
+          name: `notes-${name}`,
+          waiting: false,
+        },
+      },
+    ];
+  }
+  const lines = MIXED_SENDS
+    ? [1, 3, 1, 9, 2, 1, 6, 2, 5, 1, 1, 4, 2][index % 13]
+    : BOT_SEND_LINES;
   const text = Array.from(
-    { length: BOT_SEND_LINES },
+    { length: lines },
     (_line, line) => `Update ${name}, line ${String(line + 1)}.`,
   ).join("\n\n");
   return [
@@ -704,7 +747,7 @@ class WindowedHostDouble {
   }
 
   private buildSkeleton(): readonly RowSkeletonEntry[] {
-    return buildRowSkeleton(
+    const skeleton = buildRowSkeleton(
       {
         messages: this.records,
         events: [],
@@ -714,6 +757,18 @@ class WindowedHostDouble {
       transcriptPreviewProjection,
       null,
     );
+    if (!params.has("focusedIndex")) return skeleton;
+    const { classes, exchangeAgentIds } = focusedRowClasses(
+      this.rows(),
+      this.records,
+      [],
+      null,
+    );
+    return skeleton.map((row, index) => ({
+      ...row,
+      focusedClass: classes[index],
+      focusedExchangeAgentIds: exchangeAgentIds[index]?.slice(),
+    }));
   }
 
   private activeTurn(): ChatActiveTurn | null {
@@ -788,6 +843,9 @@ class WindowedHostDouble {
         managedCommands: [],
         heldUpdates: [],
         portForwards: [],
+        ...(params.has("focusedIndex")
+          ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
+          : {}),
         transcriptEpoch: this.epoch,
         rowCount: rows.length,
         indexRevision: this.indexRevision,
@@ -2005,6 +2063,101 @@ const passiveRunner = new MockRunnerHost({
   traycerCli: undefined,
 });
 
+const exactUnread = params.has("exactUnread");
+if (exactUnread)
+  recordNegotiatedHostManifest(HOST_ID, {
+    "chat.unreadReplies": { major: 1, minor: 0 },
+  });
+
+const unreadAnswers: Array<(offset: number) => void> = [];
+if (exactUnread) {
+  Object.assign(window, {
+    __unreadProbe: {
+      reconnect: () => host.dropAndResume(200),
+      queued: () => unreadAnswers.length,
+      answer: (offset: number) => {
+        const resolve = unreadAnswers.shift();
+        if (!resolve) throw new Error("No unread request");
+        resolve(offset);
+      },
+      held: () => handle.store.getState().heldReadOrdinals,
+      unavailable: () =>
+        handle.store.getState().transcriptWindow.unavailableRowIds,
+    },
+  });
+}
+
+async function firstUnread(
+  request: ChatUnreadRepliesRequest,
+): Promise<ChatUnreadRepliesResponse> {
+  host.log.push("unreadReplies");
+  const delay = Number(params.get("answerMs") ?? 0);
+  if (delay > 0)
+    await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
+  if (params.has("unknownUnread"))
+    return { count: null, firstRowId: null, firstBlockId: null };
+  const offset = params.has("holdUnread")
+    ? await new Promise<number>((resolve) => unreadAnswers.push(resolve))
+    : 0;
+  const start = Array.from({ length: BOT_SENDS }, (_, i) =>
+    botSendAt(i),
+  ).findIndex((at) => at > request.after && at <= request.upTo);
+  if (start === -1) return { count: 0, firstRowId: null, firstBlockId: null };
+  const first = start + offset;
+  return {
+    count: (BOT_SENDS - first) * BOT_TURN_SENDS,
+    firstRowId: `assistant:turn-bot-send-${String(first)}`,
+    firstBlockId: `bot-send-${String(first)}:tool`,
+  };
+}
+
+function UnreadFixture({ children }: { readonly children: ReactNode }) {
+  const binding = useHostBinding();
+  useLayoutEffect(() => {
+    binding?.hostClient.setRequestContext(
+      createRendererContextFixture({
+        identity: {
+          userId: "owner-scroll",
+          username: "Owner",
+          providerHandle: null,
+        },
+      }),
+    );
+  }, [binding]);
+  const client = useHostClientForHostId(HOST_ID);
+  const transcript = useStore(handle.store, (s) => s.transcriptWindow);
+  const stream = useStore(handle.store, (s) => s.transcriptBaselineEpoch);
+  const focused = useFocusedLocate(transcript, stream);
+  const currentSnapshot = useStore(
+    handle.store,
+    (state) =>
+      state.snapshotLoaded &&
+      state.connectionStatus === "open" &&
+      state.connectionEpoch === state.transcriptBaselineEpoch,
+  );
+  return (
+    <ChatUnreadScope
+      chatId={TASK_ID}
+      bot
+      source={unreadSource({
+        bot: true,
+        live: true,
+        peer: {},
+        currentSnapshot,
+        canAskHost: currentSnapshot,
+        transcript,
+        client,
+        epicId: EPIC_ID,
+        chatId: TASK_ID,
+        stream,
+        focused,
+      })}
+    >
+      {children}
+    </ChatUnreadScope>
+  );
+}
+
 export function WindowedFixture(): ReactElement {
   const body = useMemo(() => <WindowedFixtureBody />, []);
   if (params.has("passiveFollow") || params.has("proofSession"))
@@ -2036,8 +2189,15 @@ export function WindowedFixture(): ReactElement {
       chatId={TASK_ID}
       hostId={HOST_ID}
       reading={BOT_SEND_READING}
+      {...(exactUnread ? { runner: passiveRunner, lookup: firstUnread } : {})}
     >
-      {body}
+      {exactUnread ? (
+        <UnreadFixture>{body}</UnreadFixture>
+      ) : (
+        <ChatUnreadScope chatId={TASK_ID} bot>
+          {body}
+        </ChatUnreadScope>
+      )}
     </BotsViewProviders>
   ) : (
     body

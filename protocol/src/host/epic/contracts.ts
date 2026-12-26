@@ -79,6 +79,8 @@ import {
   epicMentionTicketsResponseSchema,
   finishArtifactImageRequestSchema,
   finishArtifactImageResponseSchema,
+  getArtifactShareRequestSchema,
+  getArtifactShareResponseSchema,
   grantEpicAccessRequestSchema,
   grantEpicAccessResponseSchema,
   listCommentThreadsRequestSchema,
@@ -139,6 +141,8 @@ import {
   setEpicPinnedRequestSchema,
   setEpicPinnedResponseSchema,
   setEpicPinnedResponseSchemaPre11,
+  updateArtifactShareRequestSchema,
+  updateArtifactShareResponseSchema,
   updateArtifactStatusRequestSchema,
   updateArtifactStatusResponseSchema,
   updateChatProfileRequestSchema,
@@ -202,7 +206,9 @@ import {
   chatReplicaReadResponseSchema,
 } from "@traycer/protocol/host/epic/chat-replica-read";
 import {
+  CHAT_RECORD_SELECT_LIST_MINOR,
   listChatRecordsRequestV13Schema,
+  listChatRecordsRequestV117Schema,
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
   listChatRecordsResponseV110Schema,
@@ -212,6 +218,7 @@ import {
   listChatRecordsResponseV114Schema,
   listChatRecordsResponseV115Schema,
   listChatRecordsResponseV116Schema,
+  listChatRecordsResponseV117Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsBatchRequestSchema,
 } from "@traycer/protocol/host/epic/chat-records";
@@ -1220,6 +1227,30 @@ export const epicRevokeCollaboratorUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: upgradeCollaboratorListV10ToV11,
 });
 
+/**
+ * How one artifact is shared outside its task, asked of the cloud. Optional
+ * (non-floor): a host without it degrades `unsupported`, and the client offers
+ * no sharing.
+ */
+export const epicGetArtifactShareV10 = defineRpcContract({
+  method: "epic.getArtifactShare",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: getArtifactShareRequestSchema,
+  responseSchema: getArtifactShareResponseSchema,
+});
+
+/**
+ * Changes one artifact's share and answers the share after it. For the owner
+ * of a personal task. A change that cannot be made is an `ARTIFACT_SHARE_*` or
+ * `TASK_CHANGED` error, and nothing was changed.
+ */
+export const epicUpdateArtifactShareV10 = defineRpcContract({
+  method: "epic.updateArtifactShare",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: updateArtifactShareRequestSchema,
+  responseSchema: updateArtifactShareResponseSchema,
+});
+
 // Comment-thread mutations - gui-app authors threads against the same Y.Doc
 // the host's TiptapCollabProvider owns. Resolvers wrap the existing
 // `CommentThreadManager` mutation surface and return synchronous acks.
@@ -2030,6 +2061,26 @@ export const epicListChatRecordsUpgradeV115ToV116 = defineUpgradePath<
           })),
         }
       : response,
+});
+
+// `@1.17` adds `select`, which reads rows by id (`chat-records.ts`). Rows are
+// unchanged from `@1.16`.
+export const epicListChatRecordsV117 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: CHAT_RECORD_SELECT_LIST_MINOR } as const,
+  requestSchema: listChatRecordsRequestV117Schema,
+  responseSchema: listChatRecordsResponseV117Schema,
+});
+
+/** A `@1.16` request is the whole read, and so is its answer. */
+export const epicListChatRecordsUpgradeV116ToV117 = defineUpgradePath<
+  typeof epicListChatRecordsV116,
+  typeof epicListChatRecordsV117
+>({
+  from: epicListChatRecordsV116.schemaVersion,
+  to: epicListChatRecordsV117.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // The artifact index questions (`index-questions.ts`), answered by the

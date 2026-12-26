@@ -15,6 +15,18 @@ export interface PendingLandingRowMatch {
   readonly images: readonly PendingLandingImage[];
 }
 
+/** The proposal and its later proof must agree on the original create task. */
+export function pendingLandingSandbox(source: PendingLandingReturnRecord) {
+  return {
+    target: source.target,
+    clientRequestId: source.clientRequestId,
+    ...(source.createTaskId === undefined
+      ? {}
+      : { createTaskId: source.createTaskId }),
+    userId: source.accountId,
+  };
+}
+
 /** The unique main-owned row must still be the closed, exact returned draft. */
 export function pendingLandingRowMatch(
   source: PendingLandingReturnRecord,
@@ -39,11 +51,10 @@ export function pendingLandingRowMatch(
     }) ||
     !(source.target === null
       ? saved.returnedSandbox === undefined
-      : jsonValuesEqual(saved.returnedSandbox, {
-          target: source.target,
-          clientRequestId: source.clientRequestId,
-          userId: source.accountId,
-        })) ||
+      : jsonValuesEqual(
+          saved.returnedSandbox,
+          pendingLandingSandbox(source),
+        )) ||
     !pendingLandingMarkerMatch(
       source.raw,
       saved.content,

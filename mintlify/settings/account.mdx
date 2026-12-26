@@ -42,20 +42,28 @@ You can also link a phone from a terminal with `traycer link-phone`. See [Link F
 
 ## Usage
 
-**Usage** is a dashboard of what your agents spent, in tokens and estimated cost, across your whole account.
-
-- **Filters.** Pick a window of **7 days**, **30 days** (the default) or **90 days**, and a host (**All hosts** by default). Switch between **Cost** and **Tokens** at the top right, next to buttons that export the dashboard as an image.
-- **Headline.** The total for the window, and how it splits across harnesses (Claude Code, Codex and so on). With more than one host in the window, a **By host** list follows.
-- **Tiles.** **Processed tokens**, **Cached input**, **Uncached input**, **Output** and **Cache savings**.
-- **Daily chart.** Spend per day, grouped by **Harness** or by **Model**.
-- **Activity.** A calendar of daily activity over the past year.
-- **Breakdown.** A table grouped by **Model** or by **Day**.
-
-Costs are estimated at the providers' published list prices, so they can differ from what you are actually billed; the headline is marked "* if billed at full API rate". For the credits Traycer actually charged, open **Billing → Usage** in the web dashboard.
-
-If this machine's host can't read your account's usage from the cloud, the dashboard shows this machine's usage only and says so under the headline.
+**Usage** covers your whole account in two tabs: **Models**, what your agents spent in tokens and estimated cost, and **Sandboxes**, what your sandboxes were charged. Both cover the last **7 days**, **30 days** (the default) or **90 days**.
 
 For a single Task's or agent's usage, and for your coding agents' plan limits, see [Usage Limits and Model Routing](/agents-and-models/usage-limits-and-routing).
+
+### Models
+
+- **Filters.** Pick a computer (**All computers** by default). Buttons at the top right export the dashboard as an image.
+- **Headline.** The total for the period, and how it splits across harnesses (Claude Code, Codex and so on). With more than one host in the period, a **By host** list follows.
+- **Tiles.** **Processed tokens**, **Cached input**, **Uncached input**, **Output** and **Cache savings**.
+- **Daily chart.** Usage per day, grouped by **Harness** or by **Model**. Switch between **Cost**, **Tokens** and **Turns** above it.
+- **Activity.** A calendar of daily activity over the past year, in the same measure as the chart.
+- **Breakdown.** A table grouped by **Model** or by **Day**.
+
+Costs are estimated at the providers' published list prices, so they can differ from what you are actually billed; the headline is marked "* if billed at full API rate".
+
+If this machine's host can't read your account's usage from the cloud, **Models** shows this machine's usage only and says so under the headline.
+
+### Sandboxes
+
+**Sandbox charges** is the total for the period. Below it are the period's sandboxes, largest charge first, each with its time awake, time suspended and charge. Click a sandbox's name to see its CPU, memory and disk. The mobile app doesn't show these three.
+
+For all the credits Traycer charged, open **Billing → Usage** in the web dashboard.
 
 ## Where to Manage Your Account
 

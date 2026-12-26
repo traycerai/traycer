@@ -65,6 +65,8 @@ import type {
   CommandItem as CommandItemShape,
 } from "@/lib/commands/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
+import { useHeldLandingStore } from "@/stores/epics/canvas/held-landing-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -632,6 +634,9 @@ function OpenerCommand(props: OpenerCommandProps) {
 }
 
 export function PaneOpener(props: PaneOpenerProps) {
+  const landingHeld = useHeldLandingStore((state) =>
+    state.heldTabIds.has(props.tabId),
+  );
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const stages = useStagedSandboxStore((state) => state.bySurface);
   const hasContent = useEpicCanvasStore((state) =>
@@ -667,6 +672,7 @@ export function PaneOpener(props: PaneOpenerProps) {
   // The pending message already occupies this empty pane. Keep the opener's
   // input and focus registration unmounted until the send releases it.
   if (hasPendingMessage) return null;
+  if (landingHeld) return <CanvasSkeleton />;
   return <AvailablePaneOpener {...props} />;
 }
 

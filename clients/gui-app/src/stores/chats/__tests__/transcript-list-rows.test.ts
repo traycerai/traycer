@@ -594,7 +594,7 @@ describe("transcriptListRows", () => {
     });
 
     expect(kinds(rows)).toEqual([
-      "P:0",
+      "H:r-0",
       "P:1",
       "P:2",
       "P:3",
@@ -604,9 +604,7 @@ describe("transcriptListRows", () => {
       "P:7",
       "P:8",
     ]);
-    expect(rows.slice(0, 9).every((row) => row.kind === "placeholder")).toBe(
-      true,
-    );
+    expect(rows.slice(1).every((row) => row.kind === "placeholder")).toBe(true);
   });
 
   it("does not expose a known nonempty void as an empty chat", () => {
@@ -631,7 +629,7 @@ describe("transcriptListRows", () => {
     });
   });
 
-  it("does not append a span-backed synthetic row after void placeholders", () => {
+  it("keeps a span-backed synthetic row in place without appending a duplicate", () => {
     const syntheticId = "forked-chat-link:event-1";
     const rows = transcriptListRows({
       splitLongTurns: true,
@@ -646,7 +644,7 @@ describe("transcriptListRows", () => {
       rendered: [modelWithoutPersistentMessageId(syntheticId)],
     });
 
-    expect(kinds(rows)).toEqual(["P:0"]);
+    expect(kinds(rows)).toEqual([`H:${syntheticId}`]);
   });
 
   it("keeps a skeleton-named live row after void placeholders", () => {
@@ -707,6 +705,64 @@ describe("transcriptListRows", () => {
     });
 
     expect(kinds(rows)).toEqual(["P:0", "H:pending-user"]);
+  });
+
+  it("keeps the reading position and pending send when a range reveals a restart before the snapshot", () => {
+    const before = windowOf({
+      rowCount: 6,
+      skeleton: ["old", "reply", "next", "gap", "later", "tail"].map((id) =>
+        skeletonEntry(id),
+      ),
+      skeletonComplete: true,
+      invalidated: false,
+      spans: [span(1, ["reply", "next"]), span(5, ["tail"])],
+      staleSpans: [span(0, ["old", "reply"])],
+    });
+    const rendered = [
+      model("old"),
+      model("reply"),
+      model("next"),
+      model("tail"),
+      pendingModel("send"),
+    ];
+    const draw = (window: TranscriptWindow) =>
+      kinds(
+        transcriptListRows({
+          window,
+          rendered,
+          splitLongTurns: true,
+          oldHistory: null,
+        }),
+      );
+    // A late range sees a new epoch before the reindex announcement. Unlike
+    // applyIndexChange this invalidation leaves the fresh spans in place.
+    const interrupted = applyRangeResponse(
+      before,
+      {
+        requestId: "before-restart",
+        epoch: before.epoch + 1,
+        fromOrdinal: 3,
+        rowIds: [],
+        messages: [],
+        events: [],
+        rowContext: {},
+        reachedStart: false,
+        reachedEnd: false,
+      },
+      null,
+      null,
+    );
+    expect(interrupted.invalidated).toBe(true);
+    expect(draw(before)).toEqual([
+      "H:old",
+      "H:reply",
+      "H:next",
+      "P:3",
+      "P:4",
+      "H:tail",
+      "H:send",
+    ]);
+    expect(draw(interrupted)).toEqual(draw(before));
   });
 
   it("a send-induced reindex keeps every drawn row on screen through the void", () => {
@@ -2644,6 +2700,28 @@ describe("the carried skeleton through a void", () => {
         }),
       ),
     ).toEqual([unplacedRowKey(0), unplacedRowKey(1)]);
+  });
+
+  it("does not put a second slot beside a reply moved up by the replacement prefix", () => {
+    const window = windowOf({
+      rowCount: 4,
+      spans: [],
+      staleSpans: [span(2, ["held", "next"])],
+      skeleton: [skeletonEntry("first"), skeletonEntry("held")],
+      carriedSkeleton: ["removed", "first", "held", "next", "last"].map((id) =>
+        skeletonEntry(id),
+      ),
+      skeletonComplete: false,
+      invalidated: false,
+    });
+    const rows = transcriptListRows({
+      window,
+      rendered: [model("held"), model("next")],
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(keys(rows)).toEqual(["first", "held", "next"]);
+    expect(kinds(rows)).toEqual(["P:0", "H:held", "H:next"]);
   });
 
   it("keeps a hole in the carry an unplaced key", () => {

@@ -224,6 +224,8 @@ import {
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
   provenRangePart,
+  reuseCachedRows,
+  firstGapWithoutCarry,
   activeTurnOrdinalsOf,
   rangeRecordScopes,
   rangeRecordsInstalled,
@@ -1381,9 +1383,10 @@ export interface PendingChatAction {
   /** Immutable retry identity; null for all non-delivery-retry actions. */
   readonly interviewDeliveryRetry: InterviewDeliveryRetryIdentity | null;
   /**
-   * For `approvalDecision`, the approval it decides; absent for every other
-   * action. While the decision is in flight or accepted, the approval takes no
-   * second one (`existingApprovalActionId`).
+   * For `approvalDecision` and `fileEditApprovalDecision`, the approval it
+   * decides; absent for every other action. While the decision is in flight
+   * or accepted, the approval takes no second one
+   * (`existingApprovalActionId`).
    */
   readonly approvalId?: string;
   /**
@@ -5363,8 +5366,8 @@ function buildChatSessionStore(
   const retiredReads = createRetiredRangeReads(RANGE_RECORD_CACHE_MAX_BYTES);
   /**
    * Records `chat.subscribe@1.60` answers served whole, so a later ask can
-   * declare them and the host can leave their bodies out. Nothing in it is
-   * drawn except where an answer names its exact tag as current.
+   * declare them and the host can leave their bodies out. Accepted pages
+   * may also supply ordinary rows once verified against a complete index.
    */
   const rangeRecordCache = createRangeRecordCache(
     RANGE_RECORD_CACHE_MAX_BYTES,
@@ -10777,11 +10780,25 @@ function buildChatSessionStore(
         demand.pending = null;
     };
 
+    const acceptedWholePage = (
+      original: OpenChatRangeResponse,
+      current: OpenChatRangeResponse,
+      seated: TranscriptWindow,
+      beforeClock: number,
+    ): boolean =>
+      current === original && seated.clock > beforeClock && !seated.invalidated;
+
     /** Keep a complete answer's records and charge the cache once for it. */
-    const keepServedRecords = (range: OpenChatRangeResponse): void => {
+    const keepServedRecords = (
+      range: OpenChatRangeResponse,
+      accepted: boolean,
+    ): void => {
       rangeAnswerCharging = false;
+      const remember = accepted
+        ? rangeRecordCache.rememberAccepted
+        : rangeRecordCache.remember;
       settleRangeRecordCache(
-        rangeRecordCache.remember(
+        remember(
           range,
           streamClient?.heldRecordsLine() ?? null,
           get().transcriptWindow.records,
@@ -11170,7 +11187,7 @@ function buildChatSessionStore(
     };
 
     const requestPlannedHydration = (): void => {
-      if (!readsResting) sendPlannedHydration();
+      if (!readsResting) sendPlannedHydration(true);
       publishReadsSettled();
     };
 
@@ -11193,8 +11210,92 @@ function buildChatSessionStore(
         set({ transcriptReadsSettled });
     };
 
-    const sendPlannedHydration = (): void => {
-      const client = streamClient;
+    // Publication can synchronously report another viewport. Replan once
+    // from the published window, after both eviction budgets have run.
+    let readingCache = false;
+    const restoreCachedPage = (
+      client: ChatStreamClientHandle,
+      window: TranscriptWindow,
+      range: OrdinalRange,
+    ): boolean => {
+      const ids: string[] = [];
+      for (let at = range.fromOrdinal; at < range.toOrdinal; at++) {
+        const entry = window.skeleton[at];
+        if (entry === undefined) return false;
+        ids.push(entry.rowId);
+      }
+      const pages = rangeRecordCache.readPages(client.heldRecordsLine(), ids);
+      const restored = reuseCachedRows(window, range, pages, writingTurnId());
+      if (restored === window) return false;
+      const next = evictAroundReader(restored);
+      if (
+        !ids.some(
+          (_, i) =>
+            isOrdinalSeated(next, range.fromOrdinal + i) &&
+            !isOrdinalSeated(window, range.fromOrdinal + i),
+        )
+      )
+        return false;
+      readingCache = true;
+      try {
+        publishPlacedRows(next, null);
+      } finally {
+        readingCache = false;
+      }
+      return true;
+    };
+
+    const canReuseHeldRecords = (client: ChatStreamClientHandle): boolean =>
+      client.heldRecordsLine() !== null &&
+      heldRecordsStoppedAt !== connectionEpoch &&
+      pendingCatchUp === null &&
+      !hasPendingPassiveFollowDemand();
+
+    // A fresh snapshot may cover only the tail. Keep the existing rows
+    // visible until the index can verify them. Explicit holds, passive
+    // proofs, repairs and a missing tail still need their usual read.
+    const remainingRead = (
+      client: ChatStreamClientHandle,
+      window: TranscriptWindow,
+      next: OrdinalRange,
+      plan: {
+        passive: boolean;
+        required: boolean;
+        speculative: boolean;
+        tryCache: boolean;
+      },
+    ): OrdinalRange | null => {
+      const ordinary =
+        !plan.passive &&
+        !plan.required &&
+        next.toOrdinal < transcriptTailEnd(window) &&
+        canReuseHeldRecords(client);
+      const gap =
+        ordinary && !window.skeletonComplete
+          ? firstGapWithoutCarry(
+              window,
+              next,
+              plan.speculative ? null : visibleTranscriptRange,
+            )
+          : next;
+      if (gap === null || keepHydrationWait(gap, window, plan)) return null;
+      if (!ordinary || !window.skeletonComplete) return gap;
+      if (
+        (!plan.tryCache && !plan.speculative) ||
+        !restoreCachedPage(client, window, next)
+      )
+        return next;
+      // An ordinary hit can expose one read-ahead page. Never keep
+      // reopening a gap that eviction just made again.
+      if (plan.tryCache) sendPlannedHydration(false);
+      return null;
+    };
+
+    const hydrationClient = (): ChatStreamClientHandle | null =>
+      readingCache || readsResting || disposed ? null : streamClient;
+
+    const sendPlannedHydration = (tryCache: boolean): void => {
+      const client = hydrationClient();
       if (client === null) return;
       // A reply or an elapsed pressure window can release the latest demand.
       syncViewportSettle();
@@ -11212,19 +11313,20 @@ function buildChatSessionStore(
       const ordinary = nextHydrationRange(state, required);
       const passive =
         ordinary === null ? nextPassiveFollowRange(transcriptWindow) : null;
-      const next =
+      const planned =
         ordinary ?? passive?.range ?? planOlderHistory(transcriptWindow);
-      if (next === null) return;
+      if (planned === null) return;
       const requiredRead = required.all.some(
-        (ordinal) => ordinal >= next.fromOrdinal && ordinal < next.toOrdinal,
+        (ordinal) =>
+          ordinal >= planned.fromOrdinal && ordinal < planned.toOrdinal,
       );
-      if (
-        keepHydrationWait(next, transcriptWindow, {
-          passive: passive !== null,
-          required: requiredRead,
-        })
-      )
-        return;
+      const options = { passive: passive !== null, required: requiredRead };
+      const next = remainingRead(client, transcriptWindow, planned, {
+        ...options,
+        speculative: ordinary === null,
+        tryCache,
+      });
+      if (next === null) return;
       clearUpcomingRead();
       const requestId = uuidv4();
       const now = performance.now();
@@ -13544,13 +13646,13 @@ function buildChatSessionStore(
           "[transcript] discarded a range answer as stale",
           heldAnswerLogFields(answer),
         );
-        keepServedRecords(answer.range);
+        keepServedRecords(answer.range, false);
       } else if (indexIsComplete()) {
-        keepServedRecords(answer.range);
+        keepServedRecords(answer.range, false);
         seatProvenRows(answer);
       } else {
         holdRangeAnswer(answer);
-        keepServedRecords(answer.range);
+        keepServedRecords(answer.range, false);
       }
     };
 
@@ -15965,7 +16067,10 @@ function buildChatSessionStore(
           waitingTriggers.observe(current.messages, false);
           rememberRangePrefix(frame.range, window);
           publishSeatedRange(window);
-          keepServedRecords(frame.range);
+          keepServedRecords(
+            frame.range,
+            acceptedWholePage(frame.range, current, seated, beforeClock),
+          );
           requestPlannedHydration();
         } finally {
           rangeAnswerCharging = false;
@@ -19580,6 +19685,8 @@ function buildChatSessionStore(
         });
       },
       fileEditApprovalDecision: (approvalId, decision) => {
+        const existing = existingApprovalActionId(get(), approvalId);
+        if (existing !== null) return existing;
         const clientActionId = uuidv4();
         const frame: ChatOwnerActionFrame = {
           kind: "fileEditApprovalDecision",
@@ -19594,7 +19701,10 @@ function buildChatSessionStore(
           set,
           get,
           frame,
-          pending: basicPending(clientActionId, "fileEditApprovalDecision"),
+          pending: {
+            ...basicPending(clientActionId, "fileEditApprovalDecision"),
+            approvalId,
+          },
           pendingUserMessage: null,
         });
       },
@@ -21819,8 +21929,8 @@ function releasePendingWorktreeIntentDisplayByMessageId(
 
 // The client action id of an in-flight or accepted decision for
 // `approvalId`, or null: the one decision that approval takes.
-function existingApprovalActionId(
-  state: ChatSessionState,
+export function existingApprovalActionId(
+  state: Pick<ChatSessionState, "pendingActions" | "acceptedActions">,
   approvalId: string,
 ): string | null {
   const action = [
@@ -21866,8 +21976,8 @@ export function pendingRequestInterruptId(
 // The client action id of an in-flight (pending) or accepted-but-unresolved
 // interview action for `blockId`, or null. Used both to refuse a duplicate
 // dispatch and to derive the UI busy gate for that block's card.
-function existingInterviewActionId(
-  state: ChatSessionState,
+export function existingInterviewActionId(
+  state: Pick<ChatSessionState, "pendingActions" | "acceptedActions">,
   blockId: string,
 ): string | null {
   const pending = Object.values(state.pendingActions).find(

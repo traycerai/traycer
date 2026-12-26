@@ -76,6 +76,7 @@ import {
   transcriptRowsForView,
   visibleOrdinalRange,
   type TranscriptListRow,
+  unplacedRowKey,
   type TranscriptRowView,
 } from "@/stores/chats/transcript-list-rows";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -307,9 +308,13 @@ import {
   useCourierOldHistory,
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
-import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import {
+  CourierThreadProvider,
+  DetailedUnreadReport,
+  type CourierUnreadLine,
+} from "@/components/courier/courier-thread-provider";
+import { DetailedUnreadRowContext } from "@/components/courier/courier-thread-context";
 import { useHeldCourierRows } from "@/components/courier/use-held-courier-rows";
-import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import type { CourierExchangePeers } from "@/components/courier/courier-bot-exchanges";
 import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
@@ -827,6 +832,12 @@ export type ChatScrollRequestOutcome = "landed" | "exhausted" | "cancelled";
  * not hydrated yet.
  */
 interface PendingScrollRequestLanding {
+  readonly waitingForUnread?: CourierUnreadLine["showing"];
+  /** Keep a cold New target resident only for the life of this request. */
+  readonly unread?: {
+    readonly blockId: string;
+    readonly release?: () => void;
+  };
   readonly kind: "message" | "boundary";
   /**
    * Who is owed the outcome: the `owner` that passed the request, or no one
@@ -850,6 +861,50 @@ interface PendingScrollRequestLanding {
    * without this field.
    */
   readonly state: "pending" | "suspended";
+}
+
+// Wait for the identified reply, never scroll to an estimate or to
+// another row occupying an ordinal from an earlier index.
+function requestTargetKey(
+  request: PendingScrollRequestLanding,
+  rows: readonly TranscriptListRow[],
+): string | null {
+  if (request.waitingForUnread) return null;
+  if (!request.unread) return request.messageId;
+  const row = rows.find((candidate) => candidate.key === request.messageId);
+  if (row?.kind !== "hydrated") return null;
+  return chatTimelineRowKeyForBlock(
+    [row.model],
+    row.model.id,
+    request.unread.blockId,
+    row.part !== null,
+  );
+}
+
+function unreadLanding(
+  line: CourierUnreadLine,
+  rows: readonly TranscriptListRow[],
+  hold: ChatMessagesProps["holdTranscriptOrdinal"],
+  requestId: number,
+): PendingScrollRequestLanding | null {
+  const id = line.target?.firstRowId ?? line.rowKey;
+  const base: PendingScrollRequestLanding = {
+    kind: "boundary",
+    source: "new-line",
+    requestId,
+    messageId: id,
+    blockId: null,
+    glide: false,
+    state: "pending",
+  };
+  if (line.pending) return { ...base, waitingForUnread: line.showing };
+  const row = rows.find((candidate) => candidate.key === id);
+  const blockId = line.target?.firstBlockId;
+  if (row?.kind === "hydrated")
+    return blockId ? { ...base, unread: { blockId } } : base;
+  const ordinal = row?.ordinal ?? line.target?.ordinal ?? null;
+  if (ordinal === null || !hold || !blockId) return null;
+  return { ...base, unread: { blockId, release: hold(ordinal) } };
 }
 
 export type ChatMessageScrollRequest =
@@ -877,33 +932,6 @@ export type ChatMessageScrollRequest =
       /** History edits should follow the replacement without animating through deleted rows. */
       readonly animated?: boolean;
     };
-
-/** The New line of a showing: the row it stands above, how many bubbles
- *  under it are new, and whether rows not loaded may hold more. */
-interface CourierUnreadLine {
-  readonly rowKey: string;
-  readonly count: number;
-  readonly more: boolean;
-}
-
-/**
- * Tells the transcript where the New line stands. The conversation's marks
- * know, and they are provided below the transcript's own state.
- */
-function CourierUnreadLineReport(props: {
-  readonly onChange: (line: CourierUnreadLine | null) => void;
-}) {
-  const { onChange } = props;
-  const marks = useCourierThreadMarks();
-  const rowKey = marks?.unreadFrom ?? null;
-  const count = marks?.unreadCount ?? 0;
-  const more = marks?.unreadMore === true;
-  useLayoutEffect(() => {
-    onChange(rowKey === null ? null : { rowKey, count, more });
-  }, [count, more, onChange, rowKey]);
-  useLayoutEffect(() => () => onChange(null), [onChange]);
-  return null;
-}
 
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set();
 const lastListIndex = new WeakMap<
@@ -1027,6 +1055,24 @@ const QUOTE_GLIDE_DURATION_MS = 350;
 /** After the instant step of a far glide, the rows it brought into view
  *  are measured before the glide starts, for at most this many frames. */
 const QUOTE_GLIDE_MEASURE_MAX_FRAMES = 15;
+
+// When New moves to an older page the former row shrinks immediately.
+// Legend List defers web shrink measurements by a frame, leaving a gap
+// below that row. Publish its new size in this same layout pass.
+function measureFormerUnreadRow(
+  list: LegendListRef | null,
+  key: string,
+): boolean {
+  if (!list) return false;
+  const state = list.getState();
+  const index = state.indexByKey(key);
+  const row: unknown = index === undefined ? null : state.elementAtIndex(index);
+  if (!(row instanceof HTMLElement)) return false;
+  const { height, width } = row.getBoundingClientRect();
+  if (height <= 0 || width <= 0) return false;
+  list.setItemSize(key, { height, width });
+  return true;
+}
 
 function easeOutCubic(progress: number): number {
   return 1 - (1 - progress) ** 3;
@@ -2264,6 +2310,7 @@ function settleChatTimelineNavigation(input: {
  *
  *  A phone jump waiting for its own row cancels only a saved restore. */
 interface ActiveNavigationSettleCleanup {
+  readonly onDividerLayout?: (key: string, mounted: HTMLElement | null) => void;
   readonly owner: "restore" | "request" | "navigation";
   readonly cancel: () => void;
 }
@@ -5011,14 +5058,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const unreadChipHeldRef = useRef(false);
   // An end the owner sent the reader to retires the chip for the showing.
   const unreadChipRetiredRef = useRef(false);
-  // The place the view last took for the New line, on it (`landed`) or at
-  // the end with it in view, and the reader's generation then; `null` once
-  // the view has left for the end. While the reader has not moved since, a
-  // line found further up is still the one that place was taken for.
-  const unreadLinePlaceRef = useRef<{
-    readonly readerGeneration: number;
-    readonly landed: boolean;
-  } | null>(null);
   // Ref-only (no React state): the minimap derives in-view highlighting from
   // list state, not a stored active id, so nothing renders off this value
   // anymore - only the unmount-save effect reads it imperatively. A
@@ -5099,12 +5138,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const pending = pendingScrollRequestLandingRef.current;
       if (pending === null || pending.requestId !== requestId) return;
       pendingScrollRequestLandingRef.current = null;
+      pending.unread?.release?.();
       if (pending.kind === "message")
         findLandingSettledRef.current(pending.messageId, outcome);
       if (pending.source === "owner")
         onScrollRequestSettledRef.current?.(requestId, outcome);
     },
     [],
+  );
+  useLayoutEffect(
+    () => () => {
+      const pending = pendingScrollRequestLandingRef.current;
+      if (pending?.unread) settleScrollRequest(pending.requestId, "cancelled");
+    },
+    [settleScrollRequest],
   );
   /** Tells the tile a request this list never took as its pending landing
    *  is cancelled. */
@@ -5321,7 +5368,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const generationAtIssue = anchorUserScrollGenerationRef.current;
       const list = chatTimelineRef.current;
       if (!list) return;
-      unreadLinePlaceRef.current = null;
       if (cause === "pill" && unreadLineRef.current !== null) {
         unreadChipArmedRef.current = true;
         unreadChipHeldRef.current = true;
@@ -6086,7 +6132,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       setUnreadChipSide(null);
       return;
     }
-    const placement = unreadLinePlacement(line.rowKey);
+    const placement =
+      unreadLinePlacement(line.rowKey) ??
+      (line.target && line.target.ordinal !== null
+        ? unreadLinePlacement(unplacedRowKey(line.target.ordinal))
+        : null);
     if (placement === "in-view" && !unreadChipHeldRef.current) {
       unreadChipArmedRef.current = false;
     }
@@ -6410,7 +6460,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         }
         releaseSettle();
         finishImperativeScrollOperation(imperativeScrollGeneration);
-        followLatchRef.current?.completeOwnedFreeNavigation();
+        followLatchRef.current?.completeOwnedFreeNavigation(undefined);
         afterSettle?.();
       };
       const cancelFreeNavigation = (): void => {
@@ -6885,6 +6935,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const landScrollRequestRow = useCallback(
     (request: PendingScrollRequestLanding): boolean => {
       const { requestId } = request;
+      const target = requestTargetKey(request, chatRowsRef.current);
+      if (target === null) return false;
       const { messageId, blockId } = drawnChatBlock(
         renderedMessagesRef.current,
         {
@@ -6893,7 +6945,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           messageId: rowDrawing(
             movedSandboxesRef.current,
             renderedMessagesRef.current,
-            request.messageId,
+            target,
             request.blockId,
           ),
           blockId: request.blockId,
@@ -6937,20 +6989,47 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // so the gesture must not freeze it with a command of its own.
       const imperativeScrollGeneration = beginImperativeScrollOperation(false);
       const scrollNode = list.getScrollableNode();
+      // The day heading and New can leave this reply before its landing
+      // settles. Keep the body at the same position through a retry.
+      let boundary: SavedCourierAnchorBodyInset | null = null;
       const viewOffset = (): number => {
         if (request.kind === "message")
           return CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX;
-        const row = queryMountedChatRowRoot(scrollNode, landingRow().rowKey);
+        const { rowKey } = landingRow();
+        const row = queryMountedChatRowRoot(scrollNode, rowKey);
         const divider = row?.querySelector<HTMLElement>(
           "[data-unread-divider]",
         );
-        return (
+        if (!row || !divider) {
+          return boundary?.key === rowKey
+            ? courierReplayViewOffset(
+                list,
+                rowKey,
+                boundary.outerOffset,
+                boundary.insetPx,
+              )
+            : CHAT_TIMELINE_UNREAD_LINE_PEEK_PX;
+        }
+        const outerOffset =
           CHAT_TIMELINE_UNREAD_LINE_PEEK_PX +
-          (row === null || divider === undefined || divider === null
-            ? 0
-            : row.getBoundingClientRect().top -
-              divider.getBoundingClientRect().top)
-        );
+          row.getBoundingClientRect().top -
+          divider.getBoundingClientRect().top;
+        // In Detailed the divider is always the first child, with no day
+        // heading or folded lines. Its bottom is the content's new top.
+        boundary = courierSkin
+          ? captureCourierAnchorBodyInset({
+              courierSkin,
+              list,
+              mode: "free-scrolling",
+              key: rowKey,
+              outerOffset,
+            })
+          : {
+              key: rowKey,
+              outerOffset: outerOffset + divider.getBoundingClientRect().height,
+              insetPx: 0,
+            };
+        return outerOffset;
       };
       const targetIndex = (): number | null => landingRow().index ?? null;
       // Idempotent: the cleanup below runs `finish` again after a landing
@@ -7129,15 +7208,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const releaseSettle = claimNavigationSettle(() => pendingScrollPromise);
       // Removes the reader-input listeners of a gliding landing.
       let stopWatchingReader: (() => void) | null = null;
+      let dividerObserver: ResizeObserver | undefined;
       const finish = (reconcileFollow: boolean): boolean => {
         if (landingFinished) return false;
         landingFinished = true;
+        dividerObserver?.disconnect();
         stopWatchingReader?.();
         releaseSettle();
         finishImperativeScrollOperation(imperativeScrollGeneration);
-        if (reconcileFollow)
-          followLatchRef.current?.completeOwnedFreeNavigation();
-        else followLatchRef.current?.cancelOwnedFreeNavigation();
+        if (reconcileFollow) {
+          // The New line lands below an ordinary jump. Reading at the usual
+          // offset can anchor a skill summary that folds into the next page.
+          followLatchRef.current?.completeOwnedFreeNavigation(
+            request.kind === "boundary"
+              ? CHAT_TIMELINE_UNREAD_LINE_PEEK_PX + 1
+              : undefined,
+          );
+        } else followLatchRef.current?.cancelOwnedFreeNavigation();
         return true;
       };
       const acceptLanding = (): void => {
@@ -7272,6 +7359,37 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // and the tile keeps the target row's hydration hold until its TTL.
       activeNavigationSettleCleanupRef.current = {
         owner: "request",
+        // A cold row first reveals its day heading when it mounts. The
+        // heading or divider can then leave when adjacent rows arrive.
+        // Use the actual inset at each layout, before the next paint.
+        onDividerLayout: (key, mounted) => {
+          if (
+            landingFinished ||
+            request.source !== "new-line" ||
+            anchorUserScrollGenerationRef.current !== generationAtIssue ||
+            (boundary !== null && boundary.key !== key)
+          )
+            return;
+          const { rowKey, index } = landingRow();
+          if (rowKey !== key || index === undefined) return;
+          // Measuring the neighbours can move the list again after React
+          // layout. Only watch this jump's row until navigation settles.
+          if (mounted && courierSkin) {
+            dividerObserver?.disconnect();
+            dividerObserver = new ResizeObserver(() => {
+              if (
+                !landingFinished &&
+                anchorUserScrollGenerationRef.current === generationAtIssue &&
+                !landedOnHydratedRow()
+              ) {
+                const current = targetIndex();
+                if (current !== null) pendingScrollPromise = issue(current);
+              }
+            });
+            dividerObserver.observe(mounted);
+          }
+          pendingScrollPromise = issue(index);
+        },
         cancel: (): void => {
           cancelLandingLoop();
           // An explicit teardown reconciles against the viewport it owns,
@@ -7287,6 +7405,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [
       beginImperativeScrollOperation,
       blockReveal,
+      courierSkin,
       claimNavigationSettle,
       finishImperativeScrollOperation,
       resumeRestoreAfterCancellation,
@@ -7663,15 +7782,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // Whether the previous check found the list's window empty; any check that
   // stops before reading the window leaves it false.
   const emptyWindowCheckedRef = useRef(false);
-  // An open that found new replies, until its rows are laid out
-  // (`landOnUnreadLineAtOpen`).
-  const unreadOpenLandingRef = useRef<{
-    readonly rowKey: string;
-    readonly readerGeneration: number;
-    readonly askedAtFrame: number;
-  } | null>(null);
-  // Assigned below, after the navigation it is made of.
-  const landOnUnreadLineAtOpenRef = useRef<() => boolean>(() => false);
   const answerLayoutWaiters = useCallback(
     (outcome: ChatTranscriptLayoutOutcome): void => {
       const frame = layoutCheckFrameRef.current;
@@ -7727,26 +7837,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     function checkLayoutWaitersOnFrame(): void {
       layoutCheckFrameRef.current = null;
       layoutCheckFramesRef.current += 1;
-      // A view that leaves for the New line is not laid out until it lands:
-      // whoever waits, waits for it there.
-      if (
-        transcriptLaidOut() &&
-        !landOnUnreadLineAtOpenRef.current() &&
-        pendingScrollRequestLandingRef.current?.source !== "new-line"
-      ) {
+      if (transcriptLaidOut()) {
         answerLayoutWaiters("laid-out");
-        // An open still waiting for its tile to show keeps the check going.
-        if (unreadOpenLandingRef.current === null) return;
+        return;
       }
       const frame = layoutCheckFramesRef.current;
-      const unreadOpen = unreadOpenLandingRef.current;
-      if (
-        unreadOpen !== null &&
-        frame - unreadOpen.askedAtFrame >= LAYOUT_WAIT_MAX_FRAMES
-      ) {
-        unreadOpenLandingRef.current = null;
-        syncUnreadChip();
-      }
       const waiting: LayoutWaiter[] = [];
       for (const waiter of layoutWaitersRef.current) {
         if (frame - waiter.askedAtFrame < LAYOUT_WAIT_MAX_FRAMES) {
@@ -7760,32 +7855,32 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         waiter.answer("unsettled");
       }
       layoutWaitersRef.current = waiting;
-      if (waiting.length === 0 && unreadOpenLandingRef.current === null) return;
+      if (waiting.length === 0) return;
       layoutCheckFrameRef.current = requestAnimationFrame(
         checkLayoutWaitersOnFrame,
       );
     },
-    [answerLayoutWaiters, epicId, syncUnreadChip, taskId, transcriptLaidOut],
+    [answerLayoutWaiters, epicId, taskId, transcriptLaidOut],
   );
+  const whenLaidOut = useCallback((): Promise<ChatTranscriptLayoutOutcome> => {
+    if (!wasSurfaceVisibleRef.current) return Promise.resolve("hidden");
+    return new Promise<ChatTranscriptLayoutOutcome>((answer) => {
+      layoutWaitersRef.current.push({
+        answer,
+        askedAtFrame: layoutCheckFramesRef.current,
+      });
+      if (layoutCheckFrameRef.current !== null) return;
+      emptyWindowCheckedRef.current = false;
+      layoutCheckFrameRef.current = requestAnimationFrame(checkLayoutWaiters);
+    });
+  }, [checkLayoutWaiters]);
   useImperativeHandle(
     layoutHandleRef,
     (): ChatTranscriptLayoutHandle => ({
-      whenLaidOut: () => {
-        if (!wasSurfaceVisibleRef.current) return Promise.resolve("hidden");
-        return new Promise<ChatTranscriptLayoutOutcome>((answer) => {
-          layoutWaitersRef.current.push({
-            answer,
-            askedAtFrame: layoutCheckFramesRef.current,
-          });
-          if (layoutCheckFrameRef.current !== null) return;
-          emptyWindowCheckedRef.current = false;
-          layoutCheckFrameRef.current =
-            requestAnimationFrame(checkLayoutWaiters);
-        });
-      },
+      whenLaidOut,
       placeForOtherView: () => placeForOtherViewRef.current(),
     }),
-    [checkLayoutWaiters],
+    [whenLaidOut],
   );
   useLayoutEffect(
     () => () => answerLayoutWaiters("hidden"),
@@ -8000,15 +8095,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // release, no freeze: the navigation's own scroll (issued right after, via
   // issueFreeTimelineNavigation) takes over immediately regardless.
   const releaseForExplicitNavigation = useCallback((): void => {
-    // The destination now is the one this navigation names: a New line found
-    // further up afterwards does not take the view from it, and neither does
-    // an open still waiting for its rows. The chip that open would have
-    // placed is placed from where the navigation leaves the view.
-    unreadLinePlaceRef.current = null;
-    if (unreadOpenLandingRef.current !== null) {
-      unreadOpenLandingRef.current = null;
-      scheduleUnreadChipSync(undefined);
-    }
     releaseParkedRow();
     cancelUnissuedScrollRequest();
     forgetPendingHydrationRestore(identity);
@@ -8023,37 +8109,32 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     cancelUnissuedScrollRequest,
     identity,
     releaseParkedRow,
-    scheduleUnreadChipSync,
   ]);
 
   // Numbered below zero, apart from every owner's request.
   const nextUnreadLineLandingIdRef = useRef(-1);
-  // Takes the view to the New line, as a landing no owner asked for. `false`
-  // when the conversation no longer holds the line's row.
+  // A press requests only the first unread row. Until its body arrives
+  // the ordinary request owner handles cancellation by input or a newer jump.
   const landOnUnreadLine = useCallback(
-    (rowKey: string): boolean => {
-      const row = chatRowsRef.current.find(
-        (candidate) => candidate.key === rowKey,
+    (line: CourierUnreadLine): boolean => {
+      const target = line.target?.firstRowId;
+      if (
+        target &&
+        transcriptWindowRef.current?.unavailableRowIds.includes(target)
+      )
+        return false;
+      const landing = unreadLanding(
+        line,
+        chatRowsRef.current,
+        holdTranscriptOrdinal,
+        nextUnreadLineLandingIdRef.current,
       );
-      if (row === undefined || row.kind !== "hydrated") return false;
+      if (!landing) return false;
       const superseded = pendingScrollRequestLandingRef.current;
       if (superseded !== null)
         settleScrollRequest(superseded.requestId, "cancelled");
-      const landing: PendingScrollRequestLanding = {
-        kind: "boundary",
-        source: "new-line",
-        requestId: nextUnreadLineLandingIdRef.current,
-        messageId: row.model.id,
-        blockId: null,
-        glide: false,
-        state: "pending",
-      };
       nextUnreadLineLandingIdRef.current -= 1;
       releaseForExplicitNavigation();
-      unreadLinePlaceRef.current = {
-        readerGeneration: readerPositionGenerationRef.current,
-        landed: true,
-      };
       pendingScrollRequestLandingRef.current = landing;
       clearNavigationHighlight();
       if (landScrollRequestRow(landing)) {
@@ -8063,44 +8144,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [
       clearNavigationHighlight,
+      holdTranscriptOrdinal,
       landScrollRequestRow,
       releaseForExplicitNavigation,
       settleScrollRequest,
     ],
   );
-  // What an open with new replies does once its rows are laid out. A view
-  // still following the end, which nothing else has claimed, lands on the
-  // line when the line is above it; new replies that fit on the screen leave
-  // it at the end. A view at a place the reader saved stays there, and the
-  // chip says where the line is.
-  const landOnUnreadLineAtOpen = useCallback((): boolean => {
-    const open = unreadOpenLandingRef.current;
-    if (open === null || !wasSurfaceVisibleRef.current) return false;
-    unreadOpenLandingRef.current = null;
-    const followsEnd =
-      timelineScrollModeRef.current === "following-end" &&
-      readerPositionGenerationRef.current === open.readerGeneration &&
-      pendingScrollRequestLandingRef.current === null &&
-      !pendingTranscriptJumpRef.current &&
-      pendingHydrationRestoreAnchorIdRef.current === null &&
-      parkedRowRef.current === null;
-    const lands =
-      followsEnd &&
-      unreadLinePlacement(open.rowKey) === "above" &&
-      landOnUnreadLine(open.rowKey);
-    if (lands) return true;
-    if (followsEnd) {
-      unreadLinePlaceRef.current = {
-        readerGeneration: readerPositionGenerationRef.current,
-        landed: false,
-      };
-    }
-    syncUnreadChip();
-    return false;
-  }, [landOnUnreadLine, syncUnreadChip, unreadLinePlacement]);
-  useLayoutEffect(() => {
-    landOnUnreadLineAtOpenRef.current = landOnUnreadLineAtOpen;
-  }, [landOnUnreadLineAtOpen]);
   // A landing on a line that is no longer drawn is owed to no one: left
   // pending, the next show would land it over the place the reader has.
   const dropUnreadLineLanding = useCallback((): void => {
@@ -8117,87 +8166,80 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     settleScrollRequest(pending.requestId, "cancelled");
   }, [settleScrollRequest]);
-  // Has the frame check decide where a view with new replies stands, once its
-  // rows are laid out.
-  const decideUnreadOpenWhenLaidOut = useCallback(
-    (rowKey: string): void => {
-      unreadOpenLandingRef.current = {
-        rowKey,
-        readerGeneration: readerPositionGenerationRef.current,
-        askedAtFrame: layoutCheckFramesRef.current,
-      };
-      if (layoutCheckFrameRef.current !== null) return;
-      emptyWindowCheckedRef.current = false;
-      layoutCheckFrameRef.current = requestAnimationFrame(checkLayoutWaiters);
-    },
-    [checkLayoutWaiters],
-  );
-  // The line is drawn above another row of the same showing. Only rows that
-  // are loaded can be read for what is new, so replies loaded further up can
-  // move it earlier. While the reader has not moved since the view took its
-  // place for the line, the view goes with it: from the line it landed on, or
-  // from the end if the earlier line is above the view. Otherwise the chip is
-  // owed again. A line that moves later, its row no longer loaded, moves
-  // nothing.
-  const followMovedUnreadLine = useCallback(
-    (from: string, to: string): void => {
-      const open = unreadOpenLandingRef.current;
-      if (open !== null) {
-        unreadOpenLandingRef.current = { ...open, rowKey: to };
-        return;
-      }
-      const rows = chatRowsRef.current;
-      const was = rows.findIndex((row) => row.key === from);
-      const now = rows.findIndex((row) => row.key === to);
-      if (was === -1 || now === -1 || now >= was) return;
-      const place = unreadLinePlaceRef.current;
-      if (
-        place === null ||
-        place.readerGeneration !== readerPositionGenerationRef.current
-      ) {
-        if (!unreadChipRetiredRef.current) unreadChipArmedRef.current = true;
-        return;
-      }
-      if (place.landed) landOnUnreadLine(to);
-      else decideUnreadOpenWhenLaidOut(to);
-    },
-    [decideUnreadOpenWhenLaidOut, landOnUnreadLine],
-  );
-  // The row the New line of this showing is drawn above; `null` between
-  // showings.
-  const unreadLineShownAboveRef = useRef<string | null>(null);
-  const unreadLineRowKey = unreadLine?.rowKey ?? null;
   useLayoutEffect(() => {
-    const previous = unreadLineShownAboveRef.current;
-    unreadLineShownAboveRef.current = unreadLineRowKey;
-    if (unreadLineRowKey === null) {
-      unreadChipArmedRef.current = false;
-      unreadOpenLandingRef.current = null;
-      unreadLinePlaceRef.current = null;
+    if (unreadLine === null) return;
+    const pending = pendingScrollRequestLandingRef.current;
+    if (
+      pending?.unread &&
+      (pending.messageId !== unreadLine.target?.firstRowId ||
+        transcriptWindow?.unavailableRowIds.includes(pending.messageId))
+    )
+      dropUnreadLineLanding();
+    if (pending?.waitingForUnread && !unreadLine.pending) {
+      dropUnreadLineLanding();
+      if (pending.waitingForUnread === unreadLine.showing)
+        landOnUnreadLine(unreadLine);
+    }
+  }, [
+    unreadLine,
+    transcriptWindow?.unavailableRowIds,
+    dropUnreadLineLanding,
+    landOnUnreadLine,
+  ]);
+  // Remember the showing across gaps in hydration. Losing the last loaded
+  // unread bubble removes the divider, but does not start a new showing.
+  const lastUnreadLineRef = useRef<CourierUnreadLine | null>(null);
+  useLayoutEffect(() => {
+    if (unreadLine === null) {
       dropUnreadLineLanding();
       setUnreadChipSide(null);
       return;
     }
-    if (previous !== null) {
-      followMovedUnreadLine(previous, unreadLineRowKey);
+    const previous = lastUnreadLineRef.current;
+    lastUnreadLineRef.current = unreadLine;
+    const { rowKey } = unreadLine;
+    if (previous?.showing === unreadLine.showing) {
+      // A cold first reply can lose its day heading when the preceding
+      // row arrives. New then moves inside the same row, before paint.
+      if (
+        (previous.rowKey !== rowKey ||
+          previous.hasDayHeading !== unreadLine.hasDayHeading) &&
+        measureFormerUnreadRow(chatTimelineRef.current, previous.rowKey)
+      ) {
+        activeNavigationSettleCleanupRef.current?.onDividerLayout?.(
+          previous.rowKey,
+          null,
+        );
+      }
+
+      // A newly discovered earlier reply may put the divider above the
+      // reader. Only a press on the chip ever navigates to it.
+      if (previous.rowKey !== rowKey && !unreadChipRetiredRef.current) {
+        const rows = chatRowsRef.current;
+        const was = rows.findIndex((row) => row.key === previous.rowKey);
+        const now = rows.findIndex((row) => row.key === rowKey);
+        if ((now >= 0 && (was < 0 || now < was)) || unreadLine.target !== null)
+          unreadChipArmedRef.current = true;
+      }
       syncUnreadChip();
       return;
     }
-    // A showing begins: its landing is decided once, when its rows are laid
-    // out, so nothing that changes later in the showing moves a reader who is
-    // following the end.
     unreadChipHeldRef.current = false;
     unreadChipRetiredRef.current = false;
-    unreadChipArmedRef.current = true;
-    decideUnreadOpenWhenLaidOut(unreadLineRowKey);
-    syncUnreadChip();
-  }, [
-    decideUnreadOpenWhenLaidOut,
-    dropUnreadLineLanding,
-    followMovedUnreadLine,
-    syncUnreadChip,
-    unreadLineRowKey,
-  ]);
+    // A recycled row can stand inside the viewport before the list takes
+    // its opening position. Only the laid-out view can retire the chip.
+    unreadChipArmedRef.current = false;
+    void whenLaidOut().then((outcome) => {
+      if (
+        outcome === "hidden" ||
+        unreadLineRef.current?.showing !== unreadLine.showing ||
+        unreadChipRetiredRef.current
+      )
+        return;
+      unreadChipArmedRef.current = true;
+      syncUnreadChip();
+    });
+  }, [whenLaidOut, dropUnreadLineLanding, syncUnreadChip, unreadLine]);
 
   // The latest `navigateToMessage`, for a navigation re-issued once the slice
   // it re-seated is in place.
@@ -9431,6 +9473,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (messageId: string, row: HTMLElement | null): void => {
       if (row) {
         firstRowMount.current?.(row);
+        const pending = pendingScrollRequestLandingRef.current;
+        if (pending?.unread && pending.messageId === messageId) {
+          const target = row.querySelector<HTMLElement>("[data-row-key]");
+          if (target?.dataset.rowKey)
+            activeNavigationSettleCleanupRef.current?.onDividerLayout?.(
+              target.dataset.rowKey,
+              target,
+            );
+        }
         onRowsDrawn?.();
       }
       scheduleChatFindMountedHighlightSync();
@@ -9673,7 +9724,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // first confirmed reader departure.
   const goToUnreadLine = useCallback((): void => {
     const line = unreadLineRef.current;
-    if (line !== null) landOnUnreadLine(line.rowKey);
+    if (line !== null) landOnUnreadLine(line);
   }, [landOnUnreadLine]);
   const scrollToEndPillState = resolveScrollToEndPillState({
     visible: showScrollToBottom,
@@ -9800,14 +9851,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   inert={subagentDrillIn.openId !== null}
                 >
                   {courierSkin ? (
-                    <CourierThreadProvider rows={chatRows} chatId={taskId}>
-                      <CourierUnreadLineReport onChange={setUnreadLine} />
+                    <CourierThreadProvider
+                      rows={chatRows}
+                      chatId={taskId}
+                      onUnreadLineChange={setUnreadLine}
+                    >
                       <CourierTouchLayer holdView={holdCourierView}>
                         {timeline}
                       </CourierTouchLayer>
                     </CourierThreadProvider>
                   ) : (
-                    timeline
+                    <DetailedUnreadRowContext
+                      value={unreadLine?.rowKey ?? null}
+                    >
+                      <DetailedUnreadReport
+                        rows={chatRows}
+                        project={projectForBotView}
+                        onUnreadLineChange={setUnreadLine}
+                      />
+                      {timeline}
+                    </DetailedUnreadRowContext>
                   )}
                   {/* The minimap rail is untappable on touch and its hover-expand
                 never fires; hide it below md and reclaim the right edge.

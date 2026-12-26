@@ -853,6 +853,7 @@ import {
   draftsSubscribeChangesV10,
 } from "@traycer/protocol/host/drafts/for-host";
 import {
+  chatUnreadRepliesV10,
   chatLocateRowUpgradeV10ToV11,
   chatLocateRowV10,
   chatLocateRowV11,
@@ -972,6 +973,7 @@ import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicListHtmlArtifactVersionsV10 } from "@traycer/protocol/host/epic/html-artifact-versions";
 import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
+import { epicReadDeletedChatsV10 } from "@traycer/protocol/host/epic/deleted-chats";
 import {
   chatMcpAppCallToolV10,
   chatMcpAppReadResourceV10,
@@ -1042,6 +1044,7 @@ import {
   epicGetTaskContextsV17,
   epicGetTaskContextsUpgradeV15ToV16,
   epicGetTaskContextsUpgradeV16ToV17,
+  epicGetArtifactShareV10,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
@@ -1068,6 +1071,8 @@ import {
   epicListChatRecordsV115,
   epicListChatRecordsUpgradeV115ToV116,
   epicListChatRecordsV116,
+  epicListChatRecordsUpgradeV116ToV117,
+  epicListChatRecordsV117,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsUpgradeV10ToV11,
@@ -1171,6 +1176,7 @@ import {
   epicSubscribeV14,
   epicSubscribeV15,
   epicSubscribeV16,
+  epicUpdateArtifactShareV10,
   epicUpdateArtifactStatusV10,
   epicUpdateTitleV10,
   epicArtifactVersionsListV10,
@@ -1332,6 +1338,7 @@ import {
   browserSessionsV212,
   browserSessionsV213,
   browserSessionsV214,
+  browserSessionsV215,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -9118,6 +9125,17 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Older hosts leave the app counting the replies in its loaded rows.
+  "chat.unreadReplies": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: chatUnreadRepliesV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   // Where a cross-tile jump target sits, for the two target kinds a client
   // identifies by walking rendered models - which a COLD row does not have.
   // Off-floor for the same reason as the read above: a GUI meeting an older
@@ -11076,6 +11094,32 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "epic.getArtifactShare": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicGetArtifactShareV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.updateArtifactShare": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicUpdateArtifactShareV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.createCommentThread": {
     degrade: { kind: "unsupported" },
     1: {
@@ -11531,6 +11575,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  "epic.readDeletedChats": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicReadDeletedChatsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "epic.readCloudChatPart": {
     1: {
       latestMinor: 0,
@@ -11679,9 +11736,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.15 adds positive evidence of writing without a known time.
   // @1.16 says on each row what the chat's parent is (`parentKind`,
   // required); a @1.15 peer's rows upgrade with `unconfirmed`.
+  // @1.17 adds the request's `select`, which reads chats by id, and the reply
+  // arm that answers it.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 16,
+      latestMinor: 17,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11729,6 +11788,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV116,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV115ToV116,
           // No `responseGrowthProjectionGated`: zod strips the parent kind for a 1.15 peer.
+        },
+        17: {
+          contract: epicListChatRecordsV117,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV116ToV117,
+          // The added arm answers a request carrying `select`, which only a
+          // 1.17 caller can send: an older caller's request upgrades with none,
+          // and is answered `snapshot` or `unchanged`.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -17553,7 +17620,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 14,
+      latestMinor: 15,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -17606,6 +17673,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
         12: { contract: browserSessionsV212 },
         13: { contract: browserSessionsV213 },
         14: { contract: browserSessionsV214 },
+        15: { contract: browserSessionsV215 },
       },
     },
   },

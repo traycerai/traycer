@@ -358,10 +358,14 @@ export function useMarkCourierChatSeen(input: {
  * watches is not new; gone the next time it is shown. `null` while it is off
  * screen, and for a conversation never seen or with no record on this device.
  */
-export function useCourierUnseenOnShow(chatId: string): CourierUnseen | null {
+export function useCourierUnseenOnShow(
+  chatId: string,
+  bot: boolean,
+): CourierUnseen | null {
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
   const shown = paneVisible && tabSelected;
+  const viewer = useThreadReadStore((state) => state.viewerId);
   const lastSeenAt = useThreadReadStore((state) =>
     Object.hasOwn(state.byChatId, chatId)
       ? state.byChatId[chatId].lastSeenAt
@@ -369,20 +373,40 @@ export function useCourierUnseenOnShow(chatId: string): CourierUnseen | null {
   );
   const updatedAt = useMaybeEpicStore(
     (s) =>
-      Object.hasOwn(s.chats.byId, chatId)
+      bot && Object.hasOwn(s.chats.byId, chatId)
         ? s.chats.byId[chatId].updatedAt
         : null,
     null,
   );
-  const unseen = (): CourierUnseen | null =>
-    !shown || lastSeenAt === null || lastSeenAt === 0 || updatedAt === null
-      ? null
-      : { after: lastSeenAt, upTo: updatedAt };
-  const [held, setHeld] = useState(() => ({ shown, unseen: unseen() }));
-  if (held.shown !== shown) {
-    setHeld({ shown, unseen: unseen() });
+  // A receipt can advance before the tile learns that this is a bot.
+  // Take the read mark on show and fill in the upper bound only once.
+  const capture = (after: number | null) => ({
+    viewer,
+    chatId,
+    shown,
+    after,
+    unseen:
+      !shown || after === null || after === 0 || updatedAt === null
+        ? null
+        : { after, upTo: updatedAt },
+  });
+  const [held, setHeld] = useState(() => capture(lastSeenAt));
+  if (
+    held.viewer !== viewer ||
+    held.chatId !== chatId ||
+    held.shown !== shown
+  ) {
+    setHeld(capture(lastSeenAt));
+  } else if (
+    shown &&
+    held.after !== null &&
+    held.after !== 0 &&
+    held.unseen === null &&
+    updatedAt !== null
+  ) {
+    setHeld(capture(held.after));
   }
-  return held.unseen;
+  return bot ? held.unseen : null;
 }
 
 /** Bubbles sent after `after` and by `upTo` are new. */

@@ -13,6 +13,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { OpeningContextUsage } from "@/components/chat/context-usage-chip";
+import { OpeningBotBoxContext } from "@/components/layout/voice/composer-call-context";
+import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   OpeningChatComposerOwner,
@@ -64,6 +67,7 @@ export function OpeningChatRecordDock(
   const { chatId, hostId } = chat;
   const owner = useAuthStore((state) => state.profile?.userId === chat.userId);
   const initial = useChatTileOpening(chat, true);
+  const olderHost = useHostRunsOlderTraycer(hostId);
   // Both transcripts are children of this record. Keep the local previews
   // here while the live list acquires its own chat-scoped attachment URLs.
   const [images] = useState(() => {
@@ -79,7 +83,17 @@ export function OpeningChatRecordDock(
   );
   return (
     <OpeningBotContext value={openingBot}>
-      <OpeningChatDockOwner {...props} initial={initial} />
+      <OpeningBotBoxContext
+        value={
+          owner &&
+          !olderHost &&
+          props.environment?.presentation.readOnly !== true
+            ? chat
+            : null
+        }
+      >
+        <OpeningChatDockOwner {...props} initial={initial} />
+      </OpeningBotBoxContext>
     </OpeningBotContext>
   );
 }
@@ -112,6 +126,9 @@ function OpeningChatDockOwner(
             workspaceControls: (
               <OpeningWorkspaceControls
                 chat={chat}
+                usageChip={
+                  <OpeningContextUsage harnessId={settings.harnessId} />
+                }
                 viewTabId={tile.viewTabId}
               />
             ),

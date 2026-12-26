@@ -8,11 +8,17 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useState,
 } from "react";
 import { closeCopiesBesideTheirChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { AssistantCanvas } from "@/components/epic-canvas/assistant/assistant-canvas";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  findFixedPane,
+  sizesForGroup,
+  type TileLayoutNode,
+  type TilePane,
+} from "@/stores/epics/canvas/tile-tree";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   EpicCanvasState,
@@ -33,10 +39,18 @@ import {
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
-import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
+import {
+  MergedTabGroupView,
+  TabGroupView,
+} from "@/components/epic-canvas/canvas/tab-group-view";
 import { EpicCanvasDragInteractionShield } from "@/components/epic-canvas/dnd/drag-interaction-shield";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
+import { SideBySideTaskPanelDrawer } from "@/components/epic-canvas/mobile/side-by-side-task-panel-drawer";
+import { EpicSurfaceContainerContext } from "@/components/epic-tabs/epic-surface-container-context";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useEpicChatRecordListFailed } from "@/lib/epic-selectors";
+import { useArrangementValue } from "@/lib/layout-overrides";
+import { useEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import { PendingSandboxSendStrip } from "@/components/sandboxes/pending-sandbox-sends";
 import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
 import { remeasureTileSurfaceGeometry } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
@@ -47,11 +61,23 @@ import { BotTabStatesScope } from "@/components/task-bots/bot-tab-states-scope";
 interface TileCanvasPaneContextValue {
   readonly epicId: string;
   readonly tabId: string;
+  /** Side by side, every pane but the fixed one, which are drawn as one. */
+  readonly merged: TileLayoutNode | null;
 }
 
 const TileCanvasPaneContext = createContext<TileCanvasPaneContextValue | null>(
   null,
 );
+
+/** Stands in the drawn layout for the panes {@link MergedTabGroupView} draws. */
+const MERGED_PANE: TilePane = {
+  kind: "pane",
+  id: "merged",
+  tabInstanceIds: [],
+  activeTabId: null,
+  previewTabId: null,
+  activationHistory: [],
+};
 
 interface TileCanvasProps {
   readonly epicId: string;
@@ -75,6 +101,14 @@ export function TileCanvas(props: TileCanvasProps) {
   const hasActiveHandoff = useInitialChatHandoffStore((state) =>
     selectShowsInitialChatHandoff(state, epicId, userId),
   );
+  const isMobile = useIsMobileViewport();
+  const inTopLevelSplit = useEpicTabInTopLevelSplit(tabId);
+  const inSideBySide = !isMobile && inTopLevelSplit;
+  const sidebarSide = useArrangementValue("sidebarSide");
+  const surfaceContainer = use(EpicSurfaceContainerContext);
+  const [canvasElement, setCanvasElement] = useState<HTMLDivElement | null>(
+    null,
+  );
   // Only the window that just sent a new task can show its first chat before
   // the snapshot, also while that chat waits for its computer. A saved
   // delivery in a reopened tab or a second window leaves the canvas on its
@@ -89,6 +123,7 @@ export function TileCanvas(props: TileCanvasProps) {
   const openingTask = newTaskSent && !shown;
   return (
     <div
+      ref={setCanvasElement}
       className="canvas-token-scope relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas text-canvas-foreground"
       data-testid="tile-canvas"
     >
@@ -105,8 +140,17 @@ export function TileCanvas(props: TileCanvasProps) {
           renderLive={renderLive}
           hasActiveHandoff={holdsForEagerTab}
           openingTask={openingTask}
+          openingChat={hasActiveHandoff || holdsOpening || newTaskSent}
         />
       </div>
+      {inSideBySide ? (
+        <SideBySideTaskPanelDrawer
+          epicId={epicId}
+          tabId={tabId}
+          container={surfaceContainer ?? canvasElement}
+          side={sidebarSide}
+        />
+      ) : null}
       <EpicCanvasDragInteractionShield />
     </div>
   );
@@ -119,6 +163,7 @@ function TileCanvasBody(props: {
   readonly renderLive: boolean;
   readonly hasActiveHandoff: boolean;
   readonly openingTask: boolean;
+  readonly openingChat: boolean;
 }) {
   if (props.snapshotFetchError !== null) {
     return (
@@ -135,6 +180,7 @@ function TileCanvasBody(props: {
         tabId={props.tabId}
         hasActiveHandoff={props.hasActiveHandoff}
         openingTask={props.openingTask}
+        openingChat={props.openingChat}
       />
     );
   }
@@ -161,6 +207,7 @@ export function RestoredCanvasGeometry(props: TileCanvasProps) {
           {...props}
           hasActiveHandoff={false}
           openingTask={false}
+          openingChat={false}
           restoreGeometryOnly
         />
       </div>
@@ -181,6 +228,8 @@ function TileCanvasLive(
     hasActiveHandoff: boolean;
     /** A task this window just sent, whose first chat it places itself. */
     openingTask: boolean;
+    /** A chat sent from this window, which its records may not hold yet. */
+    openingChat: boolean;
     restoreGeometryOnly?: boolean;
   },
 ) {
@@ -195,8 +244,18 @@ function TileCanvasLive(
   );
   const resizeSplitInTab = useEpicCanvasStore((s) => s.resizeSplitInTab);
   const isMobile = useIsMobileViewport();
-  const assistantTask = useIsAssistantTask(epicId);
+  const inSideBySide = useEpicTabInTopLevelSplit(tabId);
   const restoredOnly = props.restoreGeometryOnly === true;
+  const awaitsFixedChat = useAwaitsFixedChat(
+    epicId,
+    root,
+    props.openingChat || restoredOnly,
+  );
+  const mergesPanes = inSideBySide && !restoredOnly;
+  const besideChat = useMemo(
+    () => (mergesPanes ? layoutBesideFixedChat(root, sizesByGroupId) : null),
+    [mergesPanes, root, sizesByGroupId],
+  );
   // Counted, not only on mount: a chat can learn its owner once it is on screen.
   const ownedChatCount = useEpicCanvasStore((s) =>
     countChatsNamingTheirOwner(s.canvasByTabId[tabId]),
@@ -211,11 +270,16 @@ function TileCanvasLive(
 
   const onResizeGroup = useCallback(
     (groupId: string, sizes: ReadonlyArray<number>) => {
-      resizeSplitInTab(tabId, groupId, sizes);
+      resizeSplitInTab(tabId, groupId, besideChat?.storedSizes(sizes) ?? sizes);
     },
-    [resizeSplitInTab, tabId],
+    [besideChat, resizeSplitInTab, tabId],
   );
-  const paneContext = useMemo(() => ({ epicId, tabId }), [epicId, tabId]);
+  const layout = besideChat ?? { root, sizesByGroupId, merged: null };
+  const { merged } = layout;
+  const paneContext = useMemo(
+    () => ({ epicId, tabId, merged }),
+    [epicId, merged, tabId],
+  );
 
   // Hosted chat bodies (`StableTileSurfaceHost`) paint at rects the geometry
   // coordinator reads inside a ResizeObserver callback, and a ResizeObserver
@@ -236,7 +300,7 @@ function TileCanvasLive(
   // registered and measured itself.
   useLayoutEffect(() => {
     remeasureTileSurfaceGeometry();
-  }, [root, sizesByGroupId]);
+  }, [root, sizesByGroupId, inSideBySide]);
 
   if (root === null) {
     // The layout effect places the first chat before the browser paints.
@@ -248,26 +312,32 @@ function TileCanvasLive(
     }
     return <EmptyEpicRoot tabId={tabId} />;
   }
-  // The assistant's task has one chat and no panes, at any width. Only its
-  // records say which chat that is, so a restored geometry places none.
-  if (assistantTask) {
-    return restoredOnly ? null : (
-      <AssistantCanvas epicId={epicId} tabId={tabId} />
-    );
-  }
+  if (awaitsFixedChat) return <CanvasSkeleton />;
   // Below the mobile breakpoint an open epic shows exactly ONE tile
   // full-screen instead of the recursively-splitting canvas. The split tree is
   // read but never mutated, so the persisted desktop layout is unchanged on
-  // return. Desktop (>=768px) falls through to the SplitContainer path below,
-  // which stays byte-for-byte identical.
+  // return. Desktop (>=768px) falls through to the merged single-pane view
+  // when side-by-side, or the full SplitContainer otherwise.
   if (isMobile && props.restoreGeometryOnly !== true) {
     return <MobileEpicTileView epicId={epicId} tabId={tabId} />;
+  }
+  if (mergesPanes && besideChat === null) {
+    return (
+      <BotTabStatesScope epicId={epicId}>
+        <MergedTabGroupView
+          epicId={epicId}
+          tabId={tabId}
+          root={root}
+          besideFixed={false}
+        />
+      </BotTabStatesScope>
+    );
   }
   const split = (
     <TileCanvasPaneContext.Provider value={paneContext}>
       <SplitContainer
-        root={root}
-        sizesByGroupId={sizesByGroupId}
+        root={layout.root}
+        sizesByGroupId={layout.sizesByGroupId}
         PaneComponent={restoredOnly ? RestoredCanvasPane : TileCanvasPane}
         onResizeGroup={onResizeGroup}
       />
@@ -318,9 +388,67 @@ function EmptyEpicRoot(props: { readonly tabId: string }) {
   return <CanvasSkeleton />;
 }
 
+/**
+ * Whether the assistant's task still has to put its bot's chat in a fixed pane.
+ * Until its records name that bot, any chat of a saved layout can be a worker's.
+ * While reading them has failed, the layout is drawn as any task's.
+ */
+function useAwaitsFixedChat(
+  epicId: string,
+  root: TileLayoutNode | null,
+  shownAnyway: boolean,
+): boolean {
+  const assistantTask = useIsAssistantTask(epicId);
+  const listFailed = useEpicChatRecordListFailed();
+  return (
+    assistantTask && !shownAnyway && !listFailed && findFixedPane(root) === null
+  );
+}
+
+/**
+ * What a side-by-side task draws of a canvas with a fixed chat: the chat and,
+ * to its right, one pane for all the others. `null` without a fixed chat. The
+ * stored tree is only read, as in {@link MergedTabGroupView}.
+ */
+function layoutBesideFixedChat(
+  root: TileLayoutNode | null,
+  sizesByGroupId: SizesByGroupId,
+) {
+  if (root === null || findFixedPane(root) === null) return null;
+  if (root.kind === "pane") {
+    return {
+      root,
+      sizesByGroupId,
+      merged: null,
+      storedSizes: (sizes: ReadonlyArray<number>) => sizes,
+    };
+  }
+  const [chat, ...others] = root.children;
+  const [chatSize, ...otherSizes] = sizesForGroup(sizesByGroupId, root);
+  return {
+    root: { ...root, children: [chat, MERGED_PANE] },
+    sizesByGroupId: { [root.id]: [chatSize, 1 - chatSize] },
+    merged: { ...root, children: others },
+    storedSizes: ([nextChat, next]: ReadonlyArray<number>) => [
+      nextChat,
+      ...otherSizes.map((size) => (size * next) / (1 - chatSize)),
+    ],
+  };
+}
+
 function TileCanvasPane(props: SplitPaneComponentProps) {
   const context = use(TileCanvasPaneContext);
   if (context === null) return null;
+  if (context.merged !== null && props.pane.fixed !== true) {
+    return (
+      <MergedTabGroupView
+        epicId={context.epicId}
+        tabId={context.tabId}
+        root={context.merged}
+        besideFixed
+      />
+    );
+  }
   return (
     <TabGroupView
       epicId={context.epicId}

@@ -9,6 +9,8 @@ export const epicMutationKeys = {
   reorderPinned: () => ["epic.reorderPinned"] as const,
   recordViewed: () => ["epic.recordViewed"] as const,
   sendQueuedInvites: () => ["epic.sendQueuedInvites"] as const,
+  changeArtifactSharing: (epicId: string, artifactId: string) =>
+    ["epic.changeArtifactSharing", epicId, artifactId] as const,
   createChat: () => ["epic.createChat"] as const,
   attachEnvironment: () => ["epic.attachEnvironment"] as const,
   continueSubagent: () => ["epic.continueSubagent"] as const,

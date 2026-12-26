@@ -21,6 +21,7 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { taskSharesOnlyWithTeam } from "@/lib/chats/chat-sharing-ux";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import type { InviteCardProps } from "./invite-card";
+import { useInviteQueue } from "./use-invite-queue";
 import type { TeamsAccessProps, PeopleWithAccessProps } from "./access-lists";
 import type {
   OwnerTeamRow,
@@ -43,10 +44,6 @@ import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-stor
 import {
   buildExistingInviteIndex,
   formatInviteLabel,
-  inviteKey,
-  parseInviteIdentifier,
-  validateInviteInput,
-  type ParsedInviteIdentifier,
   type QueuedInvite,
 } from "@/lib/epic-invites";
 import { toast } from "sonner";
@@ -58,6 +55,9 @@ import {
 
 const EMPTY_DIRECT_USERS: ReadonlyArray<EpicCollaboratorView> = [];
 const EMPTY_TEAMS: ReadonlyArray<EpicTeamCollaboratorView> = [];
+/** Inviting a collaborator again sets their role, so nobody is turned away. */
+const NO_INVITED_EMAILS: ReadonlyArray<string> = [];
+const NO_INVITE_KEYS: ReadonlySet<string> = new Set();
 
 /**
  * The cloud verdict AS OF NOW, read imperatively at gesture time.
@@ -79,20 +79,11 @@ function readCloudAuthorizedNow(): boolean {
 }
 
 interface SharingPanelState {
-  readonly inviteInput: string;
-  readonly queuedInvites: ReadonlyArray<QueuedInvite>;
   readonly revokeTarget: RevokeTarget | null;
   readonly pendingAction: SharingPendingAction | null;
 }
 
 type SharingPanelAction =
-  | { readonly type: "set-invite-input"; readonly value: string }
-  | { readonly type: "queue-invite"; readonly invite: ParsedInviteIdentifier }
-  | { readonly type: "remove-queued-invite"; readonly inviteKey: string }
-  | {
-      readonly type: "drop-succeeded-invites";
-      readonly succeededInviteKeys: ReadonlySet<string>;
-    }
   | {
       readonly type: "set-revoke-target";
       readonly target: RevokeTarget | null;
@@ -103,8 +94,6 @@ type SharingPanelAction =
     };
 
 const INITIAL_SHARING_PANEL_STATE: SharingPanelState = {
-  inviteInput: "",
-  queuedInvites: [],
   revokeTarget: null,
   pendingAction: null,
 };
@@ -225,39 +214,21 @@ export function useEpicSharingPanelController(
       batchUpdateRoles.isPending ||
       revokeCollaborator.isPending,
   });
-  const trimmedInviteInput = state.inviteInput.trim();
-  const parsedInvite = parseInviteIdentifier(trimmedInviteInput);
-  const { inputError, canAddInvite } = validateInviteInput({
-    parsedInvite,
-    queuedInvites: state.queuedInvites,
-    isInvitePending: isInvitePending || !canInvitePeople,
-  });
-
-  const handleAddToQueue = () => {
-    if (!canInvitePeople || !canAddInvite || parsedInvite === null) return;
-    dispatch({ type: "queue-invite", invite: parsedInvite });
-  };
-
-  const handleSendInvites = async () => {
-    if (!canInvitePeople || state.queuedInvites.length === 0 || isInvitePending)
-      return;
-    if (!readCloudAuthorizedNow()) return;
+  const handleSendInvites = async (
+    queuedInvites: ReadonlyArray<QueuedInvite>,
+  ): Promise<ReadonlySet<string>> => {
+    if (!readCloudAuthorizedNow()) return NO_INVITE_KEYS;
 
     let result;
     try {
       result = await sendInvites.mutateAsync({
         epicId,
-        queuedInvites: state.queuedInvites,
+        queuedInvites,
         existingByInviteKey: buildExistingInviteIndex(directUsers),
       });
     } catch {
-      return;
+      return NO_INVITE_KEYS;
     }
-
-    dispatch({
-      type: "drop-succeeded-invites",
-      succeededInviteKeys: result.succeededInviteKeys,
-    });
 
     if (result.succeededNewInvites.length > 0) {
       const invitedNoun =
@@ -283,7 +254,16 @@ export function useEpicSharingPanelController(
         },
       );
     }
+    return result.succeededInviteKeys;
   };
+
+  const inviteCardProps = useInviteQueue({
+    identifiers: "email-or-handle",
+    invitedEmails: NO_INVITED_EMAILS,
+    canInvite: canInvitePeople,
+    isPending: isInvitePending,
+    onSend: handleSendInvites,
+  });
 
   const handleUserRoleChange = (
     collaborator: EpicCollaboratorView,
@@ -412,26 +392,7 @@ export function useEpicSharingPanelController(
       collaboratorsQuery.isError ||
       loadState === "unauthorized" ||
       teamRows.length > 0,
-    inviteCardProps: {
-      inviteInput: state.inviteInput,
-      inputError,
-      queuedInvites: state.queuedInvites,
-      isPending: isInvitePending,
-      canAddInvite,
-      onInputChange: (value) => {
-        dispatch({ type: "set-invite-input", value });
-      },
-      onAddToQueue: handleAddToQueue,
-      onRemoveFromQueue: (invite) => {
-        dispatch({
-          type: "remove-queued-invite",
-          inviteKey: inviteKey(invite),
-        });
-      },
-      onSendInvites: () => {
-        void handleSendInvites();
-      },
-    },
+    inviteCardProps,
     peopleHint: buildPeopleHint(
       isLoading,
       collaboratorsQuery.isError,
@@ -517,31 +478,6 @@ function sharingPanelReducer(
   action: SharingPanelAction,
 ): SharingPanelState {
   switch (action.type) {
-    case "set-invite-input":
-      return { ...state, inviteInput: action.value };
-    case "queue-invite":
-      return {
-        ...state,
-        inviteInput: "",
-        queuedInvites: [
-          ...state.queuedInvites,
-          { ...action.invite, role: DEFAULT_COLLABORATOR_ROLE },
-        ],
-      };
-    case "remove-queued-invite":
-      return {
-        ...state,
-        queuedInvites: state.queuedInvites.filter(
-          (invite) => inviteKey(invite) !== action.inviteKey,
-        ),
-      };
-    case "drop-succeeded-invites":
-      return {
-        ...state,
-        queuedInvites: state.queuedInvites.filter(
-          (invite) => !action.succeededInviteKeys.has(inviteKey(invite)),
-        ),
-      };
     case "set-revoke-target":
       return { ...state, revokeTarget: action.target };
     case "set-pending-action":

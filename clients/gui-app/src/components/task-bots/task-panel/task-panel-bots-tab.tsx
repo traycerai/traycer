@@ -11,6 +11,8 @@ import {
   SidebarChatSharingContext,
   useChatSharingValue,
 } from "@/components/epic-canvas/sidebar/chat-row-actions";
+import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
+import { cloudChatLastActiveAt } from "@/lib/chats/unified-chat-list";
 import { PrivateChatMark } from "@/components/task-bots/bot-privacy";
 import {
   useBotPrivacy,
@@ -47,7 +49,7 @@ import {
   UNREAD_NAME_CLASS,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
-import { StatusGlyph } from "@/components/notifications/status-glyph";
+import { LabelledStatusDot } from "@/components/notifications/status-dot";
 import {
   rowControlSize,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
@@ -190,7 +192,11 @@ import {
   TeammateTaskBotsContext,
   TeammateThreadsOfOwnBotsContext,
 } from "./use-teammate-task-bots";
-import { useDraftTaskBots, type DraftTaskBot } from "./use-draft-task-bots";
+import {
+  useDraftTaskBots,
+  useFrontSentBotId,
+  type DraftTaskBot,
+} from "./use-draft-task-bots";
 import { ManagedThreadRow } from "./thread-row-manage";
 import {
   RowPressMenuContext,
@@ -226,12 +232,13 @@ export function TaskPanelBotsTab(props: {
   readonly frontBotId: string | null;
 }): ReactNode {
   const { frontBotId, ...body } = props;
+  const sentBot = useFrontSentBotId(props.epicId, props.tabId, props.bots);
   const chatSharing = useChatSharingValue(props.epicId);
   const { open: openSkills } = useOpenBotSkills();
   return (
     <SidebarChatSharingContext.Provider value={chatSharing}>
       <OpenBotSkillsContext value={openSkills}>
-        <FrontBotContext value={frontBotId}>
+        <FrontBotContext value={frontBotId ?? sentBot}>
           <BotsTabBody {...body} />
         </FrontBotContext>
       </OpenBotSkillsContext>
@@ -1543,6 +1550,7 @@ function TaskBotRow(props: {
       );
   const { epicId, bot, revealed } = props;
   const startsThreads = useBotStartsThreads(
+    epicId,
     bot.chat.hostId,
     props.sessionHostId,
   );
@@ -1641,12 +1649,6 @@ function TaskBotRow(props: {
             isDragging && "opacity-60",
           )}
         >
-          {props.unread ? (
-            <span
-              aria-hidden
-              className="absolute start-0 inset-y-1 w-0.5 rounded-full bg-info"
-            />
-          ) : null}
           <BotMascot
             chatId={bot.chat.id}
             appearance={bot.chat.appearance ?? null}
@@ -1882,7 +1884,9 @@ function TaskThreadRow(props: {
   ]);
   const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const menuRoom = useThreadRowMenuRoom(inDrawer);
+  const pressOpensMenu = useRowPressOpensMenu();
+  const swapsWithMenu = !pressOpensMenu && !inDrawer;
+  const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
   const external = useEpicStore((state) =>
     thread.chat.hostId !== null &&
     Object.hasOwn(state.chats.byId, thread.chat.id) &&
@@ -1997,6 +2001,12 @@ function TaskThreadRow(props: {
           hostId={thread.chat.hostId}
         />
         {powers === "full" ? <ThreadRowStateMarks thread={thread} /> : null}
+        {powers !== "full" || thread.activity === "idle" ? (
+          <ThreadRowIdleTime
+            updatedAt={thread.chat.updatedAt}
+            swapsWithMenu={swapsWithMenu}
+          />
+        ) : null}
       </button>
     </ManagedThreadRow>
   );
@@ -2004,8 +2014,8 @@ function TaskThreadRow(props: {
 
 /**
  * A thread row's own marks (including its worker subtree): working dots or
- * background-waiting clock, needs-you dot or failed icon. An unread reply is
- * the row's bold name, not a mark.
+ * waiting ring, needs-you dot or failed icon. An unread reply is the row's
+ * bold name, not a mark.
  */
 function ThreadRowStateMarks(props: {
   readonly thread: TaskThreadSummary;
@@ -2027,21 +2037,11 @@ function ThreadRowStateMarks(props: {
         </TooltipWrapper>
       ) : null}
       {thread.activity === "waiting" ? (
-        <TooltipWrapper
+        <LabelledStatusDot
+          status="background"
           label="Waiting"
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span data-testid="thread-waiting-glyph" className="flex shrink-0">
-            <StatusGlyph
-              status="background"
-              className="size-3.5"
-              testId={undefined}
-              label="Waiting"
-            />
-          </span>
-        </TooltipWrapper>
+          testId="thread-waiting-glyph"
+        />
       ) : null}
       {thread.needsYou === null ? null : (
         <PanelNeedsYouDot reason={thread.needsYou} />
@@ -2120,6 +2120,10 @@ function TeammateBotThreadRow(props: {
           <span className="sr-only">{line}</span>
         </>
       )}
+      <ThreadRowIdleTime
+        updatedAt={cloudChatLastActiveAt(chat)}
+        swapsWithMenu={false}
+      />
     </button>
   );
 }
@@ -2145,7 +2149,9 @@ function ArchivedThreadRow(props: {
     taskChatIdentity(thread, props.sessionHostId),
   ]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
-  const menuRoom = useThreadRowMenuRoom(inDrawer);
+  const pressOpensMenu = useRowPressOpensMenu();
+  const swapsWithMenu = !pressOpensMenu && !inDrawer;
+  const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
   const powers = useChatRowPowers(thread.id, thread.hostId);
   // Set aside: Report is all it offers, archived or not, as a live row.
   if (powers === "set-aside") {
@@ -2202,6 +2208,10 @@ function ArchivedThreadRow(props: {
           epicId={props.epicId}
           chatId={thread.id}
           hostId={thread.hostId}
+        />
+        <ThreadRowIdleTime
+          updatedAt={thread.updatedAt}
+          swapsWithMenu={swapsWithMenu}
         />
       </button>
     </ManagedThreadRow>
@@ -2281,15 +2291,42 @@ const THREAD_ROW_BODY_CLASS =
   "flex min-h-7 min-w-0 flex-1 pointer-coarse:min-h-[44px] items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none";
 
 /**
+ * A thread row's trailing compact last-active time (`now`, `10m`, `4h`, `1d`,
+ * `1w`, short date). On desktop, it yields its slot to the row's "…" while
+ * hovered, focused, or holding an open menu so the title keeps its width.
+ * Hidden from the button's accessible name, matching bot and task rows whose
+ * open control is named by the title alone.
+ */
+function ThreadRowIdleTime(props: {
+  readonly updatedAt: number;
+  readonly swapsWithMenu: boolean;
+}): ReactNode {
+  if (!(props.updatedAt > 0)) return null;
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        "flex-none font-normal",
+        props.swapsWithMenu &&
+          "group-hover/tree-item:hidden group-focus-within/tree-item:hidden group-has-[[data-row-menu-trigger][aria-expanded=true]]/tree-item:hidden",
+      )}
+    >
+      <ChatRowIdleTime updatedAt={props.updatedAt} />
+    </span>
+  );
+}
+
+/**
  * Room at a thread row's end for its "…", while the "…" shows: always in the
  * phone's drawer with a mouse, never on touch, which draws none.
  */
-function useThreadRowMenuRoom(inDrawer: boolean): string | null {
-  if (useRowPressOpensMenu()) return null;
-  return cn(
-    "group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8",
-    inDrawer && "pe-10",
-  );
+function threadRowMenuRoom(
+  pressOpensMenu: boolean,
+  inDrawer: boolean,
+): string | null {
+  if (pressOpensMenu) return null;
+  if (inDrawer) return "pe-10";
+  return "group-hover/tree-item:pe-8 group-focus-within/tree-item:pe-8 group-has-[[data-row-menu-trigger][aria-expanded=true]]/tree-item:pe-8";
 }
 
 const subscribeToNothing = () => () => undefined;
@@ -2353,8 +2390,7 @@ function TaskBotRowLine(props: {
       // The marks are laid out above the name's overlay, which covers the
       // row; they let every press and hover through to it, so a press on
       // the state opens the bot and the row's own tooltip says what it asks.
-      // The chip fits in the row's bottom padding without changing its height.
-      className={cn("pointer-events-none", bot.state.failed && "h-5 -mb-1")}
+      className="pointer-events-none"
     />
   );
 }

@@ -2,6 +2,7 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { useContext } from "react";
 import { FileDown, Pencil, Trash2 } from "lucide-react";
+import { useArtifactShareMenuEntry } from "@/components/epic-canvas/artifact-share/use-artifact-share-menu-entry";
 import { RowMenuOpenContext } from "@/components/epic-canvas/sidebar/row-menu-open-context";
 import {
   SidebarContextMenuItems,
@@ -33,12 +34,14 @@ export interface ArtifactRowMenuInput {
   readonly nodeName: string;
   /** The row is a Markdown artifact, the only kind a document export takes. */
   readonly markdown: boolean;
+  readonly artifactType: string;
   readonly canMutate: boolean;
   /** A rename is in flight: Rename waits for it. */
   readonly renameBusy: boolean;
   /** The row's export runs; the row holds it, so it outlasts the menu. */
   readonly exportPending: boolean;
   readonly onExport: (input: EpicExportArtifactsInput) => void;
+  readonly onShare: () => void;
   readonly onStartRename: () => void;
   readonly onPerformDelete: () => void;
 }
@@ -91,6 +94,14 @@ function useArtifactRowMenuEntries(
   } = input;
   const exportDisabled = exportPending || !exportAvailable;
   const copyIdEntry = useSidebarCopyIdMenuEntry(nodeId);
+  const shareEntries = useArtifactShareMenuEntry({
+    epicId: input.epicId,
+    artifactId: nodeId,
+    artifactType: input.artifactType,
+    menuOpen: useContext(RowMenuOpenContext),
+    testIdPrefix: "epic-sidebar",
+    onShare: input.onShare,
+  });
   const exportOne = (format: "markdown" | "pdf"): void => {
     onExport({
       artifacts: [{ id: nodeId, title: nodeName }],
@@ -173,11 +184,14 @@ function useArtifactRowMenuEntries(
                 onSelect: () => exportNested(format),
               }),
             )),
-        { kind: "separator", id: "after-export" },
       ]
     : [];
+  const outward = [...shareEntries, ...exportEntries];
   return [
-    ...exportEntries,
+    ...outward,
+    ...(outward.length === 0
+      ? []
+      : [{ kind: "separator" as const, id: "after-export" }]),
     {
       kind: "item",
       id: "rename",
@@ -271,9 +285,10 @@ function LaneArtifactRowMenuItems(
 /**
  * An artifact row's menu entries, rendered inside its menu: the menu content
  * mounts only while the menu is open or closing, so what the entries read is
- * read for that menu alone, not for every row in the tree. Only a task read
- * through the index lane asks the serving computer anything, and only while
- * the menu is open (`RowMenuOpenContext`).
+ * read for that menu alone, not for every row in the tree. The serving
+ * computer is asked only while the menu is open (`RowMenuOpenContext`):
+ * whether the artifact can be shared, and in a task read through the index
+ * lane what an export would carry.
  */
 export function ArtifactRowMenuItems(props: RowMenuItemsProps) {
   const session = useArtifactIndexSession();

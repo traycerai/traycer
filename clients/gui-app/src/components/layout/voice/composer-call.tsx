@@ -1,23 +1,34 @@
-import { use, useLayoutEffect, type ReactNode } from "react";
+import {
+  use,
+  useLayoutEffect,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { Captions, Mic, MicOff, Phone } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
+import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
+import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { SWIPE_NAV_EXCLUDE_PROPS } from "@/components/layout/shell/screen-snapshot";
 import { CallLevelDot } from "@/components/layout/voice/call-level-dot";
 import { CallVoiceNotice } from "@/components/layout/voice/call-voice-notice";
-import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
+import {
+  ComposerCallContext,
+  OpeningBotBoxContext,
+} from "@/components/layout/voice/composer-call-context";
 import {
   useCalledBotName,
-  useCallOffered,
+  useCallAvailability,
 } from "@/components/layout/voice/use-composer-call";
 import { VoiceOutcomeLine } from "@/components/layout/voice/voice-ended-line";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useChatUnderTileModal } from "@/lib/canvas/chat-under-tile-modal";
+import { useRegionShown } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { captionSpeaker } from "@/lib/voice/call";
 import { callStateWord } from "@/lib/voice/call-state-word";
@@ -28,45 +39,110 @@ import {
 } from "@/stores/voice/voice-session-store";
 
 /**
- * A call from a message box: Call sits beside Send in a bot's or a thread's
+ * A call from a message box: Call is in the toolbar of a bot's or a thread's
  * box, and while the call placed from it runs, the box's toolbar row is the
  * call bar. The field above stays, so the person can still type.
  */
 
+/** Call's button, as every message box and the layout editor draw it. */
+export function ComposerCallTrigger(
+  props: ButtonHTMLAttributes<HTMLButtonElement> & {
+    readonly ref?: Ref<HTMLButtonElement>;
+  },
+): ReactNode {
+  return (
+    <ToolbarIconButton aria-label="Call" {...props}>
+      <Phone className="size-4" aria-hidden="true" />
+    </ToolbarIconButton>
+  );
+}
+
 /**
- * Call, beside Send; nothing in a box that cannot place one now, or that a
- * phone draws on one row.
+ * The `call` region of this message box. Hidden in the layout, it is drawn only
+ * while the editor points at it.
  */
+function useCallRegion(): {
+  readonly ref: Ref<HTMLButtonElement>;
+  readonly drawn: boolean;
+} {
+  const tileId = useComposerTileId();
+  const { ref, ghost } = useLayoutRegion({
+    regionId: "call",
+    instanceId: tileId,
+  });
+  const shown = useRegionShown("call");
+  return { ref, drawn: shown || ghost };
+}
+
+/** Call in the layout editor's sample scene, which has no chat to call. */
+export function SampleCallButton(): ReactNode {
+  const { ref, drawn } = useCallRegion();
+  return drawn ? <ComposerCallTrigger ref={ref} /> : null;
+}
+
+/** A new box holds the same place beside Send while its chat opens. */
 export function ComposerCallButton(): ReactNode {
   const target = use(ComposerCallContext);
+  const opening = use(OpeningBotBoxContext);
   const oneRow = use(ComposerFocusLayoutContext);
-  return target === null || oneRow ? null : (
-    <TargetCallButton target={target} />
+  const voice = useVoiceSessionStore(
+    (state) => state.availability === "live" && state.driver !== null,
+  );
+  const candidate = target ?? opening;
+  if (oneRow || !voice || candidate === null) return null;
+  return candidate === "draft" ? (
+    <CallButton call={null} />
+  ) : (
+    <TargetCallButton target={candidate} />
   );
 }
 
 function TargetCallButton(props: { readonly target: CallTarget }): ReactNode {
-  const { target } = props;
-  const offered = useCallOffered(target);
-  const botName = useCalledBotName(target.chatId);
-  if (!offered) return null;
+  const target = use(ComposerCallContext);
+  const opening = use(OpeningBotBoxContext);
+  const availability = useCallAvailability(props.target);
+  const botName = useCalledBotName(props.target.chatId);
+  if (target !== null && availability === "ready")
+    return <CallButton call={{ target, botName }} />;
+  return opening !== null && availability !== "hidden" ? (
+    <CallButton call={null} />
+  ) : null;
+}
+
+function CallButton({
+  call,
+}: {
+  readonly call: {
+    readonly target: CallTarget;
+    readonly botName: string;
+  } | null;
+}): ReactNode {
+  const { ref, drawn } = useCallRegion();
+  if (!drawn) return null;
   return (
     <TooltipWrapper
-      label={`Call ${botName}. Costs credits while on.`}
+      label={
+        call === null ? "Call" : `Call ${call.botName}. Costs credits while on.`
+      }
       side="top"
       sideOffset={undefined}
       align={undefined}
     >
-      <ToolbarIconButton
-        aria-label={`Call ${botName}`}
+      <ComposerCallTrigger
+        ref={ref}
+        aria-label={call === null ? "Call" : `Call ${call.botName}`}
         data-testid="composer-call"
-        data-layout-passive
-        onClick={() =>
-          useVoiceSessionStore.getState().driver?.start(target, botName)
+        className="disabled:pointer-events-none"
+        disabled={call === null}
+        onClick={
+          call === null
+            ? undefined
+            : () =>
+                useVoiceSessionStore
+                  .getState()
+                  .driver?.start(call.target, call.botName)
         }
-      >
-        <Phone className="size-4" aria-hidden="true" />
-      </ToolbarIconButton>
+      />
     </TooltipWrapper>
   );
 }
@@ -116,8 +192,7 @@ export function ComposerCallRow(props: {
 /**
  * How loud the person is heard, who the call is with and what it is doing,
  * then Mute, Captions and End. While it is on screen the header draws no
- * control of its own, nor does a modal it is in; the compact one says too
- * little to stand in for them.
+ * control of its own; the compact one says too little to stand in for it.
  */
 function CallBar(props: { readonly compact: boolean }): ReactNode {
   const { compact } = props;
@@ -133,10 +208,8 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
   const setCaptions = useVoiceSessionStore((s) => s.setCaptions);
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
-  const target = use(ComposerCallContext);
-  const covered = useChatUnderTileModal(target?.chatId ?? null);
   const shown = compact ? "end" : "bar";
-  useReportCallInBox(paneVisible && tabSelected && !covered ? shown : null);
+  useReportCallInBox(paneVisible && tabSelected ? shown : null);
   const { driver } = state;
   const end = (
     <Button

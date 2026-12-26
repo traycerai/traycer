@@ -6,6 +6,7 @@ import {
   ListChecks,
   Mic,
   Paperclip,
+  Phone,
   Shield,
   SlidersHorizontal,
   Target,
@@ -44,8 +45,8 @@ import {
 const VOICE_INPUT_ANCHOR = GENERAL.definitions.voiceInput.anchor;
 
 /**
- * The composer's ten regions: the six dock rows above the message box, and
- * the four toolbar elements below it.
+ * The composer's eleven regions: the six dock rows above the message box, and
+ * the five toolbar elements below it.
  *
  * They share two row shapes, which is why they share a file: a dock row's
  * order and a toolbar cluster's order. A dock row's Full row / Chip / Hidden
@@ -350,4 +351,28 @@ export const MIC_REGION: LayoutRegion<"mic"> = {
   availability: micRule,
   quickVerbs: SHOW_HIDE_VERBS,
   stateWord: micStateWord,
+};
+
+/**
+ * Call is in a bot's or a thread's chat, and only while calls are on offer
+ * there. No setting decides that, so the row stays live and says when it
+ * shows.
+ */
+const callRule: RegionRule = () =>
+  liveWithNote("Shows in a bot's chat when calls are available.");
+
+export const CALL_REGION: LayoutRegion<"call"> = {
+  id: "call",
+  name: "Call",
+  surface: "composer",
+  icon: Phone,
+  where: "Composer - toolbar, right",
+  whereByHost: null,
+  hint: null,
+  keywords: ["call", "phone", "voice", "talk"],
+  rows: [TOOLBAR_RIGHT_ORDER_ROW],
+  shellGate: alwaysAvailable,
+  availability: callRule,
+  quickVerbs: SHOW_HIDE_VERBS,
+  stateWord: shownStateWord,
 };

@@ -392,6 +392,7 @@ export class BrowserDebugSession {
           : this.sendCommand(method, params, sessionId)),
       readPageScale: () => this.readPageScale(),
       readDensityScale: () => this.currentViewportDensityScale(),
+      pictureWidth: () => this.viewportDensityOverride?.width ?? 0,
       embedZoom: () => this.embedZoom(),
       triggerContextMenuClick: async (clientX, clientY, issuedAt, refusal) => {
         if (this.contextMenuDispatcher !== null) {
