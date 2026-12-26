@@ -109,6 +109,7 @@ beforeEach(() => {
   useCourierGroupChatStore.setState({ chatIds: {} });
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   session.store.setState({
+    chatRecordListAuthoritative: true,
     chats: {
       allIds: [CHAT_ID],
       byId: {
@@ -162,6 +163,98 @@ describe("the thread marks a bubble reads", () => {
     expect(latest().unreadCount).toBe(1);
   });
 
+  it.each([ASKED_AT, ASKED_AT + 1])(
+    "uses the opening read mark when the first list replaces cached time %i",
+    (cached) => {
+      function list(updatedAt: number, authoritative: boolean) {
+        session.store.setState({
+          chatRecordListAuthoritative: authoritative,
+          chats: {
+            allIds: [CHAT_ID],
+            byId: { [CHAT_ID]: chatProjection(CHAT_ID, { updatedAt }) },
+          },
+        });
+      }
+      list(cached, false);
+      useThreadReadStore.setState({
+        byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+      });
+      const messages = [asked(), answered()];
+      const view = render(tree(messages, true));
+      expect(latest().unreadCount).toBe(0);
+      act(() => {
+        useThreadReadStore.setState({
+          byChatId: { [CHAT_ID]: { lastSeenAt: EVENING } },
+        });
+        list(ANSWERED_AT, true);
+      });
+      expect(latest().unreadCount).toBe(1);
+      const showing = report.mock.lastCall?.[0]?.showing;
+      expect(showing).toEqual({ after: ASKED_AT, openedAt: EVENING });
+      act(() => list(EVENING + 1000, true));
+      view.rerender(
+        tree(
+          [
+            ...messages,
+            { ...answered(), id: "later", createdAt: EVENING + 1000 },
+          ],
+          true,
+        ),
+      );
+      expect(report.mock.lastCall?.[0]?.showing).toBe(showing);
+      expect(latest().unreadCount).toBe(1);
+    },
+  );
+
+  it("excludes a reply sent while the first list was in flight", () => {
+    useThreadReadStore.setState({
+      byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+    });
+    session.store.setState({
+      chatRecordListAuthoritative: false,
+      chats: {
+        allIds: [CHAT_ID],
+        byId: { [CHAT_ID]: chatProjection(CHAT_ID, { updatedAt: ASKED_AT }) },
+      },
+    });
+    render(
+      tree(
+        [
+          asked(),
+          answered(),
+          { ...answered(), id: "later", createdAt: EVENING + 1000 },
+        ],
+        true,
+      ),
+    );
+    act(() => {
+      vi.advanceTimersByTime(2000);
+      session.store.setState({
+        chatRecordListAuthoritative: true,
+        chats: {
+          allIds: [CHAT_ID],
+          byId: {
+            [CHAT_ID]: chatProjection(CHAT_ID, { updatedAt: EVENING + 1000 }),
+          },
+        },
+      });
+    });
+    expect(latest().unreadCount).toBe(1);
+    expect(report.mock.lastCall?.[0]?.showing).toEqual({
+      after: ASKED_AT,
+      openedAt: EVENING,
+    });
+  });
+
+  it("keeps a reply already listed on opening when the computer clock is ahead", () => {
+    vi.setSystemTime(ASKED_AT - 1);
+    useThreadReadStore.setState({
+      byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+    });
+    render(tree([asked(), answered()], true));
+    expect(latest().unreadCount).toBe(1);
+  });
+
   it("keeps the same showing across unloaded replies until the pane is hidden", () => {
     useThreadReadStore.setState({
       byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
@@ -185,6 +278,7 @@ describe("the thread marks a bubble reads", () => {
     useThreadReadStore.setState({
       byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
     });
+    vi.setSystemTime(ASKED_AT - 1);
     const tile = (bot: boolean) => (
       <EpicSessionContext value={session}>
         <ChatUnreadScope chatId={CHAT_ID} bot={bot}>

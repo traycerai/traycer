@@ -8,6 +8,7 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 export interface UnreadSource extends Omit<ChatLocateRowArgs, "target"> {
   readonly stream: number;
+  readonly transcript?: TranscriptWindow;
   readonly skeleton: TranscriptWindow["skeleton"];
 }
 
@@ -39,6 +40,7 @@ export function unreadSource({
       ? {}
       : { servingHostId: peer.servingHostId }),
     ...(peer.poolStream === undefined ? {} : { poolStream: peer.poolStream }),
+    transcript,
     epoch: transcript.epoch,
     skeleton: transcript.skeleton,
   };
