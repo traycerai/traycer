@@ -56,6 +56,11 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  personalShare,
+  serveArtifactShare,
+  SHARE_METHODS,
+} from "@/components/epic-canvas/artifact-share/__tests__/artifact-share-rig";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -695,6 +700,61 @@ describe("artifact export", () => {
       ).toBeNull();
     },
   );
+});
+
+describe("artifact share", () => {
+  afterEach(() => {
+    resetNegotiatedManifests();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  function openMenu(kind: "artifact" | "chat", nodeId: string): void {
+    seedArtifact(artifactProjection({ id: ARTIFACT_NODE_ID, kind: "spec" }));
+    const host = serveArtifactShare({
+      handle,
+      methods: SHARE_METHODS,
+      read: () => personalShare({}),
+      update: () => personalShare({}),
+    });
+    render(
+      <SwitcherRowActions
+        epicId={EPIC_ID}
+        tabId={tabId}
+        kind={kind}
+        nodeId={nodeId}
+        name="Row"
+        pressHandle={null}
+      />,
+      { wrapper: host.Wrapper },
+    );
+    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${nodeId}`), {
+      button: 0,
+    });
+  }
+
+  it("opens the share dialog from an artifact row's menu", async () => {
+    openMenu("artifact", ARTIFACT_NODE_ID);
+    const share = screen.getByRole("menuitem", { name: "Share" });
+    await waitFor(() =>
+      expect(share.hasAttribute("data-disabled")).toBe(false),
+    );
+
+    fireEvent.click(share);
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Share artifact",
+    });
+    expect(
+      await within(dialog).findByRole("switch", { name: "Public link" }),
+    ).toBeTruthy();
+  });
+
+  it("has no Share on an agent row", () => {
+    openMenu("chat", NODE_ID);
+
+    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
+  });
 });
 
 describe("artifact rename while the field becomes busy", () => {

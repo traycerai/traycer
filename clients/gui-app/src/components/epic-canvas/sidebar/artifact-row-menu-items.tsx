@@ -286,9 +286,10 @@ function LaneArtifactRowMenuItems(
 /**
  * An artifact row's menu entries, rendered inside its menu: the menu content
  * mounts only while the menu is open or closing, so what the entries read is
- * read for that menu alone, not for every row in the tree. Only a task read
- * through the index lane asks the serving computer anything, and only while
- * the menu is open (`RowMenuOpenContext`).
+ * read for that menu alone, not for every row in the tree. The serving
+ * computer is asked only while the menu is open (`RowMenuOpenContext`):
+ * whether the artifact can be shared, and in a task read through the index
+ * lane what an export would carry.
  */
 export function ArtifactRowMenuItems(props: RowMenuItemsProps) {
   const session = useArtifactIndexSession();
