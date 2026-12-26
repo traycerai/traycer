@@ -1541,26 +1541,39 @@ function serializeParagraph(node: JsonContent, ctx: SerializerContext): string {
   return `${indent}${content}`;
 }
 
-function serializeBlockquote(node: JsonContent): string {
-  const quoteLines: string[] = [];
+// Prompt quotes wrap serialized children in XML so the model still sees
+// mentions, list markers, hard breaks and nested quotes. The body is escaped
+// as a whole because this form is prompt text, not a document the parser
+// reads back. Flattening through `extractTextFromNode` dropped those nodes.
+function serializePromptQuoteBody(
+  node: JsonContent,
+  ctx: SerializerContext,
+): string {
+  // The quote's XML wrapper starts its content afresh, so a list inside it
+  // starts at column zero whatever list the quote itself sits in.
+  const quoteCtx: SerializerContext = {
+    ...ctx,
+    listDepth: 0,
+    listColumn: 0,
+    inListItem: false,
+  };
+  const quoted = (node.content ?? [])
+    .map((child) => serializeNode(child, quoteCtx))
+    .join("\n");
+  return escapeXmlContent(quoted);
+}
 
-  if (node.content) {
-    for (const child of node.content) {
-      quoteLines.push(extractTextFromNode(child));
-    }
-  }
-
-  const quoted = quoteLines.join("\n");
-  const escapedContent = escapeXmlContent(quoted);
-
-  return `<user_quoted_section>${escapedContent}</user_quoted_section>`;
+function serializeBlockquote(
+  node: JsonContent,
+  ctx: SerializerContext,
+): string {
+  return `<user_quoted_section>${serializePromptQuoteBody(node, ctx)}</user_quoted_section>`;
 }
 
 // An artifact's quote is written as a markdown block quote, its blocks and
 // marks intact, because the artifact is parsed back into the same document.
-// The `<user_quoted_section>` form above is a prompt format: it flattens the
-// quote to plain text, and re-parsed it is a paragraph of literal tag text,
-// so the quote and its formatting were gone after one pass.
+// The `<user_quoted_section>` form above is a prompt format: re-parsed it is
+// a paragraph of literal tag text, so the quote itself is gone after one pass.
 function serializeArtifactBlockquote(
   node: JsonContent,
   ctx: SerializerContext,
@@ -1584,23 +1597,17 @@ function serializeArtifactBlockquote(
     .join("\n");
 }
 
-function serializeSourcedQuote(node: JsonContent): string {
+function serializeSourcedQuote(
+  node: JsonContent,
+  ctx: SerializerContext,
+): string {
   const sourceType = readStringAttr(node.attrs, "sourceType");
   const sourceId = readStringAttr(node.attrs, "sourceId");
   const sourceEpicId = readStringAttr(node.attrs, "sourceEpicId");
-  const quoteLines: string[] = [];
-
-  if (node.content) {
-    for (const child of node.content) {
-      quoteLines.push(extractTextFromNode(child));
-    }
-  }
-
-  const quoted = quoteLines.join("\n");
   const escapedArtifactType = escapeXmlAttr(sourceType);
   const escapedArtifactId = escapeXmlAttr(sourceId);
   const escapedEpicId = escapeXmlAttr(sourceEpicId);
-  const escapedContent = escapeXmlContent(quoted);
+  const escapedContent = serializePromptQuoteBody(node, ctx);
 
   return `<quoted_artifact artifact_type="${escapedArtifactType}" artifact_id="${escapedArtifactId}" epic_id="${escapedEpicId}">${escapedContent}</quoted_artifact>`;
 }
@@ -2163,9 +2170,9 @@ function serializeNode(node: JsonContent, ctx: SerializerContext): string {
     case "blockquote":
       return ctx.escapeText
         ? serializeArtifactBlockquote(node, ctx)
-        : serializeBlockquote(node);
+        : serializeBlockquote(node, ctx);
     case "sourcedQuote":
-      return serializeSourcedQuote(node);
+      return serializeSourcedQuote(node, ctx);
     case "table":
       return [...tableLines(node, ctx)].join("\n");
     case "mention":

@@ -332,7 +332,7 @@ describe("artifact block quotes", () => {
       paragraph([plain("quote "), text("b", [{ type: "bold" }])]),
     ]);
     expect(prompt(content)).toBe(
-      "<user_quoted_section>quote b</user_quoted_section>",
+      "<user_quoted_section>quote **b**</user_quoted_section>",
     );
   });
 });
