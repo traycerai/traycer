@@ -1,4 +1,6 @@
 import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
+import { useOpenedArtifact } from "@/hooks/epic/use-opened-artifact";
+import { useRenameEditor } from "@/hooks/epic/use-rename-editor";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import {
   readWriteFieldBusy,
@@ -312,7 +314,8 @@ function LaneArtifactMenuItems(
         },
         {
           single: active && availability.body && confirmed,
-          nested: active && availability.plan,
+          // A closing menu lets the row go and keeps its look.
+          nested: active && availability.plan && (!open || confirmed),
         },
       )}
     />
@@ -398,11 +401,17 @@ function SwitcherRowActionsBody(
     },
 ) {
   const { epicId, tabId, kind, nodeId, name, canMutate, trigger, open } = props;
-  const [renameOpen, setRenameOpen] = useState(false);
+  const {
+    isOpen: renameOpen,
+    isSent: renameSent,
+    refusedDraft,
+    setOpen: setRenameOpen,
+    send: sendRename,
+  } = useRenameEditor();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [returnFocusTo, setReturnFocusTo] = useState<HTMLElement | null>(null);
   const onMenuCloseAutoFocus = useMenuAnchorHold(open);
-  useOverlayAnchorHold(renameOpen || confirmOpen);
+  useOverlayAnchorHold(renameOpen || renameSent || confirmOpen);
 
   // Rename and Delete both reach `ChatRegistryWriter` for a chat row, each
   // gated on the host it is sent to. `"artifact"` and `"terminal"` rows are
@@ -429,12 +438,15 @@ function SwitcherRowActionsBody(
   const { exportArtifacts } = props;
   const isArtifact = kind === "artifact";
   const indexSession = useArtifactIndexDisplaySession();
-  const activeIndex = useArtifactIndexSession();
   const laneDeleteSession = isArtifact ? indexSession : null;
-  const renameAvailable =
-    !isArtifact ||
-    laneDeleteSession === null ||
-    activeIndex === laneDeleteSession;
+  const closeRename = useCallback(() => setRenameOpen(false), [setRenameOpen]);
+  // The dialog keeps its draft through a hold. Save waits for the row.
+  const { writable: renameAvailable } = useOpenedArtifact({
+    session: laneDeleteSession,
+    nodeId,
+    open: renameOpen || renameSent,
+    onEnded: closeRename,
+  });
   const restoreAvailable = useDeletedArtifactsAvailable(sessionHostId);
   // The sentence the sidebar row gives for the same tree, and subscribed to
   // its ANSWER as the sidebar rows are. `useShallow` is required, not
@@ -520,10 +532,23 @@ function SwitcherRowActionsBody(
         readWriteFieldBusy(epicHandle, "rename", artifactRenameId)
       )
         return;
-      rename(kind, nodeId, title);
+      if (kind === "artifact") {
+        rename(kind, nodeId, title, sendRename(title));
+        return;
+      }
+      rename(kind, nodeId, title, null);
       setRenameOpen(false);
     },
-    [artifactRenameId, epicHandle, kind, nodeId, rename, renameAvailable],
+    [
+      artifactRenameId,
+      epicHandle,
+      kind,
+      nodeId,
+      rename,
+      renameAvailable,
+      sendRename,
+      setRenameOpen,
+    ],
   );
 
   const confirmDelete = useCallback(() => {
@@ -642,6 +667,7 @@ function SwitcherRowActionsBody(
         onOpenChange={setRenameOpen}
         title={RENAME_TITLE[kind]}
         initialValue={name}
+        draft={refusedDraft}
         nodeId={nodeId}
         onSubmit={submitRename}
         submitDisabled={!renameAvailable || renameBusy}
@@ -651,7 +677,8 @@ function SwitcherRowActionsBody(
           session={laneDeleteSession}
           tabId={tabId}
           nodeId={nodeId}
-          title={`Delete "${name}"?`}
+          name={name}
+          titleOf={(current) => `Delete "${current}"?`}
           open={confirmOpen}
           returnFocusTo={returnFocusTo}
           onOpenChange={setConfirmOpen}

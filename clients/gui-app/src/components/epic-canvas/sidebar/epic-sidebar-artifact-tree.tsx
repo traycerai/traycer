@@ -1119,6 +1119,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
 
   const {
     isRenaming,
+    renameSent,
     renameValue,
     renameHeld,
     setRenameValue,
@@ -1332,11 +1333,15 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
     pendingChildRealId: null,
     createArtifactPending: createArtifact.isPending,
   });
-  // The list unmounts a row scrolled out of view. A rename draft, an open or
-  // running delete and a child create in flight all live in this row, so the
-  // row stays mounted while any of them lasts.
+  // The list unmounts a row scrolled out of view. A rename draft, typed or
+  // sent, an open or running delete and a child create in flight all live in
+  // this row, so the row stays mounted while any of them lasts.
   useOverlayAnchorHold(
-    isRenaming || confirmDeleteOpen || deletePending || addChildIsPending,
+    isRenaming ||
+      renameSent ||
+      confirmDeleteOpen ||
+      deletePending ||
+      addChildIsPending,
   );
 
   const showStatusDot = computeArtifactNodeStatusDot(artifactType, statusValue);
@@ -1625,7 +1630,8 @@ function ArtifactNodeShellContent(
         <ArtifactRowDeleteDialog
           tabId={tabId}
           nodeId={nodeId}
-          title={`Delete ${artifactType} "${nodeName}"?`}
+          name={nodeName}
+          titleOf={(name) => `Delete ${artifactType} "${name}"?`}
           open={confirmDeleteOpen}
           onOpenChange={onConfirmDeleteOpenChange}
           isPending={deletePending}

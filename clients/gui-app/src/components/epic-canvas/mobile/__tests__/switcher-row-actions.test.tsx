@@ -73,7 +73,7 @@ const {
     deleteChatMutate: vi.fn(),
     deleteArtifactMutate: vi.fn(),
     exportMutate,
-    renameArtifactMutate: vi.fn(),
+    renameArtifactMutate: vi.fn(() => Promise.resolve({ updated: true })),
     // A hook the row's menu body calls on mount, so its call count says
     // whether the body is mounted.
     useEpicExportArtifacts: vi.fn(() => ({
@@ -129,7 +129,7 @@ vi.mock("@/hooks/epic/use-epic-node-mutations", async (importOriginal) => {
         : { mutate: deleteArtifactMutate, isPending: false };
     },
     useEpicRenameArtifact: () => ({
-      mutate: renameArtifactMutate,
+      mutateAsync: renameArtifactMutate,
       isPending: false,
     }),
   };

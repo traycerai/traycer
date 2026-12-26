@@ -240,13 +240,10 @@ function LaneArtifactRowMenuItems(
   const availability = useIndexArtifactExportAvailability(session);
   const { epicId, nodeId, markdown } = items.input;
   const open = useContext(RowMenuOpenContext);
-  const { pin, confirmed } = useConfirmedArtifactRow(
-    session,
-    open && markdown ? nodeId : null,
-  );
-  const exportAvailable =
+  const artifactId = open && markdown ? nodeId : null;
+  const { pin, confirmed } = useConfirmedArtifactRow(session, artifactId);
+  const exportable =
     active &&
-    availability.body &&
     pin?.state === "live" &&
     confirmed &&
     isMarkdownArtifactKind(pin.row.artifact.kind);
@@ -254,21 +251,22 @@ function LaneArtifactRowMenuItems(
     session: active ? session : null,
     client: useEpicSessionHostClient(),
     epicId,
-    artifactId: open && markdown ? nodeId : null,
+    artifactId,
   });
   let answered: boolean | null = false;
   if (markdown) {
     answered = descendants === null ? null : countsNestedMarkdown(descendants);
   }
   const nested = useRemovedWhileOpen(answered, open);
-  const nestedExportAvailable = active && availability.plan;
+  // A closing menu lets the row go and keeps its look.
+  const nestedReady = active && (!open || exportable);
   return (
     <RowMenuEntries
       {...items}
       input={{ ...items.input, canMutate: active && items.input.canMutate }}
       nested={nested}
-      exportAvailable={exportAvailable}
-      nestedExportAvailable={nestedExportAvailable}
+      exportAvailable={exportable ? availability.body : false}
+      nestedExportAvailable={nestedReady ? availability.plan : false}
     />
   );
 }

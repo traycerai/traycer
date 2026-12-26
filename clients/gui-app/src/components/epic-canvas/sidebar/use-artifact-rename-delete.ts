@@ -11,8 +11,11 @@ import {
   useEpicDeleteArtifact,
   useEpicRenameArtifact,
 } from "@/hooks/epic/use-epic-node-mutations";
+import { useOpenedArtifact } from "@/hooks/epic/use-opened-artifact";
+import { useRenameEditor } from "@/hooks/epic/use-rename-editor";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { ExpiredEpicWriteOutcomeError } from "@/lib/local-epic-write-outcome";
 import {
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
@@ -29,8 +32,10 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 /** An artifact row's inline rename and its confirmed delete. */
 export interface ArtifactRenameDelete {
   readonly isRenaming: boolean;
+  /** A rename is out, and the editor opens again if it is refused. */
+  readonly renameSent: boolean;
   readonly renameValue: string;
-  /** The draft can be neither edited nor saved until its row can be written. */
+  /** Read-only while the index is held. Saving also waits for the row. */
   readonly renameHeld: boolean;
   readonly setRenameValue: (value: string) => void;
   readonly renameInputRef: RefObject<HTMLInputElement | null>;
@@ -74,8 +79,7 @@ export function useArtifactRenameDelete(args: {
   const epicHandle = useOpenEpicHandle();
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  // The write queue takes a whole-list rename whatever the connection.
-  const renameHeld = useArtifactIndexDisplaySession() !== null && !canMutate;
+  const indexSession = useArtifactIndexDisplaySession();
   // The index dialog owns the checked delete. This hook owns the tree write.
   const deleteBlocked = useArtifactIndexSession() !== null;
   // The artifacts the person confirmed the delete against, read only while
@@ -84,9 +88,23 @@ export function useArtifactRenameDelete(args: {
     confirmDeleteOpen && !deleteBlocked ? state.artifacts : null,
   );
 
-  const [isRenaming, setIsRenaming] = useState(false);
+  const {
+    isOpen: isRenaming,
+    isSent: renameSent,
+    setOpen: setRenaming,
+    send: sendRename,
+  } = useRenameEditor();
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const stopRenaming = useCallback(() => setRenaming(false), [setRenaming]);
+  const { writable: renameWritable } = useOpenedArtifact({
+    session: indexSession,
+    nodeId,
+    open: isRenaming || renameSent,
+    onEnded: stopRenaming,
+  });
+  // The write queue takes a whole-list rename whatever the connection.
+  const renameHeld = indexSession !== null && !canMutate;
 
   // Mount the delete dialog on FIRST open and keep it mounted thereafter,
   // rather than rendering it for every row unconditionally.
@@ -108,22 +126,23 @@ export function useArtifactRenameDelete(args: {
   const startRename = useCallback(() => {
     if (!canMutate || readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
     setRenameValue(nodeName);
-    setIsRenaming(true);
+    setRenaming(true);
     setTimeout(() => {
       renameInputRef.current?.focus();
       renameInputRef.current?.select();
     }, 0);
-  }, [canMutate, epicHandle, nodeId, nodeName]);
+  }, [canMutate, epicHandle, nodeId, nodeName, setRenaming]);
 
   const commitRename = useCallback(() => {
-    if (renameHeld || readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
-    const trimmed = renameValue.trim();
-    if (trimmed.length === 0) {
-      setIsRenaming(false);
+    if (
+      renameHeld ||
+      !renameWritable ||
+      readWriteFieldBusy(epicHandle, "rename", nodeId)
+    )
       return;
-    }
-    if (trimmed === nodeName) {
-      setIsRenaming(false);
+    const trimmed = renameValue.trim();
+    if (trimmed.length === 0 || trimmed === nodeName) {
+      setRenaming(false);
       return;
     }
     // Settle the editor on COMMIT, not on the ack. The overlay stamped below
@@ -137,18 +156,20 @@ export function useArtifactRenameDelete(args: {
     //
     // Failure is not silent: the mutation hook toasts (`Couldn't rename
     // artifact.`) and `retire("failed")` rolls the overlay back to the old
-    // title, so the row reverts under a toast rather than never leaving edit
-    // mode. Deliberately NOT re-opening the editor on failure — that would
-    // steal focus seconds later, wherever the user had moved on to.
-    setIsRenaming(false);
+    // title. The editor then opens again on the draft, and is NOT focused:
+    // that would steal focus seconds later, wherever the user had moved on
+    // to. A write that may have applied is not a refusal and opens nothing.
+    const settled = sendRename(renameValue);
     // The command queue owns the optimistic overlay and its terminal record.
     void renameArtifact
       .mutateAsync({ epicId, artifactId: nodeId, title: trimmed })
       .then(
         (result) => {
           if (result.updated) renameArtifactInTab(tabId, nodeId, trimmed, null);
+          settled(!result.updated);
         },
-        () => {},
+        (error: unknown) =>
+          settled(!(error instanceof ExpiredEpicWriteOutcomeError)),
       );
   }, [
     epicHandle,
@@ -159,6 +180,9 @@ export function useArtifactRenameDelete(args: {
     renameArtifact,
     renameHeld,
     renameValue,
+    renameWritable,
+    sendRename,
+    setRenaming,
     tabId,
   ]);
 
@@ -169,10 +193,10 @@ export function useArtifactRenameDelete(args: {
         commitRename();
       } else if (event.key === "Escape") {
         event.preventDefault();
-        setIsRenaming(false);
+        setRenaming(false);
       }
     },
-    [commitRename],
+    [commitRename, setRenaming],
   );
 
   const performDelete = () => {
@@ -232,6 +256,7 @@ export function useArtifactRenameDelete(args: {
 
   return {
     isRenaming,
+    renameSent,
     renameValue,
     renameHeld,
     setRenameValue,

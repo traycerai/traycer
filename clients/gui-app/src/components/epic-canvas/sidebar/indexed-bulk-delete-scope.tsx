@@ -107,6 +107,9 @@ export function IndexedBulkDeleteScope(props: {
           }
           onClose={() => setConfirmation(null)}
           onDeletedSelection={selection.cancelSelection}
+          onRootsEnded={(ended) =>
+            selection.dropEndedPicks(ended, confirmation.revision)
+          }
         />
       )}
     </IndexedBulkDeleteRequestContext.Provider>

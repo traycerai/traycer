@@ -50,33 +50,12 @@ function IndexedArtifactRowExport({
     mutate: ({
       artifacts,
       format,
-      archive,
-      archiveTitle,
       includeNested,
     }: EpicExportArtifactsInput) => {
       if (!active || epicId !== session.epicId) return;
-      if (!includeNested && !archive) {
-        if (artifacts.length === 1 && artifacts[0].id === artifactId)
-          indexed.startSingle(artifactId, format);
-        return;
-      }
-      indexed.start(
-        {
-          request: {
-            epicId,
-            selection: {
-              kind: "selection",
-              selection: { positions: [], include: [artifactId], exclude: [] },
-              includeNested,
-            },
-          },
-          format,
-          archive,
-          archiveTitle,
-          minimumPlanned: 1,
-        },
-        undefined,
-      );
+      if (artifacts.length !== 1 || artifacts[0].id !== artifactId) return;
+      if (includeNested) indexed.startNested(artifactId, format);
+      else indexed.startSingle(artifactId, format);
     },
   });
 }

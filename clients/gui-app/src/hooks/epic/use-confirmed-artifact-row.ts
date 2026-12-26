@@ -12,7 +12,7 @@ import {
 
 /** Hold the row to draw, and refresh its proof after the index stands again. */
 export function useConfirmedArtifactRow(
-  session: ArtifactIndexSession,
+  session: ArtifactIndexSession | null,
   artifactId: string | null,
 ): {
   readonly pin: ArtifactPinView | null;
@@ -22,6 +22,7 @@ export function useConfirmedArtifactRow(
   const confirmation = useEpicIndexConfirmation(session);
   useEffect(() => {
     if (
+      session === null ||
       artifactId === null ||
       confirmation === null ||
       epicIndexConfirmationOf(session) !== confirmation ||
@@ -35,6 +36,9 @@ export function useConfirmedArtifactRow(
 
   return {
     pin,
-    confirmed: artifactId !== null && session.pinAnswerConfirmed(artifactId),
+    confirmed:
+      session !== null &&
+      artifactId !== null &&
+      session.pinAnswerConfirmed(artifactId),
   };
 }

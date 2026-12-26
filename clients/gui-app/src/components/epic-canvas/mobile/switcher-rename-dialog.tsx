@@ -14,13 +14,15 @@ import { Button } from "@/components/ui/button";
  * which has no touch analog, so mobile drives the same canonical rename
  * mutations from a minimal dialog (mirrors the epic-rename dialog shape).
  * The caller's `onSubmit` fires the matching mutation; the dialog closes on
- * submit and the new name lands via the projection.
+ * submit and the new name lands via the projection. A caller that opens it
+ * again on a refused rename passes that title as `draft`.
  */
 export function SwitcherRenameDialog(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly title: string;
   readonly initialValue: string;
+  readonly draft?: string | null;
   readonly nodeId: string;
   readonly onSubmit: (value: string) => void;
   readonly submitDisabled?: boolean;
@@ -56,6 +58,7 @@ export function SwitcherRenameDialog(props: {
         {open ? (
           <SwitcherRenameForm
             initialValue={initialValue}
+            draft={props.draft ?? initialValue}
             nodeId={nodeId}
             onSubmit={onSubmit}
             submitDisabled={submitDisabled === true}
@@ -68,12 +71,13 @@ export function SwitcherRenameDialog(props: {
 
 function SwitcherRenameForm(props: {
   readonly initialValue: string;
+  readonly draft: string;
   readonly nodeId: string;
   readonly onSubmit: (value: string) => void;
   readonly submitDisabled: boolean;
 }) {
   const { initialValue, nodeId, onSubmit, submitDisabled } = props;
-  const [value, setValue] = useState(initialValue);
+  const [value, setValue] = useState(props.draft);
   const trimmed = value.trim();
   const canSubmit =
     !submitDisabled && trimmed.length > 0 && trimmed !== initialValue;

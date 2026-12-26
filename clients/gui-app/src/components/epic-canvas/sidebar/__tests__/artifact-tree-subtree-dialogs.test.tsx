@@ -1418,7 +1418,8 @@ describe("an artifact row's menu and dialog without an index session, mounted wi
         <ArtifactRowDeleteDialog
           tabId={TAB_ID}
           nodeId={TARGET}
-          title="Delete spec?"
+          name="Spec row"
+          titleOf={(name) => `Delete spec "${name}"?`}
           open
           onOpenChange={() => undefined}
           isPending={false}

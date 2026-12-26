@@ -16,7 +16,8 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 interface ArtifactRowDeleteDialogProps {
   readonly tabId: string;
   readonly nodeId: string;
-  readonly title: string;
+  readonly name: string;
+  readonly titleOf: (name: string) => string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly isPending: boolean;
@@ -45,7 +46,7 @@ function TreeArtifactDeleteDialog(props: ArtifactRowDeleteDialogProps) {
       blockedReason={null}
       open={props.open}
       onOpenChange={props.onOpenChange}
-      title={props.title}
+      title={props.titleOf(props.name)}
       description={disclosure.description}
       cascadeSummary={disclosure.cascadeSummary}
       cascadeNestedUnder={disclosure.cascadeNestedUnder}

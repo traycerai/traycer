@@ -1,11 +1,7 @@
 import { useEpicIndexConfirmation } from "@/hooks/epic/use-epic-index-question";
-import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
-import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
+import { useOpenedArtifact } from "@/hooks/epic/use-opened-artifact";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
-import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { LazySidebarConfirmDialog } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
@@ -39,6 +35,7 @@ function ReadSubtree(props: {
 }): null {
   const passId = useId();
   const client = useEpicSessionHostClient();
+  const confirmation = useEpicIndexConfirmation(props.session);
   const answer = useEpicIndexSubtreeAnswer(
     {
       session: props.session,
@@ -50,66 +47,61 @@ function ReadSubtree(props: {
   );
   const { artifactId, onAnswer, session } = props;
   useLayoutEffect(() => {
+    // Held, the question answers nothing and the dialog keeps what it drew.
+    if (confirmation === null) return;
     onAnswer(answer === null ? null : { session, artifactId, answer });
-  }, [answer, artifactId, onAnswer, session]);
+  }, [answer, artifactId, confirmation, onAnswer, session]);
   return null;
 }
 
-function identityAtOpen(
-  session: ArtifactIndexSession,
-  artifactId: string,
-): LaneArtifactIdentity | null {
-  const pin = readArtifactPin(session, artifactId, "row");
-  if (pin.state === "live" && session.pinAnswerConfirmed(artifactId))
-    return pin.row.artifact;
-  return listedArtifactsOf(session.store.getState(), artifactId)[0] ?? null;
-}
-
-function useOpenArtifactIdentity(args: {
+/**
+ * What the dialog last read of the row's subtree. Only a summary read in the
+ * index's current standing can be confirmed. An earlier one is drawn while
+ * the index is held, and dropped once it stands again.
+ */
+function useSubtreeSummary(args: {
   readonly session: ArtifactIndexSession;
   readonly nodeId: string;
   readonly open: boolean;
   readonly active: boolean;
-  readonly onOpenChange: (open: boolean) => void;
 }) {
-  const { session, nodeId, open, active, onOpenChange } = args;
-  const { pin, confirmed } = useConfirmedArtifactRow(
-    session,
-    open ? nodeId : null,
-  );
-  const [target, setTarget] = useState(() => ({
-    open,
-    identity: open ? identityAtOpen(session, nodeId) : null,
-  }));
-  if (open !== target.open)
-    setTarget({
-      open,
-      identity: open ? identityAtOpen(session, nodeId) : null,
-    });
-
-  const { identity } = target;
-  const live = active && confirmed && pin?.state === "live";
-  const named =
-    live && identity !== null && sameLaneIdentity(identity, pin.row.artifact);
-  const missing =
-    active &&
-    confirmed &&
-    (pin?.state === "deleted" || pin?.state === "unknownId");
+  const { session, nodeId, open, active } = args;
+  const confirmation = useEpicIndexConfirmation(session);
+  const standing = active ? confirmation : null;
+  const [held, setSummary] = useState<HeldSubtreeAnswer | null>(null);
+  const [wasOpen, setWasOpen] = useState(open);
+  const [read, setRead] = useState(0);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setSummary(null);
+  }
+  const last =
+    held?.session === session && held.artifactId === nodeId
+      ? held.answer
+      : null;
+  const current =
+    standing !== null && last?.authority.confirmation === standing
+      ? last
+      : null;
+  const committed = useRef<EpicIndexSubtreeAnswer | null>(null);
   useLayoutEffect(() => {
-    if (open && (missing || (live && identity !== null && !named)))
-      onOpenChange(false);
-  }, [identity, live, missing, named, onOpenChange, open]);
+    committed.current = open ? current : null;
+    return () => {
+      committed.current = null;
+    };
+  }, [current, open]);
 
   return {
-    named,
-    isCurrent: () => {
-      const current = readArtifactPin(session, nodeId, "row");
-      return (
-        identity !== null &&
-        session.pinAnswerConfirmed(nodeId) &&
-        current.state === "live" &&
-        sameLaneIdentity(identity, current.row.artifact)
-      );
+    current,
+    drawn: standing === null ? last : current,
+    /** Keys the read, so each one asks afresh. */
+    read,
+    setSummary,
+    isCommitted: (summary: EpicIndexSubtreeAnswer): boolean =>
+      committed.current === summary,
+    refresh: (): void => {
+      setSummary(null);
+      setRead((value) => value + 1);
     },
   };
 }
@@ -118,70 +110,39 @@ export function LaneArtifactDeleteDialog(props: {
   readonly session: ArtifactIndexSession;
   readonly tabId: string;
   readonly nodeId: string;
-  readonly title: string;
+  /** The opener's name for the row, drawn until the index confirms its own. */
+  readonly name: string;
+  readonly titleOf: (name: string) => string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly returnFocusTo?: HTMLElement | null;
 }) {
   const { session, tabId, nodeId, open, onOpenChange } = props;
   const active = useArtifactIndexSession() === session;
-  const confirmation = useEpicIndexConfirmation(session);
-  const target = useOpenArtifactIdentity({
-    session,
-    nodeId,
-    open,
-    active,
-    onOpenChange,
-  });
+  const close = useCallback(() => onOpenChange(false), [onOpenChange]);
+  const target = useOpenedArtifact({ session, nodeId, open, onEnded: close });
   const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
-  const [held, setSummary] = useState<HeldSubtreeAnswer | null>(null);
-  const summary =
-    held?.session === session && held.artifactId === nodeId
-      ? held.answer
-      : null;
-  const [wasOpen, setWasOpen] = useState(open);
-  const [read, setRead] = useState(0);
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    if (open) setSummary(null);
-  }
-  const currentSummary =
-    summary?.authority.confirmation === confirmation ? summary : null;
-  const committedSummary = useRef<EpicIndexSubtreeAnswer | null>(null);
-  useLayoutEffect(() => {
-    committedSummary.current = open ? summary : null;
-    return () => {
-      committedSummary.current = null;
-    };
-  }, [open, summary]);
+  const summary = useSubtreeSummary({ session, nodeId, open, active });
   const confirming = useRef(false);
   const { deleteSubtrees, canDelete, isPending } =
     useEpicIndexCheckedDelete(session);
   const applyDeleted = useApplyCheckedArtifactDeletes(session.epicId, tabId);
-  const refresh = (): void => {
-    setSummary(null);
-    setRead((value) => value + 1);
-  };
+  const { current, refresh } = summary;
+  const subtreeToken = current?.subtreeToken ?? null;
+  const canConfirm = target.confirmed && canDelete && subtreeToken !== null;
 
   const confirm = async (): Promise<void> => {
-    if (
-      !open ||
-      !target.named ||
-      confirming.current ||
-      currentSummary === null ||
-      currentSummary.subtreeToken === null
-    )
-      return;
+    if (!open || !canConfirm || confirming.current || current === null) return;
     const action = deleteSubtrees(
-      currentSummary.authority,
+      current.authority,
       [
         {
           artifactId: nodeId,
-          subtreeToken: currentSummary.subtreeToken,
+          subtreeToken,
           identityIsCurrent: target.isCurrent,
         },
       ],
-      () => committedSummary.current === currentSummary,
+      () => summary.isCommitted(current),
     );
     if (action === null) {
       refresh();
@@ -238,36 +199,29 @@ export function LaneArtifactDeleteDialog(props: {
   const disclosure = describeTreeDeleteDisclosure({
     kind: "artifact",
     selectedCount: 1,
-    descendantsByKind: summary?.descendantsByKind ?? null,
+    descendantsByKind: summary.drawn?.descendantsByKind ?? null,
     restoreAvailable,
   });
   return (
     <>
       {open && active ? (
         <ReadSubtree
-          key={read}
+          key={summary.read}
           session={session}
           artifactId={nodeId}
-          onAnswer={setSummary}
+          onAnswer={summary.setSummary}
         />
       ) : null}
       <LazySidebarConfirmDialog
         open={open}
         returnFocusTo={props.returnFocusTo}
         onOpenChange={onOpenChange}
-        title={props.title}
+        title={props.titleOf(target.name ?? props.name)}
         description={disclosure.description}
         cascadeSummary={disclosure.cascadeSummary}
         cascadeNestedUnder={disclosure.cascadeNestedUnder}
         actionLabel="Delete"
-        blockedReason={
-          !target.named ||
-          !canDelete ||
-          currentSummary === null ||
-          currentSummary.subtreeToken === null
-            ? ""
-            : null
-        }
+        blockedReason={canConfirm ? null : ""}
         isPending={isPending}
         onConfirm={() => void confirm()}
       />
