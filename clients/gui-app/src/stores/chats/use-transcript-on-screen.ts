@@ -158,8 +158,9 @@ export function useTranscriptOnScreen(
     () =>
       replaces &&
       nextSession === handle.store &&
-      views?.storeOf("focused") === handle.store &&
-      (next === "detailed" || views.ready("focused")),
+      (views === null ||
+        (views.storeOf("focused") === handle.store &&
+          (next === "detailed" || views.ready("focused")))),
   );
   const standing = standingOf({
     shared,
@@ -366,8 +367,9 @@ function indexOnScreen(input: {
   if (nextLoaded && (input.late || views?.ready(next) === true)) return next;
   const focused = views?.storeOf("focused") ?? handle.store;
   if (focusedStandsIn(focused, carried)) return "focused";
-  if (views === null || onScreen === null) return next;
-  return views.storeOf(onScreen).getState().snapshotLoaded ? onScreen : next;
+  if (onScreen === null || (views === null && nextLoaded)) return next;
+  const previous = views?.storeOf(onScreen) ?? handle.store;
+  return previous.getState().snapshotLoaded ? onScreen : next;
 }
 
 /**

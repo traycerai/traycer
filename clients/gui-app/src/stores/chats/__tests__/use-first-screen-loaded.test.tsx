@@ -14,7 +14,10 @@ import { transcriptListRows } from "../transcript-list-rows";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoreApi } from "zustand";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionState,
+} from "@/stores/chats/chat-session-store";
 import {
   transcriptIndexOf,
   type TranscriptIndex,
@@ -30,6 +33,8 @@ import { AT_THE_NEWEST } from "./background-transcript-fixtures";
 import {
   answer,
   createHarness,
+  fakeStreams,
+  storeOptions,
   inIndex,
   oneRow,
   streamAt,
@@ -178,15 +183,27 @@ describe("useFirstScreenLoaded", () => {
     return { ...frame, snapshot: { ...frame.snapshot, tail } };
   }
 
+  function singleWindow(pool: boolean): Harness {
+    if (!pool) return createHarness("detailed", false);
+    const session = fakeStreams(true, null);
+    return {
+      handle: createChatSessionStore(storeOptions(session)),
+      session,
+      beside: fakeStreams(true, null),
+    };
+  }
+
   it.each([
-    { positional: false, disconnect: false },
-    { positional: false, disconnect: true },
-    { positional: true, disconnect: false },
-    { positional: true, disconnect: true },
+    { positional: false, disconnect: false, pool: false },
+    { positional: false, disconnect: true, pool: false },
+    { positional: true, disconnect: false, pool: false },
+    { positional: true, disconnect: true, pool: false },
+    { positional: false, disconnect: false, pool: true },
+    { positional: true, disconnect: true, pool: true },
   ])(
-    "keeps Detailed until shared Focused rows arrive (positional $positional, disconnect $disconnect)",
-    ({ positional, disconnect }) => {
-      const harness = createHarness("detailed", false);
+    "keeps Detailed until shared Focused rows arrive (positional $positional, disconnect $disconnect, pool $pool)",
+    ({ positional, disconnect, pool }) => {
+      const harness = singleWindow(pool);
       harnesses.push(harness);
       const stream = streamAt(harness.session, 0);
       answer(stream, silentTail(positional));
@@ -593,39 +610,42 @@ describe("useFirstScreenLoaded", () => {
     expect(Math.max(...askedOrdinals(stream))).toBeLessThan(30);
   });
 
-  it("keeps the Focused fold on a shared window while Detailed lacks earlier rows", () => {
-    const chat = chatOf(40, () => false);
-    const harness = createHarness("detailed", false);
-    harnesses.push(harness);
-    const stream = streamAt(harness.session, 0);
-    deliver(stream, "detailed", chat, 38);
-    const folded: ViewOpening = {
-      ...AT_THE_NEWEST,
-      oldHistory: {
-        version: 1,
-        state: "folded",
-        messageId: "u-38",
-        at: chat.entries[38].createdAt,
-      },
-    };
-    const { result, rerender } = renderHook(
-      (wanted: TranscriptIndex) =>
-        useTranscriptOnScreen(harness.handle, wanted, null, {
-          opening: wanted === "focused" ? folded : AT_THE_NEWEST,
-          newestFirst: false,
-        }),
-      { initialProps: "focused" as TranscriptIndex },
-    );
-    expect(result.current).toMatchObject({ index: "focused", loaded: true });
-    act(() =>
-      stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
-    );
-    rerender("detailed");
-    act(() => {
-      vi.advanceTimersByTime(3_500);
-    });
-    expect(result.current).toMatchObject({ index: "focused", loaded: true });
-  });
+  it.each([true, false])(
+    "keeps the Focused fold on a shared window while Detailed lacks earlier rows (pool %s)",
+    (pool) => {
+      const chat = chatOf(40, () => false);
+      const harness = singleWindow(pool);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      deliver(stream, "detailed", chat, 38);
+      const folded: ViewOpening = {
+        ...AT_THE_NEWEST,
+        oldHistory: {
+          version: 1,
+          state: "folded",
+          messageId: "u-38",
+          at: chat.entries[38].createdAt,
+        },
+      };
+      const { result, rerender } = renderHook(
+        (wanted: TranscriptIndex) =>
+          useTranscriptOnScreen(harness.handle, wanted, null, {
+            opening: wanted === "focused" ? folded : AT_THE_NEWEST,
+            newestFirst: false,
+          }),
+        { initialProps: "focused" as TranscriptIndex },
+      );
+      expect(result.current).toMatchObject({ index: "focused", loaded: true });
+      act(() =>
+        stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+      );
+      rerender("detailed");
+      act(() => {
+        vi.advanceTimersByTime(3_500);
+      });
+      expect(result.current).toMatchObject({ index: "focused", loaded: true });
+    },
+  );
 
   it("neither asks nor waits for the rows a closed fold holds", () => {
     const chat = chatOf(40, () => false);
