@@ -192,12 +192,20 @@ export type RepositoryRow = {
   readonly refKind?: "branch" | "pinned";
   readonly ref?: string;
   readonly subpath?: string;
-  /** Null for a repository that skills were only imported from. */
-  readonly follow?: { readonly newSkillsFolder?: string } | null;
+  /**
+   * Null for a repository that skills were only imported from. What a case
+   * leaves out of a followed one is as `FOLLOWED` has it: who gets the skills
+   * it adds later, whether agents propose, and whether they come in on.
+   */
+  readonly follow?: RepositoryFollow | null;
   readonly mayPropose?: boolean;
   /** Null where GitHub has not said; a server from before it was sent leaves it out. */
   readonly isPublic?: boolean | null;
-  readonly skills: readonly { readonly skillId: string }[];
+  readonly skills: readonly {
+    readonly skillId: string;
+    readonly name?: string;
+    readonly on?: boolean;
+  }[];
   /** How many skills it held when last read; left out, nobody has counted them. */
   readonly skillsHeld?: number | null;
   /** Null while a check is owed, and for a pinned one. */
@@ -206,6 +214,20 @@ export type RepositoryRow = {
     readonly kind: string;
     readonly message: string;
   } | null;
+};
+
+/** How a followed repository's later skills start, as the server sends it. */
+export type RepositoryFollow = {
+  readonly newSkillsFolder?: string;
+  readonly places?: readonly Place[];
+  readonly agentsPropose?: boolean;
+  readonly laterOn?: boolean;
+};
+
+const FOLLOWED = {
+  places: [{ kind: "environment" }],
+  agentsPropose: false,
+  laterOn: true,
 };
 
 /** What the server always says of a repository, for the fields a case leaves out. */
@@ -760,9 +782,8 @@ export class SkillStoreShell {
   } | null = null;
   /** What `repository/list` answers. */
   repositories: RepositoryRow[] = [];
-  followedSkillsPropose = false;
-  /** Off, the environment's agents have no skill tools. */
-  skillsOn = true;
+  /** Off, agents use every skill and change none. */
+  agentsChangeSkills = true;
   laterTraycerSkillsOn = true;
   /** Traycer's skills as the environment has them; `traycer-skill` turns one on or off. */
   traycerSkills: TraycerSkill[] = [];
@@ -817,8 +838,17 @@ export class SkillStoreShell {
     answered({ outcome: "imported", skills: [], skipped: [] });
   onRepositoryCheck: (body: Record<string, unknown>) => ShellAnswer = () =>
     answered({ failures: [] });
-  onRepositoryStop: (body: Record<string, unknown>) => ShellAnswer = () =>
-    answered({ outcome: "stopped" });
+  /** By itself the repository goes, and new skills that went there wait again. */
+  onRepositoryStop: (body: Record<string, unknown>) => ShellAnswer = (body) => {
+    this.repositories = this.repositories.filter(
+      (row) => (row.sourceId ?? "source-1") !== body.sourceId,
+    );
+    if (this.newSkillsIn?.sourceId === body.sourceId) {
+      this.newSkillsIn = null;
+      this.newSkillsMode = "supervised";
+    }
+    return answered({ outcome: "stopped" });
+  };
   onRepositoryFollow: (body: Record<string, unknown>) => ShellAnswer = () =>
     answered({ added: 0, sourceId: "source-1" });
   /**
@@ -1008,6 +1038,7 @@ export class SkillStoreShell {
         repositories: this.repositories.map((row) => ({
           ...UNFOLLOWED_REPOSITORY,
           ...row,
+          follow: row.follow ? { ...FOLLOWED, ...row.follow } : null,
           skills: row.skills.map((skill) => ({
             name: skill.skillId,
             ...skill,
@@ -1018,39 +1049,81 @@ export class SkillStoreShell {
     if (route === "repository/stop") return this.onRepositoryStop(body);
     if (route === "write") return this.onWrite(recordOf(body.operation));
     if (route === "seen") return answered({ seenUpTo: Number(body.upTo) });
-    if (route === "settings") return answered({});
-    if (route === "new-skills") return this.newSkillsAnswer(body);
-    if (route === "switch") {
-      this.skillsOn = body.on === true;
-      return answered({ on: this.skillsOn });
-    }
-    if (route === "later-traycer-skills") {
-      this.laterTraycerSkillsOn = body.enabled === true;
-      return answered({ enabled: this.laterTraycerSkillsOn });
+    if (route === "settings") {
+      this.changeSetting(recordOf(body.change));
+      return answered({});
     }
     if (route === "traycer-skill") return this.traycerSkillAnswer(body);
     return this.personReadAnswer(route, body);
   }
 
-  /** The store takes only what changes, and answers all three. */
-  private newSkillsAnswer(body: Record<string, unknown>): ShellAnswer {
-    // Left out, a setting stays as it is.
-    if (body.mode === "supervised" || body.mode === "self_evolving")
-      this.newSkillsMode = body.mode;
-    if (body.createdIn === null) this.newSkillsIn = null;
-    else if (body.createdIn !== undefined) {
-      const { sourceId, folder } = recordOf(body.createdIn);
-      this.newSkillsIn = {
-        sourceId: String(sourceId),
-        folder: typeof folder === "string" ? folder : null,
-      };
+  /** `settings` changes one thing, and the next read says so. */
+  private changeSetting(change: Record<string, unknown>): void {
+    switch (change.setting) {
+      case "agents_change_skills":
+        this.agentsChangeSkills = change.on === true;
+        return;
+      case "later_traycer_skills":
+        this.laterTraycerSkillsOn = change.on === true;
+        return;
+      case "new_skills":
+        this.changeNewSkills(recordOf(change.start));
+        return;
+      case "later_repository_skills":
+        this.changeLaterSkills(String(change.sourceId), recordOf(change.to));
+        return;
     }
-    if (typeof body.followedSkillsPropose === "boolean")
-      this.followedSkillsPropose = body.followedSkillsPropose;
-    return answered({
-      mode: this.newSkillsMode,
-      createdIn: this.newSkillsIn,
-      followedSkillsPropose: this.followedSkillsPropose,
+  }
+
+  private changeNewSkills(start: Record<string, unknown>): void {
+    if (start.as === "supervised" || start.as === "self_evolving") {
+      this.newSkillsMode = start.as;
+      this.newSkillsIn = null;
+      return;
+    }
+    this.newSkillsIn = {
+      sourceId: String(start.sourceId),
+      folder: typeof start.folder === "string" ? start.folder : null,
+    };
+  }
+
+  private changeLaterSkills(
+    sourceId: string,
+    to: Record<string, unknown>,
+  ): void {
+    this.repositories = this.repositories.map((row) => {
+      if ((row.sourceId ?? "source-1") !== sourceId || !row.follow) return row;
+      const follow: RepositoryFollow = {
+        ...row.follow,
+        ...(to.set === "agents_propose"
+          ? { agentsPropose: to.agentsPropose === true }
+          : {}),
+        ...(to.set === "on" ? { laterOn: to.on === true } : {}),
+        ...(to.set === "applies_to"
+          ? { places: this.placesNamed(recordOf(to.appliesTo)) }
+          : {}),
+      };
+      return { ...row, follow };
+    });
+  }
+
+  /** Who gets a skill, as sent, with the names the picker's search has for them. */
+  private placesNamed(appliesTo: Record<string, unknown>): readonly Place[] {
+    if (appliesTo.kind === "all_users") return [{ kind: "all_users" }];
+    if (appliesTo.kind !== "only") return [WHOLE_ENVIRONMENT];
+    const sent = Array.isArray(appliesTo.places) ? appliesTo.places : [];
+    return sent.map(recordOf).map((place): Place => {
+      const taskId = String(place.taskId);
+      const found = this.places.find((row) =>
+        place.kind === "bot"
+          ? row.kind === "bot" && row.chatId === place.chatId
+          : row.kind === "task" && row.taskId === taskId,
+      );
+      const name =
+        found === undefined || found.kind === "environment" ? null : found.name;
+      return place.kind === "bot"
+        ? { kind: "bot", taskId, chatId: String(place.chatId), name }
+        : { kind: "factory", taskId, name };
     });
   }
 
@@ -1086,8 +1159,7 @@ export class SkillStoreShell {
           reviewer: this.reviewer,
           newSkillsMode: this.newSkillsMode,
           newSkillsIn: this.newSkillsIn,
-          followedSkillsPropose: this.followedSkillsPropose,
-          skillsOn: this.skillsOn,
+          agentsChangeSkills: this.agentsChangeSkills,
           laterTraycerSkillsOn: this.laterTraycerSkillsOn,
           traycerSkills: this.traycerSkills,
         });
@@ -1556,7 +1628,7 @@ export async function openNeedsApproval(): Promise<HTMLElement> {
 /** The Sources tab, once it has drawn what the store holds. */
 export async function openSourcesTab(): Promise<void> {
   await openPageTab("Sources");
-  await screen.findByRole("switch", { name: "Agents use these skills" });
+  await screen.findByRole("table", { name: "Sources" });
 }
 
 /** What a select offers, top to bottom, closed again. */
