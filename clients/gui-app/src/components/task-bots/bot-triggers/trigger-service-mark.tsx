@@ -14,7 +14,12 @@ export function TriggerServiceMark(props: {
       className="flex size-7 shrink-0 items-center justify-center rounded-md bg-foreground/6"
     >
       <ConnectorMarkImage
-        id={connectorCatalogueIdForProvider(provider) ?? provider}
+        // Jira has its own mark, though its connector is Atlassian's.
+        id={
+          provider === "jira"
+            ? provider
+            : (connectorCatalogueIdForProvider(provider) ?? provider)
+        }
         className="size-4"
         fallback={<ExternalProviderMark provider={provider} />}
       />

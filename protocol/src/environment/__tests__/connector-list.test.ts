@@ -9,6 +9,7 @@ import {
   connectorTileParts,
   gitlabAccountsStay,
   connectRequestMessage,
+  jiraSiteName,
   sentryAdminMessage,
   shownCommandLine,
   type ConnectorFailure,
@@ -930,6 +931,16 @@ describe("connectorTileParts", () => {
     expect(
       connectorTileParts("atlassian", "Atlassian (Jira, Confluence)"),
     ).toEqual({ name: "Atlassian", detail: "Jira, Confluence" });
+  });
+});
+
+describe("jiraSiteName", () => {
+  it.each([
+    ["https://acme.atlassian.net", "acme"],
+    ["https://jira.acme.example", "jira.acme.example"],
+    ["https://atlassian.net.acme.example", "atlassian.net.acme.example"],
+  ])("names the site at %s as %s", (siteUrl, name) => {
+    expect(jiraSiteName(siteUrl)).toBe(name);
   });
 });
 

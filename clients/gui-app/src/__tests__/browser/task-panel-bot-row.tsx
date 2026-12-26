@@ -57,6 +57,7 @@ import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { JIRA_APP_KEY, jiraAppOf } from "./jira-app-world";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -927,6 +928,17 @@ const SETTINGS_CHANNELS = PARAMS.get("settings-channels");
  */
 const SETTINGS_SLACK_APP = PARAMS.get("settings-slack-app");
 /**
+ * `&settings-jira-app=<state>` is the bot in Jira under its own name.
+ * `&settings-jira-triggers=<count>` gives it triggers there.
+ */
+const SETTINGS_JIRA_APP = PARAMS.get("settings-jira-app");
+const JIRA_TRIGGER_COUNT = Number(PARAMS.get("settings-jira-triggers") ?? "0");
+/**
+ * `&settings-jira-panel=<full|yes|personal>` is what the panel under the Jira
+ * row holds, for a bot that is in Jira by its own name.
+ */
+const SETTINGS_JIRA_PANEL = PARAMS.get("settings-jira-panel");
+/**
  * `&settings-listening=<set|long|none|refused>` answers what the bot hears in
  * Slack: a channel with a worker and a thread, the same with long names,
  * nothing set, or the first to an owner who may not change it. Without it the
@@ -977,6 +989,25 @@ const LINEAR_MENTION: ConnectorMentionChoice = {
       followsDisplayName: MENTION_NAME.followsDisplayName,
     },
   ],
+};
+const JIRA_INSTALL_KEY = "55555555-5555-4555-8555-555555555555";
+const JIRA_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "jira",
+  bindingSchema: {
+    ...LINEAR_DESCRIPTOR.bindingSchema,
+    scopeKinds: ["project"],
+    mentionScope: { key: "all", label: "All projects", narrowKind: "project" },
+  },
+  installs: [{ installKey: JIRA_INSTALL_KEY, accountDisplayName: "acme" }],
+};
+/** The bot is reached through the environment's Jira connection. */
+const JIRA_MENTION: ConnectorMentionChoice = {
+  ...LINEAR_MENTION,
+  provider: "jira",
+  names: LINEAR_MENTION.names?.map((name) => ({
+    ...name,
+    installKey: JIRA_INSTALL_KEY,
+  })),
 };
 const SLACK_BINDING_COUNT = SETTINGS_CHANNELS === "eight" ? 8 : 1;
 const SLACK_OPTION_COUNT = SETTINGS_CHANNELS === "eight" ? 8 : 4;
@@ -1099,9 +1130,32 @@ function placesOf(view: "set" | "all"): ConnectorPlacesResponse {
     ],
   };
 }
+/** An issue with a thread of the bot's own, unless nothing has come in. */
+function jiraPlaces(): ConnectorPlacesResponse {
+  const issue = placeRow({
+    place: "10000",
+    thread: "KAN-12",
+    name: "KAN-12 Export fails for files over 2 GB",
+    kind: "issue",
+    inPlace: "KAN",
+    level: "everything",
+    receiverChatId: "bot-row-idle-thread",
+    updatedAt: CONNECTOR_STAMP,
+  });
+  return {
+    places: [],
+    threads: SETTINGS_JIRA_PANEL === "personal" ? [] : [issue],
+    counts: { places: 0, threads: 1 },
+    levels: { place: ["mentions"], thread: ["mentions"] },
+    nextCursor: null,
+  };
+}
 function connectorPlacesAnswer(
   view: "set" | "all",
+  provider: string,
 ): BotConnectorSettingsResult {
+  if (provider === "jira" && SETTINGS_JIRA_PANEL !== null)
+    return { kind: "ok", answer: { op: "places.list", page: jiraPlaces() } };
   const page = SETTINGS_LISTENING === null ? null : placesOf(view);
   return { kind: "ok", answer: { op: "places.list", page } };
 }
@@ -1114,6 +1168,35 @@ function connectorPeopleAnswer(
 ): BotConnectorSettingsResult {
   if (SETTINGS_LISTENING === "refused") return { kind: "not_found" };
   const long = SETTINGS_LISTENING === "long";
+  if (SETTINGS_JIRA_PANEL === "yes" || SETTINGS_JIRA_PANEL === "personal") {
+    if (op === "service-audience.get")
+      return {
+        kind: "ok",
+        answer: {
+          op,
+          audience: { audience: "approved", updatedAt: null },
+        },
+      };
+    return {
+      kind: "ok",
+      answer: {
+        op,
+        people:
+          SETTINGS_JIRA_PANEL === "yes"
+            ? [
+                {
+                  person: "J1",
+                  displayName: "Dan Kim",
+                  username: null,
+                  answer: "yes",
+                  answeredAt: CONNECTOR_STAMP,
+                  version: "v1",
+                },
+              ]
+            : [],
+      },
+    };
+  }
   if (op === "service-audience.get")
     return {
       kind: "ok",
@@ -1256,6 +1339,24 @@ const SLACK_BINDINGS: ConnectorBindingDetails[] = SLACK_CHANNEL_OPTIONS.map(
     origin: "manual",
   }),
 ).slice(0, SLACK_BINDING_COUNT);
+const JIRA_BINDINGS: ConnectorBindingDetails[] = [
+  "issue.created",
+  "issue.assigned",
+  "issue.transitioned",
+]
+  .slice(0, JIRA_TRIGGER_COUNT)
+  .map((kind, index) => ({
+    ...SLACK_BINDINGS[0],
+    id: `22222222-2222-4222-8222-${String(index + 1).padStart(12, "0")}`,
+    provider: "jira",
+    installKey: JIRA_APP_KEY,
+    scopeKey: "project:10001",
+    triggers: [{ kind, parameters: {} }],
+  }));
+const JIRA_PROJECT_OPTIONS = [
+  { key: "project:10000", label: "KAN Web app" },
+  { key: "project:10001", label: "SUP Support" },
+];
 const connectorOperations: string[] = [];
 /** Who made the bot's triggers, for the window's rows. */
 const SAM: EpicCollaboratorView = {
@@ -1341,6 +1442,7 @@ function connectorMentionAnswer(
     case "mentions.list": {
       let mentions: ConnectorMentionChoice[] = [];
       if (SETTINGS_MENTIONS === "linear") mentions = [LINEAR_MENTION];
+      else if (SETTINGS_MENTIONS === "jira") mentions = [JIRA_MENTION];
       if (EVERY_SERVICE) mentions = EVERY_MENTION;
       return {
         kind: "ok",
@@ -1399,7 +1501,14 @@ function connectorDescriptorAnswer(
   if (SETTINGS_MENTIONS === null) return { kind: "not_found" };
   return {
     kind: "ok",
-    answer: { op: request.op, descriptors: { providers: [LINEAR_DESCRIPTOR] } },
+    answer: {
+      op: request.op,
+      descriptors: {
+        providers: [
+          SETTINGS_MENTIONS === "jira" ? JIRA_DESCRIPTOR : LINEAR_DESCRIPTOR,
+        ],
+      },
+    },
   };
 }
 
@@ -1440,6 +1549,14 @@ function connectorAppAnswer(
           botAddress: null,
         },
       };
+    case "jira-app.get":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          jiraApp: jiraAppOf(SETTINGS_JIRA_APP, "Relay Check"),
+        },
+      };
     default:
       return null;
   }
@@ -1450,7 +1567,7 @@ function connectorListeningAnswer(
 ): BotConnectorSettingsResult | null {
   switch (request.op) {
     case "places.list":
-      return connectorPlacesAnswer(request.query.view);
+      return connectorPlacesAnswer(request.query.view, request.query.provider);
     case "service-audience.get":
     case "people.list":
       return connectorPeopleAnswer(request.op);
@@ -1460,7 +1577,7 @@ function connectorListeningAnswer(
 }
 
 function connectorBindings(): ConnectorBindingDetails[] {
-  return SETTINGS_CHANNELS === null ? [] : slackBindings;
+  return SETTINGS_CHANNELS === null ? [] : [...slackBindings, ...JIRA_BINDINGS];
 }
 
 function connectorBindingAnswer(
@@ -1492,6 +1609,20 @@ function connectorBindingAnswer(
       ];
       return { kind: "ok", answer: { op: request.op, binding: stored } };
     }
+    case "options.list":
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          page: {
+            options:
+              request.query.provider === "jira"
+                ? JIRA_PROJECT_OPTIONS
+                : SLACK_CHANNEL_OPTIONS,
+            nextCursor: null,
+          },
+        },
+      };
     default:
       return { kind: "unavailable" };
   }
@@ -1512,14 +1643,6 @@ function connectorAnswer(
         answer: {
           op: request.op,
           channels: connectorChannels(),
-        },
-      };
-    case "options.list":
-      return {
-        kind: "ok",
-        answer: {
-          op: request.op,
-          page: { options: SLACK_CHANNEL_OPTIONS, nextCursor: null },
         },
       };
     case "descriptors.list":

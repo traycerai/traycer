@@ -7,6 +7,7 @@ import type {
 } from "@traycer/protocol/environment/connector-places";
 import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ChannelSubmenu } from "@/components/task-bots/bot-channels/channel-submenu";
+import { JiraListening } from "@/components/task-bots/bot-channels/jira-listening";
 import { ListeningLevelSelect } from "@/components/task-bots/bot-channels/listening/listening-level-select";
 import {
   fullRowName,
@@ -98,9 +99,11 @@ function PanelTitle(props: {
  */
 export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   const { teams, anchor, onClose, about, ...places } = props;
-  const { bot, provider } = places;
+  const { bot, provider, locked } = places;
   const phone = useBotEditorSheet();
   const [view, setView] = useState<"opened" | "all" | "returned">("opened");
+  // Jira draws a body of its own.
+  const jira = provider === "jira";
   const name = listeningWords(provider).title;
   const all = view === "all";
   const back = all ? (
@@ -158,8 +161,14 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
   if (phone)
     return (
       <BotEditorOverlay leading={back} title={title} onClose={onClose}>
-        <div className="-mx-4 flex min-h-0 min-w-0 flex-col overflow-y-auto px-4">
-          {body}
+        <div
+          className={cn(
+            "-mx-4 flex min-h-0 min-w-0 flex-col overflow-y-auto px-4",
+            // Jira's lines take back the padding a desktop panel gives.
+            jira && "py-3",
+          )}
+        >
+          {jira ? <JiraListening bot={bot} locked={locked} /> : body}
         </div>
       </BotEditorOverlay>
     );
@@ -175,10 +184,15 @@ export function BotListeningPanel(props: BotListeningPanelProps): ReactNode {
         </span>
       }
       footer={null}
-      tall
+      tall={jira ? "window" : true}
       onClose={onClose}
     >
-      <div className="-my-2 flex min-w-0 flex-col">{body}</div>
+      {jira ? (
+        // Its lines reach the edges, so it takes the panel's own padding.
+        <JiraListening bot={bot} locked={locked} />
+      ) : (
+        <div className="-my-2 flex min-w-0 flex-col">{body}</div>
+      )}
     </ChannelSubmenu>
   );
 }

@@ -16,6 +16,10 @@ import type {
   SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  useBotJiraApp,
+  type BotJiraApp,
+} from "@/hooks/bot-connectors/use-bot-jira-app";
+import {
   useBotSlackApp,
   type BotSlackApp,
 } from "@/hooks/bot-connectors/use-bot-slack-app";
@@ -169,6 +173,7 @@ export interface BotChannelsForm {
   /** The chat apps, without Slack where the bot has a Slack app of its own. */
   readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
   readonly slackApp: BotSlackApp;
+  readonly jiraApp: BotJiraApp;
   readonly teamsApp: BotTeamsApp;
   /** The bot as saved, which is what it is called in Teams. */
   readonly named: {
@@ -346,6 +351,7 @@ export function useBotChannelsForm(args: {
     channels: offered.data,
     connectPicture,
   });
+  const jiraApp = useBotJiraApp({ bot, saved: args.saved, canEdit });
   const teamsApp = useBotTeamsApp({
     bot,
     botName: args.botName,
@@ -412,6 +418,7 @@ export function useBotChannelsForm(args: {
     editsBot,
     channels,
     slackApp,
+    jiraApp,
     teamsApp,
     named: { name: args.botName, description: args.botDescription },
     unavailable: draft.unavailable,

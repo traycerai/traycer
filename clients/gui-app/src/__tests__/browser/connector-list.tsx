@@ -30,6 +30,7 @@ import { ConnectorListDiscord } from "./connector-list-discord";
 import { ConnectorPageHarness } from "./connector-page-harness";
 import { gitlabScenes } from "./gitlab-scenes";
 import { ConnectorPageRunner } from "./connector-page-runner";
+import { JiraAppWorld } from "./jira-app-world";
 import { connectorReturnRunner } from "./connector-return-runner";
 import { createPageQueryClient } from "./page-query-client";
 
@@ -38,6 +39,10 @@ import { createPageQueryClient } from "./page-query-client";
  * answers. `?scene=` picks what is connected, `?role=viewer` who looks, and
  * `?back=` is how the attempts begun before this opening of the page ended,
  * and `?asked=teammate` that somebody else asked Sentry's admin.
+ * `?jira=<state>` lets bots be in Jira under their own names, with the first
+ * bot in that state and the second in `?jira-second=<state>`;
+ * `?jira-connect=<state>` is what a Connect there answers. With
+ * `?jira-shared=waits` the connection bots share waits for an approval.
  */
 interface ConnectorListProbe {
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
@@ -457,6 +462,21 @@ const SCENES: Readonly<Record<string, () => void>> = {
   },
 };
 SCENES[query.get("scene") ?? "empty"]?.();
+const jiraState = query.get("jira");
+if (jiraState !== null) {
+  world.jira = new JiraAppWorld();
+  world.jira.move("Reviewer", jiraState);
+  world.jira.move(
+    "Triage",
+    query.get("jira-second") ??
+      (jiraState === "connected" ? "connected" : "none"),
+  );
+  if (query.get("jira-shared") === "waits") {
+    world.connect("atlassian", "Acme", 1);
+    world.change("atlassian", { events: "awaiting_approval" });
+  }
+  world.jira.connectAnswers = query.get("jira-connect") ?? "install";
+}
 
 const SOURCE: ConfigurationSource = {
   kind: "pool",
@@ -492,6 +512,8 @@ const base = new ConnectorPageRunner({
   ],
   onRequest: (request) => discord.respond(request) ?? world.respond(request),
   answerBots: (request) => {
+    const jira = world.jira?.answer(request) ?? null;
+    if (jira !== null) return jira;
     const answered = discord.answer(request, ENVIRONMENT_ID);
     return answered === null
       ? world.answerBots(request)

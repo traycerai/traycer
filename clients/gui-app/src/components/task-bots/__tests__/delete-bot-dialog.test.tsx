@@ -41,6 +41,7 @@ import {
   webhookRule,
   type MountedBotTask,
   type RulesServer,
+  ownJiraApp,
 } from "@/components/task-bots/__tests__/bot-rules-test-support";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useBotLeavingStore } from "@/stores/task-bots/bot-leaving-store";
@@ -243,6 +244,17 @@ describe("<DeleteBotDialog /> what goes with the bot", () => {
     ]);
     expect(removedRows("Channels")).toEqual(["Slack@releasebot"]);
     expect(screen.getByText("This can't be undone.")).not.toBeNull();
+  });
+
+  it("lists a bot's name in Jira as a channel, and no trigger", async () => {
+    mountDialog(
+      [BOT],
+      createRulesServer(ownJiraApp("@Reviewer", [])),
+      () => undefined,
+    );
+    await screen.findByRole("list", { name: "Channels" });
+    expect(removedRows("Channels")).toEqual(["Jira@Reviewer"]);
+    expect(screen.queryByRole("list", { name: "Triggers" })).toBeNull();
   });
 
   it("says that a Telegram bot stays in Telegram", async () => {

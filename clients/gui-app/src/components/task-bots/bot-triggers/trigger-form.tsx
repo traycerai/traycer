@@ -27,6 +27,7 @@ import {
   type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
+  formEvents,
   placeKind,
   sharedParameters,
   storedList,
@@ -374,7 +375,7 @@ function TriggerEvents(props: {
   const elsewhere = shared === undefined ? [] : sharedParameters(shared);
   return (
     <div className="flex flex-col gap-1">
-      {props.descriptor.triggers
+      {formEvents(source.provider, props.descriptor.triggers)
         .filter((def) => !def.addressesBot)
         .map((definition) => {
           const { kind } = definition;
@@ -532,6 +533,11 @@ function ParameterField(props: {
       onStored: (stored: readonly string[] | null) =>
         setValue(stored ?? undefined),
     };
+    // An emptied list is its own state where Save waits for a pick.
+    const stored =
+      choices.source === "listed" && choices.choose !== null
+        ? keptList(current)
+        : field.stored;
     return choices.source === "fixed" ? (
       <FixedChoiceField
         {...field}
@@ -546,6 +552,7 @@ function ParameterField(props: {
     ) : (
       <ListedChoiceField
         {...field}
+        stored={stored}
         choices={choices}
         source={source}
         scopeKey={scopeKey}
@@ -568,6 +575,13 @@ function ParameterField(props: {
       />
     </label>
   );
+}
+
+/** The entries of a list parameter, none among them; null where it isn't set. */
+function keptList(
+  value: TriggerDraft["parameters"][string] | undefined,
+): readonly string[] | null {
+  return Array.isArray(value) ? value.filter(isString) : null;
 }
 
 function StringListParameter(props: {

@@ -10,6 +10,10 @@ interface NamedRule extends CountedRule {
   readonly name: string;
 }
 
+interface ListedRule extends CountedRule {
+  readonly ownApp?: ConnectorInUseItem["ownApp"];
+}
+
 /** "webhook" while every rule is one, "trigger" once another service has any. */
 function botRuleNoun(rules: readonly CountedRule[]): string {
   const noun = rules.every((rule) => rule.provider === "webhook")
@@ -40,6 +44,20 @@ export function staysInTelegram(
 }
 
 const ruleNames = new Intl.ListFormat("en", { type: "conjunction" });
+
+/**
+ * A window's parts for what goes: "3 triggers", then "Jira name". A bot's own
+ * app in Jira is none of the triggers counted.
+ */
+export function removedBotRuleParts(
+  rules: readonly ListedRule[],
+): readonly string[] {
+  const counted = rules.filter((rule) => rule.ownApp !== true);
+  return [
+    ...(counted.length > 0 ? [countBotRules(counted)] : []),
+    ...(counted.length < rules.length ? ["Jira name"] : []),
+  ];
+}
 
 /** What a delete of the chats that receive `rules` says happens to them. */
 export function rulesReturnSentence(

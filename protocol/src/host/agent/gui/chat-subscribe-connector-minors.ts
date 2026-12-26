@@ -69,11 +69,11 @@ export const CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR = 71;
 
 /**
  * Conversations outside Traycer in a bot's own chat. A message from one names
- * its place, says what happened there (`note`), carries what a trigger brought
- * (`event`), whether the work on it is over (`ended`), what is known of the
- * person who wrote it (`writer`) and what was written there before it
- * (`before`). A tool call carries
- * the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
+ * its place, and its thread where the service has a short name for it, says
+ * what happened there (`note`), carries what a trigger brought (`event`),
+ * whether the work on it is over (`ended`), what is known of the person who
+ * wrote it (`writer`) and what was written there before it (`before`). A tool
+ * call carries the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
  * message it answers (`answersEvent`), which the bot's own text and a question
  * carry too. A permission request carries the change it is for (`change`,
  * `listening`), and a proposal card whether it adds the bot itself (`channel`,

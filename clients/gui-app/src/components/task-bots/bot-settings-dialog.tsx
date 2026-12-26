@@ -824,6 +824,7 @@ function ConnectorSections(props: {
     <>
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
+          hostId={props.hostId}
           slack={rows.slack}
           discord={rows.discord}
           gitlab={rows.gitlab}

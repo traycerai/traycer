@@ -26,6 +26,7 @@ import {
   type TriggerCountSource,
 } from "@/hooks/bot-triggers/use-trigger-counts";
 import { useOpenLink } from "@/lib/links/open-link";
+import { cn } from "@/lib/utils";
 
 type ChoiceFieldProps = {
   readonly label: string;
@@ -68,11 +69,13 @@ export function FixedChoiceField(
     fix: null,
   }));
   return (
-    <ChoiceRow label={props.label}>
+    <ChoiceRow label={props.label} labelled>
       <PickManyList
         label={props.label}
         summary={stored === null ? choices.all : tickedLabels(options, stored)}
         any={null}
+        emptiable={false}
+        search={null}
         options={options}
         values={stored}
         read={null}
@@ -96,7 +99,8 @@ export function ListedChoiceField(
 ) {
   const { choices, stored } = props;
   const openLink = useOpenLink();
-  const list = useListedChoices(props.source, choices, true);
+  const list = useListedChoices(props.source, choices.scopeKind, true);
+  const kept = useEverStored(stored);
   const { manageUrl } = list;
   const { unsent } = choices;
   const read = listRead(list, choices.plural);
@@ -109,7 +113,7 @@ export function ListedChoiceField(
         };
   const { shown, entries } = choicesAtPlace(
     choices,
-    stored ?? [],
+    kept,
     list.whole,
     props.scopeKey,
   );
@@ -145,7 +149,12 @@ export function ListedChoiceField(
   // As a place does, one stored without its name waits for the list to name it.
   const unread =
     read.status === "loading" &&
-    entries.some(({ option, label }) => option === null && label === null)
+    entries.some(
+      (entry) =>
+        entry.option === null &&
+        entry.label === null &&
+        stored?.includes(entry.stored) === true,
+    )
       ? read.text
       : null;
   const none =
@@ -153,20 +162,22 @@ export function ListedChoiceField(
       ? shown.every((option) => option.sendsToTraycer === false)
       : false;
   return (
-    <ChoiceRow label={props.label}>
+    <ChoiceRow label={props.label} labelled={choices.afterEvent === null}>
       <PickManyList
         label={props.label}
         summary={
           stored === null
             ? anySummary(choices, shown, none)
-            : (unread ?? tickedLabels(options, stored))
+            : pickedSummary(choices, stored, options, unread)
         }
         any={choices.any}
-        // Until the list is read, only what is ticked is known to be in it.
+        emptiable={choices.choose !== null}
+        search={choices.searchable ? `Search ${choices.plural}` : null}
+        // Until the list is read, only what was ticked is known to be in it.
         options={
           read.status === "ready"
             ? options
-            : options.filter(({ value }) => stored?.includes(value) === true)
+            : options.filter(({ value }) => kept.includes(value))
         }
         values={stored}
         read={read}
@@ -191,19 +202,53 @@ export function ListedChoiceField(
   );
 }
 
-/** A filter under its event: what it is called, then its control. */
+/**
+ * A filter under its event: what it is called, then its control. The name is
+ * left out where the event's own name already says it.
+ */
 function ChoiceRow(props: {
   readonly label: string;
+  readonly labelled: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 pl-6">
-      <span className="min-w-9 text-ui-sm text-muted-foreground">
-        {props.label}
-      </span>
+    <div
+      className={cn(
+        "grid items-center gap-x-3 gap-y-1 pl-6",
+        props.labelled
+          ? "grid-cols-[auto_minmax(0,1fr)]"
+          : "grid-cols-[minmax(0,1fr)]",
+      )}
+    >
+      {props.labelled ? (
+        <span className="min-w-9 text-ui-sm text-muted-foreground">
+          {props.label}
+        </span>
+      ) : null}
       {props.children}
     </div>
   );
+}
+
+/** An entry unticked here stays in the list until the form is closed. */
+function useEverStored(stored: readonly string[] | null): readonly string[] {
+  const [seen, setSeen] = useState(stored ?? []);
+  const added = (stored ?? []).filter((entry) => !seen.includes(entry));
+  if (added.length === 0) return seen;
+  const all = [...seen, ...added];
+  setSeen(all);
+  return all;
+}
+
+/** What the control says while the filter holds a list, also an emptied one. */
+function pickedSummary(
+  { choose }: ListedChoices,
+  stored: readonly string[],
+  options: readonly PickManyOption[],
+  unread: string | null,
+): string {
+  if (stored.length === 0 && choose !== null) return choose;
+  return unread ?? tickedLabels(options, stored);
 }
 
 function tickedLabels(

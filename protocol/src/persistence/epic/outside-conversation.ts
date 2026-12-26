@@ -16,6 +16,14 @@ export const outsideTextSchema = lazySchema(() => z.string().min(1).max(1_000));
 const outsideName = lazySchema(() => z.string().max(1_000));
 /** A thread's first message, cut to one line. */
 const threadTitle = lazySchema(() => outsideName.nullable().catch(null));
+/**
+ * The short name a service writes for a thread, such as an issue's key
+ * ("KAN-12"). Absent where the service has none, and from an older server: the
+ * place's name stands then.
+ */
+const threadReference = lazySchema(() =>
+  z.string().min(1).max(100).optional().catch(undefined),
+);
 const httpsUrl = lazySchema(() =>
   z
     .url({ protocol: /^https$/ })
@@ -59,6 +67,7 @@ export const externalMessagePlaceSchema = lazySchema(() =>
     shared: z.boolean(),
     thread: outsideIdSchema.nullable(),
     threadTitle,
+    threadReference,
     /** The thread an answer goes to, when that is not `thread`. */
     answerIn: outsideIdSchema.optional(),
     /**
@@ -279,6 +288,7 @@ export const connectorPostStampSchema = lazySchema(() =>
     provider: outsideIdSchema,
     place: outsidePlaceSchema,
     thread: outsideIdSchema.nullable(),
+    threadReference,
     /** `checking`: the service has not confirmed it yet. */
     status: z.enum(["posted", "checking", "failed"]),
     /** Set exactly when `status` is `failed`. */

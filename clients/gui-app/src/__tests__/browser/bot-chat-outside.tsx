@@ -6,6 +6,7 @@ import type {
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import type { JiraAppState } from "@traycer/protocol/environment/connector-jira-app";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type {
@@ -76,6 +77,7 @@ import {
 import { BotDiscordWorld } from "./bot-discord-world";
 import { TEAMS_PAGE_STATES } from "./bot-teams-app-states";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
+import { jiraAppOf } from "./jira-app-world";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
@@ -111,13 +113,29 @@ const DISCORD_PAGE = "https://discord.com/channels/1001";
 const PARAMS = new URLSearchParams(window.location.search);
 const VIEW = PARAMS.get("view") ?? "rows";
 const LONG = PARAMS.get("long") === "1";
-const SERVICE = PARAMS.get("service") === "discord" ? "discord" : "slack";
+/**
+ * `&provider=jira`: the same conversation with people on a Jira issue.
+ * `&service=discord`: in a Discord server.
+ */
+function pageService(): "discord" | "jira" | "slack" {
+  if (PARAMS.get("provider") === "jira") return "jira";
+  return PARAMS.get("service") === "discord" ? "discord" : "slack";
+}
+const SERVICE = pageService();
+const JIRA = SERVICE === "jira";
+const PLACE_KIND = JIRA ? "project" : "public";
 /** Where the service of this page shows a message or a bot. */
 const SERVICE_PAGE = SERVICE === "discord" ? DISCORD_PAGE : SLACK_PAGE;
-const CHANNEL = LONG
+const SLACK_CHANNEL = LONG
   ? "#eng-platform-reliability-and-incident-response-follow-ups-q4"
   : "#eng";
-const WRITER = LONG ? "Priyadarshini Venkataraghavan-Shah Iyer" : "Priya Shah";
+const CHANNEL = JIRA ? "KAN project" : SLACK_CHANNEL;
+/** Jira's thread is the issue, which its rows name by its key. */
+const ISSUE = JIRA ? { threadReference: "KAN-12" } : {};
+const SLACK_WRITER = LONG
+  ? "Priyadarshini Venkataraghavan-Shah Iyer"
+  : "Priya Shah";
+const WRITER = JIRA ? "Dana Lee" : SLACK_WRITER;
 const START = new Date().setHours(10, 2, 0, 0);
 const MINUTE = 60_000;
 
@@ -156,10 +174,11 @@ function place(message: string): ExternalMessagePlace {
   return {
     id: "C-eng",
     name: CHANNEL,
-    kind: "public",
+    kind: PLACE_KIND,
     shared: false,
     thread: null,
     threadTitle: null,
+    ...ISSUE,
     message,
     asked: true,
     url: null,
@@ -218,8 +237,9 @@ function post(
     connectorPost: {
       sendId: `send-${id}`,
       provider: SERVICE,
-      place: { id: "C-eng", name: CHANNEL, kind: "public" },
+      place: { id: "C-eng", name: CHANNEL, kind: PLACE_KIND },
       thread: null,
+      ...ISSUE,
       text,
       files: [],
       url: outcome.status === "posted" ? SERVICE_PAGE : null,
@@ -539,13 +559,13 @@ function askTranscript(state: string): ChatMessage[] {
       content:
         SERVICE === "discord"
           ? "Answer people in our Discord too."
-          : "Can you answer the team in Slack?",
+          : `Can you answer the team in ${JIRA ? "Jira" : "Slack"}?`,
     },
     turn(1, [
       {
         ...toolSegment("ask", "traycer_propose_connector"),
         connectorProposal: {
-          catalogueId: SERVICE,
+          catalogueId: SERVICE === "jira" ? "atlassian" : SERVICE,
           reason: "Answer the team there.",
           dismissed: state === "dismissed",
           channel,
@@ -568,6 +588,12 @@ const TEAMS_STATE = VIEW.startsWith("lines-teams-")
   ? VIEW.slice("lines-teams-".length)
   : null;
 
+/** The service the bot says it will answer in. */
+function answeredIn(): string {
+  if (JIRA) return "Jira";
+  return TEAMS_STATE === null ? "Slack" : "Teams";
+}
+
 function linesTranscript(): ChatMessage[] {
   return [
     { ...makeMessageAt(0, "user", START), content: "Are you there?" },
@@ -575,7 +601,7 @@ function linesTranscript(): ChatMessage[] {
       {
         id: "here",
         kind: "text",
-        markdown: `Yes. Some things need you before I can answer in ${TEAMS_STATE === null ? "Slack" : "Teams"}.`,
+        markdown: `Yes. Some things need you before I can answer in ${answeredIn()}.`,
         isStreaming: false,
       },
     ]),
@@ -720,8 +746,18 @@ function slackApp(): SlackAppState {
   };
 }
 
+function jiraApp(): JiraAppState {
+  if (VIEW === "lines") return jiraAppOf("removed_in_jira", "Reviewer");
+  if (ASK_STATE === "added") return jiraAppOf("connected", "Reviewer");
+  return jiraAppOf(ASK_STATE === "waiting" ? "install" : "none", "Reviewer");
+}
+
 function service(): ChatService {
-  const base: ChatService = { ...SLACK_SERVICE, channels: 0 };
+  const base: ChatService = {
+    ...SLACK_SERVICE,
+    provider: SERVICE,
+    channels: 0,
+  };
   if (ASK_STATE === "approval") {
     return {
       ...base,
@@ -804,6 +840,11 @@ function answer(
             },
           ],
         },
+      };
+    case "jira-app.get":
+      return {
+        kind: "ok",
+        answer: { op: request.op, jiraApp: jiraApp() },
       };
     case "slack-app.get":
       return {
@@ -978,7 +1019,7 @@ if (TEAMS_STATE !== null) {
     {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
-      provider: SERVICE,
+      provider: SERVICE === "jira" ? "atlassian" : SERVICE,
       reason: VIEW === "lines" ? "removed" : "permissions",
     },
   ]);

@@ -107,6 +107,22 @@ function withoutRetiredNames(
   }));
 }
 
+/**
+ * The services the reads name: `rows` while both stand, null where they can't
+ * be told apart, and `lastKnown` from whatever was last read.
+ */
+function readServices(
+  providers: ConnectorTriggerDescriptors["providers"] | undefined,
+  listing: MentionListing | undefined,
+  stands: boolean,
+) {
+  const stored =
+    providers === undefined || listing === undefined
+      ? []
+      : mentionServices(providers, listing);
+  return { rows: stands ? stored : [], lastKnown: stored ?? [] };
+}
+
 /** What the answer says for the whole tab. Until it is here, nothing is refused. */
 function factsOf(
   listing: MentionListing | undefined,
@@ -173,7 +189,8 @@ function useNotFoundOnReturn(
   );
 }
 
-function useMentionReads(
+/** What the server says about the bot's mentions, as stored. */
+export function useMentionReads(
   bot: ConnectorBotKey,
   /** Whether a read that was not found is made again on return to the window. */
   readsAgain: boolean,
@@ -199,10 +216,11 @@ function useMentionReads(
   );
   useNotFoundOnReturn(descriptors, readsAgain);
   useNotFoundOnReturn(mentions, readsAgain);
-  const rows =
-    descriptors.isSuccess && supported && mentions.isSuccess
-      ? mentionServices(descriptors.data.providers, mentions.data)
-      : [];
+  const { rows, lastKnown } = readServices(
+    supported ? descriptors.data?.providers : undefined,
+    mentions.data,
+    descriptors.isSuccess && mentions.isSuccess,
+  );
   const canEditUnread = rightUnread(descriptors, mentions);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
   const live = rows ?? [];
@@ -226,6 +244,13 @@ function useMentionReads(
       rename === null
         ? live
         : withoutRetiredNames(live, rename, mentions.dataUpdatedAt),
+    /** What the last good read said, kept while a later one fails. */
+    lastKnown,
+    /** Reads both again. */
+    retry: () => {
+      void client.refetchQueries({ queryKey: descriptorKey });
+      void client.refetchQueries({ queryKey });
+    },
   };
 }
 

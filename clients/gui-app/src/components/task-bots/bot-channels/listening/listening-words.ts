@@ -58,8 +58,18 @@ const TELEGRAM: ListeningWords = {
   receiverThread: "Its own thread",
 };
 
+/** Jira's boards title the panel by the service. */
+const JIRA: ListeningWords = {
+  ...COMMON,
+  title: "Jira",
+  receiverThread: "Its own thread",
+};
+
 export function listeningWords(provider: string): ListeningWords {
-  return provider === "telegram"
-    ? TELEGRAM
-    : { ...COMMON, title: `Listening in ${connectorProviderLabel(provider)}` };
+  if (provider === "telegram") return TELEGRAM;
+  if (provider === "jira") return JIRA;
+  return {
+    ...COMMON,
+    title: `Listening in ${connectorProviderLabel(provider)}`,
+  };
 }

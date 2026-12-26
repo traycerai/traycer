@@ -7,14 +7,21 @@ import {
 import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
 
 /**
- * Where a post went, as its line names it: the service, for a place it gave no
- * name and for a private chat in Telegram.
+ * Where a post went, as its line names it: the thread's short name ("KAN-9"),
+ * else the place, else the service, for a place it gave no name and for a
+ * private chat in Telegram.
  */
-export function postPlaceName({ place, provider }: ConnectorPostStamp): string {
-  return place.name.length === 0 ||
-    (provider === "telegram" && place.kind === "direct")
-    ? connectorProviderLabel(provider)
-    : place.name;
+export function postPlaceName({
+  place,
+  provider,
+  threadReference,
+}: ConnectorPostStamp): string {
+  const unnamed =
+    place.name.length === 0 ||
+    (provider === "telegram" && place.kind === "direct");
+  return (
+    threadReference ?? (unnamed ? connectorProviderLabel(provider) : place.name)
+  );
 }
 
 /** The merge request or issue beside that name, where the service has one. */
@@ -40,7 +47,9 @@ export function postFailureText(
       return post.reason ?? `${service} refused it`;
     case "no_answer":
     case null:
-      return `${service} didn’t answer`;
+      return post.threadReference === undefined
+        ? `${service} didn’t answer`
+        : `Couldn’t send to ${post.threadReference}`;
   }
 }
 

@@ -71,6 +71,10 @@ export const CONNECTOR_LIST_COPY = {
   inTheApp: "In the Traycer app",
   getTheApp: "Get the app",
   connected: (place: string | null) => withPlace("Connected", place),
+  /** With bots in Jira under their own names. The row's button counts them. */
+  jiraConnected: (siteUrls: readonly string[]) =>
+    withPlace("Jira connected", siteUrls.map(jiraSiteName).join(", ") || null),
+  openJira: "Open Jira",
   notConnected: "Not connected",
   notLoggedIn: (address: string) => `Not logged in · ${address}`,
   off: (address: string | null) => withPlace("Off", address),
@@ -162,6 +166,11 @@ export function gitlabAccountsStay(
   return bots === 1
     ? `Its account stays ${place}, so old answers keep its name.`
     : `Their accounts stay ${place}, so old answers keep their names.`;
+}
+
+/** A Jira site as people know it: "acme" of acme.atlassian.net. */
+export function jiraSiteName(siteUrl: string): string {
+  return new URL(siteUrl).hostname.replace(/\.atlassian\.net$/, "");
 }
 
 /** What a member without a name is listed as. */
