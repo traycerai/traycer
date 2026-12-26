@@ -29,19 +29,19 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
-  epicEditArtboardV10,
-  type EpicEditArtboardRequest,
-} from "@traycer/protocol/host/epic/artboard-edit";
+import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contracts";
-import type { CreateCommentThreadRequest } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   composerEditorAt,
   typeIntoEditor,
 } from "@/components/comments/__tests__/comment-submit-test-support";
+import {
+  createPageCloud,
+  newCloudPage,
+  type PageCloud,
+} from "@/components/comments/__tests__/page-cloud-test-support";
 import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 import type { HostRpcRegistry } from "@/lib/host";
-import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
@@ -53,6 +53,8 @@ import type { CanvasFrameEvents } from "../canvas-frame";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
 import {
   BOARD_PATH,
+  canvasCommentView,
+  canvasElement,
   disposeBridges,
   realBridge,
 } from "./canvas-edit-test-support";
@@ -86,81 +88,25 @@ vi.mock("@/components/comments/anchored-draft-send-to-chat", () => ({
   AnchoredDraftSendToChatSlot: () => null,
 }));
 
-/** The page as Traycer cloud stores it, and the threads made on it. */
-const cloud = {
-  sha256: "0".repeat(64),
-  ids: new Set<string>(),
-  writes: 0,
-  /** The element each thread was made on. */
-  saved: [] as (string | null)[],
-  /** Told as the page takes a new id, before the answer. */
-  wrote: (): void => undefined,
-};
+/** The page as Traycer cloud stores it. */
+const stored = newCloudPage();
+/** Told as the stored page takes a new id, before the answer. */
+let written: () => void = () => undefined;
 
-function cloudHost() {
-  const host = createKeyedLostAnswerHost("pool", (keyed) => ({
-    "epic.listCollaborators": () => ({
-      collaborators: [],
-      collaboratorsAvailable: true,
-    }),
-    "epic.editArtboard": keyed(
-      "epic.editArtboard",
-      ({ locator, servedSha256 }: EpicEditArtboardRequest) => {
-        const answer = (tid: string) => ({
-          ok: true as const,
-          tid,
-          sha256After: cloud.sha256,
-          splices: [],
-        });
-        const refusal = (reason: string) => ({
-          ok: false as const,
-          reason,
-          detail: "The artboard changed. Select the element again and retry.",
-        });
-        if (locator.kind === "tid")
-          return cloud.ids.has(locator.tid)
-            ? answer(locator.tid)
-            : refusal("not-found");
-        if (servedSha256 !== cloud.sha256) return refusal("stale");
-        cloud.writes += 1;
-        const tid = `written-${String(cloud.writes)}`;
-        cloud.ids.add(tid);
-        cloud.sha256 = String(cloud.writes).repeat(64);
-        cloud.wrote();
-        return answer(tid);
-      },
-    ),
-    "epic.createCommentThread": keyed(
-      "epic.createCommentThread",
-      ({ anchor }: CreateCommentThreadRequest) => {
-        cloud.saved.push(anchor?.kind === "element" ? anchor.elementId : null);
-        return {
-          threadId: `thread-${String(cloud.saved.length)}`,
-          commentId: "comment-1",
-        };
-      },
-    ),
-  }));
-  onTestFinished(() => host.dispose());
-  mocks.taskClient = host.requester;
-  return host;
+function cloudHost(): PageCloud {
+  const cloud = createPageCloud(stored, () => written());
+  onTestFinished(() => cloud.host.dispose());
+  mocks.taskClient = cloud.host.requester;
+  return cloud;
 }
 
 function element(marker: number): CanvasElement {
-  return {
+  return canvasElement({
     marker,
     tid: null,
-    tagName: "p",
     selector: `p:nth-of-type(${String(marker)})`,
-    elementId: null,
-    classNames: [],
-    textPreview: "",
-    ariaRole: null,
-    accessibleName: null,
     box: { x: 10, y: 10 * marker, width: 100, height: 20 },
-    computedStyles: [],
-    generated: false,
-  };
+  });
 }
 
 interface LoadedPage {
@@ -267,23 +213,11 @@ async function writingOnElement(picked: CanvasElement) {
   onTestFinished(() => iframe.remove());
   act(() => {
     events().onBridge(BOARD_PATH, first.bridge);
-    events().onServedSource?.(BOARD_PATH, cloud.sha256);
+    events().onServedSource?.(BOARD_PATH, stored.sha256);
     events().onFrame?.(BOARD_PATH, iframe);
-    events().onCanvasView?.({
-      tool: "comment",
-      play: false,
-      playedBoard: null,
-      commenting: true,
-      setCommenting: () => undefined,
-      order: [BOARD_PATH],
-      drawn: { pages: [""], boards: [] },
-      sourceForBoard: () => null,
-      revealBoard: () => true,
-      notePages: new Map(),
-      placedNotesOn: () => new Map(),
-      revealCanvasPin: () => true,
-      clearNodeSelection: () => undefined,
-    });
+    events().onCanvasView?.(
+      canvasCommentView(true, () => undefined, [BOARD_PATH]),
+    );
   });
   /** The press on the board that picks what its page has under the pointer. */
   const pick = () =>
@@ -303,7 +237,7 @@ async function writingOnElement(picked: CanvasElement) {
       const loaded = page(next);
       vi.spyOn(loaded.bridge, "servedDocumentGeneration").mockReturnValue(1);
       events().onBridge(BOARD_PATH, loaded.bridge);
-      events().onServedSource?.(BOARD_PATH, cloud.sha256);
+      events().onServedSource?.(BOARD_PATH, stored.sha256);
       return loaded;
     },
   };
@@ -317,13 +251,8 @@ const pressSettled = () =>
   waitFor(() => expect(draft()?.submitting).toBe(false));
 
 beforeEach(() => {
-  Object.assign(cloud, {
-    sha256: "0".repeat(64),
-    ids: new Set(),
-    writes: 0,
-    saved: [],
-    wrote: () => undefined,
-  });
+  Object.assign(stored, newCloudPage());
+  written = () => undefined;
   Object.assign(awaited, { run: null, marks: 0 });
   // The box says what became of its element once it has a place to stand in,
   // which takes sizes.
@@ -357,19 +286,19 @@ afterEach(() => {
 
 describe("a canvas comment whose page is told of as it is saved", () => {
   it("is asked about at a pick elsewhere once its reply is lost, and saved once", async () => {
-    const host = cloudHost();
+    const { host, saved } = cloudHost();
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const view = await writingOnElement(element(1));
     // The first press writes the id; the page loads again before the answer,
     // and finding the id there loses its answer: no thread yet.
-    cloud.wrote = () => {
+    written = () => {
       view.frame.loads += 1;
     };
     host.fates.push("answered", "dropped-ambiguous");
     pressComment();
     await screen.findByRole("alert");
     await pressSettled();
-    expect(cloud.saved).toEqual([]);
+    expect(saved).toEqual([]);
 
     // The second press: the new page is told of as the saving starts, the
     // thread is made, and its reply is lost.
@@ -380,7 +309,7 @@ describe("a canvas comment whose page is told of as it is saved", () => {
     });
     host.fates.push("answered", "dropped-ambiguous");
     pressComment();
-    await waitFor(() => expect(cloud.saved).toHaveLength(1));
+    await waitFor(() => expect(saved).toHaveLength(1));
     await pressSettled();
     expect(reported).toBe(1);
 
@@ -388,18 +317,18 @@ describe("a canvas comment whose page is told of as it is saved", () => {
     pressComment();
     await waitFor(() => expect(draft()).toBeUndefined());
 
-    expect({ asked: confirm.mock.calls.length, saved: cloud.saved }).toEqual({
+    expect({ asked: confirm.mock.calls.length, saved }).toEqual({
       asked: 1,
       saved: ["written-1"],
     });
   });
 
   it("says nothing once its reply is lost and the written page is shown, and asks that page for the element's id", async () => {
-    const host = cloudHost();
+    const { host, saved } = cloudHost();
     const view = await writingOnElement(element(1));
     host.fates.push("answered", "dropped-ambiguous");
     pressComment();
-    await waitFor(() => expect(cloud.saved).toHaveLength(1));
+    await waitFor(() => expect(saved).toHaveLength(1));
     await pressSettled();
 
     const shown: LoadedPage[] = [];
@@ -417,7 +346,7 @@ describe("a canvas comment whose page is told of as it is saved", () => {
   it("says nothing of a page that is told of as it starts being saved, until the save ends", async () => {
     cloudHost();
     const view = await writingOnElement(element(1));
-    cloud.sha256 = "f".repeat(64);
+    stored.sha256 = "f".repeat(64);
     const said: (string | undefined)[] = [];
     asSavingStarts(() => {
       view.reportPage(element(2));

@@ -26,10 +26,14 @@ import type { AnchoredDraftTidInsertion } from "@/components/comments/anchored-d
 import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
-import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasElement,
+  CanvasElementPlace,
+} from "@/lib/sandbox/canvas-bridge";
 import type { CanvasFrameEvents } from "../canvas-frame";
 import type { CanvasCommentView } from "../canvas-frame-registry";
 import {
+  canvasCommentView,
   disposeBridges,
   realBridgeWithPages,
 } from "./canvas-edit-test-support";
@@ -48,6 +52,7 @@ import {
   leaveEveryTile,
 } from "@/stores/tile-find/test-support/activate-tile";
 import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
+import type { CommentedSurface } from "@/components/comments/commented-surface";
 
 // The panels and annotation action are other tests' subjects, and the real ones
 // need the host's edit transport. The editing overlay is stood in for by the
@@ -95,6 +100,7 @@ const popover = vi.hoisted(() => ({
     | ((insertion: AnchoredDraftTidInsertion) => Promise<void>)
     | null,
   captureFrameDocument: null as ((path: string) => () => boolean) | null,
+  surface: null as CommentedSurface | null,
 }));
 vi.mock("@/components/comments/anchored-draft-popover", () => ({
   AnchoredDraftPopover: (props: {
@@ -102,7 +108,9 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
       insertion: AnchoredDraftTidInsertion,
     ) => Promise<void>;
     readonly captureFrameDocument: (path: string) => () => boolean;
+    readonly surface: CommentedSurface;
   }) => {
+    popover.surface = props.surface;
     popover.onTidInserted = props.onTidInserted;
     popover.captureFrameDocument = props.captureFrameDocument;
     return null;
@@ -628,22 +636,9 @@ function reportCommentingView(
   setCommenting: Mock<(enabled: boolean) => void>,
 ): void {
   act(() =>
-    provider.events().onCanvasView?.({
-      // As the editor reports it: comment mode is the armed tool.
-      tool: commenting ? "comment" : "select",
-      play: false,
-      playedBoard: null,
-      commenting,
-      setCommenting,
-      order: [],
-      drawn: { pages: [""], boards: [] },
-      sourceForBoard: () => null,
-      revealBoard: () => true,
-      notePages: new Map(),
-      placedNotesOn: () => new Map(),
-      revealCanvasPin: () => true,
-      clearNodeSelection: () => undefined,
-    }),
+    provider
+      .events()
+      .onCanvasView?.(canvasCommentView(commenting, setCommenting, [])),
   );
 }
 
@@ -1738,6 +1733,41 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
         content: WORDS,
         selection: { element: { selector: "div.a" } },
       });
+    });
+
+    // A page can answer while its view is hidden, and the app read that once
+    // the view is back and has a size again.
+    it("says nothing of a page's answer asked for while its view was hidden", async () => {
+      vi.useFakeTimers();
+      commentsFlag.enabled = true;
+      const first = mountProviderInTile("tile-first");
+      vi.spyOn(first.host, "describeElement").mockResolvedValue(null);
+      const frame = document.createElement("iframe");
+      document.body.appendChild(frame);
+      onTestFinished(() => frame.remove());
+      const width = vi.spyOn(frame, "clientWidth", "get").mockReturnValue(0);
+      act(() => first.events().onFrame?.(BOARD, frame));
+      act(() =>
+        first
+          .events()
+          .onCanvasView?.(canvasCommentView(true, () => undefined, [BOARD])),
+      );
+      vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
+      const answers: ((place: CanvasElementPlace) => void)[] = [];
+      vi.spyOn(first.host, "elementPlace").mockImplementation(
+        () => new Promise((resolve) => answers.push(resolve)),
+      );
+      await pickIn(first, element("div.a"));
+      expect(answers).toHaveLength(1);
+
+      width.mockReturnValue(640);
+      await act(async () => {
+        answers[0]("not-drawn");
+        await Promise.resolve();
+      });
+
+      render(<>{first.events().renderCommentDraft?.(null)}</>);
+      expect(popover.surface?.locate(openDraft())).not.toBe("not-shown");
     });
 
     // Picked again, one that may be saved already would be saved twice.

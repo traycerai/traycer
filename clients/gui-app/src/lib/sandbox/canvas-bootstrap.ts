@@ -64,13 +64,15 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const isDrawn = (element: Element): boolean => {
     const { width, height } = rectOf(element);
     if (width === 0 && height === 0) return false;
+    // Inherited, so what an element with no box contains goes by its own.
+    if (getComputedStyle(element).visibility !== "visible") return false;
     // What a closed fold holds keeps a rectangle, with nothing drawn there.
     let boxed: Element | null = element;
     while (boxed !== null && !hasOwnBox(boxed)) boxed = boxed.parentElement;
     return (
       boxed === null ||
       !("checkVisibility" in boxed) ||
-      boxed.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      boxed.checkVisibility({ opacityProperty: true })
     );
   };
   const normalize = (value: string): string =>

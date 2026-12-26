@@ -328,6 +328,25 @@ function seenWhole(page: Page): Promise<boolean> {
   });
 }
 
+/** How often board A in `within` has been asked where an element is, from now on. */
+async function countLooks(
+  within: Page | Locator,
+): Promise<() => Promise<number>> {
+  type Counting = typeof window & { looks: number };
+  const root = board(within, "A").locator("html");
+  await root.evaluate(() => {
+    const counting = Object.assign(window, { looks: 0 });
+    window.addEventListener(
+      "message",
+      (event: MessageEvent<{ readonly method?: string }>) => {
+        if (event.data.method === "traycer/canvas/element-box")
+          counting.looks += 1;
+      },
+    );
+  });
+  return () => root.evaluate(() => (window as Counting).looks);
+}
+
 /**
  * Moves board A's name, and the token under it. A box that follows has taken an
  * answer its page gave after this.
@@ -521,7 +540,12 @@ test.describe("the box beside what a comment is on", () => {
 
   // `display: contents` leaves an element no box, and its text stays on show.
   // Not the name, whose text the fixture's pin covers.
-  for (const when of ["from the first press", "once it becomes so"] as const)
+  for (const when of [
+    "from the first press",
+    "once it becomes so",
+    // Visibility is inherited, so what paints it is its own.
+    "visible in a hidden parent",
+  ] as const)
     test(`stays under an element that has no box of its own, ${when}`, async ({
       page,
     }) => {
@@ -530,10 +554,13 @@ test.describe("the box beside what a comment is on", () => {
       const loseBox = (): Promise<void> =>
         board(page, "A")
           .locator(token)
-          .evaluate((element: HTMLElement) => {
+          .evaluate((element: HTMLElement, hidesParent) => {
             element.style.display = "contents";
-          });
-      if (when === "from the first press") await loseBox();
+            if (!hidesParent || element.parentElement === null) return;
+            element.parentElement.style.visibility = "hidden";
+            element.style.visibility = "visible";
+          }, when === "visible in a hidden parent");
+      if (when !== "once it becomes so") await loseBox();
       await commentsToggle(page).click();
       // The text's place: the element itself has none to ask for.
       const text = await board(page, "A")
@@ -633,6 +660,11 @@ test.describe("the box and its pane", () => {
       await scrollBoardA(beside, step * 10);
       await nextFrames(page, 2);
     }
+    // Asked twice more, so the other view has had its answer for where the
+    // scroll ended: it is not asked again before the last answer is in.
+    const looks = await countLooks(beside);
+    await expect.poll(looks).toBeGreaterThanOrEqual(2);
+    await nextFrames(page, 2);
 
     const frames = await stop();
     expect(frames.length).toBeGreaterThan(20);
@@ -942,23 +974,6 @@ test.describe("the box's label", () => {
 });
 
 test.describe("a comment on what can no longer be found", () => {
-  /** How often board A has been asked where an element is, from now on. */
-  async function countLooks(page: Page): Promise<() => Promise<number>> {
-    type Counting = typeof window & { looks: number };
-    const root = board(page, "A").locator("html");
-    await root.evaluate(() => {
-      const counting = Object.assign(window, { looks: 0 });
-      window.addEventListener(
-        "message",
-        (event: MessageEvent<{ readonly method?: string }>) => {
-          if (event.data.method === "traycer/canvas/element-box")
-            counting.looks += 1;
-        },
-      );
-    });
-    return () => root.evaluate(() => (window as Counting).looks);
-  }
-
   /** The box says `says`, and keeps its place, its words and the keyboard. */
   async function expectKept(
     page: Page,
@@ -978,29 +993,30 @@ test.describe("a comment on what can no longer be found", () => {
     await expect.poll(() => offElement(page, selector)).toBeLessThanOrEqual(1);
   }
 
-  for (const [property, value] of [
-    ["visibility", "hidden"],
-    ["opacity", "0"],
-  ] as const)
-    test(`says out of view, with no arrow, of an element that becomes ${property}: ${value}, its box where it was`, async ({
+  for (const undrawn of [
+    { as: "visibility: hidden", style: { visibility: "hidden" } },
+    { as: "opacity: 0", style: { opacity: "0" } },
+    // With no box of its own, in a parent that is on show.
+    {
+      as: "display: contents and visibility: hidden",
+      style: { display: "contents", visibility: "hidden" },
+    },
+  ])
+    test(`says out of view, with no arrow, of an element that becomes ${undrawn.as}, its box where it was`, async ({
       page,
     }) => {
       await commentOnName(page, "");
       const before = await boxOf(commentBox(page));
-      const set = (to: string): Promise<void> =>
-        board(page, "A")
-          .locator(NAME)
-          .evaluate(
-            (element: HTMLElement, style) => {
-              element.style.setProperty(style.property, style.to);
-            },
-            { property, to },
-          );
+      const name = board(page, "A").locator(NAME);
 
-      await set(value);
+      await name.evaluate((element: HTMLElement, style) => {
+        Object.assign(element.style, style);
+      }, undrawn.style);
       await expectKept(page, before, NOT_SHOWN);
 
-      await set("");
+      await name.evaluate((element) => {
+        element.removeAttribute("style");
+      });
       await expectFound(page, NAME);
     });
 

@@ -138,13 +138,14 @@ export function useCommentedInPage({
       stopAsking = measureOnLayout(bridge, async (isWanted) => {
         // A page still loading does not have all of its elements yet.
         if (bridge.status !== "ready") return;
+        const isOutOfSight = (): boolean =>
+          registry.get(boardPath).frame?.clientWidth === 0;
+        const askedOutOfSight = isOutOfSight();
         const place = await bridge.elementPlace(locator);
         if (!isWanted() || place === null) return;
-        // A view out of sight draws nothing, which says nothing of what is on it.
-        if (
-          place === "not-drawn" &&
-          registry.get(boardPath).frame?.clientWidth === 0
-        )
+        // A view out of sight draws nothing, which says nothing of what is on
+        // it: whether it was out of sight at the ask or is at the answer.
+        if (place === "not-drawn" && (askedOutOfSight || isOutOfSight()))
           return;
         say(place);
       });

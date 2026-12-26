@@ -38,11 +38,7 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import {
-  epicEditArtboardV10,
-  type EpicEditArtboardRequest,
-} from "@traycer/protocol/host/epic/artboard-edit";
-import type { CreateCommentThreadRequest } from "@traycer/protocol/host/epic/unary-schemas";
+import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contracts";
 import {
   BOARD_PATH,
@@ -70,6 +66,7 @@ import {
   composerEditorAt,
   typeIntoEditor,
 } from "./comment-submit-test-support";
+import { createPageCloud, newCloudPage } from "./page-cloud-test-support";
 import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 const EPIC_ID = "epic-1";
@@ -516,58 +513,17 @@ async function pick(marker: number, tid: string | null): Promise<void> {
 }
 
 /** The page as Traycer cloud stores it, and how often the app loaded it. */
-const page = { sha256: "", ids: new Set<string>(), writes: 0, loads: 0 };
+const page = { ...newCloudPage(), loads: 0 };
 
 /**
  * Traycer cloud shows the app the page with the new id before it answers the
  * request that wrote it, so the app has loaded the page again by then.
  */
 function cloudThatShowsThePageFirst(afterWrite: () => void) {
-  const saved: (string | null)[] = [];
-  const host = createKeyedLostAnswerHost("pool", (keyed) => ({
-    "epic.listCollaborators": () => ({
-      collaborators: [],
-      collaboratorsAvailable: true,
-    }),
-    "epic.editArtboard": keyed(
-      "epic.editArtboard",
-      ({ locator, servedSha256 }: EpicEditArtboardRequest) => {
-        const answer = (tid: string) => ({
-          ok: true as const,
-          tid,
-          sha256After: page.sha256,
-          splices: [],
-        });
-        const refusal = (reason: string) => ({
-          ok: false as const,
-          reason,
-          detail: "The artboard changed. Select the element again and retry.",
-        });
-        if (locator.kind === "tid")
-          return page.ids.has(locator.tid)
-            ? answer(locator.tid)
-            : refusal("not-found");
-        if (servedSha256 !== page.sha256) return refusal("stale");
-        page.writes += 1;
-        const tid = `written-${String(page.writes)}`;
-        page.ids.add(tid);
-        page.sha256 = String(page.writes).repeat(64);
-        page.loads += 1;
-        afterWrite();
-        return answer(tid);
-      },
-    ),
-    "epic.createCommentThread": keyed(
-      "epic.createCommentThread",
-      ({ anchor }: CreateCommentThreadRequest) => {
-        saved.push(anchor?.kind === "element" ? anchor.elementId : null);
-        return {
-          threadId: `thread-${String(saved.length)}`,
-          commentId: "comment-1",
-        };
-      },
-    ),
-  }));
+  const { host, saved } = createPageCloud(page, () => {
+    page.loads += 1;
+    afterWrite();
+  });
   onTestFinished(() => host.dispose());
   poolClient = host.requester;
   mocks.taskClient = poolClient;
@@ -591,12 +547,7 @@ const SELECT_AGAIN =
 
 describe("a comment on a page that loads again before Traycer cloud answers", () => {
   beforeEach(async () => {
-    Object.assign(page, {
-      sha256: "0".repeat(64),
-      ids: new Set(),
-      writes: 0,
-      loads: 0,
-    });
+    Object.assign(page, newCloudPage(), { loads: 0 });
     onTestFinished(disposeBridges);
     await pick(12, null);
   });
