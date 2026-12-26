@@ -247,21 +247,19 @@ function oneChatOpen(
   if (chatId !== null && assistantChatRole(epicId, chatId) === "own") {
     return "chat";
   }
-  // The installed mobile app draws a computer's browser itself. Anywhere else
-  // the live page is painted under the app's dialogs, so a modal cannot hold it.
-  if (isBrowserSessionTileRef(node) && !isMobileApp()) {
+  if (!byPerson) {
     const floats =
-      byPerson ||
+      isBrowserSessionTileRef(node) &&
+      !isMobileApp() &&
       tilePlacementForCategory(
         useSettingsStore.getState().tilePlacement,
         "browser",
       ) === "pip";
     return floats ? "float" : "nothing";
   }
-  if (!byPerson || node.type === "blank" || node.type === "chat-draft") {
-    return "nothing";
-  }
-  return "modal";
+  return node.type === "blank" || node.type === "chat-draft"
+    ? "nothing"
+    : "modal";
 }
 
 function maybeDedupeStaleMovedChat(
@@ -327,15 +325,7 @@ function openTileThrough(
     mobileSlots: mobileSlotsForOpen(canvas, tabId, options.mobileTarget),
     oneChat,
   });
-  // A float is painted under the app's dialogs, so the modal it was opened
-  // from makes way for it too.
-  if (
-    (oneChat === "chat" || oneChat === "float") &&
-    byPerson &&
-    !closeTileModal(tabId)
-  ) {
-    return null;
-  }
+  if (oneChat === "chat" && byPerson && !closeTileModal(tabId)) return null;
   if (intent.addressAuthority === undefined) markExistingOpenRequested(plan);
   releaseFloatClaimedByCanvas(intent, epicId);
   const target = execute({

@@ -116,6 +116,7 @@ import type {
   SandboxPatchRequest,
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
+import type { BrowserViewBridge } from "../../platform/browser-view";
 import type { Disposable } from "../../platform/uri-callback";
 import type { NotificationFeedOccurrence } from "../../notifications/feed-delivery";
 import type {
@@ -283,7 +284,7 @@ function sameFlags(a: readonly string[], b: readonly string[]): boolean {
  * fire, matching the production invariant.
  */
 export class MockRunnerHost implements IRunnerHost {
-  readonly browserView = null;
+  readonly browserView: BrowserViewBridge | null = null;
   readonly sandboxArtifacts = null;
   readonly hostPageView = null;
   readonly signInUrl: string;

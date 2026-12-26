@@ -21,6 +21,7 @@ import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { PersistentBrowserGuestHost } from "@/components/epic-canvas/browser-guest/persistent-browser-guest-host";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
@@ -48,6 +49,7 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   createLaneSessionDriver,
@@ -64,6 +66,12 @@ import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import { createFixtureMessengerFactory } from "./chat-tree-fixture-session";
 import { bubbleReply } from "./courier-bubble-reply";
+import {
+  BRIDGE_SESSION_ID,
+  BRIDGE_TAB_ID,
+  BRIDGE_TAB_URL,
+  OneTabBrowserBridge,
+} from "./one-tab-browser-bridge";
 import { createPageQueryClient } from "./page-query-client";
 import "@/lib/theme-applier";
 
@@ -76,11 +84,16 @@ import "@/lib/theme-applier";
  * `?follow=plan` starts on the task's address naming the plan, as a followed
  * link does, `?savedSplit=1` restores a saved layout with a second tile beside the chat,
  * `?phone=1` is the installed phone app with its header, `?theme=dark` draws it
- * dark.
+ * dark. `?browser=primary` is the desktop app with a page open in the task's
+ * browser: Tracy's last reply links to it and the worker's chat has a row for
+ * it. `?browser=isolated` has it in a private browser, and `?task=ordinary`
+ * shows it in a pane beside the chat of a task that is not Tracy's.
  */
 const PARAMS = new URLSearchParams(window.location.search);
 const PHONE = PARAMS.get("phone") === "1";
 const SAVED_SPLIT = PARAMS.get("savedSplit") === "1";
+const ORDINARY = PARAMS.get("task") === "ordinary";
+const BROWSER = PARAMS.get("browser");
 // The installed app's stylesheet has no desktop breakpoints.
 await (PHONE
   ? import("../../../../mobile/src/web/index.native.css")
@@ -91,7 +104,7 @@ if (PARAMS.get("theme") === "dark") {
 
 const USER_ID = "assistant-screen-owner";
 const HOST_ID = "assistant-screen-host";
-const EPIC_ID = assistantTaskIdFor(USER_ID);
+const EPIC_ID = ORDINARY ? "ordinary-task" : assistantTaskIdFor(USER_ID);
 const TAB_ID = "assistant-screen-tab";
 const BOT_ID = "tracy-bot";
 const WORKER_ID = "release-worker";
@@ -258,7 +271,15 @@ function tile(
   return { id, instanceId: `${id}-instance`, type, name, hostId: HOST_ID };
 }
 const BOT_TILE = tile(BOT_ID, "chat", "Tracy");
-const SIDE_TILE = tile(ARTIFACT_ID, "spec", "Release plan");
+const BROWSER_TILE = makeBrowserSessionTileRef({
+  hostId: HOST_ID,
+  sessionId: BRIDGE_SESSION_ID,
+  tabId: BRIDGE_TAB_ID,
+});
+const SIDE_TILE = ORDINARY
+  ? BROWSER_TILE
+  : tile(ARTIFACT_ID, "spec", "Release plan");
+const SPLIT = SAVED_SPLIT || ORDINARY;
 function pane(id: string, ref: EpicCanvasTileRef) {
   return {
     kind: "pane" as const,
@@ -281,7 +302,7 @@ useEpicCanvasStore.setState({
   activeTabId: TAB_ID,
   canvasByTabId: {
     [TAB_ID]: {
-      root: SAVED_SPLIT
+      root: SPLIT
         ? {
             kind: "group",
             id: "assistant-split",
@@ -294,7 +315,7 @@ useEpicCanvasStore.setState({
         : pane("assistant-main", BOT_TILE),
       activePaneId: "assistant-main",
       tilesByInstanceId: Object.fromEntries(
-        (SAVED_SPLIT ? [BOT_TILE, SIDE_TILE] : [BOT_TILE]).map((ref) => [
+        (SPLIT ? [BOT_TILE, SIDE_TILE] : [BOT_TILE]).map((ref) => [
           ref.instanceId,
           ref,
         ]),
@@ -362,6 +383,28 @@ function agentText(
   });
 }
 
+/** The row a chat shows for a browser its turn opened. */
+function browserRow(timestamp: number): Chat["messages"][number] {
+  return messageSchema.parse({
+    ...agentText("browser-row", "", timestamp),
+    blocks: [
+      {
+        type: "text",
+        blockId: "browser-row-text",
+        status: "completed",
+        timestamp,
+        text: "Opened a browser.",
+        browserSession: {
+          hostId: HOST_ID,
+          sessionId: BRIDGE_SESSION_ID,
+          tabId: BRIDGE_TAB_ID,
+          profile: "primary",
+        },
+      },
+    ],
+  });
+}
+
 function botMessages(): Chat["messages"] {
   const messages: Chat["messages"] = [];
   const exchange = (key: string, ask: string, reply: string, turn: number) => {
@@ -388,6 +431,14 @@ function botMessages(): Chat["messages"] {
       turn,
     );
   }
+  if (BROWSER !== null) {
+    exchange(
+      "browser",
+      "Where is the guide?",
+      `Here is the [rollout guide](${BRIDGE_TAB_URL}). The [old guide](https://old.example.test/) is gone.`,
+      17,
+    );
+  }
   return messages;
 }
 
@@ -399,6 +450,7 @@ function workerMessages(): Chat["messages"] {
       `The queue is drained and the index is built. I wrote the steps into the [rollback section of the plan](${ARTIFACT_PATH}).`,
       STARTED_AT + 1_000,
     ),
+    ...(BROWSER === null ? [] : [browserRow(STARTED_AT + 2_000)]),
   ];
 }
 
@@ -554,7 +606,14 @@ queryClient.setQueryData(
   },
 );
 
-const runnerHost = new MockRunnerHost({
+class FixtureRunnerHost extends MockRunnerHost {
+  override readonly browserView =
+    BROWSER === "primary" || BROWSER === "isolated"
+      ? new OneTabBrowserBridge(HOST_ID, BROWSER)
+      : null;
+}
+
+const runnerHost = new FixtureRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: {
@@ -618,6 +677,7 @@ export function Page(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
+      <PersistentBrowserGuestHost />
       <ThemeProvider>
         <DiffWorkerPoolProvider>
           <RequestContext>

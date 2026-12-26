@@ -325,7 +325,7 @@ function canPlacePendingTile(
   target: TileOpenTarget,
   modifiers: TileOpenModifiers,
 ): boolean {
-  if (opensAsPip(modifiers) || floatsOverOneChat(target)) return false;
+  if (opensAsPip(modifiers) || opensOverOneChat(target)) return false;
   if (modifiers.middle) {
     if (!("tabId" in target)) return false;
     const canvas = useEpicCanvasStore.getState().canvasByTabId[target.tabId];
@@ -334,8 +334,8 @@ function canPlacePendingTile(
   return true;
 }
 
-/** The assistant's screen has no tab to wait in: the page floats once open. */
-function floatsOverOneChat(target: TileOpenTarget): boolean {
+/** The assistant's screen has no tab to wait in: its modal opens with the page. */
+function opensOverOneChat(target: TileOpenTarget): boolean {
   return "tabId" in target
     ? isAssistantTab(target.tabId)
     : target.epicId === readAssistantTaskId();

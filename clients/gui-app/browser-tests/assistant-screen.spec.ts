@@ -54,13 +54,13 @@ function scrollTop(screen: Screen): Promise<number> {
   return screen.scroller.evaluate((node) => node.scrollTop);
 }
 
-/** Whether what is painted on top at points all over the modal is the modal. */
-function modalOnTop(screen: Screen): Promise<boolean> {
-  return screen.modal.evaluate((modal) => {
-    const box = modal.getBoundingClientRect();
+/** Whether what is painted on top at points all over `target` is part of it. */
+function onTopAllOver(target: Locator): Promise<boolean> {
+  return target.evaluate((node) => {
+    const box = node.getBoundingClientRect();
     return [0.1, 0.5, 0.9].every((x) =>
       [0.1, 0.5, 0.9].every((y) =>
-        modal.contains(
+        node.contains(
           document.elementFromPoint(
             box.left + box.width * x,
             box.top + box.height * y,
@@ -96,7 +96,7 @@ test("an artifact opens over the hosted chat, which keeps its place and draft", 
   await expect(
     screen.modal.getByText("Release plan for Tuesday"),
   ).toBeVisible();
-  await expect.poll(() => modalOnTop(screen)).toBe(true);
+  await expect.poll(() => onTopAllOver(screen.modal)).toBe(true);
 
   await screen.modal.getByRole("button", { name: "Close" }).click();
   await expect(screen.modal).toBeHidden();
@@ -277,9 +277,173 @@ test.describe("on a phone", () => {
     await expect
       .poll(() => screen.modal.boundingBox())
       .toEqual({ x: 0, y: 0, width: 390, height: 844 });
-    await expect.poll(() => modalOnTop(screen)).toBe(true);
+    await expect.poll(() => onTopAllOver(screen.modal)).toBe(true);
     await screen.modal.getByRole("button", { name: "Close" }).click();
     await expect(screen.modal).toBeHidden();
     await expect(screen.chat).toBeVisible();
   });
+});
+
+/** Whether the live page, or a layer of it, is painted all over its own box. */
+function pageOnTop(page: Page): Promise<boolean> {
+  return page.locator("webview").evaluate((view) => {
+    const box = view.getBoundingClientRect();
+    return [0.1, 0.5, 0.9].every((x) =>
+      [0.1, 0.5, 0.9].every((y) => {
+        const hit = document.elementFromPoint(
+          box.left + box.width * x,
+          box.top + box.height * y,
+        );
+        return (
+          hit !== null &&
+          hit.contains(view) &&
+          hit.closest('[data-testid="persistent-browser-guest-host"]') !== null
+        );
+      }),
+    );
+  });
+}
+
+async function boxOf(
+  target: Locator,
+): Promise<{ x: number; y: number; width: number; height: number }> {
+  const box = await target.boundingBox();
+  if (box === null) throw new Error("no box");
+  return box;
+}
+
+/** Opens the loaded tab from the link in the bot's last reply. */
+async function openPage(page: Page, profile: string): Promise<Screen> {
+  const screen = await openScreen(page, `?browser=${profile}`);
+  await screen.chat.getByRole("button", { name: "rollout guide" }).click();
+  await expect(screen.modal).toBeVisible();
+  await expect.poll(() => pageOnTop(page)).toBe(true);
+  return screen;
+}
+
+test("a link's page shows in the modal, and input to it stays there", async ({
+  page,
+}) => {
+  const screen = await openPage(page, "primary");
+  const view = page.locator("webview");
+  const frame = await boxOf(screen.modal.locator("[data-group-id]"));
+  const box = await boxOf(view);
+  expect(box.x).toBeGreaterThanOrEqual(frame.x);
+  expect(box.y).toBeGreaterThanOrEqual(frame.y);
+  expect(box.x + box.width).toBeLessThanOrEqual(frame.x + frame.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(frame.y + frame.height);
+
+  const before = await scrollTop(screen);
+  const heard = await screen.chat.evaluateHandle((node) => {
+    const events: string[] = [];
+    for (const type of ["pointerdown", "click", "focusin", "keydown", "wheel"])
+      node.addEventListener(type, () => events.push(type), true);
+    return events;
+  });
+  // Chrome gives the empty element no focus of its own, as Electron does.
+  await view.evaluate((node) => {
+    node.tabIndex = 0;
+  });
+  const { x, y } = await centreOf(view);
+  await page.mouse.click(x, y);
+  await page.keyboard.type("status");
+  await page.mouse.wheel(0, -600);
+  // The wheel is delivered by the next frame.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(resolve)),
+  );
+  await expect(screen.modal).toBeVisible();
+  await expect(view).toBeFocused();
+  expect(await heard.jsonValue()).toEqual([]);
+  expect(await scrollTop(screen)).toBe(before);
+
+  const close = screen.modal.getByRole("button", { name: "Close" });
+  await screen.modal.getByRole("textbox", { name: "Browser address" }).click();
+  await expect(async () => {
+    await page.keyboard.press("Shift+Tab");
+    await expect(close).toBeFocused({ timeout: 100 });
+  }).toPass({ timeout: 5_000 });
+  await page.keyboard.press("Enter");
+  await expect(screen.modal).toBeHidden();
+});
+
+test("the browser bar's popover draws over the page, and a press in the page closes only it", async ({
+  page,
+}) => {
+  const screen = await openPage(page, "isolated");
+  await screen.modal.getByRole("button", { name: /^Saved logins/ }).click();
+  const popover = page.locator('[data-slot="popover-content"]');
+  await expect(popover).toBeVisible();
+  const view = await boxOf(page.locator("webview"));
+  await expect
+    .poll(async () => {
+      const box = await boxOf(popover);
+      return popover.evaluate(
+        (node, points) =>
+          points.every(({ x, y }) =>
+            node.contains(document.elementFromPoint(x, y)),
+          ),
+        [0.5, 0.85].map((at) => ({
+          x: box.x + box.width / 2,
+          y: box.y + box.height * at,
+        })),
+      );
+    })
+    .toBe(true);
+  const over = await boxOf(popover);
+  expect(over.y + over.height * 0.5).toBeGreaterThan(view.y);
+
+  await page.mouse.click(view.x + view.width / 2, view.y + view.height - 20);
+  await expect(popover).toBeHidden();
+  await expect(screen.modal).toBeVisible();
+});
+
+test("a link to a page that cannot open says so and shows no modal", async ({
+  page,
+}) => {
+  const screen = await openScreen(page, "?browser=primary");
+  await screen.chat.getByRole("button", { name: "old guide" }).click();
+  await expect(page.getByText("This page can't be opened.")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("a worker's browser row shows the page, and Back takes it off screen", async ({
+  page,
+}) => {
+  const screen = await openScreen(page, "?browser=primary");
+  await page.getByTestId("courier-workers-chip").click();
+  await screen.chat.getByRole("button", { name: "Release checks" }).click();
+  const reply = screen.modal.getByText(/The queue is drained/);
+  await screen.modal.getByRole("button", { name: "Open browser" }).click();
+  await expect.poll(() => pageOnTop(page)).toBe(true);
+  await expect(reply).toBeHidden();
+
+  await screen.modal.getByRole("button", { name: "Back" }).click();
+  await expect(reply).toBeVisible();
+  await expect
+    .poll(async () => {
+      const box = await boxOf(page.locator("webview"));
+      return box.x + box.width;
+    })
+    .toBeLessThanOrEqual(0);
+});
+
+test("in an ordinary task a dialog draws over the page in its pane", async ({
+  page,
+}) => {
+  await openScreen(page, "?browser=primary&task=ordinary");
+  await expect.poll(() => pageOnTop(page)).toBe(true);
+  const actions = page.getByRole("button", {
+    name: "Artifact actions for Release plan",
+  });
+  await actions.click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  const dialog = page.getByRole("alertdialog").or(page.getByRole("dialog"));
+  await expect.poll(() => onTopAllOver(dialog)).toBe(true);
+  const over = await boxOf(dialog);
+  const view = await boxOf(page.locator("webview"));
+  expect(over.x + over.width).toBeGreaterThan(view.x);
+  expect(over.x).toBeLessThan(view.x + view.width);
+  expect(over.y + over.height).toBeGreaterThan(view.y);
+  expect(over.y).toBeLessThan(view.y + view.height);
 });

@@ -1,13 +1,24 @@
-import { useLayoutEffect, useState, type RefObject } from "react";
+import {
+  use,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browser-view";
+import { InTileModalContext } from "@/components/epic-canvas/assistant/in-tile-modal-context";
 import type { HostedTileViewTabKind } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
+import { useDialogBranch } from "@/components/ui/dialog";
 import {
   browserGuestCssAnchorName,
   browserGuestCssClipAnchorName,
   browserGuestCssClipSizeAnchorName,
+  browserGuestLayer,
   clearBrowserGuestTilePlacement,
   markBrowserGuestTile,
   setBrowserGuestTilePlacement,
+  showBrowserGuestInModal,
+  subscribeBrowserGuestOverlays,
   unmarkBrowserGuestTile,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import {
@@ -54,6 +65,26 @@ export function usePublishBrowserGuestTile(input: {
   const scale = viewport?.scale ?? null;
   const autoFit = viewport?.autoFit ?? true;
   const requestId = viewport?.requestId ?? null;
+
+  const inModal = use(InTileModalContext);
+  useLayoutEffect(
+    () =>
+      inModal ? showBrowserGuestInModal(registrationId, viewTabId) : undefined,
+    [inModal, registrationId, viewTabId],
+  );
+  // The page is outside the modal's dialog, which would take the focus back
+  // from it and keep a scroll from it.
+  const modalLayer = useSyncExternalStore(subscribeBrowserGuestOverlays, () =>
+    inModal ? browserGuestLayer(registrationId) : null,
+  );
+  useDialogBranch(modalLayer);
+  // The dialog hides all that is outside it from a screen reader, too.
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    if (surface === null || modalLayer === null) return;
+    surface.setAttribute("aria-owns", modalLayer.id);
+    return () => surface.removeAttribute("aria-owns");
+  }, [surfaceRef, modalLayer]);
 
   useLayoutEffect(() => {
     const stage = stageRef?.current;

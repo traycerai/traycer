@@ -31,6 +31,7 @@ import type {
   BrowserViewGuestReleaseRequested,
   BrowserViewGuestViewportRequested,
   BrowserViewGuestViewportResult,
+  BrowserViewNativeTabStatusChange,
   BrowserViewReservedChord,
   BrowserViewSnapshotInvalidatedChange,
   BrowserViewTileCommandEvent,
@@ -390,7 +391,9 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     return { dispose: () => undefined };
   }
 
-  onNativeTabStatusChange() {
+  onNativeTabStatusChange(
+    _handler: (change: BrowserViewNativeTabStatusChange) => void,
+  ): { dispose: () => void } {
     return { dispose: () => undefined };
   }
 

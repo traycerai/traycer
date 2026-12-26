@@ -188,7 +188,21 @@ export function browserGuestOverlay(
   return guests.get(registrationId)?.overlay ?? null;
 }
 
-/** Called when a guest's overlay comes or goes. */
+/** All that is drawn for a guest: its page, and what the app draws over it. */
+export function browserGuestLayer(registrationId: string): HTMLElement | null {
+  return guests.get(registrationId)?.sheetClipper ?? null;
+}
+
+/**
+ * Where a dialog that shows a page goes. An element is placed only against
+ * anchors that come before it in the document, so the tile inside the dialog
+ * has to come before the pages. Null where no pages are hosted.
+ */
+export function browserGuestDialogContainer(): HTMLElement | null {
+  return running?.dialogContainer ?? null;
+}
+
+/** Called when a guest's layers come or go. */
 export function subscribeBrowserGuestOverlays(
   listener: () => void,
 ): () => void {
@@ -210,6 +224,10 @@ export function isBrowserGuestFocused(registrationId: string): boolean {
 
 export function browserGuestCssSheetAnchorName(viewTabId: string): string {
   return `--traycer-sheet-${viewTabId}`;
+}
+
+export function browserGuestCssModalAnchorName(viewTabId: string): string {
+  return `--traycer-tile-modal-${viewTabId}`;
 }
 
 export function browserGuestCssAnchorName(registrationId: string): string {
@@ -330,6 +348,7 @@ interface GuestRecord {
 
 interface RunningHost {
   readonly hostElement: HTMLElement;
+  readonly dialogContainer: HTMLElement;
   readonly bridge: BrowserViewBridge;
 }
 
@@ -377,6 +396,8 @@ export function setBrowserGuestAgentInputHeld(
   if (guest !== undefined) syncInputHeld(guest);
 }
 const placements = new Map<string, PlacementRecord>();
+/** The view tab whose modal shows each guest that is in one. */
+const modalGuests = new Map<string, string>();
 const viewportListeners = new Set<() => void>();
 const overlayListeners = new Set<() => void>();
 interface HandOff {
@@ -503,8 +524,9 @@ export function startPersistentBrowserGuestHost(
   nextOnActivate: BrowserGuestActivate,
 ): () => void {
   onActivate = nextOnActivate;
+  const dialogContainer = document.createElement("div");
   const hostElement = createHostElement();
-  document.body.appendChild(hostElement);
+  document.body.append(dialogContainer, hostElement);
   const mountSub = bridge.onGuestMountRequested(handleMount);
   const releaseSub = bridge.onGuestReleaseRequested(handleRelease);
   const drawHoldSub = bridge.onGuestDrawHoldRequested((request) => {
@@ -559,7 +581,7 @@ export function startPersistentBrowserGuestHost(
   window.addEventListener("focus", reportCatchersFocus);
   // Focus moving into, or from, what the app draws over a page.
   document.addEventListener("focusin", reportCatchersFocus, true);
-  const host: RunningHost = { hostElement, bridge };
+  const host: RunningHost = { hostElement, dialogContainer, bridge };
   running = host;
   return () => {
     if (running !== host) return;
@@ -582,6 +604,7 @@ export function startPersistentBrowserGuestHost(
       removeGuest(registrationId);
     }
     hostElement.remove();
+    dialogContainer.remove();
     // Live tile publishers still own `placements`; do not clear them here.
   };
 }
@@ -597,6 +620,27 @@ export function setBrowserGuestTilePlacement(
     placement: applied,
   });
   drawPlacement(applied);
+}
+
+/**
+ * Draws a guest over its tab's tile modal, inside the modal's frame, until the
+ * returned function is called. Any other page is drawn under every dialog.
+ */
+export function showBrowserGuestInModal(
+  registrationId: string,
+  viewTabId: string,
+): () => void {
+  modalGuests.set(registrationId, viewTabId);
+  redrawPlacement(registrationId);
+  return () => {
+    modalGuests.delete(registrationId);
+    redrawPlacement(registrationId);
+  };
+}
+
+function redrawPlacement(registrationId: string): void {
+  const record = placements.get(registrationId);
+  if (record !== undefined) drawPlacement(record.placement);
 }
 
 function drawPlacement(placement: BrowserGuestTilePlacement): void {
@@ -705,6 +749,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     reportCatcherFocus(guest);
   });
   const sheetClipper = document.createElement("div");
+  sheetClipper.id = `browser-guest-${request.registrationId}`;
   sheetClipper.appendChild(clipper);
   running.hostElement.appendChild(sheetClipper);
   const guest: GuestRecord = {
@@ -1145,10 +1190,9 @@ function handleGuestFocus(guest: GuestRecord, event: Event): void {
 function createHostElement(): HTMLElement {
   const element = document.createElement("div");
   element.setAttribute("data-testid", PERSISTENT_BROWSER_GUEST_HOST_TEST_ID);
-  element.style.position = "fixed";
-  element.style.inset = "0px";
+  // No box: it would hold every page at one height, and a modal's is higher.
+  element.style.display = "contents";
   element.style.pointerEvents = "none";
-  element.style.zIndex = "0";
   return element;
 }
 
@@ -1190,6 +1234,35 @@ function createGuestClipper(registrationId: string): HTMLElement {
   return clipper;
 }
 
+/** The dialogs' own: a page comes after its modal, and before a later dialog. */
+const MODAL_Z_INDEX = 50;
+
+/** The modal's frame, with its rounded corners. */
+const MODAL_CLIP_CLASS =
+  "[clip-path:inset(0)] md:[clip-path:inset(0_round_0_0_var(--radius-xl)_var(--radius-xl))]";
+
+/** Over what shows the guest: its tab's sheet, or the frame of a tab's modal. */
+function placeGuestLayer(guest: GuestRecord, viewTabId: string): void {
+  const modalTabId = modalGuests.get(guest.registrationId);
+  const anchorName =
+    modalTabId === undefined
+      ? browserGuestCssSheetAnchorName(viewTabId)
+      : browserGuestCssModalAnchorName(modalTabId);
+  const layer = guest.sheetClipper;
+  layer.dataset.browserGuestSheet = viewTabId;
+  layer.className = modalTabId === undefined ? "" : MODAL_CLIP_CLASS;
+  layer.style.cssText = [
+    "position: fixed",
+    `position-anchor: ${anchorName}`,
+    `top: anchor(${anchorName} top, 0px)`,
+    `left: anchor(${anchorName} left, 0px)`,
+    `width: anchor-size(${anchorName} width, 100%)`,
+    `height: anchor-size(${anchorName} height, 100%)`,
+    `z-index: ${modalTabId === undefined ? 0 : MODAL_Z_INDEX}`,
+    "pointer-events: none",
+  ].join(";");
+}
+
 function applyGuestPresentation(
   guest: GuestRecord,
   placement: BrowserGuestTilePlacement | null,
@@ -1198,17 +1271,7 @@ function applyGuestPresentation(
   // The sheet and stage clips intersect. Both follow CSS anchors, including
   // moves without a resize, while the fixed guest keeps its containing block.
   if (nextPresented) {
-    const anchorName = browserGuestCssSheetAnchorName(placement.viewTabId);
-    guest.sheetClipper.dataset.browserGuestSheet = placement.viewTabId;
-    guest.sheetClipper.style.cssText = [
-      "position: fixed",
-      `position-anchor: ${anchorName}`,
-      `top: anchor(${anchorName} top, 0px)`,
-      `left: anchor(${anchorName} left, 0px)`,
-      `width: anchor-size(${anchorName} width, 100%)`,
-      `height: anchor-size(${anchorName} height, 100%)`,
-      "pointer-events: none",
-    ].join(";");
+    placeGuestLayer(guest, placement.viewTabId);
   } else {
     delete guest.sheetClipper.dataset.browserGuestSheet;
   }

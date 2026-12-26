@@ -158,8 +158,8 @@ export interface MobileTileOpenSlots {
 /**
  * An open on a screen that is one chat (the assistant's), decided for it.
  * `chat` is an open of that chat itself, `modal` one a person made of anything
- * else, `float` one of a browser tab, shown in the floating preview because a
- * modal cannot hold a live page, and `nothing` an open nobody asked for or that
+ * else, `float` a browser tab nobody asked for where the setting shows those in
+ * the floating preview, and `nothing` any other open nobody asked for or that
  * the screen has no place for.
  */
 export type OneChatOpen = "chat" | "modal" | "float" | "nothing";

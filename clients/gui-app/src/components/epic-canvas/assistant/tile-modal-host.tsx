@@ -1,5 +1,6 @@
 import { use, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, XIcon } from "lucide-react";
+import { InTileModalContext } from "@/components/epic-canvas/assistant/in-tile-modal-context";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
 import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
@@ -26,6 +27,11 @@ import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
 import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import {
+  browserGuestCssModalAnchorName,
+  browserGuestDialogContainer,
+  browserGuestTileOf,
+} from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { backInTileModal, closeTileModal } from "@/lib/canvas/close-tile-modal";
 import { TILE_MODAL_PROPS } from "@/lib/canvas/tile-modal-dom";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
@@ -63,10 +69,12 @@ function TileModal(
   const { epicId, tabId, view } = props;
   const onPhone = useIsMobileViewport();
   // The scroll lock lets a wheel through only inside the dialog, and what a
-  // tile floats has to paint over it, so both portal into it.
+  // tile floats has to paint over it, so both portal into it. A browser's page
+  // is painted over the dialog, so what its bar opens goes after the page.
   const [content, setContent] = useState<HTMLElement | null>(null);
   const [floats, setFloats] = useState<HTMLElement | null>(null);
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
+  const [portalContainer] = useState(browserGuestDialogContainer);
   const frame = useRef<HTMLDivElement | null>(null);
   useLeaderScopeAbsorber(true, LEADER_SCOPE_TILE_MODAL);
   return (
@@ -79,6 +87,7 @@ function TileModal(
       <DialogContent
         ref={setContent}
         appearance="screen"
+        portalContainer={portalContainer}
         showCloseButton={false}
         aria-describedby={undefined}
         data-testid="tile-modal"
@@ -93,12 +102,17 @@ function TileModal(
           }
         }}
         onInteractOutside={(event) => {
-          if (isHostSwitcherListInteraction(event.target)) {
+          if (
+            isHostSwitcherListInteraction(event.target) ||
+            isPageOf(content, event.target)
+          ) {
             event.preventDefault();
           }
         }}
       >
-        <DialogOverlayBoundaryContext value={content}>
+        <DialogOverlayBoundaryContext
+          value={view.tile.type === "browser-session" ? null : content}
+        >
           <PanePortalContainerContext value={floats}>
             <div className="task-ground-scope canvas-token-scope flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-canvas text-canvas-foreground max-md:rounded-none">
               <div
@@ -156,6 +170,7 @@ function TileModal(
                 data-group-id={view.paneId}
                 data-active="true"
                 tabIndex={-1}
+                style={{ anchorName: browserGuestCssModalAnchorName(tabId) }}
                 className="flex min-h-0 flex-1 flex-col outline-none"
               >
                 {onPhone ? (
@@ -185,6 +200,15 @@ function TileModal(
   );
 }
 
+/** Whether `target` is the live page of a browser tile shown in `content`. */
+function isPageOf(
+  content: HTMLElement | null,
+  target: EventTarget | null,
+): boolean {
+  if (content === null || !(target instanceof Element)) return false;
+  return content.contains(browserGuestTileOf(target));
+}
+
 interface ModalTileProps {
   readonly epicId: string;
   readonly tabId: string;
@@ -206,17 +230,19 @@ function ModalTile(props: ModalTileProps): ReactNode {
       inert={readOnly ? !holdsItselfReadOnly(tile.type) : undefined}
       {...(tile.type === "terminal" ? KEYBOARD_FOCUS_OWNER_PROPS : null)}
     >
-      <TabBodySelectedContext value>
-        <ActiveTabBody
-          activeTab={tile}
-          epicId={epicId}
-          groupId={view.paneId}
-          tabId={tabId}
-          selected
-          globallyActive
-          hosted={false}
-        />
-      </TabBodySelectedContext>
+      <InTileModalContext value>
+        <TabBodySelectedContext value>
+          <ActiveTabBody
+            activeTab={tile}
+            epicId={epicId}
+            groupId={view.paneId}
+            tabId={tabId}
+            selected
+            globallyActive
+            hosted={false}
+          />
+        </TabBodySelectedContext>
+      </InTileModalContext>
     </div>
   );
 }

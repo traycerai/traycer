@@ -1,7 +1,7 @@
 import type { BrowserLinkSelection } from "@/lib/browser-view/tiles/window-focus-restore";
 import { useConsumeBrowserAttention } from "@/hooks/notifications/use-browser-attention";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
-import { useCallback, useMemo } from "react";
+import { use, useCallback, useMemo } from "react";
 import { toast } from "sonner";
 import {
   BrowserTabTile,
@@ -14,8 +14,10 @@ import type {
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useCloseCanvasTileWithNestedFocus } from "./use-close-canvas-tile-with-nested-focus";
 import { useMaybeBrowserSessionsContext } from "./browser-sessions-context";
+import { InTileModalContext } from "@/components/epic-canvas/assistant/in-tile-modal-context";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { closeTileModal } from "@/lib/canvas/close-tile-modal";
 import type { TileOpenTarget } from "@/lib/canvas/tile-open/intent";
 import { convertBrowserTabToPip } from "@/lib/browser-view/pip/pip-store";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
@@ -230,6 +232,7 @@ function ResolvedBrowserSessionTile(
     ],
   );
 
+  const inModal = use(InTileModalContext);
   const onConvertToPip = useCallback(() => {
     convertBrowserTabToPip({
       epicId: props.epicId,
@@ -237,15 +240,21 @@ function ResolvedBrowserSessionTile(
       sessionId: props.node.sessionId,
       tabId: props.node.tabId,
       origin: "manual",
-      onReady: () => closeCanvasTile("user"),
+      onReady: () => {
+        // The float is painted under the app's dialogs.
+        if (inModal) closeTileModal(props.viewTabId);
+        else closeCanvasTile("user");
+      },
       onError: (message) => toast.error(message),
     });
   }, [
     closeCanvasTile,
+    inModal,
     props.epicId,
     props.node.hostId,
     props.node.sessionId,
     props.node.tabId,
+    props.viewTabId,
   ]);
 
   return (

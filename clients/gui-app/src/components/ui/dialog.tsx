@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { FocusScope } from "radix-ui/internal";
 
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
 import { isImeComposingKeydown } from "@/lib/ime-composing-keydown";
@@ -488,6 +489,7 @@ function DialogContent({
   onFocusReturnComplete,
   returnFocusTo,
   onEscapeKeyDown,
+  portalContainer,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   onFocusReturnComplete?: () => void;
@@ -523,6 +525,8 @@ function DialogContent({
    * padding, and has Escape before the dialog does.
    */
   appearance?: "default" | "touch-menu" | "screen";
+  /** Where the dialog goes in the document; its end when left out. */
+  portalContainer?: HTMLElement | null;
 }) {
   // Dialog roots retain their logical open state so operation/staging state
   // survives split focus changes. A modal dialog kept mounted in the background
@@ -557,7 +561,7 @@ function DialogContent({
   // One wrapper each: Radix waits for the exit animation of every child of the
   // portal by itself, and one wrapper around both would hide the two from it.
   return (
-    <DialogPortal>
+    <DialogPortal container={portalContainer}>
       <PaneFocusedContent>
         <DialogOverlay backdrop={touchMenu ? "scrim" : "blur"} />
       </PaneFocusedContent>
@@ -744,6 +748,14 @@ function DialogDescription({
   );
 }
 
+/**
+ * Counts an element drawn outside the dialog around this place as part of it:
+ * the dialog leaves the focus and a scroll there alone.
+ */
+function useDialogBranch(element: HTMLElement | null): void {
+  FocusScope.useFocusScopeBranch(element);
+}
+
 export {
   Dialog,
   DialogClose,
@@ -755,4 +767,5 @@ export {
   DialogPortal,
   DialogTitle,
   DialogTrigger,
+  useDialogBranch,
 };
