@@ -39,7 +39,10 @@ import {
 } from "@/lib/tab-navigation";
 import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path";
 import type { MarkdownFileLink } from "@/markdown/links/markdown-link-context";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { setWorkspaceFileRevealTarget } from "@/stores/epics/canvas/workspace-file-reveal-store";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type {
@@ -152,6 +155,11 @@ export interface ChatLinkLifecycle {
   /** Whether `token` is still the latest click (not yet superseded). */
   readonly isCurrent: (token: number) => boolean;
   readonly isWorkspaceBindingCurrent?: () => boolean;
+  /**
+   * Whether the paged session and authority the click was made on still serve
+   * the task. Once they do not, the click opens no artifact of this task.
+   */
+  readonly isOriginCurrent?: () => boolean;
   /** Reports an async artifact resolve/fallback that produced no open. */
   readonly onAsyncFailure: () => void;
   /** The task has yet to confirm a source of artifact records. */
@@ -179,8 +187,12 @@ function indexSourceForLinkEpic(
  * Whether the session has ended, or its task is gone or no longer this
  * person's. Its last artifact list may still be drawn, and opens nothing.
  */
-export function linkSessionEnded(handle: OpenEpicStoreHandle): boolean {
-  const state = handle.store.getState();
+export function linkSessionEnded(
+  state: Pick<
+    OpenEpicState,
+    "writeSessionEnded" | "accessLost" | "epicDeleted"
+  >,
+): boolean {
   return (
     state.writeSessionEnded || state.accessLost || state.epicDeleted !== null
   );
@@ -194,7 +206,7 @@ export function artifactLinkAwaitingRecords(
   return (
     targetEpicId !== null &&
     targetEpicId === handle.epicId &&
-    !linkSessionEnded(handle) &&
+    !linkSessionEnded(handle.store.getState()) &&
     !projectionDisplaysArtifactRecords(handle.store.getState()) &&
     getEpicSessionController().readArtifactIndexSession(targetEpicId) === null
   );
@@ -220,6 +232,36 @@ export function withIndexedLinkAuthority(
         getEpicSessionController().readArtifactIndexSession(session.epicId) ===
           session &&
         epicIndexConfirmationOf(session) === confirmation
+      );
+    },
+  };
+}
+
+/**
+ * Holds a click on a paged task to the session and authority it was made on,
+ * for the routes that have no index source to hold it. A session can load
+ * another authority in place, and keeps the last one's mode until it has. A
+ * click on a whole list follows the session that replaces its own.
+ */
+function withOriginatingAuthority(
+  lifecycle: ChatLinkLifecycle,
+  handle: OpenEpicStoreHandle,
+): ChatLinkLifecycle {
+  const lastMode = (): OpenEpicState["artifactRecordMode"] => {
+    const state = handle.store.getState();
+    return state.artifactRecordMode ?? state.artifactRecordDisplayMode;
+  };
+  const origin = lastMode();
+  if (origin?.pair !== "state2Index1") return lifecycle;
+  return {
+    ...lifecycle,
+    isOriginCurrent: () => {
+      const mode = lastMode();
+      return (
+        getOpenEpicRegistry().peek(handle.epicId) === handle &&
+        !linkSessionEnded(handle.store.getState()) &&
+        mode?.authorityEpoch === origin.authorityEpoch &&
+        mode.replicaGeneration === origin.replicaGeneration
       );
     },
   };
@@ -258,7 +300,9 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
 
     const source = indexSourceForLinkEpic(deps, deps.openEpicId);
     const lifecycle =
-      source === null ? owner : withIndexedLinkAuthority(owner, source);
+      source === null
+        ? withOriginatingAuthority(owner, deps.epicHandle)
+        : withIndexedLinkAuthority(owner, source);
     // Supersession (latest-click-wins): bump the token and SILENTLY cancel any
     // pending projection wait BEFORE branching, so ANY newer click — plain
     // file or cross-epic, not just a same-epic settle — abandons a prior wait
@@ -380,11 +424,12 @@ export function openResolvedArtifact(
   const { artifactEpicId, resolveHostId } = target;
   if (artifactEpicId === deps.openEpicId) {
     // The session may have ended while the path was resolved. One that
-    // replaced it in place still opens the artifact.
+    // replaced a whole list in place still opens the artifact.
+    const mounted =
+      getOpenEpicRegistry().peek(artifactEpicId) ?? deps.epicHandle;
     if (
-      linkSessionEnded(
-        getOpenEpicRegistry().peek(artifactEpicId) ?? deps.epicHandle,
-      )
+      lifecycle.isOriginCurrent?.() === false ||
+      linkSessionEnded(mounted.store.getState())
     ) {
       lifecycle.onAsyncFailure();
       return;
@@ -416,6 +461,7 @@ export function openResolvedArtifact(
         epicHandle: deps.epicHandle,
         nodeId: artifact.artifactId,
         fallbackHostId: resolveHostId,
+        isWanted: lifecycle.isOriginCurrent,
         openNode: (node) => {
           deps.openTile(chatLinkOpenIntent(deps.tabId, node), "user");
         },
@@ -557,7 +603,7 @@ function resolveAndOpenArtifactLink(
   if (
     resolveHostId === null ||
     (artifactEpicId === deps.epicHandle.epicId &&
-      linkSessionEnded(deps.epicHandle))
+      linkSessionEnded(deps.epicHandle.store.getState()))
   ) {
     lifecycle.onAsyncFailure();
     return;

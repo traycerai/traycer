@@ -136,7 +136,8 @@ function resolveAndOpenArtifactRelativeHref(
   const { refs: fileCandidates, probes: fileProbes } =
     probeRelativeWorkspaceLinks(deps, link.path);
   const folderCandidatePath =
-    selfFolderChain === null || linkSessionEnded(deps.epicHandle)
+    selfFolderChain === null ||
+    linkSessionEnded(deps.epicHandle.store.getState())
       ? null
       : resolveArtifactRelativeLinkPath(epicId, selfFolderChain, link.path);
   const resolveHostId = deps.activeHostId;
@@ -328,19 +329,22 @@ export function useArtifactLinkOpener(args: {
  * The folder a Markdown artifact's links were authored in: from its pin on
  * the index lane, else from the projection. Each place the pin answers, and
  * each wait for an answer, is a new value, even one like an earlier one; an
- * answer that keeps the place keeps the value.
+ * answer that keeps the place keeps the value. A task that has ended has no
+ * answer to wait for.
  */
 function useLinkSourceFolder(artifactId: string): LinkSourceFolder {
   const indexed = useArtifactIndexSession() !== null;
   const pin = useArtifactPin(indexed ? artifactId : null, "row");
   const hasProjectedRows = useEpicStore(projectionDisplaysArtifactRecords);
+  const ended = useEpicStore(linkSessionEnded);
   const projected = useArtifactFolderChain(
     hasProjectedRows && !indexed ? artifactId : null,
   );
   const pinned = useSameChain(
     pin?.state === "live" ? indexArtifactLinkFolderChain(pin.row) : null,
   );
-  const pending = pin?.state === "pending" || (!indexed && !hasProjectedRows);
+  const pending =
+    pin?.state === "pending" || (!indexed && !hasProjectedRows && !ended);
   const chain = indexed ? pinned : projected;
   return useMemo(
     () => (pending ? { kind: "pending" } : { kind: "read", chain }),
@@ -751,11 +755,11 @@ export function useArtifactTreeOnlyOpener(args: {
   const { openTile } = useEpicTileNavigation();
   return useCallback(
     (link: ArtifactPageLink): void => {
-      if (linkSessionEnded(epicHandle)) {
+      const state = epicHandle.store.getState();
+      if (linkSessionEnded(state)) {
         toast("Couldn't open link");
         return;
       }
-      const state = epicHandle.store.getState();
       if (!projectionDisplaysArtifactRecords(state)) {
         toast("Loading artifacts…");
         return;

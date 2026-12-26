@@ -41,6 +41,8 @@ export interface ProjectedSidebarNodeOpenArgs {
   readonly onUnavailable: () => void;
   /** When specified, a wait that expires is reported separately from removal. */
   readonly onTimeout?: () => void;
+  /** When specified, a wait answers `onUnavailable` once this is false. */
+  readonly isWanted?: () => boolean;
   /** Notified when the wait settles so callers can drop their cancel handle. */
   readonly onCleanup: ((cleanup: () => void) => void) | null;
 }
@@ -123,6 +125,10 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
   };
   const wake = () => {
     if (cancelled) return;
+    if (args.isWanted?.() === false) {
+      teardown(args.onUnavailable);
+      return;
+    }
     const resolved = resolve();
     if (resolved.kind === "wait") return;
     if (resolved.kind === "open") open(resolved.node);

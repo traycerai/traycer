@@ -35,7 +35,7 @@ const mocks = vi.hoisted(() => {
   };
   const epicState: {
     artifactRecordMode: ArtifactRecordMode | null;
-    artifactRecordDisplayMode: ArtifactRecordMode;
+    artifactRecordDisplayMode: ArtifactRecordMode | null;
     writeSessionEnded: boolean;
     accessLost: boolean;
     epicDeleted: null;
@@ -47,6 +47,7 @@ const mocks = vi.hoisted(() => {
     epicDeleted: null,
   };
   return {
+    artifactRecordMode,
     epicState,
     tabClient: { request: vi.fn() },
     worktreeQuery,
@@ -220,9 +221,10 @@ function QueryWrapper(props: { readonly children: ReactNode }) {
 
 beforeEach(() => {
   bridge.isPending = false;
-  mocks.epicState.artifactRecordMode =
-    mocks.epicState.artifactRecordDisplayMode;
+  mocks.epicState.artifactRecordMode = mocks.artifactRecordMode;
+  mocks.epicState.artifactRecordDisplayMode = mocks.artifactRecordMode;
   mocks.epicState.writeSessionEnded = false;
+  mocks.epicState.accessLost = false;
   mocks.worktreeQuery.data = {
     rows: [{ runningDir: "/tab/repo", disabledReason: null }],
   };
@@ -1051,5 +1053,78 @@ describe("useArtifactLinkOpener", () => {
     // the folder candidate is never even attempted via the RPC.
     expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
     expect(mocks.toast).toHaveBeenCalledWith("Couldn't open link");
+  });
+
+  describe("a relative link once the task's artifact list is not drawn", () => {
+    const FILE_REF = {
+      id: "plain-file",
+      workspacePath: "/tab/repo",
+      filePath: "src/index.ts",
+    };
+
+    function clickWorkspaceFile(canNavigate: () => boolean): void {
+      mocks.candidateWorkspaceFileRefsForRelativeLinkPath.mockReturnValue([
+        FILE_REF,
+      ]);
+      mocks.fetchWorkspaceFileExists.mockResolvedValue(true);
+      const { result } = renderHook(
+        () =>
+          useArtifactLinkOpener({
+            epicId: "epic-1",
+            artifactId: "artifact-1",
+            viewTabId: "tab-1",
+            canNavigate,
+          }),
+        { wrapper: QueryWrapper },
+      );
+      result.current.openLink(
+        { kind: "file", path: "src/index.ts", line: null, col: null },
+        CLICK,
+      );
+    }
+
+    function withdrawList(): void {
+      mocks.epicState.artifactRecordMode = null;
+      mocks.epicState.artifactRecordDisplayMode = null;
+      mocks.epicState.accessLost = true;
+    }
+
+    it("opens a workspace file, asking for no artifact, after access to the task is lost", async () => {
+      withdrawList();
+
+      clickWorkspaceFile(alwaysNavigable);
+      await flush();
+
+      expect(mocks.openTile).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ node: FILE_REF }),
+        "user",
+      );
+      expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
+      expect(mocks.toast).not.toHaveBeenCalled();
+    });
+
+    it("says nothing is loading where the tile refuses the link after access is lost", () => {
+      withdrawList();
+
+      clickWorkspaceFile(() => false);
+
+      expect(mocks.toast).not.toHaveBeenCalled();
+      expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
+    });
+
+    it("still waits for the folder while a paged task is held", () => {
+      mocks.epicState.artifactRecordMode = null;
+      mocks.epicState.artifactRecordDisplayMode = {
+        ...mocks.artifactRecordMode,
+        pair: "state2Index1",
+      };
+
+      clickWorkspaceFile(alwaysNavigable);
+
+      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(
+        "Folder links are still loading",
+      );
+      expect(mocks.fetchWorkspaceFileExists).not.toHaveBeenCalled();
+    });
   });
 });

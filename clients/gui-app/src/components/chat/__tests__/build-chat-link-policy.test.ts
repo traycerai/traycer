@@ -1,8 +1,22 @@
 import {
   openStoreForTest,
+  openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  createLaneSessionDriver,
+  laneArtifactRecord,
+  laneTask,
+  servePagedTask,
+  silentLaneFactories,
+  type LaneTask,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  mountEpicSession,
+  replaceMountedEpicSession,
+} from "@/lib/registries/test-support/epic-session-swap-test-support";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
   afterEach,
@@ -437,6 +451,143 @@ it.each(
     expect(openTile).not.toHaveBeenCalled();
   },
 );
+
+/** A served task session on `hostId`: a paged one, or a whole list of `rows`. */
+async function servedSession(
+  hostId: string,
+  served: "paged" | LaneTask["artifactRecords"],
+): Promise<OpenedStoreForTest> {
+  const lanes = createLaneSessionDriver({
+    unaries: absentLaneUnaries(),
+    onLanesOpened: null,
+  });
+  const handle = openStoreForTestAtHost(
+    {
+      epicId: OPEN_EPIC_ID,
+      userId: "owner",
+      factories: lanes.factories,
+      writeCommand: null,
+    },
+    hostId,
+  );
+  await handle.flush();
+  if (served === "paged") servePagedTask(lanes, hostId);
+  else
+    lanes.serve(laneTask({ authorityEpoch: hostId, artifactRecords: served }));
+  await handle.flush();
+  return handle;
+}
+
+describe("a same-task artifact click whose session is replaced", () => {
+  const PHASES = ["path is resolved", "artifact is awaited"] as const;
+
+  beforeEach(() => {
+    taskSelection.enabled = true;
+  });
+  afterEach(() => {
+    __getOpenEpicRegistryForTests().disposeAll();
+    taskSelection.enabled = false;
+  });
+
+  /** Clicks on `outgoing`, then swaps in a whole list that has the artifact. */
+  async function clickThenReplace(
+    outgoing: OpenedStoreForTest,
+    link: MarkdownFileLink,
+    phase: (typeof PHASES)[number],
+  ): Promise<void> {
+    const successor = await servedSession("host-successor", [
+      laneArtifactRecord({
+        id: "artifact",
+        title: "Successor spec",
+        kind: "spec",
+        parentId: null,
+        revision: 1,
+      }),
+    ]);
+    mountEpicSession(outgoing);
+    const asked = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<ResolveArtifactByPathResult>();
+    mocks.resolveArtifactByPath.mockImplementationOnce(() => {
+      asked.resolve();
+      return reply.promise;
+    });
+    const awaited = Promise.withResolvers<void>();
+    const { openProjectedSidebarNodeInTabWhenAvailable } =
+      await vi.importActual<
+        typeof import("@/components/epic-canvas/sidebar/open-projected-sidebar-node")
+      >("@/components/epic-canvas/sidebar/open-projected-sidebar-node");
+    mocks.openProjectedSidebarNodeInTabWhenAvailable.mockImplementationOnce(
+      (args) => {
+        const cancel = openProjectedSidebarNodeInTabWhenAvailable(args);
+        awaited.resolve();
+        return cancel;
+      },
+    );
+    const settled = Promise.withResolvers<void>();
+    openTile.mockImplementationOnce(() => settled.resolve());
+    onAsyncFailure.mockImplementationOnce(() => settled.resolve());
+
+    buildChatLinkPolicy(makeDeps({ epicHandle: outgoing }))(link, lifecycle);
+    await asked.promise;
+    if (phase === "artifact is awaited") {
+      reply.resolve({ artifactId: "artifact", kind: "spec" });
+      await awaited.promise;
+    }
+    expect(openTile).not.toHaveBeenCalled();
+    expect(onAsyncFailure).not.toHaveBeenCalled();
+    replaceMountedEpicSession(outgoing, successor);
+    reply.resolve({ artifactId: "artifact", kind: "spec" });
+    await settled.promise;
+  }
+
+  it.each(PHASES)(
+    "opens on the replacement of a whole list while its %s",
+    async (phase) => {
+      await clickThenReplace(
+        await servedSession(ACTIVE_HOST_ID, []),
+        fileLink({ path: SAME_EPIC_ARTIFACT_PATH }),
+        phase,
+      );
+
+      expect(openTile).toHaveBeenCalledExactlyOnceWith(
+        chatLinkIntent(
+          expect.objectContaining({
+            id: "artifact",
+            name: "Successor spec",
+            hostId: ACTIVE_HOST_ID,
+          }),
+        ),
+        "user",
+      );
+      expect(onAsyncFailure).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(PHASES)(
+    "opens nothing on the replacement of a paged task, clicked in a hold, while its %s",
+    async (phase) => {
+      const outgoing = await servedSession(ACTIVE_HOST_ID, "paged");
+      outgoing.projection.apply({ artifactRecordMode: null }, 1);
+      mocks.candidateWorkspaceFileRefsForRelativeLinkPath.mockReturnValueOnce([
+        {
+          id: "artifact-file",
+          workspacePath: `/repo/epics/${OPEN_EPIC_ID}/artifacts`,
+          filePath: "some-spec/index.md",
+        },
+      ]);
+      mocks.fetchWorkspaceFileExists.mockResolvedValueOnce(true);
+      await clickThenReplace(
+        outgoing,
+        fileLink({ path: "some-spec/index.md" }),
+        phase,
+      );
+
+      expect(onAsyncFailure).toHaveBeenCalledOnce();
+      expect(openTile).not.toHaveBeenCalled();
+      expect(pendingCancel).toBeNull();
+    },
+  );
+});
 
 function fileLink(overrides: Partial<MarkdownFileLink>): MarkdownFileLink {
   return {
