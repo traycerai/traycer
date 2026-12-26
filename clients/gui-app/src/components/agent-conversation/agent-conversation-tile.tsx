@@ -151,7 +151,7 @@ function PairConversationGate(props: {
   readonly onFallback: () => void;
 }): ReactNode {
   const { node, sides, sidesKey, active, visible, onFallback } = props;
-  const { hostIds } = useCommGraphAgents(false);
+  const { hostIds } = useCommGraphAgents();
   const tabHostId = useEpicSessionHostId();
   const { relayHostIds, directory } = useCommGraphRelayHostIds(
     hostIds,
@@ -343,7 +343,7 @@ function FeedConversationBody(props: {
   readonly visible: boolean;
 }): ReactNode {
   const { node, sides, active, visible } = props;
-  const { hostIds } = useCommGraphAgents(false);
+  const { hostIds } = useCommGraphAgents();
   const tabHostId = useEpicSessionHostId();
   const { snapshot, history } = useCommGraphComposition(
     node.epicId,

@@ -45,6 +45,7 @@ import {
   useCommGraphAgents,
   useCommGraphKnownAgents,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import { useAgentsOfChatList } from "@/components/epic-canvas/comm-graph/__tests__/use-agents-of-chat-list";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import type { StretchChat } from "@/lib/comm-graph/held-stretch";
 import {
@@ -144,12 +145,15 @@ function setChatKind(chatId: string, chatKind: "agent" | "thread"): void {
  * so both have to reach the canvas as facts about the AGENT. A chat's
  * persisted run settings are flattened into that one shape here.
  */
-describe("useCommGraphAgents harness and model", () => {
+describe("useCommGraphKnownAgents harness and model", () => {
   it("leaves both unresolved for a chat with no run settings", async () => {
-    const { result } = renderHook(() => useCommGraphAgents(false), { wrapper });
+    const { result } = renderHook(() => useAgentsOfChatList(false), {
+      wrapper,
+    });
 
+    // The worker has no node while no message names it.
     await waitFor(() => {
-      expect(result.current.nodes.length).toBe(3);
+      expect(result.current.nodes.length).toBe(2);
     });
     const bare = result.current.nodes.find((node) => node.id === BARE_CHAT_ID);
     // Not guessed at from a default: a chat that has never been configured has
@@ -174,19 +178,29 @@ function renameChat(chatId: string, title: string): void {
   }));
 }
 
-describe("useCommGraphAgents workers", () => {
+/** A held feed with a message from the orchestrator to each seeded chat. */
+const NAMING_SEEDED: Pick<CommGraphHeldFeed, "chatOf" | "endOf" | "events"> = {
+  ...heldChatsOf(EPIC_ID, [], () => null),
+  events: [WORKER_CHAT_ID, BARE_CHAT_ID].map((receiverAgentId, index) =>
+    commGraphMessageOf({
+      id: index + 1,
+      senderAgentId: ORCHESTRATOR_CHAT_ID,
+      receiverAgentId,
+    }),
+  ),
+};
+
+describe("useCommGraphKnownAgents workers", () => {
   it("names as workers the chats whose record says so, and no other", async () => {
-    const { result, rerender } = renderHook(() => useCommGraphAgents(false), {
-      wrapper,
-    });
+    const { result, rerender } = await renderKnownAgents(NAMING_SEEDED);
 
     await waitFor(() => {
       expect(result.current.nodes.length).toBe(3);
     });
-    const workers = result.current.workerIds;
+    const workers = result.current.namedOnlyIds;
     expect([...workers]).toEqual([WORKER_CHAT_ID]);
 
-    rerender();
+    rerender(NAMING_SEEDED);
     act(() => {
       renameChat(BARE_CHAT_ID, "Renamed");
     });
@@ -195,7 +209,7 @@ describe("useCommGraphAgents workers", () => {
         "Renamed",
       );
     });
-    expect(result.current.workerIds).toBe(workers);
+    expect(result.current.namedOnlyIds).toBe(workers);
 
     // One worker for another: as many as before.
     act(() => {
@@ -203,7 +217,7 @@ describe("useCommGraphAgents workers", () => {
       setChatKind(BARE_CHAT_ID, "agent");
     });
     await waitFor(() => {
-      expect([...result.current.workerIds]).toEqual([BARE_CHAT_ID]);
+      expect([...result.current.namedOnlyIds]).toEqual([BARE_CHAT_ID]);
     });
   });
 });
@@ -234,7 +248,10 @@ async function renderKnownAgents(
 ) {
   const rendered = renderHook(
     (feed: Pick<CommGraphHeldFeed, "chatOf" | "endOf" | "events">) =>
-      useCommGraphKnownAgents(useCommGraphAgents(false), feed),
+      useCommGraphKnownAgents(useCommGraphAgents(), feed, {
+        placedEvents: feed.events,
+        readsModels: false,
+      }),
     { wrapper, initialProps: held },
   );
   await waitFor(() => {
@@ -246,6 +263,37 @@ async function renderKnownAgents(
 }
 
 describe("useCommGraphKnownAgents", () => {
+  it.each([
+    ["one order", ["b", "c", "a"]],
+    ["the other", ["a", "c", "b"]],
+  ])(
+    "orders agents by creation, then id, with the messages in %s",
+    async (_order, senders) => {
+      const createdAt = new Map([
+        ["a", 2],
+        ["b", 2],
+        ["c", 1],
+      ]);
+      const { result } = await renderKnownAgents(
+        heldNaming(
+          senders.map((chatId) =>
+            stretchCardOf({
+              chatId,
+              taskId: EPIC_ID,
+              createdAt: createdAt.get(chatId),
+            }),
+          ),
+        ),
+      );
+
+      expect(
+        result.current.nodes
+          .filter((node) => node.card !== undefined)
+          .map((node) => node.id),
+      ).toEqual(["c", "a", "b"]);
+    },
+  );
+
   it("keeps the list's record over a card of the same chat", async () => {
     const { result } = await renderKnownAgents(
       heldNaming([cardIn(BARE_CHAT_ID, null)]),
@@ -264,6 +312,7 @@ describe("useCommGraphKnownAgents", () => {
         cardIn("card-bot", "bot"),
         cardIn("card-worker", "agent"),
         cardIn(BARE_CHAT_ID, null),
+        cardIn(WORKER_CHAT_ID, "agent"),
       ]),
     );
 
@@ -310,6 +359,55 @@ describe("useCommGraphKnownAgents", () => {
     ).toBe("agent");
     expect(result.current.namedOnlyIds).toBe(namedOnlyIds);
   });
+
+  // Neither end of the first message is told, and its entries name no task.
+  const UNDECIDED = commGraphMessageOf({
+    id: 1,
+    senderAgentId: "card-chat",
+    receiverAgentId: "far-away",
+    peerEpicId: "epic-peer",
+  });
+  const NAMING_THE_CARD = commGraphMessageOf({
+    id: 2,
+    senderAgentId: "card-chat",
+    receiverAgentId: ORCHESTRATOR_CHAT_ID,
+  });
+
+  it.each([
+    {
+      where: "in the picture",
+      placedEvents: [UNDECIDED, NAMING_THE_CARD],
+      foreign: "receiver",
+    },
+    {
+      where: "held outside the picture",
+      placedEvents: [UNDECIDED],
+      foreign: null,
+    },
+  ])(
+    "settles an untold end by a card agent that another message $where names",
+    async ({ placedEvents, foreign }) => {
+      const held = {
+        ...heldChatsOf(EPIC_ID, [cardIn("card-chat", null)], () => null),
+        events: [UNDECIDED, NAMING_THE_CARD],
+      };
+      const { result } = renderHook(
+        () =>
+          useCommGraphKnownAgents(useCommGraphAgents(), held, {
+            placedEvents,
+            readsModels: false,
+          }),
+        { wrapper },
+      );
+      await waitFor(() => {
+        expect(result.current.nodes.map((node) => node.id)).toContain(
+          "card-chat",
+        );
+      });
+
+      expect(result.current.foreignEndOf(UNDECIDED)).toBe(foreign);
+    },
+  );
 
   it("puts a card's thread under the bot of the listed thread it is under", async () => {
     const { result } = await renderKnownAgents(

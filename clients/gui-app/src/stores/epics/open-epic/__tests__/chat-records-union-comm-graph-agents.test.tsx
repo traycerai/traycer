@@ -27,7 +27,14 @@ import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/ch
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  useAgentsNamedBy,
+  useAgentsOfChatList,
+} from "@/components/epic-canvas/comm-graph/__tests__/use-agents-of-chat-list";
+import {
+  commGraphMessageOf,
+  heldFeedOf,
+} from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import type {
   OfficeAgentInput,
@@ -166,13 +173,18 @@ function bindHost(
   return spine;
 }
 
-function renderAgents(handle: OpenedStoreForTest, readsModels: boolean) {
-  const wrapper = (props: { readonly children: ReactNode }) => (
+function sessionWrapper(handle: OpenedStoreForTest) {
+  return (props: { readonly children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={handle}>{props.children}</EpicSessionContext>
     </QueryClientProvider>
   );
-  return renderHook(() => useCommGraphAgents(readsModels), { wrapper });
+}
+
+function renderAgents(handle: OpenedStoreForTest, readsModels: boolean) {
+  return renderHook(() => useAgentsOfChatList(readsModels), {
+    wrapper: sessionWrapper(handle),
+  });
 }
 
 async function sessionWithThreadFamily(): Promise<OpenedStoreForTest> {
@@ -191,7 +203,19 @@ describe("thread family in the comm graph and Office", () => {
 
   it("keeps Y out of X's Office team after building from the same projected nodes", async () => {
     session = await sessionWithThreadFamily();
-    const { result } = renderAgents(session, false);
+    // A worker is an agent here while a message names it.
+    const workersNamed = heldFeedOf({
+      events: ["worker-X", "worker-Y"].map((receiverAgentId, index) =>
+        commGraphMessageOf({
+          id: index + 1,
+          senderAgentId: "B",
+          receiverAgentId,
+        }),
+      ),
+    });
+    const { result } = renderHook(() => useAgentsNamedBy(workersNamed, false), {
+      wrapper: sessionWrapper(session),
+    });
     const appearance: OfficeAppearance = {
       skin: "#e0b08a",
       hair: "#3a2a1a",

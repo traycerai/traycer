@@ -53,12 +53,7 @@ vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmChats: () => [],
 }));
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
-  useCommGraphAgents: () => ({
-    nodes: [],
-    hostIds: ["host-a"],
-    agentIds: new Set(),
-    workerIds: new Set(),
-  }),
+  useCommGraphAgents: () => ({ chats: [], hostIds: ["host-a"] }),
   useCommGraphKnownAgents: () => ({
     nodes: [],
     namedOnlyIds: new Set(),
