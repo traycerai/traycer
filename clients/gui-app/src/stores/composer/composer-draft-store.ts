@@ -129,6 +129,10 @@ import {
   stripBase64ImageNodesWithSelection,
 } from "@/lib/composer/strip-base64-image-nodes";
 import {
+  hasPendingBase64Images,
+  preservePendingBase64Images,
+} from "@/lib/composer/preserve-pending-base64-images";
+import {
   type CanvasAnnotationsByDraft,
   canvasDraftKey,
   desktopCanvasAnnotationImageHashes,
@@ -1343,6 +1347,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
+        keepDesktopPendingImagesAcrossDeletedSlots(drafts, currentState.drafts);
         keepPendingPastes(drafts, currentState.drafts, scopedState);
         const { pendingSubmittedDraftDeletes, movedFences } =
           savedFences(scopedState);
@@ -1526,11 +1531,13 @@ export function recordComposerTransaction(
     before && savedEditBase(before),
   );
   if (!authored) return;
-  const joined =
+  const parsedJoined =
     authored.joined &&
     parsePersistedComposerDrafts({
       [key]: parseMirroredDraftRow(authored.joined),
     })[key];
+  const joined =
+    parsedJoined && withPreservedPendingBase64Images(parsedJoined, draft);
   const next = {
     ...draft,
     ...(joined && {
@@ -1832,12 +1839,16 @@ function sameRowConflictBase(
   }
   const parsed = parsePersistedComposerDrafts({ [key]: saved })[key];
   if (parsed === undefined || parsed.draftId !== conflict.draftId) return null;
+  const withPendingImages =
+    before === undefined
+      ? parsed
+      : withPreservedPendingBase64Images(parsed, before);
   const canvas = (before?.browserAnnotations ?? []).filter(
     (record) => record.source.kind !== "browser",
   );
   return {
-    ...parsed,
-    browserAnnotations: [...parsed.browserAnnotations, ...canvas],
+    ...withPendingImages,
+    browserAnnotations: [...withPendingImages.browserAnnotations, ...canvas],
   };
 }
 
@@ -1874,6 +1885,65 @@ function projectDraftRow(key: string, row: DraftState | undefined): void {
       return { drafts: row === undefined ? rest : { ...rest, [key]: row } };
     });
   });
+}
+
+function withPreservedPendingBase64Images(
+  incoming: DraftState,
+  local: DraftState,
+): DraftState {
+  const preserved = preservePendingBase64Images(
+    local.content,
+    local.selection,
+    incoming.content,
+    incoming.selection,
+  );
+  if (
+    preserved.content === incoming.content &&
+    preserved.selection === incoming.selection
+  ) {
+    return incoming;
+  }
+  return {
+    ...incoming,
+    content: preserved.content,
+    selection: preserved.selection,
+  };
+}
+
+function keepDesktopPendingImagesAcrossDeletedSlots(
+  drafts: Partial<Record<string, DraftState>>,
+  current: ComposerDraftStore["drafts"],
+): void {
+  if (draftHome.kind !== "desktop" || isDraftOwnerResetting()) return;
+  for (const [key, heldDraft] of Object.entries(current)) {
+    if (
+      heldDraft === undefined ||
+      heldDraft.draftId === null ||
+      drafts[key] !== undefined ||
+      !hasPendingBase64Images(heldDraft.content)
+    ) {
+      continue;
+    }
+    const preserved = preservePendingBase64Images(
+      heldDraft.content,
+      heldDraft.selection,
+      EMPTY_COMPOSER_CONTENT,
+      null,
+    );
+    drafts[key] = {
+      ...detachedSubmittedRow(heldDraft),
+      content: preserved.content,
+      selection: preserved.selection,
+      draftId: mintSendableComposerDraftId(),
+      draftEditId: undefined,
+      generation: 1,
+      syncedGeneration: 0,
+      resetEpoch:
+        heldDraft.resetEpoch +
+        Number(!jsonValuesEqual(heldDraft.content, preserved.content)),
+      revision: heldDraft.revision + 1,
+    };
+  }
 }
 
 function persistedDraftRow(draft: DraftState): DraftState {
@@ -1963,12 +2033,17 @@ function replacementRows(
 ): Partial<Record<string, DraftState>> {
   if (draftHome.kind !== "desktop") return read;
   const rows = { ...read };
-  for (const [key, next] of Object.entries(read)) {
+  for (const [key, rawNext] of Object.entries(read)) {
     const current = held[key];
+    if (rawNext === undefined || current === undefined) continue;
+    const next =
+      current.draftId !== null
+        ? withPreservedPendingBase64Images(rawNext, current)
+        : rawNext;
+    rows[key] = next;
     if (
-      next === undefined ||
-      current === undefined ||
-      (next.draftId !== current.draftId && next.resetEpoch > current.resetEpoch)
+      next.draftId !== current.draftId &&
+      next.resetEpoch > current.resetEpoch
     )
       continue;
     if (
@@ -1982,6 +2057,15 @@ function replacementRows(
       !jsonValuesEqual(next.content, current.content)
     ) {
       rows[key] = { ...next, resetEpoch: current.resetEpoch + 1 };
+    } else if (
+      next !== rawNext &&
+      jsonValuesEqual(next.content, current.content)
+    ) {
+      rows[key] = {
+        ...next,
+        selection: current.selection,
+        resetEpoch: current.resetEpoch,
+      };
     }
   }
   return rows;
@@ -2585,11 +2669,13 @@ function rowForReconciliation(
   visible: DraftState,
   serialized: string | null,
 ) {
-  const shared =
+  const rawShared =
     serialized &&
     parsePersistedComposerDrafts({ [key]: parseMirroredDraftRow(serialized) })[
       key
     ];
+  const shared =
+    rawShared && withPreservedPendingBase64Images(rawShared, visible);
   // A sibling may already have advanced the base without the projection
   // being delivered here. Never reconcile a stale view over that proof.
   return shared &&
