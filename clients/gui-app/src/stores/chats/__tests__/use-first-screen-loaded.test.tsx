@@ -1,4 +1,13 @@
-import { rememberDrawnScreen } from "../drawn-screen";
+import { createPublishedChatSessionHandle } from "@/lib/chats/published-chat-session";
+import {
+  evictChatTabState,
+  evictChatTabStateForChat,
+} from "../chat-tab-state-cache";
+import {
+  noteShownTranscript,
+  releaseHiddenScreens,
+  rememberDrawnScreen,
+} from "../drawn-screen";
 import { model } from "./transcript-list-rows-fixtures";
 import { transcriptListRows } from "../transcript-list-rows";
 import { act, cleanup, renderHook } from "@testing-library/react";
@@ -11,6 +20,7 @@ import {
 } from "@/stores/chats/transcript-window";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import {
+  canResumeTranscript,
   useFirstScreenLoaded,
   type FirstScreenView,
   type HeldRowsStanding,
@@ -38,6 +48,7 @@ import {
   weighing,
 } from "./focused-exchange-chat-fixtures";
 import {
+  userMessage,
   hostTranscript,
   oldTurnOf,
   snapshot,
@@ -342,6 +353,87 @@ describe("useFirstScreenLoaded", () => {
       expect(cold.result.current).toBe(false);
     },
   );
+
+  it.each(["focused", "detailed"] as const)(
+    "resumes only a revealed %s screen in the same pane while its rows are held",
+    (index) => {
+      const chat = chatOf(8, () => false);
+      const { harness } = opened(index, chat, 0);
+      const { store } = harness.handle;
+      const window = store.getState().transcriptWindow;
+      const owner = window.screenScope;
+      if (!owner) throw new Error("Expected session identity");
+      const identity = {
+        tileInstanceId: "first",
+        epicId: "task",
+        chatId: "chat",
+        hostId: "host",
+      };
+      const opening = { ...AT_THE_NEWEST, identity };
+      const rows = transcriptListRows({
+        window,
+        rendered: chat.entries.map((entry) => model(entry.rowId)),
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      rememberDrawnScreen({
+        owner,
+        identity,
+        rows,
+        first: 1,
+        last: 7,
+        atEnd: true,
+        epoch: window.epoch,
+        stream: window.screenStream,
+      });
+      expect(canResumeTranscript(store, opening)).toBe(false);
+      noteShownTranscript(owner, identity, store);
+      expect(canResumeTranscript(store, opening)).toBe(true);
+      expect(
+        canResumeTranscript(store, {
+          ...opening,
+          identity: { ...identity, tileInstanceId: "second" },
+        }),
+      ).toBe(false);
+      expect(
+        canResumeTranscript(store, {
+          ...opening,
+          identity: { ...identity, hostId: "other" },
+        }),
+      ).toBe(false);
+      releaseHiddenScreens(owner);
+      expect(canResumeTranscript(store, opening)).toBe(false);
+    },
+  );
+
+  it("forgets a published copy on close, access loss or a new session even with identical messages", () => {
+    const identity = { tileInstanceId: "copy", epicId: "task", chatId: "chat" };
+    const opening = { ...AT_THE_NEWEST, identity };
+    const messages = [userMessage("first", 1)];
+    const copy = () =>
+      createPublishedChatSessionHandle({
+        ...identity,
+        ownerUserId: "owner",
+        title: "Published",
+        createdAt: 1,
+        updatedAt: 2,
+        conversion: {
+          messages,
+          events: [],
+          unreadableCount: 0,
+          settings: null,
+        },
+      }).store;
+    const store = copy();
+    noteShownTranscript(store.getState().messages, identity, store);
+    expect(canResumeTranscript(store, opening)).toBe(true);
+    expect(canResumeTranscript(copy(), opening)).toBe(false);
+    evictChatTabState([identity.tileInstanceId]);
+    expect(canResumeTranscript(store, opening)).toBe(false);
+    noteShownTranscript(store.getState().messages, identity, store);
+    evictChatTabStateForChat(identity);
+    expect(canResumeTranscript(store, opening)).toBe(false);
+  });
 
   it("does not let the timer expose an old host's missing Detailed bodies", () => {
     const chat = chatOf(60, () => false);

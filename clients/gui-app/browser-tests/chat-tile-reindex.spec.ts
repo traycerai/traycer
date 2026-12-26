@@ -349,8 +349,7 @@ for (const view of views)
       await nextFrames(page, 6);
       await finish(page, 500);
       await ready(page, view);
-      const remounted = await stop(remount, info, "remount");
-      if (place === "end") checkStationary(remounted, "remount", false);
+      checkStationary(await stop(remount, info, "remount"), "remount", false);
     });
   }
 
