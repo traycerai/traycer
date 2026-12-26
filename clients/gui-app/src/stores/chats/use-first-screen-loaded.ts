@@ -1,4 +1,4 @@
-import { screenFor } from "./drawn-screen";
+import { screenFor, wasTranscriptShown } from "./drawn-screen";
 import { savedAnchorIsInRow } from "./chat-tab-state-cache";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { StoreApi } from "zustand";
@@ -218,30 +218,58 @@ function sameFirstScreen(before: FirstScreen, now: FirstScreen): boolean {
 // requires both the same reading place and the bodies in this session.
 function holdsDrawnScreen(
   transcript: TranscriptWindow,
-  { identity, savedPlace, oldHistory }: ViewOpening,
+  opening: ViewOpening,
 ): boolean {
-  if (!identity || !transcript.screenScope || !transcript.rowCount)
-    return false;
+  const screen = drawnScreenAt(transcript, opening);
+  return (
+    !!screen &&
+    (!transcript.skeletonComplete ||
+      transcript.invalidated ||
+      screen.stream !== transcript.screenStream ||
+      screen.epoch !== transcript.epoch)
+  );
+}
+
+// A healthy index still has to pass the ordinary first-page checks above.
+// Only the second wait, for layout, can reuse an already shown current screen.
+export function canResumeTranscript(
+  session: StoreApi<ChatSessionState>,
+  opening: ViewOpening,
+): boolean {
+  const { identity } = opening;
+  const state = session.getState();
+  if (!identity || !state.snapshotLoaded) return false;
+  if (state.transcriptDerived === null)
+    return (
+      state.messages.length > 0 &&
+      wasTranscriptShown(state.messages, identity, session)
+    );
+  const window = state.transcriptWindow;
+  return (
+    !!window.screenScope &&
+    wasTranscriptShown(window.screenScope, identity, session) &&
+    drawnScreenAt(window, opening) !== null
+  );
+}
+
+function drawnScreenAt(
+  transcript: TranscriptWindow,
+  { identity, savedPlace, oldHistory }: ViewOpening,
+) {
+  if (!identity || !transcript.screenScope || !transcript.rowCount) return null;
   const screen = screenFor(transcript.screenScope, identity);
   if (
     !screen?.seats.length ||
     foldEnd(transcript, oldHistory) !== screen.foldEnd
   )
-    return false;
-  if (
-    transcript.skeletonComplete &&
-    !transcript.invalidated &&
-    screen.stream === transcript.screenStream &&
-    screen.epoch === transcript.epoch
-  )
-    return false;
+    return null;
   if (
     savedPlace?.mode === "free-scrolling"
       ? ![...screen.visibleIds].some((id) => savedAnchorIsInRow(savedPlace, id))
       : !screen.atEnd
   )
-    return false;
-  return screen.rows.length > 0;
+    return null;
+  return screen.rows.length > 0 ? screen : null;
 }
 
 // The served end tells us how many rows are work between replies. Ask
