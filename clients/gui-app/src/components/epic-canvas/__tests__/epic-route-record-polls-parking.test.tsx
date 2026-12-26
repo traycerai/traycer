@@ -23,6 +23,9 @@
  *  - drop `poll: true` from the hook and the "still polling at 4:59" arm
  *    reads one request instead of many.
  */
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
@@ -38,6 +41,7 @@ import {
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import {
+  handleHostIds,
   EpicSessionContext,
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
@@ -87,6 +91,10 @@ vi.mock(
 );
 
 // The record hooks are deliberately NOT mocked - they are the subject.
+vi.mock("@/components/epic-canvas/dialogs/epic-migration-modal", () => ({
+  EpicMigrationModal: () => null,
+}));
+
 vi.mock("@/providers/epic-session-gate", () => ({
   EpicSessionGate: (props: { readonly children: ReactNode }) => props.children,
 }));
@@ -238,12 +246,12 @@ function BodyHarness(props: {
 }
 
 /** Registers a warm chat lease under the epic, so a park has one to release. */
-function acquireChatLease(): void {
+function acquireChatLease(chatId: string) {
   const chatHandle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: CHAT_HOST_ID,
     epicId: EPIC_ID,
-    chatId: CHAT_ID,
+    chatId,
     userId: null,
     onAuthError: null,
     onProviderAuthError: null,
@@ -263,12 +271,13 @@ function acquireChatLease(): void {
   __getChatSessionRegistryForTests().acquire(
     {
       epicId: EPIC_ID,
-      chatId: CHAT_ID,
+      chatId,
       hostId: CHAT_HOST_ID,
       scopeKey: "record-poll-park-scope",
     },
     () => chatHandle,
   );
+  return chatHandle;
 }
 
 function hideEpicTab(): void {
@@ -308,6 +317,56 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     vi.useRealTimers();
   });
 
+  it("retries once on a warm tab or window return for unanswered open chats on the lane host", async () => {
+    const { handle } = buildParkableSession();
+    __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+    handleHostIds.set(handle, CHAT_HOST_ID);
+    const retry = vi.fn();
+    handle.store.setState({ retryChatMigration: retry });
+    const chats = [acquireChatLease(CHAT_ID), acquireChatLease("second")];
+    for (const chat of chats) {
+      chat.store.setState({
+        accessVerdictEpoch: chat.store.getState().connectionEpoch,
+        accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
+      });
+    }
+    const body = (active: boolean) => (
+      <EpicSurfaceActiveContext value={active}>
+        <BodyHarness handle={handle} fixture={fixture} />
+      </EpicSurfaceActiveContext>
+    );
+    recordNegotiatedHostManifest(CHAT_HOST_ID, {});
+    const view = render(body(true));
+    view.rerender(body(false));
+    view.rerender(body(true));
+    expect(retry).not.toHaveBeenCalled();
+    recordNegotiatedHostManifest(CHAT_HOST_ID, {
+      "epic.retryChatMigration": { major: 1, minor: 0 },
+    });
+    view.unmount();
+    const warm = render(body(true));
+    expect(retry).not.toHaveBeenCalled();
+    warm.rerender(body(false));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(RECORD_POLL_INTERVAL_MS * 2);
+    });
+    expect(retry).not.toHaveBeenCalled();
+    warm.rerender(body(true));
+    warm.rerender(body(true));
+    expect(retry).toHaveBeenCalledTimes(1);
+    act(() => __setBrowserDocumentHiddenForTests(true));
+    act(() => __setBrowserDocumentHiddenForTests(false));
+    expect(retry).toHaveBeenCalledTimes(2);
+    for (const chat of chats)
+      chat.store.setState({
+        accessVerdict: { kind: "refused", code: "unchecked-no-evidence" },
+      });
+    warm.rerender(body(false));
+    warm.rerender(body(true));
+    expect(retry).toHaveBeenCalledTimes(2);
+    recordNegotiatedHostManifest(CHAT_HOST_ID, {});
+  });
+
   it("keeps the 20s poll on the wire while hidden, and stops it dead at the park", async () => {
     // The cadence this test does arithmetic with is the table's, not a number
     // invented here.
@@ -321,7 +380,7 @@ describe("epic route record polls across a park (plan C, C1)", () => {
       EPIC_ID,
       () => session.handle,
     );
-    acquireChatLease();
+    acquireChatLease(CHAT_ID);
 
     render(<BodyHarness handle={session.handle} fixture={fixture} />);
     await act(async () => {
