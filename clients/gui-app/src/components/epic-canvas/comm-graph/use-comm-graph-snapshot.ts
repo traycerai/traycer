@@ -56,7 +56,8 @@ import {
   returnCommGraphToLive,
   useCommGraphCursor,
 } from "@/stores/epics/comm-graph-timeline-store";
-import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
+import { commGraphRowsAround } from "@/lib/comm-graph/comm-graph-timeline";
+import { commGraphKnownPlace } from "@/lib/comm-graph/comm-graph-transport";
 import { withEnvironmentArmGraphEvents } from "@/lib/comm-graph/compose-comm-graph-events";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
 
@@ -334,11 +335,15 @@ export function useCommGraphComposition(
   ]);
   const cursor = useCommGraphCursor(epicId);
   // Its row is gone and so is every one before it. Until the whole history is
-  // in, one may still come.
+  // in, one may still come. The first position is the first row's, once there
+  // is one.
   const lost =
     caughtUp &&
     cursor !== null &&
-    commGraphCursorIndex(snapshot.events, cursor) < 0;
+    commGraphRowsAround(
+      snapshot.events,
+      commGraphKnownPlace({ events: snapshot.events, older: "end" }, cursor),
+    ).after === 0;
   useEffect(() => {
     if (!lost) return;
     // The cloud's history may just have given it the place of its cloud row.

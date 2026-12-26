@@ -9,14 +9,28 @@
  * many lives in a loop whose only observable output is where the cursor landed.
  */
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
+import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  commGraphKnownPlace,
+  commGraphPlaybackPace,
+} from "@/lib/comm-graph/comm-graph-transport";
+import {
+  COMM_GRAPH_FIRST_POSITION,
+  type CommGraphHeldFeed,
+} from "@/lib/comm-graph/held-feed";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import {
+  numberedMessage,
+  numberedMessages,
+} from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
   readCommGraphTimelineEpicState,
   reconcilePrunedCommGraphTimelineRows,
+  useCommGraphCursor,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
 
@@ -26,32 +40,19 @@ const EPIC = "epic-tick";
 const FASTEST =
   COMM_GRAPH_PLAYBACK_SPEEDS[COMM_GRAPH_PLAYBACK_SPEEDS.length - 1];
 
-function event(id: number): CommGraphEvent {
-  return {
-    hostId: "host-a",
-    id,
-    // A second apart, so nothing here depends on the wall clock: playback is
-    // event-paced and these intervals are never replayed.
-    timestamp: id * 1_000,
-    kind: "a2a_message",
-    senderAgentId: "a",
-    receiverAgentId: "b",
-    responseId: "r1",
-    inReplyTo: null,
-    expectReply: false,
-    messageText: "hi",
-    noticeReason: null,
-    originKind: null,
-    originChatId: null,
-    originRefId: null,
-    peerEpicId: null,
-  };
+const EVENTS = numberedMessages(1, 12);
+
+const HELD = heldFeedOf({ events: EVENTS });
+
+/** The position of the message with `id`. */
+function at(id: number) {
+  return commGraphCursorForEvent(EVENTS[id - 1]);
 }
 
-const EVENTS: ReadonlyArray<CommGraphEvent> = Array.from(
-  { length: 12 },
-  (_unused, index) => event(index + 1),
-);
+/** The asked position, as the store holds it. */
+function asked() {
+  return readCommGraphTimelineEpicState(EPIC).cursor;
+}
 
 /** Which row the cursor is on, as a 1-based id, or `null` for live. */
 function cursorId(): number | null {
@@ -73,12 +74,33 @@ function cycleTo(speed: number): void {
 }
 
 function playAt(speed: number) {
-  const rendered = renderHook(() => useCommGraphTransport(EPIC, EVENTS));
+  const rendered = mountTransport(HELD);
   act(() => {
     cycleTo(speed);
     rendered.result.current.togglePlay();
   });
   return rendered;
+}
+
+/**
+ * The hook over `feed`, with what is drawn following the asked position as soon
+ * as that names a message.
+ */
+function useTransportAsDrawn(feed: CommGraphHeldFeed) {
+  const cursor = useCommGraphCursor(EPIC);
+  const held = useMemo(() => {
+    const place = commGraphKnownPlace(feed, cursor);
+    return {
+      ...feed,
+      position: place === COMM_GRAPH_FIRST_POSITION ? feed.position : place,
+    };
+  }, [cursor, feed]);
+  return useCommGraphTransport(EPIC, held);
+}
+
+/** The hook over `held`, which `rerender` replaces. */
+function mountTransport(held: CommGraphHeldFeed) {
+  return renderHook(useTransportAsDrawn, { initialProps: held });
 }
 
 /** One tick at this speed, whatever length the pace says that is. */
@@ -111,7 +133,7 @@ describe("the comm-graph playback tick", () => {
   it("advances exactly one row per tick at the speeds below the floor", () => {
     playAt(1);
     // Play from live rewinds to the first row before the first tick lands.
-    expect(cursorId()).toBe(1);
+    expect(asked()).toEqual(at(1));
 
     tick(1, 3);
 
@@ -128,7 +150,6 @@ describe("the comm-graph playback tick", () => {
     expect(pace.rowsPerTick).toBeGreaterThan(1);
 
     playAt(speed);
-    expect(cursorId()).toBe(1);
 
     tick(speed, 2);
 
@@ -147,6 +168,55 @@ describe("the comm-graph playback tick", () => {
     expect(cursorId()).toBeNull();
     expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(false);
   });
+
+  it.each([8, FASTEST])(
+    "stops on the newest message before going live, at %sx",
+    (speed) => {
+      expect(commGraphPlaybackPace(speed).rowsPerTick).toBeGreaterThan(1);
+      const { result } = mountTransport(HELD);
+      act(() => result.current.moveTo(at(11)));
+      act(() => {
+        cycleTo(speed);
+        result.current.togglePlay();
+      });
+
+      tick(speed, 1);
+      expect(cursorId()).toBe(12);
+      expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(true);
+
+      tick(speed, 1);
+      expect(cursorId()).toBeNull();
+      expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(false);
+    },
+  );
+
+  it.each([
+    { speed: 1, stops: [2, 3, 4] },
+    {
+      speed: FASTEST,
+      stops: [1, 2].map(
+        (ticks) => 1 + ticks * commGraphPlaybackPace(FASTEST).rowsPerTick,
+      ),
+    },
+  ])(
+    "stops at rows $stops of one millisecond at $speed x",
+    ({ speed, stops }) => {
+      const burst = EVENTS.map((row) => ({ ...row, timestamp: 1_000 }));
+      const { result } = mountTransport(heldFeedOf({ events: burst }));
+      act(() => result.current.moveTo(commGraphCursorForEvent(burst[0])));
+      act(() => {
+        cycleTo(speed);
+        result.current.togglePlay();
+      });
+
+      const visited = stops.map(() => {
+        tick(speed, 1);
+        return cursorId();
+      });
+
+      expect(visited).toEqual(stops);
+    },
+  );
 
   it("moves the cursor ONCE per tick, not once per row it walked", () => {
     // Every cursor change re-renders and re-plans the whole graph. A multi-row
@@ -202,10 +272,6 @@ function jumps(): number {
   return readCommGraphTimelineEpicState(EPIC).jumps;
 }
 
-function mountTransport() {
-  return renderHook(() => useCommGraphTransport(EPIC, EVENTS));
-}
-
 /** Runs `move` once and returns how far it raised the jump count. */
 function jumpsRaisedBy(move: () => void): number {
   const before = jumps();
@@ -226,11 +292,11 @@ describe("the comm-graph jump count", () => {
   });
 
   it("rises once for each move of the person's own", () => {
-    const { result } = mountTransport();
+    const { result } = mountTransport(HELD);
     expect(jumps()).toBe(0);
 
     // A seek, then a step each way.
-    expect(jumpsRaisedBy(() => result.current.seekToEvent(EVENTS[4]))).toBe(1);
+    expect(jumpsRaisedBy(() => result.current.moveTo(at(5)))).toBe(1);
     expect(jumpsRaisedBy(() => result.current.stepForward())).toBe(1);
     expect(jumpsRaisedBy(() => result.current.stepBackward())).toBe(1);
     expect(cursorId()).toBe(5);
@@ -239,31 +305,31 @@ describe("the comm-graph jump count", () => {
     expect(jumpsRaisedBy(() => result.current.followLive())).toBe(1);
     expect(jumpsRaisedBy(() => result.current.returnToReplay())).toBe(1);
     expect(cursorId()).toBe(5);
-    expect(jumpsRaisedBy(() => result.current.seekToEvent(EVENTS[11]))).toBe(1);
+    expect(jumpsRaisedBy(() => result.current.moveTo(null))).toBe(1);
     expect(cursorId()).toBeNull();
 
     // Play from live goes back to the first row.
     expect(jumpsRaisedBy(() => result.current.togglePlay())).toBe(1);
-    expect(cursorId()).toBe(1);
+    expect(asked()).toEqual(at(1));
   });
 
   it("rises once for a step off the newest end", () => {
-    const { result } = mountTransport();
-    act(() => result.current.seekToEvent(EVENTS[10]));
+    const { result } = mountTransport(HELD);
+    act(() => result.current.moveTo(at(12)));
 
     expect(jumpsRaisedBy(() => result.current.stepForward())).toBe(1);
     expect(cursorId()).toBeNull();
   });
 
   it("stays put when Live is pressed while live", () => {
-    const { result } = mountTransport();
+    const { result } = mountTransport(HELD);
 
     expect(jumpsRaisedBy(() => result.current.followLive())).toBe(0);
   });
 
   it("stays put while playback ticks, and when it reaches the end", () => {
-    const { result } = mountTransport();
-    act(() => result.current.seekToEvent(EVENTS[9]));
+    const { result } = mountTransport(HELD);
+    act(() => result.current.moveTo(at(10)));
     act(() => result.current.togglePlay());
     const afterPlay = jumps();
 
@@ -277,8 +343,8 @@ describe("the comm-graph jump count", () => {
   });
 
   it("stays put when the row the position is on is pruned", () => {
-    const { result } = mountTransport();
-    act(() => result.current.seekToEvent(EVENTS[4]));
+    const { result } = mountTransport(HELD);
+    act(() => result.current.moveTo(at(5)));
     const afterSeek = jumps();
 
     act(() => {
@@ -290,23 +356,316 @@ describe("the comm-graph jump count", () => {
   });
 });
 
-describe("stepping from before the first held row", () => {
+describe("comm-graph playback over a held part of the messages", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  it("waits while the asked messages load, and goes on by itself", () => {
+    const { rerender } = playAt(1);
+    tick(1, 1);
+    expect(cursorId()).toBe(2);
+
+    rerender({ ...HELD, state: "loading" });
+    tick(1, 5);
+    expect(cursorId()).toBe(2);
+    expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(true);
+
+    rerender(HELD);
+    tick(1, 1);
+    expect(cursorId()).toBe(3);
+  });
+
+  it("waits on the last held message, and goes on once newer ones are held", () => {
+    const { result, rerender } = mountTransport(
+      heldFeedOf({ events: EVENTS.slice(0, 6), newer: "more" }),
+    );
+    act(() => result.current.moveTo(at(5)));
+    act(() => result.current.togglePlay());
+
+    tick(1, 4);
+    expect(cursorId()).toBe(6);
+    expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(true);
+
+    rerender(HELD);
+    tick(1, 2);
+    expect(cursorId()).toBe(8);
+  });
+
+  it("goes on to the second message once the first is held", () => {
+    const { result, rerender } = mountTransport(
+      heldFeedOf({ state: "loading", older: "more", newer: "more" }),
+    );
+    act(() => result.current.togglePlay());
+    tick(1, 2);
+    expect(asked()).toBe(COMM_GRAPH_FIRST_POSITION);
+
+    rerender(heldFeedOf({ events: EVENTS, position: at(1) }));
+    tick(1, 1);
+
+    expect(cursorId()).toBe(2);
+  });
+
+  it("counts every press from the asked position while it loads", () => {
+    const { result } = mountTransport(
+      heldFeedOf({ events: EVENTS, position: at(1), state: "loading" }),
+    );
+    act(() => result.current.moveTo(at(2)));
+
+    act(() => result.current.stepForward());
+    act(() => result.current.stepForward());
+    act(() => result.current.stepForward());
+
+    expect(cursorId()).toBe(5);
+  });
+
+  it("waits under a ready feed until it draws the asked position", () => {
+    const drawn = heldFeedOf({ events: EVENTS, position: at(3) });
+    const { result, rerender } = renderHook(
+      (feed) => useCommGraphTransport(EPIC, feed),
+      { initialProps: drawn },
+    );
+    act(() => result.current.moveTo(at(5)));
+    act(() => result.current.togglePlay());
+
+    tick(1, 4);
+    expect(cursorId()).toBe(5);
+    expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(true);
+
+    rerender({ ...drawn, position: at(5) });
+    tick(1, 1);
+    expect(cursorId()).toBe(6);
+  });
+
+  it("returns onto the newest message and stays held there", () => {
+    const { result } = mountTransport(HELD);
+    act(() => result.current.moveTo(at(12)));
+    act(() => result.current.followLive());
+
+    act(() => result.current.returnToReplay());
+
+    expect(cursorId()).toBe(12);
+    expect(result.current.following).toBe(false);
+  });
+});
+
+describe("the comm-graph first position", () => {
+  /** A page from the middle of the log, and the log's first page. */
+  const MIDDLE = heldFeedOf({
+    events: EVENTS.slice(7, 10),
+    older: "more",
+    newer: "more",
+    position: at(9),
+  });
+  const START = heldFeedOf({
+    events: EVENTS.slice(0, 3),
+    newer: "more",
+    position: at(1),
+  });
+
+  beforeEach(() => {
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
   afterEach(() => {
     cleanup();
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
   });
 
-  it("goes forward to the first row", () => {
-    const { result } = renderHook(() => useCommGraphTransport(EPIC, EVENTS));
-    act(() => {
-      useCommGraphTimelineStore
-        .getState()
-        .setCursor(EPIC, { timestamp: 500, hostId: "host-a", id: 99 });
+  it("is replaced by the first message's own place, once, when that is held", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.goToFirst());
+    expect(asked()).toBe(COMM_GRAPH_FIRST_POSITION);
+    const jumpsBefore = jumps();
+    const writes: unknown[] = [];
+    const unsubscribe = useCommGraphTimelineStore.subscribe(() => {
+      if (asked() !== writes.at(-1)) writes.push(asked());
     });
-    expect(result.current.cursorIndex).toBe(-1);
+
+    rerender(START);
+    rerender({ ...START });
+    unsubscribe();
+
+    expect(writes).toEqual([at(1)]);
+    expect(jumps()).toBe(jumpsBefore);
+  });
+
+  it("is not replaced once the person has asked for something else", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.goToFirst());
+    act(() => result.current.moveTo(at(9)));
+
+    rerender(START);
+
+    expect(asked()).toEqual(at(9));
+  });
+
+  it("keeps a person on that message when a late one sorts before it", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.goToFirst());
+    rerender(START);
+    const late = { ...numberedMessage(13), timestamp: 500 };
+
+    rerender({ ...START, events: [late, ...START.events] });
+    expect(asked()).toEqual(at(1));
+
+    act(() => result.current.followLive());
+    act(() => result.current.returnToReplay());
+    expect(asked()).toEqual(at(1));
+  });
+
+  it("has no time until the first message is known", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+
+    act(() => result.current.goToFirst());
+    // The feed is still `ready` for the position it was at.
+    expect(result.current.cursorMs).toBeNull();
+
+    rerender(START);
+    expect(result.current.cursorMs).toBe(1_000);
+  });
+});
+
+describe("comm-graph steps that wait for messages", () => {
+  /** Messages 5 to 8, with more on both sides. */
+  const MIDDLE = heldFeedOf({
+    events: EVENTS.slice(4, 8),
+    older: "more",
+    newer: "more",
+    position: at(6),
+  });
+  const NEWEST = heldFeedOf({ events: EVENTS.slice(8), older: "more" });
+  const START = heldFeedOf({ events: EVENTS.slice(0, 3), newer: "more" });
+
+  beforeEach(() => {
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  it("goes to the newest message for a step back from live, once it is held", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.moveTo(null));
+    act(() => result.current.stepBackward());
+    expect(asked()).toBeNull();
+
+    rerender(NEWEST);
+
+    expect(asked()).toEqual(at(12));
+  });
+
+  it("goes to the second message for a step on from the start, once it is held", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.goToFirst());
+    act(() => result.current.stepForward());
+
+    rerender(START);
+
+    expect(asked()).toEqual(at(2));
+  });
+
+  it.each([
+    { presses: [1, 1, 1], lands: 11 },
+    { presses: [1, 1, -1], lands: 9 },
+    { presses: [1, -1], lands: 8 },
+  ])(
+    "adds up the presses $presses made while messages load",
+    ({ presses, lands }) => {
+      const { result, rerender } = mountTransport(MIDDLE);
+      act(() => result.current.moveTo(at(8)));
+      for (const press of presses) {
+        act(() =>
+          press === 1
+            ? result.current.stepForward()
+            : result.current.stepBackward(),
+        );
+      }
+
+      rerender(heldFeedOf({ events: EVENTS }));
+
+      expect(asked()).toEqual(at(lands));
+    },
+  );
+
+  it.each([
+    { then: "a seek", to: at(6) },
+    { then: "End again", to: null },
+  ])("drops the waiting step on $then", ({ to }) => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.moveTo(null));
+    act(() => result.current.stepBackward());
+    act(() => result.current.moveTo(to));
+
+    rerender(NEWEST);
+
+    expect(asked()).toEqual(to);
+  });
+
+  const LOADING = { ...MIDDLE, state: "loading" as const };
+
+  it.each(["failed", "unsupported", "unavailable"] as const)(
+    "drops the waiting steps once the load is %s",
+    (state) => {
+      const { result, rerender } = mountTransport(LOADING);
+      act(() => result.current.moveTo(at(2)));
+      act(() => result.current.stepForward());
+      act(() => result.current.stepForward());
+      const jumpsBefore = jumps();
+
+      // Even with the awaited messages held, a failed feed takes no waiting step.
+      rerender(heldFeedOf({ events: EVENTS, state }));
+      rerender(LOADING);
+      rerender(heldFeedOf({ events: EVENTS }));
+
+      expect(asked()).toEqual(at(2));
+      expect(jumps()).toBe(jumpsBefore);
+    },
+  );
+
+  it("takes only the steps pressed since the load was tried again", () => {
+    const failed = { ...MIDDLE, state: "failed" as const };
+    const { result, rerender } = mountTransport(LOADING);
+    act(() => result.current.moveTo(at(2)));
+    act(() => result.current.stepForward());
+    rerender(failed);
+    act(() => result.current.stepForward());
+    act(() => result.current.stepForward());
+
+    rerender(LOADING);
+    act(() => result.current.stepForward());
+    rerender(heldFeedOf({ events: EVENTS }));
+
+    expect(asked()).toEqual(at(3));
+  });
+
+  it("steps onto a held message while the load is failed", () => {
+    const { result } = mountTransport({ ...MIDDLE, state: "failed" });
+    act(() => result.current.moveTo(at(6)));
 
     act(() => result.current.stepForward());
 
-    expect(cursorId()).toBe(1);
+    expect(asked()).toEqual(at(7));
+  });
+
+  it("counts a step taken late as one jump", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.moveTo(null));
+    act(() => result.current.stepBackward());
+    const jumpsBefore = jumps();
+
+    rerender(NEWEST);
+    rerender({ ...NEWEST });
+
+    expect(jumps()).toBe(jumpsBefore + 1);
   });
 });

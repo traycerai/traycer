@@ -350,6 +350,7 @@ function officeElement(
       pulse={options.pulse}
       pulseKey={options.pulseKey}
       modeToggle={null}
+      notice={null}
       view={OFFICE_VIEW}
       officeView={OFFICE_VIEWS.floor}
       ready
@@ -599,6 +600,7 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
     // parallel scene stays the identical question if the base step changes.
     stepMs: BASE_STEP_MS / 1,
     cursorMs: null,
+    cursorEventId: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
@@ -646,6 +648,7 @@ function sceneWhereabouts(
     pulseKey: null,
     stepMs: BASE_STEP_MS / 1,
     cursorMs: null,
+    cursorEventId: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
@@ -1090,20 +1093,15 @@ describe("CommGraphOfficeCanvas", () => {
           officeElement(
             new Set([ORCHESTRATOR.id, REVIEWER.id]),
             { ...STATIC_OFFICE, playing },
-            {},
+            { position: { timestamp: 1_000, hostId: "host-1", id: 1 } },
           ),
         ),
       );
-      act(() => {
-        useCommGraphTimelineStore
-          .getState()
-          .setCursor("epic-1", { timestamp: 1_000, hostId: "host-1", id: 1 });
-      });
 
       expect(screen.queryByTestId("comm-graph-office-cursor-chip")).toBeNull();
       expect(screen.queryByText(/paused at/i)).toBeNull();
       expect(screen.queryByText(/replaying/i)).toBeNull();
-      // ANTI-VACUITY: the canvas really mounted with a cursor set, so "no
+      // ANTI-VACUITY: the canvas really mounted at a held position, so "no
       // chip" is a fact about this floor and not about a render that never
       // reached the state the chip needed.
       expect(screen.getByTestId("comm-graph-office-zoom-in")).toBeDefined();
@@ -2504,6 +2502,7 @@ describe("CommGraphOfficeCanvas", () => {
       pulseKey: null,
       stepMs: BASE_STEP_MS,
       cursorMs: null,
+      cursorEventId: null,
       clockMs: 0,
       openRequestsByReceiver: new Map(),
       playing: false,
@@ -3073,11 +3072,21 @@ describe("CommGraphOfficeCanvas", () => {
 
   it("stands the floor at the position's time and names who is not there from the messages ahead", () => {
     const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor("epic-1", { timestamp: 9_000, hostId: "host-1", id: 2 });
+    });
     render(
       withQueryClient(
         officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
           placedEvents: [REQUEST_EVENT],
-          position: { timestamp: 5_000, hostId: "host-1", id: 1 },
+          position: {
+            timestamp: 5_000,
+            hostId: "host-1",
+            id: 1,
+            eventId: "row-1",
+          },
         }),
       ),
     );
@@ -3088,6 +3097,7 @@ describe("CommGraphOfficeCanvas", () => {
     expect(input?.partition.members.get(REVIEWER.id)?.named).toBe(true);
     expect(input?.recordedAgents).toEqual([ORCHESTRATOR, REVIEWER]);
     expect(input?.cursorMs).toBe(5_000);
+    expect(input?.cursorEventId).toBe("row-1");
     expect(input?.clockMs).toBe(5_000);
   });
 
@@ -4945,6 +4955,7 @@ function officeElementWithView(
       pulse={null}
       pulseKey={null}
       modeToggle={null}
+      notice={null}
       view={FIXED_CAMERA_VIEW}
       officeView={officeView}
       ready
@@ -5612,6 +5623,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         pulseKey: null,
         stepMs: BASE_STEP_MS,
         cursorMs: null,
+        cursorEventId: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: args.playing,
@@ -6574,6 +6586,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
         pulseKey: null,
         stepMs: BASE_STEP_MS,
         cursorMs: null,
+        cursorEventId: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: false,
@@ -7274,6 +7287,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       pulseKey: null,
       stepMs: BASE_STEP_MS,
       cursorMs: null,
+      cursorEventId: null,
       clockMs: 0,
       openRequestsByReceiver: new Map(),
       playing: false,
@@ -7532,6 +7546,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
         pulseKey: null,
         stepMs: BASE_STEP_MS,
         cursorMs: null,
+        cursorEventId: null,
         clockMs: 0,
         openRequestsByReceiver: new Map(),
         playing: false,

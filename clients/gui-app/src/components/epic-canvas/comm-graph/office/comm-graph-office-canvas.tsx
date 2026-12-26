@@ -2748,6 +2748,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     events,
     initialHistoryCaughtUp,
     modeToggle,
+    notice,
     officeView,
     onJump,
     onJumpToCreated,
@@ -2854,6 +2855,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   // The position's time decides which agents read as archived AS OF the floor
   // being shown, and what the wall clock says during replay.
   const cursorMs = position?.timestamp ?? null;
+  const cursorEventId = position?.eventId ?? null;
   const activityTiers = useEpicAgentActivityTiers();
   const reducedMotion = usePrefersReducedMotion();
 
@@ -3111,6 +3113,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       // to a step the cursor is no longer taking.
       stepMs: commGraphPlaybackPace(speed).tickMs,
       cursorMs,
+      cursorEventId,
       // A PLACEHOLDER while live: reading a clock during render is impure, so
       // the sync effect below stamps the real time and the frame loop advances
       // it once a second. During replay the cursor's own time is the answer
@@ -3129,6 +3132,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     [
       activityById,
       agentIds,
+      cursorEventId,
       cursorMs,
       epicAgents,
       initialHistoryCaughtUp,
@@ -4523,6 +4527,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           row to sit in.
         */}
         <OfficeChromeRow viewPicker={viewPicker} modeToggle={modeToggle} />
+        {notice}
         {hoverCard === null || hoveredAgent === null ? null : (
           <OfficeAgentHover
             epicId={epicId}

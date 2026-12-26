@@ -340,6 +340,7 @@ export function OfficeBotMascotsFixture(): ReactNode {
                       pulse={null}
                       pulseKey={null}
                       modeToggle={null}
+                      notice={null}
                       view={OFFICE_VIEW}
                       officeView={OFFICE_VIEWS.floor}
                       ready

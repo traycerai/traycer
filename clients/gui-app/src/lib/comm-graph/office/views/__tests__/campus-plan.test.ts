@@ -370,6 +370,7 @@ function sceneInputFor(
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
+    cursorEventId: null,
     clockMs: 0,
     // Idle wandering is a LIVE, PAUSED-PLAYBACK behaviour: `errandMustEnd`
     // and `updateErrandStarts` both refuse to run one while `playing` is

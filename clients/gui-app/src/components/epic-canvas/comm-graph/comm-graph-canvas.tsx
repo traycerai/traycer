@@ -4,10 +4,10 @@
  * Agents are nodes, aggregated A2A exchanges are edges. Lineage is a layout
  * constraint rather than a drawn edge - see `comm-graph-layout.ts`.
  *
- * The graph is rendered AS OF THE EPIC'S TIME CURSOR: it receives the picture at
- * the cursor (`comm-graph-picture.ts`), and which element the cursor event should
- * pulse. Nothing below reads a clock - "now" is just the cursor being live. The
- * transport that MOVES the cursor is docked at the bottom of this canvas.
+ * The graph is rendered AS OF THE POSITION SHOWN: it receives the picture there
+ * (`comm-graph-picture.ts`), and which element the row it stands on should
+ * pulse. Nothing below reads a clock - "now" is just the position being live. The
+ * transport that MOVES it is docked at the bottom of this canvas.
  */
 import {
   useCallback,
@@ -157,8 +157,6 @@ export interface CommGraphCanvasProps {
    * nodes and the edge endpoints are limited to this set.
    */
   readonly agentIds: ReadonlySet<string>;
-  /** Where the picture is, `null` being live. */
-  readonly position: CommGraphTimeCursor | null;
   /** The rows the picture is drawn from: the newest ones up to the cursor. */
   readonly events: ReadonlyArray<CommGraphEvent>;
   /**
@@ -171,6 +169,8 @@ export interface CommGraphCanvasProps {
   readonly hosts: ReadonlyArray<CommGraphHostState>;
   /** Every source has delivered its initial bounded history. */
   readonly initialHistoryCaughtUp: boolean;
+  /** The position drawn, `null` being live: the held feed's, with its rows. */
+  readonly position: CommGraphTimeCursor | null;
   /** Whether the detached timeline cursor is currently advancing. */
   readonly playing: boolean;
   /** What the cursor event lights up, or null when it lights up nothing. */
@@ -193,6 +193,11 @@ export interface CommGraphCanvasProps {
    * whenever one is open.
    */
   readonly modeToggle: ReactNode;
+  /**
+   * What keeps the asked position from being drawn, over the canvas area for the
+   * same reason the toggle is.
+   */
+  readonly notice: ReactNode;
   readonly view: CommGraphTileViewState;
   /**
    * Persist the camera, and only the camera.
@@ -309,6 +314,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     hosts,
     initialHistoryCaughtUp,
     modeToggle,
+    notice,
     onJump,
     onJumpToCreated,
     onJumpToSender,
@@ -771,6 +777,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
           <Controls showInteractive={false} />
         </ReactFlow>
         {modeToggle}
+        {notice}
       </div>
       {selectedPair === null ? null : (
         <CommGraphThreadPanel

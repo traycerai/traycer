@@ -10,7 +10,7 @@ import {
   commGraphEventsAsOfCursor,
   commGraphNodePulse,
   commGraphPulseForEvent,
-  nextCommGraphTimelineEvent,
+  commGraphRowsAround,
 } from "@/lib/comm-graph/comm-graph-timeline";
 
 function a2a(
@@ -113,37 +113,22 @@ describe("commGraphEventsAsOfCursor", () => {
   });
 });
 
-describe("nextCommGraphTimelineEvent", () => {
-  it("steps to the following row", () => {
-    const events = [
-      a2a({ id: 1, timestamp: 10 }),
-      a2a({ id: 2, timestamp: 20 }),
-    ];
-    const next = nextCommGraphTimelineEvent(
-      events,
-      commGraphCursorForEvent(events[0]),
-    );
-    expect(next?.id).toBe(2);
-  });
+describe("commGraphRowsAround", () => {
+  const ROWS = [10, 20, 30].map((timestamp) =>
+    a2a({ id: timestamp, timestamp }),
+  );
 
-  it("returns null at the end of the list", () => {
-    const events = [a2a({ id: 1, timestamp: 10 })];
-    expect(
-      nextCommGraphTimelineEvent(events, commGraphCursorForEvent(events[0])),
-    ).toBeNull();
-  });
+  function placeAt(timestamp: number) {
+    return commGraphCursorForEvent(a2a({ id: timestamp, timestamp }));
+  }
 
-  it("steps over a row that was merged in behind the cursor", () => {
-    const events = [
-      a2a({ id: 1, timestamp: 10 }),
-      a2a({ id: 2, timestamp: 20 }),
-      a2a({ id: 3, timestamp: 30 }),
-    ];
-    const next = nextCommGraphTimelineEvent(
-      events,
-      commGraphCursorForEvent(events[1]),
-    );
-    expect(next?.id).toBe(3);
+  it.each([
+    { where: "a held row", cursor: placeAt(20), before: 1, after: 2 },
+    { where: "a deleted row", cursor: placeAt(25), before: 2, after: 2 },
+    { where: "before every row", cursor: placeAt(5), before: 0, after: 0 },
+    { where: "live", cursor: null, before: 2, after: 3 },
+  ])("counts the rows on each side of $where", ({ cursor, before, after }) => {
+    expect(commGraphRowsAround(ROWS, cursor)).toEqual({ before, after });
   });
 });
 

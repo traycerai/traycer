@@ -108,10 +108,10 @@ export function commGraphEventsAsOfCursor(
 /**
  * Index of the first row strictly AFTER `cursor` in an array sorted by
  * `compareCommGraphEvents` (`events.length` when no such row exists). THE one
- * upper-bound search: the as-of slice, the playback "next" step, and the
- * transport's cursor index all step through this - the rationale above (tens
- * of thousands of rows, re-derived every playback tick) applies to each of
- * them equally, so none may fall back to a linear scan or fork its own copy.
+ * upper-bound search: the as-of slice, the rows around a position and the bar's
+ * cursor index all go through this - the rationale above (many rows, re-derived every playback
+ * tick) applies to each of them equally, so none may fall back to a linear scan
+ * or fork its own copy.
  */
 export function commGraphUpperBoundIndex(
   events: ReadonlyArray<CommGraphEvent>,
@@ -125,6 +125,32 @@ export function commGraphUpperBoundIndex(
     else high = mid;
   }
   return low;
+}
+
+/** What is held on either side of a position. */
+export interface CommGraphRowsAround {
+  /** How many rows come before it, so the nearest of them is at one less. */
+  readonly before: number;
+  /** Where the rows after it begin, as an index. */
+  readonly after: number;
+}
+
+/**
+ * The rows on either side of `cursor`, `null` being live, which stands on the
+ * newest row. The position's own row is on neither side, and may be missing: a
+ * deleted message leaves its place behind. The held stretch counts the same way.
+ */
+export function commGraphRowsAround(
+  events: ReadonlyArray<CommGraphEvent>,
+  cursor: CommGraphTimeCursor | null,
+): CommGraphRowsAround {
+  if (cursor === null) {
+    return { before: Math.max(events.length - 1, 0), after: events.length };
+  }
+  const after = commGraphUpperBoundIndex(events, cursor);
+  const isHeld =
+    after > 0 && compareEventToCursor(events[after - 1], cursor) === 0;
+  return { before: isHeld ? after - 1 : after, after };
 }
 
 /**
@@ -154,22 +180,6 @@ export function commGraphEventTouchesAgent(
   agentId: string,
 ): boolean {
   return event.senderAgentId === agentId || event.receiverAgentId === agentId;
-}
-
-/**
- * The next row strictly after `cursor`, or null at the end.
- *
- * There is no filtered variant any more: the log is A2A-only and the density
- * controls are gone with the sidebar panel, so playback steps through exactly
- * the array the canvas projects. One list, one order, nothing to disagree about.
- */
-export function nextCommGraphTimelineEvent(
-  events: ReadonlyArray<CommGraphEvent>,
-  cursor: CommGraphTimeCursor | null,
-): CommGraphEvent | null {
-  if (events.length === 0) return null;
-  if (cursor === null) return null;
-  return events[commGraphUpperBoundIndex(events, cursor)] ?? null;
 }
 
 /**

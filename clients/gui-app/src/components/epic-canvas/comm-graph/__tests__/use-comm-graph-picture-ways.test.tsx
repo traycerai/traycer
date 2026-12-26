@@ -102,7 +102,13 @@ import {
   commGraphCursorForEvent,
   commGraphEventKey,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  useCommGraphCursor,
+  useCommGraphTimelineStore,
+} from "@/stores/epics/comm-graph-timeline-store";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
 
 const EPIC = "epic-picture-ways";
 const ROWS = 6_000;
@@ -130,7 +136,7 @@ const WORKERS = [
 ];
 const AGENTS = {
   nodes: ["bot", ...WORKERS].map(agent),
-  workerIds: new Set(WORKERS),
+  namedOnlyIds: new Set(WORKERS),
 };
 
 /** Ids whose random part is scattered, and lowest at row 1440. */
@@ -165,9 +171,18 @@ const EVENTS: ReadonlyArray<CommGraphEvent> = Array.from(
   }),
 );
 
+/** `events` held whole, at the position asked for. */
+function useHeldWhole(
+  events: ReadonlyArray<CommGraphEvent>,
+  lastArrival: CommGraphEvent | null,
+): CommGraphHeldFeed {
+  const position = useCommGraphCursor(EPIC);
+  return heldFeedOf({ events, lastArrival, position });
+}
+
 function projection() {
   return renderHook(() =>
-    useCommGraphTimelineProjection(EPIC, EVENTS, AGENTS, null),
+    useCommGraphTimelineProjection(EPIC, useHeldWhole(EVENTS, null), AGENTS),
   );
 }
 
@@ -440,7 +455,7 @@ const FEED_AGENTS = {
     archived: member.id === "gone-later",
     archivedAt: member.id === "gone-later" ? AT_MS + 1 : null,
   })),
-  workerIds: new Set(FEED_WORKERS),
+  namedOnlyIds: new Set(FEED_WORKERS),
 };
 
 interface Feed {
@@ -619,32 +634,27 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
     projection: CommGraphTimelineProjection | null;
     events: ReadonlyArray<CommGraphEvent>;
   } = { transport: null, projection: null, events: [] };
+  const publish = (rendered: typeof latest) => Object.assign(latest, rendered);
   function TileUnderTest() {
     const snapshot = useSyncExternalStore(
       (listener) => feed.manager.subscribe(listener),
       () => feed.manager.getSnapshot(),
     );
-    const transport = useCommGraphTransport(EPIC, snapshot.events);
-    const projection = useCommGraphTimelineProjection(
-      EPIC,
-      snapshot.events,
-      FEED_AGENTS,
-      snapshot.lastArrival,
-    );
+    const held = useHeldWhole(snapshot.events, snapshot.lastArrival);
+    const transport = useCommGraphTransport(EPIC, held);
+    const projection = useCommGraphTimelineProjection(EPIC, held, FEED_AGENTS);
     const [view] = useState(() => ({
       ...DEFAULT_COMM_GRAPH_VIEW,
       mode: "graph" as const,
     }));
-    latest.transport = transport;
-    latest.projection = projection;
-    latest.events = snapshot.events;
+    publish({ transport, projection, events: snapshot.events });
     const shared = {
       epicId: EPIC,
       tileInstanceId: "picture-ways",
       epicAgents: FEED_AGENTS.nodes,
       agents: projection.placedAgents,
       agentIds: projection.visibleAgentIds,
-      position: projection.position,
+      position: held.position,
       events: projection.drawnEvents,
       placedEvents: projection.placedEvents,
       asOfEvents: projection.asOfEvents,
@@ -654,6 +664,7 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
       pulse: projection.pulse,
       pulseKey: projection.pulseEventKey,
       modeToggle: null,
+      notice: null,
       onCameraChange: () => undefined,
       canOpenAgentForEvent: () => true,
       canJump: () => false,
@@ -739,6 +750,10 @@ function screenOf(
   };
 }
 
+function cursorIndex(tile: Tile): number {
+  return commGraphCursorIndex(tile.events(), tile.transport().cursor);
+}
+
 function rowNamed(tile: Tile, eventId: string): CommGraphEvent {
   const found = tile.events().find((event) => event.eventId === eventId);
   if (found === undefined) throw new Error(`no row ${eventId}`);
@@ -748,23 +763,13 @@ function rowNamed(tile: Tile, eventId: string): CommGraphEvent {
 /** Holds the position on message `index`. */
 function seek(tile: Tile, index: number): void {
   const target = rowNamed(tile, feedId(index));
-  act(() => {
-    // A jump to the newest row is live. Held there is what playback paused on
-    // it leaves.
-    if (target !== tile.events().at(-1)) {
-      tile.transport().seekToEvent(target);
-      return;
-    }
-    useCommGraphTimelineStore
-      .getState()
-      .jumpToCursor(EPIC, commGraphCursorForEvent(target));
-  });
+  act(() => tile.transport().moveTo(commGraphCursorForEvent(target)));
 }
 
 /** Lets the playback tick run until the cursor is on message `index`. */
 function playUntil(tile: Tile, index: number): void {
   for (let tick = 0; tick < 20; tick += 1) {
-    if (tile.transport().position?.eventId === feedId(index)) return;
+    if (tile.transport().cursor?.eventId === feedId(index)) return;
     act(() => {
       vi.advanceTimersToNextTimer();
     });
@@ -792,8 +797,7 @@ const WAYS: ReadonlyArray<{
       playUntil(tile, AT - 3);
       arrive(feed, late);
       playUntil(tile, AT);
-      // Playing on from the newest row has already stopped by itself.
-      if (tile.transport().playing) act(() => tile.transport().togglePlay());
+      act(() => tile.transport().togglePlay());
       return tile;
     },
   },
@@ -985,7 +989,7 @@ describe("the screen at a message", () => {
         expect(tile.counted()).toEqual(
           expect.arrayContaining(["host-a null", "host-a w2", "host-b null"]),
         );
-        expect(tile.transport().position?.eventId).toBe(feedId(AT));
+        expect(tile.transport().cursor?.eventId).toBe(feedId(AT));
       });
     });
   });
@@ -1063,20 +1067,20 @@ describe("the screen at a message", () => {
         messages: 249,
         waiting: true,
       });
-      expect(tile.transport().cursorIndex).toBe(AT);
+      expect(cursorIndex(tile)).toBe(AT);
 
       arrive(feed, [LATE.newer]);
       expect(tile.screen()).toEqual(before);
-      expect(tile.transport().cursorIndex).toBe(AT);
+      expect(cursorIndex(tile)).toBe(AT);
 
       arrive(feed, [LATE.beforeStart]);
       expect(tile.screen()).toEqual(before);
-      expect(tile.transport().cursorIndex).toBe(AT + 1);
+      expect(cursorIndex(tile)).toBe(AT + 1);
 
       arrive(feed, [LATE.inside]);
       expect(tile.screen()).toEqual(screenAt(officeView));
-      expect(tile.transport().cursorIndex).toBe(AT + 2);
-      expect(tile.transport().position?.eventId).toBe(feedId(AT));
+      expect(cursorIndex(tile)).toBe(AT + 2);
+      expect(tile.transport().cursor?.eventId).toBe(feedId(AT));
     },
   );
 
@@ -1099,7 +1103,7 @@ describe("the screen at a message", () => {
 
     act(() => tile.transport().returnToReplay());
     expect(tile.screen()).toEqual(screenAt("building"));
-    expect(tile.transport().position?.eventId).toBe(feedId(AT));
+    expect(tile.transport().cursor?.eventId).toBe(feedId(AT));
   });
 
   it.each(VIEWS)(
@@ -1119,7 +1123,7 @@ describe("the screen at a message", () => {
         }),
       ]);
       expect(tile.screen()).toEqual(before);
-      expect(tile.transport().position?.eventId).toBe(feedId(AT));
+      expect(tile.transport().cursor?.eventId).toBe(feedId(AT));
 
       act(() => tile.transport().stepForward());
       const after = tile.screen();
