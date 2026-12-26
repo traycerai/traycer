@@ -323,8 +323,8 @@ function WideBox(props: {
  * The environment's tasks and bots this person can open, whose name holds what
  * is searched, a page at a time as the list is scrolled; with nothing searched,
  * `onTop` before them. Until a search is answered, the rows of the one before
- * stay. The search answers the environment's own row too, which is
- * not a box here.
+ * stay in sight and cannot be used. The search answers the environment's own
+ * row too, which is not a box here.
  */
 function TaskAndBotBoxes(props: {
   readonly environment: SkillsPickEnvironment;
@@ -372,6 +372,9 @@ function TaskAndBotBoxes(props: {
     <div
       // Each search's rows start at the top.
       key={query}
+      // A tick on a row of the search before could be on one the next answer
+      // no longer shows.
+      inert={list.isPlaceholderData}
       onScroll={(event) => {
         // A failed page waits for its Retry rather than being asked again
         // on every scroll.
