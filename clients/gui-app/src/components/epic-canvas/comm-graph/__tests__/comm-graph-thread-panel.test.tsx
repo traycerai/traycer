@@ -1465,6 +1465,48 @@ describe("CommGraphThreadPanel positions still loading", () => {
     expect(eventList().scrollTop).toBe(bottomScrollTop());
   });
 
+  it.each<{
+    readonly way: string;
+    /** Where the person stands before the jump, `null` being the end. */
+    readonly from: CommGraphTimeCursor | null;
+    readonly shown: readonly [number, number];
+    readonly readerOn: number;
+    readonly asked: CommGraphTimeCursor | null;
+    readonly page: readonly [number, number];
+  }>([
+    {
+      way: "on to the end",
+      from: cursorOn(250),
+      shown: [1, 250],
+      readerOn: 180,
+      asked: null,
+      page: [1001, 1300],
+    },
+    {
+      way: "back",
+      from: null,
+      shown: [1001, 1300],
+      readerOn: 1250,
+      asked: cursorOn(250),
+      page: [1, 250],
+    },
+  ])(
+    "opens at the newest rows of a page that shares none with the old one, jumping $way",
+    ({ from, shown, readerOn, asked, page }) => {
+      jumpTo(from);
+      const old = numberedEvents(...shown);
+      const { rerender } = render(panel(old, HELD));
+      readAt(readerOn);
+
+      rerender(panel(old, HELD_LOADING));
+      jumpTo(asked);
+      rerender(panel(numberedEvents(...page), HELD));
+
+      expectDrawn(page[1] - 99, page[1]);
+      expect(eventList().scrollTop).toBe(bottomScrollTop());
+    },
+  );
+
   it("does not open for rows that leave while the position loads", () => {
     const { rerender } = render(panel(SHOWN, HELD));
     rerender(panel(numberedEvents(1, 500), HELD));
