@@ -205,6 +205,7 @@ const marksContext = {
   now: new Date(2026, 11, 17, 10).getTime(),
   unseen: null,
   greetedAt: null,
+  teamChat: false,
   group: true,
   authors: null,
   viewerUserId: null,
