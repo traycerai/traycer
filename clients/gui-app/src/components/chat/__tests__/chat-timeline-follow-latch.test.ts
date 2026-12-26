@@ -754,9 +754,17 @@ describe("useChatTimelineFollowLatch", () => {
     },
   );
 
+  function queuedPixelWheel(deltaY: number): WheelEvent {
+    const wheel = new WheelEvent("wheel", { deltaY });
+    // jsdom uses epoch time for events. Chrome uses the document clock.
+    Object.defineProperty(wheel, "timeStamp", { value: performance.now() - 1 });
+    return wheel;
+  }
+
   describe("a gesture begun in a slice without the chat tail", () => {
     const gestures = [
       "wheel",
+      "queued wheel",
       "fling",
       "recovery report",
       "recovery read",
@@ -785,7 +793,11 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: () => held && gesture === "restore report",
         }),
       );
-      if (gesture === "fling" || gesture === "drag") {
+      let queued: WheelEvent | null = null;
+      if (gesture === "queued wheel") {
+        result.current.followEndIfPermitted();
+        queued = queuedPixelWheel(400);
+      } else if (gesture === "fling" || gesture === "drag") {
         fireTouch(node, "touchstart", 400);
         fireTouch(node, "touchmove", 300);
         shim.setGeometry(node, { scrollTop: gesture === "fling" ? 760 : 1100 });
@@ -806,6 +818,10 @@ describe("useChatTimelineFollowLatch", () => {
       outside = false;
       held = false;
       shim.setGeometry(node, { scrollHeight: 1800 });
+      if (queued) {
+        result.current.followEndIfPermitted();
+        node.dispatchEvent(queued);
+      }
       return { node, listRef, result, onFollowIntentChange };
     }
 
@@ -814,14 +830,14 @@ describe("useChatTimelineFollowLatch", () => {
       (gesture) => {
         const { node, listRef, result, onFollowIntentChange } = reader(gesture);
         shim.setGeometry(node, { scrollTop: 1100 });
-        if (gesture !== "wheel" && gesture !== "fling")
+        const wheel = gesture === "wheel" || gesture === "queued wheel";
+        if (!wheel && gesture !== "fling")
           result.current.followEndIfPermitted();
         else fireNativeScroll(node);
         expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
         expect(listRef.scrollToEnd).not.toHaveBeenCalled();
 
-        if (gesture === "wheel")
-          node.dispatchEvent(new WheelEvent("wheel", { deltaY: 200 }));
+        if (wheel) node.dispatchEvent(new WheelEvent("wheel", { deltaY: 200 }));
         shim.setGeometry(node, { scrollTop: 1300 });
         fireNativeScroll(node);
         expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
@@ -4022,11 +4038,7 @@ describe("useChatTimelineFollowLatch", () => {
           }),
         );
         result.current.followEndIfPermitted();
-        const wheel = new WheelEvent("wheel", { deltaY: 300 });
-        // jsdom uses epoch time for events. Chrome uses the document clock.
-        Object.defineProperty(wheel, "timeStamp", {
-          value: performance.now() - 1,
-        });
+        const wheel = queuedPixelWheel(300);
         if (layout === null) listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 60);
         else if (growth === "image") layout.growImage(60);
         else layout.streamIntoTail(" another line");

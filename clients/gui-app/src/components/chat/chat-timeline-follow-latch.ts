@@ -3439,7 +3439,9 @@ export function useChatTimelineFollowLatch(
     (geometry: ChatTimelineScrollGeometry): void => {
       const reference = lastObservedGeometryRef.current;
       lastObservedGeometryRef.current = geometry;
-      if (permissionRef.current) {
+      // A slice can lose the tail without changing its measured height.
+      // Its edge cannot be a wheel destination when the slice extends.
+      if (permissionRef.current || isTailOutsideList?.() === true) {
         wheelHistoryRef.current.ends.length = 0;
         wheelHistoryRef.current.last = null;
       } else {
@@ -3501,7 +3503,7 @@ export function useChatTimelineFollowLatch(
         expectedScrollTopRef.current = expected + delta;
       }
     },
-    [isReattachSuppressed, listRef],
+    [isReattachSuppressed, isTailOutsideList, listRef],
   );
 
   const startEndCorrection = useCallback(
