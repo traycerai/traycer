@@ -120,19 +120,22 @@ describe("main owns retirement: desktop local restore", () => {
         Promise.reject(new Error("offline")),
       );
       pair.host.secureStorageEntries.delete(shared.SNAPSHOT_KEY);
-      joiner = await shared.openWindow(
+      const openedJoiner = await shared.openWindow(
         pair.host,
         pair.main.openWindow("window-4"),
         api,
       );
+      joiner = openedJoiner;
       await vi.waitFor(() => {
-        expect(shared.windowFace(joiner)).toEqual({
+        expect(shared.windowFace(openedJoiner)).toEqual({
           status: "unverified",
           userId: "user-1",
         });
       });
       expect(
-        joiner.auth.showsAccountMenu(joiner.auth.useAuthStore.getState()),
+        openedJoiner.auth.showsAccountMenu(
+          openedJoiner.auth.useAuthStore.getState(),
+        ),
       ).toBe(false);
     } finally {
       verdict.resolve();
