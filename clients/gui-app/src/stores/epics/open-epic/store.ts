@@ -249,6 +249,7 @@ import type {
 } from "./runtime/epic-runtime-projection";
 import type { ChatMigrationSlice } from "./runtime/chat-migration-slice";
 import {
+  attemptDidNotRun,
   classifyEpicWriteCommandFailure,
   epicWriteCommandOwesWork,
   isLaneWriteIntent,
@@ -7800,6 +7801,7 @@ export function createOpenEpicStore(
               failure:
                 mayHaveRun && endsUnsent ? REFUSED_RETRY_IN_DOUBT : failure,
               mayHaveRun,
+              attemptDidNotRun: attemptDidNotRun(cause),
             };
           },
           laneWriteApplied: (commandId, attempt) =>

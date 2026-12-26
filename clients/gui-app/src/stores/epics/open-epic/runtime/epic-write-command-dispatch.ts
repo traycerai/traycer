@@ -134,6 +134,7 @@ export function stoppedUnsent(
           resolution: stoppedUnsentAs(standing, Date.now()),
         },
         false,
+        false,
       )
     : new LaneWriteHeldError();
 }
@@ -187,6 +188,7 @@ export function dispatchEpicWriteCommand(
           throw new RelayedWriteCommandFailureError(
             { kind: "unknown-outcome", reason: error.message },
             true,
+            false,
           );
         }
         if (error instanceof HostTransportFailureError) {
@@ -200,6 +202,7 @@ export function dispatchEpicWriteCommand(
                 retryable: false,
               },
             },
+            false,
             false,
           );
         }

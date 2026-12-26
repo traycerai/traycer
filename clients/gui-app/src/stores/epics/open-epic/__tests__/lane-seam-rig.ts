@@ -183,6 +183,7 @@ async function openSeamAt(
                         new RelayedWriteCommandFailureError(
                           outcome.failure,
                           outcome.mayHaveRun === true,
+                          outcome.attemptDidNotRun === true,
                         ),
                       ),
               );

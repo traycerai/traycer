@@ -142,6 +142,15 @@ export interface LaneWriteOutcomes {
    */
   authorityOf(command: CommandRecord<EpicWriteCommandIntent>): string | null;
   /**
+   * The command's current attempt failed, and `didNotRun` says whether it is
+   * known not to have run: taken before the queue lists the write's end or
+   * its wait. What was noted of one that did not run is forgotten.
+   */
+  attemptFailed(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    didNotRun: boolean,
+  ): void;
+  /**
    * The command's current attempt, a retry of a write that may have run, was
    * refused before it left: taken before the queue lists the write as unknown
    * again, which it then is on the earlier attempt's bound.
@@ -754,12 +763,21 @@ export function createLaneWriteOutcomes(
     },
     authorityOf: (command) =>
       isAdmitted(command) ? authorityOf(command) : null,
+    attemptFailed({ commandId, attempts }, didNotRun) {
+      if (marks.get(commandId)?.attempt !== attempts) return;
+      if (!didNotRun) {
+        // Taken, it is in doubt from later than an earlier attempt's bound.
+        bounds.delete(commandId);
+        return;
+      }
+      marks.delete(commandId);
+      if (shown.get(commandId) === attempts) shown.delete(commandId);
+    },
     refusedRetry({ commandId, attempts }) {
       const bound = bounds.get(commandId);
-      const taken = marks.get(commandId)?.attempt ?? 0;
-      // One taken since that bound began is in doubt from a later time.
-      if (bound === undefined || taken > bound.attempt) return;
-      bounds.set(commandId, { ...bound, attempt: attempts });
+      if (bound !== undefined) {
+        bounds.set(commandId, { ...bound, attempt: attempts });
+      }
     },
     applied(command, sighting) {
       if (!isAdmitted(command)) return;

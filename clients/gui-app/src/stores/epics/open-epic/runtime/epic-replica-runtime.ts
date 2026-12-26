@@ -131,6 +131,7 @@ import {
   setsSameLaneField,
   withConfirmed,
   writeMayHaveRun,
+  attemptDidNotRun,
   isRefusedRetryInDoubt,
   REFUSED_RETRY_IN_DOUBT,
   UNCONFIRMED_WRITE_EXPIRY,
@@ -967,7 +968,11 @@ export function createEpicReplicaRuntime(
       return { kind: "abandoned" };
     }
     laneOutcomes.refusedRetry(command);
-    throw new RelayedWriteCommandFailureError(REFUSED_RETRY_IN_DOUBT, true);
+    throw new RelayedWriteCommandFailureError(
+      REFUSED_RETRY_IN_DOUBT,
+      true,
+      false,
+    );
   }
 
   async function deliverWriteCommand(
@@ -1012,6 +1017,7 @@ export function createEpicReplicaRuntime(
       const failure = classifyEpicWriteCommandFailure(error);
       if (writeMayHaveRun(error))
         commandQueue.noteMayHaveRun(command.commandId);
+      laneOutcomes.attemptFailed(command, attemptDidNotRun(error));
       if (isRefusedRetryInDoubt(failure)) laneOutcomes.refusedRetry(command);
       // Keep the send's observation until the queue has entered unknown
       // delivery. The overlay reconciles once that transition is visible.

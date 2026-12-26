@@ -302,7 +302,11 @@ function openStoreOver(
           .writeCommandFailure(
             commandId,
             narrowed,
-            new RelayedWriteCommandFailureError(sent, false),
+            new RelayedWriteCommandFailureError(
+              sent,
+              false,
+              sent.kind === "queued",
+            ),
           );
       }
       const lane = handle.store.getState().laneWriteApplied(commandId, attempt);

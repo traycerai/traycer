@@ -669,12 +669,19 @@ export class RelayedWriteCommandFailureError extends Error {
   readonly failure: CommandSendFailure;
   /** Whether an attempt of the write, this or an earlier one, may have run. */
   readonly mayHaveRun: boolean;
+  /** What {@link attemptDidNotRun} answers of the attempt it ended. */
+  readonly attemptDidNotRun: boolean;
 
-  constructor(failure: CommandSendFailure, mayHaveRun: boolean) {
+  constructor(
+    failure: CommandSendFailure,
+    mayHaveRun: boolean,
+    attemptDidNotRun: boolean,
+  ) {
     super(`Write command failed on the main thread: ${failure.kind}`);
     this.name = "RelayedWriteCommandFailureError";
     this.failure = failure;
     this.mayHaveRun = mayHaveRun;
+    this.attemptDidNotRun = attemptDidNotRun;
   }
 }
 
@@ -690,6 +697,18 @@ export function writeMayHaveRun(error: unknown): boolean {
       ? error.mayHaveRun
       : mayHaveReachedHost(error))
   );
+}
+
+/**
+ * Whether the write waits to go again after an attempt, ended in `error`, that
+ * is known not to have run: it never left, or the host took it and answered
+ * so. It speaks for that attempt alone: an earlier one may have run.
+ */
+export function attemptDidNotRun(error: unknown): boolean {
+  return error instanceof RelayedWriteCommandFailureError
+    ? error.attemptDidNotRun
+    : classifyEpicWriteCommandFailure(error).kind === "queued" &&
+        !mayHaveReachedHost(error);
 }
 
 export function classifyEpicWriteCommandFailure(

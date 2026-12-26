@@ -299,6 +299,7 @@ export function installEpicRuntimeCore(
             throw new RelayedWriteCommandFailureError(
               outcome.failure,
               outcome.mayHaveRun === true,
+              outcome.attemptDidNotRun === true,
             );
           }
           const { ok: _ok, ...receipt } = outcome;

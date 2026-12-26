@@ -1,5 +1,6 @@
 import "@vitest/web-worker";
 import { describe, expect, it, vi } from "vitest";
+import { COMMAND_AUTO_RETRY_WINDOW_MS } from "@traycer-clients/shared/replica-runtime";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   LaneDispatchMark,
@@ -209,6 +210,25 @@ function heldByMain(retryAfterMs: number): WriteCommandOutcome {
       retryAfterMs,
     },
     mayHaveRun: true,
+  };
+}
+
+/** The attempt is known not to have run, and the write waits to go again. */
+function answeredUnrun(
+  boundedRetry: boolean,
+  mayHaveRun: boolean,
+  retryAfterMs: number,
+): WriteCommandOutcome {
+  return {
+    ok: false,
+    failure: {
+      kind: "queued",
+      reason: "did not run",
+      boundedRetry,
+      retryAfterMs,
+    },
+    mayHaveRun,
+    attemptDidNotRun: true,
   };
 }
 
@@ -660,6 +680,35 @@ describe("a lane write in the real runtime", () => {
           });
         },
       },
+      {
+        refusal:
+          "the next ask is answered as not run and main refuses the one after",
+        asked: 4,
+        refuse: async ({ rig, held }: LaneSession) => {
+          await vi.advanceTimersByTimeAsync(20_000);
+          await vi.waitFor(() => {
+            expect(held).toHaveLength(3);
+          });
+          const { commandId } = held[0];
+          observe(
+            rig,
+            currentCycle(rig),
+            [],
+            [{ commandId, attempt: 3, observedThrough: heardCount }],
+          );
+          held[2].answer(answeredUnrun(false, true, 30_000));
+          await waitingQueued(rig, commandId);
+          await vi.advanceTimersByTimeAsync(30_000);
+          await vi.waitFor(() => {
+            expect(held).toHaveLength(4);
+          });
+          held[3].answer({
+            ok: false,
+            failure: REFUSED_RETRY_IN_DOUBT,
+            mayHaveRun: true,
+          });
+        },
+      },
     ])(
       "settles a retry held past the first 30 s as unconfirmed at once when $refusal",
       async ({ asked, refuse }) => {
@@ -706,6 +755,55 @@ describe("a lane write in the real runtime", () => {
         }
       },
     );
+
+    it("does not commit on the echo of an attempt answered as not run, and Retry asks main again", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
+      try {
+        const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
+        // A dial that ran out starts the queue's replay window.
+        held[0]?.answer(answeredUnrun(true, false, 2_000));
+        await waitingQueued(rig, sent);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(2);
+        });
+        await vi.advanceTimersByTimeAsync(
+          COMMAND_AUTO_RETRY_WINDOW_MS - 12_000,
+        );
+        const observedThrough = heardCount;
+        observe(
+          rig,
+          currentCycle(rig),
+          [titled("artifact", "New"), titled("artifact", "peer")],
+          [{ commandId: sent, attempt: 2, observedThrough }],
+        );
+
+        held[1]?.answer(answeredUnrun(false, false, 30_000));
+        await waitingQueued(rig, sent);
+        // The queue's next timer, past the end of its replay window.
+        await vi.advanceTimersByTimeAsync(30_000);
+
+        await vi.waitFor(() => {
+          expect(commandOf(rig, sent)).toMatchObject({
+            state: "pending",
+            delivery: "unknown-outcome",
+          });
+        });
+        expect(held).toHaveLength(2);
+        rig.handle.command({
+          kind: "retry-write-command",
+          payload: { commandId: sent },
+        });
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(3);
+        });
+        expect(held[2]?.commandId).toBe(sent);
+      } finally {
+        vi.useRealTimers();
+        rig.handle.dispose();
+      }
+    });
 
     it("keeps a retry that the queue is to replay itself queued and still unknown", async () => {
       const { rig, held } = await openLane({ hostId: "worker-records-host" });

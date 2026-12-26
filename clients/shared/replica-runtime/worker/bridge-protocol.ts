@@ -234,7 +234,7 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 39 adds `fieldValues` to `main/write-command`: what a lane write's
  * field may show with no peer's edit, for main to judge the write on. Its
- * failed reply gains `mayHaveRun`.
+ * failed reply gains `mayHaveRun` and `attemptDidNotRun`.
  */
 export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 39;
 
@@ -1821,6 +1821,12 @@ export type WriteCommandOutcome =
        * to go again.
        */
       readonly mayHaveRun?: boolean;
+      /**
+       * For a lane write, whether it waits to go again and this attempt is
+       * known not to have run: it never left, or the host answered so.
+       * `mayHaveRun` cannot say so where an earlier attempt may have run.
+       */
+      readonly attemptDidNotRun?: boolean;
     };
 
 export type MainCallKind = keyof MainCallMap;
@@ -1903,6 +1909,9 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
           failure,
           ...(typeof value.mayHaveRun === "boolean"
             ? { mayHaveRun: value.mayHaveRun }
+            : {}),
+          ...(typeof value.attemptDidNotRun === "boolean"
+            ? { attemptDidNotRun: value.attemptDidNotRun }
             : {}),
         };
   },

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  HostRpcError,
+  RetryableTransportError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  COMMAND_AUTO_RETRY_WINDOW_MS,
   createCommandQueue,
   type CommandQueue,
   type CommandRecord,
@@ -13,9 +18,12 @@ import type {
   LaneReplySighting,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
+  attemptDidNotRun,
+  classifyEpicWriteCommandFailure,
   isLaneWriteIntent,
   REFUSED_RETRY_IN_DOUBT,
   UNCONFIRMED_WRITE_EXPIRY,
+  writeMayHaveRun,
   type EpicWriteCommandIntent,
   type LaneChainLink,
   type LaneWriteAdmission,
@@ -72,6 +80,9 @@ function deferred(): Deferred {
 
 function classifyFailure(error: unknown): CommandSendFailure {
   if (error instanceof SendFailureError) return error.failure;
+  if (error instanceof HostRpcError) {
+    return classifyEpicWriteCommandFailure(error);
+  }
   if (error instanceof UnknownOutcomeError) {
     return { kind: "unknown-outcome", reason: "dropped" };
   }
@@ -140,6 +151,10 @@ interface Harness {
   failReplayable(commandId: string): Promise<void>;
   /** The next attempt is held back before anything of it leaves. */
   holdNext(): void;
+  /** The next attempt's dial runs out: it never leaves. */
+  failNextDial(): void;
+  /** The host takes the attempt and answers that it did not run. */
+  answerUnrun(commandId: string): Promise<void>;
   /** Lets the queue's promises and every due zero-delay timer run. */
   settle(): Promise<void>;
   advance(ms: number): Promise<void>;
@@ -218,6 +233,7 @@ function makeHarness(): Harness {
   const sent: string[] = [];
   const requests: Harness["requests"] = [];
   let holding = false;
+  let dialFails = false;
   const gates = new Map<string, Deferred>();
   const hosts = new Map<string, string>();
   /** What main holds: each artifact's newest answer, numbered when first heard. */
@@ -246,8 +262,22 @@ function makeHarness(): Harness {
         outcomes?.refusedRetry(command);
         throw new SendFailureError(REFUSED_RETRY_IN_DOUBT);
       }
+      if (dialFails) {
+        dialFails = false;
+        const error = new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "dial failed",
+          requestId: "request-1",
+          method: "epic.renameArtifact",
+          fatalDetails: null,
+        });
+        attemptEnded(command, error);
+        throw error;
+      }
       if (holding) {
         holding = false;
+        outcomes?.attemptFailed(command, true);
         // Waits as queued, with no replay deadline.
         throw new Error("held");
       }
@@ -268,12 +298,7 @@ function makeHarness(): Harness {
       const gate = deferred();
       gates.set(command.commandId, gate);
       return gate.promise.catch((error: unknown) => {
-        if (
-          error instanceof UnknownOutcomeError ||
-          (error instanceof SendFailureError && error.failure === REPLAYABLE)
-        ) {
-          queue.noteMayHaveRun(command.commandId);
-        }
+        attemptEnded(command, error);
         throw error;
       });
     },
@@ -285,6 +310,20 @@ function makeHarness(): Harness {
     attemptedHost: (commandId) => hosts.get(commandId) ?? null,
   });
   outcomes = created;
+
+  /** What the runtime tells of a failed attempt before the queue hears. */
+  function attemptEnded(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    error: unknown,
+  ): void {
+    const fromHost = error instanceof HostRpcError;
+    const mayHaveRun = fromHost
+      ? writeMayHaveRun(error)
+      : error instanceof UnknownOutcomeError ||
+        (error instanceof SendFailureError && error.failure === REPLAYABLE);
+    if (mayHaveRun) queue.noteMayHaveRun(command.commandId);
+    outcomes?.attemptFailed(command, fromHost && attemptDidNotRun(error));
+  }
 
   /** How main ends a request it will not send, on the answer it holds. */
   function refusalByMain(
@@ -403,6 +442,19 @@ function makeHarness(): Harness {
     },
     holdNext: () => {
       holding = true;
+    },
+    failNextDial: () => {
+      dialFails = true;
+    },
+    answerUnrun: async (commandId) => {
+      gateOf(commandId).reject(
+        HostRpcError.fromWireEnvelope(
+          { code: "E_IDEMPOTENCY_CACHE_SATURATED", message: "Full" },
+          "request-1",
+          "epic.renameArtifact",
+        ),
+      );
+      await nextMacrotask();
     },
     settle: async () => {
       await nextMacrotask();
@@ -927,6 +979,136 @@ describe("createLaneWriteOutcomes", () => {
         expect(h.sent).toHaveLength(attempts - 1);
       },
     );
+  });
+
+  describe("an attempt the host took and answered as not run", () => {
+    it("never commits on that attempt's echo, and Retry sends the same command again", async () => {
+      const h = makeHarness();
+      h.failNextDial();
+      const written = h.enqueueRename("a", "replacement", baselineAt("base"));
+      await h.settle();
+      // The queue asks again on its own timer, and is held back.
+      h.holdNext();
+      await h.advance(2_000);
+      await h.advance(COMMAND_AUTO_RETRY_WINDOW_MS - 2_001);
+      h.queue.retryPending();
+      await h.settle();
+      expect(h.sent).toEqual([`${written.commandId}#3`]);
+      h.observe([titled("a", "replacement")]);
+      h.observe([titled("a", "peer")]);
+
+      await h.answerUnrun(written.commandId);
+      // The queue's next timer, past the end of its replay window.
+      await h.advance(8_000);
+      await h.settle();
+      expect(h.command(written.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "unknown-outcome",
+      });
+      h.observe([titled("a", "replacement")]);
+      await h.settle();
+      expect(h.command(written.commandId).state).toBe("pending");
+      expect(h.sent).toEqual([`${written.commandId}#3`]);
+
+      h.observe([titled("a", "base")]);
+      h.queue.retry(written.commandId);
+      await h.settle();
+      expect(h.sent).toEqual([
+        `${written.commandId}#3`,
+        `${written.commandId}#4`,
+      ]);
+    });
+
+    /** Attempt 1 lost, attempt 2 answered as not run, attempt 3 held. */
+    async function heldAfterUnrunRetry() {
+      const h = makeHarness();
+      const head = h.enqueueRename("a", "t1", baselineAt("base"));
+      const tail = h.enqueueRename("b", "t2", baselineAt("base"));
+      await h.loseOutcome(head.commandId);
+      await h.settle();
+      await h.advance(10_000);
+      h.queue.retry(head.commandId);
+      await h.settle();
+      await h.answerUnrun(head.commandId);
+      h.holdNext();
+      await h.advance(4_000);
+      await h.settle();
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "queued",
+        attempts: 3,
+        mayHaveRun: true,
+      });
+      return { h, head, tail };
+    }
+
+    it("settles a retry refused past the first attempt's 30 s at once, then sends the queued tail", async () => {
+      const { h, head, tail } = await heldAfterUnrunRetry();
+      await h.advance(SETTLE_MS);
+      h.observe([titled("a", "peer")]);
+
+      h.queue.retryPending();
+      await h.settle();
+
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "superseded",
+        resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
+      });
+      expect(h.sent).toEqual([
+        `${head.commandId}#1`,
+        `${head.commandId}#2`,
+        `${tail.commandId}#1`,
+      ]);
+    });
+
+    it("keeps a retry refused inside the first 30 s unknown, and settles it when that attempt's 30 s end", async () => {
+      const { h, head } = await heldAfterUnrunRetry();
+      h.observe([titled("a", "peer")]);
+
+      h.queue.retryPending();
+      await h.settle();
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "unknown-outcome",
+        mayHaveRun: true,
+      });
+
+      await h.advance(SETTLE_MS - 14_000 - 1);
+      expect(h.command(head.commandId).state).toBe("pending");
+      await h.advance(1);
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "superseded",
+        resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
+      });
+    });
+
+    it("gives a fresh 30 s when an attempt between the lost one and the unrun one may have run", async () => {
+      const { h, written } = await unknownMarked();
+      await h.advance(10_000);
+      h.queue.retry(written.commandId);
+      await h.settle();
+      await h.failReplayable(written.commandId);
+      h.queue.retryPending();
+      await h.settle();
+      await h.answerUnrun(written.commandId);
+      h.observe([titled("a", "peer")]);
+
+      h.queue.retryPending();
+      await h.settle();
+      expect(h.command(written.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "unknown-outcome",
+        attempts: 4,
+      });
+
+      await h.advance(SETTLE_MS - 1);
+      expect(h.command(written.commandId).state).toBe("pending");
+      await h.advance(1);
+      expect(h.command(written.commandId)).toMatchObject({
+        state: "superseded",
+        resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
+      });
+    });
   });
 
   describe("a write that may have run and a pin that shows something else", () => {

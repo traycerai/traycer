@@ -12,6 +12,7 @@ import {
   guardHostDispatch,
   onHostHandoff,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { NoiseChannel } from "@traycer/protocol/host-transport/remote/noise-channel";
 import {
   decodeMuxFrame,
   MuxFrameType,
@@ -137,14 +138,22 @@ async function attachAndResume(relay: FakeRelayHost): Promise<void> {
   );
 }
 
-/** The relay's own factory, with a switch that loses what the client writes. */
-function losableFactory(relay: FakeRelayHost): {
+/**
+ * The relay's own factory, with switches that lose what the client writes, or
+ * hold it and write it in order on release.
+ */
+function interruptibleFactory(relay: FakeRelayHost): {
   readonly factory: IStreamWebSocketFactory;
   readonly lose: (losing: boolean) => void;
   readonly lost: () => number;
+  readonly hold: () => void;
+  readonly held: () => number;
+  readonly release: () => void;
 } {
   let losing = false;
   let lost = 0;
+  let holding = false;
+  const queued: (() => void)[] = [];
   return {
     factory: {
       create: (url, priority) => {
@@ -153,6 +162,10 @@ function losableFactory(relay: FakeRelayHost): {
         socket.send = (data) => {
           if (losing && typeof data !== "string") {
             lost += 1;
+            return;
+          }
+          if (holding && typeof data !== "string") {
+            queued.push(() => send(data));
             return;
           }
           send(data);
@@ -164,12 +177,52 @@ function losableFactory(relay: FakeRelayHost): {
       losing = next;
     },
     lost: () => lost,
+    hold: () => {
+      holding = true;
+    },
+    held: () => queued.length,
+    release: () => {
+      holding = false;
+      for (const write of queued.splice(0)) write();
+    },
+  };
+}
+
+/** Holds each request frame's seal; `reached` counts the seals asked for. */
+function holdRequestSeals(): {
+  readonly reached: () => number;
+  readonly releaseNext: () => void;
+  readonly releaseAll: () => void;
+} {
+  const original = NoiseChannel.prototype.encrypt;
+  const gates: (() => void)[] = [];
+  let holding = true;
+  let reached = 0;
+  vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+    async function (this: NoiseChannel, muxFrame: Uint8Array) {
+      if (holding && muxFrame[1] === MuxFrameType.REQUEST) {
+        reached += 1;
+        await new Promise<void>((resolve) => {
+          gates.push(resolve);
+        });
+      }
+      return original.call(this, muxFrame);
+    },
+  );
+  return {
+    reached: () => reached,
+    releaseNext: () => gates.shift()?.(),
+    releaseAll: () => {
+      holding = false;
+      for (const open of gates.splice(0)) open();
+    },
   };
 }
 
 describe("RemoteSession tells the caller when it takes a request", () => {
   afterEach(() => {
     for (const session of opened.splice(0)) session.close();
+    vi.restoreAllMocks();
   });
 
   it.each([
@@ -244,7 +297,7 @@ describe("RemoteSession tells the caller when it takes a request", () => {
     async () => {
       const relay = new FakeRelayHost();
       relay.openAckCapabilities = [SESSION_CAPABILITY_RESUME];
-      const leg = losableFactory(relay);
+      const leg = interruptibleFactory(relay);
       const session = await readySession(relay, leg.factory);
       const handedOff = vi.fn<() => void>();
       const signal = onHostHandoff(new AbortController().signal, handedOff);
@@ -261,6 +314,60 @@ describe("RemoteSession tells the caller when it takes a request", () => {
       await expect(call).resolves.toEqual({ ready: true });
       expect(relay.unaryRequests).toHaveLength(1);
       expect(handedOff).toHaveBeenCalledTimes(1);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "once, as the request's own seal starts, before the socket has any of it",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_RESUME];
+      const leg = interruptibleFactory(relay);
+      const session = await readySession(relay, leg.factory);
+      const seals = holdRequestSeals();
+      const handedOff = vi.fn<() => void>();
+      const signal = onHostHandoff(new AbortController().signal, handedOff);
+
+      try {
+        const calls = Promise.all([
+          callStatus(session, {}, new AbortController().signal),
+          callStatus(session, {}, signal),
+        ]);
+        calls.catch(() => undefined);
+
+        await vi.waitFor(() => expect(seals.reached()).toBe(1), WAIT);
+        expect(handedOff).not.toHaveBeenCalled();
+        expect(relay.unaryRequests).toHaveLength(0);
+
+        seals.releaseNext();
+        await vi.waitFor(() => expect(seals.reached()).toBe(2), WAIT);
+        expect(handedOff).toHaveBeenCalledTimes(1);
+        await vi.waitFor(
+          () => expect(relay.unaryRequests).toHaveLength(1),
+          WAIT,
+        );
+
+        leg.hold();
+        seals.releaseNext();
+        await vi.waitFor(() => expect(leg.held()).toBe(1), WAIT);
+        expect(handedOff).toHaveBeenCalledTimes(1);
+        expect(relay.unaryRequests).toHaveLength(1);
+
+        leg.release();
+        await expect(calls).resolves.toEqual([
+          { ready: true },
+          { ready: true },
+        ]);
+        expect(relay.unaryRequests).toHaveLength(2);
+        expect(
+          new Set(relay.unaryRequests.map((request) => request.requestId)).size,
+        ).toBe(2);
+        expect(handedOff).toHaveBeenCalledTimes(1);
+      } finally {
+        seals.releaseAll();
+        leg.release();
+      }
     },
     TEST_BUDGET_MS,
   );

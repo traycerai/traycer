@@ -42,6 +42,7 @@ import {
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import {
+  attemptDidNotRun,
   classifyEpicWriteCommandFailure,
   EpicWriteCommandTransportUnavailableError,
   readWriteCommandIntent,
@@ -943,6 +944,56 @@ describe("classifyEpicWriteCommandFailure", () => {
         retryable: false,
       },
     });
+  });
+});
+
+describe("attemptDidNotRun", () => {
+  function retryable(replaySafetyFromKey: boolean): HostRpcError {
+    return new RetryableTransportError({
+      replaySafetyFromKey,
+      code: "RPC_ERROR",
+      message: "no answer",
+      requestId: "request-1",
+      method: "epic.updateTitle",
+      fatalDetails: null,
+    });
+  }
+
+  function refusal(): HostRpcError {
+    return new HostRpcError({
+      code: "RPC_ERROR",
+      message: "host refused",
+      requestId: "request-1",
+      method: "epic.updateTitle",
+      fatalDetails: null,
+    });
+  }
+
+  function lostReply(): HostRpcError {
+    return new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "socket closed",
+      requestId: "request-1",
+      method: "epic.updateTitle",
+      fatalDetails: null,
+    });
+  }
+
+  function saturatedAfterASend(): HostRpcError {
+    const error = rpcError("E_IDEMPOTENCY_CACHE_SATURATED");
+    markMayHaveReachedHost(error);
+    return error;
+  }
+
+  it.each([
+    ["a saturated host", () => rpcError("E_IDEMPOTENCY_CACHE_SATURATED"), true],
+    ["a retryable host answer", () => retryable(false), true],
+    ["a keyed drop that may have arrived", () => retryable(true), false],
+    ["a lost reply", lostReply, false],
+    ["a host refusal", refusal, false],
+    ["a saturated answer after an earlier send", saturatedAfterASend, false],
+  ])("reads %s", (_label, error, expected) => {
+    expect(attemptDidNotRun(error())).toBe(expected);
   });
 });
 

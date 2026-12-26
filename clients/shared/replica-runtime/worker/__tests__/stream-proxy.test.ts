@@ -363,7 +363,7 @@ describe("the worker->main calls", () => {
   });
 
   it.each([true, false])(
-    "carries whether a failed write may have run (%s) to the worker",
+    "carries whether a failed write may have run (%s), and whether its attempt did not, to the worker",
     async (mayHaveRun) => {
       const pair = createFakeBridgePair("queued");
       const reply = {
@@ -375,6 +375,7 @@ describe("the worker->main calls", () => {
           retryAfterMs: null,
         },
         mayHaveRun,
+        attemptDidNotRun: !mayHaveRun,
       };
       createMainBridgeEndpoint(
         pair.main,
