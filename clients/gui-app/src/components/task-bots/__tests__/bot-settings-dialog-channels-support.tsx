@@ -6,11 +6,14 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
+  within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   chatProjection,
   coolAllEpics,
@@ -19,6 +22,7 @@ import {
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   binding,
+  buttonOf,
   signIn,
   signOut,
   withoutPictureRoutes,
@@ -37,6 +41,23 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
+
+/** Jira with mentions that can be narrowed to a project. */
+export const MENTIONED_JIRA: ConnectorTriggerDescriptor = {
+  provider: "jira",
+  bindingSchema: {
+    triggers: [],
+    scopeKinds: ["project"],
+    mentionScope: {
+      key: "all",
+      label: "All connected projects",
+      narrowKind: "project",
+    },
+  },
+  installs: [{ installKey: "L1", accountDisplayName: "Acme" }],
+};
 
 export const host = {
   methods: new Set<string>(),
@@ -51,6 +72,16 @@ export const host = {
   onAppearanceWrite: (_appearance: ChatAppearance): void => undefined,
   archived: ((): string[] => [])(),
   archiveGate: ((): Promise<void> | null => null)(),
+  /** The name of each rename the host was asked for. */
+  renames: ((): string[] => [])(),
+  /** Runs as a rename is asked for, with the name it saves. */
+  onRename: (_name: string): void => undefined,
+  /** What the host answers a description write with. */
+  descriptionUpdated: true,
+  /** The description of each description write the host was asked for. */
+  descriptions: ((): Array<string | null> => [])(),
+  /** Runs as a description write is asked for, with the description it saves. */
+  onDescriptionWrite: (_description: string | null): void => undefined,
 };
 
 // Each test opts in to host methods. Without a running host, the other
@@ -71,6 +102,15 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
   useHostClientForHostId: () => null,
   useHostDirectoryEntryForHostId: () => null,
 }));
+vi.mock(
+  "@/hooks/environment/use-window-host-is-team-computer",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-window-host-is-team-computer")
+    >()),
+    useWindowHostOwnership: () => "not-team",
+  }),
+);
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")
@@ -108,8 +148,27 @@ vi.mock(
   }),
 );
 vi.mock("@/components/epic-canvas/canvas/use-rename-canvas-tab", () => ({
-  useRenameCanvasTabCommit: () => () => Promise.resolve(true),
+  useRenameCanvasTabCommit: () => (_tile: unknown, name: string) => {
+    host.renames.push(name);
+    host.onRename(name);
+    return Promise.resolve(true);
+  },
 }));
+vi.mock(
+  "@/hooks/epic/use-epic-set-chat-description-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-set-chat-description-mutation")
+    >()),
+    useEpicSetChatDescription: () => ({
+      mutateAsync: (input: { readonly description: string | null }) => {
+        host.descriptions.push(input.description);
+        host.onDescriptionWrite(input.description);
+        return Promise.resolve({ updated: host.descriptionUpdated });
+      },
+    }),
+  }),
+);
 vi.mock(
   "@/hooks/epic/use-epic-record-mutation-client",
   async (importOriginal) => ({
@@ -137,6 +196,46 @@ export const STORED: ConnectorBindingWrite = {
     { kind: "mention", parameters: {} },
   ]),
   ...KEY,
+};
+
+/** The server's Discord read for a bot that is live in one Discord server. */
+export const DISCORD_ONLY: BotConnectorSettingsResult = {
+  kind: "ok",
+  answer: {
+    op: "discord.servers",
+    discord: {
+      environmentId: "env-1",
+      servers: [
+        {
+          serverId: "1",
+          name: "Alpha",
+          state: "connected",
+          install: {
+            installKey: "00000000-0000-4000-8000-000000000001",
+            ownershipGeneration: "55555555-5555-4555-8555-555555555555",
+            credentialRevision: 1,
+          },
+          openUrl: "https://discord.com/channels/1",
+          reconnectingSince: null,
+          answersAsTraycer: false,
+          bots: [
+            {
+              ...KEY,
+              id: "33333333-3333-4333-8333-333333333333",
+              title: "Triage Bot",
+              canEdit: true,
+              state: "live",
+              name: "Triage Bot",
+              refusal: null,
+            },
+          ],
+          botCount: 1,
+        },
+      ],
+      waiting: [],
+      readsAllMessages: true,
+    },
+  },
 };
 
 export const PUSH_SCHEMA: ConnectorBindingSchema = {
@@ -176,12 +275,21 @@ export const dialogState: {
   queryClient: QueryClient;
   /** The appearance the bot's record holds when the dialog opens; null: none saved. */
   storedAppearance: ChatAppearance | null;
+  /** Whether the bot is the person's own; its key names its owner either way. */
+  ownedByViewer: boolean;
   /** Whether the task holds a second bot, so this one may be archived. */
   secondBot: boolean;
+  /** The task's further chats, such as the bot's workers. */
+  otherChats: ReadonlyArray<ChatProjection>;
+  /** What the person may do in the task; null: only look. */
+  role: "owner" | null;
 } = {
   queryClient: new QueryClient(),
   storedAppearance: null,
+  ownedByViewer: true,
   secondBot: false,
+  otherChats: [],
+  role: "owner",
 };
 
 function warmTask(ownerId: string | null): void {
@@ -189,6 +297,7 @@ function warmTask(ownerId: string | null): void {
     chatProjection(BOT_ID, {
       title: "Triage Bot",
       userId: ownerId,
+      ownedByViewer: dialogState.ownedByViewer,
       hostId: HOST_ID,
       chatKind: "bot",
       appearance: dialogState.storedAppearance ?? undefined,
@@ -203,11 +312,15 @@ function warmTask(ownerId: string | null): void {
           }),
         ]
       : []),
+    ...dialogState.otherChats,
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, HOST_ID);
-  handle.store.setState({ snapshotLoaded: true, permissionRole: "owner" });
+  handle.store.setState({
+    snapshotLoaded: true,
+    permissionRole: dialogState.role,
+  });
 }
 
 function withProviders(server: Server, children: ReactNode): ReactNode {
@@ -244,29 +357,61 @@ export function openDialogAtTab(
   tab: "profile" | "channels" | "triggers",
 ): void {
   if (!pictureRoutes) withoutPictureRoutes(server);
-  warmTask(ownerId);
+  openWindow(server, ownerId);
+  // A bot with no key has no tabs: its window is the Profile fields alone.
+  if (screen.queryByRole("tablist") === null) return;
+  // Pressing the tab already shown picks nothing, and the window would still
+  // choose its own once the reads answer: Profile is picked from another tab.
+  if (tab === "profile") pickTab("Channels");
+  pickTab(
+    { profile: "Profile", channels: "Channels", triggers: "Triggers" }[tab],
+  );
+}
+
+function pickTab(label: string): void {
   act(() => {
-    openBotSettings(EPIC_ID, BOT_ID, null, null);
+    fireEvent.mouseDown(
+      screen.getByRole("tab", { name: new RegExp(`^${label}`) }),
+      { button: 0, ctrlKey: false },
+    );
   });
+}
+
+/** Opens the bot's settings on no tab in particular, and picks none. */
+export function openWindow(server: Server, ownerId: string | null): void {
+  openWindowWith(server, ownerId, () =>
+    openBotSettings(EPIC_ID, BOT_ID, null, null),
+  );
+}
+
+/** Draws the task's surface for what `open` asks the settings store for. */
+export function openWindowWith(
+  server: Server,
+  ownerId: string | null,
+  open: () => void,
+): void {
+  warmTask(ownerId);
+  act(open);
   render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
     wrapper: (props: { readonly children: ReactNode }) =>
       withProviders(server, props.children),
   });
-  if (tab !== "profile") {
-    const label = tab === "channels" ? "Channels" : "Triggers";
-    act(() => {
-      fireEvent.mouseDown(screen.getByRole("tab", { name: label }), {
-        button: 0,
-        ctrlKey: false,
-      });
-    });
-  }
+}
+
+/** Every write the window has sent has been answered. */
+export async function writesSettled(): Promise<void> {
+  await waitFor(() => expect(dialogState.queryClient.isMutating()).toBe(0));
 }
 
 export function saveButton(): HTMLButtonElement {
   const button = screen.getByRole("button", { name: /^Save/ });
   if (!(button instanceof HTMLButtonElement)) throw new Error("Save");
   return button;
+}
+
+/** A new trigger's "Add", in `scope`. */
+export function addTriggerButton(scope: HTMLElement): HTMLButtonElement {
+  return buttonOf(within(scope).getByRole("button", { name: "Add" }));
 }
 
 export function setupDialogChannelsHooks(): void {
@@ -290,8 +435,16 @@ export function setupDialogChannelsHooks(): void {
     host.appearanceAnswerLost = false;
     host.appearanceGate = null;
     dialogState.storedAppearance = null;
+    dialogState.ownedByViewer = true;
     dialogState.secondBot = false;
+    dialogState.otherChats = [];
     host.archived = [];
+    host.renames = [];
+    host.onRename = () => undefined;
+    host.descriptions = [];
+    host.onDescriptionWrite = () => undefined;
+    host.descriptionUpdated = true;
+    dialogState.role = "owner";
     host.archiveGate = null;
     host.onAppearanceWrite = () => undefined;
     vi.useRealTimers();

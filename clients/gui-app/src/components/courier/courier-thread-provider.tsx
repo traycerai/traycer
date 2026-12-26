@@ -110,6 +110,7 @@ export function ChatUnreadScope(props: {
 
 interface ThreadProps {
   readonly rows: readonly TranscriptListRow[];
+  readonly closedOver?: ReadonlyMap<string, string>;
   readonly chatId: string;
   readonly onUnreadLineChange?: (report: CourierUnreadReport) => void;
   readonly children: ReactNode;
@@ -128,7 +129,7 @@ export function CourierThreadProvider(props: ThreadProps) {
 }
 
 function ThreadMarks(props: ThreadProps) {
-  const { rows, chatId } = props;
+  const { rows, chatId, closedOver } = props;
   const now = useSampledNow();
   const today = new Date(now).setHours(0, 0, 0, 0);
   const unseen = use(Showing) ?? null;
@@ -173,8 +174,8 @@ function ThreadMarks(props: ThreadProps) {
     () =>
       answer === null
         ? builtMarks
-        : { ...builtMarks, ...unreadMarks(answer, rows) },
-    [answer, builtMarks, rows],
+        : { ...builtMarks, ...unreadMarks(answer, rows, closedOver) },
+    [answer, builtMarks, rows, closedOver],
   );
   const marks = useStableValue(withUnread, sameCourierThreadMarks);
   useReportUnreadLine(
@@ -245,14 +246,15 @@ function useReportUnreadLine(
  * count as replies. Keep the Detailed row keys and gaps in the loaded rows. */
 export function DetailedUnreadReport(props: {
   readonly rows: readonly TranscriptListRow[];
+  readonly closedOver?: ReadonlyMap<string, string>;
   readonly project: () => readonly ChatMessage[];
   readonly onUnreadLineChange: (report: CourierUnreadReport) => void;
 }) {
-  const { rows, project, onUnreadLineChange } = props;
+  const { rows, project, onUnreadLineChange, closedOver } = props;
   const unseen = use(Showing) ?? null;
   const answer = useExactAnswer();
   const marks = useMemo(() => {
-    if (answer !== null) return unreadMarks(answer, rows);
+    if (answer !== null) return unreadMarks(answer, rows, closedOver);
     if (unseen === null || unseen.after >= unseen.upTo) return null;
     const byId = new Map(project().map((message) => [message.id, message]));
     const projected: TranscriptListRow[] = [];
@@ -274,7 +276,7 @@ export function DetailedUnreadReport(props: {
       ownerUserId: null,
       authors: null,
     });
-  }, [rows, project, unseen, answer]);
+  }, [rows, project, unseen, answer, closedOver]);
   useReportUnreadLine(unseen, marks, onUnreadLineChange, false);
   return null;
 }

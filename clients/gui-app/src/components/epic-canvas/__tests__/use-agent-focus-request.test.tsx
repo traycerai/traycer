@@ -2279,6 +2279,18 @@ describe("a route that focuses the tile whose mounted body proves the answered o
 
   it("refuses a tile no mounted body proves, then re-decides once when its proof arrives, on the same request", async () => {
     holdUntaggedTile();
+    mountBody(OWNER_KEY);
+    // It had loaded and is connecting again, so it proves no owner yet.
+    const session = __getChatSessionRegistryForTests().peek(
+      TASK_ID,
+      { chatId: CHAT_ID, tileInstanceId: "inst-held" },
+      HOST_ID,
+    );
+    if (session === null)
+      throw new Error("the tile's session is not registered");
+    act(() => {
+      session.store.setState({ connectionEpoch: 2 });
+    });
     answerAsA();
     mountWith(route, (handle) => {
       listChat(handle, CHAT_ID);
@@ -2293,7 +2305,7 @@ describe("a route that focuses the tile whose mounted body proves the answered o
     const asked = mocks.request.mock.calls.length;
 
     act(() => {
-      mountBody(OWNER_KEY);
+      session.store.setState({ transcriptBaselineEpoch: 2 });
     });
 
     await waitFor(() => {

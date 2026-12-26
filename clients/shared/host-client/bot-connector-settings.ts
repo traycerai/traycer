@@ -3,25 +3,46 @@
 // nothing here throws, logs or answers with any part of the server's body.
 import { z } from "zod";
 import {
+  CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY,
+  CONNECTOR_FAILED_SERVICES_CAPABILITY,
+  CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
   CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+  CONNECTOR_USAGE_MORE_CAPABILITY,
+  CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
+  CONNECTOR_USAGE_JIRA_DISCONNECT_TRIGGERS_CAPABILITY,
+  CONNECTOR_USAGE_COMPUTER_CAPABILITY,
+  CONNECTOR_USAGE_PAUSED_CAPABILITY,
+  CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
   connectorUsageResponseSchema,
+  type ConnectorBotComputer,
   type ConnectorUsageResponse,
 } from "@traycer/protocol/environment/connector-bindings";
 import {
   connectorBotAudienceQuerySchema,
   connectorBotAudienceResponseReaderSchema,
   connectorBotAudienceWriteSchema,
+  connectorServiceAudienceQuerySchema,
+  connectorServiceAudienceResponseReaderSchema,
+  connectorServiceAudienceWriteSchema,
   type ConnectorBotAudienceResponse,
+  type ConnectorServiceAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
 import {
+  connectorBotPeopleQuerySchema,
+  connectorBotPeopleResponseReaderSchema,
+  connectorBotPersonRemoveQuerySchema,
+  type ConnectorBotPeopleResponse,
+} from "@traycer/protocol/environment/connector-bot-people";
+import {
+  CONNECTOR_BINDING_LIMIT,
   CONNECTOR_BINDING_STALE,
+  CONNECTOR_FILTER_REFUSED,
   CONNECTOR_NOT_CONNECTED,
   CONNECTOR_BOT_SETTINGS_STALE,
   botChannelAnswerReaderSchema,
   botChannelRefusalBodySchema,
   botChannelWriteSchema,
   botChannelsResponseReaderSchema,
-  botTelegramClaimAnswerReaderSchema,
   connectorBindingDetailsAnswerReaderSchema,
   connectorBindingDetailsListResponseReaderSchema,
   connectorBindingListQuerySchema,
@@ -31,12 +52,28 @@ import {
   connectorBindingOptionsQuerySchema,
   connectorBindingOptionsResponseReaderSchema,
   connectorBindingRemoveQuerySchema,
+  connectorBindingRemoveResponseReaderSchema,
+  connectorBindingRestoreSchema,
   connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   connectorBotKeySchema,
+  connectorUnnamedBotResponseReaderSchema,
+  connectorBotListQuerySchema,
+  connectorBotListResponseReaderSchema,
+  connectorCountsQuerySchema,
+  connectorCountsResponseReaderSchema,
+  connectorReceivedQuerySchema,
+  connectorReceivedResponseReaderSchema,
+  connectorStandingAnswerReaderSchema,
+  connectorStandingListResponseReaderSchema,
+  connectorStandingWriteSchema,
   type ConnectorBindingOptionsResponse,
   type ConnectorBindingDetails,
   type ConnectorBotKey,
+  type ConnectorEditableBot,
+  type ConnectorReceivedResponse,
+  type ConnectorScopeCounts,
+  type ConnectorStandingRow,
   type BotChannel,
   type ConnectedBotChannel,
   type SlackChannelRefusal,
@@ -50,10 +87,87 @@ import {
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
 import {
+  connectorInUseQuerySchema,
+  connectorInUseRemoveSchema,
+  connectorInUseResponseReaderSchema,
+  type ConnectorInUseItem,
+} from "@traycer/protocol/environment/connector-in-use";
+import {
+  chatServiceAnswerReaderSchema,
+  chatServicesEntryOf,
+  chatServicesResponseReaderSchema,
+  chatServiceWriteSchema,
+  waitingBotsResponseReaderSchema,
+  type ChatService,
+  type ChatServicesOfBot,
+  type WaitingBot,
+} from "@traycer/protocol/environment/connector-chat-services";
+import {
+  jiraAppBotsResponseReaderSchema,
+  jiraAppConfirmSchema,
+  jiraAppDisconnectSchema,
+  jiraAppResponseReaderSchema,
+  type JiraAppBotsResponse,
+  type JiraAppState,
+} from "@traycer/protocol/environment/connector-jira-app";
+import {
+  discordBotAddResponseReaderSchema,
+  discordBotAddSchema,
+  discordBotRemoveResponseReaderSchema,
+  discordBotRemoveSchema,
+  discordDisconnectSchema,
+  discordServersQuerySchema,
+  discordServersResponseReaderSchema,
+  type DiscordBotAddResponse,
+  type DiscordBotRemoveResponse,
+  type DiscordServersResponse,
+} from "@traycer/protocol/environment/connector-discord-bots";
+import {
+  connectorPlaceAnswerReaderSchema,
+  connectorPlaceRefusalBodySchema,
+  connectorPlacesQuerySchema,
+  connectorPlacesResponseReaderSchema,
+  connectorPlaceWriteSchema,
+  type ConnectorPlaceRow,
+  type ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
+import {
   slackAppDisconnectSchema,
   slackAppResponseReaderSchema,
   type SlackAppState,
 } from "@traycer/protocol/environment/connector-slack-app";
+import {
+  teamsAppChoicesResponseReaderSchema,
+  teamsAppDisconnectSchema,
+  teamsAppResponseReaderSchema,
+  teamsAppTeamsWriteSchema,
+  type TeamsAppChoices,
+  type TeamsAppResponse,
+} from "@traycer/protocol/environment/connector-teams-app";
+import {
+  TELEGRAM_ALREADY_CONNECTED,
+  telegramAttachAnswerReaderSchema,
+  telegramAttachRequestSchema,
+  telegramBotLimitBodySchema,
+  telegramBotsResponseReaderSchema,
+  telegramChannelResponseReaderSchema,
+  telegramClaimAnswerReaderSchema,
+  telegramClaimRequestSchema,
+  telegramDismissRequestSchema,
+  telegramGroupsAnswerReaderSchema,
+  telegramInstallRequestSchema,
+  telegramRemoveRequestSchema,
+  telegramSetupRequestSchema,
+  telegramStateAnswerReaderSchema,
+  telegramTicketParamsSchema,
+  telegramTicketResponseReaderSchema,
+  type TelegramBotsResponse,
+  type TelegramChannelResponse,
+  type TelegramClaimAnswer,
+  type TelegramGroupsAnswer,
+  type TelegramState,
+  type TelegramTicketResponse,
+} from "@traycer/protocol/environment/connector-telegram";
 import {
   connectorTriggerDescriptorsResponseReaderSchema,
   type ConnectorTriggerDescriptors,
@@ -70,12 +184,38 @@ import {
   connectorMentionsResponseSchema,
   connectorMentionUpdateSchema,
   type ConnectorChatMention,
-  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
-  type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
+  type ConnectorMentionsResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
+import {
+  GITLAB_NAME_INVALID,
+  GITLAB_UNAVAILABLE,
+  gitlabBotAddSchema,
+  gitlabBotMentionsSchema,
+  gitlabBotQuerySchema,
+  gitlabBotRenameSchema,
+  gitlabBotResponseReaderSchema,
+  gitlabNameTakenSchema,
+  type GitlabBotResponse,
+} from "@traycer/protocol/environment/gitlab-bots";
+import {
+  connectorWebhookAnswerReaderSchema,
+  connectorWebhookConflictBodySchema,
+  connectorWebhookCreateSchema,
+  connectorWebhookKeyChangeSchema,
+  connectorWebhookKeyRevealResponseReaderSchema,
+  connectorWebhookParamsSchema,
+  connectorWebhookRequestAnswerReaderSchema,
+  connectorWebhookRequestParamsSchema,
+  connectorWebhookRequestsResponseReaderSchema,
+  connectorWebhookUpdateSchema,
+  connectorWebhooksResponseReaderSchema,
+  type ConnectorWebhook,
+  type ConnectorWebhookConflict,
+  type ConnectorWebhookRequest,
+} from "@traycer/protocol/environment/connector-webhooks";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import {
   CAPABILITIES_HEADER,
@@ -86,22 +226,9 @@ import {
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
 const BOT_CONNECTOR_SETTINGS_TIMEOUT_MS = 70_000;
 
-const botWebhookReaderSchema = z.object({
-  installKey: z.string().uuid(),
-  url: z.string().url(),
-});
-const botWebhookReadReaderSchema = z.union([
-  botWebhookReaderSchema,
-  z.object({ installKey: z.null(), url: z.null() }),
-]);
-const issuedBotWebhookReaderSchema = botWebhookReaderSchema.extend({
-  key: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
-});
-
-/** A bot's generic webhook: the address a sender posts its events to. */
-export type BotWebhook = z.infer<typeof botWebhookReaderSchema>;
-/** A webhook as created, with the key its sender presents; never read again. */
-export type IssuedBotWebhook = z.infer<typeof issuedBotWebhookReaderSchema>;
+export type ConnectorUnnamedBot = z.infer<
+  typeof connectorUnnamedBotResponseReaderSchema
+>;
 
 // IPC and HTTP both validate the call. The normalized target carries null,
 // while the server's GET omits the scope outside GitLab.
@@ -153,6 +280,34 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     query: connectorBindingRemoveQuerySchema,
   }),
   z.strictObject({
+    op: z.literal("bindings.restore"),
+    write: connectorBindingRestoreSchema,
+  }),
+  z.strictObject({
+    op: z.literal("bots.list"),
+    query: connectorBotListQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("counts.list"),
+    query: connectorCountsQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("received.list"),
+    query: connectorReceivedQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("standing.list"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("standing.allow"),
+    write: connectorStandingWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("standing.remove"),
+    query: connectorStandingWriteSchema,
+  }),
+  z.strictObject({
     op: z.literal("channels.list"),
     bot: connectorBotKeySchema,
   }),
@@ -161,8 +316,37 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: botChannelWriteSchema,
   }),
   z.strictObject({
-    op: z.literal("channels.claim"),
+    op: z.literal("telegram.get"),
     bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.claim"),
+    write: telegramClaimRequestSchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.cancel"),
+    write: telegramSetupRequestSchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.finish"),
+    write: telegramSetupRequestSchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.dismiss"),
+    write: telegramDismissRequestSchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.remove"),
+    write: telegramRemoveRequestSchema,
+  }),
+  z.strictObject({
+    op: z.literal("telegram.enable-groups"),
+    write: telegramInstallRequestSchema,
+  }),
+  telegramTicketParamsSchema.extend({ op: z.literal("telegram.ticket") }),
+  z.strictObject({
+    op: z.literal("telegram.attach"),
+    write: telegramAttachRequestSchema,
   }),
   z.strictObject({
     op: z.literal("slack-app.get"),
@@ -177,12 +361,96 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: slackAppDisconnectSchema,
   }),
   z.strictObject({
+    op: z.literal("jira-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.connect"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.confirm"),
+    write: jiraAppConfirmSchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.disconnect"),
+    write: jiraAppDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-apps.list"),
+    environmentId: z.string().min(1),
+  }),
+  z.strictObject({
+    op: z.literal("discord.servers"),
+    query: discordServersQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("discord.add"),
+    write: discordBotAddSchema,
+  }),
+  z.strictObject({
+    op: z.literal("discord.remove"),
+    write: discordBotRemoveSchema,
+  }),
+  z.strictObject({
+    op: z.literal("discord.disconnect"),
+    write: discordDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.choices"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.teams"),
+    write: teamsAppTeamsWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.submit"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("teams-app.disconnect"),
+    write: teamsAppDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("chat-services.list"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("chat-services.task"),
+    taskId: connectorBotKeySchema.shape.taskId,
+  }),
+  z.strictObject({
+    op: z.literal("chat-services.waiting"),
+    environmentId: z.string().min(1),
+  }),
+  z.strictObject({
+    op: z.literal("chat-services.update"),
+    write: chatServiceWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("places.list"),
+    query: connectorPlacesQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("places.update"),
+    write: connectorPlaceWriteSchema,
+  }),
+  z.strictObject({
     op: z.literal("mentions.list"),
     bot: connectorBotKeySchema,
   }),
   z.strictObject({
     op: z.literal("mentions.update"),
     write: connectorMentionUpdateSchema,
+  }),
+  z.strictObject({
+    op: z.literal("github.remove"),
+    bot: connectorBotKeySchema,
   }),
   z.strictObject({
     op: z.literal("mention-name.get"),
@@ -205,6 +473,22 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: connectorBotAudienceWriteSchema,
   }),
   z.strictObject({
+    op: z.literal("service-audience.get"),
+    query: connectorServiceAudienceQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("service-audience.update"),
+    write: connectorServiceAudienceWriteSchema,
+  }),
+  z.strictObject({
+    op: z.literal("people.list"),
+    query: connectorBotPeopleQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("people.remove"),
+    query: connectorBotPersonRemoveQuerySchema,
+  }),
+  z.strictObject({
     op: z.literal("picture.get"),
     bot: connectorBotKeySchema,
   }),
@@ -221,19 +505,83 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     environmentId: z.string().min(1),
   }),
   z.strictObject({
+    op: z.literal("unnamed-bot.get"),
+    environmentId: z.string().min(1),
+    provider: z.literal("linear"),
+  }),
+  z.strictObject({
+    op: z.literal("bots.telegram"),
+    environmentId: z.string().min(1),
+  }),
+  z.strictObject({
     op: z.literal("descriptors.list"),
     bot: connectorBotKeySchema,
   }),
+  z.strictObject({ op: z.literal("gitlab.get"), bot: gitlabBotQuerySchema }),
+  z.strictObject({ op: z.literal("gitlab.add"), write: gitlabBotAddSchema }),
   z.strictObject({
-    op: z.literal("webhook.get"),
+    op: z.literal("gitlab.rename"),
+    write: gitlabBotRenameSchema,
+  }),
+  z.strictObject({
+    op: z.literal("gitlab.mentions"),
+    write: gitlabBotMentionsSchema,
+  }),
+  z.strictObject({ op: z.literal("gitlab.remove"), bot: gitlabBotQuerySchema }),
+  z.strictObject({
+    op: z.literal("in-use.list"),
+    query: connectorInUseQuerySchema,
+  }),
+  z.strictObject({
+    op: z.literal("in-use.remove"),
+    write: connectorInUseRemoveSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.list"),
     bot: connectorBotKeySchema,
   }),
   z.strictObject({
-    op: z.literal("webhook.create"),
+    op: z.literal("webhooks.create"),
+    write: connectorWebhookCreateSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.update"),
+    ...connectorWebhookParamsSchema.shape,
+    write: connectorWebhookUpdateSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.key.reveal"),
+    ...connectorWebhookParamsSchema.shape,
     bot: connectorBotKeySchema,
   }),
   z.strictObject({
-    op: z.literal("webhook.remove"),
+    op: z.literal("webhooks.key.change"),
+    ...connectorWebhookParamsSchema.shape,
+    write: connectorWebhookKeyChangeSchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.address.replace"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.test"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.requests"),
+    ...connectorWebhookParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.requests.send"),
+    ...connectorWebhookRequestParamsSchema.shape,
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhooks.remove"),
+    ...connectorWebhookParamsSchema.shape,
     bot: connectorBotKeySchema,
   }),
 ]);
@@ -241,6 +589,30 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
 export type BotConnectorSettingsRequest = z.infer<
   typeof botConnectorSettingsRequestSchema
 >;
+
+/** Where a bot answers to its name, with the names known for its places. */
+export type ListedMentionChoice = Omit<ConnectorMentionChoice, "scopes"> & {
+  readonly scopes: readonly (ConnectorMentionChoice["scopes"][number] & {
+    readonly label?: string;
+  })[];
+};
+
+/** The writes that answer with the webhook as it is after them. */
+type ChangedWebhookAnswer = {
+  readonly [
+    Op in
+      | "webhooks.create"
+      | "webhooks.update"
+      | "webhooks.key.change"
+      | "webhooks.address.replace"
+      | "webhooks.test"
+  ]: { readonly op: Op; readonly webhook: ConnectorWebhook };
+}[
+  | "webhooks.create"
+  | "webhooks.update"
+  | "webhooks.key.change"
+  | "webhooks.address.replace"
+  | "webhooks.test"];
 
 export type BotConnectorSettingsAnswer =
   | {
@@ -252,6 +624,8 @@ export type BotConnectorSettingsAnswer =
       readonly bindings: ReadonlyArray<ConnectorBindingDetails>;
       readonly supportsPause: boolean;
       readonly proposalDecision?: ConnectorProposalDecision;
+      /** The bot's own, where the server says it. */
+      readonly computer?: ConnectorBotComputer | undefined;
     }
   | {
       readonly op: "bindings.allow";
@@ -267,19 +641,60 @@ export type BotConnectorSettingsAnswer =
       readonly binding: ConnectorBindingDetails;
     }
   | { readonly op: "bindings.state"; readonly binding: ConnectorBindingDetails }
-  | { readonly op: "bindings.remove" }
+  | {
+      readonly op: "bindings.remove";
+      /** `bindings.restore` can bring the trigger back. */
+      readonly restorable?: true | undefined;
+    }
+  | {
+      readonly op: "bindings.restore";
+      readonly binding: ConnectorBindingDetails;
+    }
+  | {
+      readonly op: "bots.list";
+      readonly bots: ReadonlyArray<ConnectorEditableBot>;
+    }
+  | {
+      readonly op: "counts.list";
+      /** One entry for each scope asked about, in the order asked. */
+      readonly counts: ReadonlyArray<ConnectorScopeCounts>;
+    }
+  | {
+      readonly op: "received.list";
+      readonly page: ConnectorReceivedResponse;
+    }
+  | {
+      readonly op: "standing.list";
+      readonly standing: ReadonlyArray<ConnectorStandingRow>;
+    }
+  | { readonly op: "standing.allow"; readonly row: ConnectorStandingRow }
+  | { readonly op: "standing.remove" }
   | {
       readonly op: "channels.list";
+      readonly failed?: readonly string[] | undefined;
       readonly channels: ReadonlyArray<BotChannel>;
+      /** Absent from a server that doesn't say; only a refused write does then. */
+      readonly mayChange?: boolean | undefined;
     }
   | {
       readonly op: "channels.update";
       readonly channel: ConnectedBotChannel;
     }
   | {
-      readonly op: "channels.claim";
-      readonly url: string;
+      readonly op: "telegram.get";
+      readonly telegram: TelegramChannelResponse;
     }
+  | { readonly op: "telegram.claim"; readonly code: TelegramClaimAnswer }
+  | { readonly op: "telegram.cancel"; readonly state: TelegramState }
+  | { readonly op: "telegram.finish"; readonly state: TelegramState }
+  | { readonly op: "telegram.dismiss"; readonly state: TelegramState }
+  | { readonly op: "telegram.remove"; readonly state: TelegramState }
+  | ({ readonly op: "telegram.enable-groups" } & TelegramGroupsAnswer)
+  | {
+      readonly op: "telegram.ticket";
+      readonly choice: TelegramTicketResponse;
+    }
+  | { readonly op: "telegram.attach"; readonly url: string }
   | {
       readonly op: "slack-app.get";
       readonly slackApp: SlackAppState;
@@ -292,15 +707,81 @@ export type BotConnectorSettingsAnswer =
       readonly op: "slack-app.disconnect";
       readonly slackApp: SlackAppState;
     }
+  | ({ readonly op: "teams-app.get" } & TeamsAppResponse)
+  | { readonly op: "teams-app.choices"; readonly choices: TeamsAppChoices }
+  | ({ readonly op: "teams-app.teams" } & TeamsAppResponse)
+  | ({ readonly op: "teams-app.submit" } & TeamsAppResponse)
+  | ({ readonly op: "teams-app.disconnect" } & TeamsAppResponse)
+  | {
+      readonly op: "jira-app.get";
+      readonly jiraApp: JiraAppState;
+    }
+  | {
+      readonly op: "jira-app.connect";
+      readonly jiraApp: JiraAppState;
+    }
+  | {
+      readonly op: "jira-app.confirm";
+      readonly jiraApp: JiraAppState;
+    }
+  | {
+      readonly op: "jira-app.disconnect";
+      readonly jiraApp: JiraAppState;
+    }
+  | ({ readonly op: "jira-apps.list" } & JiraAppBotsResponse)
+  | {
+      readonly op: "discord.servers";
+      /** Null when this server puts no bots into Discord servers. */
+      readonly discord: DiscordServersResponse | null;
+    }
+  | { readonly op: "discord.add"; readonly added: DiscordBotAddResponse }
+  | {
+      readonly op: "discord.remove" | "discord.disconnect";
+      readonly state: DiscordBotRemoveResponse["state"];
+    }
+  | {
+      readonly op: "chat-services.list";
+      /** Null when this server does not serve them: rows draw from the channel list. */
+      readonly failed?: readonly string[] | undefined;
+      readonly services: readonly ChatService[] | null;
+    }
+  | {
+      readonly op: "chat-services.task";
+      /** Null when this server does not serve them. */
+      readonly bots: readonly ChatServicesOfBot[] | null;
+    }
+  | {
+      readonly op: "chat-services.waiting";
+      /** Null when this server does not serve them. */
+      readonly bots: readonly WaitingBot[] | null;
+    }
+  | {
+      readonly op: "chat-services.update";
+      readonly service: ChatService;
+      /** The service's page to open for the person, if the press needs one. */
+      readonly openUrl: string | null;
+    }
+  | {
+      readonly op: "places.list";
+      /** Null when this server does not serve them: no panel is offered. */
+      readonly page: ConnectorPlacesResponse | null;
+    }
+  | {
+      readonly op: "places.update";
+      readonly place: ConnectorPlaceRow;
+    }
   | {
       readonly op: "mentions.list";
-      readonly mentions: readonly ConnectorMentionChoice[];
-      /** Null when this server cannot connect a project from here. */
-      readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
+      readonly failed?: readonly string[] | undefined;
+      readonly mentions: readonly ListedMentionChoice[];
       /** Null when this server's bots do not answer by name in chat. */
       readonly chatMentions: readonly ConnectorChatMention[] | null;
-      /** Null when this server does not list the connected projects. */
-      readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
+      /** The services where the bot's name is still being registered. */
+      readonly waitingNames: readonly string[];
+      /** The bot was taken off GitHub. False from a server that doesn't say. */
+      readonly githubRemoved: boolean;
+      /** False for a bot's owner who may not change what it is connected to. */
+      readonly canEdit: boolean;
     }
   | {
       readonly op: "mentions.update";
@@ -311,6 +792,7 @@ export type BotConnectorSettingsAnswer =
       readonly name: ConnectorMentionNameResponse;
     }
   | { readonly op: "mention-name.check"; readonly available: true }
+  | { readonly op: "github.remove" }
   | {
       readonly op: "mention-name.update";
       readonly name: ConnectorMentionNameResponse;
@@ -323,6 +805,19 @@ export type BotConnectorSettingsAnswer =
       readonly op: "audience.update";
       readonly audience: ConnectorBotAudienceResponse;
     }
+  | {
+      readonly op: "service-audience.get";
+      readonly audience: ConnectorServiceAudienceResponse;
+    }
+  | {
+      readonly op: "service-audience.update";
+      readonly audience: ConnectorServiceAudienceResponse;
+    }
+  | {
+      readonly op: "people.list";
+      readonly people: ConnectorBotPeopleResponse["people"];
+    }
+  | { readonly op: "people.remove" }
   | {
       readonly op: "picture.get";
       readonly picture: ConnectorBotPictureResponse;
@@ -340,26 +835,76 @@ export type BotConnectorSettingsAnswer =
       readonly usage: ConnectorUsageResponse;
     }
   | {
+      readonly op: "unnamed-bot.get";
+      readonly unnamed: ConnectorUnnamedBot;
+    }
+  | {
+      readonly op: "bots.telegram";
+      readonly telegram: TelegramBotsResponse;
+    }
+  | {
       readonly op: "descriptors.list";
       readonly descriptors: ConnectorTriggerDescriptors;
     }
-  | { readonly op: "webhook.get"; readonly webhook: BotWebhook | null }
-  | { readonly op: "webhook.create"; readonly webhook: IssuedBotWebhook }
-  | { readonly op: "webhook.remove" };
+  | { readonly op: "gitlab.get"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.add"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.rename"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.mentions"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.remove"; readonly gitlab: GitlabBotResponse }
+  | {
+      readonly op: "in-use.list";
+      readonly items: ReadonlyArray<ConnectorInUseItem>;
+    }
+  | { readonly op: "in-use.remove" }
+  | {
+      readonly op: "webhooks.list";
+      readonly webhooks: ReadonlyArray<ConnectorWebhook>;
+    }
+  | ChangedWebhookAnswer
+  | { readonly op: "webhooks.key.reveal"; readonly key: string }
+  | {
+      readonly op: "webhooks.requests";
+      readonly requests: ReadonlyArray<ConnectorWebhookRequest>;
+    }
+  | {
+      readonly op: "webhooks.requests.send";
+      readonly request: ConnectorWebhookRequest;
+    }
+  | { readonly op: "webhooks.remove" };
 
 /**
  * A non-`ok` answer:
  *  - `unauthorized`     — the session was rejected (401).
  *  - `forbidden`        — signed in, but without write access where the bot lives (403).
  *  - `not_found`        — the bot is not visible or editable to this person, or
- *                         the server serves no such route (404).
- *  - `stale`            — a versioned write lost to a newer one; read again (409).
+ *                         the server serves no such route (404), or it has
+ *                         webhooks switched off (400 on their list).
+ *  - `stale`            — a versioned write lost to a newer one, or a Telegram
+ *                         Remove named a connection another has replaced; read
+ *                         again (409).
+ *  - `duplicate`        — the bot already has the trigger that was sent (409 on
+ *                         a trigger's create or update).
  *  - `channel_refused`  — Slack refused the handle for a known reason (409 on
  *                         a Slack channel write).
+ *  - `place_refused`    — a place's level cannot be set; `message` is the
+ *                         server's sentence for the person (409 on a place).
  *  - `not_connected`    — the install a channel write named is gone or no
  *                         longer the environment's current one (409).
+ *  - `filter_refused`   — the service doesn't take a trigger's filter; `message`
+ *                         is the sentence for the person (400).
+ *  - `telegram_limit`   — Telegram lets the person make no more bots; `count`
+ *                         is how many they have (409 on a Telegram claim).
+ *  - `telegram_connected` — the bot has its Telegram bot already; read again
+ *                         (409 on a Telegram claim or attach).
+ *  - `webhook_refused`  — a webhook call that cannot be done, and why (409 on
+ *                         a webhook call).
  *  - `invalid`          — the server will not take this picture: not a PNG it
  *                         accepts, or too large (400, 413 on a picture call).
+ *  - `unsupported`      — an older server, which holds one audience for the
+ *                         whole bot and none for a service (400 on that read).
+ *  - `gitlab_name_taken`   — somebody on GitLab has `username` (409).
+ *  - `gitlab_name_invalid` — GitLab takes this name from nobody (422).
+ *  - `gitlab_unavailable`  — GitLab didn't answer (503). Retryable.
  *  - `unavailable`      — transport, timeout, 5xx, or an answer this build
  *                         cannot read. Retryable.
  */
@@ -368,10 +913,24 @@ export type BotConnectorSettingsFailure =
   | { readonly kind: "forbidden" }
   | { readonly kind: "not_found" }
   | { readonly kind: "stale" }
+  | { readonly kind: "duplicate" }
   | { readonly kind: "mention_taken" }
+  | { readonly kind: "binding_limit" }
   | { readonly kind: "channel_refused"; readonly code: SlackChannelRefusal }
+  | { readonly kind: "place_refused"; readonly message: string }
   | { readonly kind: "not_connected" }
+  | { readonly kind: "filter_refused"; readonly message: string }
+  | { readonly kind: "telegram_limit"; readonly count: number }
+  | { readonly kind: "telegram_connected" }
+  | {
+      readonly kind: "webhook_refused";
+      readonly code: ConnectorWebhookConflict;
+    }
   | { readonly kind: "invalid" }
+  | { readonly kind: "unsupported" }
+  | { readonly kind: "gitlab_name_taken"; readonly username: string }
+  | { readonly kind: "gitlab_name_invalid" }
+  | { readonly kind: "gitlab_unavailable" }
   | { readonly kind: "unavailable" };
 
 export type BotConnectorSettingsResult =
@@ -382,16 +941,41 @@ interface RouteCall {
   readonly root: "connector-bindings" | "connector-avatars";
   readonly method: EnvironmentHttpMethod;
   readonly path: string;
-  readonly query: Readonly<Record<string, string>> | null;
+  /** A list is sent as one repeated key. */
+  readonly query: Readonly<Record<string, string | readonly string[]>> | null;
   readonly body: unknown;
 }
 
+const githubRemoveAnswer = z.object({ removed: z.literal(true) });
 const staleBodySchema = z.object({
   code: z.enum([CONNECTOR_BOT_SETTINGS_STALE, CONNECTOR_BINDING_STALE]),
+});
+const bindingDuplicateBodySchema = z.object({
+  code: z.literal("CONNECTOR_BINDING_DUPLICATE"),
+});
+const invalidRequestBodySchema = z.object({
+  code: z.literal("INVALID_REQUEST"),
 });
 const notConnectedBodySchema = z.object({
   code: z.literal(CONNECTOR_NOT_CONNECTED),
 });
+const filterRefusedBodySchema = z.object({
+  code: z.literal(CONNECTOR_FILTER_REFUSED),
+  error: z.string().min(1),
+});
+const telegramConnectedBodySchema = z.object({
+  code: z.literal(TELEGRAM_ALREADY_CONNECTED),
+});
+
+const TELEGRAM_WRITE_PATHS = {
+  "telegram.claim": "claim",
+  "telegram.cancel": "cancel",
+  "telegram.finish": "finish",
+  "telegram.dismiss": "dismiss",
+  "telegram.remove": "remove",
+  "telegram.enable-groups": "groups/enable",
+  "telegram.attach": "attach",
+} as const;
 
 function botQuery(bot: ConnectorBotKey): Record<string, string> {
   return {
@@ -401,15 +985,33 @@ function botQuery(bot: ConnectorBotKey): Record<string, string> {
   };
 }
 
+function webhookRoute(
+  method: EnvironmentHttpMethod,
+  path: string,
+  sent: { readonly query: ConnectorBotKey } | { readonly body: unknown },
+): RouteCall {
+  return {
+    root: "connector-bindings",
+    method,
+    path: path === "" ? "webhooks" : `webhooks/${path}`,
+    query: "query" in sent ? botQuery(sent.query) : null,
+    body: "body" in sent ? sent.body : null,
+  };
+}
+
 function routeOf(request: BotConnectorSettingsRequest): RouteCall {
   switch (request.op) {
     case "options.list": {
-      const { cursor, ...rest } = request.query;
+      const { scopeKey, cursor, ...rest } = request.query;
       return {
         root: "connector-bindings",
         method: "GET",
         path: "options",
-        query: cursor === undefined ? rest : { ...rest, cursor },
+        query: {
+          ...rest,
+          ...(scopeKey !== undefined && { scopeKey }),
+          ...(cursor !== undefined && { cursor }),
+        },
         body: null,
       };
     }
@@ -470,6 +1072,78 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         },
         body: null,
       };
+    case "bindings.restore":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "restore",
+        query: null,
+        body: request.write,
+      };
+    case "bots.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "bots",
+        query: request.query,
+        body: null,
+      };
+    case "counts.list": {
+      const { scopeKeys, levels, serviceIds, priorityIds, ...rest } =
+        request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "counts",
+        query: {
+          ...rest,
+          scopeKey: scopeKeys,
+          ...(levels === undefined ? {} : { level: levels }),
+          ...(serviceIds === undefined ? {} : { serviceId: serviceIds }),
+          ...(priorityIds === undefined ? {} : { priorityId: priorityIds }),
+        },
+        body: null,
+      };
+    }
+    case "received.list": {
+      const { before, ...rest } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "received",
+        query: before === undefined ? rest : { ...rest, before },
+        body: null,
+      };
+    }
+    case "standing.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "standing",
+        query: request.bot,
+        body: null,
+      };
+    case "standing.allow":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: "standing",
+        query: null,
+        body: request.write,
+      };
+    case "standing.remove":
+      return {
+        root: "connector-bindings",
+        method: "DELETE",
+        path: "standing",
+        // It ends whatever connection the yes was for.
+        query: {
+          ...botQuery(request.query),
+          provider: request.query.provider,
+          action: request.query.action,
+        },
+        body: null,
+      };
     case "channels.list":
       return {
         root: "connector-bindings",
@@ -486,13 +1160,35 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
-    case "channels.claim":
+    case "telegram.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/telegram",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "telegram.claim":
+    case "telegram.cancel":
+    case "telegram.finish":
+    case "telegram.dismiss":
+    case "telegram.remove":
+    case "telegram.enable-groups":
+    case "telegram.attach":
       return {
         root: "connector-bindings",
         method: "POST",
-        path: "channels/telegram/claim",
+        path: `channels/telegram/${TELEGRAM_WRITE_PATHS[request.op]}`,
         query: null,
-        body: request.bot,
+        body: request.write,
+      };
+    case "telegram.ticket":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: `telegram/ticket/${request.ticket}`,
+        query: null,
+        body: null,
       };
     case "slack-app.get":
       return {
@@ -518,6 +1214,161 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "jira-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/jira-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "jira-app.connect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/jira-app/connect",
+        query: null,
+        body: request.bot,
+      };
+    case "jira-app.confirm":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/jira-app/confirm",
+        query: null,
+        body: request.write,
+      };
+    case "jira-apps.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "jira-apps",
+        query: { environmentId: request.environmentId },
+        body: null,
+      };
+    case "jira-app.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/jira-app/disconnect",
+        query: null,
+        body: request.write,
+      };
+    case "discord.servers":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/discord/servers",
+        query: request.query,
+        body: null,
+      };
+    case "discord.add":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/discord/add",
+        query: null,
+        body: request.write,
+      };
+    case "discord.remove":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/discord/remove",
+        query: null,
+        body: request.write,
+      };
+    case "discord.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/discord/disconnect",
+        query: null,
+        body: request.write,
+      };
+    case "teams-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/teams-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "teams-app.choices":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/teams-app/teams",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "teams-app.teams":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/teams-app/teams",
+        query: null,
+        body: request.write,
+      };
+    case "teams-app.submit":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/teams-app/submit",
+        query: null,
+        body: request.bot,
+      };
+    case "teams-app.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/teams-app/disconnect",
+        query: null,
+        body: request.write,
+      };
+    case "chat-services.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "chat-services",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "chat-services.task":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "chat-services",
+        query: { taskId: request.taskId },
+        body: null,
+      };
+    case "chat-services.waiting":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "chat-services",
+        query: { environmentId: request.environmentId },
+        body: null,
+      };
+    case "chat-services.update":
+    case "places.update":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path: request.op === "places.update" ? "places" : "chat-services",
+        query: null,
+        body: request.write,
+      };
+    case "places.list": {
+      const { cursor, ...rest } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "places",
+        query: cursor === undefined ? rest : { ...rest, cursor },
+        body: null,
+      };
+    }
     case "mentions.list":
       return {
         root: "connector-bindings",
@@ -545,6 +1396,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "github.remove":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "github/remove",
+        query: null,
+        body: botQuery(request.bot),
+      };
     case "mention-name.check":
       return {
         root: "connector-bindings",
@@ -561,7 +1420,32 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
+    case "service-audience.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "audience",
+        query: request.query,
+        body: null,
+      };
+    case "people.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "people",
+        query: request.query,
+        body: null,
+      };
+    case "people.remove":
+      return {
+        root: "connector-bindings",
+        method: "DELETE",
+        path: "people",
+        query: request.query,
+        body: null,
+      };
     case "audience.update":
+    case "service-audience.update":
       return {
         root: "connector-bindings",
         method: "PUT",
@@ -601,6 +1485,25 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: { environmentId: request.environmentId },
         body: null,
       };
+    case "unnamed-bot.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "unnamed-bot",
+        query: {
+          environmentId: request.environmentId,
+          provider: request.provider,
+        },
+        body: null,
+      };
+    case "bots.telegram":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "telegram/bots",
+        query: { environmentId: request.environmentId },
+        body: null,
+      };
     case "descriptors.list":
       return {
         root: "connector-bindings",
@@ -609,31 +1512,108 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
-    case "webhook.get":
+    case "gitlab.get":
+    case "gitlab.remove":
       return {
         root: "connector-bindings",
-        method: "GET",
-        path: "webhook",
+        method: request.op === "gitlab.get" ? "GET" : "DELETE",
+        path: "gitlab",
         query: botQuery(request.bot),
         body: null,
       };
-    case "webhook.create":
+    case "gitlab.add":
       return {
         root: "connector-bindings",
         method: "POST",
-        path: "webhook",
+        path: "gitlab",
         query: null,
-        body: { ...botQuery(request.bot), preset: "generic" },
+        body: request.write,
       };
-    case "webhook.remove":
+    case "gitlab.rename":
+    case "gitlab.mentions":
       return {
         root: "connector-bindings",
-        method: "DELETE",
-        path: "webhook",
-        query: botQuery(request.bot),
+        method: "PUT",
+        path:
+          request.op === "gitlab.rename" ? "gitlab/name" : "gitlab/mentions",
+        query: null,
+        body: request.write,
+      };
+    case "in-use.list": {
+      const { botChatId, ...owner } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "in-use",
+        query: botChatId === undefined ? owner : { ...owner, botChatId },
         body: null,
       };
+    }
+    case "in-use.remove":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "in-use/remove",
+        query: null,
+        body: request.write,
+      };
+    case "webhooks.list":
+      return webhookRoute("GET", "", { query: request.bot });
+    case "webhooks.create":
+      return webhookRoute("POST", "", { body: request.write });
+    case "webhooks.update":
+      return webhookRoute("PATCH", request.bindingId, { body: request.write });
+    case "webhooks.key.reveal":
+      return webhookRoute("POST", `${request.bindingId}/key/reveal`, {
+        body: request.bot,
+      });
+    case "webhooks.key.change":
+      return webhookRoute("POST", `${request.bindingId}/key`, {
+        body: request.write,
+      });
+    case "webhooks.address.replace":
+      return webhookRoute("POST", `${request.bindingId}/address`, {
+        body: request.bot,
+      });
+    case "webhooks.test":
+      return webhookRoute("POST", `${request.bindingId}/test`, {
+        body: request.bot,
+      });
+    case "webhooks.requests":
+      return webhookRoute("GET", `${request.bindingId}/requests`, {
+        query: request.bot,
+      });
+    case "webhooks.requests.send":
+      return webhookRoute(
+        "POST",
+        `${request.bindingId}/requests/${request.requestId}/send`,
+        { body: request.bot },
+      );
+    case "webhooks.remove":
+      return webhookRoute("DELETE", request.bindingId, { query: request.bot });
   }
+}
+
+/** Puts each name the server keeps for a place on that place. */
+function withScopeNames(
+  mentions: readonly ConnectorMentionChoice[],
+  names: ConnectorMentionsResponse["scopeNames"],
+): readonly ListedMentionChoice[] {
+  const byPlace = new Map(
+    names?.map(({ installKey, scopeKey, name }) => [
+      JSON.stringify([installKey, scopeKey]),
+      name,
+    ]),
+  );
+  return mentions.map((choice) => ({
+    ...choice,
+    scopes: choice.scopes.map((scope) => {
+      const label = byPlace.get(
+        JSON.stringify([scope.installKey, scope.scopeKey]),
+      );
+      return label === undefined ? scope : { ...scope, label };
+    }),
+  }));
 }
 
 function savedMention(
@@ -713,13 +1693,63 @@ function answerOf(
         ? { op: request.op, binding: parsed.data.binding }
         : null;
     }
-    case "bindings.remove":
+    case "bindings.remove": {
+      // The trigger is gone whatever the body says.
+      const parsed = connectorBindingRemoveResponseReaderSchema.safeParse(body);
+      return { op: request.op, ...(parsed.success && parsed.data) };
+    }
+    case "bindings.restore": {
+      const parsed = connectorBindingDetailsAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.binding.id === request.write.bindingId &&
+        sameBot(parsed.data.binding, request.write)
+        ? { op: request.op, binding: parsed.data.binding }
+        : null;
+    }
+    case "bots.list": {
+      const parsed = connectorBotListResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
+    }
+    case "counts.list": {
+      const parsed = connectorCountsResponseReaderSchema.safeParse(body);
+      if (!parsed.success) return null;
+      return {
+        op: request.op,
+        counts: request.query.scopeKeys.map(
+          (scopeKey) =>
+            parsed.data.counts.find((row) => row.scopeKey === scopeKey) ?? {
+              scopeKey,
+              week: null,
+              byLevel: null,
+              open: null,
+            },
+        ),
+      };
+    }
+    case "received.list": {
+      const parsed = connectorReceivedResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, page: parsed.data } : null;
+    }
+    case "standing.list": {
+      const parsed = connectorStandingListResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, standing: parsed.data.standing }
+        : null;
+    }
+    case "standing.allow": {
+      const parsed = connectorStandingAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.row.provider === request.write.provider &&
+        parsed.data.row.action === request.write.action &&
+        parsed.data.row.installKey === request.write.installKey
+        ? { op: request.op, row: parsed.data.row }
+        : null;
+    }
+    case "standing.remove":
       return { op: request.op };
     case "channels.list": {
       const parsed = botChannelsResponseReaderSchema.safeParse(body);
-      return parsed.success
-        ? { op: request.op, channels: parsed.data.channels }
-        : null;
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
     }
     case "channels.update": {
       const parsed = botChannelAnswerReaderSchema.safeParse(body);
@@ -730,8 +1760,33 @@ function answerOf(
         ? { op: request.op, channel: parsed.data.channel }
         : null;
     }
-    case "channels.claim": {
-      const parsed = botTelegramClaimAnswerReaderSchema.safeParse(body);
+    case "telegram.get": {
+      const parsed = telegramChannelResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, telegram: parsed.data } : null;
+    }
+    case "telegram.claim": {
+      const parsed = telegramClaimAnswerReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, code: parsed.data } : null;
+    }
+    case "telegram.cancel":
+    case "telegram.finish":
+    case "telegram.dismiss":
+    case "telegram.remove": {
+      const parsed = telegramStateAnswerReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, state: parsed.data.state }
+        : null;
+    }
+    case "telegram.enable-groups": {
+      const parsed = telegramGroupsAnswerReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
+    }
+    case "telegram.ticket": {
+      const parsed = telegramTicketResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, choice: parsed.data } : null;
+    }
+    case "telegram.attach": {
+      const parsed = telegramAttachAnswerReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, url: parsed.data.url } : null;
     }
     case "slack-app.get":
@@ -742,19 +1797,98 @@ function answerOf(
         ? { op: request.op, slackApp: parsed.data.slackApp }
         : null;
     }
+    case "jira-app.get":
+    case "jira-app.connect":
+    case "jira-app.confirm":
+    case "jira-app.disconnect": {
+      const parsed = jiraAppResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, jiraApp: parsed.data.jiraApp }
+        : null;
+    }
+    case "jira-apps.list": {
+      const parsed = jiraAppBotsResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
+    }
+    case "discord.servers": {
+      const parsed = discordServersResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, discord: parsed.data } : null;
+    }
+    case "discord.add": {
+      const parsed = discordBotAddResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, added: parsed.data } : null;
+    }
+    case "discord.remove":
+    case "discord.disconnect": {
+      const parsed = discordBotRemoveResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, state: parsed.data.state }
+        : null;
+    }
+    case "teams-app.get":
+    case "teams-app.teams":
+    case "teams-app.submit":
+    case "teams-app.disconnect": {
+      const parsed = teamsAppResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
+    }
+    case "teams-app.choices": {
+      const parsed = teamsAppChoicesResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, choices: parsed.data } : null;
+    }
+    case "chat-services.list": {
+      const parsed = chatServicesResponseReaderSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const entry = chatServicesEntryOf(parsed.data.bots, request.bot);
+      return {
+        op: request.op,
+        services: entry?.services ?? [],
+        failed: entry?.failed,
+      };
+    }
+    case "chat-services.task": {
+      const parsed = chatServicesResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
+    }
+    case "chat-services.waiting": {
+      const parsed = waitingBotsResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, bots: parsed.data.bots } : null;
+    }
+    case "chat-services.update": {
+      const parsed = chatServiceAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.service.provider === request.write.provider
+        ? { op: request.op, ...parsed.data }
+        : null;
+    }
+    case "places.list": {
+      const parsed = connectorPlacesResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, page: parsed.data } : null;
+    }
+    case "places.update": {
+      const parsed = connectorPlaceAnswerReaderSchema.safeParse(body);
+      return parsed.success &&
+        parsed.data.place.place === request.write.place &&
+        parsed.data.place.thread === request.write.thread &&
+        parsed.data.place.level === request.write.level
+        ? { op: request.op, place: parsed.data.place }
+        : null;
+    }
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const { mentions, gitlabProjects, chatMentions, gitlabConnected } =
+      const { mentions, scopeNames, chatMentions, removed, waitingNames } =
         parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
         ? {
             op: request.op,
-            mentions,
-            gitlabProjects: gitlabProjects ?? null,
+            failed: parsed.data.failed,
+            mentions: withScopeNames(mentions, scopeNames),
             chatMentions: chatMentions ?? null,
-            gitlabConnected: gitlabConnected ?? null,
+            waitingNames: waitingNames ?? [],
+            githubRemoved: removed === true,
+            canEdit: parsed.data.canEdit !== false,
           }
         : null;
     }
@@ -775,6 +1909,10 @@ function answerOf(
         ? { op: request.op, name: parsed.data }
         : null;
     }
+    case "github.remove":
+      return githubRemoveAnswer.safeParse(body).success
+        ? { op: request.op }
+        : null;
     case "mention-name.check":
       return connectorMentionNameCheckResponseSchema.safeParse(body).success
         ? { op: request.op, available: true }
@@ -787,6 +1925,23 @@ function answerOf(
         ? { op: "audience.get", audience: parsed.data }
         : { op: "audience.update", audience: parsed.data };
     }
+    case "service-audience.get":
+    case "service-audience.update": {
+      const parsed =
+        connectorServiceAudienceResponseReaderSchema.safeParse(body);
+      if (!parsed.success) return null;
+      return request.op === "service-audience.get"
+        ? { op: "service-audience.get", audience: parsed.data }
+        : { op: "service-audience.update", audience: parsed.data };
+    }
+    case "people.list": {
+      const parsed = connectorBotPeopleResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, people: parsed.data.people }
+        : null;
+    }
+    case "people.remove":
+      return { op: request.op };
     case "picture.get": {
       const parsed = connectorBotPictureResponseReaderSchema.safeParse(body);
       return parsed.success ? { op: request.op, picture: parsed.data } : null;
@@ -812,6 +1967,14 @@ function answerOf(
         ? { op: request.op, usage: parsed.data }
         : null;
     }
+    case "unnamed-bot.get": {
+      const parsed = connectorUnnamedBotResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, unnamed: parsed.data } : null;
+    }
+    case "bots.telegram": {
+      const parsed = telegramBotsResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, telegram: parsed.data } : null;
+    }
     case "descriptors.list": {
       const parsed =
         connectorTriggerDescriptorsResponseReaderSchema.safeParse(body);
@@ -819,19 +1982,64 @@ function answerOf(
         ? { op: request.op, descriptors: parsed.data }
         : null;
     }
-    case "webhook.get": {
-      const parsed = botWebhookReadReaderSchema.safeParse(body);
-      if (!parsed.success) return null;
-      return {
-        op: request.op,
-        webhook: parsed.data.installKey === null ? null : parsed.data,
-      };
+    case "gitlab.get":
+    case "gitlab.add":
+    case "gitlab.rename":
+    case "gitlab.mentions":
+    case "gitlab.remove": {
+      const parsed = gitlabBotResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, gitlab: parsed.data } : null;
     }
-    case "webhook.create": {
-      const parsed = issuedBotWebhookReaderSchema.safeParse(body);
-      return parsed.success ? { op: request.op, webhook: parsed.data } : null;
+    case "in-use.list": {
+      const parsed = connectorInUseResponseReaderSchema.safeParse(body);
+      const { botChatId } = request.query;
+      return parsed.success &&
+        (botChatId === undefined ||
+          parsed.data.items.every((item) => item.botChatId === botChatId))
+        ? { op: request.op, items: parsed.data.items }
+        : null;
     }
-    case "webhook.remove":
+    case "in-use.remove":
+      return { op: request.op };
+    case "webhooks.list": {
+      const parsed = connectorWebhooksResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, webhooks: parsed.data.webhooks }
+        : null;
+    }
+    case "webhooks.create":
+    case "webhooks.update":
+    case "webhooks.key.change":
+    case "webhooks.address.replace":
+    case "webhooks.test": {
+      const parsed = connectorWebhookAnswerReaderSchema.safeParse(body);
+      const named =
+        request.op === "webhooks.create"
+          ? request.write.bindingId
+          : request.bindingId;
+      return parsed.success && parsed.data.webhook.bindingId === named
+        ? { op: request.op, webhook: parsed.data.webhook }
+        : null;
+    }
+    case "webhooks.key.reveal": {
+      const parsed =
+        connectorWebhookKeyRevealResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, key: parsed.data.key } : null;
+    }
+    case "webhooks.requests": {
+      const parsed =
+        connectorWebhookRequestsResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, requests: parsed.data.requests }
+        : null;
+    }
+    case "webhooks.requests.send": {
+      const parsed = connectorWebhookRequestAnswerReaderSchema.safeParse(body);
+      return parsed.success && parsed.data.request.id === request.requestId
+        ? { op: request.op, request: parsed.data.request }
+        : null;
+    }
+    case "webhooks.remove":
       return { op: request.op };
   }
 }
@@ -859,6 +2067,42 @@ function parsedText(text: string | null): unknown {
   }
 }
 
+/** The conflicts only GitLab answers. */
+function gitlabConflictOf(
+  request: BotConnectorSettingsRequest,
+  body: unknown,
+): BotConnectorSettingsFailure | null {
+  if (request.op !== "gitlab.rename") return null;
+  const taken = gitlabNameTakenSchema.safeParse(body);
+  if (taken.success)
+    return {
+      kind: "gitlab_name_taken",
+      username: taken.data.details.username,
+    };
+  return z.object({ code: z.literal(CONNECTOR_MENTION_STALE) }).safeParse(body)
+    .success
+    ? { kind: "stale" }
+    : null;
+}
+
+/** The conflicts only Telegram answers. */
+function telegramConflictOf(
+  request: BotConnectorSettingsRequest,
+  body: unknown,
+): BotConnectorSettingsFailure | null {
+  if (request.op === "telegram.claim") {
+    const limit = telegramBotLimitBodySchema.safeParse(body);
+    if (limit.success)
+      return { kind: "telegram_limit", count: limit.data.details.count };
+  }
+  if (
+    (request.op === "telegram.claim" || request.op === "telegram.attach") &&
+    telegramConnectedBodySchema.safeParse(body).success
+  )
+    return { kind: "telegram_connected" };
+  return request.op === "telegram.remove" ? { kind: "stale" } : null;
+}
+
 function conflictOf(
   request: BotConnectorSettingsRequest,
   body: unknown,
@@ -878,9 +2122,35 @@ function conflictOf(
     )
       return { kind: "stale" };
   }
+  const own =
+    gitlabConflictOf(request, body) ?? telegramConflictOf(request, body);
+  if (own !== null) return own;
   if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
+  if (
+    request.op === "mentions.update" &&
+    z.object({ code: z.literal(CONNECTOR_BINDING_LIMIT) }).safeParse(body)
+      .success
+  )
+    return { kind: "binding_limit" };
+  if (request.op === "places.update") {
+    const refused = connectorPlaceRefusalBodySchema.safeParse(body);
+    if (refused.success)
+      return { kind: "place_refused", message: refused.data.message };
+  }
   if (notConnectedBodySchema.safeParse(body).success) {
     return { kind: "not_connected" };
+  }
+  if (
+    (request.op === "bindings.create" || request.op === "bindings.update") &&
+    bindingDuplicateBodySchema.safeParse(body).success
+  ) {
+    return { kind: "duplicate" };
+  }
+  if (request.op.startsWith("webhooks.")) {
+    const refused = connectorWebhookConflictBodySchema.safeParse(body);
+    return refused.success
+      ? { kind: "webhook_refused", code: refused.data.code }
+      : { kind: "unavailable" };
   }
   const refusal = botChannelRefusalBodySchema.safeParse(body);
   if (
@@ -891,6 +2161,24 @@ function conflictOf(
     return { kind: "channel_refused", code: refusal.data.code };
   }
   return { kind: "unavailable" };
+}
+
+const gitlabFailureBodySchema = z.object({
+  code: z.enum([GITLAB_NAME_INVALID, GITLAB_UNAVAILABLE]),
+});
+
+function gitlabFailureOf(
+  status: number,
+  body: unknown,
+): BotConnectorSettingsFailure | null {
+  const parsed = gitlabFailureBodySchema.safeParse(body);
+  if (!parsed.success) return null;
+  const { code } = parsed.data;
+  if (status === 422 && code === GITLAB_NAME_INVALID)
+    return { kind: "gitlab_name_invalid" };
+  return status === 503 && code === GITLAB_UNAVAILABLE
+    ? { kind: "gitlab_unavailable" }
+    : null;
 }
 
 function isPictureCall(request: BotConnectorSettingsRequest): boolean {
@@ -905,7 +2193,25 @@ function failureOf(
   if ((status === 400 || status === 413) && isPictureCall(request)) {
     return { kind: "invalid" };
   }
+  if (status === 400 && request.op === "service-audience.get") {
+    return { kind: "unsupported" };
+  }
+  // The list itself is always well-formed: a server refuses it as a request
+  // only while it does not offer webhooks.
+  if (
+    status === 400 &&
+    request.op === "webhooks.list" &&
+    invalidRequestBodySchema.safeParse(body).success
+  ) {
+    return { kind: "not_found" };
+  }
   switch (status) {
+    case 400: {
+      const refusal = filterRefusedBodySchema.safeParse(body);
+      return refusal.success
+        ? { kind: "filter_refused", message: refusal.data.error }
+        : { kind: "unavailable" };
+    }
     case 401:
       return { kind: "unauthorized" };
     case 403:
@@ -915,7 +2221,44 @@ function failureOf(
     case 409:
       return conflictOf(request, body);
     default:
-      return { kind: "unavailable" };
+      return gitlabFailureOf(status, body) ?? { kind: "unavailable" };
+  }
+}
+
+/**
+ * A read of a route that an older server does not have, as its own answer. One
+ * that has the route but not this query of it answers 400.
+ */
+function notOfferedAnswer(
+  request: BotConnectorSettingsRequest,
+  status: number,
+): BotConnectorSettingsAnswer | null {
+  if (status === 400 && request.op === "chat-services.waiting")
+    return { op: request.op, bots: null };
+  if (status !== 404) return null;
+  switch (request.op) {
+    case "slack-app.get":
+      return { op: request.op, slackApp: { state: "unavailable" } };
+    case "jira-app.get":
+      return { op: request.op, jiraApp: { state: "unavailable" } };
+    case "discord.servers":
+      return { op: request.op, discord: null };
+    case "teams-app.get":
+      return {
+        op: request.op,
+        teamsApp: { state: "unavailable" },
+        environmentId: null,
+        botAddress: null,
+      };
+    case "chat-services.list":
+      return { op: request.op, services: null };
+    case "chat-services.task":
+    case "chat-services.waiting":
+      return { op: request.op, bots: null };
+    case "places.list":
+      return { op: request.op, page: null };
+    default:
+      return null;
   }
 }
 
@@ -931,10 +2274,45 @@ function urlOf(serverBaseUrl: string, call: RouteCall): string {
   );
   if (call.query !== null) {
     for (const [key, value] of Object.entries(call.query)) {
-      url.searchParams.set(key, value);
+      if (typeof value === "string") url.searchParams.set(key, value);
+      else for (const item of value) url.searchParams.append(key, item);
     }
   }
   return url.toString();
+}
+
+/** What a read names so that the server answers fields older apps refuse. */
+function capabilityOf(op: BotConnectorSettingsRequest["op"]): string | null {
+  switch (op) {
+    case "usage.list":
+      return [
+        CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
+        CONNECTOR_USAGE_MORE_CAPABILITY,
+        CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
+        CONNECTOR_USAGE_JIRA_DISCONNECT_TRIGGERS_CAPABILITY,
+        CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
+        CONNECTOR_USAGE_PAUSED_CAPABILITY,
+        CONNECTOR_USAGE_COMPUTER_CAPABILITY,
+        CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
+      ].join(",");
+    case "bindings.list":
+      return [
+        CONNECTOR_USAGE_COMPUTER_CAPABILITY,
+        CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
+      ].join(",");
+    case "channels.list":
+      return [
+        CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY,
+        CONNECTOR_FAILED_SERVICES_CAPABILITY,
+      ].join(",");
+    case "descriptors.list":
+    case "mentions.list":
+    case "chat-services.list":
+    case "chat-services.task":
+      return CONNECTOR_FAILED_SERVICES_CAPABILITY;
+    default:
+      return null;
+  }
 }
 
 /**
@@ -963,8 +2341,8 @@ export async function botConnectorSettingsViaHttp(
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
-  if (checked.data.op === "usage.list")
-    headers[CAPABILITIES_HEADER] = CONNECTOR_USAGE_APPEARANCE_CAPABILITY;
+  const capability = capabilityOf(checked.data.op);
+  if (capability !== null) headers[CAPABILITIES_HEADER] = capability;
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };
   try {
@@ -984,12 +2362,8 @@ export async function botConnectorSettingsViaHttp(
     abort.clear();
   }
   const body = parsedText(answer.text);
-  if (checked.data.op === "slack-app.get" && answer.status === 404) {
-    return {
-      kind: "ok",
-      answer: { op: "slack-app.get", slackApp: { state: "unavailable" } },
-    };
-  }
+  const notOffered = notOfferedAnswer(checked.data, answer.status);
+  if (notOffered !== null) return { kind: "ok", answer: notOffered };
   if (answer.status < 200 || answer.status >= 300) {
     return failureOf(request, answer.status, body);
   }

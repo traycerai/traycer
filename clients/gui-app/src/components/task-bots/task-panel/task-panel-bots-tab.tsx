@@ -120,6 +120,8 @@ import {
   requestPanelChatReveal,
   useSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
+import { useListensIn } from "@/stores/task-bots/listening-agents-store";
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   useTaskPanelStore,
@@ -1895,10 +1897,10 @@ function TaskThreadRow(props: {
       ? (state.chats.byId[thread.chat.id].external ?? null)
       : null,
   );
+  const listensIn = useListensIn(thread.chat.id);
+  const service = external?.provider ?? listensIn;
   const externalMark =
-    external === null ? null : (
-      <ExternalProviderMark provider={external.provider} />
-    );
+    service === null ? null : <ExternalProviderMark provider={service} />;
   const {
     setNodeRef: dragRef,
     onPointerDown,
@@ -2364,8 +2366,8 @@ function useBotRowState(epicId: string, bot: TaskBotSummary): TaskBotState {
 /**
  * A bot row's second line: why it is read-only or set aside while the task's
  * chats are updated, which a bot still working says too, else its marks:
- * what it is doing, then Needs you and Failed where they hold. Plain text,
- * so a press anywhere on it opens the bot as the row does.
+ * what it is doing, then Needs you, a paused service and Failed where they
+ * hold. Plain text, so a press anywhere on it opens the bot as the row does.
  */
 function TaskBotRowLine(props: {
   readonly unread: boolean;
@@ -2375,6 +2377,7 @@ function TaskBotRowLine(props: {
 }): ReactNode {
   const { bot, powers } = props;
   const state = useBotRowState(props.epicId, bot);
+  const pausedService = usePausedService(props.epicId, bot.chat.id);
   const now = useSampledNow();
 
   if (
@@ -2387,6 +2390,7 @@ function TaskBotRowLine(props: {
     <BotStateMarks
       state={state}
       activity={botActivityParts(state, bot.chat, props.unread, now)}
+      pausedService={pausedService}
       // The marks are laid out above the name's overlay, which covers the
       // row; they let every press and hover through to it, so a press on
       // the state opens the bot and the row's own tooltip says what it asks.

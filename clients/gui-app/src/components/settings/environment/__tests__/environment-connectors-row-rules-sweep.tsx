@@ -358,8 +358,12 @@ function buttonsIn(row: Element): Element[] {
   return Array.from(row.querySelectorAll("button:not([aria-expanded])"));
 }
 
-/** The action a button names. A switched-off server's "Turn on" carries its name. */
+/**
+ * The action a button names. A switched-off server's "Turn on" carries its
+ * name, and Slack's and GitLab's Disconnect their environment.
+ */
 function actionOf(label: string): string {
+  if (label.startsWith("Disconnect for ")) return "Disconnect";
   return label.startsWith("Turn on ") ? "Turn on" : label;
 }
 
@@ -405,11 +409,18 @@ function serviceOf(row: HTMLElement): string {
 }
 
 const CONNECT_LABELS = ["Connect", "Add", "Add token"];
+/** Linear's names the team, which is Acme in these rows. */
+const LINEAR_DISCONNECT = "Disconnect for Acme";
+
+function offersDisconnect(buttons: readonly string[]): boolean {
+  return buttons.includes("Disconnect") || buttons.includes(LINEAR_DISCONNECT);
+}
 /** The buttons that connect or end something. */
 const ACTION_LABELS = [
   ...CONNECT_LABELS,
   "Reconnect",
   "Disconnect",
+  LINEAR_DISCONNECT,
   "Cancel request",
   "Turn on",
   "Add to a team",
@@ -434,7 +445,7 @@ function standingKind(item: HTMLElement): Standing {
 
 function rulesBrokenBy(standing: Standing, buttons: readonly string[]): Rule[] {
   const connected = standing === "row";
-  const disconnect = buttons.includes("Disconnect");
+  const disconnect = offersDisconnect(buttons);
   const actions = buttons.filter((label) => ACTION_LABELS.includes(label));
   const broken: Rule[] = [];
   if (disconnect && !connected)
@@ -471,6 +482,10 @@ export function readRows(stateOf: (service: string) => string): Reading {
   for (const row of items) {
     // An account's line is an item of its row's own list, not a row.
     if (row.parentElement?.closest("li")) continue;
+    // Each bot is in Telegram by itself: the environment connects nothing.
+    if (row.dataset.connector === "telegram") continue;
+    // Webhook belongs to a bot: the environment has nothing of it to connect.
+    if (row.dataset.connector === "webhook") continue;
     const service = serviceOf(row);
     services.add(service);
     const standing = standingKind(row);
@@ -478,7 +493,7 @@ export function readRows(stateOf: (service: string) => string): Reading {
     // Every group but the first, which is the row's top, is an account's line.
     accountLines += units.length - 1;
     for (const buttons of units) {
-      if (buttons.includes("Disconnect")) disconnects += 1;
+      if (offersDisconnect(buttons)) disconnects += 1;
       const rules = rulesBrokenBy(standing, buttons);
       if (rules.length === 0) continue;
       broken.push(

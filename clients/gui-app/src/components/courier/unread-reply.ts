@@ -55,25 +55,43 @@ export interface UnreadAnswer {
 // accept a press but must not take it to a provisional row.
 export type UnreadResult = UnreadAnswer | "pending" | "unknown" | null;
 
-/** The host names a durable row. Long turns can have several list keys,
- * so use the block to select the part the current view actually draws. */
-export function unreadMarks(
-  answer: UnreadAnswer,
+/** The loaded row that draws the reply. A closed fold can cover several
+ * events, and only the first event's row carries the shared divider. */
+export function loadedUnreadKey(
+  rowId: string,
+  blockId: string | null,
   rows: readonly TranscriptListRow[],
+  closedOver: ReadonlyMap<string, string> | undefined,
+): string | null {
+  const event = closedOver?.get(rowId);
+  if (event !== undefined) {
+    const header = rows.find(
+      (row) =>
+        row.kind === "hydrated" &&
+        row.outsideFold?.head?.events.includes(event),
+    );
+    return header?.key ?? null;
+  }
+  const row = rows.find((candidate) => candidate.key === rowId);
+  if (row?.kind !== "hydrated") return null;
+  return chatTimelineRowKeyForBlock(
+    [row.model],
+    row.model.id,
+    blockId,
+    row.part !== null,
+  );
+}
+
+export function unreadMarks(
+  answer: Omit<UnreadAnswer, "ordinal">,
+  rows: readonly TranscriptListRow[],
+  closedOver: ReadonlyMap<string, string> | undefined,
 ) {
   const { firstRowId, firstBlockId } = answer;
-  const row =
-    firstRowId === null
-      ? undefined
-      : rows.find((candidate) => candidate.key === firstRowId);
   const unreadFrom =
-    row?.kind === "hydrated" && row.part !== null
-      ? chatTimelineRowKeyForBlock(
-          [row.model],
-          row.model.id,
-          firstBlockId,
-          true,
-        )
-      : firstRowId;
+    firstRowId === null
+      ? null
+      : (loadedUnreadKey(firstRowId, firstBlockId, rows, closedOver) ??
+        firstRowId);
   return { unreadFrom, unreadCount: answer.count, unreadMore: false };
 }
