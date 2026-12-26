@@ -344,6 +344,7 @@ describe("the Buttons by the task title row", () => {
     expect(boxes.map((box) => box.closest("label")?.textContent)).toEqual([
       "Dashboard",
       "Worker office",
+      "Bots in 3D",
       "Clean up worktrees",
     ]);
     expect(screen.queryByRole("button", REVERT)).toBeNull();

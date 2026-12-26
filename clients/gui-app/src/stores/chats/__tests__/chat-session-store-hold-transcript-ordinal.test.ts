@@ -878,10 +878,12 @@ describe("chat-session-store - held transcript ordinals", () => {
       expect(completionHarness.rangeRequests).toHaveLength(3);
       vi.advanceTimersByTime(1);
       expect(completionHarness.rangeRequests).toHaveLength(4);
-      expect(completionHarness.rangeRequests[3]).toMatchObject({
-        fromOrdinal: 355,
-        toOrdinal: 374,
-      });
+      // The other two reads still cover rows 367 through 378.
+      expect(completionHarness.rangeRequests.slice(1)).toMatchObject([
+        { fromOrdinal: 373, toOrdinal: 378 },
+        { fromOrdinal: 367, toOrdinal: 372 },
+        { fromOrdinal: 355, toOrdinal: 366 },
+      ]);
       vi.advanceTimersByTime(510);
       expect(completionHarness.rangeRequests).toHaveLength(4);
     } finally {
