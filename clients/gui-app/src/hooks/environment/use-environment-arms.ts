@@ -48,22 +48,24 @@ export interface EnvironmentArmScope {
   readonly supported: ReadonlySet<EnvironmentArmMethod>;
 }
 
+export type ChatDiscovery = "pending" | "failed" | "ready";
+
 let publishedArmState: {
   readonly scope: EnvironmentArmScope | null;
-  readonly chatsPending: boolean;
-} = { scope: null, chatsPending: false };
+  readonly discovery: ChatDiscovery;
+} = { scope: null, discovery: "ready" };
 const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
   scope: EnvironmentArmScope | null,
-  chatsPending: boolean,
+  discovery: ChatDiscovery,
 ): void {
   if (
     publishedArmState.scope === scope &&
-    publishedArmState.chatsPending === chatsPending
+    publishedArmState.discovery === discovery
   )
     return;
-  publishedArmState = { scope, chatsPending };
+  publishedArmState = { scope, discovery };
   for (const listener of [...scopeListeners]) listener();
 }
 
@@ -221,8 +223,10 @@ export function useEnvironmentArmChats(
   return useEnvironmentArmChatState(taskId).chats;
 }
 
-export function useEnvironmentArmChatState(taskId: string): ChatsState {
-  const { scope: publishedScope, chatsPending } = useSyncExternalStore(
+export function useEnvironmentArmChatState(
+  taskId: string,
+): ChatsState & { readonly discoveryFailed: boolean } {
+  const { scope: publishedScope, discovery } = useSyncExternalStore(
     subscribeEnvironmentArmScope,
     readEnvironmentArmState,
     readEnvironmentArmState,
@@ -276,12 +280,13 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
   const states = useEnvironmentArmStates(chatLanes, specs, NO_CHATS);
   return useMemo(
     () => ({
+      discoveryFailed: taskId.length > 0 && discovery === "failed",
       settled:
         taskId.length === 0 ||
-        (!chatsPending && states.every((state) => state.settled)),
+        (discovery !== "pending" && states.every((state) => state.settled)),
       chats: states.flatMap((state) => state.chats),
     }),
-    [chatsPending, states, taskId],
+    [discovery, states, taskId],
   );
 }
 

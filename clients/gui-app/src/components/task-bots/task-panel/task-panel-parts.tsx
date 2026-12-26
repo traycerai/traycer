@@ -18,7 +18,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
  */
 export function PanelListHeading(props: {
   readonly label: string;
-  readonly count: number;
+  readonly count: number | null;
   readonly add: ReactNode;
 }): ReactNode {
   if (use(ListNamedByPanelHeaderContext)) return null;
@@ -26,8 +26,8 @@ export function PanelListHeading(props: {
     <PanelGroupHeading
       label={props.label}
       count={props.count}
-      add={props.add}
-      end={null}
+      add={null}
+      end={props.add}
     />
   );
 }
@@ -75,6 +75,7 @@ export function PanelGroupHeading(props: {
  * one.
  */
 export function PanelIconButton(props: {
+  readonly disabled?: boolean;
   readonly label: string;
   /** Called with the button, for an action that returns focus to it later. */
   readonly onClick: (button: HTMLButtonElement) => void;
@@ -91,6 +92,7 @@ export function PanelIconButton(props: {
       <Button
         type="button"
         variant="ghost"
+        disabled={props.disabled}
         size={phone ? "icon-sm-touch" : "icon-xs"}
         aria-label={props.label}
         onClick={(event) => {
@@ -237,7 +239,7 @@ export function PanelEmpty(props: {
 
 const LOADING_ROWS = ["first", "second", "third"] as const;
 
-function PanelLoadingRows(): ReactNode {
+export function PanelLoadingRows(): ReactNode {
   return (
     <div aria-busy="true" className="flex flex-col gap-1 px-2 py-1.5">
       <span className="sr-only">Loading</span>

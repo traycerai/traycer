@@ -1,4 +1,12 @@
-import { useEffect, type ReactNode } from "react";
+import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { tabItemId } from "@/stores/tabs/layout";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
+import {
+  useEpicSnapshotLoaded,
+  useEpicSnapshotFetchError,
+} from "@/lib/epic-selectors";
+import { useEffect, useState, type ReactNode } from "react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -57,7 +65,7 @@ import {
   fixtureTreeSlice,
   mountFixturePage,
   type FixtureTreeEntry,
-  openFixtureSession,
+  openFixtureSessionAtHost,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -75,6 +83,10 @@ import { createPageQueryClient } from "./page-query-client";
  */
 interface TaskColumnProbe {
   readonly ready: true;
+  readonly openSession: () => void;
+  readonly failSnapshot: () => void;
+  readonly answerSnapshot: (populated: boolean) => void;
+  readonly answerBots: (answer: "rows" | "empty" | "failed") => void;
   readonly setCollapsed: (collapsed: boolean) => void;
   readonly setSidebarWidthPx: (widthPx: number) => void;
   readonly toggleSidebar: () => boolean;
@@ -141,6 +153,7 @@ function taskWorktree(index: number): WorktreeHostEntryV16 {
 }
 
 const PAGE_PARAMS = new URLSearchParams(window.location.search);
+const held = PAGE_PARAMS.has("hold");
 if (PAGE_PARAMS.get("theme") === "dark") {
   useSettingsStore.getState().setTheme("dark");
 }
@@ -160,6 +173,8 @@ const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
+  "epic.listChatRecords": { major: 1, minor: 8 },
+  "epic.listCloudChats": { major: 1, minor: 6 },
   "epic.createChat": { major: 1, minor: 6 },
   "host.usage.summary": { major: 1, minor: 0 },
   // `dashboard=1` is a host with task metrics, whose tasks offer Dashboard
@@ -178,6 +193,7 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
     ),
     nextCursor: null,
   }),
+  "epic.listCloudChats": () => ({ chats: [] }),
   "terminal.list": () => ({
     sessions: [
       {
@@ -238,11 +254,14 @@ function makeMeta(): EarlyMetaEpic {
   };
 }
 
-const SESSION = openFixtureSession({
-  epicId: EPIC_ID,
-  userId: null,
-  context: makeMeta(),
-});
+const SESSION = openFixtureSessionAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: null,
+    context: makeMeta(),
+  },
+  HOST_ID,
+);
 handleHostIds.set(SESSION, HOST_ID);
 
 function artifact(id: string, title: string, age: number): ArtifactProjection {
@@ -314,7 +333,7 @@ const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
   })),
 ];
 
-SESSION.store.setState({
+const records = {
   tree: fixtureTreeSlice(TREE_ENTRIES),
   artifacts: {
     allIds: ARTIFACTS.map((entry) => entry.id),
@@ -324,7 +343,31 @@ SESSION.store.setState({
     allIds: CHATS.map((chat) => chat.id),
     byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
   },
-});
+};
+const wholeTree = {
+  pair: "state1",
+  authorityEpoch: "epoch-1",
+  replicaGeneration: 1,
+  cycle: 1,
+} as const;
+if (held) {
+  SESSION.store.setState({
+    snapshotLoaded: false,
+    chatRecordListAuthoritative: false,
+    artifactRecordMode: null,
+  });
+} else
+  SESSION.store.setState({
+    ...records,
+    artifactRecordMode: wholeTree,
+    chatRecordListAuthoritative: true,
+  });
+
+function answeredTree(bots: boolean, artifacts: boolean) {
+  return fixtureTreeSlice(
+    TREE_ENTRIES.filter((entry) => (entry.type === "chat" ? bots : artifacts)),
+  );
+}
 
 // One open browser, so the Browsers panel has something to search: the header's
 // search button waits for a row.
@@ -383,6 +426,12 @@ const VIEW_TAB_ID = useEpicCanvasStore
   .openEpicTab(EPIC_ID, TASK_TITLE);
 // The header's chip and title read the task's tab from the strip's own store.
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
+if (PAGE_PARAMS.has("drawer")) {
+  useTabsStore.setState({
+    activeItemId: tabItemId({ kind: "epic", id: VIEW_TAB_ID }),
+  });
+  useMobileTaskPanelStore.getState().setOpen(VIEW_TAB_ID, true);
+}
 
 const FIXTURE_KEYBINDING_ROUTER: KeybindingRouter = {
   getPathname: () => `/epics/${EPIC_ID}/${VIEW_TAB_ID}`,
@@ -407,10 +456,55 @@ function showEveryRailRegion(): void {
   }
 }
 
+function Drawer() {
+  const snapshotLoaded = useEpicSnapshotLoaded();
+  const snapshotFetchError = useEpicSnapshotFetchError();
+  return (
+    <SnapshotLoadingProvider value={{ snapshotLoaded, snapshotFetchError }}>
+      <MobileTaskPanelDrawer
+        epicId={EPIC_ID}
+        tabId={VIEW_TAB_ID}
+        slot="primary"
+        frontInstanceId={null}
+        frontChat={null}
+      />
+    </SnapshotLoadingProvider>
+  );
+}
+
 export function Column(): ReactNode {
+  const [session, setSession] = useState(held ? null : SESSION);
   useEffect(() => {
     window.__taskColumnProbe = {
       ready: true,
+      openSession: () => setSession(SESSION),
+      failSnapshot: () =>
+        SESSION.store.setState({
+          snapshotFetchError: {
+            code: "LOCAL_STORE_UNAVAILABLE",
+            message: "The local store refused to open.",
+            upgradeGuidance: null,
+          },
+        }),
+      answerSnapshot: (populated) =>
+        SESSION.store.setState((state) => ({
+          snapshotLoaded: true,
+          snapshotFetchError: null,
+          artifactRecordMode: wholeTree,
+          tree: answeredTree(state.chats.allIds.length > 0, populated),
+          ...(populated ? { artifacts: records.artifacts } : {}),
+        })),
+      answerBots: (answer) =>
+        SESSION.store.setState((state) => ({
+          chatRecordListAuthoritative: answer !== "failed",
+          chatRecordListFailed: answer === "failed",
+          ...(answer === "rows"
+            ? {
+                chats: records.chats,
+                tree: answeredTree(true, state.artifacts.allIds.length > 0),
+              }
+            : {}),
+        })),
       setCollapsed: (collapsed) => {
         useLeftPanelStore.getState().setMainCollapsed(VIEW_TAB_ID, collapsed);
       },
@@ -652,11 +746,17 @@ export function Column(): ReactNode {
         {COLUMN_SIDE === "right" ? (
           <main data-testid="task-column-main" className="min-w-0 flex-1" />
         ) : null}
-        <EpicSidebarColumn
-          epicId={EPIC_ID}
-          tabId={VIEW_TAB_ID}
-          side={COLUMN_SIDE}
-        />
+        <EpicSessionContext value={session}>
+          {PAGE_PARAMS.has("drawer") ? (
+            <Drawer />
+          ) : (
+            <EpicSidebarColumn
+              epicId={EPIC_ID}
+              tabId={VIEW_TAB_ID}
+              side={COLUMN_SIDE}
+            />
+          )}
+        </EpicSessionContext>
         {COLUMN_SIDE === "left" ? (
           <main data-testid="task-column-main" className="min-w-0 flex-1" />
         ) : null}

@@ -1,6 +1,15 @@
+import { useEnvironmentArmChatState } from "@/hooks/environment/use-environment-arms";
+import {
+  filterDeletedCloudChats,
+  useCloudChatDeletions,
+} from "@/lib/chats/cloud-chat-deletions";
+import type { BotListStatus } from "./task-rail-context";
 import { createContext, useMemo } from "react";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  useCloudChatHasCloudAuthorization,
+  useCloudChatList,
+} from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import type {
   ChatProjection,
@@ -139,3 +148,49 @@ export const TeammateTaskBotsContext = createContext<
 /** Given beside {@link TeammateTaskBotsContext}; empty where no panel gives it. */
 export const TeammateThreadsOfOwnBotsContext =
   createContext<ThreadsOfOwnBots>(NO_THREADS);
+
+// A missing answer is different from an empty list. Read the rows and
+// their status together, including the independently arriving team arm.
+export function useRailTeammates(
+  epicId: string,
+  opening: { readonly hostId: string | null; readonly id: string } | undefined,
+) {
+  const client = useEpicSessionHostClient();
+  const authorized = useCloudChatHasCloudAuthorization();
+  const query = useCloudChatList({
+    client,
+    taskId: epicId,
+    enabled: epicId.length > 0,
+  });
+  const team = useEnvironmentArmChatState(epicId);
+  const deletions = useCloudChatDeletions();
+  const keys = useRecordedChatKeys(epicId);
+  // A team computer can publish the new task's bot before its own record.
+  // Its threads belong under the opening row until the record takes over.
+  const recorded = useMemo(() => {
+    if (!opening?.hostId) return keys;
+    return new Set(keys).add(chatOnHostKey(opening.hostId, opening.id));
+  }, [keys, opening]);
+  const legacy = query.error?.code === "E_HOST_UNSUPPORTED";
+  const failed =
+    !authorized || team.discoveryFailed || (query.isError && !legacy);
+  let status: BotListStatus = "pending";
+  if (failed) status = "failed";
+  else if (team.settled && (query.isSuccess || legacy)) status = "complete";
+  // A disabled query or a refused refresh can retain the previous data.
+  // The team arm is separately authorized and can answer before the viewer.
+  const rows = useMemo(() => {
+    if (!authorized) return [];
+    if (query.isSuccess) return query.data.chats;
+    return filterDeletedCloudChats(team.chats, deletions);
+  }, [authorized, query.isSuccess, query.data, team.chats, deletions]);
+  const bots = useMemo(
+    () => teammateTaskBots(rows, recorded),
+    [rows, recorded],
+  );
+  const threads = useMemo(
+    () => teammateThreadsOfOwnBots(rows, recorded),
+    [rows, recorded],
+  );
+  return { bots, threads, status };
+}

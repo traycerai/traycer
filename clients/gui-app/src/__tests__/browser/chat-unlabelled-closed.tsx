@@ -4,6 +4,8 @@ import {
   legacyProfile,
   providerState,
 } from "@/components/providers/__tests__/profile-pin-fixtures";
+import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
+import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
@@ -11,7 +13,10 @@ import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/sta
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
-import { createFixtureSessionHostClient } from "./chat-tree-fixture-session";
+import {
+  createFixtureSessionHostClient,
+  fixtureTreeSlice,
+} from "./chat-tree-fixture-session";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
@@ -127,6 +132,8 @@ declare global {
     __rejectSave?: () => () => (string | number | null)[];
     __allowSave?: () => void;
     __readSaved?: () => string;
+    __botListReady?: () => void;
+    __cancelOpen?: () => void;
     __restoreChat?: {
       stop: () => void;
       arrive: () => void;
@@ -892,6 +899,45 @@ if (options.has("shell")) {
   }
   SESSION.store.setState({ snapshotLoaded: false });
   window.__taskReady = () => SESSION.store.setState({ snapshotLoaded: true });
+  if (options.has("panel")) {
+    // The selected chat's record lets the editor open before the complete
+    // task listing. The snapshot already answers for whole-tree artifacts.
+    recordNegotiatedHostMethods(HOST_ID, [
+      ...CURRENT_METHODS,
+      "epic.listChatRecords",
+      "epic.listCloudChats",
+    ]);
+    SESSION.store.setState({
+      chatRecordListAuthoritative: false,
+      artifactRecordMode: {
+        pair: "state1",
+        authorityEpoch: "epoch",
+        replicaGeneration: 1,
+        cycle: 1,
+      },
+    });
+    if (options.has("filledTree")) {
+      const plan = {
+        id: "plan",
+        kind: "spec",
+        title: "Rollout plan",
+        layout: "file",
+        folderName: "plan",
+        parentId: null,
+        artifactRoomId: "plan-room",
+        createdAt: 1,
+        updatedAt: 1,
+        status: null,
+        createdManually: false,
+      } as const;
+      SESSION.store.setState({
+        artifacts: { allIds: [plan.id], byId: { plan } },
+        tree: fixtureTreeSlice([{ ...plan, type: plan.kind }]),
+      });
+    }
+    window.__botListReady = () =>
+      SESSION.store.setState({ chatRecordListAuthoritative: true });
+  }
 }
 function FirstTask() {
   const [client] = useState(() =>
@@ -899,7 +945,9 @@ function FirstTask() {
       queryClient,
       requestId: () => "first-chat",
       bearerToken: "fixture",
-      handlers: {},
+      handlers: options.has("panel")
+        ? { "epic.listCloudChats": () => ({ chats: [] }) }
+        : {},
     }),
   );
   const [open, setOpen] = useState(
@@ -911,6 +959,14 @@ function FirstTask() {
     window.__giveHandle = () => {
       getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
       giveHandle(true);
+    };
+  }, []);
+  const [cancelled, cancel] = useState(false);
+  useEffect(() => {
+    if (!options.has("panel")) return;
+    window.__cancelOpen = () => cancel(true);
+    return () => {
+      window.__cancelOpen = undefined;
     };
   }, []);
   if (!open)
@@ -925,7 +981,16 @@ function FirstTask() {
         <EpicViewTabContext value={tabId}>
           <RootDndProvider>
             <div className="flex h-dvh w-full">
-              <EpicShell epicId={EPIC_ID} tabId={tabId} />
+              {options.has("panel") ? (
+                <BrowserSessionsProvider epicId={EPIC_ID}>
+                  <EpicSidebarColumn
+                    epicId={EPIC_ID}
+                    tabId={tabId}
+                    side="left"
+                  />
+                </BrowserSessionsProvider>
+              ) : null}
+              {!cancelled && <EpicShell epicId={EPIC_ID} tabId={tabId} />}
               <StableTileSurfaceHost
                 renderRecordBody={({ identity }) =>
                   identity.instanceId !== node.instanceId ? (

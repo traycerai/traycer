@@ -34,7 +34,7 @@ import {
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
 import { EpicWriteCommandsMenuItem } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { pendingChangesLabel } from "@/components/epic-canvas/panels/pending-changes-label";
-import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
+
 import {
   shownCategory,
   switcherCategories,
@@ -76,33 +76,28 @@ import { useArrangementValue } from "@/lib/layout-overrides";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { HIDDEN_WHILE_TYPING_CLASS } from "@/components/epic-canvas/mobile/hidden-while-typing";
 import { cn } from "@/lib/utils";
-import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { TaskBotSummary } from "./task-bots-model";
-import { TaskPanelBotsTab } from "./task-panel-bots-tab";
-import { TaskPanelScrollerContext } from "./task-rail-context";
+import { TaskPanelBotsTab, WaitingBots } from "./task-panel-bots-tab";
+import {
+  TaskPanelScrollerContext,
+  TaskRailBotsContext,
+} from "./task-rail-context";
 import {
   useTaskPanelDrawerClose,
   useTaskPanelDrawerFrontItems,
 } from "./task-panel-drawer-context";
 import { TaskPanelSection } from "./task-panel-sections";
-import { useAddFolderAction } from "./use-add-folder-action";
+
 import { TaskPanelArtifactsTreeTab } from "./task-panel-tree-tabs";
-import {
-  TeammateTaskBotsContext,
-  TeammateThreadsOfOwnBotsContext,
-  useTeammateTaskBots,
-  useTeammateThreadsOfOwnBots,
-} from "./use-teammate-task-bots";
+import { TaskRailBotsScope } from "./task-rail-scope";
 import { TaskAttentionScope } from "./task-attention-scope";
-import { TaskBotsSearchDraftScope } from "./task-bots-search-draft-scope";
+
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
   TaskPanelCanvasScreenProvider,
-  useFrontBotChatId,
-  useOpenTaskBots,
   useOpenTaskChatRows,
 } from "./use-task-bots";
 
@@ -117,15 +112,15 @@ export function TaskPanel(props: {
 }): ReactNode {
   const chats = useOpenTaskChatRows();
   return (
-    <TaskBotsSearchDraftScope>
-      <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-        <TaskPanelCanvasScreenProvider>
-          <TaskAttentionScope epicId={props.epicId} tabId={props.tabId}>
-            <TaskPanelBody epicId={props.epicId} tabId={props.tabId} />
-          </TaskAttentionScope>
-        </TaskPanelCanvasScreenProvider>
-      </TaskChatIndicatorScope>
-    </TaskBotsSearchDraftScope>
+    <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
+      <TaskPanelCanvasScreenProvider>
+        <TaskAttentionScope epicId={props.epicId} tabId={props.tabId}>
+          <TaskRailBotsScope {...props}>
+            <TaskPanelBody {...props} />
+          </TaskRailBotsScope>
+        </TaskAttentionScope>
+      </TaskPanelCanvasScreenProvider>
+    </TaskChatIndicatorScope>
   );
 }
 
@@ -144,9 +139,7 @@ function TaskPanelBody(props: {
 }): ReactNode {
   const { epicId, tabId } = props;
   const handle = useMaybeOpenEpicHandle();
-  const handoff = useNewTaskHandoff(epicId);
-  const sessionHostId =
-    handle?.hostId ?? handoff?.hostId ?? UNKNOWN_HOST_PLACEHOLDER;
+  const inventory = use(TaskRailBotsContext);
   const close = useTaskPanelDrawerClose() ?? keepOpen;
   const setActivePanelId = useLeftPanelStore((state) => state.setActivePanelId);
   const rail = useLayoutRail();
@@ -174,16 +167,6 @@ function TaskPanelBody(props: {
   );
   const tabRow = useRef<HTMLDivElement>(null);
   useFocusFollowsPanel(tabRow, panelId);
-  const bots = useOpenTaskBots(epicId);
-  const teammateBots = useTeammateTaskBots(epicId);
-  const threadsOfOwnBots = useTeammateThreadsOfOwnBots(epicId);
-  const frontBotId = useFrontBotChatId(tabId);
-  const addFolder = useAddFolderAction({
-    epicId,
-    sessionHostId,
-    bots,
-    frontBotId,
-  });
   return (
     <TaskPanelFrame
       epicId={epicId}
@@ -200,54 +183,53 @@ function TaskPanelBody(props: {
       {/* Pull request rows and comment bodies carry links that need an
           in-app destination outside any tile. */}
       <LinkTargetProvider epicId={epicId} viewTabId={tabId}>
-        <NoGitWorktreesActionContext value={addFolder}>
-          <Tabs
-            value={panelId ?? ""}
-            onValueChange={select}
-            className="min-h-0 flex-1 gap-0"
+        <Tabs
+          value={panelId ?? ""}
+          onValueChange={select}
+          className="min-h-0 flex-1 gap-0"
+        >
+          <div className={HIDDEN_WHILE_TYPING_CLASS}>
+            <SwitcherLastTileRow
+              epicId={epicId}
+              tabId={tabId}
+              onClose={close}
+            />
+          </div>
+          <div
+            ref={tabRow}
+            className={cn(
+              "shrink-0 border-b border-border/60",
+              HIDDEN_WHILE_TYPING_CLASS,
+            )}
           >
-            <div className={HIDDEN_WHILE_TYPING_CLASS}>
-              <SwitcherLastTileRow
-                epicId={epicId}
-                tabId={tabId}
-                onClose={close}
-              />
-            </div>
-            <div
-              ref={tabRow}
-              className={cn(
-                "shrink-0 border-b border-border/60",
-                HIDDEN_WHILE_TYPING_CLASS,
+            <SwitcherCategoryTabs
+              categories={categories}
+              activeCategory={panelId}
+              onSelect={select}
+              trailing={null}
+            />
+          </div>
+          {[...categories.bar, ...categories.more].map((definition) => (
+            <TaskPanelPanelContent key={definition.id} panelId={definition.id}>
+              {inventory === null ? (
+                <OpeningPanelBody
+                  epicId={epicId}
+                  tabId={tabId}
+                  panelId={definition.id}
+                />
+              ) : (
+                <TaskPanelPanelBody
+                  epicId={epicId}
+                  tabId={tabId}
+                  panelId={definition.id}
+                  sessionHostId={inventory.sessionHostId}
+                  bots={inventory.bots}
+                  frontBotId={inventory.frontBotId}
+                />
               )}
-            >
-              <SwitcherCategoryTabs
-                categories={categories}
-                activeCategory={panelId}
-                onSelect={select}
-                trailing={null}
-              />
-            </div>
-            {[...categories.bar, ...categories.more].map((definition) => (
-              <TaskPanelPanelContent
-                key={definition.id}
-                panelId={definition.id}
-              >
-                <TeammateTaskBotsContext value={teammateBots}>
-                  <TeammateThreadsOfOwnBotsContext value={threadsOfOwnBots}>
-                    <TaskPanelPanelBody
-                      epicId={epicId}
-                      tabId={tabId}
-                      panelId={definition.id}
-                      sessionHostId={sessionHostId}
-                      bots={bots}
-                      frontBotId={frontBotId}
-                    />
-                  </TeammateThreadsOfOwnBotsContext>
-                </TeammateTaskBotsContext>
-              </TaskPanelPanelContent>
-            ))}
-          </Tabs>
-        </NoGitWorktreesActionContext>
+            </TaskPanelPanelContent>
+          ))}
+        </Tabs>
       </LinkTargetProvider>
     </TaskPanelFrame>
   );
@@ -337,19 +319,23 @@ export function TaskPanelLoading(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
+  return <TaskPanelBody {...props} />;
+}
+
+function OpeningPanelBody(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly panelId: RailPanelId;
+}) {
+  if (props.panelId === "bots") return <WaitingBots {...props} />;
+  if (props.panelId === "artifacts")
+    return <TaskPanelArtifactsTreeTab {...props} loading />;
   return (
-    <TaskPanelFrame
-      epicId={props.epicId}
-      tabId={props.tabId}
-      sessionReady={false}
-      menu={null}
-    >
-      <div aria-busy="true" className="flex flex-col gap-3 px-3 py-2">
-        <Skeleton className="h-3 w-2/3 rounded" />
-        <Skeleton className="h-3 w-full rounded" />
-        <Skeleton className="h-3 w-5/6 rounded" />
-      </div>
-    </TaskPanelFrame>
+    <div aria-busy="true" className="flex flex-col gap-3 px-3 py-2">
+      <Skeleton className="h-3 w-2/3 rounded" />
+      <Skeleton className="h-3 w-full rounded" />
+      <Skeleton className="h-3 w-5/6 rounded" />
+    </div>
   );
 }
 
@@ -359,7 +345,6 @@ export function OpeningTaskMore() {
     <Button
       type="button"
       disabled
-      retainEnabledAppearance
       variant="muted"
       size="icon-sm"
       aria-label="More"
