@@ -5,6 +5,7 @@ import { installFrameReader } from "./support/painted-frames.ts";
 declare global {
   interface Window {
     __answerRecords?: (empty: boolean) => void;
+    __activateHistoryTask?: (active: boolean) => void;
   }
 }
 
@@ -54,6 +55,7 @@ async function watch(page: Page) {
 for (const width of [960, 390])
   for (const answer of [
     "slow",
+    "history",
     "fast",
     "empty",
     "failed",
@@ -77,6 +79,12 @@ for (const width of [960, 390])
         const shot = async (name: string) =>
           page.screenshot({ path: info.outputPath(name + ".png") });
         await page.getByText("Open task", { exact: true }).click();
+        // History creates the task surface before its address is active.
+        if (answer === "history") {
+          await page.getByTestId("epic-shell").waitFor();
+          await nextFrames(page, 2);
+          await page.evaluate(() => window.__activateHistoryTask?.(true));
+        }
         if (answer === "fast") {
           await page.evaluate(() => {
             window.__giveHandle?.();
@@ -180,6 +188,35 @@ for (const width of [960, 390]) {
       await expect(header).toBeVisible();
       await expect(page.getByTestId("first-chat-cover")).toHaveCount(0);
       await page.screenshot({ path: info.outputPath("notice.png") });
+    },
+  );
+}
+
+for (const width of [960, 390]) {
+  test(
+    "visible inactive task opens its own empty pane " + width,
+    async ({ page }) => {
+      await page.setViewportSize({ width, height: 740 });
+      await page.goto(
+        fixture("chat-unlabelled-closed") +
+          "?restore&shell&arm&firstOpen&landing&history",
+      );
+      await page.getByText("Open task", { exact: true }).click();
+      await page.getByTestId("epic-shell").waitFor();
+      await page.evaluate(() => window.__giveHandle?.());
+      await nextFrames(page, 2);
+      await page.evaluate(() => window.__taskReady?.());
+      await page.evaluate(() => window.__answerRecords?.(true));
+      await expect(
+        page
+          .locator(
+            "[data-testid=pane-opener],[data-testid=mobile-epic-empty-pane]",
+          )
+          .first(),
+      ).toBeVisible({ timeout: 2500 });
+      await expect(
+        page.getByText("Loading conversation…", { exact: true }),
+      ).toHaveCount(0);
     },
   );
 }

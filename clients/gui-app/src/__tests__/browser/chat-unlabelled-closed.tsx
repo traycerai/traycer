@@ -130,6 +130,7 @@ declare global {
     __answerRecords?: (empty: boolean) => void;
     __taskReady?: () => void;
     __mountTask?: () => void;
+    __activateHistoryTask?: (active: boolean) => void;
     __counts?: () => number[];
     __giveHandle?: () => void;
     __rejectSave?: () => () => (string | number | null)[];
@@ -979,8 +980,10 @@ function FirstTask() {
     !options.has("firstOpen") && !options.has("arm"),
   );
   const [ready, giveHandle] = useState(!options.has("arm"));
+  const [active, activate] = useState(!options.has("history"));
   useLayoutEffect(() => {
     window.__mountTask = () => setOpen(true);
+    window.__activateHistoryTask = activate;
     window.__giveHandle = () => {
       getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
       giveHandle(true);
@@ -999,10 +1002,10 @@ function FirstTask() {
           <RootDndProvider>
             <div className="flex h-dvh w-full">
               {landing ? (
-                <EpicSurfaceActiveContext value>
+                <EpicSurfaceActiveContext value={active}>
                   <FirstLanding epicId={EPIC_ID} tabId={tabId}>
                     <EpicShell epicId={EPIC_ID} tabId={tabId} />
-                    {ready ? <LandingRoute /> : null}
+                    {active && ready ? <LandingRoute /> : null}
                   </FirstLanding>
                 </EpicSurfaceActiveContext>
               ) : (

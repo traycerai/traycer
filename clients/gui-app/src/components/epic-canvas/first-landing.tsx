@@ -3,6 +3,8 @@ import {
   useEpicSurfaceActive,
   useEpicSurfaceAddress,
 } from "@/components/epic-tabs/epic-surface-route-context";
+import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -16,7 +18,7 @@ export function FirstLanding(props: {
   readonly tabId: string;
   readonly children: ReactNode;
 }) {
-  const active = useEpicSurfaceActive();
+  const inactive = useInactiveLanding();
   const address = useEpicSurfaceAddress();
   const parked = useEpicParked(props.epicId);
   const handle = useMaybeOpenEpicHandle();
@@ -35,7 +37,7 @@ export function FirstLanding(props: {
   });
   if (
     !done &&
-    (!active ||
+    (inactive ||
       parked ||
       !undecided ||
       (firstHandle && firstHandle !== handle) ||
@@ -63,4 +65,18 @@ export function FirstLandingWait() {
       <ChatWaitLine chat={null} engaged />
     </div>
   );
+}
+
+function useInactiveLanding() {
+  // History mounts the task before its route activates. A restored phone
+  // or split pane may stay visible without ever mounting the route effects.
+  const active = useEpicSurfaceActive();
+  const { visible } = useTabSurfaceActivity();
+  const [wasActive, setWasActive] = useState(active);
+  if (active && !wasActive) setWasActive(true);
+  const live = useMaybeEpicStore(
+    (state) => !active && visible && state.snapshotLoaded,
+    false,
+  );
+  return !active && (wasActive || live);
 }
