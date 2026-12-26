@@ -1139,6 +1139,35 @@ describe("createLaneWriteOutcomes", () => {
       expect(h.command(head.commandId)).toMatchObject(EXPIRED);
     });
 
+    it.each(["sending", "held"] as const)(
+      "does not arm the old wait after Retry starts %s before the late follow",
+      async (mode) => {
+        const h = makeHarness();
+        const head = h.enqueueRename("a", "t1", baselineAt("base"));
+        const tail = h.enqueueRename("b", "t2", baselineAt("base"));
+        await h.loseOutcome(head.commandId);
+        expect(h.command(head.commandId).delivery).toBe("unknown-outcome");
+
+        h.suspend(45_000);
+        if (mode === "held") h.holdNext();
+        h.queue.retry(head.commandId);
+        await h.advance(0);
+
+        expect(h.command(head.commandId).state).toBe("pending");
+        expect(h.sent).not.toContain(`${tail.commandId}#1`);
+        if (mode === "held") {
+          expect(h.sent).toEqual([`${head.commandId}#1`]);
+          h.queue.retryPending();
+          await h.settle();
+        }
+        expect(h.command(head.commandId).delivery).toBe("sending");
+        await h.commit(head.commandId);
+        await h.settle();
+        expect(h.command(head.commandId).state).toBe("committed");
+        expect(h.sent.at(-1)).toBe(`${tail.commandId}#1`);
+      },
+    );
+
     it("commits a write an answer had shown, though the worker was suspended past its 30 s", async () => {
       const h = makeHarness();
       const head = h.enqueueRename("a", "t1", baselineAt("base"));
