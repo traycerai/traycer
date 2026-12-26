@@ -238,7 +238,7 @@ it.each([
   },
 );
 
-it("locates nothing for a reveal dismissed during a hold", async () => {
+it("locates nothing for a reveal completed during a hold", async () => {
   const held = revealWhileStandingIsHeld();
   try {
     await reveal("second");
