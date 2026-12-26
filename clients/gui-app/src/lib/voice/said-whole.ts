@@ -46,13 +46,21 @@ const NAMES_AFTER_ONE: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
   ["\u00a3", ["pound"]],
 ]);
 
+const NAMES_OF_MINUS = ["minus", "negative"];
+/** Of a "-" right between two digits, which is that of a range more often. */
+const NAMES_IN_RANGE = ["to", "through", ...NAMES_OF_MINUS];
+const RANGE_RE = /^\d-\d$/u;
+
 /** The minus of a number is never called a dash. */
 function namesOf(
   sign: string,
   isOfNumber: boolean,
   digitsBefore: string,
+  around: string,
 ): ReadonlyArray<string> {
-  if (sign === "-" && isOfNumber) return ["minus", "negative"];
+  if (sign === "-" && isOfNumber) {
+    return RANGE_RE.test(around) ? NAMES_IN_RANGE : NAMES_OF_MINUS;
+  }
   const ofOne = digitsBefore === "1" ? NAMES_AFTER_ONE.get(sign) : undefined;
   return ofOne ?? SIGN_NAMES.get(sign) ?? [];
 }
@@ -80,10 +88,13 @@ export interface Atom {
 
 const ZONE =
   "utc|gmt|est|edt|cst|cdt|mst|mdt|pst|pdt|akst|hst|cet|cest|eet|eest|wet|bst|ist|jst|kst|aest|aedt|nzst";
-const BEFORE_AMOUNT = "by|to|of|at|is|from|than|equals";
+const BEFORE_AMOUNT =
+  "by|to|of|at|is|was|as|from|than|equals|and|or|between|below|above|under|over";
+const oneOf = (words: string, gap: string): string =>
+  String.raw`(?<![\p{L}\p{M}])(?:${words})${gap}`;
 /** Behind it, a word that a number can hang on by a hyphen, and none of `not`. */
 const afterWord = (gap: string, not: string): string =>
-  String.raw`(?<=[\p{L}\p{M}]{2}${gap})(?<!(?<![\p{L}\p{M}])(?:${not})${gap})`;
+  String.raw`(?<=[\p{L}\p{M}]{2}${gap})(?<!${oneOf(not, gap)})`;
 const MONTH = "(?:0[1-9]|1[0-2])";
 const DAY = String.raw`(?:0[1-9]|[12]\d|3[01])(?!\d)`;
 /**
@@ -97,16 +108,21 @@ const HYPHEN = [
   String.raw`(?<=(?<![\d-])\d{4})-(?=${MONTH}-${DAY})`,
   String.raw`(?<=(?<![\d-])\d{4}-${MONTH})-(?=${DAY})`,
 ].join("|");
-/** The number after a sign, which can have a minus or a point of its own. */
-const NUMBER_AHEAD = String.raw`(?=\s?[-\u2212]?\.?\d)`;
+/** What can stand between a sign and the digits of its number. */
+const TO_DIGITS = String.raw`\s*\p{Sc}?\s*\.?(?=\d)`;
 const OF_NUMBER = [
-  String.raw`\u2212|-(?=\s*\p{Sc}?\s*\.?\d)`,
+  String.raw`\u2212|-(?=${TO_DIGITS})`,
   String.raw`(?<![\p{L}\p{M}\p{N}.])\.(?=\d)`,
-  `[<>≤≥≠≈±~]${NUMBER_AHEAD}`,
-  String.raw`(?<=\d\s?)[/*^×÷+]${NUMBER_AHEAD}`,
+  String.raw`[<>≤≥=≠≈±~^](?=\s*[-\u2212]?${TO_DIGITS})`,
+  String.raw`(?<=\d\s*[%$€£]?\s*)[/*×÷+](?=\s*[-\u2212]?${TO_DIGITS})`,
   String.raw`(?<=\d)[.,](?=\d)`,
-  String.raw`(?<=\d\s?)[%$€£]`,
+  String.raw`(?<=\d\s*)[%$€£]`,
 ].join("|");
+/** An en dash with spaces around it, where "-" would be a minus. */
+const SPACED_MINUS_RE = new RegExp(
+  String.raw`(?<=${oneOf(`${ZONE}|${BEFORE_AMOUNT}`, String.raw`\s+`)})[\u2012\u2013](?=${TO_DIGITS})`,
+  "gu",
+);
 const ATOM_RE = new RegExp(
   String.raw`(?<hyphen>${HYPHEN})|(?<inNumber>${OF_NUMBER})|(?<digits>\d+)|(?<letter>[\p{L}\p{M}\p{N}])|(?<sign>\S)`,
   "gu",
@@ -121,15 +137,18 @@ const MINUS_RE = /[\p{L}\p{M}\p{N}]-(?![\p{L}\p{M}\p{N}])/u;
 
 /**
  * A text in one spelling of what can be written in several. A minus sign stays
- * one, where "-" can be a hyphen, and so is an en dash right before a number.
- * An amount goes before its currency, as it is said.
+ * one, where "-" can be a hyphen, and so is an en dash right before a number or
+ * after "by" and the like. Between two digits it is a "-", which can be that of
+ * a range. An amount goes before its currency, as it is said.
  */
 export function plainOf(text: string): string {
   return text
     .normalize("NFKC")
     .toLowerCase()
     .replace(/\u200d|\ufe0f|\u20e3/gu, "")
+    .replace(/(?<=\d)[\u2012\u2013](?=\d)/gu, "-")
     .replace(/[\u2012\u2013](?=\p{Sc}?\.?\d)/gu, "\u2212")
+    .replace(SPACED_MINUS_RE, "\u2212")
     .replace(/[\u2012-\u2015]/gu, "\u2013")
     .replace(/[\u2010\u2011]/gu, "-")
     .replaceAll("<=", "≤")
@@ -165,7 +184,7 @@ export function atomsOf(text: string): ReadonlyArray<Atom> {
       isFraction: isDigits && before === ".",
       names: PHRASE_END_RE.test(plain.slice(index, index + 2))
         ? []
-        : namesOf(value, inNumber, digitsBefore),
+        : namesOf(value, inNumber, digitsBefore, around),
     };
     before = groups?.inNumber;
     digitsBefore = isDigits ? value : "";

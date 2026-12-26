@@ -50,18 +50,26 @@ const VOWEL_RE = /[aeiouyæœøı]/u;
 const ORDINAL_END_RE = /^(?:st|nd|rd|th)$/u;
 /**
  * Initials: the voice says "API" letter by letter as it does "src". The weight
- * is carried over from "src" and "npm": the probe had no line with initials. A
- * word made of them ("JSON") counts for more than it sounds.
+ * is carried over from "src" and "npm": the probe had no line with initials.
+ * Longer ones without a vowel ("HTTP") count as any such word does, and longer
+ * ones with one are said as a word ("JSON") more often than not.
  */
 const INITIALS_RE = new RegExp(
-  String.raw`(?<!${LATIN})[A-Z]{2,5}(?=s?(?!${LATIN}))`,
+  String.raw`(?<!${LATIN})[A-Z]{2,3}(?=s?(?!${LATIN}))`,
   "gu",
 );
-/** Words that capitals only stress. */
-const STRESSED = new Set(
-  "all and any not no yes ok or the now new old one two do go on off in out up to of is it if".split(
-    " ",
-  ),
+/** Initials that are spelled in small letters too, as in "src/api/user_id.ts". */
+const KNOWN_INITIALS =
+  "api url uri ui id ip os ai cpu gpu cli sdk ide iam aws usb".split(" ");
+/** Capitals as short as initials that are said as a word. */
+const SAID_AS_WORD = new Set(
+  [
+    "all and any not no yes ok or the now new old one two do go on off in out up to of is it if",
+    "an as at be by my are but can has was how who why you",
+    "ram rom sim pin lan wan gif get put set add end for key max min sum top use run log map zip",
+    "tar git app web dev env bin lib var dry fix low pro row tag try",
+    "bad big hot mid red",
+  ].flatMap((words) => words.split(" ")),
 );
 /** The number of an option in a list: "The choices are: 1. Staging; 2. Production". */
 const OPTION_RE = /[:;]\s\d+\.\s/gu;
@@ -114,11 +122,11 @@ export function canBeHeardWhole(text: string): boolean {
 }
 
 function initialsIn(text: string): ReadonlySet<string> {
-  return new Set(
-    Array.from(text.normalize("NFKC").matchAll(INITIALS_RE), ([word]) =>
-      word.toLowerCase(),
-    ).filter((word) => !STRESSED.has(word)),
-  );
+  const inCapitals = Array.from(
+    text.normalize("NFKC").matchAll(INITIALS_RE),
+    ([word]) => word.toLowerCase(),
+  ).filter((word) => !SAID_AS_WORD.has(word));
+  return new Set([...KNOWN_INITIALS, ...inCapitals]);
 }
 
 /** Of initials, one or several of them ("APIs"); `null` for another word. */

@@ -147,11 +147,36 @@ describe("a read-back that did not sound for long enough", () => {
       given: 1,
     },
     // A minus by its own sign, by an en dash, and with a space after "by".
+    // And a bound in front of an amount.
     ...[
       { label: "Adjust by − $500", said: "Adjust by $500" },
       { label: "Set offset to –5", said: "Set offset to 5" },
       { label: "Adjust by - $500", said: "Adjust by $500" },
+      { label: "Adjust by – $500", said: "Adjust by $500" },
+      { label: "Orders > $1,000", said: "Orders one thousand dollars" },
     ].map((row) => ({ ...row, sounded: 4_000, sends: 0, given: 2 })),
+    {
+      label: "10–20 seats",
+      said: "10 to 20 seats",
+      sounded: 4_000,
+      sends: 1,
+      given: 1,
+    },
+    // Capitals said as a word: 14 letters at the usual 67.5 ms, and 15.
+    {
+      label: "DEV",
+      said: "DEV",
+      sounded: OKAY_MS + 945,
+      sends: 1,
+      given: 1,
+    },
+    {
+      label: "JSON",
+      said: "JSON",
+      sounded: OKAY_MS + 1_013,
+      sends: 1,
+      given: 1,
+    },
     // A picture has no sound.
     {
       label: "✅ Approve",
@@ -192,6 +217,7 @@ describe("a read-back that did not sound for long enough", () => {
     ...[
       { description: "Delete the API key", short: 1_665, whole: 2_600 },
       { description: "Call the AWS IAM API", short: 1_720, whole: 3_500 },
+      { description: "Rotate the api key", short: 1_665, whole: 2_600 },
     ].flatMap(({ description, short, whole }) => {
       const inFull = { description, written: "API", said: "API" };
       return [
@@ -199,6 +225,27 @@ describe("a read-back that did not sound for long enough", () => {
         { ...inFull, sounded: OKAY_MS + whole, sends: 1, given: 1 },
       ];
     }),
+    // A bound left out.
+    {
+      description: "Auto-approve refunds < $500",
+      written: "< $500",
+      said: "$500",
+      sounded: 4_000,
+      sends: 0,
+      given: 2,
+    },
+    // Capitals said as a word: 30 letters at the usual 67.5 ms, and 32.
+    ...[
+      { description: "DROP TABLE USERS", sounded: OKAY_MS + 2_025 },
+      { description: "Parse the JSON file", sounded: OKAY_MS + 2_160 },
+    ].map(({ description, sounded }) => ({
+      description,
+      written: description,
+      said: description,
+      sounded,
+      sends: 1,
+      given: 1,
+    })),
     {
       description: "Push with --force",
       written: "--force",

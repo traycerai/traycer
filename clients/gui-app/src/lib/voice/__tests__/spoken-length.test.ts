@@ -41,18 +41,28 @@ describe("how long a text is as it is said", () => {
     { text: "the API key", letters: 15 },
     // API 9 and its "s" 1, and 3, ID 6 and its "s" 1.
     { text: "APIs and IDs", letters: 20 },
-    // Capitals that only stress: 2 + 3 + 4 + 2 + 3.
+    // Capitals said as a word: 2 + 3 + 4 + 2 + 3.
     { text: "Do NOT turn it OFF", letters: 14 },
     { text: "NO", letters: 2 },
+    { text: "DRY RUN", letters: 6 },
+    { text: "DEV", letters: 3 },
+    { text: "HOT", letters: 3 },
+    { text: "WHY", letters: 3 },
+    // Known initials in small letters: api 9 and its "s" 1.
+    { text: "apis", letters: 10 },
+    // user 4, underscore 10 at 1.9, id 6.
+    { text: "user_id", letters: 29 },
     { text: "ID", letters: 6 },
-    // Five capitals are initials, spelled; six are a word.
-    { text: "AUDIO", letters: 15 },
-    { text: "SCHEMA", letters: 6 },
-    // Nor is it five and the "s" of several.
-    { text: "STATUS", letters: 6 },
-    // API 9, and two kana at 1.5.
-    { text: "APIキー", letters: 12 },
-    { text: "ＡＰＩ", letters: 9 },
+    // Longer ones are a word where they have a vowel, and 5 at 3 without.
+    { text: "JSON", letters: 4 },
+    { text: "HTTPS", letters: 15 },
+    // Nor is it three and the "s" of several.
+    { text: "JOBS", letters: 4 },
+    // ten 3, to 2, twenty 6.
+    { text: "10-20", letters: 11 },
+    // DNA 9, and two kana at 1.5.
+    { text: "DNAキー", letters: 12 },
+    { text: "ＤＮＡ", letters: 9 },
     // the 3, choices 7, are 3, one 3, yes 3, two 3, no 2, which 5, one 3,
     // and 4 for each number of an option.
     { text: "The choices are: 1. Yes; 2. No. Which one?", letters: 40 },
@@ -79,9 +89,8 @@ describe("how long a text is as it is said", () => {
     // Letters that stand alone, 3 at 3.
     { said: "a p i", text: "API", letters: 9 },
     { said: "a-p-i", text: "API", letters: 9 },
-    { said: "api", text: "the api", letters: 3 },
     // With no text, what is said counts as it is written.
-    { said: "API", text: "", letters: 9 },
+    { said: "DNA", text: "", letters: 9 },
   ])(
     'counts $letters for "$said" said of "$text"',
     ({ said, text, letters }) => {
