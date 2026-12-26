@@ -360,6 +360,39 @@ for (const view of views) {
   });
 }
 
+test("reopening a closed chat in Focused shows its final replies on the first visible frame", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 960, height: 760 });
+  await page.goto(
+    fixture("courier-old-chat-eye") +
+      "?held=1&history=new&resetRows=900&detailed=1",
+  );
+  await page.waitForFunction(() => "__resetTile" in window);
+  await page.evaluate(() => window.__resetTile.start());
+  await ready(page, "detailed");
+  await park(page, "above");
+  await page.evaluate(() => window.__resetTile.mount(null));
+  await expect(page.locator(scroll)).toHaveCount(0);
+  // The saved choice can change in another window while this tile is closed.
+  await page.evaluate(() => window.__eyeProbe?.chooseView(false));
+  const track = await record(page);
+  await page.evaluate(() => window.__resetTile.mount(crypto.randomUUID()));
+  await ready(page, "focused");
+  await page.waitForFunction(
+    () =>
+      window.__resetTile
+        .state()
+        .log.filter((line) => line.startsWith("snapshot ")).length === 2,
+  );
+  await park(page, "end");
+  const frames = await stop(track, info, "focused-reopen");
+  const first = frames.findIndex((frame) => frame.visible.length > 0);
+  expect(first).toBeGreaterThanOrEqual(0);
+  expect(frames[first].visible.map((row) => row.id)).toContain("row-845");
+  checkStationary(frames.slice(first), "first Focused replies", false);
+});
+
 const places = ["above", "end"] as const;
 for (const view of views)
   for (const place of places) {

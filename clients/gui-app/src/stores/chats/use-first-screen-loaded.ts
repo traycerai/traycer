@@ -1,3 +1,4 @@
+import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { screenFor, wasTranscriptShown } from "./drawn-screen";
 import { savedAnchorIsInRow } from "./chat-tab-state-cache";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -109,6 +110,8 @@ export function useFirstScreenLoaded(
   view: FirstScreenView,
 ): boolean {
   const { standing, opening, firstPresentation } = view;
+  const firstFocused = firstPresentation === true && view.index === "focused";
+  const visible = useTileBodyVisibleWhile(firstFocused);
   // In an object, because a bound store is a function, which `setSettled` would
   // call for the next state.
   const [settled, setSettled] = useState<{
@@ -131,6 +134,10 @@ export function useFirstScreenLoaded(
       if (holdsDrawnScreen(state.transcriptWindow, opening))
         return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
+      // A hidden tile can borrow a full index too. Leave the opening read
+      // for the frame that reveals it.
+      if (firstFocused && !visible && !state.transcriptWindow.focused)
+        return notHereYet(false);
       const screen = firstScreenOf(state, view, held);
       if (standing === "behind" && state.connectionStatus === "open")
         return notHereYet(screen.loaded);
@@ -319,7 +326,7 @@ function openingReadStart(
 
 function firstScreenOf(
   state: ChatSessionState,
-  { index, opening, replaces }: FirstScreenView,
+  { index, opening, replaces, firstPresentation }: FirstScreenView,
   held: OldestHeld | null,
 ): FirstScreen {
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
@@ -329,7 +336,7 @@ function firstScreenOf(
     window: transcript,
     index,
     opening,
-    replaces,
+    filterFullIndex: replaces || firstPresentation === true,
     screenHeightPx: window.innerHeight,
     exchangePeers: transcript.exchangePeers,
   });

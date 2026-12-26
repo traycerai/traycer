@@ -1,3 +1,4 @@
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { useTranscriptOnScreen } from "../use-transcript-on-screen";
 import { createPublishedChatSessionHandle } from "@/lib/chats/published-chat-session";
 import {
@@ -285,6 +286,73 @@ describe("useFirstScreenLoaded", () => {
       ).toBe(false);
     },
   );
+
+  it("waits for visible replies on a first Focused page drawn from a full window", () => {
+    const harness = singleWindow(false);
+    harnesses.push(harness);
+    const stream = streamAt(harness.session, 0);
+    answer(stream, silentTail(false));
+    const { result } = drawView(harness.handle.store, {
+      index: "focused",
+      opening: AT_THE_NEWEST,
+      replaces: false,
+      firstPresentation: true,
+    });
+    expect(result.current).toBe(false);
+    expect(stream.ranges).toHaveLength(1);
+    act(() =>
+      answerLastAsk(
+        stream,
+        chatOf(180, () => false),
+      ),
+    );
+    expect(result.current).toBe(true);
+  });
+
+  it("does not read past a full window's silent tail for a hidden first page", () => {
+    const harness = singleWindow(false);
+    harnesses.push(harness);
+    const stream = streamAt(harness.session, 0);
+    answer(stream, silentTail(false));
+    let shown = false;
+    const { rerender } = renderHook(
+      () =>
+        useFirstScreenLoaded(harness.handle.store, {
+          index: "focused",
+          opening: AT_THE_NEWEST,
+          replaces: false,
+          standing: "current",
+          firstPresentation: true,
+        }),
+      {
+        wrapper: ({ children }) => (
+          <TabBodySelectedContext value={shown}>
+            {children}
+          </TabBodySelectedContext>
+        ),
+      },
+    );
+    expect(stream.ranges).toHaveLength(0);
+    shown = true;
+    rerender();
+    expect(stream.ranges).toHaveLength(1);
+  });
+
+  it("immediately shows a complete first Focused page from a full window without asking for more", () => {
+    const { harness, stream } = opened(
+      "detailed",
+      chatOf(60, () => false),
+      40,
+    );
+    const { result } = drawView(harness.handle.store, {
+      index: "focused",
+      opening: AT_THE_NEWEST,
+      replaces: false,
+      firstPresentation: true,
+    });
+    expect(result.current).toBe(true);
+    expect(stream.ranges).toHaveLength(0);
+  });
 
   it("withholds a Detailed mount with only its newest reply until the screen is drawn", () => {
     const chat = chatOf(60, () => false);
