@@ -1,0 +1,34 @@
+diff --git a/v4/core/schemas.cjs b/v4/core/schemas.cjs
+index 0d9f720..c48dd17 100644
+--- a/v4/core/schemas.cjs
++++ b/v4/core/schemas.cjs
+@@ -1261,7 +1261,11 @@ exports.$ZodObjectJIT = core.$constructor("$ZodObjectJIT", (inst, def) => {
+                 return payload;
+             return handleCatchall([], input, payload, ctx, value, inst, ctx?.abortEarly === true);
+         }
+-        return superParse(payload, ctx);
++        const parsed = superParse(payload, ctx);
++        // Traycer: without eval, keys are stored by computed name, and V8 keeps a large object built that way as a hash table, several times its size. A spread is compact again. Where the memoizer holds this object for a second visit, it stays the one handed out.
++        if (value.allKeys.length > 16 && !(parsed instanceof Promise) && !ctx?.["~memo"]?.buckets.has(inst))
++            parsed.value = { ...parsed.value };
++        return parsed;
+     };
+ });
+ function handleUnionResults(results, final, inst, ctx) {
+diff --git a/v4/core/schemas.js b/v4/core/schemas.js
+index c8c5de7..8b66ec2 100644
+--- a/v4/core/schemas.js
++++ b/v4/core/schemas.js
+@@ -1217,7 +1217,11 @@ export const $ZodObjectJIT = /*@__PURE__*/ core.$constructor("$ZodObjectJIT", (i
+                 return payload;
+             return handleCatchall([], input, payload, ctx, value, inst, ctx?.abortEarly === true);
+         }
+-        return superParse(payload, ctx);
++        const parsed = superParse(payload, ctx);
++        // Traycer: without eval, keys are stored by computed name, and V8 keeps a large object built that way as a hash table, several times its size. A spread is compact again. Where the memoizer holds this object for a second visit, it stays the one handed out.
++        if (value.allKeys.length > 16 && !(parsed instanceof Promise) && !ctx?.["~memo"]?.buckets.has(inst))
++            parsed.value = { ...parsed.value };
++        return parsed;
+     };
+ });
+ function handleUnionResults(results, final, inst, ctx) {

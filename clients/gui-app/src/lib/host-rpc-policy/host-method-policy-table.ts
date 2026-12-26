@@ -1520,6 +1520,14 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Read when an artifact, its menu or its share settings open.
+  "epic.getArtifactShare": { ...LATEST_SCHEDULING, poll: null },
+  // Changing a share can replace its link and send invitation emails.
+  "epic.updateArtifactShare": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Creating a comment persists a new collaboration annotation.
   "epic.createCommentThread": {
     mode: "fifo",
@@ -1614,6 +1622,12 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.listCloudChats": { ...LATEST_SCHEDULING, poll: null },
   "epic.resolveCloudChatHead": { ...LATEST_SCHEDULING, poll: null },
   "epic.getChatTitle": { ...LATEST_SCHEDULING, poll: null },
+  // Each answer costs the cloud one whole chat list, so it is asked as often as
+  // a computer reads that list itself, and only while a chat needs it.
+  "epic.readDeletedChats": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "fixed", intervalMs: 2 * MINUTE_MS },
+  },
   // A sandbox's permanent end remains here after it leaves the live list.
   // A mounted task refreshes that fact even when no host can notify it.
   "epic.listTaskHosts": {

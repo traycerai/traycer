@@ -267,6 +267,7 @@ const POOL_TASK_READ_UNARY = [
   "browser.catalog.read",
   "simulator.catalog.read",
   "epic.fetchArtifactAttachment",
+  "epic.getArtifactShare",
   "epic.index.canExportSelection",
   "epic.listChatRecords",
   "epic.listCollaborators",
@@ -364,7 +365,7 @@ describe("host RPC routing table", () => {
         ...Object.entries(HOST_UNARY_RPC_ROUTES),
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].filter(([, route]) => route === "account-wide"),
-    ).toHaveLength(49);
+    ).toHaveLength(50);
   });
 
   it("reads the local History contribution from the host that holds it", () => {
@@ -408,7 +409,7 @@ describe("decideHostRpcDispatch", () => {
     } = accountWideManifestFixtures();
     const fixtures = [released151, released154, current];
     expect(fixtures.map((fixture) => fixture.size)).toEqual([14, 54, 18]);
-    expect(accountWideMethods).toHaveLength(49);
+    expect(accountWideMethods).toHaveLength(50);
     expect(
       fixtures.map(
         (fixture) =>
@@ -727,6 +728,7 @@ describe("decideHostRpcDispatch", () => {
       "epic.editComment",
       "epic.fetchArtifactAttachment",
       "epic.finishArtifactImage",
+      "epic.getArtifactShare",
       "epic.getTaskContexts",
       "epic.grantAccess",
       "epic.index.canExportSelection",
@@ -750,6 +752,7 @@ describe("decideHostRpcDispatch", () => {
       "epic.revokeCollaborator",
       "epic.setCommentThreadResolved",
       "epic.setPinned",
+      "epic.updateArtifactShare",
       "epic.updateArtifactStatus",
       "epic.updateTitle",
       "host.communicationGraph.readPage",

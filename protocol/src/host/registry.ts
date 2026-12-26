@@ -973,6 +973,7 @@ import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicListHtmlArtifactVersionsV10 } from "@traycer/protocol/host/epic/html-artifact-versions";
 import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
+import { epicReadDeletedChatsV10 } from "@traycer/protocol/host/epic/deleted-chats";
 import {
   chatMcpAppCallToolV10,
   chatMcpAppReadResourceV10,
@@ -1043,6 +1044,7 @@ import {
   epicGetTaskContextsV17,
   epicGetTaskContextsUpgradeV15ToV16,
   epicGetTaskContextsUpgradeV16ToV17,
+  epicGetArtifactShareV10,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
@@ -1174,6 +1176,7 @@ import {
   epicSubscribeV14,
   epicSubscribeV15,
   epicSubscribeV16,
+  epicUpdateArtifactShareV10,
   epicUpdateArtifactStatusV10,
   epicUpdateTitleV10,
   epicArtifactVersionsListV10,
@@ -1319,6 +1322,7 @@ import {
   browserScreencastV211,
   browserScreencastV212,
   browserScreencastV213,
+  browserScreencastV214,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -11092,6 +11096,32 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "epic.getArtifactShare": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicGetArtifactShareV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.updateArtifactShare": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicUpdateArtifactShareV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.createCommentThread": {
     degrade: { kind: "unsupported" },
     1: {
@@ -11569,6 +11599,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicGetChatTitleV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.readDeletedChats": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicReadDeletedChatsV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -17678,7 +17721,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17708,6 +17751,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         11: { contract: browserScreencastV211 },
         12: { contract: browserScreencastV212 },
         13: { contract: browserScreencastV213 },
+        14: { contract: browserScreencastV214 },
       },
     },
   },

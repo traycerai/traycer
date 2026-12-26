@@ -1,3 +1,4 @@
+import { unreadSource } from "@/components/courier/unread-reply";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
@@ -256,6 +257,7 @@ import {
   ThinkingTokensSourceContext,
   type ThinkingTokensSource,
 } from "@/components/chat/thinking-tokens-source";
+import { computeEffectiveContextUsage } from "@/components/chat/context-usage";
 import { ContextUsageChip } from "@/components/chat/context-usage-chip";
 import { ChatRestoreProvider } from "@/components/chat/chat-restore-context";
 import { RevertOnEditDialog } from "@/components/chat/segments/revert-on-edit-dialog";
@@ -3884,10 +3886,8 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const { openTile } = useEpicTileNavigation();
   const { issuedScrollRequest, setIssuedScrollRequest } = props;
   const transcriptEpoch = view.transcriptWindow?.epoch ?? 0;
-  const focusedLocate = useFocusedLocate(
-    view.transcriptWindow,
-    useStore(transcriptSession, (s) => s.transcriptBaselineEpoch),
-  );
+  const stream = useStore(transcriptSession, (s) => s.transcriptBaselineEpoch);
+  const focusedLocate = useFocusedLocate(view.transcriptWindow, stream);
   const backgroundScrollRequestIdRef = useRef(0);
   const nextScrollRequestId = useCallback((): number => {
     backgroundScrollRequestIdRef.current += 1;
@@ -4966,7 +4966,23 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       <ChatSurfaceAttentionContext value={view.surfaceAttention}>
         <ChatSendOffReasonContext value={view.sendOffReason}>
           <ChatHoldDetailedRowContext value={holdRowInDetailed}>
-            <ChatUnreadScope chatId={view.node.id} bot={courierChat}>
+            <ChatUnreadScope
+              chatId={view.node.id}
+              bot={courierChat}
+              source={unreadSource({
+                bot: courierChat,
+                transcript: view.transcriptWindow,
+                currentSnapshot,
+                canAskHost,
+                live: props.isLiveSession,
+                peer: readerSession,
+                client: tabHostClient,
+                chatId: view.node.id,
+                epicId: view.currentEpicId,
+                focused: focusedLocate,
+                stream,
+              })}
+            >
               {tile}
             </ChatUnreadScope>
           </ChatHoldDetailedRowContext>
@@ -8356,16 +8372,23 @@ function useChatTileSessionViewModel(
       viewTabId,
     ],
   );
+  const usagePhase = firstUsagePhase({
+    opening,
+    harnessId: sendNowSettings.harnessId,
+    refused: state.fatalClose !== null || accessVerdict.kind === "refused",
+    withdrawn: withdrawnMessageDeliveryId(state.messageDelivery) !== null,
+  });
   const usageChip = useMemo(
     () => (
       <ContextUsageChipForChat
+        usagePhase={usagePhase}
         handle={handle}
         epicId={currentEpicId}
         chatId={node.id}
         hostId={activeHostId}
       />
     ),
-    [handle, currentEpicId, node.id, activeHostId],
+    [handle, currentEpicId, node.id, activeHostId, usagePhase],
   );
   const lastKnownWorkspaceControls = useLastKnownWorkspaceControls({
     chat: { epicId: currentEpicId, chatId: node.id, hostId: chatHostId },
@@ -9163,7 +9186,24 @@ export interface ChatSessionMessagesSurfaceProps {
   readonly subagentDrillIn: SubagentDrillIn;
 }
 
+type UsagePhase = "opening" | "live" | "clear";
+function firstUsagePhase(input: {
+  readonly opening: ChatTileOpening | null;
+  readonly harnessId: string | null;
+  readonly refused: boolean;
+  readonly withdrawn: boolean;
+}): UsagePhase {
+  if (
+    input.refused ||
+    input.withdrawn ||
+    (input.opening?.settings.harnessId ?? input.harnessId) === "cursor"
+  )
+    return "clear";
+  return input.opening === null ? "live" : "opening";
+}
+
 function ContextUsageChipForChat(props: {
+  readonly usagePhase: UsagePhase;
   readonly handle: ChatSessionStoreHandle;
   readonly epicId: string;
   readonly chatId: string;
@@ -9171,7 +9211,17 @@ function ContextUsageChipForChat(props: {
 }): ReactNode {
   const usage = useStore(props.handle.store, selectContextUsage);
   useRememberLiveUsage(props, usage);
-  return <ContextUsageChip usage={usage} />;
+  // The prompt often retires the opening before the first usage arrives.
+  // Remember the empty track for this session only, never as a reading.
+  const clear =
+    props.usagePhase === "clear" ||
+    computeEffectiveContextUsage(usage) !== null;
+  const awaiting = useDrawnOnce(
+    props.handle,
+    props.usagePhase === "opening" && !clear,
+    clear,
+  );
+  return <ContextUsageChip usage={usage} awaitingFirstUsage={awaiting} />;
 }
 
 export function ChatSessionMessagesSurface(

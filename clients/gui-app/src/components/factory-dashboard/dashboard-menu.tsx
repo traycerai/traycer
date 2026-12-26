@@ -41,7 +41,7 @@ interface DashboardMenuProps {
   readonly onCopyImage: (() => void) | null;
   readonly onShareImage: (() => void) | null;
   readonly onDownloadImage: (() => void) | null;
-  /** `null` in the tile. */
+  /** `null` in the tile, and where the row has it. */
   readonly onOpenAsTile: (() => void) | null;
   readonly onAccountUsage: () => void;
   /** Finds the field a choice opened, else the open tab, to take the focus. */
@@ -145,7 +145,7 @@ export function DashboardMenu(props: DashboardMenuProps): ReactNode {
     {
       name: "elsewhere",
       entries: [
-        item("Open as tile", onOpenAsTile),
+        item("Open in panel", onOpenAsTile),
         item("Account usage", onAccountUsage),
       ],
     },
