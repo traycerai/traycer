@@ -42,7 +42,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   devices.
  * - `account-wide` - methods a computer could answer:
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
- *   (`epic.getChatTitle`), the notification cloud feed
+ *   (`epic.getChatTitle`), a task's deleted chats (`epic.readDeletedChats`),
+ *   the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
  *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
  *   `chatAutoArchive.*` (the account's auto-archive policy), a dashboard's
@@ -859,6 +860,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // (`CHAT_INDEX_UNAVAILABLE` on `chat.subscribe`).
   "epic.readCloudChatPart": "target-host-live-pool-at-rest",
   "epic.readCloudChatPayload": "target-host",
+  "epic.readDeletedChats": "account-wide",
   // Only the host that owns a bot can say whether a thread's starting message
   // is still in its chat; the pool holds no answer for it.
   "epic.readThreadStarts": "target-host",
