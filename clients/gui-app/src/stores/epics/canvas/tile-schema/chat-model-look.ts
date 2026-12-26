@@ -21,7 +21,11 @@ const labelSchema = z
   .refine((label) => label.trim().length > 0);
 
 const chatModelNameSchema = lazySchema(() =>
-  z.object({ key: z.string().max(MAX_KEY_LENGTH), label: labelSchema }),
+  z.object({
+    key: z.string().max(MAX_KEY_LENGTH),
+    /** None where the computer's list no longer has the model. */
+    label: labelSchema.optional(),
+  }),
 );
 
 const chatModelMarksSchema = lazySchema(() =>
@@ -29,15 +33,12 @@ const chatModelMarksSchema = lazySchema(() =>
     /** The catalog's row, down to what the model chip is drawn from. */
     model: guiAgentModelOptionSchema
       .extend({
+        description: z.null().catch(null),
+        deprecationNotice: z.null().catch(null),
         metadata: guiAgentModelUltracodeSchema.extend({
           maxMode: guiAgentModelMaxModeSchema.optional(),
         }),
       })
-      .transform((row) => ({
-        ...row,
-        description: null,
-        deprecationNotice: null,
-      }))
       .optional(),
     /** The account's mark on the chip. */
     account: z
@@ -65,7 +66,7 @@ export function parseChatModelLook(value: unknown): ChatModelLook | null {
 
 export function sameChatModelLook(
   a: ChatModelLook | undefined,
-  b: ChatModelLook,
+  b: ChatModelLook | undefined,
 ): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }

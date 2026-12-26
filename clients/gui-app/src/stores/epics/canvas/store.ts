@@ -4668,7 +4668,7 @@ export function saveChatModelLabel(
     readonly hostId: string;
     readonly owner: string;
   },
-  modelLabel: ChatModelLook,
+  modelLabel: ChatModelLook | undefined,
 ): void {
   const { tabId, instanceId, chatId, hostId, owner } = scope;
   setGuardedCanvasState(

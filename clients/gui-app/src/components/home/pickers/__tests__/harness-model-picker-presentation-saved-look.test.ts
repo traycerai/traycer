@@ -94,6 +94,7 @@ describe("the model chip before the computer's lists are there", () => {
       reasoningStep: { index: 1, count: 2 },
       serviceTierActive: false,
       maxModeRequired: true,
+      maxModeListed: false,
     });
   });
 

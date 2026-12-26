@@ -98,6 +98,8 @@ export interface HarnessModelPickerPresentation {
   readonly activeServiceTierLabel: string | null;
   readonly serviceTierActive: boolean;
   readonly maxModeRequired: boolean;
+  /** The same by the lists alone, for the picker's footer. */
+  readonly maxModeListed: boolean;
   readonly isLoading: boolean;
   readonly profileLabel: string | null;
   readonly profileAccentDot: ProfileAccentDotInput | null;
@@ -159,6 +161,12 @@ export function deriveHarnessModelPickerPresentation(
     activeServiceTierLabel,
     serviceTierActive: activeServiceTierLabel !== null,
     maxModeRequired,
+    maxModeListed: maxModeRequiredForSelection({
+      selectedModel: input.selectedModel,
+      models,
+      selection,
+      context: input.maxModeContext,
+    }),
     isLoading,
     profileLabel: profileLabel ?? savedAccount?.label ?? null,
     profileAccentDot: profileAccentDot ?? savedAccount,

@@ -1695,7 +1695,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         reasoningPickerOpen={visibleOpen}
         serviceTierFooter={serviceTierFooter}
         maxModeContextKind={maxModeRowContextKind(maxModeContext)}
-        maxModeRequired={presentation.maxModeRequired}
+        maxModeRequired={presentation.maxModeListed}
         createProfileHostId={createProfileHostId}
         runTargetHostId={runTargetHostId}
         terminalLoginSurface={terminalLoginSurface}

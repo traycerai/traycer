@@ -158,17 +158,16 @@ export function useSavedModelLook(input: ModelLookInput): SavedModelLook {
         (m) => m.harnessId === scope?.harnessId && m.slug === scope.slug,
       )
     : undefined;
-  const saved = savedLookOf(scope);
+  const saved = useMemo(() => savedLookOf(scope), [scope]);
   const shownAccount = accountAnswered ? account : (saved?.account ?? null);
   useLayoutEffect(() => {
-    if (!scope || !row) return;
-    const look = parseChatModelLook({
-      key: scope.key,
-      label: modelDisplayLabel(row),
-      model: row,
-      ...(shownAccount === null ? {} : { account: shownAccount }),
+    if (!scope || !exact) return;
+    const look = lookToKeep(scope, {
+      label: answered ? row && modelDisplayLabel(row) : saved?.label,
+      model: answered ? row : saved?.model,
+      account: shownAccount ?? undefined,
     });
-    if (look === null || sameChatModelLook(saved, look)) return;
+    if (sameChatModelLook(saved, look)) return;
     // A selection, session or permission change cancels the old answer before
     // idle. The write also requires the very same tile in the same tab.
     return whenIdle(() => {
@@ -178,7 +177,7 @@ export function useSavedModelLook(input: ModelLookInput): SavedModelLook {
       )
         saveChatModelLabel(scope, look);
     });
-  }, [scope, row, saved, shownAccount]);
+  }, [scope, exact, answered, row, saved, shownAccount]);
   if (!exact)
     return {
       name: editedSlug(scope, input),
@@ -223,8 +222,38 @@ function isOwnPick(scope: Scope | null, input: ModelLookInput): boolean {
   );
 }
 
+/** What the lists answered, or the tab kept, before it is cut down to a look. */
+type LookParts = Omit<ChatModelLook, "key" | "model"> & {
+  readonly model?: ModelOption;
+};
+
+/** Each part as its own list last had it. A `null` profile is whichever account
+ * the computer is signed in to by then, so no account is kept for it. */
+function lookToKeep(
+  { key, profileId }: Scope,
+  { account, ...named }: LookParts,
+): ChatModelLook | undefined {
+  const parts = {
+    ...named,
+    account: profileId === null ? undefined : account,
+  };
+  const known = Object.entries(parts).filter(([, part]) => part !== undefined);
+  return known.length === 0
+    ? undefined
+    : (parseChatModelLook({ key, ...Object.fromEntries(known) }) ?? undefined);
+}
+
 function savedLookOf(scope: Scope | null): ChatModelLook | undefined {
-  return scope?.saved?.key === scope?.key ? scope?.saved : undefined;
+  const saved = scope?.saved;
+  if (!scope || saved?.key !== scope.key) return undefined;
+  const { model } = saved;
+  return lookToKeep(scope, {
+    ...saved,
+    model:
+      model?.harnessId === scope.harnessId && model.slug === scope.slug
+        ? model
+        : undefined,
+  });
 }
 
 function editedSlug(scope: Scope | null, input: ModelLookInput): string {
