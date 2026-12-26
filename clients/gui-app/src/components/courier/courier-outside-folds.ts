@@ -24,8 +24,8 @@ import {
 import { isCourierLine } from "@/components/courier/courier-lines";
 import {
   courierAnsweredEvent,
-  courierItemTime,
   courierLocalDay,
+  courierReplyTime,
   courierRowTime,
   isCourierPersonSend,
   projectCourierTranscript,
@@ -1001,8 +1001,8 @@ function drawGroup(
 
 function sendTimes(row: HydratedRow): ReadonlyArray<number> {
   return rowSegments(row)
-    .filter(isCourierPersonSend)
-    .map((send) => courierItemTime(send, courierRowTime(row.model)));
+    .map((segment) => courierReplyTime(segment, row.model))
+    .filter((at) => at !== null);
 }
 
 /** The rows of a webhook's open fold, in one box for each turn it stands for. */

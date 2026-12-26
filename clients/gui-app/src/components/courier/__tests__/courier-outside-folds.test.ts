@@ -982,6 +982,34 @@ describe("foldOutsideExchanges: a day of issues", () => {
     ]);
   });
 
+  it.each([
+    { early: 2, count: 3, from: "issue-1" },
+    { early: 1, count: 3, from: "issue-2" },
+    { early: null, count: 4, from: "issue-1" },
+  ])(
+    "keeps the unread count and first unread when opening an issue (early reply $early)",
+    ({ early, count, from }) => {
+      const messages = [
+        ...BUSY_DAY.slice(0, FOUR.length),
+        turn(
+          "t1",
+          DAY_ONE + 70,
+          FOUR.map((n) =>
+            reply(
+              `answer-${String(n)}`,
+              DAY_ONE + (n === early ? 20 : 75 + n),
+              `issue-${String(n)}`,
+            ),
+          ),
+        ),
+      ];
+      for (const open of [[], [early === 1 ? "issue-1" : "issue-2"]]) {
+        const drawn = draw(messages, open, asListed);
+        expect(unreadSince(drawn.rows, DAY_ONE + 50)).toEqual({ from, count });
+      }
+    },
+  );
+
   it("closes an opened one with the rules of the divider after it", () => {
     const drawn = draw(asked, ["issue-2"], asListed);
 
