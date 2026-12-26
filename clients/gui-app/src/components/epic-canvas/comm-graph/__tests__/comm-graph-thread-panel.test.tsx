@@ -1435,3 +1435,61 @@ describe("CommGraphReaderPlace with no row to keep", () => {
     expect(scrolled).not.toHaveBeenCalled();
   });
 });
+
+describe("the focus as the panel opens", () => {
+  /** A tile holding one button, and then the panel beside it. */
+  function Tile(props: {
+    readonly button: "visible" | "hidden";
+    readonly isOpen: boolean;
+  }) {
+    return (
+      <TooltipProvider>
+        <div>
+          <button type="button" style={{ visibility: props.button }}>
+            Opener
+          </button>
+          {props.isOpen ? (
+            <CommGraphThreadPanel
+              pair={pairOfAB([event({ id: 1, timestamp: 100 })])}
+              endNames={AGENT_NAMES}
+              epicId="epic-1"
+              agentNames={AGENT_NAMES}
+              initialHistoryCaughtUp
+              canOpenAgentForEvent={() => true}
+              canJump={() => false}
+              onJump={() => undefined}
+              canJumpToSender={() => false}
+              onJumpToSender={() => undefined}
+              canJumpToCreated={() => false}
+              onJumpToCreated={() => undefined}
+              onOpenAgentId={() => undefined}
+              onClose={() => undefined}
+            />
+          ) : null}
+        </div>
+      </TooltipProvider>
+    );
+  }
+
+  // jsdom leaves the focus on what is hidden, as an engine may.
+  it.each([
+    { button: "hidden", goesTo: "Close details" },
+    { button: "visible", goesTo: "Opener" },
+  ] as const)(
+    "is on $goesTo where the control in focus is $button",
+    ({ button, goesTo }) => {
+      const { rerender } = render(<Tile button={button} isOpen={false} />);
+      const opener = screen.getByText("Opener");
+      opener.focus();
+      expect(document.activeElement).toBe(opener);
+
+      rerender(<Tile button={button} isOpen />);
+
+      expect(document.activeElement).toBe(
+        goesTo === "Opener"
+          ? opener
+          : screen.getByRole("button", { name: goesTo }),
+      );
+    },
+  );
+});

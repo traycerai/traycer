@@ -61,6 +61,7 @@ export function CommGraphViewModeToggle(props: CommGraphViewModeToggleProps) {
         "absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-md border border-border bg-popover p-0.5 shadow-xs",
         className,
       )}
+      data-comm-graph-view-modes=""
       data-testid="comm-graph-mode-toggle"
     >
       {MODE_OPTIONS.map((option) => {

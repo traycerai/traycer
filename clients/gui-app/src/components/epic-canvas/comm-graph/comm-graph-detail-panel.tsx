@@ -21,7 +21,10 @@ import {
 } from "react";
 import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  TooltipsOnVisibleFocusContext,
+  TooltipWrapper,
+} from "@/components/ui/tooltip-wrapper";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphCursorForEvent,
@@ -30,6 +33,7 @@ import {
 } from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
+import { useCommGraphPanelFocus } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-focus";
 import { useIsDisplayed } from "@/components/epic-canvas/comm-graph/use-is-displayed";
 import {
   pointerDragHandleAxisClassName,
@@ -229,6 +233,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   } = props;
   const panelWidthPx = useCommGraphPanelWidthPx();
   const eventListRef = useRef<HTMLDivElement | null>(null);
+  const { closeRef, panelRef } = useCommGraphPanelFocus();
   // A short panel (`styles/comm-graph.css`) has no room for a header above the
   // list: its title scrolls with the rows, and its buttons stand beside them.
   const [titleRef, hasHeaderTitle] = useIsDisplayed();
@@ -269,6 +274,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
 
   return (
     <aside
+      ref={panelRef}
       aria-label={ariaLabel}
       data-testid={testId}
       data-comm-graph-detail-panel
@@ -292,22 +298,26 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
             rather than three separately-floating controls. */}
         <div className="flex shrink-0 items-center gap-0.5 comm-graph-panel-short:flex-col">
           {actions}
-          <TooltipWrapper
-            label="Close details"
-            side="bottom"
-            sideOffset={undefined}
-            align={undefined}
-          >
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="muted"
-              aria-label="Close details"
-              onClick={onClose}
+          {/* The focus also comes here by itself, after a click too. */}
+          <TooltipsOnVisibleFocusContext value>
+            <TooltipWrapper
+              label="Close details"
+              side="bottom"
+              sideOffset={undefined}
+              align={undefined}
             >
-              <XIcon />
-            </Button>
-          </TooltipWrapper>
+              <Button
+                ref={closeRef}
+                type="button"
+                size="icon-xs"
+                variant="muted"
+                aria-label="Close details"
+                onClick={onClose}
+              >
+                <XIcon />
+              </Button>
+            </TooltipWrapper>
+          </TooltipsOnVisibleFocusContext>
         </div>
       </header>
       {events.length === 0 ? (

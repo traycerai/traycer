@@ -188,11 +188,37 @@ async function openTile(page: Page, tile: Tile): Promise<void> {
 
 const panel = (page: Page) => page.locator("[data-comm-graph-detail-panel]");
 
+const isFocused = (target: Locator) =>
+  target.evaluate((element) => element === document.activeElement);
+
+/** Moves the focus to `target` by Tab. */
+async function tabTo(page: Page, target: Locator): Promise<void> {
+  // More presses than once round the page takes.
+  for (let press = 0; press < 60; press += 1) {
+    if (await isFocused(target)) return;
+    await page.keyboard.press("Tab");
+  }
+  await expect(target).toBeFocused();
+}
+
+const agentA = (page: Page, mode: Tile["mode"]) =>
+  page.getByTestId(
+    `comm-graph-${mode === "office" ? "office-agent" : "node"}-a`,
+  );
+const closeButton = (page: Page) =>
+  page.getByRole("button", { name: "Close details" });
+
+/** By key: in a short tile the agent can lie under a control. */
 async function openPanel(page: Page, mode: Tile["mode"]): Promise<void> {
-  const agent = mode === "office" ? "office-agent" : "node";
-  // By the event: in a short tile the agent can lie under a control.
-  await page.getByTestId(`comm-graph-${agent}-a`).dispatchEvent("click");
+  await tabTo(page, agentA(page, mode));
+  await page.keyboard.press("Enter");
   await expect(panel(page)).toBeVisible();
+}
+
+async function closePanel(page: Page): Promise<void> {
+  await tabTo(page, closeButton(page));
+  await page.keyboard.press("Enter");
+  await expect(panel(page)).toHaveCount(0);
 }
 
 /**
@@ -491,8 +517,7 @@ test("a wheel on the notice above a panel that covers the office leaves the floo
   await page.clock.runFor(2_000);
   await expect(cameraText(page)).toHaveText("null");
 
-  await page.getByRole("button", { name: "Close details" }).click();
-  await expect(panel(page)).toHaveCount(0);
+  await closePanel(page);
   await pointAt(page, await boxOf(retryButton(page)));
   await wheel();
   const panned = await cameraAfter(page, "null");
@@ -579,9 +604,7 @@ test.describe("a canvas that a panel covers", () => {
     }) => {
       await openTile(page, { mode, width: 240, height: 300, font: 16 });
       const area = areaOf(page, mode);
-      const agent = page.getByTestId(
-        `comm-graph-${mode === "office" ? "office-agent" : "node"}-a`,
-      );
+      const agent = agentA(page, mode);
       // The graph keeps the camera of its first fit; the office keeps none.
       if (mode === "graph") {
         await expect(cameraText(page)).not.toHaveText("null");
@@ -604,7 +627,11 @@ test.describe("a canvas that a panel covers", () => {
       await openPanel(page, mode);
       await expect(buttons).toHaveCount(0);
 
-      await retryButton(page).focus();
+      // Opening put the focus on Close.
+      await expect(closeButton(page)).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Shift+Tab");
+      await expect(retryButton(page)).toBeFocused();
       const stops: string[] = [];
       for (let press = 0; press < 20; press += 1) {
         await page.keyboard.press("Tab");
@@ -614,9 +641,8 @@ test.describe("a canvas that a panel covers", () => {
       }
       expect(stops).toEqual(["panel", "bar", "elsewhere"]);
 
-      await page.getByRole("button", { name: "Close details" }).click();
+      await closePanel(page);
 
-      await expect(panel(page)).toHaveCount(0);
       await expect(buttons).toHaveCount(count);
       await expect(agentButton).toHaveCount(1);
       expect(await boxOf(area)).toEqual(before.area);
@@ -882,5 +908,162 @@ test.describe("a low detail panel", () => {
       expect(now.id).toBe(before.id);
       expect(Math.abs(now.offset - before.offset)).toBeLessThanOrEqual(1);
     }
+  });
+});
+
+/** A tile with the bar and messages, so that the two agents have an edge. */
+async function openTalking(
+  page: Page,
+  tile: Pick<Tile, "mode" | "width">,
+): Promise<void> {
+  await page.goto(
+    `${fixture("comm-graph-notice")}?mode=${tile.mode}&width=${String(tile.width)}&height=400&font=16&messages&bar`,
+  );
+  await expect(page.getByTestId("comm-graph-notice")).toBeVisible();
+}
+
+test.describe("the focus as a panel opens and closes", () => {
+  const openers = [
+    {
+      name: "a graph node",
+      mode: "graph" as const,
+      opener: (page: Page) => agentA(page, "graph"),
+      hasOpen: true,
+    },
+    {
+      name: "an edge",
+      mode: "graph" as const,
+      opener: (page: Page) => page.locator(".react-flow__edge"),
+      hasOpen: false,
+    },
+    {
+      name: "an office agent",
+      mode: "office" as const,
+      opener: (page: Page) => agentA(page, "office"),
+      hasOpen: true,
+    },
+  ];
+  for (const key of ["Enter", "Space"]) {
+    for (const { name, mode, opener, hasOpen } of openers) {
+      test(`goes to Close as ${key} on ${name} opens a covering panel, and back`, async ({
+        page,
+      }) => {
+        await openTalking(page, { mode, width: 240 });
+        await tabTo(page, opener(page));
+        await page.keyboard.press(key);
+        await expect(closeButton(page)).toBeFocused();
+
+        if (hasOpen) {
+          await page.keyboard.press("Shift+Tab");
+          await expect(
+            page.getByTestId("comm-graph-agent-panel-open"),
+          ).toBeFocused();
+        }
+        await page.keyboard.press("Shift+Tab");
+        await expect(retryButton(page)).toBeFocused();
+
+        await tabTo(page, closeButton(page));
+        await page.keyboard.press(key);
+
+        await expect(panel(page)).toHaveCount(0);
+        await expect(opener(page)).toBeFocused();
+      });
+
+      test(`stays on ${name} as ${key} opens a panel beside it, and returns from Close`, async ({
+        page,
+      }) => {
+        await openTalking(page, { mode, width: 600 });
+        await tabTo(page, opener(page));
+        await page.keyboard.press(key);
+        await expect(panel(page)).toBeVisible();
+        await expect(opener(page)).toBeFocused();
+
+        await tabTo(page, closeButton(page));
+        await page.keyboard.press(key);
+
+        await expect(panel(page)).toHaveCount(0);
+        await expect(opener(page)).toBeFocused();
+      });
+    }
+  }
+
+  /** Narrows the tile from 600px to 300px, and waits for the frame that does. */
+  async function narrow(page: Page): Promise<void> {
+    await page.getByTestId("tile").evaluate(async (tile) => {
+      tile.style.width = "300px";
+      await new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      );
+    });
+  }
+
+  for (const { on, control, goes } of [
+    {
+      on: "a zoom button",
+      control: (page: Page) => page.getByRole("button", { name: /^zoom in$/i }),
+      goes: true,
+    },
+    {
+      on: "the panel's resize handle",
+      control: (page: Page) =>
+        page.getByTestId("comm-graph-detail-resize-handle"),
+      goes: true,
+    },
+    { on: "Try again", control: retryButton, goes: false },
+    {
+      on: "the bar",
+      control: (page: Page) =>
+        page.getByRole("button", { name: "Play timeline" }),
+      goes: false,
+    },
+  ]) {
+    test(`on ${on} ${goes ? "goes to Close" : "stays"} as a resize covers the canvas`, async ({
+      page,
+    }) => {
+      await openTalking(page, { mode: "office", width: 600 });
+      await openPanel(page, "office");
+      await tabTo(page, control(page));
+
+      await narrow(page);
+
+      await expectPanel(page, "office", "covers");
+      await expect(goes ? closeButton(page) : control(page)).toBeFocused();
+    });
+  }
+
+  for (const mode of ["office", "graph"] as const) {
+    test(`goes to the ${mode}'s view toggle when what opened the panel is gone`, async ({
+      page,
+    }) => {
+      await openTalking(page, { mode, width: 240 });
+      await openPanel(page, mode);
+      await tabTo(
+        page,
+        page.getByRole("button", { name: "Take Bot a off the canvas" }),
+      );
+      await page.keyboard.press("Enter");
+      await expect(agentA(page, mode)).toHaveCount(0);
+      await expect(panel(page)).toBeVisible();
+
+      await closePanel(page);
+
+      await expect(modeButton(page, mode)).toBeFocused();
+    });
+  }
+
+  test("a click on a node under a covering panel puts it on Close, with no tooltip", async ({
+    page,
+  }) => {
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await openTalking(page, { mode: "graph", width: 240 });
+
+    await agentA(page, "graph").click();
+
+    await expect(closeButton(page)).toBeFocused();
+    // Past the delay a tooltip opens after.
+    await page.clock.runFor(2_000);
+    await expect(
+      page.getByRole("tooltip", { name: "Close details" }),
+    ).toHaveCount(0);
   });
 });

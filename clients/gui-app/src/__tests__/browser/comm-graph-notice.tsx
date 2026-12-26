@@ -39,7 +39,8 @@ import "@/index.css";
  * `?width=` and `?height=` set the size of the tile in pixels, `?font=` the
  * interface font size, and `?bar` adds the transport bar below the canvas.
  * `?view=mission-control` puts the office in that view, and `?messages` gives
- * the two agents messages to read, the newest a long one.
+ * the two agents messages to read, the newest a long one. A button outside the
+ * tile takes Bot a off the canvas, the task keeping it.
  *
  * It also shows the camera the canvas last asked to keep, and which directions
  * the desktop shell would leave to the content at the last wheel.
@@ -126,6 +127,7 @@ function NoticeOnCanvas(): ReactNode {
   const [retries, setRetries] = useState(0);
   const [camera, setCamera] = useState<CommGraphTileCamera | null>(null);
   const [swipe, setSwipe] = useState("");
+  const [hasLeft, setHasLeft] = useState(false);
   const held = heldFeedOf({
     events: numberedMessages(1, 8),
     older: "more",
@@ -136,7 +138,7 @@ function NoticeOnCanvas(): ReactNode {
   const canvasProps = {
     epicId: EPIC_ID,
     tileInstanceId: "comm-graph-notice-tile",
-    agents: AGENTS,
+    agents: hasLeft ? AGENTS.filter(({ id }) => id !== "a") : AGENTS,
     epicAgents: AGENTS,
     agentIds: AGENT_IDS,
     placedEvents: MESSAGES,
@@ -195,6 +197,9 @@ function NoticeOnCanvas(): ReactNode {
         </div>
         {hasBar ? <CommGraphTransportBar epicId={EPIC_ID} held={held} /> : null}
       </div>
+      <button type="button" onClick={() => setHasLeft(true)}>
+        Take Bot a off the canvas
+      </button>
       <output aria-label="Retries">{retries}</output>
       <output aria-label="Camera">{JSON.stringify(camera)}</output>
       <output aria-label="Swipe ownership">{swipe}</output>
