@@ -1128,7 +1128,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
       {chatListening.panels.map((listeningPanel) => (
         <BotListeningPanel key={listeningPanel.provider} {...listeningPanel} />
       ))}
-      <DiscordServerDialog {...discord.picker} />
+      <DiscordServerDialog {...discord.picker} locked={locked} />
       {active === undefined ? null : (
         <ChannelSheet
           key={active.provider}
