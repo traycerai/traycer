@@ -32,9 +32,9 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphAgentNodeId,
   commGraphEventNodes,
-  commGraphForeignEndAmong,
   commGraphPairId,
   type CommGraphAgentNode,
+  type CommGraphForeignEndOf,
   type CommGraphPeerTaskStub,
 } from "@/lib/comm-graph/comm-graph-model";
 
@@ -76,6 +76,7 @@ export function commGraphTopology(
   agents: ReadonlyArray<CommGraphLayoutNode>,
   standIns: ReadonlyArray<CommGraphPeerTaskStub>,
   events: ReadonlyArray<CommGraphEvent>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): CommGraphTopology {
   const nodes = [
     ...agents.map(({ createdAt, id, parentId }): CommGraphLayoutNode => ({
@@ -91,9 +92,6 @@ export function commGraphTopology(
       createdAt: Number.POSITIVE_INFINITY,
     })),
   ];
-  const foreignEndOf = commGraphForeignEndAmong(
-    new Set(agents.map((agent) => agent.id)),
-  );
   const known = new Set(nodes.map((node) => node.id));
   const pairs = new Map<string, CommGraphLayoutEdge>();
   for (const event of events) {

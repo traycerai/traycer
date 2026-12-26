@@ -9,7 +9,10 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphForeignEndAmong,
+  type CommGraphAgentNode,
+} from "@/lib/comm-graph/comm-graph-model";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import {
   EpicSessionContext,
@@ -82,6 +85,7 @@ const AGENTS: ReadonlyArray<CommGraphAgentNode> = ["a", "b"].map((id) => ({
   createdAt: 1,
 }));
 const AGENT_IDS: ReadonlySet<string> = new Set(AGENTS.map(({ id }) => id));
+const FOREIGN_END_OF = commGraphForeignEndAmong(AGENT_IDS);
 
 const query = new URLSearchParams(window.location.search);
 const mode = query.get("mode") === "graph" ? "graph" : "office";
@@ -99,6 +103,10 @@ const noop = (): void => undefined;
 
 function NoticeOnCanvas(): ReactNode {
   const [retries, setRetries] = useState(0);
+  const held = heldFeedOf({
+    state: "failed",
+    retry: () => setRetries((count) => count + 1),
+  });
   const canvasProps = {
     epicId: EPIC_ID,
     tileInstanceId: "comm-graph-notice-tile",
@@ -108,6 +116,8 @@ function NoticeOnCanvas(): ReactNode {
     placedEvents: [],
     asOfEvents: [],
     events: [],
+    foreignEndOf: FOREIGN_END_OF,
+    held,
     hosts: [],
     initialHistoryCaughtUp: true,
     position: null,
@@ -121,15 +131,7 @@ function NoticeOnCanvas(): ReactNode {
         className={mode === "office" ? "static" : undefined}
       />
     ),
-    notice: (
-      <CommGraphNotice
-        epicId={EPIC_ID}
-        held={heldFeedOf({
-          state: "failed",
-          retry: () => setRetries((count) => count + 1),
-        })}
-      />
-    ),
+    notice: <CommGraphNotice epicId={EPIC_ID} held={held} />,
     view: { ...DEFAULT_COMM_GRAPH_VIEW, mode },
     onCameraChange: noop,
     canOpenAgentForEvent: () => true,

@@ -89,6 +89,7 @@ import {
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   aggregateCommGraphNodeEdges,
+  commGraphForeignEndAmong,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
@@ -459,6 +460,10 @@ const FEED_AGENTS = {
   namedOnlyIds: new Set(FEED_WORKERS),
 };
 
+const FOREIGN_END_OF = commGraphForeignEndAmong(
+  new Set(FEED_AGENTS.nodes.map(({ id }) => id)),
+);
+
 interface Feed {
   readonly manager: CommGraphCloudSubscriptionManager;
   /** The handlers of the stream that is open. */
@@ -665,6 +670,8 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
       events: projection.drawnEvents,
       placedEvents: projection.placedEvents,
       asOfEvents: projection.asOfEvents,
+      foreignEndOf: FOREIGN_END_OF,
+      held: heldFeedOf({}),
       hosts: [],
       initialHistoryCaughtUp: true,
       playing: projection.playing,
@@ -741,6 +748,7 @@ function screenOf(
       projection.drawnEvents,
       new Set(FEED_AGENTS.nodes.map(({ id }) => id)),
       new Set((flow.nodes ?? []).map(({ id }) => id)),
+      FOREIGN_END_OF,
     ).map((edge) => [edge.id, edge.events.length]),
   );
   return {

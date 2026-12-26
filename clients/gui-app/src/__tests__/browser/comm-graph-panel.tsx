@@ -2,9 +2,11 @@ import { useMemo, useState, type ReactNode } from "react";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphForeignEndAmong,
   commGraphPairId,
   commGraphPairRows,
 } from "@/lib/comm-graph/comm-graph-model";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -57,6 +59,8 @@ const AGENT_NAMES: ReadonlyMap<string, string> = new Map([
   ["b", "Reviewer"],
 ]);
 
+const FOREIGN_END_OF = commGraphForeignEndAmong(new Set(AGENT_NAMES.keys()));
+const HELD = heldFeedOf({});
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
@@ -105,6 +109,8 @@ export function CommGraphPanelFixture(): ReactNode {
             endNames={AGENT_NAMES}
             epicId="comm-graph-panel-epic"
             agentNames={AGENT_NAMES}
+            foreignEndOf={FOREIGN_END_OF}
+            held={HELD}
             initialHistoryCaughtUp
             canOpenAgentForEvent={() => true}
             canJump={() => false}

@@ -17,9 +17,14 @@ import {
   type Mock,
 } from "vitest";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
-import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
+import {
+  CommGraphThreadPanel,
+  type CommGraphThreadPanelProps,
+} from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphForeignEndAmong,
   commGraphPairId,
   commGraphPairRows,
   type CommGraphPairRows,
@@ -78,6 +83,10 @@ const AGENT_NAMES: ReadonlyMap<string, string> = new Map([
   ["a", "Orchestrator"],
   ["b", "Reviewer"],
 ]);
+
+const FOREIGN_END_OF = commGraphForeignEndAmong(new Set(["a", "b"]));
+const HELD = heldFeedOf({});
+const HELD_LOADING = heldFeedOf({ state: "loading" });
 
 interface PanelHandles {
   readonly onClose: Mock<() => void>;
@@ -147,6 +156,8 @@ function renderPanelWithCapabilities(
         endNames={AGENT_NAMES}
         epicId="epic-1"
         agentNames={AGENT_NAMES}
+        foreignEndOf={FOREIGN_END_OF}
+        held={HELD}
         initialHistoryCaughtUp
         canOpenAgentForEvent={() => capabilities.plainOpen}
         canJump={() => canJump}
@@ -186,6 +197,8 @@ function renderPanel(events: ReadonlyArray<CommGraphEvent>): () => void {
         endNames={AGENT_NAMES}
         epicId="epic-1"
         agentNames={AGENT_NAMES}
+        foreignEndOf={FOREIGN_END_OF}
+        held={HELD}
         initialHistoryCaughtUp
         canOpenAgentForEvent={() => true}
         canJump={() => false}
@@ -263,6 +276,8 @@ describe("CommGraphThreadPanel", () => {
           endNames={AGENT_NAMES}
           epicId="epic-1"
           agentNames={AGENT_NAMES}
+          foreignEndOf={FOREIGN_END_OF}
+          held={HELD}
           initialHistoryCaughtUp={caughtUp}
           canOpenAgentForEvent={() => true}
           canJump={() => false}
@@ -827,10 +842,12 @@ function numberedEvents(from: number, to: number): CommGraphEvent[] {
 interface LongPanelProps {
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly initialHistoryCaughtUp: boolean;
+  /** Where the position asked for stands. */
+  readonly held: CommGraphThreadPanelProps["held"];
 }
 
 function LongPanel(props: LongPanelProps) {
-  const { events, initialHistoryCaughtUp } = props;
+  const { events, initialHistoryCaughtUp, held } = props;
   // As on the canvas, the pair's rows are a new list only when the feed's are.
   const pair = useMemo(() => pairOfAB(events), [events]);
   return (
@@ -840,6 +857,8 @@ function LongPanel(props: LongPanelProps) {
         endNames={AGENT_NAMES}
         epicId="epic-1"
         agentNames={AGENT_NAMES}
+        foreignEndOf={FOREIGN_END_OF}
+        held={held}
         initialHistoryCaughtUp={initialHistoryCaughtUp}
         canOpenAgentForEvent={() => true}
         canJump={() => false}
@@ -863,6 +882,7 @@ function longPanel(
     <LongPanel
       events={events}
       initialHistoryCaughtUp={initialHistoryCaughtUp}
+      held={HELD}
     />
   );
 }
@@ -876,6 +896,7 @@ function ReplayedPanel(props: {
     <LongPanel
       events={commGraphEventsAsOfCursor(props.events, cursor)}
       initialHistoryCaughtUp
+      held={HELD}
     />
   );
 }
@@ -1403,6 +1424,74 @@ describe("CommGraphThreadPanel long threads", () => {
     rerender(longPanel(numberedEvents(1, 250), true));
 
     expectDrawn(151, 250);
+  });
+});
+
+/**
+ * A position asked for counts as a jump at once, and the rows drawn there come
+ * later, once the feed holds them.
+ */
+describe("CommGraphThreadPanel positions still loading", () => {
+  beforeEach(layOutList);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  const SHOWN = numberedEvents(1, 250);
+
+  function panel(
+    events: ReadonlyArray<CommGraphEvent>,
+    held: CommGraphThreadPanelProps["held"],
+  ): ReactNode {
+    return <LongPanel events={events} initialHistoryCaughtUp held={held} />;
+  }
+
+  it("moves nothing until the rows asked for come, then opens at them", () => {
+    const { rerender } = render(panel(SHOWN, HELD));
+    readAt(180);
+    const scrollTop = eventList().scrollTop;
+
+    rerender(panel(SHOWN, HELD_LOADING));
+    jumpTo(cursorOn(660));
+
+    expectDrawn(151, 250);
+    expect(eventList().scrollTop).toBe(scrollTop);
+
+    rerender(panel(numberedEvents(1, 660), HELD));
+
+    expectDrawn(561, 660);
+    expect(eventList().scrollTop).toBe(bottomScrollTop());
+  });
+
+  it("does not open for rows that leave while the position loads", () => {
+    const { rerender } = render(panel(SHOWN, HELD));
+    rerender(panel(numberedEvents(1, 500), HELD));
+    expectDrawn(151, 350);
+
+    // The move and the feed's letting go of rows land in one render.
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .jumpToCursor("epic-1", cursorOn(900));
+      rerender(panel(numberedEvents(361, 500), HELD_LOADING));
+    });
+
+    expectDrawn(361, 460);
+  });
+
+  it("is done with a jump that ends on the same rows", () => {
+    const { rerender } = render(panel(SHOWN, HELD));
+    readAt(180);
+
+    rerender(panel(SHOWN, HELD_LOADING));
+    jumpTo(cursorOn(250));
+    rerender(panel(SHOWN, HELD));
+    rerender(panel(numberedEvents(1, 351), HELD));
+
+    expectDrawn(151, 350);
+    expect(placeOf(180)).toBe(0);
   });
 });
 
