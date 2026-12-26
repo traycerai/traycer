@@ -60,7 +60,8 @@ function settledBySend(
   }
   const { failure } = outcome;
   if (failure.kind === "rejected") return settled(failure.resolution);
-  if (failure.kind === "queued")
+  // One waiting to go again never ran, unless an earlier send may have.
+  if (failure.kind === "queued" && outcome.mayHaveRun !== true)
     return Promise.reject(new PoolReplacementAbandonedWriteError());
   return unknownOutcome();
 }

@@ -11,7 +11,12 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRequestCoordinator } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { resetHostConnectionRegistry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import { type IHostMessenger } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+  RetryableTransportError,
+  type IHostMessenger,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import {
@@ -207,6 +212,7 @@ function openOverlay(records: LaneRecords) {
     if (start === null) throw new Error("the overlay refused the write");
     start.stamp(COMMAND);
     records.settle();
+    const fieldValues = start.baseline === null ? null : [start.baseline.value];
     const lane: LaneWriteAdmission = {
       pair: "state2Index1",
       authorityEpoch: records.authority(),
@@ -217,7 +223,7 @@ function openOverlay(records: LaneRecords) {
     return {
       lane,
       intent: { ...intent, lane },
-      standing: () => overlay.standing(COMMAND, intent, lane),
+      standing: () => overlay.standing(COMMAND, intent, lane, fieldValues),
     };
   };
   return { mode, overlay, admit };
@@ -431,6 +437,19 @@ describe("a lane write waiting in the host coordinator", () => {
       expect(keysOf(queued.calls)).toEqual([BLOCKER]);
     },
   );
+
+  it("ends a rename superseded, unsent, once its artifact shows a peer's title", async () => {
+    const queued = queueBehindBlocker(RENAME);
+
+    queued.records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    queued.records.settle();
+
+    expect(await queued.release()).toMatchObject({
+      kind: "rejected",
+      resolution: { kind: "superseded" },
+    });
+    expect(keysOf(queued.calls)).toEqual([BLOCKER]);
+  });
 
   it("abandons it unsent when the artifact is deleted", async () => {
     const queued = queueBehindBlocker(RENAME);
@@ -925,7 +944,8 @@ function adoptCarriedRename(records: LaneRecords) {
   const { overlay } = openOverlay(records);
   expect(overlay.adopt(COMMAND, intent, records.authority(), [])).toBe(true);
   records.settle();
-  return (): LaneWriteStanding => overlay.standing(COMMAND, intent, lane);
+  return (): LaneWriteStanding =>
+    overlay.standing(COMMAND, intent, lane, ["base"]);
 }
 
 describe("a carried write's standing", () => {
@@ -1529,7 +1549,7 @@ describe("a session's own write path", () => {
     ]);
   });
 
-  it("sends a queued rename once when the worker names a peer's title that main no longer holds", async () => {
+  it("sends a queued rename once when main no longer has a current answer for a peer's title", async () => {
     const session = await queueInSession(RENAME);
     const { records } = session;
     records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
@@ -1548,6 +1568,71 @@ describe("a session's own write path", () => {
       session.blocker,
       session.queued,
     ]);
+  });
+
+  it("sends a queued rename once when the pin shows the title this person's earlier rename set", async () => {
+    const records = openRecords([entryOf(ARTIFACT, { title: "base" })]);
+    const host = openMessenger();
+    const handle = await openSessionHandle(
+      records,
+      openRequester(host.messenger),
+    );
+    const first = await handle.store
+      .getState()
+      .enqueueWriteCommand({ ...RENAME, title: "First" });
+    if (first === null) throw new Error("the queue refused the first rename");
+    await vi.waitFor(() =>
+      expect(keysOf(host.messenger.calls)).toEqual([first]),
+    );
+    const second = await handle.store.getState().enqueueWriteCommand(RENAME);
+    if (second === null) throw new Error("the queue refused the second rename");
+
+    records.lane.upsert([entryOf(ARTIFACT, { title: "First" })]);
+    records.settle();
+    host.release();
+
+    await expect(
+      handle.store.getState().waitForWriteCommand(second),
+    ).resolves.toMatchObject({ state: "committed" });
+    expect(keysOf(host.messenger.calls)).toEqual([first, second]);
+  });
+
+  it("ends a queued rename superseded, unsent, when the peer's title stays and the artifact's parent changes before its turn", async () => {
+    const session = await queueInSession(RENAME);
+    const { records } = session;
+    records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    records.settle();
+    await session.worker.flush();
+    expect(session.state()).toBe("pending");
+
+    await answerBlockerAheadOf(session, () => {
+      records.lane.upsert([
+        entryOf(ARTIFACT, { title: "peer", parentId: OTHER_ARTIFACT }),
+      ]);
+      records.settle();
+      expect(records.port.answerConfirmed(ARTIFACT)).toBe(true);
+      expect(records.port.pinnedRow(ARTIFACT)?.artifact).toMatchObject({
+        title: "peer",
+        parentId: OTHER_ARTIFACT,
+      });
+    });
+
+    await expect(session.end()).resolves.toMatchObject({ state: "superseded" });
+    expect(keysOf(session.host.messenger.calls)).toEqual([session.blocker]);
+  });
+
+  it("ends a queued rename superseded, unsent, when a peer's title reaches main while the blocker's result is on its way", async () => {
+    const session = await queueInSession(RENAME);
+    const { records } = session;
+
+    await answerBlockerAheadOf(session, () => {
+      records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+      records.settle();
+      expect(records.port.answerConfirmed(ARTIFACT)).toBe(true);
+    });
+
+    await expect(session.end()).resolves.toMatchObject({ state: "superseded" });
+    expect(keysOf(session.host.messenger.calls)).toEqual([session.blocker]);
   });
 
   it.each([
@@ -1580,6 +1665,210 @@ describe("a session's own write path", () => {
       expect(keysOf(session.host.messenger.calls)).toEqual([session.blocker]);
     },
   );
+});
+
+/** A host that fails the first write it receives with `failure`, then answers. */
+function openFailingMessenger(failure: HostRpcError) {
+  let failed = false;
+  let requests = 0;
+  return new MockHostMessenger<typeof hostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `request-${String((requests += 1))}`,
+    handlers: {
+      "epic.renameArtifact": () => {
+        if (failed) return { updated: true };
+        failed = true;
+        throw failure;
+      },
+    },
+  });
+}
+
+const FAILED_SEND = {
+  code: "RPC_ERROR",
+  message: "the connection dropped",
+  requestId: "request-1",
+  method: "epic.renameArtifact",
+  fatalDetails: null,
+} as const;
+
+/** Sent, and no reply was read. */
+function lostReply(): HostRpcError {
+  return new HostTransportFailureError(FAILED_SEND);
+}
+
+/** A dropped send the transport may replay: with its key, it may have left. */
+function droppedSend(replaySafetyFromKey: boolean): HostRpcError {
+  return new RetryableTransportError({ ...FAILED_SEND, replaySafetyFromKey });
+}
+
+/** A rename whose first attempt failed with `failure`, left as `delivery`. */
+async function failFirstAttempt(
+  failure: HostRpcError,
+  delivery: "queued" | "unknown-outcome",
+) {
+  const records = openRecords([entryOf(ARTIFACT, { title: "base" })]);
+  const messenger = openFailingMessenger(failure);
+  const requester = openRequester(messenger);
+  const handle = await openSessionHandle(records, requester);
+  const commandId = await handle.store.getState().enqueueWriteCommand(RENAME);
+  if (commandId === null) throw new Error("the queue refused the rename");
+  const command = () =>
+    handle.store
+      .getState()
+      .writeCommands.find((listed) => listed.commandId === commandId);
+  await vi.waitFor(() =>
+    expect(command()).toMatchObject({
+      state: "pending",
+      delivery,
+      attempts: 1,
+    }),
+  );
+  return {
+    records,
+    commandId,
+    command,
+    messenger,
+    requester,
+    calls: messenger.calls,
+    send: () => handle.store.getState().writeCommandSend(commandId),
+    retry: () => handle.store.getState().retryWriteCommand(commandId),
+  };
+}
+
+const RETRIED_IN_DOUBT = {
+  state: "pending",
+  delivery: "unknown-outcome",
+  attempts: 2,
+};
+
+describe("a write already handed to the host", () => {
+  it.each([
+    [
+      "a peer has retitled its artifact",
+      (records: LaneRecords) =>
+        records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]),
+    ],
+    [
+      "its artifact has been deleted",
+      (records: LaneRecords) => records.lane.remove([markerOf(ARTIFACT)]),
+    ],
+  ])(
+    "stays in doubt, and is not sent again on a retry, when the reply was lost and %s",
+    async (_, change) => {
+      const write = await failFirstAttempt(lostReply(), "unknown-outcome");
+
+      change(write.records);
+      write.records.settle();
+      expect(write.command()).toMatchObject({
+        state: "pending",
+        delivery: "unknown-outcome",
+      });
+      write.retry();
+
+      await vi.waitFor(() =>
+        expect(write.command()).toMatchObject(RETRIED_IN_DOUBT),
+      );
+      expect(keysOf(write.calls)).toEqual([write.commandId]);
+    },
+  );
+
+  it("stays in doubt when a peer retitles the artifact while its retry waits behind another request", async () => {
+    const write = await failFirstAttempt(lostReply(), "unknown-outcome");
+    const held = Promise.withResolvers<{ updated: true }>();
+    write.messenger.setHandlers({ "epic.renameArtifact": () => held.promise });
+    const blocker = sendBlocker(write.requester, RENAME);
+    const scheduled = vi.spyOn(HostRequestCoordinator.prototype, "request");
+    write.retry();
+    await vi.waitFor(() => expect(scheduled).toHaveBeenCalledTimes(1));
+
+    write.records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    write.records.settle();
+    held.resolve({ updated: true });
+    await blocker;
+
+    await vi.waitFor(() =>
+      expect(write.command()).toMatchObject(RETRIED_IN_DOUBT),
+    );
+    expect(keysOf(write.calls)).toEqual([write.commandId, BLOCKER]);
+  });
+
+  it("stays in doubt when its keyed send may have arrived and a peer retitles the artifact before the queue's retry", async () => {
+    const write = await failFirstAttempt(droppedSend(true), "queued");
+    expect(await write.send()).toMatchObject({
+      ok: false,
+      failure: { kind: "queued" },
+      mayHaveRun: true,
+    });
+
+    write.records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    write.records.settle();
+
+    await vi.waitFor(
+      () => expect(write.command()).toMatchObject(RETRIED_IN_DOUBT),
+      { timeout: 4_000 },
+    );
+    expect(keysOf(write.calls)).toEqual([write.commandId]);
+  });
+
+  it("ends superseded, not sent again, when its send never left and a peer retitles the artifact before the retry", async () => {
+    const write = await failFirstAttempt(droppedSend(false), "queued");
+    expect(await write.send()).toMatchObject({
+      ok: false,
+      failure: { kind: "queued" },
+      mayHaveRun: false,
+    });
+
+    write.records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    write.records.settle();
+    write.retry();
+
+    await vi.waitFor(() =>
+      expect(write.command()).toMatchObject({ state: "superseded" }),
+    );
+    expect(keysOf(write.calls)).toEqual([write.commandId]);
+  });
+
+  it("is sent again under the same key, and commits, when the pin shows the title its own attempt set", async () => {
+    const write = await failFirstAttempt(droppedSend(true), "queued");
+
+    write.records.lane.upsert([entryOf(ARTIFACT, { title: "New" })]);
+    write.records.settle();
+    write.retry();
+
+    await vi.waitFor(() =>
+      expect(write.command()).toMatchObject({ state: "committed" }),
+    );
+    expect(keysOf(write.calls)).toEqual([write.commandId, write.commandId]);
+  });
+
+  it("stays committed when a peer retitles the artifact afterwards", async () => {
+    const records = openRecords([entryOf(ARTIFACT, { title: "base" })]);
+    const host = openMessenger();
+    const { handle, worker } = await openSessionWithWorker(
+      records,
+      openRequester(host.messenger),
+    );
+    const commandId = await handle.store.getState().enqueueWriteCommand(RENAME);
+    if (commandId === null) throw new Error("the queue refused the rename");
+    await vi.waitFor(() =>
+      expect(keysOf(host.messenger.calls)).toEqual([commandId]),
+    );
+    host.release();
+    await expect(
+      handle.store.getState().waitForWriteCommand(commandId),
+    ).resolves.toMatchObject({ state: "committed" });
+
+    records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    records.settle();
+    await worker.flush();
+
+    expect(
+      handle.store
+        .getState()
+        .writeCommands.find((listed) => listed.commandId === commandId),
+    ).toMatchObject({ state: "committed" });
+  });
 });
 
 function loseRole(seam: LaneSeam): void {
@@ -1625,7 +1914,7 @@ async function enqueueRename(seam: LaneSeam, artifactId: string) {
     commandId,
     intent,
     standing: (): LaneWriteStanding =>
-      seam.handle.store.getState().laneWriteStanding(commandId, intent),
+      seam.handle.store.getState().laneWriteStanding(commandId, intent, null),
   };
 }
 

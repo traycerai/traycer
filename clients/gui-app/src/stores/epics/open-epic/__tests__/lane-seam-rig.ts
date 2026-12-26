@@ -23,6 +23,7 @@ import { createLateBoundProjectionTarget } from "@/stores/epics/open-epic/runtim
 import type { EpicRuntimeProjection } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import {
   readWriteCommandIntent,
+  RelayedWriteCommandFailureError,
   type EpicWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import {
@@ -136,20 +137,17 @@ async function openSeamAt(
     {
       hostId: place.hostId,
       projection: target.handlers,
-      writeCommand: (commandId, intent, attempt, supersededBy) => {
+      writeCommand: (commandId, intent, attempt, fieldValues) => {
         const narrowed = readWriteCommandIntent(intent);
         const store = handleHolder.current;
         if (narrowed === null || store === null)
           throw new Error("a write reached the host before the store opened");
         const refusal = store.store
           .getState()
-          .dispatchLaneWrite(commandId, attempt, narrowed, supersededBy);
+          .dispatchLaneWrite(commandId, attempt, narrowed, fieldValues);
         if (refusal !== null) {
           refused.push({ commandId, attempt });
-          return Promise.resolve({
-            ok: false,
-            failure: { kind: "rejected", resolution: refusal },
-          });
+          return Promise.resolve({ ok: false, failure: refusal });
         }
         return new Promise<WriteCommandOutcome>((resolve) => {
           requests.push({
@@ -167,7 +165,16 @@ async function openSeamAt(
                         .getState()
                         .laneWriteApplied(commandId, attempt),
                     }
-                  : outcome,
+                  : store.store
+                      .getState()
+                      .writeCommandFailure(
+                        commandId,
+                        narrowed,
+                        new RelayedWriteCommandFailureError(
+                          outcome.failure,
+                          outcome.mayHaveRun === true,
+                        ),
+                      ),
               );
             },
           });

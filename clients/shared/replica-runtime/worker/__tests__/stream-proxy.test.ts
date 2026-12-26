@@ -282,7 +282,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: { kind: "noop" },
       attempt: 1,
-      supersededBy: null,
+      fieldValues: null,
     });
     await pair.flush();
 
@@ -299,7 +299,7 @@ describe("the worker->main calls", () => {
     worker.dispose();
   });
 
-  it("carries the number of the superseding answer to main", async () => {
+  it("carries what a write's field may show to main", async () => {
     const pair = createFakeBridgePair("queued");
     const asked: unknown[] = [];
     createMainBridgeEndpoint(
@@ -319,7 +319,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: { kind: "noop" },
       attempt: 1,
-      supersededBy: 7,
+      fieldValues: ["One", null, 3],
     };
 
     const answered = worker.call("main/write-command", request);
@@ -351,7 +351,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: { kind: "noop" },
       attempt: 2,
-      supersededBy: null,
+      fieldValues: null,
     });
     await pair.flush();
 
@@ -361,6 +361,44 @@ describe("the worker->main calls", () => {
     });
     worker.dispose();
   });
+
+  it.each([true, false])(
+    "carries whether a failed write may have run (%s) to the worker",
+    async (mayHaveRun) => {
+      const pair = createFakeBridgePair("queued");
+      const reply = {
+        ok: false as const,
+        failure: {
+          kind: "queued" as const,
+          reason: "no connection",
+          boundedRetry: true,
+          retryAfterMs: null,
+        },
+        mayHaveRun,
+      };
+      createMainBridgeEndpoint(
+        pair.main,
+        stubMainCallHandlers({
+          "main/write-command": () => Promise.resolve(reply),
+        }),
+      );
+      const worker = createWorkerBridgeEndpoint(
+        pair.worker,
+        stubRuntimeWorkerCallHandlers({}),
+      );
+
+      const answered = worker.call("main/write-command", {
+        commandId: "cmd-1",
+        intent: { kind: "noop" },
+        attempt: 1,
+        fieldValues: null,
+      });
+      await pair.flush();
+
+      await expect(answered).resolves.toEqual(reply);
+      worker.dispose();
+    },
+  );
 
   it("refuses a queued verdict that lost its retry policy", async () => {
     const pair = createFakeBridgePair("queued");
@@ -398,7 +436,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: null,
       attempt: 1,
-      supersededBy: null,
+      fieldValues: null,
     });
 
     await expect(pending).rejects.toThrow("The main thread answered");

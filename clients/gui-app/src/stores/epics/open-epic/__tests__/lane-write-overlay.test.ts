@@ -40,8 +40,10 @@ import {
 import type {
   EpicWriteCommandIntent,
   LaneChainLink,
+  LaneWriteAdmission,
   LaneWriteBaseline,
   LaneWriteIntent,
+  LaneWriteStanding,
 } from "../runtime/epic-write-command";
 import type { ArtifactRecordPort } from "../artifact-record";
 import { openLaneRecords, type LaneRecords } from "./lane-write-rig";
@@ -943,40 +945,51 @@ describe("the evidence the overlay forwards", () => {
     });
   });
 
-  it("says whether a numbered answer still holds from the pins as they are when asked, before its own listener has run", () => {
+  it("calls a peer's value superseded from the pins as they are when asked, and sends once no answer stands under a new confirmation", () => {
     const base = openLaneRecords([entryOf(ARTIFACT, { title: "base" })]);
     records.push(base);
-    const whenUnconfirmed: boolean[] = [];
-    let ask: (() => boolean) | null = null;
+    const asked: LaneWriteStanding[] = [];
+    let ask: (() => LaneWriteStanding) | null = null;
     // Subscribed before the overlay, so it is called first.
     const stopAsking = base.port.subscribe(() => {
-      if (ask !== null && !base.port.indexConfirmed()) {
-        whenUnconfirmed.push(ask());
-      }
+      if (ask !== null) asked.push(ask());
     });
-    const evidence: LanePinEvidence[] = [];
     const overlay = createLaneWriteOverlay({
       records: base.port,
       scheduler: base.scheduler,
       publish: () => undefined,
       scope: () => ({ authorityEpoch: base.authority(), cycle: 1 }),
-      observe: (batch) => evidence.push(batch),
+      observe: () => undefined,
     });
     overlays.push(overlay);
     base.pin(ARTIFACT);
-    begin(overlay, renameTo("new")).stamp("c1");
+    const start = begin(overlay, renameTo("new"));
+    start.stamp("c1");
     base.settle();
-    const seq = evidence.at(-1)?.pins[0]?.seq;
-    if (seq === undefined) throw new Error("no answer was sent");
-    expect(overlay.stillAnswers(ARTIFACT, seq)).toBe(true);
-    expect(overlay.stillAnswers(ARTIFACT, seq + 1)).toBe(false);
-    ask = () => overlay.stillAnswers(ARTIFACT, seq);
+    const lane: LaneWriteAdmission = {
+      pair: "state2Index1",
+      authorityEpoch: base.authority(),
+      baseline: start.baseline,
+      identity: start.identity,
+      destinationChain: start.destinationChain,
+    };
+    ask = () => overlay.standing("c1", renameTo("new"), lane, ["base"]);
+    expect(ask()).toBe("send");
+
+    base.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    base.settle();
+    expect(asked.at(-1)).toBe("superseded");
 
     base.lane.setIndexConfirmed(false);
     base.settle();
+    base.lane.mode = "queued";
+    base.lane.setIndexConfirmed(true);
+    base.settle();
     stopAsking();
 
-    expect(whenUnconfirmed[0]).toBe(false);
+    expect(base.port.answerConfirmed(ARTIFACT)).toBe(false);
+    expect(base.port.pinnedRow(ARTIFACT)?.artifact.title).toBe("peer");
+    expect(asked.at(-1)).toBe("send");
   });
 
   it("sends a live answer with its identity and number, and a drawn value never", () => {

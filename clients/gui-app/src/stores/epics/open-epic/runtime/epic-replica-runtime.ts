@@ -130,8 +130,11 @@ import {
   laneWriteTouches,
   setsSameLaneField,
   withConfirmed,
+  writeMayHaveRun,
+  REFUSED_RETRY_IN_DOUBT,
   UNCONFIRMED_WRITE_EXPIRY,
   EpicWriteCommandTransportUnavailableError,
+  RelayedWriteCommandFailureError,
   type EpicWriteCommandIntent,
   type EpicWriteCommandSender,
   type LaneWriteAdmission,
@@ -874,9 +877,9 @@ export function createEpicReplicaRuntime(
         if (hostId === null) {
           throw new EpicWriteCommandTransportUnavailableError();
         }
-        const laneVerdict = laneSendVerdict(command);
-        if (laneVerdict !== null) return laneVerdict;
-        if (!prepareWriteSend(command)) return { kind: "abandoned" };
+        if (!laneModeHolds(command) || !prepareWriteSend(command)) {
+          return refusedUnsent(command);
+        }
         attemptedHostByCommandId.set(command.commandId, hostId);
         unsentPoolCommands.delete(command.commandId);
         return deliverWriteCommand(command);
@@ -936,18 +939,28 @@ export function createEpicReplicaRuntime(
   /**
    * A lane write's send guard, behind the records gate, which holds every
    * write while the task's records are not current. Once they are, a lane
-   * write whose record mode is no longer the current one is refused: the task
-   * now reads its records another way, as after a fall back to state 1, or
-   * under another authority. `null` hands it to main, which alone ends it on
-   * a pin's answer: this side can still be behind the answer main holds.
+   * write whose record mode is no longer the current one does not go out: the
+   * task now reads its records another way, as after a fall back to state 1,
+   * or under another authority. Main judges the rest, and it alone judges a
+   * pin's answer: this side can still be behind the one main holds.
    */
-  function laneSendVerdict(
+  function laneModeHolds(
     command: CommandRecord<EpicWriteCommandIntent>,
-  ): CommandResolution | null {
+  ): boolean {
     const authorityEpoch = laneOutcomes.authorityOf(command);
-    return authorityEpoch === null || laneModeAdmits(authorityEpoch)
-      ? null
-      : { kind: "abandoned" };
+    return authorityEpoch === null || laneModeAdmits(authorityEpoch);
+  }
+
+  /**
+   * An attempt this side refuses before it goes out ends the write as never
+   * sent, unless an earlier attempt of it may have run: that one stays in
+   * doubt.
+   */
+  function refusedUnsent(
+    command: CommandRecord<EpicWriteCommandIntent>,
+  ): CommandResolution {
+    if (!laneOutcomes.mayHaveRun(command)) return { kind: "abandoned" };
+    throw new RelayedWriteCommandFailureError(REFUSED_RETRY_IN_DOUBT, true);
   }
 
   async function deliverWriteCommand(
@@ -968,15 +981,12 @@ export function createEpicReplicaRuntime(
         records.overlay.beginDelete(command.commandId, witness);
       }
     }
-    // Judged before the attempt counts as sent.
-    const supersededBy = laneOutcomes.supersededBy(command);
-    laneOutcomes.sent(command);
     try {
       const result = await writeCommandSender.send(
         command.commandId,
         command.intent,
         command.attempts,
-        supersededBy,
+        laneOutcomes.fieldValues(command),
       );
       // Before the queue publishes the commit this returns.
       laneOutcomes.applied(command, result.lane);
@@ -993,6 +1003,7 @@ export function createEpicReplicaRuntime(
     } catch (error) {
       finishDeleteSend(command, false);
       const failure = classifyEpicWriteCommandFailure(error);
+      if (writeMayHaveRun(error)) laneOutcomes.noteMayHaveRun(command);
       // Keep the send's observation until the queue has entered unknown
       // delivery. The overlay reconciles once that transition is visible.
       if (failure.kind === "unknown-outcome") throw error;
@@ -1188,9 +1199,9 @@ export function createEpicReplicaRuntime(
 
   /**
    * Gives the value a committed lane write set, and the values it was itself
-   * confirmed on (`confirmed`), to each write of `later` of its field: to the
-   * write's proof for a replacement, and to its judgement here for one
-   * carried here, so they hold after the committed write leaves the queue.
+   * confirmed on (`confirmed`), to the proof each write of `later` of its
+   * field moves to a replacement with, so they hold after the committed write
+   * leaves the queue.
    */
   function confirmTarget(
     intent: EpicWriteCommandIntent,
@@ -1206,7 +1217,6 @@ export function createEpicReplicaRuntime(
         kind: "lane",
         confirmedTargets: withConfirmed(proof.confirmedTargets, values),
       });
-      laneOutcomes.confirm(commandId, values);
     }
   }
 

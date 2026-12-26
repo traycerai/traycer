@@ -245,9 +245,8 @@ export interface LaneWriteOverlay {
     commandId: string,
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
+    fieldValues: readonly (string | number | null)[] | null,
   ): LaneWriteStanding;
-  /** See `LaneWriteEvidence.stillAnswers`. */
-  stillAnswers(artifactId: string, seq: number): boolean;
   /** See `LaneWriteEvidence.dispatch`. */
   dispatch(
     commandId: string,
@@ -1021,9 +1020,8 @@ export function createLaneWriteOverlay(
         republish();
       }
     },
-    standing: (commandId, intent, lane) =>
-      evidence.standing(commandId, intent, lane),
-    stillAnswers: (artifactId, seq) => evidence.stillAnswers(artifactId, seq),
+    standing: (commandId, intent, lane, fieldValues) =>
+      evidence.standing(commandId, intent, lane, fieldValues),
     dispatch: (commandId, attempt, intent, lane) =>
       evidence.dispatch(commandId, attempt, intent, lane),
     applied: (commandId, attempt) => evidence.applied(commandId, attempt),

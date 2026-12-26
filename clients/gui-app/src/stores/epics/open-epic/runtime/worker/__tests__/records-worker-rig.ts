@@ -209,7 +209,7 @@ export interface RecordsWorkerMain {
     commandId: string,
     intent: unknown,
     attempt: number,
-    supersededBy: number | null,
+    fieldValues: readonly (string | number | null)[] | null,
   ) => Promise<WriteCommandOutcome>;
   /** Receives every projection publication, as the store's own handler. */
   readonly projection: {
@@ -231,7 +231,7 @@ export async function openRecordsWorker(options: {
     commandId: string,
     intent: unknown,
     attempt: number,
-    supersededBy: number | null,
+    fieldValues: readonly (string | number | null)[] | null,
   ) => Promise<WriteCommandOutcome>;
 }): Promise<RecordsWorker> {
   const { writeCommand } = options;
@@ -244,8 +244,8 @@ export async function openRecordsWorker(options: {
     },
     {
       hostId: options.hostId ?? null,
-      writeCommand: (commandId, intent, attempt, supersededBy) =>
-        writeCommand?.(commandId, intent, attempt, supersededBy) ??
+      writeCommand: (commandId, intent, attempt, fieldValues) =>
+        writeCommand?.(commandId, intent, attempt, fieldValues) ??
         Promise.resolve({
           ok: true,
           hostId: options.hostId ?? "worker-records-host",
@@ -315,9 +315,9 @@ export async function openRecordsWorkerWith(
     body: { applyDocUpdate: () => {}, applyAwareness: () => {} },
     laneUnary: () =>
       Promise.resolve({ ok: false, reason: "Unavailable in fixture" }),
-    writeCommand: (commandId, intent, attempt, supersededBy) => {
+    writeCommand: (commandId, intent, attempt, fieldValues) => {
       writes.push(intent);
-      return main.writeCommand(commandId, intent, attempt, supersededBy);
+      return main.writeCommand(commandId, intent, attempt, fieldValues);
     },
     projection: {
       accept: (value): Partial<EpicRuntimeProjection> | null =>

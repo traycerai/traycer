@@ -2,13 +2,14 @@
  * What main gives the write queue to settle this device's lane writes on: the
  * row pins of the artifacts a pending lane write names, heard and forwarded
  * raw, and a mark for each attempt main hands to the transport. The queue
- * judges them, and main ends a write not yet sent only as it asks to go out.
+ * judges what became of a sent attempt on them. Main alone judges a write not
+ * yet sent, as it asks to go out.
  *
  * - **Holds.** A write holds its artifact's pin, and a move each pin on its
  *   destination path, from the moment it goes to the queue while the queue
- *   may still judge it: while it is pending, and once committed for 30 s, the
- *   queue's own bound for a committed chain, since sending the queue an
- *   answer is no proof it took it. Any other outcome, or the queue no longer
+ *   may still judge it: while it is pending, and once committed for 30 s, as
+ *   long as the queue still looks for an answer that shows it, since sending
+ *   the queue an answer is no proof it took it. Any other outcome, or the queue no longer
  *   listing it, releases them, after what was heard last has been sent.
  *   A committed move's veto that an answer may yet show (made on a known
  *   artifact, marked, and not shown) holds its artifact's pin, and keeps
@@ -43,14 +44,18 @@
  *   no artifact's id or another artifact under it, or for a move a link of its
  *   path gone, replaced or under another parent. Current means given under the
  *   index confirmation that holds now; an earlier answer decides nothing, for
- *   the write or against it, and neither does a listed row. A peer's newer
- *   value is the queue's to judge, on the write's chain: the request names the
- *   answer that superseded it, and the write ends on that only while it is the
- *   current one (`stillAnswers`), since a request can leave the queue before
- *   main's word that the answer was lost or changed reaches it. No write waits
+ *   the write or against it, and neither does a listed row. No write waits
  *   for an answer: the host judges it on what it holds. The request names only
  *   the artifact's id, so the host applies it to whatever artifact holds the
  *   id when it lands.
+ * - **A peer's edit.** The queue says what the written field may show with no
+ *   peer's edit: what the person started from, and what this device's earlier
+ *   writes may have set. Once main has handed an attempt over, that may have
+ *   set the write's own value too. A current answer showing the write's
+ *   artifact with any other value supersedes the write, whatever else of the
+ *   artifact has changed and whether or not the queue has heard that answer.
+ *   With no current answer, or where nobody knows what the person started
+ *   from, the write goes out.
  * - **Standing.** A request can wait after that check: behind another in the
  *   host coordinator, on a dial, or before a transport retry. `standing` is
  *   read again as it leaves each of them. While the record mode is not current
@@ -163,7 +168,7 @@ interface SentEvidence {
 
 /**
  * How long a committed write keeps its evidence while the pin has not shown
- * its value: the write queue's own bound for judging a committed chain.
+ * its value: as long as the write queue still looks for one that does.
  */
 const COMMITTED_EVIDENCE_MS = 30_000;
 
@@ -268,17 +273,17 @@ interface LaneWriteEvidence {
   followCommands(
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
   ): void;
-  /** Whether the lane write may go out now. It marks nothing. */
+  /**
+   * Whether the lane write may go out now. `fieldValues` is every value its
+   * field may show with no peer's edit, `null` where that is not known. It
+   * marks nothing.
+   */
   standing(
     commandId: string,
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
+    fieldValues: readonly (string | number | null)[] | null,
   ): LaneWriteStanding;
-  /**
-   * Whether the answer main numbered `seq` is the one the artifact's pin gives
-   * under the index confirmation that holds now.
-   */
-  stillAnswers(artifactId: string, seq: number): boolean;
   /**
    * The last check before `attempt` of a lane write goes out: `true` marks
    * the attempt and lets it go, `false` sends nothing.
@@ -733,10 +738,32 @@ export function createLaneWriteEvidence(
     );
   }
 
+  /**
+   * Whether the artifact's pin shows a peer's edit of the written field now:
+   * a value not of `fieldValues`, nor the write's own once main has handed an
+   * attempt of it over, which may have set it.
+   */
+  function showsPeerEdit(
+    commandId: string,
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+    fieldValues: readonly (string | number | null)[] | null,
+  ): boolean {
+    if (fieldValues === null) return false;
+    const answer = liveAnswerOf(intent.artifactId, lane.identity);
+    if (answer === "pending" || answer === "refuted") return false;
+    const value = answerField(intent, answer);
+    return (
+      !fieldValues.includes(value) &&
+      !(marks.has(commandId) && value === laneWriteTarget(intent))
+    );
+  }
+
   function standingOf(
     commandId: string,
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
+    fieldValues: readonly (string | number | null)[] | null,
   ): LaneWriteStanding {
     const listed = commandsById.get(commandId);
     // The queue can settle the write while its request waits.
@@ -752,6 +779,9 @@ export function createLaneWriteEvidence(
     // The queue settles a write whose record mode is gone for good.
     if (sources.scope()?.authorityEpoch !== executesOn) return "hold";
     if (!records.indexConfirmed()) return "hold";
+    if (showsPeerEdit(commandId, intent, lane, fieldValues)) {
+      return "superseded";
+    }
     if (!isCarried) return isRefuted(intent, lane) ? "refuse" : "send";
     const proof = carriedVerdicts(commandId).get(commandId);
     if (proof === "pending") return "hold";
@@ -1068,12 +1098,6 @@ export function createLaneWriteEvidence(
       flush();
     },
     standing: standingOf,
-    stillAnswers(artifactId, seq) {
-      if (disposed) return false;
-      // An answer lost or changed since takes a number of its own here.
-      hear();
-      return heard.get(artifactId)?.seq === seq;
-    },
     dispatch(commandId, attempt, intent, lane) {
       const hold = holds.get(commandId);
       // A carried write executes under the authority this session bound it

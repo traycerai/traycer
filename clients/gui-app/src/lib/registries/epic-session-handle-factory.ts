@@ -9,7 +9,6 @@ import { dispatchEpicWriteCommand } from "@/stores/epics/open-epic/runtime/epic-
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import {
-  classifyEpicWriteCommandFailure,
   EpicWriteCommandTransportUnavailableError,
   isLaneWriteIntent,
   LaneWriteHeldError,
@@ -381,7 +380,7 @@ export function createEpicSessionHandle(
       commandId: string,
       intent: unknown,
       attempt: number,
-      supersededBy: number | null,
+      fieldValues: readonly (string | number | null)[] | null,
     ): Promise<WriteCommandOutcome> => {
       const narrowed = readWriteCommandIntent(intent);
       if (narrowed === null) {
@@ -405,17 +404,14 @@ export function createEpicSessionHandle(
           throw new EpicWriteCommandTransportUnavailableError();
         }
         const standing = (): LaneWriteStanding =>
-          created.store.getState().laneWriteStanding(commandId, narrowed);
+          created.store
+            .getState()
+            .laneWriteStanding(commandId, narrowed, fieldValues);
         if (standing() === "hold") throw new LaneWriteHeldError();
         const refusal = created.store
           .getState()
-          .dispatchLaneWrite(commandId, attempt, narrowed, supersededBy);
-        if (refusal !== null) {
-          return {
-            ok: false,
-            failure: { kind: "rejected", resolution: refusal },
-          };
-        }
+          .dispatchLaneWrite(commandId, attempt, narrowed, fieldValues);
+        if (refusal !== null) return { ok: false, failure: refusal };
         // The dispatch sends only as `userId`, the account that queued it.
         const sent = await dispatchEpicWriteCommand(
           {
@@ -434,10 +430,9 @@ export function createEpicSessionHandle(
           .laneWriteApplied(commandId, attempt);
         return { ok: true, ...sent, lane };
       } catch (cause: unknown) {
-        return {
-          ok: false,
-          failure: classifyEpicWriteCommandFailure(cause),
-        };
+        return created.store
+          .getState()
+          .writeCommandFailure(commandId, narrowed, cause);
       }
     };
 
@@ -488,8 +483,8 @@ export function createEpicSessionHandle(
       // Classified HERE, on main: an `Error` does not survive structured
       // clone. Keep the send with its waiter until the worker projects the
       // result or a pool replacement claims it.
-      writeCommand: (commandId, intent, attempt, supersededBy) => {
-        const send = sendWriteCommand(commandId, intent, attempt, supersededBy);
+      writeCommand: (commandId, intent, attempt, fieldValues) => {
+        const send = sendWriteCommand(commandId, intent, attempt, fieldValues);
         created.store.getState().retainWriteCommandSend(commandId, send);
         return send;
       },

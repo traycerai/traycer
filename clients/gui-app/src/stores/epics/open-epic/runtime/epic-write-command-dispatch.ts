@@ -42,6 +42,7 @@ import {
   EpicWriteCommandTransportUnavailableError,
   LaneWriteHeldError,
   RelayedWriteCommandFailureError,
+  stoppedUnsentAs,
 } from "./epic-write-command";
 
 export interface EpicWriteCommandDispatchOptions {
@@ -110,15 +111,19 @@ function keyedRequest(
 }
 
 /**
- * What a lane write ends as when its fence stopped it unsent. An earlier
- * attempt that may have reached the host leaves the write in doubt instead.
+ * What a lane write's attempt ends as when its fence stopped it unsent. An
+ * earlier attempt of the same send that may have reached the host leaves it
+ * in doubt instead.
  */
 function stoppedUnsent(standing: LaneWriteStanding): Error {
-  return standing === "refuse"
-    ? new RelayedWriteCommandFailureError({
-        kind: "rejected",
-        resolution: { kind: "abandoned" },
-      })
+  return standing === "refuse" || standing === "superseded"
+    ? new RelayedWriteCommandFailureError(
+        {
+          kind: "rejected",
+          resolution: stoppedUnsentAs(standing, Date.now()),
+        },
+        false,
+      )
     : new LaneWriteHeldError();
 }
 
@@ -166,21 +171,24 @@ export function dispatchEpicWriteCommand(
           throw new EpicWriteCommandTransportUnavailableError();
         }
         if (outcome === "unknown") {
-          throw new RelayedWriteCommandFailureError({
-            kind: "unknown-outcome",
-            reason: error.message,
-          });
+          throw new RelayedWriteCommandFailureError(
+            { kind: "unknown-outcome", reason: error.message },
+            true,
+          );
         }
         if (error instanceof HostTransportFailureError) {
-          throw new RelayedWriteCommandFailureError({
-            kind: "rejected",
-            resolution: {
+          throw new RelayedWriteCommandFailureError(
+            {
               kind: "rejected",
-              code: error.code,
-              reason: error.message,
-              retryable: false,
+              resolution: {
+                kind: "rejected",
+                code: error.code,
+                reason: error.message,
+                retryable: false,
+              },
             },
-          });
+            false,
+          );
         }
       }
       throw error;

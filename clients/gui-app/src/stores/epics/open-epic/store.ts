@@ -110,7 +110,7 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import type {
   AdoptedCommand,
   CommandRecord,
-  CommandResolution,
+  CommandSendFailure,
 } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
 import {
@@ -250,9 +250,13 @@ import type {
 } from "./runtime/epic-runtime-projection";
 import type { ChatMigrationSlice } from "./runtime/chat-migration-slice";
 import {
+  classifyEpicWriteCommandFailure,
   epicWriteCommandOwesWork,
   isLaneWriteIntent,
   isUnconfirmedWriteExpiry,
+  REFUSED_RETRY_IN_DOUBT,
+  stoppedUnsentAs,
+  writeMayHaveRun,
   type EpicWriteCommandIntent,
   type LaneWriteStanding,
 } from "./runtime/epic-write-command";
@@ -933,24 +937,36 @@ export interface OpenEpicState {
   /**
    * Whether a write may go out as things stand now. Main asks before
    * `dispatchLaneWrite`, and again wherever the request still waits to leave.
+   * `fieldValues` is every value a lane write's field may show with no peer's
+   * edit, as its request says, `null` where that is not known.
    */
   laneWriteStanding: (
     commandId: string,
     intent: EpicWriteCommandIntent,
+    fieldValues: readonly (string | number | null)[] | null,
   ) => LaneWriteStanding;
   /**
    * The last check on an attempt of a write, as main hands it to the
    * transport: `null` sends it, and for a lane write tells the write queue
-   * this attempt went out; otherwise the write settles with the resolution
-   * and nothing is sent. `supersededBy` is the pin answer the queue judged a
-   * lane write superseded by, `null` for none.
+   * this attempt went out; otherwise nothing is sent and the attempt fails so.
+   * `fieldValues` as for `laneWriteStanding`.
    */
   dispatchLaneWrite: (
     commandId: string,
     attempt: number,
     intent: EpicWriteCommandIntent,
-    supersededBy: number | null,
-  ) => CommandResolution | null;
+    fieldValues: readonly (string | number | null)[] | null,
+  ) => CommandSendFailure | null;
+  /**
+   * What an attempt of a write that ended in `cause` fails as. A lane write an
+   * attempt of which may have run is never ended as unsent
+   * (`REFUSED_RETRY_IN_DOUBT`), and its answer says it may have run.
+   */
+  writeCommandFailure: (
+    commandId: string,
+    intent: EpicWriteCommandIntent,
+    cause: unknown,
+  ) => WriteCommandOutcome;
   /**
    * The host applied an attempt `dispatchLaneWrite` let go: main's sighting
    * of a lane write's artifact for its reply to carry, `null` for any other.
@@ -2412,6 +2428,21 @@ export function createOpenEpicStore(
       replacement?: Promise<CommandRecord<EpicWriteCommandIntent>>;
     }
   >();
+  /** The pending lane writes an attempt of which may have run at the host. */
+  const possiblyRun = new Set<string>();
+
+  /** `failure`, or doubt where it would end a write that may have run as unsent. */
+  function inDoubtOr(
+    commandId: string,
+    failure: CommandSendFailure,
+  ): CommandSendFailure {
+    return possiblyRun.has(commandId) &&
+      failure.kind === "rejected" &&
+      failure.resolution.kind !== "rejected"
+      ? REFUSED_RETRY_IN_DOUBT
+      : failure;
+  }
+
   let projectedWriteFields = EMPTY_OCCUPIED_WRITE_FIELDS;
   const writeReservations = new Map<
     string,
@@ -2439,6 +2470,7 @@ export function createOpenEpicStore(
   ): void {
     if (
       !commandWaiters.size &&
+      !possiblyRun.size &&
       !writeReservations.size &&
       !pendingReplacementAdoptions.size
     )
@@ -2446,6 +2478,7 @@ export function createOpenEpicStore(
     for (const command of commands) {
       if (command.state !== "pending") {
         commandWaiters.delete(command.commandId);
+        possiblyRun.delete(command.commandId);
         pendingReplacementAdoptions.delete(command.commandId);
       }
       const key = writeFieldKeyForIntent(command.intent);
@@ -7747,14 +7780,19 @@ export function createOpenEpicStore(
           retainWriteCommandSend: (commandId, send) => {
             commandWaiters.set(commandId, { send });
           },
-          laneWriteStanding: (commandId, intent) => {
+          laneWriteStanding: (commandId, intent, fieldValues) => {
             if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
               return "send";
             }
             const { accessLost, epicDeleted, permissionRole } = get();
             if (accessLost || epicDeleted !== null) return "refuse";
             const standing =
-              laneWrites?.standing(commandId, intent, intent.lane) ?? "refuse";
+              laneWrites?.standing(
+                commandId,
+                intent,
+                intent.lane,
+                fieldValues,
+              ) ?? "refuse";
             // As the queue's own gate, a role not answered yet holds a write
             // that is otherwise free to go.
             return standing === "send" &&
@@ -7762,28 +7800,39 @@ export function createOpenEpicStore(
               ? "hold"
               : standing;
           },
-          dispatchLaneWrite: (commandId, attempt, intent, supersededBy) => {
+          dispatchLaneWrite: (commandId, attempt, intent, fieldValues) => {
             if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
               return null;
             }
+            const { lane } = intent;
+            const superseded =
+              laneWrites?.standing(commandId, intent, lane, fieldValues) ===
+              "superseded";
             if (
-              supersededBy !== null &&
-              laneWrites?.stillAnswers(intent.artifactId, supersededBy) === true
+              !superseded &&
+              laneWrites?.dispatch(commandId, attempt, intent, lane) === true
             ) {
-              return {
-                kind: "superseded",
-                observedAtMs: bodyClock.now(),
-                via: "authoritative-projection",
-              };
+              return null;
             }
-            return laneWrites?.dispatch(
-              commandId,
-              attempt,
-              intent,
-              intent.lane,
-            ) === true
-              ? null
-              : { kind: "abandoned" };
+            return inDoubtOr(commandId, {
+              kind: "rejected",
+              resolution: stoppedUnsentAs(
+                superseded ? "superseded" : "refuse",
+                bodyClock.now(),
+              ),
+            });
+          },
+          writeCommandFailure: (commandId, intent, cause) => {
+            const failure = classifyEpicWriteCommandFailure(cause);
+            if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
+              return { ok: false, failure };
+            }
+            if (writeMayHaveRun(cause)) possiblyRun.add(commandId);
+            return {
+              ok: false,
+              failure: inDoubtOr(commandId, failure),
+              mayHaveRun: possiblyRun.has(commandId),
+            };
           },
           laneWriteApplied: (commandId, attempt) =>
             laneWrites?.applied(commandId, attempt) ?? null,

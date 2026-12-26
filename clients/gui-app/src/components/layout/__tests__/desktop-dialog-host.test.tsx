@@ -685,6 +685,10 @@ function createDirtyEpicHandle(
     retainWriteCommandSend: () => undefined,
     laneWriteStanding: () => "send",
     dispatchLaneWrite: () => null,
+    writeCommandFailure: () => ({
+      ok: false,
+      failure: { kind: "unknown-outcome", reason: "" },
+    }),
     laneWriteApplied: () => null,
     writeCommandSend: () => null,
     followReplacementWrites: () => undefined,

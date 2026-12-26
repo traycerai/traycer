@@ -1830,13 +1830,13 @@ describe("a reopened tile whose title already matches its heading", () => {
   );
 
   it.each([
-    ["the lane", "refused", "Alpha"],
-    ["the lane", "committed", "Bravo"],
-    ["the projection", "refused", "Alpha"],
-    ["the projection", "committed", "Bravo"],
+    ["the lane", "refused"],
+    ["the lane", "committed"],
+    ["the projection", "refused"],
+    ["the projection", "committed"],
   ] as const)(
     "sends only the run's own rename when a peer's title is seen while it settles and a record gap follows, on %s, once it is %s",
-    async (label, settlement, restoredTitle) => {
+    async (label, settlement) => {
       const onLane = label === "the lane";
       const { seam, editor } = await openAlpha(onLane, true);
       try {
@@ -1848,13 +1848,16 @@ describe("a reopened tile whose title already matches its heading", () => {
         await typeHeading(editor, "Bravo three");
         loseRow(seam, onLane);
         await typeHeading(editor, "Bravo four");
-        showTitle(seam, onLane, restoredTitle);
+        showTitle(seam, onLane, "Alpha");
 
         seam.releaseEnqueue();
         await sentCount(seam, 1);
         expect(seam.requests[0].intent).toMatchObject(renameOf("Bravo"));
         if (settlement === "refused") await refuse(seam, 0);
-        else await committed(seam, 0);
+        else {
+          showTitle(seam, onLane, "Bravo");
+          await committed(seam, 0);
+        }
         await seam.worker.settle();
         await seam.worker.settle();
 
@@ -1889,30 +1892,8 @@ describe("a reopened tile whose title already matches its heading", () => {
     },
   );
 
-  /**
-   * The host commits the request at `index`, and the command ends in `state`.
-   * The follow settles the rename as committed. What the worker records
-   * after that is the command's state: on the lane, a peer's row shown
-   * before the answer makes it "superseded"; on the projection it stays
-   * "committed".
-   */
-  async function answeredAs(
-    seam: LaneSeam,
-    index: number,
-    state: "committed" | "superseded",
-  ): Promise<void> {
-    const request = seam.requests[index];
-    request.answer(COMMITTED_AT_SEAM);
-    await vi.waitFor(() =>
-      expect(seam.commandOf(request.commandId).state).toBe(state),
-    );
-  }
-
   it.each([
-    [
-      "the lane",
-      "a peer sets that heading before the settlement, and the worker then records the committed write as superseded",
-    ],
+    ["the lane", "a peer sets that heading before the settlement"],
     ["the projection", "a peer sets that heading before the settlement"],
     ["the lane", "no peer renames it"],
     ["the projection", "no peer renames it"],
@@ -1938,7 +1919,7 @@ describe("a reopened tile whose title already matches its heading", () => {
       await typeHeading(editor, "Bravo two");
       if (peer) {
         showTitle(seam, onLane, "Bravo");
-        await answeredAs(seam, 0, onLane ? "superseded" : "committed");
+        await committed(seam, 0);
         await seam.worker.settle();
         await seam.worker.settle();
         expect(seam.requests).toHaveLength(1);
@@ -1953,7 +1934,7 @@ describe("a reopened tile whose title already matches its heading", () => {
 
   it.each([
     ["the lane", "refused"],
-    ["the lane", "committed, then recorded as superseded by the peer's title"],
+    ["the lane", "committed"],
     ["the projection", "refused"],
     ["the projection", "committed"],
   ] as const)(
@@ -1968,7 +1949,7 @@ describe("a reopened tile whose title already matches its heading", () => {
       await typeHeading(editor, "Bravo two");
       showTitle(seam, onLane, DEFAULT_TITLE);
       if (settlement === "refused") await refuse(seam, 0);
-      else await answeredAs(seam, 0, onLane ? "superseded" : "committed");
+      else await committed(seam, 0);
       await seam.worker.settle();
       await seam.worker.settle();
 

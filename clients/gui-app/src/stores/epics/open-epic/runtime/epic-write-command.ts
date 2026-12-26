@@ -151,10 +151,34 @@ export function sightingShowsOwnArtifact(
  * mode, its index lane or this person's role is not current, so nothing goes
  * out and the write stays queued. `refuse`: access was lost, or the lane
  * answers for another authority or shows an artifact gone, replaced or moved
- * off the write's path, so the write never goes out. A write made on no index
- * lane always reads `send`.
+ * off the write's path, so the write never goes out. `superseded`: the lane
+ * shows a peer's edit of the written field, so it never goes out either. A
+ * write made on no index lane always reads `send`.
  */
-export type LaneWriteStanding = "send" | "hold" | "refuse";
+export type LaneWriteStanding = "send" | "hold" | "refuse" | "superseded";
+
+/**
+ * What a refused retry of a write fails as once an earlier attempt of it may
+ * have run: no refusal to send it again shows that it never ran.
+ */
+export const REFUSED_RETRY_IN_DOUBT: CommandSendFailure = {
+  kind: "unknown-outcome",
+  reason: "The write is not sent again, and may have run",
+};
+
+/** What a write main stops before any of it left ends as. */
+export function stoppedUnsentAs(
+  standing: "refuse" | "superseded",
+  observedAtMs: number,
+): CommandResolution {
+  return standing === "refuse"
+    ? { kind: "abandoned" }
+    : {
+        kind: "superseded",
+        observedAtMs,
+        via: "authoritative-projection",
+      };
+}
 
 export type EpicWriteCommandIntent =
   | {
@@ -587,15 +611,16 @@ export interface EpicWriteCommandSent extends EpicWriteCommandSendReceipt {
 export interface EpicWriteCommandSender {
   currentHostId(): string | null;
   /**
-   * `attempt` is the queue's attempt this send is. `supersededBy` is the pin
-   * answer the queue judged a lane write superseded by, `null` for none: main
-   * ends the write on it, unsent, only while that answer still holds.
+   * `attempt` is the queue's attempt this send is. `fieldValues` is every
+   * value a lane write's field may show with no peer's edit, `null` where the
+   * queue does not know them: main ends the write unsent once the pin's
+   * current answer shows another.
    */
   send(
     commandId: string,
     intent: EpicWriteCommandIntent,
     attempt: number,
-    supersededBy: number | null,
+    fieldValues: readonly (string | number | null)[] | null,
   ): Promise<EpicWriteCommandSent>;
 }
 
@@ -634,12 +659,29 @@ export class LaneWriteHeldError extends Error {
  */
 export class RelayedWriteCommandFailureError extends Error {
   readonly failure: CommandSendFailure;
+  /** Whether an attempt of the write, this or an earlier one, may have run. */
+  readonly mayHaveRun: boolean;
 
-  constructor(failure: CommandSendFailure) {
+  constructor(failure: CommandSendFailure, mayHaveRun: boolean) {
     super(`Write command failed on the main thread: ${failure.kind}`);
     this.name = "RelayedWriteCommandFailureError";
     this.failure = failure;
+    this.mayHaveRun = mayHaveRun;
   }
+}
+
+/**
+ * Whether the write whose attempt ended in `error` may have run at the host.
+ * Its classification alone cannot tell: a keyed send that may have arrived is
+ * queued to go again, as one that never left is.
+ */
+export function writeMayHaveRun(error: unknown): boolean {
+  return (
+    classifyEpicWriteCommandFailure(error).kind === "unknown-outcome" ||
+    (error instanceof RelayedWriteCommandFailureError
+      ? error.mayHaveRun
+      : mayHaveReachedHost(error))
+  );
 }
 
 export function classifyEpicWriteCommandFailure(

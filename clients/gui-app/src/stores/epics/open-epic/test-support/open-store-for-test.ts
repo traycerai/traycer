@@ -52,6 +52,7 @@ import type { EpicRuntimeStreamFactories } from "../runtime/worker/epic-runtime-
 import type { EpicRuntimeProjection } from "../runtime/epic-runtime-projection";
 import {
   readWriteCommandIntent,
+  RelayedWriteCommandFailureError,
   type EpicWriteCommandIntent,
   type EpicWriteCommandSendReceipt,
 } from "../runtime/epic-write-command";
@@ -249,7 +250,7 @@ function openStoreOver(
   const worker = spawnEpicRuntimeWorker<Partial<EpicRuntimeProjection>>({
     createWorker: () => inProcessWorker.createWorker(),
     relay: { log: () => {}, fatal: () => {} },
-    writeCommand: async (commandId, intent, attempt, supersededBy) => {
+    writeCommand: async (commandId, intent, attempt, fieldValues) => {
       if (options.writeCommand === null) {
         return {
           ok: false,
@@ -285,15 +286,18 @@ function openStoreOver(
       // refused here exactly as `epic-session-handle-factory.ts` does.
       const refusal = handle.store
         .getState()
-        .dispatchLaneWrite(commandId, attempt, narrowed, supersededBy);
-      if (refusal !== null) {
-        return {
-          ok: false,
-          failure: { kind: "rejected", resolution: refusal },
-        };
-      }
+        .dispatchLaneWrite(commandId, attempt, narrowed, fieldValues);
+      if (refusal !== null) return { ok: false, failure: refusal };
       const sent = await options.writeCommand(commandId, narrowed);
-      if (!("hostId" in sent)) return { ok: false, failure: sent };
+      if (!("hostId" in sent)) {
+        return handle.store
+          .getState()
+          .writeCommandFailure(
+            commandId,
+            narrowed,
+            new RelayedWriteCommandFailureError(sent, false),
+          );
+      }
       const lane = handle.store.getState().laneWriteApplied(commandId, attempt);
       return { ok: true, ...sent, lane };
     },

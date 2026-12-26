@@ -232,8 +232,9 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 38 adds `taskStateSelectionSupported` to the bootstrap, the page's
  * answer for the worker's lane selection.
  *
- * Version 39 adds `supersededBy` to `main/write-command`: the pin answer the
- * worker judged a lane write superseded by, for main to end the write on.
+ * Version 39 adds `fieldValues` to `main/write-command`: what a lane write's
+ * field may show with no peer's edit, for main to judge the write on. Its
+ * failed reply gains `mayHaveRun`.
  */
 export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 39;
 
@@ -1695,11 +1696,13 @@ export interface MainCallMap {
       /** The queue's attempt this request is, which a lane write's mark names. */
       readonly attempt: number;
       /**
-       * The {@link LanePinObservation.seq} of the answer the queue judged this
-       * lane write superseded by, `null` for none. Main ends the write unsent
-       * only while that answer still holds: the queue can be behind it.
+       * Every value a lane write's field may show with no peer's edit: the one
+       * the person started from, and those this device's earlier writes of the
+       * field may have set. `null` where the queue does not know what the
+       * person started from, and for any other write. The queue judges nothing
+       * on them: it can be behind the pin, and main holds the pin's answer.
        */
-      readonly supersededBy: number | null;
+      readonly fieldValues: readonly (string | number | null)[] | null;
     };
     readonly response: WriteCommandOutcome;
   };
@@ -1809,7 +1812,16 @@ export type WriteCommandOutcome =
       /** For a lane write main marked, `null` for any other. */
       readonly lane: LaneReplySighting | null;
     }
-  | { readonly ok: false; readonly failure: CommandSendFailure };
+  | {
+      readonly ok: false;
+      readonly failure: CommandSendFailure;
+      /**
+       * Whether an attempt of a lane write, this one or an earlier one, may
+       * have run at the host. A `queued` failure says only that the write
+       * waits to go again. Absent for any other write.
+       */
+      readonly mayHaveRun?: boolean;
+    };
 
 export type MainCallKind = keyof MainCallMap;
 
@@ -1884,7 +1896,15 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
     }
     if (value.ok !== false) return null;
     const failure = parseCommandSendFailure(value.failure);
-    return failure === null ? null : { ok: false, failure };
+    return failure === null
+      ? null
+      : {
+          ok: false,
+          failure,
+          ...(typeof value.mayHaveRun === "boolean"
+            ? { mayHaveRun: value.mayHaveRun }
+            : {}),
+        };
   },
   "main/lane-unary": (value) => {
     if (!isRecord(value)) return null;
