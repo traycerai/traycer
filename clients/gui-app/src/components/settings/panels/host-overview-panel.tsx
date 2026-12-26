@@ -2576,7 +2576,6 @@ export function HostOverviewPanel(props: {
           <HostUpdateWaitingSessions
             hostId={scope.hostId}
             sessions={reportedSessions}
-            disabled={updates.summary.installing}
             onNavigate={() => setForceUpdateOffer(null)}
           />
         )}
@@ -2625,7 +2624,6 @@ export function HostOverviewPanel(props: {
           <HostUpdateWaitingSessions
             hostId={scope.hostId}
             sessions={reportedSessions}
-            disabled={updates.summary.installing}
             onNavigate={() => setBoundOffer(null)}
           />
         )}

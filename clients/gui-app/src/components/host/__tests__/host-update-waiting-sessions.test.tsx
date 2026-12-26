@@ -5,7 +5,6 @@ import {
   agentSessionFixture,
   terminalSessionFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { EMPTY_FOCUS_MODEL } from "@/lib/home-focus/build-focus-model";
 import type { NotificationPayload } from "@/lib/notifications";
 
 const mocks = vi.hoisted(() => ({
@@ -27,9 +26,6 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/lib/notifications", () => ({
   routeNotificationForHost: mocks.routeNotification,
 }));
-vi.mock("@/hooks/home-focus/use-focus-model", () => ({
-  useFocusModel: () => EMPTY_FOCUS_MODEL,
-}));
 
 const HOST_ID = "host-a";
 
@@ -50,7 +46,6 @@ describe("HostUpdateWaitingSessions", () => {
           ],
           terminals: [terminalSessionFixture({})],
         }}
-        disabled={false}
         onNavigate={vi.fn()}
       />,
     );
@@ -70,7 +65,6 @@ describe("HostUpdateWaitingSessions", () => {
           agents: [agentSessionFixture({ working: true })],
           terminals: [],
         }}
-        disabled={false}
         onNavigate={onNavigate}
       />,
     );
@@ -86,31 +80,21 @@ describe("HostUpdateWaitingSessions", () => {
     expect(onNavigate).toHaveBeenCalledTimes(1);
   });
 
-  it("renders nothing when the reported agents are all idle", () => {
+  it.each([
+    [
+      "the reported agents are all idle",
+      { agents: [agentSessionFixture({})], terminals: [] },
+    ],
+    ["the host's list is not known", null],
+  ])("renders nothing when %s", (_case, sessions) => {
     const { container } = render(
       <HostUpdateWaitingSessions
         hostId={HOST_ID}
-        sessions={{ agents: [agentSessionFixture({})], terminals: [] }}
-        disabled={false}
+        sessions={sessions}
         onNavigate={vi.fn()}
       />,
     );
 
     expect(container.childElementCount).toBe(0);
-  });
-
-  it("shows the running sessions this window knows of when no list was reported", () => {
-    render(
-      <HostUpdateWaitingSessions
-        hostId={HOST_ID}
-        sessions={null}
-        disabled={false}
-        onNavigate={vi.fn()}
-      />,
-    );
-
-    expect(
-      screen.getByRole("region", { name: "Running sessions" }),
-    ).toBeDefined();
   });
 });

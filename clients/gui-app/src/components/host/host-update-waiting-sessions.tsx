@@ -1,29 +1,19 @@
 import type { ReactNode } from "react";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
-import { HostRestartSessions } from "@/components/host/host-restart-sessions";
 import { HostReportedSessionsList } from "@/components/hosts/sandbox-reported-sessions";
 import { namedHostSessions } from "@/lib/host/named-host-sessions";
 
 /**
  * The sessions a forced update would end, each a link to it: the host's own
- * list cut to the agents mid-turn and the open terminals. A host that sent no
- * list gets the running sessions this window knows of.
+ * list cut to the agents mid-turn and the open terminals. Nothing for a host
+ * whose list is not known.
  */
 export function HostUpdateWaitingSessions(props: {
   readonly hostId: string;
   readonly sessions: HostStatusSessions | null;
-  readonly disabled: boolean;
   readonly onNavigate: () => void;
 }): ReactNode {
-  if (props.sessions === null) {
-    return (
-      <HostRestartSessions
-        hostId={props.hostId}
-        disabled={props.disabled}
-        onNavigate={props.onNavigate}
-      />
-    );
-  }
+  if (props.sessions === null) return null;
   const waiting: HostStatusSessions = {
     agents: props.sessions.agents.filter((agent) => agent.working),
     terminals: props.sessions.terminals,
