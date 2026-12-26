@@ -26,7 +26,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
 import { cn } from "@/lib/utils";
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
-import { AgentHoverTooltip } from "@/components/epic-canvas/sidebar/agent-hover-tooltip";
+import { CommGraphAgentHover } from "@/components/epic-canvas/comm-graph/comm-graph-agent-hover";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
@@ -304,7 +304,7 @@ function CommGraphLocalAgentNode(props: {
     </button>
   );
   return (
-    <AgentHoverTooltip
+    <CommGraphAgentHover
       trigger={button}
       epicId={data.epicId}
       nodeId={data.agentId}

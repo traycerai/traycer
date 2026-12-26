@@ -13,6 +13,8 @@ import { RotateCwIcon } from "lucide-react";
 import { OverflowButtonTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { CommGraphCoveredContext } from "@/components/epic-canvas/comm-graph/comm-graph-covered-context";
+import { useIsDisplayed } from "@/components/epic-canvas/comm-graph/use-is-displayed";
 import { cn } from "@/lib/utils";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { commGraphIsShown } from "@/lib/comm-graph/comm-graph-transport";
@@ -36,6 +38,7 @@ export function CommGraphNoticeFrame(
   },
 ) {
   const { children, notice, ...frame } = props;
+  const [uncoveredRef, isUncovered] = useIsDisplayed();
   return (
     <div
       {...frame}
@@ -43,7 +46,14 @@ export function CommGraphNoticeFrame(
       className="peer/comm-graph-frame relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col [container:comm-graph-canvas/size]"
     >
       {notice}
-      {children}
+      <CommGraphCoveredContext value={!isUncovered}>
+        {children}
+      </CommGraphCoveredContext>
+      {/* Only there to be measured: the style sheet knows of the panel. */}
+      <span
+        ref={uncoveredRef}
+        className="pointer-events-none absolute inset-0 -z-10 comm-graph-covered:hidden"
+      />
     </div>
   );
 }

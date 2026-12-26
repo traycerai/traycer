@@ -7,11 +7,11 @@
  * signals that are genuinely arbitrary - which envelope colour is a reply, and
  * which bubble means a person is needed.
  */
-import type { CSSProperties } from "react";
-import { useState } from "react";
+import { use, useState, type CSSProperties } from "react";
 import { Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { CommGraphCoveredContext } from "@/components/epic-canvas/comm-graph/comm-graph-covered-context";
 import { OFFICE_ENVELOPE_TINTS } from "@/components/epic-canvas/comm-graph/office/office-envelope-tints";
 
 interface LegendEntry {
@@ -103,6 +103,8 @@ const ENVELOPE_ENTRIES: ReadonlyArray<{
 
 export function OfficeLegend() {
   const [open, setOpen] = useState(false);
+  const isCovered = use(CommGraphCoveredContext);
+  if (isCovered && open) setOpen(false);
   return (
     <div className="absolute right-2 bottom-2 z-10 flex flex-col items-end gap-1">
       {!open ? null : (

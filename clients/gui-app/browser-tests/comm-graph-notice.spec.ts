@@ -1173,6 +1173,138 @@ test.describe("the focus as a panel that went with its agent is closed", () => {
   });
 });
 
+test.describe("what a canvas opens outside itself, as a panel comes to cover it", () => {
+  const hoverCard = (page: Page) =>
+    page.locator('[data-slot="hover-card-content"]');
+  const resize = (page: Page, width: number): Promise<void> =>
+    page.getByTestId("tile").evaluate((tile, next) => {
+      tile.style.width = `${String(next)}px`;
+    }, width);
+
+  /** A tile wide enough for the panel beside the canvas, with it open. */
+  async function openBeside(page: Page, mode: Tile["mode"]): Promise<void> {
+    await openTile(page, { mode, width: 700, height: 500, font: 16 });
+    await openPanel(page, mode);
+    await expectPanel(page, mode, "beside");
+  }
+
+  const START = new Date("2026-01-01T00:00:00Z");
+  /**
+   * Stops the page's timers, so that a card goes only for being covered, not by
+   * the delay after the pointer or the focus has left it.
+   */
+  const stopTimers = (page: Page): Promise<void> =>
+    page.clock.pauseAt(new Date(START.getTime() + 60_000));
+
+  /** A card that is up, and not on its way out. */
+  const openCard = (page: Page) =>
+    page.locator('[data-slot="hover-card-content"][data-state="open"]');
+
+  async function cover(page: Page, mode: Tile["mode"]): Promise<void> {
+    await resize(page, 400);
+    await expectPanel(page, mode, "covers");
+  }
+
+  test("closes the office's view menu, and gives the page back", async ({
+    page,
+  }) => {
+    await openBeside(page, "office");
+    await tabTo(page, page.getByTestId("comm-graph-office-view-picker"));
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(page.locator("body")).toHaveCSS("pointer-events", "none");
+
+    await cover(page, "office");
+
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(closeButton(page)).toBeFocused();
+    await expect(page.locator("body")).not.toHaveCSS("pointer-events", "none");
+
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toBeVisible();
+    await expect(closeButton(page)).toBeFocused();
+
+    await resize(page, 700);
+    await expectPanel(page, "office", "beside");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  });
+
+  test("closes the office's legend, for good", async ({ page }) => {
+    await openBeside(page, "office");
+    const toggle = page.getByTestId("comm-graph-office-legend-toggle");
+    const legend = page.locator('[data-slot="office-legend-popover"]');
+    await toggle.click();
+    await expect(legend).toBeVisible();
+
+    await cover(page, "office");
+    await expect(legend).toHaveCount(0);
+
+    await resize(page, 700);
+    await expectPanel(page, "office", "beside");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(legend).toHaveCount(0);
+  });
+
+  test("closes the card of a node the pointer rests on", async ({ page }) => {
+    await page.clock.install({ time: START });
+    await openBeside(page, "graph");
+    // The focus off the node, so that only the pointer holds its card.
+    await tabTo(page, closeButton(page));
+    await agentA(page, "graph").hover();
+    await expect(hoverCard(page)).toBeVisible();
+    await expect(agentA(page, "graph")).not.toBeFocused();
+
+    await stopTimers(page);
+
+    await cover(page, "graph");
+
+    await expect(openCard(page)).toHaveCount(0);
+    // Its way out takes the page's timers.
+    await page.clock.resume();
+    await expect(hoverCard(page)).toHaveCount(0);
+  });
+
+  test("closes the card of a node that has the focus", async ({ page }) => {
+    await page.clock.install({ time: START });
+    await openBeside(page, "graph");
+    await tabTo(page, agentA(page, "graph"));
+    await expect(hoverCard(page)).toBeVisible();
+
+    await stopTimers(page);
+
+    await cover(page, "graph");
+
+    await expect(openCard(page)).toHaveCount(0);
+    // Its way out takes the page's timers.
+    await page.clock.resume();
+    await expect(hoverCard(page)).toHaveCount(0);
+    await expect(closeButton(page)).toBeFocused();
+  });
+
+  test("closes the card of a character the pointer rests on", async ({
+    page,
+  }) => {
+    await page.clock.install({ time: START });
+    await openBeside(page, "office");
+    await pointAtAnAgentOnTheFloor(
+      page,
+      page.getByRole("img", {
+        name: "Office view of the communication graph",
+      }),
+    );
+    await expect(hoverCard(page)).toBeVisible();
+
+    await stopTimers(page);
+
+    await cover(page, "office");
+
+    await expect(openCard(page)).toHaveCount(0);
+    // Its way out takes the page's timers.
+    await page.clock.resume();
+    await expect(hoverCard(page)).toHaveCount(0);
+  });
+});
+
 test.describe("a notice cut off at the end of its line", () => {
   test.use({ hasTouch: true });
 
