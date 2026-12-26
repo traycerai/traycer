@@ -593,7 +593,10 @@ export function EpicAccessCoordinator() {
       const userId = handle?.userId ?? viewerUserId;
       // A computer that can't open the task has not said the person lost it:
       // its drafts stay whatever the cloud answers, so it is not asked.
-      const asksCloud = reason.kind === "revoked" && !isPool;
+      const asksCloud =
+        reason.kind === "revoked" &&
+        !isPool &&
+        !registry.followedEpics.has(epicId);
       return {
         handle,
         isPool,

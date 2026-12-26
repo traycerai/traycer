@@ -23,6 +23,7 @@ import {
   tileCategoryOf,
   type ExplicitTilePlacement,
   type MobileTileOpenSlots,
+  type OneChatOpen,
   type TileOpenGesture,
   type TileOpenIntent,
   type TileOpenMode,
@@ -406,6 +407,48 @@ function resolveDedupeHit(args: {
   };
 }
 
+/**
+ * An open on a screen of one chat. The chat is the only tile of the canvas, so
+ * an open of it never splits or adds a second view.
+ */
+function resolveOneChatPlan(
+  open: OneChatOpen,
+  intent: TileOpenIntent,
+  canvas: EpicCanvasState,
+  tabId: string,
+): TileOpenPlan {
+  switch (open) {
+    case "modal":
+      return { kind: "show-in-modal", tabId };
+    case "float":
+      return { kind: "pip", tabId };
+    case "nothing":
+      return { kind: "noop" };
+    case "chat": {
+      const held = openTileHit(
+        { ...intent, dedupe: true, modifiers: null },
+        canvas,
+      );
+      if (held === null) {
+        return {
+          kind: "open-in-pane",
+          tabId,
+          paneId: anchorPaneId(canvas),
+          mode: "permanent",
+          index: null,
+        };
+      }
+      return {
+        kind: "focus-existing",
+        tabId,
+        paneId: held.pane.id,
+        instanceId: held.instanceId,
+        promote: held.pane.previewTabId === held.instanceId,
+      };
+    }
+  }
+}
+
 export function resolveTileOpen(input: {
   readonly intent: TileOpenIntent;
   readonly settings: TilePlacementSettings;
@@ -414,6 +457,8 @@ export function resolveTileOpen(input: {
   readonly singleTileViewport: boolean;
   /** `null` unless the phone shell has room for two tiles. */
   readonly mobileSlots: MobileTileOpenSlots | null;
+  /** `null` for every task but the assistant's, whose screen is one chat. */
+  readonly oneChat: OneChatOpen | null;
 }): TileOpenPlan {
   const { canvas, intent, mobileSlots, settings, singleTileViewport } = input;
 
@@ -422,6 +467,14 @@ export function resolveTileOpen(input: {
     "tabId" in intent.target
       ? intent.target.tabId
       : input.resolveTargetTabForEpic(intent.target.epicId);
+
+  // Before the dedupe, which would focus a tile the one-chat screen never
+  // draws.
+  if (input.oneChat !== null) {
+    return addressHeldByOtherOwner(intent, canvas)
+      ? { kind: "noop" }
+      : resolveOneChatPlan(input.oneChat, intent, canvas, tabId);
+  }
 
   const modifiers = intent.modifiers ?? NO_MODIFIERS;
   const beside = anchoredBeside(intent.placement, canvas);

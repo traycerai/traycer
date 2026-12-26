@@ -375,6 +375,10 @@ vi.mock("@/lib/composer/workspace-composer-availability", () => ({
 }));
 
 vi.mock("@/components/home/composer/surface-activity-hooks", () => ({
+  useListActivity: (active: boolean) => ({
+    enabled: active,
+    subscribed: active,
+  }),
   useSurfaceActivity: () => testState.surfaceActive,
 }));
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({

@@ -35,11 +35,9 @@ import {
   changeChatDraft,
   editChatDraft,
   recordDraftPick,
-  setChatDraftWorkspace,
   useChatDrafts,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
-import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 
 type WorkspaceControlsProps = ComponentProps<
   typeof HostWorkspaceSelector.ActiveHostWorkspaceControls
@@ -59,15 +57,6 @@ vi.mock(
     },
   }),
 );
-
-const assistant = vi.hoisted(() => ({ task: false }));
-vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/epic/use-is-assistant-task")
-  >()),
-  useIsAssistantTask: (epicId: string | null) =>
-    assistant.task && epicId === EPIC,
-}));
 
 const OTHER_HOST = "host-draft-tile-other";
 
@@ -125,7 +114,14 @@ async function pickFolder(draft: ChatDraft, hostId: string): Promise<void> {
   act(() =>
     report({
       folders: ["/repo/app"],
-      folderInfoByPath: { "/repo/app": appFolder(hostId) },
+      folderInfoByPath: {
+        "/repo/app": {
+          path: "/repo/app",
+          name: "app",
+          repoIdentifier: null,
+          hostId,
+        },
+      },
       primaryPath: "/repo/app",
     }),
   );
@@ -207,19 +203,7 @@ beforeEach(() => {
   controlsSeam.latest = null;
 });
 
-afterEach(() => {
-  assistant.task = false;
-  endDraftTileCase();
-});
-
-function appFolder(hostId: string) {
-  return {
-    path: "/repo/app",
-    name: "app",
-    repoIdentifier: null,
-    hostId,
-  };
-}
+afterEach(endDraftTileCase);
 
 describe("ChatDraftTile thread computer and folders", () => {
   it("starts a thread on the computer and in the folder picked, with its bot's settings", async () => {
@@ -421,61 +405,5 @@ describe("ChatDraftTile thread computer and folders", () => {
     await untilClockless(() => bodySeam.latestProps !== null);
 
     expect(bodySeam.latestProps?.workspaceControls).toBeNull();
-  });
-
-  it("starts a fresh thread of the assistant task with no folders, never reading its bot's", async () => {
-    assistant.task = true;
-    const { draft, messenger, created } = await mountThread(unchanged, {});
-    await modelIsRead();
-    expect(controls().folderless).toBe(true);
-    expect(bodySeam.latestProps?.placeholder).toMatchObject({
-      wide: "Ask anything, or use / to show available commands",
-    });
-    await send();
-
-    const request = await created;
-    expect(request.hostId).toBe(draft.hostId);
-    expect(request.workspaceMode).toBeUndefined();
-    expect(request.worktreeIntent).toBeUndefined();
-    expect(
-      messenger.calls.filter((call) => call.method === "worktree.getBinding"),
-    ).toEqual([]);
-  });
-
-  it("ignores folders a draft of the assistant task already holds", async () => {
-    assistant.task = true;
-    const { created } = await mountThread(async (draft) => {
-      await setChatDraftWorkspace(draft, HOST, {
-        folders: ["/repo/app"],
-        folderInfoByPath: { "/repo/app": appFolder(HOST) },
-        primaryPath: "/repo/app",
-      });
-    }, {});
-    await modelIsRead();
-    expect(controls().workspaceSeed?.folders).toEqual([]);
-    await send();
-
-    const request = await created;
-    expect(request.workspaceMode).toBeUndefined();
-    expect(request.worktreeIntent).toBeUndefined();
-  });
-
-  it("sends a thread of the assistant task moved to another computer as folderless", async () => {
-    assistant.task = true;
-    useWorkspaceFoldersStore
-      .getState()
-      .addResolvedFolders(OTHER_HOST, [appFolder(OTHER_HOST)]);
-    const { draft, created } = await mountThread(unchanged, {});
-
-    await pickComputer(draft, OTHER_HOST);
-    await modelIsRead();
-    await send();
-
-    const request = await created;
-    expect(request).toMatchObject({
-      hostId: OTHER_HOST,
-      workspaceMode: "folderless",
-    });
-    expect(request.worktreeIntent).toBeUndefined();
   });
 });

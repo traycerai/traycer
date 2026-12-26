@@ -95,6 +95,13 @@ import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-pers
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { selectMobileTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import {
+  placeTileInModal,
+  tabCanvases,
+  tabTile,
+  tileModalView,
+  type TabCanvases,
+} from "@/stores/epics/canvas/tile-modal";
+import {
   closeAllTabs,
   closeOtherTabs as closeOtherTileTabs,
   closePane,
@@ -449,6 +456,14 @@ export interface EpicCanvasStore {
   readonly mobileSecondaryTileByTabId: Readonly<
     Record<string, MobileSecondaryTile | undefined>
   >;
+  /**
+   * What a tab shows in a modal over its canvas (`tile-modal.ts`), per tab with
+   * one open. Kept off `canvasByTabId` so it never reaches the saved layout.
+   * Session-only (not in `partialize`).
+   */
+  readonly modalCanvasByTabId: Readonly<
+    Record<string, EpicCanvasState | undefined>
+  >;
   readonly pendingCreateArtifactIds: ReadonlySet<string>;
   /**
    * Terminal pending-create identities, keyed by canonical
@@ -684,6 +699,19 @@ export interface EpicCanvasStore {
     tabId: string,
     next: MobileSecondaryTile | null,
   ) => void;
+  /**
+   * Shows `node` in the tab's modal, over whatever the modal showed before. The
+   * canvas under it, and so the focus, stay as they are: there is no target.
+   */
+  placeTileInModalFromSource: (
+    tabId: string,
+    node: EpicCanvasTileRef,
+    source: AnalyticsSource,
+    authority: ChatPlacementAuthority | undefined,
+  ) => PlacedFocusTarget;
+  /** Returns the tab's modal to the tile shown before this one, or closes it. */
+  backInTileModal: (tabId: string) => void;
+  closeTileModal: (tabId: string) => void;
   prepareOpenTileInBackgroundTabFocusTargetFromSource: (
     tabId: string,
     node: EpicCanvasTileRef,
@@ -1631,6 +1659,97 @@ function updateTabCanvas(
   };
 }
 
+/**
+ * `updater` applied to the canvas of the tab's modal, or `state` itself while
+ * none is open. A modal left with no tile on show is closed.
+ */
+function updateModalCanvas(
+  state: EpicCanvasStore,
+  tabId: string,
+  updater: (canvas: EpicCanvasState) => EpicCanvasState,
+): Partial<EpicCanvasStore> {
+  const current = state.modalCanvasByTabId[tabId];
+  if (current === undefined) return state;
+  const next = updater(current);
+  if (next === current) return state;
+  return withModalCanvas(state, tabId, next);
+}
+
+function withModalCanvas(
+  state: EpicCanvasStore,
+  tabId: string,
+  canvas: EpicCanvasState,
+): Partial<EpicCanvasStore> {
+  if (state.modalCanvasByTabId[tabId] === canvas) return state;
+  return {
+    modalCanvasByTabId:
+      tileModalView(canvas) === null
+        ? withoutCanvasByTabIds(state.modalCanvasByTabId, new Set([tabId]))
+        : { ...state.modalCanvasByTabId, [tabId]: canvas },
+  };
+}
+
+/** `updater` applied to every tile of the tab, in its modal too. */
+function updateTabTiles(
+  state: EpicCanvasStore,
+  tabId: string,
+  updater: (canvas: EpicCanvasState) => EpicCanvasState,
+): Partial<EpicCanvasStore> {
+  const onCanvas = updateTabCanvas(state, tabId, updater);
+  const inModal = updateModalCanvas(state, tabId, updater);
+  if (inModal === state) return onCanvas;
+  return onCanvas === state ? inModal : { ...onCanvas, ...inModal };
+}
+
+/** `updater` applied to every tile of every tab, in their modals too. */
+function updateEveryTabTiles(
+  state: EpicCanvasStore,
+  updater: (canvas: EpicCanvasState) => EpicCanvasState,
+): Pick<EpicCanvasStore, "canvasByTabId" | "modalCanvasByTabId"> {
+  const inModals = updateCanvases(state.modalCanvasByTabId, updater);
+  const emptied = Object.keys(inModals).filter(
+    (tabId) => tileModalView(inModals[tabId]) === null,
+  );
+  return {
+    canvasByTabId: updateCanvases(state.canvasByTabId, updater),
+    modalCanvasByTabId: withoutCanvasByTabIds(inModals, new Set(emptied)),
+  };
+}
+
+/** `canvases` with `updater` applied to each, or itself when none changed. */
+function updateCanvases(
+  canvases: EpicCanvasStore["canvasByTabId"],
+  updater: (canvas: EpicCanvasState) => EpicCanvasState,
+): EpicCanvasStore["canvasByTabId"] {
+  const entries = Object.entries(canvases).map(
+    ([tabId, canvas]) =>
+      [tabId, canvas === undefined ? canvas : updater(canvas)] as const,
+  );
+  return entries.every(([tabId, canvas]) => canvas === canvases[tabId])
+    ? canvases
+    : Object.fromEntries(entries);
+}
+
+/** Whether `canvases` are the ones `state` holds already. */
+function holdsCanvases(
+  state: EpicCanvasStore,
+  canvases: Pick<EpicCanvasStore, "canvasByTabId" | "modalCanvasByTabId">,
+): boolean {
+  return (
+    canvases.canvasByTabId === state.canvasByTabId &&
+    canvases.modalCanvasByTabId === state.modalCanvasByTabId
+  );
+}
+
+/** Whether `paneId` is the pane of the tab's modal, not one of its canvas. */
+function isModalPane(
+  state: EpicCanvasStore,
+  tabId: string,
+  paneId: string,
+): boolean {
+  return state.modalCanvasByTabId[tabId]?.activePaneId === paneId;
+}
+
 function removeClosedTilePendingCreate(
   args: Readonly<{
     state: EpicCanvasStore;
@@ -1675,7 +1794,7 @@ function removeClosedTilePendingCreate(
  * another machine is not one of them.
  */
 function chatTilesAtAddress(
-  state: Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">,
+  state: CanvasTiles,
   epicId: string,
   chatId: string,
   hostId: string,
@@ -1691,18 +1810,18 @@ function chatTilesAtAddress(
   }> = [];
   Object.entries(state.tabsById).forEach(([tabId, tab]) => {
     if (tab?.epicId !== epicId) return;
-    const canvas = state.canvasByTabId[tabId];
-    if (canvas === undefined) return;
-    collectPanes(canvas.root).forEach((pane) => {
-      pane.tabInstanceIds.forEach((instanceId) => {
-        const tile = canvas.tilesByInstanceId[instanceId];
-        if (
-          tile?.type === "chat" &&
-          tile.id === chatId &&
-          tile.hostId === hostId
-        ) {
-          targets.push({ tabId, paneId: pane.id, instanceId });
-        }
+    tabCanvases(state, tabId).forEach((canvas) => {
+      collectPanes(canvas.root).forEach((pane) => {
+        pane.tabInstanceIds.forEach((instanceId) => {
+          const tile = canvas.tilesByInstanceId[instanceId];
+          if (
+            tile?.type === "chat" &&
+            tile.id === chatId &&
+            tile.hostId === hostId
+          ) {
+            targets.push({ tabId, paneId: pane.id, instanceId });
+          }
+        });
       });
     });
   });
@@ -1851,6 +1970,16 @@ function withoutRetiredMembers(
         };
       }
     }
+    const inModal = updateModalCanvas(next, tabId, (modal) =>
+      collectPanes(modal.root).reduce(
+        (current, pane) =>
+          pane.tabInstanceIds
+            .filter((id) => members.has(id))
+            .reduce((held, id) => closeTileTab(held, pane.id, id), current),
+        modal,
+      ),
+    );
+    if (inModal !== next) next = { ...next, ...inModal };
     const payloads = next.closedTilePayloadsByTabId[tabId];
     if (
       payloads === undefined ||
@@ -2016,9 +2145,12 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
       // placement it reported. Holds only for the canvas the store now has:
       // a tab the store does not know, or a write the canvas guard refused,
       // places nothing.
-      const placeInTabCanvas = (
+      const placeOnTab = (
         tabId: string,
-        place: (canvas: EpicCanvasState) => PlacedCanvas,
+        write: (
+          state: EpicCanvasStore,
+          note: (placed: PlacedCanvas) => EpicCanvasState,
+        ) => Partial<EpicCanvasStore>,
         authority: ChatPlacementAuthority | undefined,
       ): Omit<PlacedFocusTarget, "target"> => {
         const ran: {
@@ -2027,8 +2159,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         } = { placed: null, receipt: undefined };
         const accepted = setGuardedCanvasState(
           (state) =>
-            updateTabCanvas(state, tabId, (canvas) => {
-              const placed = place(canvas);
+            write(state, (placed) => {
               ran.placed = placed;
               return placed.canvas;
             }),
@@ -2054,10 +2185,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           !accepted ||
           placement === undefined ||
           placement.kind === "not-placed" ||
-          !Object.hasOwn(
-            get().canvasByTabId[tabId]?.tilesByInstanceId ?? {},
-            placement.instanceId,
-          )
+          tabTile(get(), tabId, placement.instanceId) === undefined
         ) {
           return { placement: TILE_NOT_PLACED };
         }
@@ -2071,6 +2199,17 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           receipt: { address, token, instanceId, isCurrent },
         };
       };
+      const placeInTabCanvas = (
+        tabId: string,
+        place: (canvas: EpicCanvasState) => PlacedCanvas,
+        authority: ChatPlacementAuthority | undefined,
+      ): Omit<PlacedFocusTarget, "target"> =>
+        placeOnTab(
+          tabId,
+          (state, note) =>
+            updateTabCanvas(state, tabId, (canvas) => note(place(canvas))),
+          authority,
+        );
       const splitPaneNode = (
         tabId: string,
         targetPaneId: string,
@@ -2150,6 +2289,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         artifactTreeByEpicId: EMPTY_TREES,
         selfDeletedArtifactIds: new Set<string>(),
         mobileSecondaryTileByTabId: {},
+        modalCanvasByTabId: {},
         pendingCreateArtifactIds: new Set<string>(),
         pendingCreateTerminalIdentities: new Set<string>(),
         preAckRootCreatesByEpic: {},
@@ -2239,6 +2379,10 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               tabsById: nextTabs,
               canvasByTabId: withoutCanvasByTabIds(
                 state.canvasByTabId,
+                removed,
+              ),
+              modalCanvasByTabId: withoutCanvasByTabIds(
+                state.modalCanvasByTabId,
                 removed,
               ),
               closedTilePayloadsByTabId: withoutClosedTilePayloadsByTabIds(
@@ -2429,6 +2573,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                 ...state.mostRecentTabIdByEpicId,
                 [tab.epicId]: tabId,
               },
+              ...(state.modalCanvasByTabId[tabId] === undefined
+                ? {}
+                : withModalCanvas(state, tabId, EMPTY_CANVAS)),
             };
           });
         },
@@ -2477,6 +2624,10 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               tabsById: withoutTabIds(state.tabsById, removedTabIds),
               canvasByTabId: withoutCanvasByTabIds(
                 state.canvasByTabId,
+                removedTabIds,
+              ),
+              modalCanvasByTabId: withoutCanvasByTabIds(
+                state.modalCanvasByTabId,
                 removedTabIds,
               ),
               closedTilePayloadsByTabId: withoutClosedTilePayloadsByTabIds(
@@ -2766,6 +2917,10 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                 state.canvasByTabId,
                 removed,
               ),
+              modalCanvasByTabId: withoutCanvasByTabIds(
+                state.modalCanvasByTabId,
+                removed,
+              ),
               closedTilePayloadsByTabId: withoutClosedTilePayloadsByTabIds(
                 state.closedTilePayloadsByTabId,
                 removed,
@@ -3022,6 +3177,46 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           });
         },
 
+        placeTileInModalFromSource: (tabId, node, source, authority) => {
+          const placed = placeOnTab(
+            tabId,
+            (state, note) =>
+              state.tabsById[tabId] === undefined
+                ? state
+                : withModalCanvas(
+                    state,
+                    tabId,
+                    note(
+                      placeTileInModal(state.modalCanvasByTabId[tabId], node),
+                    ),
+                  ),
+            authority,
+          );
+          if (placed.placement.kind === "created") {
+            trackOpenedCanvasTile(node, source);
+          }
+          return { target: null, ...placed };
+        },
+
+        backInTileModal: (tabId) => {
+          set((state) =>
+            updateModalCanvas(state, tabId, (canvas) => {
+              const view = tileModalView(canvas);
+              return view === null
+                ? canvas
+                : closeTileTab(canvas, view.paneId, view.tile.instanceId);
+            }),
+          );
+        },
+
+        closeTileModal: (tabId) => {
+          set((state) =>
+            state.modalCanvasByTabId[tabId] === undefined
+              ? state
+              : withModalCanvas(state, tabId, EMPTY_CANVAS),
+          );
+        },
+
         prepareOpenTileInBackgroundTabFocusTargetFromSource: (
           tabId,
           node,
@@ -3117,7 +3312,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         updateGitDiffTileViewInTab: (tabId, tileId, view) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               updateGitDiffTileView(canvas, tileId, view),
             ),
           );
@@ -3125,7 +3320,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         updateSnapshotDiffTileViewInTab: (tabId, tileId, view) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               updateSnapshotDiffTileView(canvas, tileId, view),
             ),
           );
@@ -3133,7 +3328,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         updateSnapshotDiffTilePayloadInTab: (tabId, tileId, diff) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               updateSnapshotDiffTilePayload(canvas, tileId, diff),
             ),
           );
@@ -3142,14 +3337,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         rebindPendingBrowserTile: (requestId, opened) => {
           let rebound = false;
           set((state) => {
-            const canvasByTabId = { ...state.canvasByTabId };
-            for (const [tabId, canvas] of Object.entries(canvasByTabId)) {
-              if (canvas === undefined) continue;
-              const next = rebindPendingBrowserTile(canvas, requestId, opened);
-              if (next === canvas) continue;
-              canvasByTabId[tabId] = next;
-              rebound = true;
-            }
+            const canvasByTabId = updateCanvases(
+              state.canvasByTabId,
+              (canvas) => rebindPendingBrowserTile(canvas, requestId, opened),
+            );
+            rebound = canvasByTabId !== state.canvasByTabId;
             return rebound ? { canvasByTabId } : state;
           });
           return rebound;
@@ -3157,7 +3349,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         updateHtmlArtifactVersionInTab: (tabId, tileInstanceId, selection) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               updateHtmlArtifactVersion(canvas, tileInstanceId, selection),
             ),
           );
@@ -3165,7 +3357,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         updateFileArtifactVersionInTab: (tabId, tileInstanceId, version) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               updateFileArtifactVersion(canvas, tileInstanceId, version),
             ),
           );
@@ -3177,7 +3369,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           viewportPreset,
         ) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               updateBrowserTileViewportPreset(
                 canvas,
                 tileInstanceId,
@@ -3189,7 +3381,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         showDashboardTileTabInTab: (tabId, tileId, dashboardTabId) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               showDashboardTileTab(canvas, tileId, dashboardTabId),
             ),
           );
@@ -3197,7 +3389,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         updateCommGraphTileViewInTab: (tabId, tileId, view) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               updateCommGraphTileView(canvas, tileId, view),
             ),
           );
@@ -3205,7 +3397,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         updateCommGraphTileCameraInTab: (tabId, tileId, camera) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               updateCommGraphTileCamera(canvas, tileId, camera),
             ),
           );
@@ -3218,7 +3410,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           framedView,
         ) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               updateCommGraphTileOfficeCamera(
                 canvas,
                 tileId,
@@ -3231,7 +3423,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         updatePrDiffTileViewInTab: (tabId, tileId, view) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               updatePrDiffTileView(canvas, tileId, view),
             ),
           );
@@ -3239,7 +3431,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         togglePrDiffFileCollapsedInTab: (tabId, tileId, fileKey) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               togglePrDiffFileCollapsed(canvas, tileId, fileKey),
             ),
           );
@@ -3247,7 +3439,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         toggleGitDiffBundleFileCollapsedInTab: (tabId, tileId, filePath) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               toggleGitDiffBundleFileCollapsed(canvas, tileId, filePath),
             ),
           );
@@ -3259,7 +3451,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           filePath,
         ) => {
           set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+            updateTabTiles(state, tabId, (canvas) =>
               toggleSnapshotDiffBundleFileCollapsed(canvas, tileId, filePath),
             ),
           );
@@ -3296,11 +3488,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         setActiveTileTab: (tabId, paneId, tileTabId) => {
-          set((state) =>
-            updateTabCanvas(state, tabId, (canvas) =>
+          set((state) => {
+            const update = isModalPane(state, tabId, paneId)
+              ? updateModalCanvas
+              : updateTabCanvas;
+            return update(state, tabId, (canvas) =>
               setActiveTileTabCanvas(canvas, paneId, tileTabId),
-            ),
-          );
+            );
+          });
         },
 
         prepareSetActiveTileTabFocusTarget: (tabId, paneId, tileTabId) => {
@@ -3569,6 +3764,16 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           get().splitPaneEmptyInTab(tabId, targetPaneId, "horizontal"),
 
         closeCanvasTab: (tabId, paneId, tileTabId) => {
+          // Taking a tile off the modal ends nothing it shows, so a terminal
+          // there keeps running.
+          if (isModalPane(get(), tabId, paneId)) {
+            set((state) =>
+              updateModalCanvas(state, tabId, (canvas) =>
+                closeTileTab(canvas, paneId, tileTabId),
+              ),
+            );
+            return;
+          }
           const beforeCanvas = get().canvasByTabId[tabId];
           // Closing a pane's LAST tab removes the pane itself
           // (`closeTab` falls through to `closePane`), which can dissolve its
@@ -3677,14 +3882,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           }> = [];
           const state = get();
           Object.keys(state.tabsById).forEach((tabId) => {
-            const canvas = state.canvasByTabId[tabId];
-            if (canvas === undefined) return;
-            collectPanes(canvas.root).forEach((pane) => {
-              pane.tabInstanceIds.forEach((instanceId) => {
-                const tile = canvas.tilesByInstanceId[instanceId];
-                if (tile !== undefined && hostIds.has(tile.hostId)) {
-                  targets.push({ tabId, paneId: pane.id, instanceId });
-                }
+            tabCanvases(state, tabId).forEach((canvas) => {
+              collectPanes(canvas.root).forEach((pane) => {
+                pane.tabInstanceIds.forEach((instanceId) => {
+                  const tile = canvas.tilesByInstanceId[instanceId];
+                  if (tile !== undefined && hostIds.has(tile.hostId)) {
+                    targets.push({ tabId, paneId: pane.id, instanceId });
+                  }
+                });
               });
             });
           });
@@ -3713,6 +3918,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           publishedInstanceId,
           liveRef,
         ) => {
+          if (isModalPane(get(), tabId, paneId)) {
+            set((state) =>
+              updateModalCanvas(state, tabId, (canvas) =>
+                replaceTab(canvas, paneId, publishedInstanceId, liveRef),
+              ),
+            );
+            return;
+          }
           // The dedup path of `replaceTab` CLOSES the copy rather than
           // swapping it; if the copy was its pane's only tab, that pane goes
           // and can dissolve its parent group, remounting a sibling's painted
@@ -3953,7 +4166,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           set((state) => {
             const tab = state.tabsById[tabId];
             if (tab === undefined) return state;
-            const canvasPatch = updateTabCanvas(state, tabId, (canvas) =>
+            const canvasPatch = updateTabTiles(state, tabId, (canvas) =>
               renameArtifact(canvas, artifactId, trimmed, hostId),
             );
             const records = state.artifactTreeByEpicId[tab.epicId] ?? [];
@@ -3979,45 +4192,19 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const trimmed = name.trim();
           if (trimmed.length === 0) return;
           set((state) => {
-            const entries = Object.entries(state.canvasByTabId).map(
-              ([tabId, canvas]) =>
-                [
-                  tabId,
-                  canvas === undefined
-                    ? canvas
-                    : renameTerminalTiles(canvas, hostId, sessionId, trimmed),
-                ] as const,
+            const canvases = updateEveryTabTiles(state, (canvas) =>
+              renameTerminalTiles(canvas, hostId, sessionId, trimmed),
             );
-            if (
-              entries.every(
-                ([tabId, canvas]) => canvas === state.canvasByTabId[tabId],
-              )
-            ) {
-              return state;
-            }
-            return { canvasByTabId: Object.fromEntries(entries) };
+            return holdsCanvases(state, canvases) ? state : canvases;
           });
         },
 
         adoptHostTerminalProjection: (hostId, terminal) => {
           set((state) => {
-            const entries = Object.entries(state.canvasByTabId).map(
-              ([tabId, canvas]) =>
-                [
-                  tabId,
-                  canvas === undefined
-                    ? canvas
-                    : adoptHostTerminalProjection(canvas, hostId, terminal),
-                ] as const,
+            const canvases = updateEveryTabTiles(state, (canvas) =>
+              adoptHostTerminalProjection(canvas, hostId, terminal),
             );
-            if (
-              entries.every(
-                ([tabId, canvas]) => canvas === state.canvasByTabId[tabId],
-              )
-            ) {
-              return state;
-            }
-            return { canvasByTabId: Object.fromEntries(entries) };
+            return holdsCanvases(state, canvases) ? state : canvases;
           });
         },
 
@@ -4030,14 +4217,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               tile.id === terminalId,
           );
           set((state) => {
-            const entries = Object.entries(state.canvasByTabId).map(
-              ([tabId, canvas]) =>
-                [
-                  tabId,
-                  canvas === undefined
-                    ? canvas
-                    : removeTerminalTiles(canvas, hostId, terminalId),
-                ] as const,
+            const canvases = updateEveryTabTiles(state, (canvas) =>
+              removeTerminalTiles(canvas, hostId, terminalId),
             );
             const closedTilePayloadsByTabId = withoutDeletedTerminalPayloads(
               state.closedTilePayloadsByTabId,
@@ -4050,14 +4231,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                 hostId,
                 terminalId,
               );
-            const canvasesUnchanged = entries.every(
-              ([tabId, canvas]) => canvas === state.canvasByTabId[tabId],
-            );
-            const canvasByTabId = canvasesUnchanged
-              ? state.canvasByTabId
-              : Object.fromEntries(entries);
             if (
-              canvasesUnchanged &&
+              holdsCanvases(state, canvases) &&
               closedTilePayloadsByTabId === state.closedTilePayloadsByTabId &&
               pendingCreateTerminalIdentities ===
                 state.pendingCreateTerminalIdentities
@@ -4065,7 +4240,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               return state;
             }
             return {
-              canvasByTabId,
+              ...canvases,
               closedTilePayloadsByTabId,
               pendingCreateTerminalIdentities,
             };
@@ -4442,7 +4617,7 @@ const rawPublicSetState = useEpicCanvasStore.setState.bind(useEpicCanvasStore);
 /** The tab records, canvases and visibility a canvas write rule reads. */
 export type CanvasTiles = Pick<
   EpicCanvasStore,
-  "tabsById" | "canvasByTabId" | "openTabOrder"
+  "tabsById" | "canvasByTabId" | "modalCanvasByTabId" | "openTabOrder"
 >;
 
 /** What a rule on a canvas write closes in that write, before it is published. */
@@ -4594,11 +4769,10 @@ function tagChatTile(
   const { address, instanceId, ownerUserId } = input;
   const state = useEpicCanvasStore.getState();
   const tabId = Object.keys(state.canvasByTabId).find(
-    (id) =>
-      state.canvasByTabId[id]?.tilesByInstanceId[instanceId] !== undefined,
+    (id) => tabTile(state, id, instanceId) !== undefined,
   );
   if (tabId === undefined) return false;
-  const tile = state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+  const tile = tabTile(state, tabId, instanceId);
   if (
     tile?.type !== "chat" ||
     tile.ownerUserId !== undefined ||
@@ -4610,7 +4784,7 @@ function tagChatTile(
   }
   return setGuardedCanvasState(
     (current) =>
-      updateTabCanvas(current, tabId, (canvas) => {
+      updateTabTiles(current, tabId, (canvas) => {
         const held = canvas.tilesByInstanceId[instanceId];
         if (held?.type !== "chat" || held.ownerUserId !== undefined) {
           return canvas;
@@ -4643,7 +4817,7 @@ export function recordLocalChatDraftOwner(input: {
     (state) =>
       state.tabsById[tabId]?.epicId !== epicId
         ? state
-        : updateTabCanvas(state, tabId, (canvas) => {
+        : updateTabTiles(state, tabId, (canvas) => {
             const tile = canvas.tilesByInstanceId[instanceId];
             if (
               tile?.type !== "chat" ||
@@ -4690,6 +4864,7 @@ function canvasVisibilityChanged(
 ): boolean {
   return (
     before.canvasByTabId !== after.canvasByTabId ||
+    before.modalCanvasByTabId !== after.modalCanvasByTabId ||
     before.tabsById !== after.tabsById ||
     before.openTabOrder !== after.openTabOrder
   );
@@ -4718,6 +4893,7 @@ function ruledCanvasWrite(
   | null {
   const placement = {
     canvasByTabId: resolved.canvasByTabId ?? state.canvasByTabId,
+    modalCanvasByTabId: resolved.modalCanvasByTabId ?? state.modalCanvasByTabId,
     tabsById: resolved.tabsById ?? state.tabsById,
     openTabOrder: resolved.openTabOrder ?? state.openTabOrder,
   };
@@ -5129,13 +5305,12 @@ useEpicCanvasStore.subscribe((state, previous) => {
  * dual-key persistence family) or if either snapshot is missing the entry.
  */
 function resolveClosedChatIdentity(
-  priorCanvasByTabId: Readonly<Record<string, EpicCanvasState | undefined>>,
+  priorCanvases: TabCanvases,
   priorTabsById: Readonly<Record<string, EpicViewTab | undefined>>,
   tileInstanceId: string,
 ): ChatTabPersistenceIdentity | null {
-  for (const [tabId, canvas] of Object.entries(priorCanvasByTabId)) {
-    if (canvas === undefined) continue;
-    const node = canvas.tilesByInstanceId[tileInstanceId];
+  for (const tabId of Object.keys(priorCanvases.canvasByTabId)) {
+    const node = tabTile(priorCanvases, tabId, tileInstanceId);
     if (node === undefined) continue;
     if (!("type" in node) || node.type !== "chat") return null;
     const epicId = priorTabsById[tabId]?.epicId;
@@ -5155,9 +5330,7 @@ function resolveClosedChatIdentity(
 // so a close cannot clear an anchor here and then have the unmount cleanup
 // re-save it.
 let previousTileInstanceIds: ReadonlySet<string> = new Set<string>();
-let previousCanvasByTabId: Readonly<
-  Record<string, EpicCanvasState | undefined>
-> | null = null;
+let previousCanvases: TabCanvases | null = null;
 let previousTabsById: Readonly<Record<string, EpicViewTab | undefined>> | null =
   null;
 useEpicCanvasStore.subscribe((state) => {
@@ -5171,10 +5344,20 @@ useEpicCanvasStore.subscribe((state) => {
   previousTabsById = state.tabsById;
   // Tile membership only changes when the canvas map itself changes; skip the
   // live-id scan for unrelated writes (active tab, titles, pane sizes, ...).
-  if (state.canvasByTabId === previousCanvasByTabId) return;
-  const priorCanvasByTabId = previousCanvasByTabId;
-  previousCanvasByTabId = state.canvasByTabId;
-  const current = collectLiveTileInstanceIds(state.canvasByTabId);
+  if (
+    state.canvasByTabId === previousCanvases?.canvasByTabId &&
+    state.modalCanvasByTabId === previousCanvases.modalCanvasByTabId
+  )
+    return;
+  const priorCanvases = previousCanvases;
+  previousCanvases = {
+    canvasByTabId: state.canvasByTabId,
+    modalCanvasByTabId: state.modalCanvasByTabId,
+  };
+  const current = new Set([
+    ...collectLiveTileInstanceIds(state.canvasByTabId),
+    ...collectLiveTileInstanceIds(state.modalCanvasByTabId),
+  ]);
   const removed = [...previousTileInstanceIds].filter(
     (instanceId) => !current.has(instanceId),
   );
@@ -5186,10 +5369,10 @@ useEpicCanvasStore.subscribe((state) => {
     // commit for an INACTIVE (never-mounted) view's close, since it reads
     // store state directly rather than depending on a component's own
     // unmount lifecycle firing (which, for an inactive tab, never does).
-    if (priorCanvasByTabId !== null && priorTabsById !== null) {
+    if (priorCanvases !== null && priorTabsById !== null) {
       for (const instanceId of removed) {
         const identity = resolveClosedChatIdentity(
-          priorCanvasByTabId,
+          priorCanvases,
           priorTabsById,
           instanceId,
         );

@@ -1219,22 +1219,25 @@ function EditFooterActions(props: {
         />
       )}
       <div className="mr-auto flex items-center gap-2">
-        <ArchiveBotButton
-          hostId={hostId}
-          disabled={saving}
-          onArchive={setArchiveOpener}
-        />
+        {/* The assistant's screen is this bot's chat. */}
         {assistantTask ? null : (
-          <Button
-            type="button"
-            variant="destructive-ghost"
-            size="sm"
-            aria-describedby={props.describedBy}
-            disabled={props.deleteRefused || saving}
-            onClick={(event) => setDeleteOpener(event.currentTarget)}
-          >
-            Delete bot
-          </Button>
+          <>
+            <ArchiveBotButton
+              hostId={hostId}
+              disabled={saving}
+              onArchive={setArchiveOpener}
+            />
+            <Button
+              type="button"
+              variant="destructive-ghost"
+              size="sm"
+              aria-describedby={props.describedBy}
+              disabled={props.deleteRefused || saving}
+              onClick={(event) => setDeleteOpener(event.currentTarget)}
+            >
+              Delete bot
+            </Button>
+          </>
         )}
       </div>
       <Button

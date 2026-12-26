@@ -49,6 +49,15 @@ vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn(), message: vi.fn() },
 }));
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 const EPIC_ID = "epic-bubble-open-thread";
 const HOST = "host-bubble";
 const SESSION_HOST = "session-host";
@@ -72,6 +81,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanup();
   coolAllEpics();
   onDrag.mockClear();
@@ -171,6 +181,16 @@ describe("a bot's bubble with the person's thread already at its message", () =>
 
     expect(screen.queryByRole("button", { name: "Create thread" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open thread" }));
+
+    expect(openedTiles(tabId)).toEqual([{ type: "chat", id: "thread-1" }]);
+  });
+
+  it("opens it from its chip alone in the assistant task", () => {
+    assistant.task = true;
+    const tabId = renderBubble([threadOfBot("thread-1", {})]);
+
+    expect(screen.queryByRole("button", { name: "Open thread" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "thread-1" }));
 
     expect(openedTiles(tabId)).toEqual([{ type: "chat", id: "thread-1" }]);
   });

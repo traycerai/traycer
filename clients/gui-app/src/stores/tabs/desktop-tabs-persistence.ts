@@ -51,6 +51,11 @@ import {
   canMutateTabSplits,
   setTabSplitCompatibility,
 } from "@/stores/tabs/tab-split-compatibility";
+import {
+  clearDesktopLandingAdmission,
+  desktopLandingAdmission,
+  setDesktopLandingAdmission,
+} from "@/stores/tabs/desktop-landing-admission";
 import { isTabStructurallyLocked } from "@/stores/tabs/tab-structural-lock";
 import {
   closedHeaderPlacementSchema,
@@ -112,8 +117,6 @@ let landingRouteState: "unobserved" | "waiting" | "ready" | "done" =
 let admittedLandingRoute: string | null = null;
 let admittedLandingAdmission: number | null = null;
 let admittedLandingClearRevision = 0;
-let appliedLandingAdmission: number | null = null;
-let accountScopedLanding = false;
 interface AppliedPendingLandingDraft {
   readonly id: string;
   readonly admission: number;
@@ -227,11 +230,16 @@ function admittedLandingRouteOf(
 export function observeDesktopLandingRoute(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
+  const previous = desktopLandingAdmission();
   const applied = snapshot.landingAdmissionId ?? null;
-  if (snapshot.landingRoutePending === true || applied !== null)
-    accountScopedLanding = true;
-  let changed = appliedLandingAdmission !== applied;
-  appliedLandingAdmission = applied;
+  setDesktopLandingAdmission({
+    accountScoped:
+      previous.accountScoped ||
+      snapshot.landingRoutePending === true ||
+      applied !== null,
+    applied,
+  });
+  let changed = previous.applied !== applied;
   if (changed) activeController?.offerDeclinedWrite();
   appliedPendingLandingDraft = pendingLandingDraftOf(snapshot);
   if (landingRouteState === "ready" && admittedLandingRoute !== null) {
@@ -286,19 +294,19 @@ export function desktopLandingRoutePending(): boolean {
 }
 export function desktopPendingLandingStartAdmission(): number | null {
   const admission = desktopWriteAdmission();
+  const { applied } = desktopLandingAdmission();
   if (
     !desktopLandingRoutePending() ||
-    appliedLandingAdmission === null ||
+    applied === null ||
     admission === null ||
-    appliedLandingAdmission !==
-      agreedDesktopLandingAdmission(appliedLandingAdmission)
+    applied !== agreedDesktopLandingAdmission(applied)
   )
     return null;
   const clearRevision = currentDesktopClearRevision();
   return clearRevision !== null &&
     clearRevision >= 0 &&
     clearRevision === (admission.clearRevision ?? 0)
-    ? appliedLandingAdmission
+    ? applied
     : null;
 }
 export function noteDesktopStartupNavigation(): void {
@@ -822,7 +830,8 @@ function landingRouteProofCurrent(
   return (
     ref?.kind === "draft" &&
     admission !== null &&
-    agreedDesktopLandingAdmission(appliedLandingAdmission) === admission &&
+    agreedDesktopLandingAdmission(desktopLandingAdmission().applied) ===
+      admission &&
     currentDesktopClearRevision() === clearRevision &&
     (tabSourceRefs().some(
       (source) => source.kind === "draft" && source.id === ref.id,
@@ -873,8 +882,7 @@ export function clearDesktopTabsPersistence(): void {
   admittedLandingRoute = null;
   admittedLandingAdmission = null;
   admittedLandingClearRevision = 0;
-  appliedLandingAdmission = null;
-  accountScopedLanding = false;
+  clearDesktopLandingAdmission();
   appliedPendingLandingDraft = null;
   startupNavigation = false;
   startupNavigationId = 0;
@@ -974,14 +982,12 @@ function createDesktopTabsPersistenceController(
   let declined = false;
   const schedule = (): void => {
     if (disposed || failed) return;
-    const landingAdmission = agreedDesktopLandingAdmission(
-      appliedLandingAdmission,
-    );
+    const { accountScoped, applied } = desktopLandingAdmission();
+    const landingAdmission = agreedDesktopLandingAdmission(applied);
     // A new account can already be installed while the strip still shows the old one.
     if (
-      (accountScopedLanding || desktopWriteAdmission() !== null) &&
-      (landingAdmission === null ||
-        landingAdmission !== appliedLandingAdmission)
+      (accountScoped || desktopWriteAdmission() !== null) &&
+      (landingAdmission === null || landingAdmission !== applied)
     ) {
       declined = true;
       return;
@@ -1082,11 +1088,10 @@ function createDesktopTabsPersistenceController(
       });
     writeChain = write;
     return write.catch((error: unknown) => {
+      const { applied } = desktopLandingAdmission();
       const admissionStillActive =
-        landingAdmission ===
-          agreedDesktopLandingAdmission(appliedLandingAdmission) &&
-        (landingAdmission === null ||
-          landingAdmission === appliedLandingAdmission);
+        landingAdmission === agreedDesktopLandingAdmission(applied) &&
+        (landingAdmission === null || landingAdmission === applied);
       if (!rejectedByAdmission && admissionStillActive) {
         failed = true;
         clearTimer();

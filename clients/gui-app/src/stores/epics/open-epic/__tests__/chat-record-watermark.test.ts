@@ -21,7 +21,7 @@ import {
   createChatRecordTable,
   type ChatRecordTable,
 } from "../runtime/chat-record-table";
-import { EMPTY_RECORD_STAND_INS } from "../types";
+import { EMPTY_RECORD_STAND_INS, type ChatsSlice } from "../types";
 
 const EPIC_ID = "epic-watermark";
 const OWNER = "user-a";
@@ -89,12 +89,17 @@ function remove(
   };
 }
 
-function freshTable(viewer: string | null) {
+function tableServedBy(servingHostId: string, viewer: string | null) {
   return createChatRecordTable({
     getCurrentUserId: () => viewer,
+    servingHostId: () => servingHostId,
     onBeforePublish: () => undefined,
     now: () => 0,
   });
+}
+
+function freshTable(viewer: string | null) {
+  return tableServedBy("host-serving", viewer);
 }
 
 describe("one chat id from two origins", () => {
@@ -333,6 +338,157 @@ describe("a list row that states no watermark (a host older than this app)", () 
   });
 });
 
+const OTHER_CHATS = ["chat-2", "chat-3", "chat-4", "chat-5"];
+
+/** What a session shows of the viewer's chats, all living on host-A. */
+function shownOnHostA(chatIds: readonly string[]): ChatsSlice {
+  const earlier = tableServedBy("host-A", OWNER);
+  earlier.applyRecords(
+    chatIds.map((chatId) => row({ chatId })),
+    null,
+  );
+  return earlier.current();
+}
+
+/** A table of a successor served by `servingHostId`, holding those chats. */
+function holding(servingHostId: string, chatIds: readonly string[]) {
+  const table = tableServedBy(servingHostId, OWNER);
+  table.carryProvisionalRows(shownOnHostA(chatIds), EMPTY_RECORD_STAND_INS);
+  return table;
+}
+
+describe("carried rows over the successor's own lists", () => {
+  it("stay when a list from another host names none of them, however often it says so", () => {
+    const table = holding("host-B", [CHAT, "chat-2"]);
+
+    table.applyRecords([], null);
+    expect(table.current().allIds).toEqual([CHAT, "chat-2"]);
+
+    table.applyRecords([], null);
+    expect(table.current().allIds).toEqual([CHAT, "chat-2"]);
+  });
+
+  it("stay beside the one chat a list names", () => {
+    const table = holding("host-B", [CHAT, ...OTHER_CHATS]);
+
+    table.applyRecords([row({ title: "Served", revision: 2 })], null);
+
+    expect(table.current().allIds).toEqual([CHAT, ...OTHER_CHATS]);
+    expect(table.current().byId[CHAT].title).toBe("Served");
+    expect(Object.keys(table.standIns().provisionalChatSourceHosts)).toEqual(
+      OTHER_CHATS,
+    );
+  });
+
+  it("go with a list from the host they live on", () => {
+    const table = holding("host-A", [CHAT, "chat-2"]);
+
+    table.applyRecords([row({ chatId: "chat-2" })], null);
+
+    expect(table.current().allIds).toEqual(["chat-2"]);
+  });
+
+  it.each([
+    { chat: "with no known host", facts: { hostId: null } },
+    { chat: "of another person", facts: { ownedByViewer: false } },
+  ])("go with any list for a chat $chat", ({ facts }) => {
+    const shown = shownOnHostA([CHAT, "chat-2"]);
+    const table = tableServedBy("host-B", OWNER);
+    table.carryProvisionalRows(
+      {
+        ...shown,
+        byId: { ...shown.byId, [CHAT]: { ...shown.byId[CHAT], ...facts } },
+      },
+      EMPTY_RECORD_STAND_INS,
+    );
+    expect(table.current().allIds).toEqual([CHAT, "chat-2"]);
+
+    table.applyRecords([], null);
+
+    expect(table.current().allIds).toEqual(["chat-2"]);
+  });
+
+  it.each([
+    { from: "the host it was shown on", record: {} },
+    { from: "another host", record: { originHostId: "host-B" } },
+    {
+      from: "another host, under the team that now owns it",
+      record: { originHostId: "host-B", ownerUserId: "env_team" },
+    },
+  ])(
+    "do not come back for a chat a list or a single row from $from has shown",
+    ({ record }) => {
+      const listed = holding("host-C", [CHAT, "chat-2"]);
+      listed.applyRecords([row(record)], null);
+      listed.applyRecords([], null);
+      expect(listed.current().allIds).toEqual(["chat-2"]);
+
+      const announced = holding("host-C", [CHAT, "chat-2"]);
+      announced.applyRecords([], null);
+      announced.applyDelta(upsert(record));
+      expect(announced.current().allIds).toEqual([CHAT, "chat-2"]);
+      announced.applyRecords([], announced.ingestSeq());
+      expect(announced.current().allIds).toEqual(["chat-2"]);
+    },
+  );
+
+  it("stay when a read fails after a list", () => {
+    const table = holding("host-B", [CHAT]);
+    table.applyRecords([], null);
+
+    expect(table.retireProvisionalRows()).toBeNull();
+
+    expect(table.current().allIds).toEqual([CHAT]);
+  });
+
+  it.each([
+    {
+      report: "a deletion on the host it was shown on",
+      apply: (table: ChatRecordTable) =>
+        table.applyDelta(remove("host-A", 0, "deleted")),
+    },
+    {
+      report: "a deletion on the host it moved to",
+      apply: (table: ChatRecordTable) =>
+        table.applyDelta(remove("host-C", 1, "deleted")),
+    },
+    {
+      report: "a confirmed deletion on the host it moved to",
+      apply: (table: ChatRecordTable) =>
+        table.applyConfirmedMutation({
+          kind: "remove",
+          ownerUserId: OWNER,
+          originHostId: "host-C",
+          chatId: CHAT,
+        }),
+    },
+  ])("lose that chat alone to $report, for good", ({ apply }) => {
+    const table = holding("host-B", [CHAT, "chat-2"]);
+    apply(table);
+    expect(table.current().allIds).toEqual(["chat-2"]);
+
+    table.carryProvisionalRows(
+      shownOnHostA([CHAT, "chat-2"]),
+      EMPTY_RECORD_STAND_INS,
+    );
+    expect(table.current().allIds).toEqual(["chat-2"]);
+
+    const answered = holding("host-B", [CHAT, "chat-2"]);
+    answered.applyRecords([], null);
+    apply(answered);
+    expect(answered.current().allIds).toEqual(["chat-2"]);
+  });
+
+  it("stay when their chat is reported as moved off another host", () => {
+    const table = holding("host-B", [CHAT]);
+    table.applyRecords([], null);
+
+    table.applyDelta(remove("host-C", 1, "moved"));
+
+    expect(table.current().allIds).toEqual([CHAT]);
+  });
+});
+
 describe("rows carried across a session replacement", () => {
   it("keep the host they were shown on, with an unknown home", () => {
     const earlier = freshTable(OWNER);
@@ -404,6 +560,7 @@ describe("rows carried across a session replacement", () => {
     let viewer: string | null = OWNER;
     const table = createChatRecordTable({
       getCurrentUserId: () => viewer,
+      servingHostId: () => "host-serving",
       onBeforePublish: () => undefined,
       now: () => 0,
     });

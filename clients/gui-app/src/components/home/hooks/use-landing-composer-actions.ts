@@ -3,6 +3,7 @@ import {
   deliverStartPageOpening,
   markStartPageSending,
 } from "@/lib/sandboxes/start-page-opening";
+import { markSandboxCreate } from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
@@ -3822,6 +3823,7 @@ export function useLandingComposerActions(
             reportHeld("confirm-refused");
             return;
           }
+          markSandboxCreate(handed.sendId, "confirmed");
           // The confirmation itself can publish a new owner.
           landDesktopCreate();
         } else landBrowserCreate();
@@ -3882,6 +3884,7 @@ export function useLandingComposerActions(
               return;
             step = "flush";
             await flushLandingDraftProjection();
+            markSandboxCreate(handed.sendId, "draftFlushed");
             step = "remove-source";
             // Grant-time hydration may replace equivalent stage objects while
             // we wait. removeSource validates them under the original reservation.
@@ -3891,6 +3894,7 @@ export function useLandingComposerActions(
               !(await desktop.removeSource())
             )
               return;
+            markSandboxCreate(handed.sendId, "sourceRemoved");
             step = "issue";
             ready = currentDesktopIssue();
             if (!ready) return;
@@ -3933,6 +3937,7 @@ export function useLandingComposerActions(
               else await returnUnissued();
               return;
             }
+            markSandboxCreate(handed.sendId, "taskCreated");
             await settleCreated(response.createdOwner);
           },
           async (error: unknown) => {
