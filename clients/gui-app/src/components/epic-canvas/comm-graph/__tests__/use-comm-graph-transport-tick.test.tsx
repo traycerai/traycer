@@ -136,7 +136,7 @@ describe("the comm-graph playback tick", () => {
   it("advances exactly one row per tick at the speeds below the floor", () => {
     playAt(1);
     // Play from live rewinds to the first row before the first tick lands.
-    expect(asked()).toBe(COMM_GRAPH_FIRST_POSITION);
+    expect(asked()).toEqual(at(1));
 
     tick(1, 3);
 
@@ -264,7 +264,7 @@ describe("the comm-graph jump count", () => {
 
     // Play from live goes back to the first row.
     expect(jumpsRaisedBy(() => result.current.togglePlay())).toBe(1);
-    expect(asked()).toBe(COMM_GRAPH_FIRST_POSITION);
+    expect(asked()).toEqual(at(1));
   });
 
   it("rises once for a step off the newest end", () => {
@@ -389,5 +389,82 @@ describe("comm-graph playback over a held part of the messages", () => {
 
     expect(cursorId()).toBe(12);
     expect(result.current.following).toBe(false);
+  });
+});
+
+describe("the comm-graph first position", () => {
+  /** A page from the middle of the log, and the log's first page. */
+  const MIDDLE = heldFeedOf({
+    events: EVENTS.slice(7, 10),
+    older: "more",
+    newer: "more",
+    position: at(9),
+  });
+  const START = heldFeedOf({
+    events: EVENTS.slice(0, 3),
+    newer: "more",
+    position: at(1),
+  });
+
+  beforeEach(() => {
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  it("is replaced by the first message's own place, once, when that is held", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.goToFirst());
+    expect(asked()).toBe(COMM_GRAPH_FIRST_POSITION);
+    const jumpsBefore = jumps();
+    const writes: unknown[] = [];
+    const unsubscribe = useCommGraphTimelineStore.subscribe(() => {
+      if (asked() !== writes.at(-1)) writes.push(asked());
+    });
+
+    rerender(START);
+    rerender({ ...START });
+    unsubscribe();
+
+    expect(writes).toEqual([at(1)]);
+    expect(jumps()).toBe(jumpsBefore);
+  });
+
+  it("is not replaced once the person has asked for something else", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.goToFirst());
+    act(() => result.current.moveTo(at(9)));
+
+    rerender(START);
+
+    expect(asked()).toEqual(at(9));
+  });
+
+  it("keeps a person on that message when a late one sorts before it", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.goToFirst());
+    rerender(START);
+    const late = { ...event(13), timestamp: 500 };
+
+    rerender({ ...START, events: [late, ...START.events] });
+    expect(asked()).toEqual(at(1));
+
+    act(() => result.current.followLive());
+    act(() => result.current.returnToReplay());
+    expect(asked()).toEqual(at(1));
+  });
+
+  it("has no time until the first message is known", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+
+    act(() => result.current.goToFirst());
+    // The feed is still `ready` for the position it was at.
+    expect(result.current.cursorMs).toBeNull();
+
+    rerender(START);
+    expect(result.current.cursorMs).toBe(1_000);
   });
 });

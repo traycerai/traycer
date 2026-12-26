@@ -23,6 +23,7 @@ import {
 } from "@/lib/comm-graph/held-feed";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import {
+  commGraphKnownPlace,
   commGraphPlaybackPace,
   commGraphStep,
 } from "@/lib/comm-graph/comm-graph-transport";
@@ -99,6 +100,19 @@ export function useCommGraphTransport(
     heldRef.current = held;
   }, [held]);
 
+  // THE FIRST MESSAGE'S OWN PLACE, once it is known, takes over from the
+  // position that asks for whichever is first: a late message that sorts before
+  // it must not move a person who is standing on it. Not a move of theirs, so
+  // not a jump.
+  const place = commGraphKnownPlace(held, cursor);
+  useEffect(() => {
+    const asked = readCommGraphTimelineEpicState(epicId).cursor;
+    if (asked !== COMM_GRAPH_FIRST_POSITION) return;
+    useCommGraphTimelineStore
+      .getState()
+      .setCursor(epicId, commGraphKnownPlace(held, asked));
+  }, [cursor, epicId, held]);
+
   const cursorKey = cursor === null ? "live" : commGraphCursorKey(cursor);
   useEffect(() => {
     if (!playing || !canPlayOn) return;
@@ -156,7 +170,8 @@ export function useCommGraphTransport(
   }, [epicId, moveTo]);
 
   const goToFirst = useCallback(
-    () => moveTo(COMM_GRAPH_FIRST_POSITION),
+    () =>
+      moveTo(commGraphKnownPlace(heldRef.current, COMM_GRAPH_FIRST_POSITION)),
     [moveTo],
   );
 
@@ -187,7 +202,9 @@ export function useCommGraphTransport(
 
   return {
     cursor,
-    cursorMs: commGraphCursorMs(cursor, held),
+    // The first message's own time is known once it is held.
+    cursorMs:
+      place === COMM_GRAPH_FIRST_POSITION ? null : (place?.timestamp ?? null),
     following: cursor === null,
     playing,
     speed,
@@ -201,15 +218,6 @@ export function useCommGraphTransport(
     stepForward,
     stepBackward,
   };
-}
-
-/** The first message's own time is known once it is held. */
-function commGraphCursorMs(
-  cursor: CommGraphTimeCursor | null,
-  held: CommGraphHeldFeed,
-): number | null {
-  if (cursor !== COMM_GRAPH_FIRST_POSITION) return cursor?.timestamp ?? null;
-  return held.state === "ready" ? (held.position?.timestamp ?? null) : null;
 }
 
 function commGraphCursorKey(cursor: CommGraphTimeCursor): string {
