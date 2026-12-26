@@ -27,8 +27,10 @@ export function RestoreSkill(props: {
 }): ReactNode {
   const { skill, restore, admin, waiting } = props.row;
   if (restore === null && waiting)
-    return <span className="text-muted-foreground">A restore is waiting.</span>;
-  if (restore === null && admin) return null;
+    return (
+      <span className="text-muted-foreground">A restore needs approval.</span>
+    );
+  if (admin === null || (restore === null && admin)) return null;
   return (
     <RestoreDeleted
       environmentId={props.environmentId}
