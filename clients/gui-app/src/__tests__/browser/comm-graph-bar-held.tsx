@@ -15,7 +15,8 @@ import "@/index.css";
  * THE TRANSPORT BAR OVER PART OF A LOG, in real Chrome: the real
  * `CommGraphTransportBar` over a held feed of the messages `from` to `to` of a
  * numbered log, drawn at the store's cursor. The buttons change the feed as
- * pages and messages do. `?width=` sets the width of the bar in pixels.
+ * pages and messages do. `?width=` sets the width of the bar in pixels, and
+ * `?font=` the interface font size.
  *
  * `?notice=` adds the real `CommGraphNotice` of a feed that failed, over a
  * canvas that many pixels wide.
@@ -121,6 +122,8 @@ export function CommGraphBarHeldFixture(props: {
 const query = new URLSearchParams(window.location.search);
 const width = query.get("width");
 const noticeWidth = query.get("notice");
+const font = query.get("font");
+if (font !== null) document.documentElement.style.fontSize = `${font}px`;
 const container = document.getElementById("root");
 if (container === null) throw new Error("no #root");
 createRoot(container).render(

@@ -64,6 +64,7 @@ import {
   type CommGraphTransportMarker,
   type CommGraphTransportTrack,
 } from "@/lib/comm-graph/comm-graph-transport";
+import { COMM_GRAPH_PLAYBACK_SPEEDS } from "@/stores/epics/comm-graph-timeline-store";
 import {
   useCommGraphTransport,
   type CommGraphTransport,
@@ -179,69 +180,73 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   return (
     <div
       data-testid="comm-graph-transport"
-      className="@container flex w-full min-w-0 shrink-0 items-center gap-2 border-t border-border/60 bg-background px-2 py-1.5"
+      className="@container w-full min-w-0 shrink-0 border-t border-border/60 bg-background px-2 py-1.5"
     >
-      <ButtonGroup>
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="outline"
-          aria-label={transport.playing ? "Pause playback" : "Play timeline"}
-          data-testid="comm-graph-transport-play"
-          disabled={isEmpty}
-          onClick={transport.togglePlay}
-        >
-          {transport.playing ? <PauseIcon /> : <PlayIcon />}
-        </Button>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          aria-label={`Playback speed ${transport.speed}x`}
-          data-testid="comm-graph-transport-speed"
-          className="tabular-nums"
-          onClick={transport.cycleSpeed}
-        >
-          {transport.speed}×
-        </Button>
-      </ButtonGroup>
+      <div className="flex items-center gap-2 @max-[24rem]:flex-wrap">
+        <ButtonGroup>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="outline"
+            aria-label={transport.playing ? "Pause playback" : "Play timeline"}
+            data-testid="comm-graph-transport-play"
+            disabled={isEmpty}
+            onClick={transport.togglePlay}
+          >
+            {transport.playing ? <PauseIcon /> : <PlayIcon />}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            aria-label={`Playback speed ${transport.speed}x`}
+            data-testid="comm-graph-transport-speed"
+            className="tabular-nums"
+            onClick={transport.cycleSpeed}
+          >
+            <ReservedText longest={LONGEST_SPEED_TEXT}>
+              {speedText(transport.speed)}
+            </ReservedText>
+          </Button>
+        </ButtonGroup>
 
-      {bar.older === "end" || isEmpty ? null : (
-        <CommGraphEndMark
-          label="Earlier messages"
-          testId="comm-graph-transport-earlier"
-          icon={<ChevronFirstIcon />}
-          onPress={transport.goToFirst}
-          onFocusLost={focusTrack}
+        {bar.older === "end" || isEmpty ? null : (
+          <CommGraphEndMark
+            label="Earlier messages"
+            testId="comm-graph-transport-earlier"
+            icon={<ChevronFirstIcon />}
+            onPress={transport.goToFirst}
+            onFocusLost={focusTrack}
+          />
+        )}
+        <CommGraphTransportTrackArea
+          transport={transport}
+          bar={bar}
+          trackRef={trackRef}
+          onSeekToFraction={seekToFraction}
+          onDragStart={startDrag}
+          onDragEnd={endDrag}
         />
-      )}
-      <CommGraphTransportTrackArea
-        transport={transport}
-        bar={bar}
-        trackRef={trackRef}
-        onSeekToFraction={seekToFraction}
-        onDragStart={startDrag}
-        onDragEnd={endDrag}
-      />
-      {bar.newer === "end" || isEmpty ? null : (
-        <CommGraphEndMark
-          label="Later messages"
-          testId="comm-graph-transport-later"
-          icon={<ChevronLastIcon />}
-          onPress={transport.followLive}
-          onFocusLost={focusTrack}
-        />
-      )}
+        {bar.newer === "end" || isEmpty ? null : (
+          <CommGraphEndMark
+            label="Later messages"
+            testId="comm-graph-transport-later"
+            icon={<ChevronLastIcon />}
+            onPress={transport.followLive}
+            onFocusLost={focusTrack}
+          />
+        )}
 
-      {/* Nothing held: no reading to hold room for. */}
-      {isEmpty ? null : <CommGraphCursorTime cursorMs={transport.cursorMs} />}
+        {/* Nothing held: no reading to hold room for. */}
+        {isEmpty ? null : <CommGraphCursorTime cursorMs={transport.cursorMs} />}
 
-      {/*
+        {/*
         WITH NOTHING CAPTURED THERE IS NO LIVE BADGE either: "Live" next to an
         empty track reads as a feed that is stuck, when the truth is that there
         has been nothing to feed. The track itself says so.
       */}
-      {isEmpty ? null : <CommGraphFollowLiveButton transport={transport} />}
+        {isEmpty ? null : <CommGraphFollowLiveButton transport={transport} />}
+      </div>
     </div>
   );
 }
@@ -281,11 +286,10 @@ function CommGraphEndMark(props: {
         variant="ghost"
         aria-label={props.label}
         data-testid={props.testId}
-        // Beside both marks everything but the track takes 280px (17.5rem) of
-        // the bar's content, measured in Chrome at the default text size: below
-        // that "Follow live" is pushed out of the bar. The rest of the 20rem is
-        // a track wide enough to drag on.
-        className="shrink-0 @max-[20rem]:hidden"
+        // With both marks the controls under a track of its own take 17.6rem,
+        // measured in Chrome. In less they would need another row, and the bar
+        // would change its height as a mark comes and goes.
+        className="shrink-0 @max-[18rem]:hidden"
         onClick={props.onPress}
       >
         {props.icon}
@@ -293,6 +297,16 @@ function CommGraphEndMark(props: {
     </TooltipWrapper>
   );
 }
+
+/**
+ * A BAR TOO NARROW FOR A TRACK TO DRAG ON GIVES IT A ROW OF ITS OWN, above the
+ * controls. Everything beside the track takes 18.1rem of the bar at most,
+ * measured in Chrome, so from 24rem on it keeps about 6rem. The bar's width
+ * alone decides, in rem as larger text takes more of it, and never which
+ * controls are there: the track must not jump under a pointer.
+ */
+const TRACK_BOX =
+  "relative h-6 min-w-0 flex-1 rounded-sm bg-muted/40 @max-[24rem]:order-first @max-[24rem]:basis-full";
 
 interface CommGraphTransportTrackProps {
   readonly transport: CommGraphTransport;
@@ -483,7 +497,10 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       data-testid="comm-graph-transport-track"
       data-following={transport.following ? "true" : "false"}
       data-empty="false"
-      className="relative h-6 min-w-0 flex-1 cursor-pointer rounded-sm bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className={cn(
+        TRACK_BOX,
+        "cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+      )}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handleRelease}
@@ -674,7 +691,10 @@ function CommGraphEmptyTrack(props: {
       data-testid="comm-graph-transport-track"
       data-following={props.following ? "true" : "false"}
       data-empty="true"
-      className="relative flex h-6 min-w-0 flex-1 cursor-default items-center justify-center rounded-sm bg-muted/40"
+      className={cn(
+        TRACK_BOX,
+        "flex cursor-default items-center justify-center",
+      )}
     >
       {!props.isLogEmpty ? null : (
         <span
@@ -801,6 +821,29 @@ function cursorTimeText(timestamp: number): string {
  */
 const RESERVED_TIME_TEXT = cursorTimeText(0);
 
+/** A label in the room of the longest one its control shows. */
+function ReservedText(props: {
+  readonly longest: string;
+  readonly children: string;
+}) {
+  return (
+    <span className="grid text-left">
+      <span aria-hidden className="invisible col-start-1 row-start-1">
+        {props.longest}
+      </span>
+      <span className="col-start-1 row-start-1">{props.children}</span>
+    </span>
+  );
+}
+
+function speedText(speed: number): string {
+  return `${speed}×`;
+}
+
+const LONGEST_SPEED_TEXT = COMM_GRAPH_PLAYBACK_SPEEDS.map(speedText).reduce(
+  (longest, text) => (text.length > longest.length ? text : longest),
+);
+
 const FOLLOW_LIVE_LABEL = "Follow live";
 
 /**
@@ -840,14 +883,9 @@ function CommGraphFollowLiveButton(props: {
         beside it holds its own: a drag that leaves live must not narrow the
         track under the pointer.
       */}
-      <span className="grid text-left">
-        <span aria-hidden className="invisible col-start-1 row-start-1">
-          {FOLLOW_LIVE_LABEL}
-        </span>
-        <span className="col-start-1 row-start-1">
-          {transport.following ? "Live" : FOLLOW_LIVE_LABEL}
-        </span>
-      </span>
+      <ReservedText longest={FOLLOW_LIVE_LABEL}>
+        {transport.following ? "Live" : FOLLOW_LIVE_LABEL}
+      </ReservedText>
     </Button>
   );
   if (!canReturn) return button;

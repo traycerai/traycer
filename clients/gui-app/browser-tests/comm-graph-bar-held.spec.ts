@@ -46,6 +46,21 @@ async function markPlaces(page: Page) {
   );
 }
 
+async function heightOf(page: Page): Promise<number> {
+  return (await boxOf(bar(page))).height;
+}
+
+/** Presses the speed button until it reads `speed`. */
+async function playAt(page: Page, speed: number): Promise<void> {
+  const button = page.getByTestId("comm-graph-transport-speed");
+  const wanted = `Playback speed ${String(speed)}x`;
+  for (let press = 0; press < 10; press += 1) {
+    if ((await button.getAttribute("aria-label")) === wanted) return;
+    await button.click();
+  }
+  await expect(button).toHaveAccessibleName(wanted);
+}
+
 async function expectFollowLiveInside(page: Page): Promise<void> {
   const followLive = page.getByRole("button", { name: "Follow live" });
   await expect(followLive).toBeVisible();
@@ -180,24 +195,67 @@ test.describe("communication graph transport bar over part of a log", () => {
     await expect(asked(page)).toHaveText("message 21");
   });
 
-  // The marks go by the bar's content width, 16px under its own: 20rem is a
-  // bar of 336px.
-  for (const { width, shown } of [
-    { width: 335, shown: false },
-    { width: 337, shown: true },
+  // Both limits go by the bar's content width, 16px under its own: the marks
+  // hide under 18rem, a bar of 304px, and the track takes a row of its own
+  // under 24rem, a bar of 400px.
+  for (const { width, marked, ownRow } of [
+    { width: 303, marked: false, ownRow: true },
+    { width: 305, marked: true, ownRow: true },
+    { width: 399, marked: true, ownRow: true },
+    { width: 401, marked: true, ownRow: false },
   ]) {
-    test(`a bar ${String(width)}px wide ${shown ? "shows" : "hides"} both end marks and holds Follow live`, async ({
+    test(`a bar ${String(width)}px wide ${marked ? "shows" : "hides"} both end marks, with the track ${ownRow ? "above" : "beside"} the controls`, async ({
       page,
     }) => {
       await openBar(page, `?width=${String(width)}`);
-      await expect(earlier(page)).toBeVisible({ visible: shown });
-      await expect(later(page)).toBeVisible({ visible: shown });
+      await expect(earlier(page)).toBeVisible({ visible: marked });
+      await expect(later(page)).toBeVisible({ visible: marked });
+      const play = await boxOf(page.getByTestId("comm-graph-transport-play"));
+      const slider = await boxOf(track(page));
+      expect(slider.y + slider.height <= play.y).toBe(ownRow);
 
       await track(page).focus();
       await page.keyboard.press("Home");
 
       await expect(asked(page)).toHaveText("first");
       await expectFollowLiveInside(page);
+    });
+  }
+
+  for (const { text, query } of [
+    { text: "the default", query: "?width=240" },
+    { text: "a 20px", query: "?width=240&font=20" },
+  ]) {
+    test(`a 240px bar with ${text} font drags along its track and keeps its height`, async ({
+      page,
+    }) => {
+      await openBar(page, query);
+      const height = await heightOf(page);
+      const speed = page.getByTestId("comm-graph-transport-speed");
+      const speedWidth = (await boxOf(speed)).width;
+      await playAt(page, 0.5);
+      expect((await boxOf(speed)).width).toBe(speedWidth);
+      expect(await heightOf(page)).toBe(height);
+      expect((await boxOf(track(page))).width).toBeGreaterThan(100);
+      const [start, further, back] = [
+        await pointOn(page, 13),
+        await pointOn(page, 18),
+        await pointOn(page, 12),
+      ];
+
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await expect(asked(page)).toHaveText("message 13");
+      await page.mouse.move(further.x, further.y);
+      await expect(asked(page)).toHaveText("message 18");
+      await page.mouse.move(back.x, back.y);
+      await expect(asked(page)).toHaveText("message 12");
+      await page.mouse.up();
+
+      await expectFollowLiveInside(page);
+      expect(await heightOf(page)).toBe(height);
+      await playAt(page, 1);
+      expect(await heightOf(page)).toBe(height);
     });
   }
 

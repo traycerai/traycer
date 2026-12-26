@@ -101,6 +101,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -1603,9 +1604,17 @@ describe("comm-graph transport", () => {
     // a long replay unwatchable. Walking the whole cycle is what makes this a
     // test of the control rather than of its first step.
     await renderWithEvents(2);
-    const readSpeed = (): string =>
-      screen.getByTestId("comm-graph-transport-speed").textContent;
-    expect(readSpeed()).toBe("1×");
+    // What a screen reader hears, and the label a person sees: the button also
+    // holds its longest label, hidden, to keep one width.
+    const expectSpeed = (speed: number): void => {
+      const button = screen.getByRole("button", {
+        name: `Playback speed ${speed}x`,
+      });
+      expect(
+        within(button).getByText(`${speed}×`, { ignore: "[aria-hidden]" }),
+      ).toBeDefined();
+    };
+    expectSpeed(1);
 
     // From 1x forwards, wrapping, until it comes back: the label at every rung
     // has to be that rung, in the ladder's own order.
@@ -1617,12 +1626,10 @@ describe("comm-graph transport", () => {
           (from + step) % COMM_GRAPH_PLAYBACK_SPEEDS.length
         ];
       fireEvent.click(screen.getByTestId("comm-graph-transport-speed"));
-      await waitFor(() => {
-        expect(readSpeed()).toBe(`${expected}×`);
-      });
+      await waitFor(() => expectSpeed(expected));
     }
     // A full cycle is a round trip, not a dead end at the top.
-    expect(readSpeed()).toBe("1×");
+    expectSpeed(1);
   });
 
   it("offers a rung fast enough to replay a long session", () => {
