@@ -685,7 +685,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       }
     });
 
-    it("hands a link to a connector, Webhook's address and a chat link each to its own keeper, from a launch and from an open app", async () => {
+    it("routes Telegram settings, other connectors, Webhook and chat links to their own handlers", async () => {
       const app = fakeApp(
         `${CONNECTOR_RETURN_SCHEME}://settings/connectors/gitlab`,
       );
@@ -699,26 +699,28 @@ describe("MobileLinkLoginDeepLinks", () => {
       const linkHandler = vi.fn();
       const webhookHandler = vi.fn();
       const chatHandler = vi.fn();
+      const appLinks = new MobileAppLinks(CONNECTOR_RETURN_SCHEME, chatHandler);
+      const telegramHandler = vi.fn();
       const returnHandler = vi.fn();
       const codeHandler = vi.fn();
       links.onConnectorLink(linkHandler);
+      appLinks.onConnectorAppLink(telegramHandler);
       webhookLinks.onOpened(webhookHandler);
       returns.onConnectorReturn(returnHandler);
       deepLinks.onLinkLoginCode(codeHandler);
 
-      deepLinks.start([
-        returns,
-        links,
-        webhookLinks,
-        new MobileAppLinks(CONNECTOR_RETURN_SCHEME, chatHandler),
-      ]);
+      deepLinks.start([webhookLinks, appLinks, returns, links]);
       await app.launchRead;
       app.open(`${CONNECTOR_RETURN_SCHEME}://settings/connectors/slack`);
+      app.open(`${CONNECTOR_RETURN_SCHEME}://settings/connectors/telegram`);
       app.open(`${CONNECTOR_RETURN_SCHEME}://settings/connectors/webhook`);
       app.open(
         `${CONNECTOR_RETURN_SCHEME}://open/550e8400-e29b-41d4-a716-446655440000/6ba7b810-9dad-41d1-80b4-00c04fd430c8/7c9e6679-7425-40de-944b-e07fc1f90ae7`,
       );
 
+      expect(telegramHandler).toHaveBeenCalledExactlyOnceWith({
+        kind: "telegram-settings",
+      });
       expect(linkHandler.mock.calls).toEqual([
         [{ catalogueId: "gitlab", environmentId: null }],
         [{ catalogueId: "slack", environmentId: null }],

@@ -128,16 +128,17 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     expect(electron.app.setAsDefaultProtocolClient).toHaveBeenCalled();
   });
 
-  it("fires the payload-free signal on an auth callback, never the connector callback", async () => {
+  it("fires only the payload-free sign-in signal on an auth callback", async () => {
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
+    const connectorLink = vi.fn();
     const appLink = vi.fn();
     mod.registerDeepLinkHandling(
       authReturn,
       connectorReturn,
+      connectorLink,
       appLink,
-      () => undefined,
       () => undefined,
     );
 
@@ -146,6 +147,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     expect(authReturn).toHaveBeenCalledTimes(1);
     expect(authReturn).toHaveBeenCalledWith();
     expect(connectorReturn).not.toHaveBeenCalled();
+    expect(connectorLink).not.toHaveBeenCalled();
     expect(appLink).not.toHaveBeenCalled();
   });
 
@@ -191,12 +193,13 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
+    const connectorLink = vi.fn();
     const appLink = vi.fn();
     mod.registerDeepLinkHandling(
       authReturn,
       connectorReturn,
+      connectorLink,
       appLink,
-      () => undefined,
       () => undefined,
     );
 
@@ -207,6 +210,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
 
     expect(authReturn).not.toHaveBeenCalled();
     expect(connectorReturn).not.toHaveBeenCalled();
+    expect(connectorLink).not.toHaveBeenCalled();
     expect(appLink).not.toHaveBeenCalled();
   });
 
@@ -254,7 +258,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     fireOpenUrl(fakeConnectorLink("traycer"));
     fireOpenUrl("traycer://connector/return#malformed-fake-return");
 
-    expect(appLink).not.toHaveBeenCalled();
+    expect(connectorLink).not.toHaveBeenCalled();
     expect(authReturn).not.toHaveBeenCalled();
     expect(appLink).not.toHaveBeenCalled();
     expect(connectorReturn).toHaveBeenCalledTimes(1);

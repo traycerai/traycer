@@ -16,6 +16,7 @@ import {
   wireJson,
 } from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
 import {
+  TEAM_TEST_VIEWER,
   mountSignedInTeamPage,
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
@@ -29,6 +30,8 @@ import {
   GITLAB_CONNECTION,
   opsOf,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { settingsEnvironmentListKey } from "@/hooks/environment/use-environment-list-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { setupBotChannelsHooks } from "../../__tests__/bot-channels-support";
 import { GITLAB_EVENTS } from "./gitlab-test-support";
 
@@ -298,12 +301,12 @@ describe("connecting GitLab from a bot's settings", () => {
     queryClient.clear();
     environmentList.fails = true;
     const close = open(BOT);
+    const key = settingsEnvironmentListKey(
+      TEAM_TEST_VIEWER,
+      useAuthStore.getState().shareableTeams,
+    );
     await waitFor(() =>
-      expect(
-        queryClient
-          .getQueryCache()
-          .findAll({ predicate: ({ state }) => state.status === "error" }),
-      ).not.toHaveLength(0),
+      expect(queryClient.getQueryState(key)?.status).toBe("error"),
     );
     close();
 
