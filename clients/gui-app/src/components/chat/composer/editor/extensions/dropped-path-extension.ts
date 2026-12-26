@@ -55,6 +55,7 @@ export const DroppedPathExtension = Extension.create({
     ];
   },
   addProseMirrorPlugins() {
+    const { editor } = this;
     return [
       new Plugin<ReadonlyArray<CodeRun>>({
         key: staleRunsKey,
@@ -65,10 +66,12 @@ export const DroppedPathExtension = Extension.create({
               ? staleRuns(tr.doc, mappedRanges(stale, tr.mapping))
               : stale,
         },
-        // Redrawing the code would break an input method mid-word, so a
-        // composed edit waits for its composition to end. Until then the saved
-        // document and the clipboard leave the file out on their own.
+        // Redrawing the code would break an input method mid-word, so nothing
+        // is cleared until the composition ends, whatever changes the document
+        // meanwhile. Until then the saved document and the clipboard leave the
+        // file out on their own.
         appendTransaction: (transactions, _oldState, newState) => {
+          if (editor.view.composing) return null;
           const stale = staleRunsKey.getState(newState) ?? [];
           const settled = transactions.some(
             (transaction) =>

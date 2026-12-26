@@ -378,6 +378,52 @@ describe("dropped-path editor mark lifecycle", () => {
     }
   });
 
+  it("keeps an edited path's mark until composition ends after another document change", async () => {
+    const editor = new Editor({
+      extensions: [StarterKit, DroppedPathExtension],
+      content: {
+        type: "doc",
+        content: [
+          ...droppedPathDocument(DROPPED_PATH_RECORD, "data/orders.csv")
+            .content,
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "elsewhere" }],
+          },
+        ],
+      },
+    });
+    const pathMarks = (document: JsonContent) =>
+      document.content?.[0]?.content?.find(
+        (node) => node.text === "data/xorders.csv",
+      )?.marks;
+    try {
+      fireEvent.compositionStart(editor.view.dom);
+      expect(editor.view.composing).toBe(true);
+      editor.view.dispatch(
+        editor.state.tr.insertText("x", 6).setMeta("composition", true),
+      );
+      editor.view.dispatch(
+        editor.state.tr.insertText("!", editor.state.doc.content.size - 1),
+      );
+      expect(pathMarks(editor.getJSON())).toEqual([
+        { type: "code", attrs: { droppedPath: DROPPED_PATH_RECORD } },
+      ]);
+      expect(pathMarks(composerDocumentJson(editor))).toEqual([
+        { type: "code" },
+      ]);
+
+      fireEvent.compositionEnd(editor.view.dom);
+      await waitFor(() => {
+        expect(pathMarks(editor.getJSON())).toEqual([
+          { type: "code", attrs: { droppedPath: null } },
+        ]);
+      });
+    } finally {
+      editor.destroy();
+    }
+  });
+
   it("saves hand-typed inline code with no attributes", () => {
     const editor = new Editor({
       extensions: [StarterKit, DroppedPathExtension],
