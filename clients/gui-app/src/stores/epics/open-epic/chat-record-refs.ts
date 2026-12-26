@@ -1,7 +1,9 @@
 import type { ChatRecordWatermark } from "@traycer/protocol/host/epic/chat-records";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { knownHarnessId } from "@/lib/chat/sender-display";
+import type { ChatRowIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
+  chatRecordBatch,
   chatRecordKey,
   chatRecordWatermarkRank,
   dropChatRecordEntry,
@@ -224,6 +226,28 @@ export function chatRecordRefBatch(
       return { ...held, byKey, removedAt: removals };
     },
   };
+}
+
+/** `next` with each row of `kept` as `held` has it, and without those of `ended`. */
+export function chatRecordRefsBesideList(
+  next: ChatRecordRefs,
+  held: ChatRecordRefs,
+  kept: readonly ChatRowIdentity[],
+  ended: readonly ChatRowIdentity[],
+): ChatRecordRefs {
+  const byKey = chatRecordBatch(next.byKey);
+  for (const row of ended) {
+    byKey.write(
+      chatRecordKey(row.ownerUserId, row.originHostId, row.chatId),
+      undefined,
+    );
+  }
+  for (const row of kept) {
+    const key = chatRecordKey(row.ownerUserId, row.originHostId, row.chatId);
+    if (Object.hasOwn(held.byKey, key)) byKey.write(key, held.byKey[key]);
+  }
+  const result = byKey.result();
+  return result === next.byKey ? next : { ...next, byKey: result };
 }
 
 /** A stream upsert's own row, stated at the stream's negotiated minor. */

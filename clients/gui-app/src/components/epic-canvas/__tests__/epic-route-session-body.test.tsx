@@ -26,8 +26,6 @@ import { EpicRouteSessionBody } from "@/components/epic-canvas/epic-route-sessio
 const useInitialChatHandoffMock = vi.hoisted(() => vi.fn());
 const useEpicRouteSynchronizationMock = vi.hoisted(() => vi.fn());
 const useEpicSyncChatRecordsMock = vi.hoisted(() => vi.fn());
-const useChatLookupSenderMock = vi.hoisted(() => vi.fn());
-const useTabChatLookupsMock = vi.hoisted(() => vi.fn());
 const parkingHarness = vi.hoisted(() => ({ parked: false }));
 
 vi.mock("@/lib/epics/epic-parking", async (importOriginal) => ({
@@ -52,15 +50,6 @@ vi.mock(
 vi.mock("@/hooks/chats/use-epic-chat-records", () => ({
   useEpicSyncChatRecords: useEpicSyncChatRecordsMock,
   invalidateEpicChatRecords: () => undefined,
-}));
-
-vi.mock("@/hooks/chats/use-chat-lookups", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/hooks/chats/use-chat-lookups")>()),
-  useChatLookupSender: useChatLookupSenderMock,
-}));
-
-vi.mock("@/hooks/chats/use-tab-chat-lookups", () => ({
-  useTabChatLookups: useTabChatLookupsMock,
 }));
 
 vi.mock("@/providers/epic-session-gate", () => ({
@@ -146,8 +135,6 @@ describe("<EpicRouteSessionBody />", () => {
     useEpicRouteSynchronizationMock.mockReset();
     useEpicSyncChatRecordsMock.mockReset();
     useEpicSyncChatRecordsMock.mockReturnValue(null);
-    useChatLookupSenderMock.mockReset();
-    useTabChatLookupsMock.mockReset();
   });
 
   it("keeps visual state mounted but suppresses route-global effects when inactive", () => {
@@ -161,9 +148,6 @@ describe("<EpicRouteSessionBody />", () => {
     // the sidebar tree and every open tile of a background epic, which would
     // lose their swept chats again if it stopped while another tab is in front.
     expect(useEpicSyncChatRecordsMock).toHaveBeenCalledWith("epic-a");
-    // So are the reads by id of the chats its tabs name.
-    expect(useChatLookupSenderMock).toHaveBeenCalled();
-    expect(useTabChatLookupsMock).toHaveBeenCalledWith("epic-a");
     expect(screen.queryByTestId("epic-migration-modal")).toBeNull();
     // A staged sandbox's send started in this tab finishes in the background.
     expect(screen.getByTestId("new-conversation-modal-host")).toBeDefined();

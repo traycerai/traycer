@@ -88,15 +88,22 @@ export function trimUnusedChromiumFeatures(): void {
  *   until V8 reuses that address, so there the app is charged for the heap's
  *   highest point. The value replaces V8's own factor in every mode, hidden
  *   windows included.
+ * - `--flush-baseline-code`: lets V8 flush Sparkplug baseline code (and the
+ *   bytecode it would otherwise pin) for functions idle past V8's ageing window
+ *   (~180 s), cutting live compiled-code memory in long-lived windows and
+ *   workers. Placed last because it is the flag most likely to be retired once
+ *   Chromium enables baseline flushing by default.
  *
- * Check the last two on each Electron upgrade: `--trace-gc-verbose` prints the
- * growing factor in use. V8 stops reading this string at the first flag it
- * does not know, so the heap ceiling stays first.
+ * Check the last three on each Electron upgrade: `--trace-gc-verbose` prints
+ * the growing factor in use. V8 stops reading this string at the first flag it
+ * does not know, so the heap ceiling stays first and `--flush-baseline-code`
+ * stays last.
  */
 export function configureV8HeapSize(): void {
   const flags = ["--max-old-space-size=4096"];
   if (process.platform === "darwin") flags.push("--no-memory-pool");
   flags.push("--heap-growing-percent=50");
+  flags.push("--flush-baseline-code");
   app.commandLine.appendSwitch("js-flags", flags.join(" "));
 }
 

@@ -1,0 +1,873 @@
+import type { StoreApi } from "zustand";
+import {
+  VOICE_ANSWER_LIMITS,
+  type VoiceAnswerCard,
+  type VoiceAnswerOutcome,
+  type VoiceAnswerRequest,
+} from "@traycer-clients/shared/host-client/voice-sessions";
+import type { ChatRequestFieldValue } from "@traycer/protocol/persistence/epic/content-blocks";
+import { showsNow } from "@/lib/voice/call-conversation";
+import {
+  confirmationWords,
+  leastSpeechMs,
+  type SpeechScheduler,
+} from "@/lib/voice/scheduler";
+import {
+  ASK_AGAIN_LINE,
+  LEFT_FOR_LATER_LINE,
+  LEFT_ON_SCREEN_LINE,
+  NOT_CAUGHT_LINE,
+  NOT_SENT_GONE_LINE,
+  NOT_SENT_LINE,
+  SKIPPED_LINE,
+  answerCard,
+  cardChoices,
+  cardReading,
+  choiceOf,
+  choiceWords,
+  decideCard,
+  lineText,
+  needsReadBack,
+  onScreenLine,
+  openCards,
+  readBackLine,
+  routedCard,
+  routedReadBack,
+  sentLine,
+  skipCard,
+  type AnsweringOutcome,
+  type ApprovalCard,
+  type CardChoice,
+  type CardLine,
+  type QuestionCard,
+  type SpokenCard,
+} from "@/lib/voice/spoken-card";
+import { canBeHeardWhole } from "@/lib/voice/spoken-length";
+import { askedToHear, yesOrNo } from "@/lib/voice/yes-or-no";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+
+/** One thing the person said on the call, closed by the voice's acknowledgement. */
+export interface CallUtterance {
+  readonly said: string;
+  /** The transcript it was cut from, whose first character stands at `from`. */
+  readonly transcript: string;
+  /** An input position: how much the person had said on the call before it. */
+  readonly from: number;
+}
+
+export interface CallCardsDeps {
+  readonly speech: () => SpeechScheduler;
+  /** How much the person has said on the call so far, as an input position. */
+  readonly inputHeard: () => number;
+  /** Whether the chat takes words now; it does not while it is away. */
+  readonly takesWords: () => boolean;
+  /** What the words mean for the card; `null` when no answer came. */
+  readonly route: (
+    request: VoiceAnswerRequest,
+  ) => Promise<VoiceAnswerOutcome | null>;
+  /**
+   * Whether the person waits for what their words mean for the card. Words that
+   * could not be taken for it are held by the time that is over.
+   */
+  readonly onRouting: (routing: boolean) => void;
+  /** Words that are not for a card go to the bot, in the order they were said. */
+  readonly toBot: (said: string) => void;
+  /** Whether the bot has a card open that waits on the person. */
+  readonly onCardOpen: (open: boolean) => void;
+  /** The card being read or answered was settled on screen, or by someone else. */
+  readonly onSettledElsewhere: () => void;
+}
+
+/**
+ * One call's side of the cards its chat raises: each is read aloud, one at a
+ * time, and what the person says next is held to it. The card on screen is
+ * the same one, and settling it there ends it here without a word.
+ */
+export interface CallCards {
+  /** Reads the cards of `store` from now on, in place of any before it. */
+  readonly attach: (store: ChatStore) => void;
+  /**
+   * A voice session of the call is live, its first or one in place of another:
+   * a card already open is read now, and what one was asked with before is
+   * asked again.
+   */
+  readonly begin: () => void;
+  /** The person's words so far now hold more, and the session's clock puts their start there. */
+  readonly noteInput: (beganAt: number | null) => void;
+  /** The voice said more, and had said it by then. */
+  readonly noteOutput: (endedAt: number | null) => void;
+  /**
+   * Takes what the person said: for the card being answered, or for the bot.
+   * While the chat is away it is held, to be taken for what the chat then shows.
+   */
+  readonly hear: (utterance: CallUtterance) => void;
+  /** Whether words are held that nothing has been made of. */
+  readonly holdsWords: () => boolean;
+  /** Takes the words held, if the chat is back. */
+  readonly resume: () => void;
+  /**
+   * The call takes no more answers. Returns what the person said and nothing
+   * has been made of yet, oldest first: it is still theirs to be sent.
+   */
+  readonly close: () => ReadonlyArray<string>;
+}
+
+/**
+ * How late, at most, its session's clock puts a word the person says; the
+ * voice's own words stand on it where they are heard. The probe measured 1.30
+ * to 1.85 s for the middle four in five. It is above them all, so that an
+ * answer given right after a reading may be read back, and one begun over the
+ * reading is never taken as after it.
+ */
+const INPUT_STAMPED_LATE_MS = 2_000;
+
+type ChatStore = Pick<StoreApi<ChatSessionState>, "getState" | "subscribe">;
+
+/**
+ * Something the voice was heard to say whole, its sound over. Only words the
+ * person began after that can settle anything by what they heard.
+ */
+interface Heard {
+  readonly speechId: string;
+  /** Where the person had got to by then, as an input position. */
+  at: number;
+  /**
+   * When it had said all but its closing, on its session's clock: whoever
+   * answers over "Is that right?" has heard what they answer. No earlier than
+   * the time on any of its words, which are not heard before that.
+   */
+  readonly endedAt: number;
+}
+
+/** What was read back, and the hearing of it that a yes can be to. */
+interface Candidate {
+  readonly choice: CardChoice;
+  readonly words: string;
+  /** The yeses that were not to it as it was heard, and so settled nothing. */
+  readonly lostYeses: number;
+  heard: Heard | null;
+}
+
+/** After this many, the card is left on screen instead of read back again. */
+const LOST_YESES_MAX = 3;
+
+/** An answer on its way to the host. */
+interface SentAnswer {
+  readonly clientActionId: string;
+  /** The session it went out on, the only one with a record of it. */
+  readonly store: ChatStore;
+  /** What the voice says once the host has taken it. */
+  readonly line: string | null;
+}
+
+/** The card being read or answered. */
+interface ActiveCard<Card extends SpokenCard> {
+  readonly card: Card;
+  /** Where the person had got to when it was taken up: words before are not to it. */
+  readonly from: number;
+  /** What the voice has been given to say of it, until that is over. */
+  speechId: string | null;
+  /** That is what asks for the answer, not a line about the card. */
+  isAsking: boolean;
+  fieldIndex: number;
+  readonly values: ChatRequestFieldValue[];
+  /** The answers taken without a read-back, which the voice names once sent. */
+  readonly unread: string[];
+  /** Whether this field's reading was heard whole once, so its choices do alone. */
+  wasRead: boolean;
+  /** The hearing of what this field was last asked with; `null` until then. */
+  heard: Heard | null;
+  /**
+   * What is being confirmed, one to each read-back: the end of a read-back that
+   * no longer counts, or that another took the place of, changes nothing.
+   */
+  candidate: Candidate | null;
+  /** The voice has asked again once since it last understood. */
+  askedAgain: boolean;
+  sent: SentAnswer | null;
+}
+
+/** The chat as it stands at one look. */
+interface ChatNow {
+  readonly store: ChatStore;
+  readonly state: ChatSessionState;
+  readonly open: ReadonlyArray<SpokenCard>;
+}
+
+type AnyActive = ActiveCard<SpokenCard>;
+/** An active card whose answer can be spoken. */
+type Answerable = ActiveCard<QuestionCard | ApprovalCard>;
+
+function isAnswerable(active: AnyActive): active is Answerable {
+  return active.card.kind !== "onScreen";
+}
+
+/** Whether what asks for the answer is still to be said, or to be heard whole. */
+function isBeingAsked({ speechId, isAsking }: AnyActive): boolean {
+  return speechId !== null && isAsking;
+}
+
+function activeOf<Card extends SpokenCard>(
+  card: Card,
+  from: number,
+): ActiveCard<Card> {
+  return {
+    card,
+    from,
+    speechId: null,
+    isAsking: false,
+    fieldIndex: 0,
+    values: [],
+    unread: [],
+    wasRead: false,
+    heard: null,
+    candidate: null,
+    askedAgain: false,
+    sent: null,
+  };
+}
+
+export function createCallCards(deps: CallCardsDeps): CallCards {
+  let store: ChatStore | null = null;
+  let unsubscribe = (): void => undefined;
+  let phase: "dialling" | "live" | "over" = "dialling";
+  let active: AnyActive | null = null;
+  /** The cards not read yet, in the order they were raised. */
+  let waiting: ReadonlyArray<SpokenCard> = [];
+  /** Every card the call has taken up, so that none is read twice. */
+  const taken = new Set<string>();
+  let anyOpen = false;
+  let speechSerial = 0;
+  /** What the person said and nothing has been made of yet, oldest first. */
+  let unheard: ReadonlyArray<CallUtterance> = [];
+  /** The one of them the route has, if any. */
+  let routing: CallUtterance | null = null;
+  /**
+   * The one it had when its card went, until it answers: that can only still
+   * be for the bot, and what was said after it waits, to reach the bot after it.
+   */
+  let outlived: CallUtterance | null = null;
+  /** A store action is being called, and its write is looked at after it. */
+  let sending = false;
+  /**
+   * The latest time on the voice's words since it was last given something to
+   * say of a card, on its session's clock. Of words with no time on them,
+   * nothing is known to be after.
+   */
+  let outputEndedAt = Infinity;
+  /** How far that clock is ahead of this one, at the least, by those words. */
+  let clockAhead = -Infinity;
+  const forgetOutput = (): void => {
+    outputEndedAt = Infinity;
+    clockAhead = -Infinity;
+  };
+
+  // ---- Speech ----------------------------------------------------------- //
+  /**
+   * Says `text` of the active card, in place of whatever it was saying. With a
+   * `closing`, it counts as heard only once it was heard whole.
+   */
+  const speak = (
+    held: AnyActive,
+    text: string,
+    closing: string | null,
+    over: {
+      readonly onHeard: (heard: Heard) => void;
+      readonly onGivenUp: () => void;
+    },
+  ): void => {
+    hush(held);
+    forgetOutput();
+    speechSerial += 1;
+    const id = `card:${speechSerial}`;
+    held.speechId = id;
+    held.isAsking = closing !== null;
+    const isOver = (): boolean => {
+      if (held.speechId !== id) return false;
+      held.speechId = null;
+      return true;
+    };
+    deps.speech().enqueue({
+      id,
+      priority: "ask",
+      text,
+      delegationId: null,
+      retry: true,
+      confirmWords: confirmationWords({
+        botTitle: null,
+        threadTitle: null,
+        text,
+      }),
+      closing,
+      onDelivered: (soundEndedAt) => {
+        if (!isOver()) return;
+        const closingAt =
+          soundEndedAt === null
+            ? Infinity
+            : soundEndedAt + clockAhead - leastSpeechMs(closing ?? "");
+        over.onHeard({
+          speechId: id,
+          at: deps.inputHeard(),
+          endedAt: Math.max(outputEndedAt, closingAt),
+        });
+      },
+      onGivenUp: () => {
+        if (isOver()) over.onGivenUp();
+      },
+    });
+  };
+
+  const hush = (held: AnyActive): void => {
+    if (held.speechId === null) return;
+    const id = held.speechId;
+    held.speechId = null;
+    deps.speech().withdraw(id);
+  };
+
+  /** A line about the active card that asks nothing. */
+  const tell = (held: AnyActive, text: string): void => {
+    speak(held, text, null, {
+      onHeard: () => undefined,
+      onGivenUp: () => undefined,
+    });
+  };
+
+  /** A line the card it is about does not take back when it closes. */
+  const tellAfter = (held: AnyActive, text: string): void => {
+    tell(held, text);
+    held.speechId = null;
+  };
+
+  /**
+   * The voice was not heard to say it whole, or never can be, and says where the
+   * card is. After an answer it says first that nothing was sent: the person may
+   * have heard only an "Okay" where the read-back was due.
+   */
+  const leaveUnsaid = (held: Answerable): void => {
+    tellAfter(
+      held,
+      held.candidate === null
+        ? lineText(onScreenLine(held.card), "")
+        : NOT_SENT_LINE,
+    );
+    release(held);
+  };
+
+  /**
+   * Puts a question to the person, which only counts once it is heard whole. One
+   * that never can be is not said at all.
+   */
+  const ask = (
+    held: Answerable,
+    line: CardLine,
+    lead: string,
+    onHeard: (heard: Heard) => void,
+  ): void => {
+    const text = lineText(line, lead);
+    if (!canBeHeardWhole(text)) {
+      leaveUnsaid(held);
+      return;
+    }
+    speak(held, text, line.closing, {
+      onHeard,
+      onGivenUp: () => leaveUnsaid(held),
+    });
+  };
+
+  /** Asks for the field's answer. Only words after this asking are to it. */
+  const askField = (held: Answerable, line: CardLine, lead: string): void => {
+    held.candidate = null;
+    held.heard = null;
+    ask(held, line, lead, (heard) => {
+      held.heard = heard;
+      held.wasRead = true;
+    });
+  };
+
+  const read = (held: Answerable, lead: string): void =>
+    askField(held, cardReading(held.card, held.fieldIndex), lead);
+
+  /** Asks for the answer again: the choices alone, once the whole was heard. */
+  const askAnew = (held: Answerable, lead: string): void => {
+    const lineOf = held.wasRead ? cardChoices : cardReading;
+    askField(held, lineOf(held.card, held.fieldIndex), lead);
+  };
+
+  /**
+   * The voice session is another one. What it hears is to nothing the one
+   * before it read, not even words begun back then, whose start it can have
+   * lost: so what asks for the answer is said again, whole.
+   */
+  const askOnNewSession = (held: AnyActive): void => {
+    if (!isAnswerable(held) || held.sent !== null) return;
+    held.wasRead = false;
+    if (isBeingAsked(held)) return;
+    if (held.candidate === null) askAnew(held, "");
+    else readBack(held, held.candidate, "");
+  };
+
+  /** Reads a choice back. Only a yes after this reading of it settles it. */
+  const readBack = (
+    held: Answerable,
+    { choice, words, lostYeses }: Omit<Candidate, "heard">,
+    lead: string,
+  ): void => {
+    const candidate: Candidate = { choice, words, lostYeses, heard: null };
+    held.candidate = candidate;
+    ask(held, readBackLine(choice, held.fieldIndex), lead, (heard) => {
+      candidate.heard = heard;
+    });
+  };
+
+  /**
+   * The hearing of the read-back, while it is the last thing the voice was
+   * given to say: a yes after anything else can be to that.
+   */
+  const heardLast = ({ heard }: Candidate): Heard | null =>
+    heard !== null && deps.speech().lastAppended() === heard.speechId
+      ? heard
+      : null;
+
+  /** What the active card has been heard to say, that words can be to. */
+  const hearings = (): ReadonlyArray<Heard> =>
+    [active?.heard ?? null, active?.candidate?.heard ?? null].filter(
+      (heard) => heard !== null,
+    );
+
+  // ---- Which card ------------------------------------------------------- //
+  /** The call is done with the card, settled or not: the next one is read. */
+  const release = (held: AnyActive): void => {
+    if (active !== held) return;
+    hush(held);
+    leave();
+    look();
+  };
+
+  /**
+   * No card is being answered any more. Whoever waits to hear what their words
+   * meant for one waits no longer: they settle nothing now, and the next card
+   * is read at once.
+   */
+  const leave = (): void => {
+    active = null;
+    if (routing === null) return;
+    outlived = routing;
+    routing = null;
+    deps.onRouting(false);
+  };
+
+  const takeUp = (card: SpokenCard): void => {
+    taken.add(card.key);
+    const from = deps.inputHeard();
+    if (card.kind === "onScreen") {
+      const held = activeOf(card, from);
+      active = held;
+      const { line } = card;
+      speak(held, lineText(line, ""), line.closing, {
+        onHeard: () => release(held),
+        onGivenUp: () => release(held),
+      });
+      return;
+    }
+    const held = activeOf(card, from);
+    active = held;
+    read(held, "");
+  };
+
+  const look = (): void => {
+    const from = store;
+    if (from === null || phase !== "live" || sending) return;
+    const state = from.getState();
+    // What an earlier connection showed is not what the chat holds now.
+    if (!showsNow(state)) return;
+    const open = openCards(state);
+    if (active !== null) followActive(active, { store: from, state, open });
+    const known = new Set(waiting.map(({ key }) => key));
+    waiting = [
+      ...waiting.flatMap(({ key }) => open.filter((card) => card.key === key)),
+      ...open.filter(({ key }) => !known.has(key) && !taken.has(key)),
+    ];
+    if (active === null && waiting.length > 0) {
+      const [next, ...rest] = waiting;
+      waiting = rest;
+      takeUp(next);
+    }
+    const nowOpen = open.length > 0;
+    if (nowOpen !== anyOpen) {
+      anyOpen = nowOpen;
+      deps.onCardOpen(nowOpen);
+    }
+  };
+
+  const followActive = (held: AnyActive, chat: ChatNow): void => {
+    if (held.sent !== null) {
+      followSent(held, held.sent, chat);
+      return;
+    }
+    const now = chat.open.find(({ key }) => key === held.card.key);
+    if (now === undefined) {
+      // No more of it is heard.
+      if (held.speechId !== null) deps.speech().cutShort(held.speechId);
+      held.speechId = null;
+      deps.onSettledElsewhere();
+      leave();
+    } else if (JSON.stringify(now) !== JSON.stringify(held.card)) {
+      // It no longer says what the person heard: nothing said so far is an
+      // answer to it.
+      hush(held);
+      leave();
+      takeUp(now);
+    }
+  };
+
+  /** Whether the host took the answer. Another session only shows whether the card is gone. */
+  const followSent = (
+    held: AnyActive,
+    sent: SentAnswer,
+    { store: from, state, open }: ChatNow,
+  ): void => {
+    const { clientActionId, line } = sent;
+    const isOwnSession = sent.store === from;
+    if (isOwnSession && Object.hasOwn(state.pendingActions, clientActionId)) {
+      return;
+    }
+    const isOpen = open.some(({ key }) => key === held.card.key);
+    const took = isOwnSession
+      ? Object.hasOwn(state.acceptedActions, clientActionId)
+      : !isOpen;
+    if (!took) tellAfter(held, isOpen ? NOT_SENT_LINE : NOT_SENT_GONE_LINE);
+    else if (line !== null) tellAfter(held, line);
+    active = null;
+  };
+
+  // ---- What the person said --------------------------------------------- //
+  const pump = (): void => {
+    while (
+      routing === null &&
+      outlived === null &&
+      unheard.length > 0 &&
+      deps.takesWords()
+    ) {
+      const [next, ...rest] = unheard;
+      unheard = rest;
+      take(next);
+    }
+  };
+
+  /**
+   * Words that are not for a card go to the bot. A yes later on can be to what
+   * the bot makes of them, so no read-back given before them counts any more,
+   * nor one that is still being said.
+   */
+  const toBot = (said: string): void => {
+    if (active !== null && active.candidate !== null) {
+      active.candidate = { ...active.candidate, heard: null };
+    }
+    deps.toBot(said);
+  };
+
+  const take = (utterance: CallUtterance): void => {
+    const held = active;
+    if (
+      held === null ||
+      !isAnswerable(held) ||
+      held.sent !== null ||
+      beganBefore(utterance, held.from) ||
+      utterance.said.length > VOICE_ANSWER_LIMITS.said
+    ) {
+      toBot(utterance.said);
+      return;
+    }
+    const wanted = askedToHear(utterance.said);
+    if (wanted !== null) {
+      if (wanted === "last") sayAgain(held);
+      else read(held, "");
+      return;
+    }
+    const { candidate } = held;
+    if (candidate === null) {
+      const card = routedCard(held.card, held.fieldIndex);
+      route(held, utterance, card, isTo(utterance, held.heard));
+      return;
+    }
+    const isToIt = isTo(utterance, heardLast(candidate));
+    const reply = isToIt ? yesOrNo(utterance.said) : null;
+    if (reply === null) {
+      route(held, utterance, routedReadBack(candidate.words), isToIt);
+    } else {
+      confirm(held, candidate, reply === "yes", isToIt);
+    }
+  };
+
+  /** `isToIt`: they were begun after what they answer was heard whole. */
+  const route = (
+    held: Answerable,
+    utterance: CallUtterance,
+    card: VoiceAnswerCard,
+    isToIt: boolean,
+  ): void => {
+    routing = utterance;
+    deps.onRouting(true);
+    void deps.route({ card, said: utterance.said }).then((outcome) => {
+      if (routing === utterance) {
+        routing = null;
+        if (deps.takesWords()) {
+          deps.onRouting(false);
+          apply(held, utterance.said, outcome, isToIt);
+        } else {
+          // The chat went away meanwhile: they are taken for what it shows
+          // once it is back.
+          unheard = [utterance, ...unheard];
+          deps.onRouting(false);
+        }
+        pump();
+      } else if (outlived === utterance) {
+        outlived = null;
+        // Words can wait behind it for a chat that went away meanwhile.
+        deps.onRouting(false);
+        if (outcome === null || outcome.outcome === "other") {
+          toBot(utterance.said);
+        }
+        pump();
+      }
+    });
+  };
+
+  const apply = (
+    held: Answerable,
+    said: string,
+    outcome: VoiceAnswerOutcome | null,
+    isToIt: boolean,
+  ): void => {
+    if (outcome === null) {
+      // Said in place of a reading that is not over yet, the line would be all
+      // the person hears of it.
+      if (!isBeingAsked(held)) tell(held, NOT_CAUGHT_LINE);
+      else if (held.candidate === null) askAnew(held, ASK_AGAIN_LINE);
+      else readBack(held, held.candidate, ASK_AGAIN_LINE);
+      return;
+    }
+    switch (outcome.outcome) {
+      case "other":
+        toBot(said);
+        return;
+      case "repeat":
+        sayAgain(held);
+        return;
+      case "skip":
+        // To a read-back they are to that alone, and it may be all the person
+        // has heard of the card.
+        if (
+          isToIt &&
+          (held.wasRead || held.candidate?.choice.kind === "skip")
+        ) {
+          skip(held);
+        } else offer(held, { kind: "skip", card: held.card });
+        return;
+      case "unclear":
+        askAgain(held);
+        return;
+      case "confirm":
+        if (held.candidate === null) askAgain(held);
+        else confirm(held, held.candidate, outcome.yes, isToIt);
+        return;
+      case "answer":
+      case "decision":
+        choose(held, said, outcome, isToIt);
+        return;
+    }
+  };
+
+  /** Only a yes to a read-back that was heard whole settles what it said. */
+  const confirm = (
+    held: Answerable,
+    candidate: Candidate,
+    yes: boolean,
+    isToIt: boolean,
+  ): void => {
+    held.askedAgain = false;
+    if (!yes) askAnew(held, "");
+    else if (isToIt) settle(held, candidate.choice);
+    else {
+      const lostYeses = candidate.lostYeses + 1;
+      if (lostYeses < LOST_YESES_MAX) {
+        readBack(held, { ...candidate, lostYeses }, "");
+      } else leaveUnsaid(held);
+    }
+  };
+
+  /** Reads back what the words were understood to choose, for a yes to it. */
+  const offer = (held: Answerable, choice: CardChoice): void => {
+    const words = choiceWords(choice, held.fieldIndex);
+    held.askedAgain = false;
+    readBack(held, { choice, words, lostYeses: 0 }, "");
+  };
+
+  const sayAgain = (held: Answerable): void => {
+    if (held.candidate === null) read(held, "");
+    else readBack(held, held.candidate, "");
+  };
+
+  /** Asks once more; words that still cannot be placed leave the card on screen. */
+  const askAgain = (held: Answerable): void => {
+    if (held.askedAgain) {
+      tellAfter(held, LEFT_ON_SCREEN_LINE);
+      release(held);
+      return;
+    }
+    held.askedAgain = true;
+    if (held.candidate === null) askAnew(held, ASK_AGAIN_LINE);
+    else readBack(held, held.candidate, ASK_AGAIN_LINE);
+  };
+
+  const choose = (
+    held: Answerable,
+    said: string,
+    outcome: AnsweringOutcome,
+    isToIt: boolean,
+  ): void => {
+    const choice =
+      held.candidate === null
+        ? choiceOf(held.card, held.fieldIndex, said, outcome)
+        : null;
+    if (choice === null) {
+      askAgain(held);
+      return;
+    }
+    if (!isToIt || needsReadBack(held.card, outcome)) {
+      offer(held, choice);
+      return;
+    }
+    held.unread.push(choiceWords(choice, held.fieldIndex));
+    settle(held, choice);
+  };
+
+  // ---- Settling --------------------------------------------------------- //
+  const settle = (held: Answerable, choice: CardChoice): void => {
+    held.candidate = null;
+    held.askedAgain = false;
+    if (choice.kind === "skip") {
+      skip(held);
+      return;
+    }
+    if (choice.kind === "decision") {
+      send(held, null, (state) =>
+        decideCard(state, choice.card, choice.decision),
+      );
+      return;
+    }
+    held.values.push(choice.value);
+    if (held.values.length < choice.card.fields.length) {
+      held.fieldIndex += 1;
+      held.wasRead = false;
+      read(held, "");
+      return;
+    }
+    const line =
+      held.unread.length === 0 ? null : sentLine(held.unread.join(", "));
+    send(held, line, (state) => answerCard(state, choice.card, held.values));
+  };
+
+  const skip = (held: Answerable): void => {
+    const { card } = held;
+    if (card.kind === "question") {
+      send(held, SKIPPED_LINE, (state) => skipCard(state, card));
+      return;
+    }
+    tellAfter(held, LEFT_FOR_LATER_LINE);
+    release(held);
+  };
+
+  const send = (
+    held: Answerable,
+    line: string | null,
+    act: (state: ChatSessionState) => string | null,
+  ): void => {
+    const from = store;
+    if (from === null) return;
+    hush(held);
+    sending = true;
+    const clientActionId = act(from.getState());
+    sending = false;
+    if (clientActionId === null) {
+      tellAfter(held, NOT_SENT_LINE);
+      release(held);
+      return;
+    }
+    held.sent = { clientActionId, store: from, line };
+    // The host's answer can already be in.
+    look();
+  };
+
+  return {
+    attach: (next) => {
+      if (phase === "over" || next === store) return;
+      unsubscribe();
+      store = next;
+      unsubscribe = next.subscribe(look);
+      look();
+    },
+    begin: () => {
+      // Every session has a clock of its own.
+      forgetOutput();
+      if (phase === "live" && active !== null) askOnNewSession(active);
+      if (phase !== "dialling") return;
+      phase = "live";
+      look();
+    },
+    noteInput: (beganAt) => {
+      // Words can arrive long after they are said, so only the time on them
+      // tells that they are after a reading.
+      for (const heard of hearings()) {
+        const isAfter =
+          beganAt !== null && beganAt - INPUT_STAMPED_LATE_MS >= heard.endedAt;
+        if (!isAfter) heard.at = deps.inputHeard();
+      }
+    },
+    noteOutput: (endedAt) => {
+      if (endedAt === null) {
+        outputEndedAt = Infinity;
+        return;
+      }
+      const isTimed = outputEndedAt !== Infinity;
+      outputEndedAt = isTimed ? Math.max(outputEndedAt, endedAt) : endedAt;
+      // Words come once they were said, never before.
+      clockAhead = Math.max(clockAhead, endedAt - Date.now());
+    },
+    hear: (utterance) => {
+      unheard = [...unheard, utterance];
+      pump();
+    },
+    holdsWords: () => unheard.length > 0,
+    resume: pump,
+    close: () => {
+      phase = "over";
+      unsubscribe();
+      if (active !== null) hush(active);
+      active = null;
+      const left = [
+        ...(outlived === null ? [] : [outlived]),
+        ...(routing === null ? [] : [routing]),
+        ...unheard,
+      ];
+      if (routing !== null) deps.onRouting(false);
+      outlived = null;
+      routing = null;
+      unheard = [];
+      return left.map(({ said }) => said);
+    },
+  };
+}
+
+/** Whether they were begun after that was heard. */
+function isTo(utterance: CallUtterance, heard: Heard | null): boolean {
+  return heard !== null && !beganBefore(utterance, heard.at);
+}
+
+/**
+ * Whether any of it was said before an input position. It then counts as said
+ * before it whole: "I don't think you should", and then "go ahead".
+ */
+function beganBefore({ transcript, from }: CallUtterance, at: number): boolean {
+  return transcript.slice(0, Math.max(0, at - from)).trim().length > 0;
+}

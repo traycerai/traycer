@@ -381,6 +381,7 @@
     "@tanstack/react-router@1.170.18": "patches/@tanstack%2Freact-router@1.170.18.patch",
     "@xterm/addon-canvas@0.7.0": "patches/@xterm%2Faddon-canvas@0.7.0.patch",
     "@tiptap/core@3.31.4": "patches/@tiptap%2Fcore@3.31.4.patch",
+    "zod@4.6.7": "patches/zod@4.6.7.patch",
     "@tiptap/markdown@3.31.4": "patches/@tiptap%2Fmarkdown@3.31.4.patch",
     "@xyflow/system@0.0.83": "patches/@xyflow%2Fsystem@0.0.83.patch",
     "@xyflow/react@12.12.0": "patches/@xyflow%2Freact@12.12.0.patch",

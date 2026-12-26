@@ -88,9 +88,12 @@ import {
   type TeamChatAutoArchiveWriteResult,
 } from "../team-chat-auto-archive";
 import {
+  voiceSessionsAnswerViaHttp,
   voiceSessionsAvailabilityViaHttp,
   voiceSessionsEndViaHttp,
   voiceSessionsMintViaHttp,
+  type VoiceAnswerFetchResult,
+  type VoiceAnswerRequest,
   type VoiceAvailabilityFetchResult,
   type VoiceSessionEndFetchResult,
   type VoiceSessionIndicator,
@@ -982,6 +985,20 @@ export class MockRunnerHost implements IRunnerHost {
       this.serverBaseUrl,
       bearerToken,
       null,
+      request,
+    );
+  }
+
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult> {
+    return voiceSessionsAnswerViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      voiceSessionId,
       request,
     );
   }

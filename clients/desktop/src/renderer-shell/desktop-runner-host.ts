@@ -208,6 +208,8 @@ import type {
   SandboxVersionPolicyFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionIndicator,
@@ -363,6 +365,11 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult>;
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult>;
   endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
@@ -1629,6 +1636,14 @@ export class DesktopRunnerHost implements IRunnerHost {
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult> {
     return this.bridge.mintVoiceSession(bearerToken, request);
+  }
+
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult> {
+    return this.bridge.answerVoiceCard(bearerToken, voiceSessionId, request);
   }
 
   endVoiceSession(
