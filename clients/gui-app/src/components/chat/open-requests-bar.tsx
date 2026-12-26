@@ -17,7 +17,10 @@ import {
   useChatAttachmentScope,
 } from "@/components/chat/chat-attachment-scope-context";
 import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
-import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
+import {
+  askedPost,
+  fileEditPathSummary,
+} from "@traycer/protocol/host/agent/gui/approval-text";
 import { ChatDockPhoneLineContext } from "@/components/chat/chat-dock-compact-context";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import {
@@ -26,7 +29,10 @@ import {
   useChatDockListFit,
 } from "@/components/chat/chat-dock-overlay-list";
 import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
-import type { PermissionSubject } from "@/components/chat/segments/request-card-text";
+import {
+  listeningAsk,
+  type PermissionSubject,
+} from "@/components/chat/segments/request-card-text";
 import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
 import { questionReplyText } from "@/components/chat/segments/request-question-values";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
@@ -116,7 +122,13 @@ function requestTitle(
         KIND_NOUN.input.label
       );
     case "permission": {
-      const approval = request.payload.approval;
+      const { approval, change, listening } = request.payload;
+      if (change !== undefined) return change.question;
+      if (listening !== undefined)
+        return (
+          askedPost(approval.card.toolName, approval.card.description)
+            ?.question ?? listeningAsk(listening)
+        );
       if (approval.kind === "fileEdit") {
         return fileEditPathSummary(
           approval.card.operation,
@@ -124,7 +136,9 @@ function requestTitle(
         );
       }
       const { toolName, description, input } = approval.card;
-      const shown = approvalDisplay(toolName, description, input).description;
+      const shown =
+        askedPost(toolName, description)?.question ??
+        approvalDisplay(toolName, description, input).description;
       return shown.length > 0 ? shown : toolName;
     }
     case "secret":
@@ -429,9 +443,11 @@ function ChildRequestCard(props: {
       client: null,
     };
   }, [chat.hostId, chat.id, scope]);
-  const approval = request.payload.approval;
+  const { approval, listening } = request.payload;
   let subject: PermissionSubject;
-  if (approval.kind === "fileEdit") {
+  if (listening !== undefined) {
+    subject = { kind: "listening", listening };
+  } else if (approval.kind === "fileEdit") {
     subject = {
       kind: "fileEdit",
       paths: approval.card.paths,

@@ -110,6 +110,7 @@ vi.mock("@/lib/windows/browser-unload-protection", () => ({
 
 const nativeMocks = vi.hoisted(() => ({
   browserOpen: vi.fn(),
+  canOpenUrl: vi.fn(),
   httpRequests: new Array<HttpOptions>(),
   httpAnswers: new Array<{ readonly status: number; readonly data: unknown }>(),
   storageKeys: vi.fn(),
@@ -341,6 +342,7 @@ function fireNetworkCallbackOnly(status: {
 vi.mock("@capacitor/app-launcher", () => ({
   AppLauncher: {
     openUrl: nativeMocks.browserOpen,
+    canOpenUrl: nativeMocks.canOpenUrl,
   },
 }));
 
@@ -372,7 +374,10 @@ const runnerOptions: MobileRunnerHostOptions = {
   linkCodeScanner: null,
   deviceDescriber: null,
   linkLoginDeepLinks: null,
+  webhookLinks: null,
   connectorReturns: null,
+  connectorAppLinks: null,
+  connectorLinks: null,
   // The native save leg has its own suite (`file-save.test.ts`); `null` is
   // the dev-web answer, and keeps the plugin pair out of these tests.
   fileSave: null,
@@ -564,7 +569,10 @@ function runnerAround(
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
@@ -646,7 +654,10 @@ function runnerWithAuthSheet(
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
@@ -727,7 +738,10 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
@@ -4166,6 +4180,25 @@ describe("MobileRunnerHost", () => {
     expect(receive).toHaveBeenCalledTimes(1);
     expect(nextReceive).toHaveBeenCalledWith(connectorReturnDelivery(0x36));
     nextSubscription.dispose();
+  });
+
+  it("asks the phone about Telegram only when its scheme is asked for", async () => {
+    nativeMocks.canOpenUrl.mockReset();
+    const host = runner(null);
+
+    expect(await host.getRegisteredUrlSchemes(["traycer", "slack"])).toEqual(
+      [],
+    );
+    expect(nativeMocks.canOpenUrl).not.toHaveBeenCalled();
+
+    nativeMocks.canOpenUrl.mockResolvedValueOnce({ value: true });
+    expect(await host.getRegisteredUrlSchemes(["slack", "tg"])).toEqual(["tg"]);
+    expect(nativeMocks.canOpenUrl).toHaveBeenCalledWith({
+      url: "tg://resolve",
+    });
+
+    nativeMocks.canOpenUrl.mockResolvedValueOnce({ value: false });
+    expect(await host.getRegisteredUrlSchemes(["tg"])).toEqual([]);
   });
 
   describe("onAuthCallback", () => {

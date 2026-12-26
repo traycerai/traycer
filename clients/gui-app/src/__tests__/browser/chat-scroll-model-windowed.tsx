@@ -1,3 +1,4 @@
+import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -624,7 +625,7 @@ function botSendBlocks(
 }
 
 function botSendRecords(): Message[] {
-  return Array.from({ length: BOT_SENDS }, (_unused, index) => {
+  const sends = Array.from({ length: BOT_SENDS }, (_unused, index) => {
     const messageId = `bot-send-${String(index)}`;
     const timestamp = botSendAt(index);
     return {
@@ -639,6 +640,22 @@ function botSendRecords(): Message[] {
             ),
       ).flat(),
     };
+  });
+  if (!params.has("foldFirstUnread") || UNSEEN_SENDS === null) return sends;
+  const first = BOT_SENDS - UNSEEN_SENDS;
+  return sends.flatMap((send, index): Message[] => {
+    if (index !== first && index !== first - 1) return [send];
+    const id = `issue-${String(index)}`;
+    return [
+      issueRow(id, botSendAt(index) - 1, "CHECKOUT-1"),
+      {
+        ...send,
+        blocks: send.blocks.map((block) => ({
+          ...block,
+          answersEvent: { messageId: id },
+        })),
+      },
+    ];
   });
 }
 

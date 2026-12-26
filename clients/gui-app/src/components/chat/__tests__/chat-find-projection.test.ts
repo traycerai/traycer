@@ -37,6 +37,7 @@ import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-inp
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import { proposalFindUnitId } from "@/components/chat/segments/proposal-card-text";
 import type {
   ApprovalSegment,
   ChatMessage as ChatMessageModel,
@@ -2905,5 +2906,173 @@ describe("chat find projection: a person's reaction row", () => {
     expect(withReaction[0]).toEqual(without[0]);
     expect(withReaction[2]).toEqual(without[1]);
     expect(withReaction[0]?.units.length).toBeGreaterThan(0);
+  });
+});
+
+describe("chat find projection: repository connector proposal", () => {
+  const BOT_RENDERING = {
+    ...PLAIN_FIND_RENDERING,
+    isBotConversationRow: () => true,
+  };
+
+  function proposalRow(
+    state: "asked" | "added",
+    dismissed: boolean,
+    botConversation: boolean,
+  ): ChatFindRow | undefined {
+    const segment: ToolSegment = {
+      ...sendTool("repo-proposal", ""),
+      agentMessageSend: null,
+      connectorProposal: {
+        catalogueId: "github",
+        reason: "private agent reason",
+        dismissed,
+        repository: { state, owner: "acme", name: "billing" },
+      },
+    };
+    const message: ChatMessageModel = {
+      ...makeMessage(1, "assistant"),
+      segments: [segment],
+    };
+    return buildChatFindRows(
+      [message],
+      TILE_INSTANCE_ID,
+      new Set(),
+      botConversation ? BOT_RENDERING : PLAIN_FIND_RENDERING,
+    )[0];
+  }
+
+  it("indexes the repository card title, hides a dismissed card in plain chat, and keeps it in a bot conversation", () => {
+    const expectedUnit = {
+      unitId: proposalFindUnitId("repo-proposal"),
+      text: "Add billing to acme",
+      owningChain: [
+        deriveInterviewCollapsibleKey(TILE_INSTANCE_ID, "repo-proposal"),
+      ],
+    };
+
+    expect(proposalRow("asked", false, false)?.units).toEqual([expectedUnit]);
+    expect(proposalRow("added", false, false)?.units).toEqual([expectedUnit]);
+    expect(proposalRow("asked", true, false)?.units).toEqual([]);
+    expect(proposalRow("asked", true, true)?.units).toEqual([expectedUnit]);
+    expect(proposalRow("added", false, true)?.units).toEqual([expectedUnit]);
+  });
+});
+
+describe("chat find projection of what came from a place outside", () => {
+  function unitTexts(message: ChatMessageModel): ReadonlyArray<string> {
+    return buildChatFindRows(
+      [message],
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    ).flatMap((row) => row.units.map((unit) => unit.text));
+  }
+
+  it("reads a note's writer and not its words", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(1, "user"),
+        externalMessage: {
+          sender: { displayName: "Priya Shah", provider: "slack" },
+          replyable: true,
+          late: false,
+          note: { kind: "deleted" },
+        },
+      }),
+    ).toEqual(["Priya Shah"]);
+  });
+
+  it("reads a GitHub message's writer and conversation as its line draws them", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(1, "user"),
+        externalMessage: {
+          sender: {
+            displayName: "Priya Shah",
+            provider: "github",
+            detail: "Admin access to acme/web.",
+          },
+          replyable: true,
+          late: false,
+          place: {
+            id: "repo:1001",
+            name: "acme/web",
+            kind: "project",
+            shared: false,
+            thread: "#42",
+            threadTitle: "Retry failed payments",
+            message: "issuecomment-1",
+            asked: true,
+            botsInARow: null,
+            url: null,
+          },
+        },
+      }),
+    ).toContain("Priya Shah · acme/web #42");
+  });
+
+  it("finds the full Jira post on a stamped permission card", () => {
+    const question = "Post on HELP-42?";
+    const text = "x".repeat(1_100) + " last line";
+    expect(
+      unitTexts({
+        ...makeMessage(2, "assistant"),
+        segments: [
+          {
+            id: "approval",
+            kind: "approval",
+            toolName: "mcp__traycer_a2a__traycer_post",
+            description: `${question}\n\n${text}`,
+            inputSummary: null,
+            inputDetail: null,
+            decision: null,
+            request: {
+              ...stampOf("post-request", null, null),
+              change: {
+                provider: "jira",
+                question,
+                subject: "HELP-42",
+                url: null,
+                always: {
+                  action: `public:12345:${"a".repeat(64)}`,
+                  label: "Always post",
+                },
+              },
+            },
+          },
+        ],
+      }),
+    ).toEqual([question, text]);
+  });
+
+  it("reads what a request to hear more asks for", () => {
+    expect(
+      unitTexts({
+        ...makeMessage(2, "assistant"),
+        segments: [
+          {
+            ...sendTool("listen", ""),
+            agentMessageSend: null,
+            request: {
+              ...stampOf("listen-request", null, null),
+              listening: {
+                provider: "slack",
+                place: {
+                  id: "C-alerts",
+                  name: "#sentry-alerts",
+                  kind: "public",
+                },
+                thread: null,
+                threadTitle: null,
+                level: "everything",
+                posts: null,
+                receiver: null,
+              },
+            },
+          },
+        ],
+      }),
+    ).toEqual(["#sentry-alerts: Everything"]);
   });
 });

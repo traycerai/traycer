@@ -1,6 +1,7 @@
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import { githubFailedAttemptTone } from "@traycer/protocol/environment/github-account-view";
 import type { ConnectorTone } from "./connector-list-row";
-import type { ReturnView } from "./connector-return-broker";
+import { canCancelReturn, type ReturnView } from "./connector-return-broker";
 
 export type AttemptPhase =
   | "failed"
@@ -18,13 +19,38 @@ export function attemptPhase(view: ReturnView): AttemptPhase {
   const { kind } = view.state;
   if (kind === "failed") return "failed";
   if (view.doing === "cancelling") return "cancelling";
-  if (kind === "sites" || kind === "choose-github") return "choosing";
+  if (kind === "sites") return "choosing";
   if (kind === "starting" || view.doing === "opening") return "opening";
-  if (view.doing === "connecting") return "connecting";
+  if (view.doing === "connecting" || kind === "github-switch")
+    return "connecting";
   if (kind === "cancel-retry") return "cancel-failed";
   if (kind !== "waiting") return "checking";
   if (view.exhausted) return "codes-spent";
   return view.browserFailed ? "browser-failed" : "waiting";
+}
+
+/**
+ * Whether Cancel works on an attempt now or has to wait. Null where there is
+ * nothing to cancel, or where the attempt has a button that cancels again.
+ */
+export function attemptCancel(view: ReturnView): "ready" | "waits" | null {
+  switch (attemptPhase(view)) {
+    case "failed":
+    case "connecting":
+    case "choosing":
+    case "cancel-failed":
+      return null;
+    case "cancelling":
+      return "waits";
+    case "checking":
+      if (view.state.kind === "rereading") return null;
+      return canCancelReturn(view) ? "ready" : "waits";
+    case "opening":
+    case "codes-spent":
+    case "browser-failed":
+    case "waiting":
+      return "ready";
+  }
 }
 
 /** How an open attempt stands, in one line. `waiting` asks for the browser. */
@@ -51,7 +77,11 @@ export function attemptStatus(
     case "choosing":
       return { tone: "busy", line: waiting };
     case "waiting": {
-      const line = view.second ? COPY.oneMoreApproval(view.workspace) : waiting;
+      // Linear's row waits in the same words for each of its two pages.
+      const line =
+        view.second && view.catalogueId !== "linear"
+          ? COPY.oneMoreApproval(view.approvedPlace ?? view.workspace)
+          : waiting;
       const copied = view.state.kind === "waiting" && view.state.copied;
       return {
         tone: "busy",
@@ -59,4 +89,14 @@ export function attemptStatus(
       };
     }
   }
+}
+
+export function failedAttemptTone(
+  { github, failure }: Pick<ReturnView, "github" | "failure">,
+  waitsForSomeone: boolean,
+): ConnectorTone {
+  if (waitsForSomeone) return "waiting";
+  return github && failure !== null
+    ? githubFailedAttemptTone(failure.code)
+    : "failed";
 }

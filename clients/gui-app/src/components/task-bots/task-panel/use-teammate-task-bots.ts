@@ -117,7 +117,7 @@ function useRecordedChatKeys(taskId: string): ReadonlySet<string> {
   return useMaybeEpicStore(select, NO_KEYS);
 }
 
-function useTaskCloudChats(
+export function useTaskCloudChats(
   epicId: string,
 ): ReadonlyArray<CloudChatSummaryV14> | undefined {
   const client = useEpicSessionHostClient();

@@ -45,6 +45,20 @@ export function navigateToSettingsSection(
   return moveSettingsTo(sectionId, null);
 }
 
+/**
+ * As {@link navigateToSettingsSection}, and runs `onSettled` once Settings is up
+ * on the section or has turned out not to open.
+ */
+export function openSettingsSection(
+  sectionId: SettingsSectionId,
+  onSettled: () => void,
+): boolean {
+  return moveSettingsTo(sectionId, {
+    onShown: onSettled,
+    onRejected: onSettled,
+  });
+}
+
 interface SettingsMoveOutcome {
   /** Settings is up on the section. */
   readonly onShown: () => void;
