@@ -19,7 +19,10 @@ import {
   cloudChatOpensLive,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
-import { replaceCopiesOfListedChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import {
+  besideOtherOwnersTab,
+  replaceCopiesOfListedChat,
+} from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
 import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -67,7 +70,13 @@ export function useOpenCloudTaskChat(
         tabId === null
           ? null
           : replaceCopiesOfListedChat(tabId, ref, chat.identity.ownerUserId);
-      const opened = keptCopy ?? ref;
+      const opened =
+        keptCopy ??
+        besideOtherOwnersTab(tabId, ref, {
+          taskId: epicId,
+          ownerUserId: chat.identity.ownerUserId,
+          readingHostId: sessionHostId,
+        });
       if (openInMobileTile(epicId, opened, mobileTarget)) return;
       if (pane === "bots") openInBotsPane(epicId, opened);
       else openInSidePane(epicId, opened);

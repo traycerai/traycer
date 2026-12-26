@@ -673,7 +673,7 @@ describe("the projected header path", () => {
     expect(activePaneAndInstance(tabId)).toEqual(before);
   });
 
-  it("opens the source in the side pane and activates its instance", () => {
+  it("opens the source as its copy in the side pane, beside another owner's tab of the same thread id", () => {
     warmEpic("task-1", nestedRows("ancestor-a"));
     const session = __getOpenEpicRegistryForTests().peek("task-1");
     if (session === null) throw new Error("missing open task fixture");
@@ -689,18 +689,28 @@ describe("the projected header path", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open Ancestor A" }));
 
-    const after = activePaneAndInstance(tabId);
-    expect(after.instanceId).not.toBe("tile-1");
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    if (canvas === undefined) throw new Error("missing canvas state");
-    const source = Object.values(canvas.tilesByInstanceId).find(
-      (tile) => tile?.id === "ancestor-a",
-    );
-    expect(source?.instanceId).toBe(after.instanceId);
+    const expectOwnCopyInFront = (): string => {
+      const { paneId, instanceId } = activePaneAndInstance(tabId);
+      const tiles =
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+        {};
+      expect(tiles[instanceId ?? ""]).toMatchObject({
+        type: "published-chat",
+        chatId: "ancestor-a",
+        ownerUserId: "user-1",
+      });
+      expect(tiles["foreign-owner-instance"]).toEqual(
+        startingCanvas.canvasByTabId[tabId]?.tilesByInstanceId[
+          "foreign-owner-instance"
+        ],
+      );
+      return paneId;
+    };
+    const paneId = expectOwnCopyInFront();
 
     useEpicCanvasStore.setState(startingCanvas, true);
     openThread("task-1", "ancestor-a", null);
-    expect(activePaneAndInstance(tabId)).toEqual(after);
+    expect(expectOwnCopyInFront()).toBe(paneId);
   });
 
   it("focuses an existing folded-menu destination in its other pane", async () => {

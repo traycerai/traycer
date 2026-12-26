@@ -6,7 +6,13 @@ import {
   TEST_HOST_ID,
   paneLayout,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
-import { openInBotsPane, openInSidePane } from "../open-task-pane";
+import { findPaneById } from "@/stores/epics/canvas/tile-tree";
+import {
+  openInBotsPane,
+  openInSidePane,
+  taskChatOpensPublishedCopy,
+  taskChatTileRef,
+} from "../open-task-pane";
 
 const TASK_ID = "task-1";
 
@@ -80,5 +86,51 @@ describe("opening a teammate's chat whose published copy is still open", () => {
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (canvas === undefined) throw new Error("expected the task's canvas");
     expect(paneLayout(canvas)).toEqual([{ role, tabs: [TEAMMATE_CHAT.id] }]);
+  });
+});
+
+describe("opening a chat with a tab that names no owner and another owner's tab at its address", () => {
+  const THEIRS: EpicNodeRef = {
+    ...THREAD,
+    instanceId: "inst-theirs",
+    ownerUserId: "someone-else",
+  };
+  const MINE = {
+    taskId: TASK_ID,
+    chatId: THREAD.id,
+    name: THREAD.name,
+    ownerHostId: TEST_HOST_ID,
+    ownerUserId: "me",
+    sessionHostId: TEST_HOST_ID,
+  };
+
+  it.each([
+    {
+      opens: "its tab that names no owner, where that is the one found first",
+      openTheirs: openInSidePane,
+      opened: { instanceId: THREAD.instanceId },
+      asCopy: false,
+    },
+    {
+      opens: "its copy, where the other owner's is the one found first",
+      openTheirs: openInBotsPane,
+      opened: { type: "published-chat", ownerUserId: "me" },
+      asCopy: true,
+    },
+  ])("opens $opens", ({ openTheirs, opened, asCopy }) => {
+    const tabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
+    openInSidePane(TASK_ID, THREAD);
+    openTheirs(TASK_ID, THEIRS);
+
+    expect(taskChatOpensPublishedCopy(MINE)).toBe(asCopy);
+    openInSidePane(TASK_ID, taskChatTileRef(MINE));
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined || canvas.activePaneId === null)
+      throw new Error("expected the task's canvas");
+    const front =
+      findPaneById(canvas.root, canvas.activePaneId)?.activeTabId ?? "";
+    expect(canvas.tilesByInstanceId[front]).toMatchObject(opened);
+    expect(canvas.tilesByInstanceId[THEIRS.instanceId]).toEqual(THEIRS);
   });
 });

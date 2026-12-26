@@ -128,25 +128,37 @@ describe("useOpenCloudTaskChat", () => {
     expect(selectedInstanceIds(tabId)).toEqual(["pre-head"]);
   });
 
-  it("shows the bot's copy, not the tab another owner holds at its address", () => {
-    const store = useEpicCanvasStore.getState();
-    const tabId = store.openEpicTab(TASK_ID, "Task");
-    store.openBotsPaneTileInTab(tabId, SAVED_COPY);
-    store.openBotsPaneTileInTab(tabId, {
-      id: "their-bot",
-      instanceId: "other-owner",
-      type: "chat",
-      name: "Another owner's",
-      hostId: "their-host",
-      ownerUserId: "someone-else",
-    });
+  it.each([
+    { when: "its copy is open", copyOpen: true },
+    { when: "no copy is open", copyOpen: false },
+  ])(
+    "shows the bot's copy when $when, not the tab another owner holds at its address",
+    ({ copyOpen }) => {
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab(TASK_ID, "Task");
+      if (copyOpen) store.openBotsPaneTileInTab(tabId, SAVED_COPY);
+      const theirs: EpicCanvasTileRef = {
+        id: "their-bot",
+        instanceId: "other-owner",
+        type: "chat",
+        name: "Another owner's",
+        hostId: "their-host",
+        ownerUserId: "someone-else",
+      };
+      store.openBotsPaneTileInTab(tabId, theirs);
 
-    pressRow(UNPUBLISHED_BOT);
+      pressRow(UNPUBLISHED_BOT);
 
-    expect(tilesOf(tabId)).toMatchObject([
-      { type: "published-chat", ownerUserId: "teammate" },
-      { instanceId: "other-owner", ownerUserId: "someone-else" },
-    ]);
-    expect(selectedInstanceIds(tabId)).toEqual([SAVED_COPY.instanceId]);
-  });
+      const tiles = tilesOf(tabId);
+      expect(tiles).toHaveLength(2);
+      expect(tiles).toContainEqual(theirs);
+      const copy = tiles.find((tile) => tile?.type === "published-chat");
+      expect(copy).toMatchObject({
+        ownerUserId: "teammate",
+        ownerHostId: "their-host",
+        hostId: TEST_HOST_ID,
+      });
+      expect(selectedInstanceIds(tabId)).toEqual([copy?.instanceId]);
+    },
+  );
 });

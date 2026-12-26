@@ -26,12 +26,15 @@ import {
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 afterEach(() => {
   coolAllEpics();
   resetHostOlderThanDataRefusalsForTests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
 const HERE = SESSION_HOST_ID;
@@ -409,6 +412,36 @@ describe("taskRecipients", () => {
           ),
         ),
       ).toEqual(["bot-mine"]);
+    });
+
+    it("leaves out a bot whose address another owner's tab holds, until that tab is closed", () => {
+      const task = openTask([
+        bot("bot-mine", { createdAt: 1 }),
+        bot("bot-shared", { createdAt: 2, userId: "owner-1" }),
+        thread("thread-of-shared", "bot-shared", { userId: "owner-1" }),
+      ]);
+      const canvas = useEpicCanvasStore.getState();
+      const tabId = canvas.openEpicTab(EPIC_ID, "Task");
+      canvas.openBotsPaneTileInTab(tabId, {
+        id: "bot-shared",
+        instanceId: "their-tab",
+        type: "chat",
+        name: "Another owner's",
+        hostId: HERE,
+        ownerUserId: "someone-else",
+      });
+      const listed = (): string[] =>
+        ids(taskRecipients(task.store.getState(), HERE, null));
+
+      expect(listed()).toEqual(["bot-mine"]);
+
+      const pane = collectPanes(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null,
+      ).find((candidate) => candidate.tabInstanceIds.includes("their-tab"));
+      if (pane === undefined) throw new Error("the other owner's tab is shut");
+      canvas.closeCanvasTab(tabId, pane.id, "their-tab");
+
+      expect(listed()).toEqual(["bot-mine", "bot-shared", "thread-of-shared"]);
     });
 
     it("leaves out a bot its computer could not check, and its threads", () => {

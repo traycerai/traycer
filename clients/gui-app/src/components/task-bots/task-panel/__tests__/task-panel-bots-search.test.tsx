@@ -27,7 +27,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -47,6 +47,7 @@ import {
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { chatRow } from "../../chat-rows";
@@ -131,6 +132,198 @@ function teammateRow(
     ...extra,
   };
 }
+
+const SHARED_ID = "task-search-shared";
+
+type SharedKind = "bot" | "thread";
+
+/** Adds the person's own bot or thread, on the other computer, to the task. */
+function recordSharedChat(kind: SharedKind): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  const { chats } = handle.store.getState();
+  act(() =>
+    handle.store.setState({
+      chats: {
+        byId: {
+          ...chats.byId,
+          [SHARED_ID]: chatProjection(SHARED_ID, {
+            title: "Shared helper",
+            userId: OWNER_ID,
+            hostId: OTHER_HOST_ID,
+            chatKind: kind,
+            ...(kind === "thread" ? { threadOf: BOT_ID } : {}),
+          }),
+        },
+        allIds: [...chats.allIds, SHARED_ID],
+      },
+    }),
+  );
+}
+
+/** Opens `tile` as its kind's pane holds it. */
+function openInPaneOf(kind: SharedKind, tile: EpicCanvasTileRef): void {
+  const store = useEpicCanvasStore.getState();
+  if (kind === "bot") {
+    store.openBotsPaneTileInTab(tabId, tile);
+  } else {
+    store.openSidePaneTileInTab(tabId, tile);
+  }
+}
+
+/** A live tab of the shared chat's address, naming `ownerUserId`. */
+function sharedAddressTab(ownerUserId: string | undefined): EpicCanvasTileRef {
+  return {
+    id: SHARED_ID,
+    instanceId: "address-tab",
+    type: "chat",
+    name: "Address holder",
+    hostId: OTHER_HOST_ID,
+    ...(ownerUserId === undefined ? {} : { ownerUserId }),
+  };
+}
+
+const FRONT_TAB: EpicCanvasTileRef = {
+  id: BOT_ID,
+  instanceId: "front-tab",
+  type: "chat",
+  name: "Needle helper",
+  hostId: HOST_ID,
+};
+
+function paneOf(kind: SharedKind) {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const pane = findPaneByRole(
+    canvas?.root ?? null,
+    kind === "bot" ? "bots" : "threads",
+  );
+  if (pane === null) throw new Error(`no pane for a ${kind}`);
+  return pane;
+}
+
+function canvasTiles(): ReadonlyArray<EpicCanvasTileRef> {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  return Object.values(canvas?.tilesByInstanceId ?? {}).flatMap((tile) =>
+    tile === undefined ? [] : [tile],
+  );
+}
+
+function frontTileOf(kind: SharedKind): EpicCanvasTileRef | undefined {
+  const { activeTabId } = paneOf(kind);
+  return canvasTiles().find((tile) => tile.instanceId === activeTabId);
+}
+
+async function pressSharedRow(user: UserEvent): Promise<void> {
+  await user.click(
+    await screen.findByRole("button", { name: /Shared helper$/ }),
+  );
+}
+
+describe("a search result whose chat another owner's tab holds the address of", () => {
+  it.each([
+    { kind: "bot", press: "row" },
+    { kind: "bot", press: "message hit" },
+    { kind: "thread", press: "row" },
+    { kind: "thread", press: "message hit" },
+  ] as const)(
+    "opens the person's own $kind as its published copy from its $press, and leaves the other tab as it is",
+    async ({ kind, press }) => {
+      const user = userEvent.setup();
+      recordSharedChat(kind);
+      const theirs = sharedAddressTab("someone-else");
+      openInPaneOf(kind, theirs);
+      openInPaneOf(kind, FRONT_TAB);
+      const paneId = paneOf(kind).id;
+      // The app hands the panel the same computer its open task's store names,
+      // and a thread's opener reads it from the store.
+      const sessionHostId =
+        __getOpenEpicRegistryForTests().peek(EPIC_ID)?.hostId ?? "";
+      panel.sessionHostId = sessionHostId;
+      recordNegotiatedHostManifest(sessionHostId, {
+        "chat.search": { major: 1, minor: 0 },
+      });
+      render(<SearchPanel />);
+
+      if (press === "message hit") {
+        setMessageMatches([
+          messageMatch(SHARED_ID, "user", "the matching passage"),
+        ]);
+        await user.type(searchInput(), "passage");
+        await user.click(
+          await screen.findByTestId("task-panel-bots-search-message"),
+        );
+      } else {
+        await user.type(searchInput(), "Shared");
+        await pressSharedRow(user);
+      }
+
+      expect(frontTileOf(kind)).toMatchObject({
+        type: "published-chat",
+        chatId: SHARED_ID,
+        ownerUserId: OWNER_ID,
+        ownerHostId: OTHER_HOST_ID,
+        hostId: sessionHostId,
+      });
+      expect(paneOf(kind).id).toBe(paneId);
+      expect(paneOf(kind).tabInstanceIds).toContain(theirs.instanceId);
+      expect(
+        canvasTiles().find((tile) => tile.instanceId === theirs.instanceId),
+      ).toEqual(theirs);
+      const jumps = useChatTranscriptJumpStore.getState().requestsByChatId;
+      expect(
+        jumps[chatTranscriptJumpKey(sessionHostId, SHARED_ID)]?.target,
+      ).toEqual(
+        press === "message hit"
+          ? { kind: "message", messageId: `${SHARED_ID}-message` }
+          : undefined,
+      );
+      expect(
+        jumps[chatTranscriptJumpKey(OTHER_HOST_ID, SHARED_ID)],
+      ).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { named: "no owner", ownerUserId: undefined },
+    { named: "the person", ownerUserId: OWNER_ID },
+  ])(
+    "focuses the live tab that names $named, with no other owner's tab open",
+    async ({ ownerUserId }) => {
+      const user = userEvent.setup();
+      recordSharedChat("bot");
+      openInPaneOf("bot", sharedAddressTab(ownerUserId));
+      openInPaneOf("bot", FRONT_TAB);
+      render(<SearchPanel />);
+      await user.type(searchInput(), "Shared");
+
+      await pressSharedRow(user);
+
+      expect(frontTileOf("bot")).toMatchObject({
+        type: "chat",
+        instanceId: "address-tab",
+      });
+      expect(canvasTiles()).toHaveLength(2);
+    },
+  );
+
+  it("focuses the open copy on a second press, and opens no third tab", async () => {
+    const user = userEvent.setup();
+    recordSharedChat("bot");
+    openInPaneOf("bot", sharedAddressTab("someone-else"));
+    render(<SearchPanel />);
+    await user.type(searchInput(), "Shared");
+    await pressSharedRow(user);
+    const copy = frontTileOf("bot");
+    expect(copy).toMatchObject({ type: "published-chat" });
+    act(() => openInPaneOf("bot", FRONT_TAB));
+    expect(frontTileOf("bot")?.instanceId).toBe(FRONT_TAB.instanceId);
+
+    await pressSharedRow(user);
+
+    expect(frontTileOf("bot")?.instanceId).toBe(copy?.instanceId);
+    expect(canvasTiles()).toHaveLength(3);
+  });
+});
 
 describe("TaskPanelBotsTab task search", () => {
   it("clears and handles Escape only when the field is nonblank", async () => {

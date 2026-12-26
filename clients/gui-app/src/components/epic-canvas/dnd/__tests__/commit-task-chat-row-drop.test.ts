@@ -485,6 +485,39 @@ describe("committing a task chat row onto the canvas", () => {
     );
   });
 
+  it("places the chat's copy where its row is dropped, and leaves another owner's tab of the same address", () => {
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+    canvasStore.openTileInTab(tabId, tile("anchor"));
+    const theirs: EpicCanvasTileRef = {
+      id: CHAT_ID,
+      instanceId: "their-tab",
+      type: "chat",
+      name: "Other owner's Build runner",
+      hostId: HOST_ID,
+      ownerUserId: "other-owner",
+    };
+    canvasStore.openTileInTab(tabId, theirs);
+    const original = paneAt(tabId, 0);
+
+    expect(placeChat(tabId, original.id, 2, "right")).toBe(true);
+
+    expect(paneAt(tabId, 0).id).toBe(original.id);
+    expect(paneAt(tabId, 0).tabInstanceIds).toEqual(original.tabInstanceIds);
+    expect(tileForInstance(tabId, theirs.instanceId)).toEqual(theirs);
+    expect(
+      paneAt(tabId, 1).tabInstanceIds.map((id) => tileForInstance(tabId, id)),
+    ).toMatchObject([
+      {
+        type: "published-chat",
+        chatId: CHAT_ID,
+        ownerUserId: OWNER_ID,
+        ownerHostId: HOST_ID,
+        hostId: openTaskSession().hostId,
+      },
+    ]);
+  });
+
   it.each(INELIGIBLE_CHAT_CHANGES)(
     "leaves the canvas unchanged when the chat becomes %s during the gesture",
     (_description, change) => {
