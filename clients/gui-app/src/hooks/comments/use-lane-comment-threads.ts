@@ -95,12 +95,6 @@ export function useEpicLaneCommentThreads(
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
-/** Whether this artifact has a thread nobody has resolved, as the lane knows. */
-export function useHasOpenCommentThread(artifactId: string | null): boolean {
-  const threads = useEpicLaneCommentThreads(artifactId ?? "");
-  return threads?.some((thread) => !thread.resolved) ?? false;
-}
-
 const dropTrackerByHandle = new WeakMap<
   OpenEpicStoreHandle,
   { droppedAt: number | null }

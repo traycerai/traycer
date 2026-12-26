@@ -125,21 +125,17 @@ export function PersonalArtifactShareControls(props: {
         )}
       </section>
       {/* Nobody can comment on a file such as a spreadsheet, whatever is set. */}
-      {target?.commentable === false ? null : (
+      {target?.takesReaderComments === true ? (
         <ShareSwitch
           label="Comments"
-          hint={
-            target?.kind === "file"
-              ? "Anyone signed in who opens the link can comment."
-              : "Anyone signed in who opens the link can comment. Their comments reach this task's agents."
-          }
+          hint="Anyone signed in who opens the link can comment. Their comments reach this task's agents."
           checked={share.commentingEnabled}
           locked={locked}
           pending={typeof pending?.commentingEnabled === "boolean"}
           pendingTestId="artifact-share-comments-pending"
           onChange={(commentingEnabled) => void onChange({ commentingEnabled })}
         />
-      )}
+      ) : null}
     </>
   );
 }

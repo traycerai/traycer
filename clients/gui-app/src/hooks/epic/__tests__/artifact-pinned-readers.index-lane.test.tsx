@@ -197,13 +197,13 @@ function TargetProbe(props: { id: string; nodeType: string }): ReactElement {
     <p role="status">
       {target === null
         ? "none"
-        : `${target.kind}:${target.title}:${String(target.commentable)}`}
+        : `${target.kind}:${target.title}:${String(target.commentable)}:${String(target.takesReaderComments)}`}
     </p>
   );
 }
 
 describe("the comments target read through the index lane", () => {
-  it.each(["slides/deck.pptx", "slides/deck.pdf"])(
+  it.each(["slides/deck.pptx", "slides/deck.pdf", "slides/DECK.PDF"])(
     "makes %s commentable by its name",
     async (relativePath) => {
       indexLaneWith([
@@ -215,11 +215,11 @@ describe("the comments target read through the index lane", () => {
         </InIndexLaneTask>,
       );
 
-      await waitFor(() => expect(shownTitle()).toBe("file:deck:true"));
+      await waitFor(() => expect(shownTitle()).toBe("file:deck:true:true"));
     },
   );
 
-  it("keeps a presentation commentable by its object's media type after its content answer is gone", async () => {
+  it("keeps a presentation commentable by its object's media type after its content answer is gone, and closed to readers", async () => {
     const deck = (content: FakeIndexEntry["content"]): FakeIndexEntry => ({
       ...entryOf("bin", {
         kind: "file",
@@ -245,7 +245,7 @@ describe("the comments target read through the index lane", () => {
         <TargetProbe id="bin" nodeType="file" />
       </InIndexLaneTask>,
     );
-    await waitFor(() => expect(shownTitle()).toBe("file:bin:false"));
+    await waitFor(() => expect(shownTitle()).toBe("file:bin:false:false"));
     const session =
       getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
     if (session === null) throw new Error("no index session");
@@ -254,7 +254,7 @@ describe("the comments target read through the index lane", () => {
     onTheLane(() => {
       session.acquirePin("bin", "content");
     });
-    await waitFor(() => expect(shownTitle()).toBe("file:bin:true"));
+    await waitFor(() => expect(shownTitle()).toBe("file:bin:true:false"));
 
     onTheLane(() => lane.upsert([deck(null)]));
 
@@ -266,7 +266,7 @@ describe("the comments target read through the index lane", () => {
           .map((pin) => pin.grade),
       ).toEqual(["row", "content"]),
     );
-    expect(shownTitle()).toBe("file:bin:true");
+    expect(shownTitle()).toBe("file:bin:true:false");
   });
 
   it("never pins a node that is not an artifact", async () => {

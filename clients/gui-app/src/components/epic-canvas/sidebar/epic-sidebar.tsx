@@ -185,7 +185,7 @@ import {
   describeTreeDeleteDisclosure,
   selectionDescendantCounts,
 } from "@/lib/epic-tree-cascade";
-import { useHasOpenCommentThread } from "@/hooks/comments/use-lane-comment-threads";
+import { useHasOpenCommentThread } from "@/hooks/comments/use-frame-comment-threads";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
@@ -814,13 +814,15 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
   const rail = useLayoutRail();
   const commentsPanelRevealed = useCommentsPanelRevealed(tabId);
   const activeArtifactRef = useActiveEpicArtifactRef(tabId);
-  const hasActiveCommentableArtifact =
-    useArtifactCommentTarget(
-      activeArtifactRef?.id ?? null,
-      activeArtifactRef?.type ?? null,
-    )?.commentable === true;
-  const hasOpenCommentThread = useHasOpenCommentThread(
+  const commentTarget = useArtifactCommentTarget(
     activeArtifactRef?.id ?? null,
+    activeArtifactRef?.type ?? null,
+  );
+  const hasActiveCommentableArtifact = commentTarget?.commentable === true;
+  const hasOpenCommentThread = useHasOpenCommentThread(
+    epicId,
+    activeArtifactRef?.id ?? null,
+    commentTarget,
   );
   // The PR panel records presence under the canvas host.
   const canvasHostId = useCanvasHostId();

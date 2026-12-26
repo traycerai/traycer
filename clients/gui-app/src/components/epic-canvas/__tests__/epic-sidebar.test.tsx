@@ -2,7 +2,7 @@ import {
   act,
   cleanup,
   fireEvent,
-  render,
+  render as renderBare,
   type RenderResult,
   screen,
 } from "@testing-library/react";
@@ -67,6 +67,14 @@ import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selecti
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { commentThreadWireSchema } from "@traycer/protocol/host/epic/unary-schemas";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   AttentionContext,
   orderAttention,
@@ -76,7 +84,10 @@ import {
   epicCommentThreadRecordSchema,
   type EpicCommentThreadRecord,
 } from "@traycer/protocol/host/epic/state-subscribe";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+} from "@/lib/registries/epic-session-registry";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import {
@@ -230,7 +241,8 @@ vi.mock("@/components/comments", async (importOriginal) => ({
   CommentSidebarPanel: () => <div data-testid="epic-test-comments-body" />,
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicArtifact: () => testState.activeArtifact,
   useChatById: () => null,
   useEpicChatRecords: () => [],
@@ -319,6 +331,17 @@ const testQueryClient = new QueryClient({
   },
 });
 const HOST_ID = "epic-sidebar-host";
+
+/** The rail reads comment threads over a query, so each case needs a client. */
+function render(ui: ReactNode): RenderResult {
+  return renderBare(ui, {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={testQueryClient}>
+        {children}
+      </QueryClientProvider>
+    ),
+  });
+}
 
 /**
  * The layout the rail cases are written against: every panel listed, with
@@ -2757,4 +2780,172 @@ describe("Comments for an artifact with an open thread, never opened here", () =
       expect(screen.getByTestId("epic-rail-comments")).not.toBeNull();
     },
   );
+});
+
+describe("Comments icon where the task's computer only answers reads", () => {
+  let handle: OpenedStoreForTest | null = null;
+  /** What `epic.listCommentThreads` answers, and how often it was asked. */
+  const reads = { resolved: false, count: 0 };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useLayoutEditorStore.getState().endSession();
+    resetLeftPanelStore();
+    resetTestState();
+    reads.resolved = false;
+    reads.count = 0;
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+  });
+
+  afterEach(() => {
+    cleanup();
+    handle?.store.getState().dispose();
+    handle = null;
+    testQueryClient.clear();
+    useAuthStore.getState().setSignedOut();
+    resetLeftPanelStore();
+    resetTestState();
+    vi.useRealTimers();
+  });
+
+  async function advance(ms: number): Promise<void> {
+    await act(() => vi.advanceTimersByTimeAsync(ms));
+  }
+
+  /** Past the next read, and the zero-delay timer that tells its observers. */
+  async function nextPoll(): Promise<void> {
+    await advance(15_000);
+    await advance(1);
+  }
+
+  function commentsClient() {
+    const spine = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: createHostQueryInvalidator(testQueryClient),
+      findHostById: (hostId) =>
+        hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+      messenger: new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "req-comment-threads",
+        handlers: {
+          "epic.listCommentThreads": () => {
+            reads.count += 1;
+            return {
+              threads: [
+                commentThreadWireSchema.parse({
+                  threadId: "thread-1",
+                  resolved: reads.resolved,
+                  createdAt: 1,
+                  comments: [],
+                  data: { createdByUserId: "user-1", quotedText: "quoted" },
+                }),
+              ],
+            };
+          },
+        },
+      }),
+    });
+    spine.setRequestContext(
+      createRequestContextFixture({ origin: "renderer", bearerToken: "tok" }),
+    );
+    return spine.createRequester(mockLocalHostEntry);
+  }
+
+  /** Opens `artifact`; the lanes push `pushed` and no other comment record. */
+  async function openRail(
+    artifact: TestState["activeArtifact"],
+    pushed: readonly EpicCommentThreadRecord[],
+  ): Promise<OpenedStoreForTest> {
+    testState.activeArtifactId = artifact === null ? null : "artifact-1";
+    testState.activeArtifact = artifact;
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const opened = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: "user-1",
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    handle = opened;
+    lanes.serve(laneTask({ commentThreads: pushed }));
+    render(
+      <EpicSessionContext.Provider value={opened}>
+        <EpicSessionHostClientContext.Provider value={commentsClient()}>
+          <EpicLeftPanelRail
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            orientation="vertical"
+          />
+        </EpicSessionHostClientContext.Provider>
+      </EpicSessionContext.Provider>,
+    );
+    await advance(0);
+    return opened;
+  }
+
+  const spec = { kind: "spec", title: "Design doc" } as const;
+  const file = (name: string, mediaType: string) =>
+    ({
+      kind: "file",
+      title: name,
+      relativePath: name,
+      object: { mediaType },
+    }) as const;
+  const icon = () => screen.queryByTestId("epic-rail-comments");
+
+  it.each([
+    { what: "a Markdown artifact", artifact: spec },
+    { what: "a PDF", artifact: file("report.pdf", "application/pdf") },
+  ])(
+    "shows for an open thread on $what and goes once it is resolved",
+    async ({ artifact }) => {
+      await openRail(artifact, []);
+      expect(icon()).not.toBeNull();
+
+      reads.resolved = true;
+      await nextPoll();
+
+      expect(icon()).toBeNull();
+    },
+  );
+
+  it("takes an answer asked for after a disconnect over the records it kept", async () => {
+    reads.resolved = true;
+    const opened = await openRail(spec, [commentThread(false, 1)]);
+    // Connected, the pushed record stands against the read's answer.
+    expect(reads.count).toBe(1);
+    expect(icon()).not.toBeNull();
+
+    await advance(1);
+    act(() => {
+      opened.store.setState({ recordsTransportStatus: "reconnecting" });
+    });
+    expect(icon()).not.toBeNull();
+    await nextPoll();
+
+    expect(reads.count).toBe(2);
+    expect(icon()).toBeNull();
+  });
+
+  it.each([
+    {
+      what: "a file that takes no comments",
+      artifact: file("totals.xlsx", "application/vnd.ms-excel"),
+    },
+    { what: "no open artifact", artifact: null },
+  ])("asks for no threads with $what", async ({ artifact }) => {
+    await openRail(artifact, []);
+    await advance(30_000);
+
+    expect(reads.count).toBe(0);
+    expect(icon()).toBeNull();
+  });
 });

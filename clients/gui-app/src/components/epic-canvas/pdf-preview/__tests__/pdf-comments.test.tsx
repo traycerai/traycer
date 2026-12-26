@@ -242,7 +242,8 @@ it.each([
     openComments();
 
     expect(
-      useLeftPanelStore.getState().commentsActiveByTabId[scope.viewTabId],
+      useLeftPanelStore.getState().commentsActiveByTabId[scope.viewTabId] ??
+        false,
     ).toBe(shown);
   },
 );

@@ -603,7 +603,7 @@ describe("<PptxPreview />", () => {
       expect(
         useLeftPanelStore.getState().commentsActiveByTabId[
           comments.scope.viewTabId
-        ],
+        ] ?? false,
       ).toBe(opens);
     },
   );

@@ -23,6 +23,7 @@ import type {
 import { ArtifactShareDialog } from "@/components/epic-canvas/artifact-share/artifact-share-dialog";
 import {
   addSeededArtifacts,
+  addSeededFileOfType,
   openSeededArtifactStore,
   seededFile,
   seededSpec,
@@ -245,6 +246,7 @@ const commentsSwitch = (): HTMLElement =>
 
 describe("a personal task's Comments switch", () => {
   it("shows the stored setting, and turning it off and on sends only that", async () => {
+    addSeededArtifacts(handle, [seededSpec(ARTIFACT_ID, 1, null)]);
     const host = openServedDialog({ commentingEnabled: true });
     await publicLink();
     expect(commentsSwitch().getAttribute("aria-checked")).toBe("true");
@@ -268,6 +270,7 @@ describe("a personal task's Comments switch", () => {
   });
 
   it("is locked while the change is pending, and stays off when it fails", async () => {
+    addSeededArtifacts(handle, [seededSpec(ARTIFACT_ID, 1, null)]);
     const host = openServedDialog({});
     await publicLink();
     host.server.hold("update");
@@ -292,44 +295,13 @@ describe("a personal task's Comments switch", () => {
   });
 
   it.each([
-    {
-      what: "a PDF",
-      artifact: seededFile(ARTIFACT_ID, "report.pdf", 1, null),
-      hint: "Anyone signed in who opens the link can comment.",
-    },
-    {
-      what: "a Markdown artifact",
-      artifact: seededSpec(ARTIFACT_ID, 1, null),
-      hint: "Anyone signed in who opens the link can comment. Their comments reach this task's agents.",
-    },
-  ])("says who a comment on $what reaches", async ({ artifact, hint }) => {
-    addSeededArtifacts(handle, [artifact]);
-    openServedDialog({});
-
-    await publicLink();
-
-    const describedBy = commentsSwitch().getAttribute("aria-describedby");
-    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(hint);
-  });
-
-  it.each([
-    {
-      what: "a Markdown artifact",
-      artifact: seededSpec(ARTIFACT_ID, 1, null),
-      offered: true,
-    },
-    {
-      what: "a PDF",
-      artifact: seededFile(ARTIFACT_ID, "report.pdf", 1, null),
-      offered: true,
-    },
-    {
-      what: "a spreadsheet",
-      artifact: seededFile(ARTIFACT_ID, "figures.xlsx", 1, null),
-      offered: false,
-    },
-  ])("is offered for $what: $offered", async ({ artifact, offered }) => {
-    addSeededArtifacts(handle, [artifact]);
+    { name: "report.pdf", offered: true },
+    { name: "REPORT.PDF", offered: true },
+    { name: "slides.pptx", offered: true },
+    { name: "Slides.PPTX", offered: true },
+    { name: "figures.xlsx", offered: false },
+  ])("is offered for the file $name: $offered", async ({ name, offered }) => {
+    addSeededArtifacts(handle, [seededFile(ARTIFACT_ID, name, 1, null)]);
     openServedDialog({});
 
     await publicLink();
@@ -338,6 +310,54 @@ describe("a personal task's Comments switch", () => {
       offered,
     );
   });
+
+  it.each([
+    {
+      what: "a Markdown artifact",
+      artifact: seededSpec(ARTIFACT_ID, 1, null),
+    },
+    {
+      what: "a PDF",
+      artifact: seededFile(ARTIFACT_ID, "report.pdf", 1, null),
+    },
+  ])("says who a comment on $what reaches", async ({ artifact }) => {
+    addSeededArtifacts(handle, [artifact]);
+    openServedDialog({});
+
+    await publicLink();
+
+    const describedBy = commentsSwitch().getAttribute("aria-describedby");
+    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
+      "Anyone signed in who opens the link can comment. Their comments reach this task's agents.",
+    );
+  });
+
+  it("is not offered while the artifact is unknown", async () => {
+    openServedDialog({});
+
+    await publicLink();
+
+    expect(screen.queryByRole("switch", { name: "Comments" })).toBeNull();
+  });
+
+  it.each([
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ])(
+    "is not offered for a file known as %s by its media type alone",
+    async (mediaType) => {
+      addSeededFileOfType(
+        handle,
+        seededFile(ARTIFACT_ID, "upload.bin", 1, null),
+        mediaType,
+      );
+      openServedDialog({});
+
+      await publicLink();
+
+      expect(screen.queryByRole("switch", { name: "Comments" })).toBeNull();
+    },
+  );
 });
 
 describe("invitations by email", () => {

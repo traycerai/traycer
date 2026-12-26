@@ -5,6 +5,8 @@ import {
   supportsArtifactComments,
 } from "@/lib/comments/artifact-comment-kind";
 import { useEpicArtifact } from "@/lib/epic-selectors";
+import { artifactFileName } from "@/lib/artifacts/artifact-object-paths";
+import { artifactFileViewerFromName } from "@/lib/files/artifact-file-viewer";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   artifactPinView,
@@ -12,6 +14,7 @@ import {
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
   drawableIndexArtifact,
+  indexArtifactFileName,
   pinnedFileViewer,
 } from "@/stores/epics/artifact-index/pinned-artifact";
 
@@ -21,6 +24,20 @@ export interface ArtifactCommentTarget {
   readonly title: string;
   /** Markdown, a page, a canvas, or a file that opens as a presentation or a PDF. */
   readonly commentable: boolean;
+  /**
+   * Whether readers of its shared page can comment on it. The server goes by a
+   * file's name alone, so one known only by its media type takes none.
+   */
+  readonly takesReaderComments: boolean;
+}
+
+function takesReaderComments(
+  kind: EpicArtifactKind,
+  fileName: string,
+): boolean {
+  if (kind !== "file") return isCommentArtifactKind(kind);
+  const viewer = artifactFileViewerFromName(fileName);
+  return viewer === "pptx" || viewer === "pdf";
 }
 
 /**
@@ -46,6 +63,10 @@ export function useArtifactCommentTarget(
       kind: projected.kind,
       title: projected.title,
       commentable: supportsArtifactComments(projected),
+      takesReaderComments: takesReaderComments(
+        projected.kind,
+        artifactFileName(projected),
+      ),
     };
   }
   const pinned = drawableIndexArtifact(artifactPinView(pin, "row"));
@@ -58,5 +79,9 @@ export function useArtifactCommentTarget(
       pinned.kind === "file"
         ? viewer === "pptx" || viewer === "pdf"
         : isCommentArtifactKind(pinned.kind),
+    takesReaderComments: takesReaderComments(
+      pinned.kind,
+      indexArtifactFileName(pinned),
+    ),
   };
 }
