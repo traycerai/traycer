@@ -1,5 +1,6 @@
+import { withRouter } from "@/__tests__/connector-router";
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -254,6 +255,9 @@ async function mountAtlassian(options: {
       }),
     }),
   });
+  harness.queryClient.setQueryDefaults(["bot-connector-settings"], {
+    retryDelay: 0,
+  });
   const client = new JiraClient(options.world);
   const source: ConfigurationSource = poolSource(options.role);
   render(
@@ -262,7 +266,7 @@ async function mountAtlassian(options: {
         <EnvironmentMcpServersPage />
       </ConfigurationSourceContext.Provider>
     </BotConnectorSettingsClientContext>,
-    { wrapper: harness.Wrapper },
+    { wrapper: withRouter(harness) },
   );
   await waitFor(() => expect(() => connectorNamed(ROW)).not.toThrow());
   await settled(harness);
@@ -336,7 +340,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       world,
       role: "editor",
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     expect(isTile(connectorNamed(ROW))).toBe(true);
     pressTile();
 
@@ -377,7 +381,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       world,
       role: "editor",
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     pressTile();
 
     const picker = await screen.findByRole("dialog", { name: PICKER });
@@ -428,7 +432,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       world,
       role: "editor",
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     pressTile();
     await user.click(
       await screen.findByRole("button", { name: "Add Reviewer to Jira" }),
@@ -465,7 +469,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       world: new JiraAppWorld(),
       role: "editor",
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     pressTile();
 
     await user.click(
@@ -485,7 +489,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       world: new JiraAppWorld(),
       role: "editor",
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     expect(standingOf(connectorNamed(ROW))).toContain("Connected");
 
     await user.click(screen.getByRole("button", { name: "Add a bot" }));
@@ -582,7 +586,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       clock.mockRestore();
       queryClient.clear();
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
 
     pressTile();
     await screen.findByRole("button", { name: "Add Reviewer to Jira" });
@@ -618,7 +622,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       world,
       role: "editor",
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     pressTile();
 
     await user.click(
@@ -674,7 +678,7 @@ describe("Atlassian with bots in Jira", () => {
       world: worldWithBots([SITE, SITE]),
       role: "editor",
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
 
     await user.click(await screen.findByRole("button", { name: "2 bots" }));
 
@@ -710,7 +714,7 @@ describe("Atlassian with bots in Jira", () => {
 
     await act(() => page.harness.queryClient.invalidateQueries());
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       await screen.findByRole("button", { name: "3 bots" }),
     );
     expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(3);
@@ -729,7 +733,9 @@ describe("Atlassian with bots in Jira", () => {
       role: "editor",
     });
 
-    await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
+    await setupConnectorUser().click(
+      await screen.findByRole("button", { name: "1 bot" }),
+    );
 
     expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(1);
   });
@@ -902,7 +908,7 @@ describe("Atlassian with bots in Jira", () => {
       });
       page.client.jiraUsage = usage;
       await act(() => page.harness.queryClient.invalidateQueries());
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       page.harness.cloudResponses.set(disconnectRoute("atlassian"), () => ({
         status: 200,
         text: JSON.stringify({ status: "disconnected" }),
@@ -946,7 +952,7 @@ describe("Atlassian with bots in Jira", () => {
       world: worldWithBots([SITE, SITE]),
       role: "editor",
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const gate = Promise.withResolvers<void>();
     let reached = false;
     page.harness.cloudResponses.set(disconnectRoute("atlassian"), async () => {

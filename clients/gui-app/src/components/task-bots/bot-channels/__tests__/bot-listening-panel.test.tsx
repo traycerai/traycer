@@ -1,3 +1,4 @@
+import { setupConnectorUser } from "@/__tests__/connector-user";
 /**
  * "Listening in Slack" in a bot's Channels: what opens it, what its rows say,
  * the levels it saves, and the list of every channel and thread behind it.
@@ -10,7 +11,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
@@ -230,7 +231,7 @@ function onPhone(): void {
 
 describe("the Slack row", () => {
   it("opens and closes what the bot hears", async () => {
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(slackServer([ENG]), EDITABLE);
     await openPanel(user);
 
@@ -287,7 +288,7 @@ describe("what a row says", () => {
         threadOf: BOT.botChatId,
       }),
     ]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mountInTask(slackServer([ENG, OPS, QA, DEPLOY]), EDITABLE, task);
     const panel = await loadedPanel(user);
 
@@ -310,7 +311,7 @@ describe("what a row says", () => {
       group: "Engineering",
       level: "everything",
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(slackServer([alerts]), EDITABLE);
     const panel = await loadedPanel(user);
 
@@ -352,7 +353,7 @@ describe("what a row says", () => {
         slackApp: CONNECTED,
         places: placesPage({ places: rows, counts: { places, threads } }),
       });
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       mount(server, EDITABLE);
       const panel = await loadedPanel(user);
 
@@ -378,7 +379,7 @@ describe("what a row says", () => {
       chatProjection(BOT.botChatId, { title: "Triage Bot", chatKind: "bot" }),
     ]);
     openBotSettings(BOT.taskId, BOT.botChatId, null, null);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mountInTask(slackServer([OPS]), EDITABLE, task);
     const panel = await loadedPanel(user);
 
@@ -400,7 +401,7 @@ describe("what a row says", () => {
         chatProjection(BOT.botChatId, { title: "Triage Bot", chatKind: "bot" }),
       ]);
       openBotSettings(BOT.taskId, BOT.botChatId, null, null);
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       mountInTask(slackServer([QA]), EDITABLE, task);
       const panel = await loadedPanel(user);
 
@@ -419,7 +420,7 @@ describe("what a row says", () => {
     const task = warmTask(BOT.taskId, [
       chatProjection(BOT.botChatId, { title: "Triage Bot", chatKind: "bot" }),
     ]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mountInTask(slackServer([QA]), EDITABLE, task);
     const panel = await loadedPanel(user);
 
@@ -439,7 +440,7 @@ describe("picking a level", () => {
       const server = slackServer([row]);
       const gate = deferred();
       server.state.placeUpdateGate = gate.promise;
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       mount(server, EDITABLE);
       await loadedPanel(user);
       const reads = opsOf(server, "places.list").length;
@@ -482,7 +483,7 @@ describe("picking a level", () => {
 
   it("saves nothing for a letter typed on the closed list", async () => {
     const server = slackServer([ENG]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await loadedPanel(user);
     const shown = levelOf("#eng").textContent;
@@ -496,7 +497,7 @@ describe("picking a level", () => {
 
   it("sends one write for two quick picks", async () => {
     const server = slackServer([ENG]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await loadedPanel(user);
 
@@ -529,7 +530,7 @@ describe("picking a level", () => {
     async ({ failure, message }) => {
       const server = slackServer([ENG]);
       server.state.placeUpdateFailure = failure;
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       mount(server, EDITABLE);
       await loadedPanel(user);
 
@@ -584,7 +585,7 @@ describe("picking a level", () => {
           },
         }),
       });
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       mount(server, EDITABLE);
       await loadedPanel(user);
 
@@ -598,7 +599,7 @@ describe("picking a level", () => {
 
   it("closes an open list of levels once the window takes every control", async () => {
     const server = slackServer([ENG]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const view = mount(server, EDITABLE);
     await loadedPanel(user);
     openCombobox("What it hears in #eng");
@@ -612,7 +613,7 @@ describe("picking a level", () => {
   });
 
   it("shows the levels, unopenable, to someone who may not edit", async () => {
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(slackServer([ENG]), { ...EDITABLE, canEdit: false });
     await loadedPanel(user);
 
@@ -631,7 +632,7 @@ describe("picking a level", () => {
     });
     server.state.places = refused;
     server.state.allPlaces = { root: refused };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     const panel = await loadedPanel(user);
 
@@ -690,7 +691,7 @@ describe("every channel and thread", () => {
   }
 
   it("lists them by kind, and Back returns to the count", async () => {
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(allServer(), EDITABLE);
     const panel = await showAll(user);
 
@@ -719,7 +720,7 @@ describe("every channel and thread", () => {
   ])(
     "searches names and where a thread is for $text",
     async ({ text, channels, threads }) => {
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       mount(allServer(), EDITABLE);
       const panel = await showAll(user);
 
@@ -755,7 +756,7 @@ describe("every channel and thread", () => {
     server.state.allPlaces = {
       root: placesPage({ places: unnamed, threads: [thread, DEPLOY] }),
     };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     const panel = await showAll(user);
 
@@ -832,7 +833,7 @@ describe("every channel and thread", () => {
   }
 
   it("lists a team's channels under its name, the teams by name", async () => {
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const panel = await showPlaces(user, TEAM_PLACES);
 
     expect(headings(panel)).toEqual([
@@ -858,7 +859,7 @@ describe("every channel and thread", () => {
   });
 
   it("keeps a team called Threads apart from the threads", async () => {
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const panel = await showPlaces(user, [
       inTeam("Threads", "T:general", "General"),
     ]);
@@ -892,7 +893,7 @@ describe("every channel and thread", () => {
   ])(
     "searches a team's name and a channel's for $text",
     async ({ text, shown, channels }) => {
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       const panel = await showPlaces(user, TEAM_PLACES);
 
       fireEvent.change(
@@ -919,7 +920,7 @@ describe("every channel and thread", () => {
 
   it("loads older threads by their cursor until the last page", async () => {
     const server = allServer();
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     const panel = await showAll(user);
 
@@ -938,7 +939,7 @@ describe("every channel and thread", () => {
 
   it("keeps what it has when older threads fail to load, until a press works", async () => {
     const server = allServer();
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     const panel = await showAll(user);
     server.state.placesFailure = { kind: "unavailable" };
@@ -960,7 +961,7 @@ describe("every channel and thread", () => {
   });
 
   it("says No matches only once there is no older page to load", async () => {
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(allServer(), EDITABLE);
     const panel = await showAll(user);
 
@@ -991,7 +992,7 @@ describe("every channel and thread", () => {
         ],
       }),
     };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     const panel = await showAll(user);
 
@@ -1007,7 +1008,7 @@ describe("a read that fails", () => {
   it("says so, and Retry reads again", async () => {
     const server = slackServer([ENG]);
     server.state.placesFailure = { kind: "unavailable" };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     const panel = await openPanel(user);
     expect((await within(panel).findByRole("alert")).textContent).toBe(
@@ -1048,7 +1049,7 @@ describe("who can message", () => {
       places,
       counts: { places: channels, threads: 0 },
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     const panel = await loadedPanel(user);
 
@@ -1065,7 +1066,7 @@ describe("who can message", () => {
 
   it("saves a pick for Slack and lists who was answered about", async () => {
     const server = peopleServer([ENG]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     const panel = await loadedPanel(user);
     const people = await within(panel).findByRole("region", {
@@ -1098,7 +1099,7 @@ describe("who can message", () => {
 
   it("holds the choice and each Remove once the window takes every control", async () => {
     const server = peopleServer([ENG]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const view = mount(server, EDITABLE);
     const panel = await loadedPanel(user);
     const remove = await within(panel).findByRole<HTMLButtonElement>("button", {
@@ -1125,7 +1126,7 @@ describe("who can message", () => {
   it("leaves with the first view and comes back with it", async () => {
     const server = peopleServer([ENG]);
     server.state.allPlaces = { root: placesPage({ places: [ENG] }) };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     const panel = await loadedPanel(user);
     await within(panel).findByRole("button", { name: "Remove Dan Kim" });
@@ -1150,7 +1151,7 @@ describe("on a phone", () => {
     onPhone();
     const server = slackServer([ENG]);
     server.state.allPlaces = { root: placesPage({ places: [ENG] }) };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     const sheet = await loadedPanel(user);
     expect(sheet.getAttribute("data-slot")).toBe("sheet-content");

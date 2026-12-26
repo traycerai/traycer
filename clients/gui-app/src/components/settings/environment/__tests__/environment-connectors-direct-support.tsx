@@ -1,33 +1,11 @@
 import { oauthAuthnServer } from "./environment-mcp-servers-test-support";
 import { waitFor, within } from "@testing-library/react";
-import {
-  createRootRoute,
-  createRouter,
-  createMemoryHistory,
-  RouterContextProvider,
-} from "@tanstack/react-router";
 import { expect } from "vitest";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { type TeamPageHarness } from "./team-configuration-test-support";
 import { SELECTED_TOOLS_SERVER_ID } from "./environment-connectors-support";
 import { type ConnectorReturnWire } from "./connector-return-runtime-test-support";
 import { connectorNamed } from "./connector-list-test-support";
-
-export function withRouter({
-  Wrapper,
-}: TeamPageHarness): TeamPageHarness["Wrapper"] {
-  const router = createRouter({
-    routeTree: createRootRoute(),
-    history: createMemoryHistory(),
-  });
-  return function Page({ children }) {
-    return (
-      <RouterContextProvider router={router}>
-        <Wrapper>{children}</Wrapper>
-      </RouterContextProvider>
-    );
-  };
-}
 
 export const BASE = "/api/v3/environments/env-a";
 export const BROWSER_SIGN_IN_UNAVAILABLE =

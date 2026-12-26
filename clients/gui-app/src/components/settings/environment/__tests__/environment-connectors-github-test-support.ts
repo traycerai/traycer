@@ -1,3 +1,4 @@
+import { withRouter } from "@/__tests__/connector-router";
 import type { CloudConfigurationTarget } from "@/components/settings/environment/configuration-source-boundary";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -74,6 +75,14 @@ afterEach(() => {
 
 // environment-mcp-servers-test-support mocks the spinner with this marker.
 export const SPINNER = '[data-testid="muted-agent-spinner"]';
+
+/** Whether the "⋯" takes a press, and whether it shows progress. */
+export function menuProgress(more: HTMLElement) {
+  return {
+    held: more.getAttribute("aria-disabled") === "true",
+    spinner: more.querySelector(SPINNER) !== null,
+  };
+}
 
 /** The buttons of `scope` that show the pending spinner. */
 export function spinningButtons(scope: HTMLElement): HTMLElement[] {
@@ -412,7 +421,7 @@ export async function mountGithubReturns(
 
 export function renderPage(harness: TeamPageHarness): void {
   render(createElement(EnvironmentMcpServersPage), {
-    wrapper: harness.Wrapper,
+    wrapper: withRouter(harness),
   });
 }
 

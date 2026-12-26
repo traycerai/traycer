@@ -1,5 +1,7 @@
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import { screen, waitFor, within } from "@testing-library/react";
-import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, expect } from "vitest";
 import {
   OWNER_ID,
@@ -29,7 +31,7 @@ export function setupWebhookRowHooks(): void {
 /** The bot's settings on Triggers, with these webhooks. */
 export function open(server: Server): UserEvent {
   openDialogAtTab(server, OWNER_ID, false, "triggers");
-  return userEvent.setup();
+  return setupConnectorUser();
 }
 
 export function serverWith(
@@ -121,4 +123,26 @@ export function everythingHeld(): string {
         : "",
     ),
   ]);
+}
+
+/** The settings on Triggers, with one choice of Alerts' ⋯ already made. */
+export async function openFromMenu(
+  webhook: ConnectorWebhook,
+  item: "Key" | "Replace address" | "Remove",
+): Promise<{ readonly server: Server; readonly user: UserEvent }> {
+  const server = serverWith([webhook]);
+  const user = open(server);
+  await user.click(
+    await screen.findByRole("button", { name: "More for Alerts" }),
+  );
+  await user.click(screen.getByRole("menuitem", { name: item }));
+  return { server, user };
+}
+
+export function keyWindow(): HTMLElement {
+  return screen.getByTestId("webhook-key-dialog");
+}
+
+export function question(): HTMLElement {
+  return screen.getByTestId("confirm-destructive-dialog");
 }

@@ -1,5 +1,5 @@
+import { withRouter } from "@/__tests__/connector-router";
 import {
-  withRouter,
   BASE,
   legacyStartRequests,
   rowFor,

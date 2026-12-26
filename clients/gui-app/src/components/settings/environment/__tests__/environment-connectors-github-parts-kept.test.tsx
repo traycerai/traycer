@@ -1,3 +1,4 @@
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
   act,
   fireEvent,
@@ -111,7 +112,7 @@ describe("the highlight of a row that was just connected", () => {
     );
     const accounts = await openAccountList();
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       await within(accounts).findByRole("button", {
         name: "Connect octo-other",
       }),
@@ -136,7 +137,7 @@ function focusedAgain(): void {
 async function pressWithFocus(
   name: "Your connectors" | "Add a connector",
 ): Promise<void> {
-  await userEvent.click(tab(name));
+  await setupConnectorUser().click(tab(name));
   expect(document.activeElement).toBe(tab(name));
 }
 
@@ -145,7 +146,7 @@ async function awayOnAdd(accounts: GithubConnectorAccount[]): Promise<Page> {
   const page = await mount(accounts, false);
   if (accounts.length === 0) await leaveForGithub(page);
   else {
-    await userEvent.click(
+    await setupConnectorUser().click(
       within(github()).getByRole("button", { name: "Add account" }),
     );
     await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
@@ -205,7 +206,7 @@ describe("the part GitHub opened", () => {
         page.world.accounts = [CONNECTED];
         page.server.attempt = (call) =>
           wireEnvelope(call, githubConnectedResult(CONNECTED), WIRE_PHASE_ID);
-        await userEvent.click(
+        await setupConnectorUser().click(
           within(question).getByRole("button", { name: "Switch" }),
         );
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -258,7 +259,7 @@ describe("the part GitHub opened", () => {
         const question = await screen.findByRole("dialog", {
           name: "Switch GitHub user to hubot?",
         });
-        await userEvent.click(
+        await setupConnectorUser().click(
           within(question).getByRole("button", { name: "Keep octocat" }),
         );
       },
@@ -310,7 +311,7 @@ describe("the highlight where nothing new is connected", () => {
     {
       after: "the person's cancel",
       run: async (page: Page) => {
-        await userEvent.click(
+        await setupConnectorUser().click(
           within(github()).getByRole("button", { name: "Cancel" }),
         );
         await expectNoTripLeft(page);
@@ -361,7 +362,7 @@ describe("the highlight where nothing new is connected", () => {
     );
     const accounts = await openAccountList();
 
-    await userEvent.click(
+    await setupConnectorUser().click(
       await within(accounts).findByRole("button", {
         name: "Connect octo-other",
       }),
@@ -440,7 +441,7 @@ describe("a read of the services that fails while GitHub is being connected", ()
 async function listOverTrip(): Promise<Page> {
   const page = await mount([], true);
   await pressTile();
-  await userEvent.click(
+  await setupConnectorUser().click(
     await within(
       await screen.findByRole("dialog", { name: LIST_TITLE }),
     ).findByRole("button", { name: "Use a different account" }),
@@ -483,7 +484,7 @@ describe("a press in the list that stands over a trip", () => {
       const button = await screen.findByRole("button", { name });
       const parts = watchParts();
 
-      await userEvent.click(button);
+      await setupConnectorUser().click(button);
       await settled(page.harness);
       parts.stop();
 
@@ -498,7 +499,7 @@ describe("a press in the list that stands over a trip", () => {
     const page = await listOverTrip();
     page.server.attempt = (_call, operation) =>
       operation === "cancel" ? wireJson(500, {}) : null;
-    await userEvent.click(
+    await setupConnectorUser().click(
       await screen.findByRole("button", { name: "Connect octo-org" }),
     );
     const again = await within(github()).findByRole("button", {
@@ -506,7 +507,7 @@ describe("a press in the list that stands over a trip", () => {
     });
     page.server.attempt = () => null;
 
-    await userEvent.click(again);
+    await setupConnectorUser().click(again);
 
     await waitFor(() => expect(isTile(github())).toBe(true));
   });
