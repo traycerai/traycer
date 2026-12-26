@@ -6,8 +6,19 @@ import {
 import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { useHostMutation } from "@/hooks/host/use-host-query";
+import {
+  hostClientUnavailableError,
+  useHostMutation,
+} from "@/hooks/host/use-host-query";
+import {
+  epicIndexConfirmationOf,
+  subscribeToEpicIndexConfirmationLoss,
+} from "@/hooks/epic/use-epic-index-question";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { isEditableRole } from "@/lib/epic-permissions";
+import type { HostRpcRegistry } from "@/lib/host";
+import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
+import { handleHostClients } from "@/lib/registries/epic-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   ExpiredEpicWriteOutcomeError,
@@ -15,6 +26,7 @@ import {
   poolReplacementWriteFailureDetail,
   SupersededEpicWriteError,
 } from "@/lib/local-epic-write-outcome";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
@@ -27,12 +39,25 @@ import {
   useOpenEpicHandle,
 } from "@/providers/use-open-epic-handle";
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { identityOf } from "@/stores/epics/open-epic/lane-write-evidence";
 import {
   isUnconfirmedWriteExpiry,
+  sameLaneIdentity,
   type EpicWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import type { DeleteAdoptionWitness } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { toast } from "sonner";
 import { useStore } from "zustand";
@@ -145,6 +170,175 @@ async function enqueueAndWait(
  * flag instead of a resurrected epic-wide one.
  */
 
+type CreateArtifactVariables = CreateArtifactRequest & {
+  artifactType: CreatableArtifactKind;
+};
+
+/**
+ * One press of Add on a task read through its index lane. The create goes out,
+ * and is sent again after a lost answer, only while what it was pressed on
+ * stands: the same index confirmation and client, a role that may edit, and
+ * for a child the same parent, live under that confirmation.
+ */
+interface PagedCreatePress {
+  /** The key of the variables pressed with, which a press again with them keeps. */
+  readonly writeKey: string;
+  /** Settles once the parent is answered, or no longer can be. */
+  readonly parentAnswered: Promise<void>;
+  /** Read as the request leaves each queue, dial and retry it waits on. */
+  readonly signal: AbortSignal;
+  /** Whether the press's own check stopped the request. */
+  readonly hasStopped: () => boolean;
+  readonly release: () => void;
+}
+
+interface PressedParent {
+  readonly answered: Promise<void>;
+  readonly stands: () => boolean;
+  readonly release: () => void;
+}
+
+/**
+ * By the copy of the variables each press submits, never by the caller's own
+ * object: a second press with that object must not touch the first one's check.
+ */
+const pagedCreatePresses = new WeakMap<object, PagedCreatePress>();
+
+function confirmedIdentity(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): LaneArtifactIdentity | null {
+  const view = readArtifactPin(session, artifactId, "row");
+  return view.state === "live" && session.pinAnswerConfirmed(artifactId)
+    ? identityOf(view.row.artifact)
+    : null;
+}
+
+/**
+ * The artifact a press on `artifactId` saw: its confirmed pin, or the row a
+ * level draws. A row stays drawn while its range is read again, so a range
+ * behind its level still says what was pressed.
+ */
+function pressedIdentity(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): LaneArtifactIdentity | null {
+  const confirmed = confirmedIdentity(session, artifactId);
+  if (confirmed !== null) return confirmed;
+  const state = session.store.getState();
+  const current = listedArtifactsOf(state, artifactId).at(0);
+  if (current !== undefined) return identityOf(current);
+  for (const level of Object.values(state.levels)) {
+    for (const { rows } of level.ranges) {
+      for (const row of rows) {
+        if (row.row === "artifact" && row.artifact.id === artifactId)
+          return identityOf(row.artifact);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Binds a child to the parent the press saw, and pins that parent for as long
+ * as the create lasts: a tree row holds no pin, and a drawn row does not prove
+ * its artifact is still there. A press that saw no parent never stands.
+ */
+function pressParent(
+  session: ArtifactIndexSession,
+  confirmation: string,
+  parentId: string,
+): PressedParent {
+  const pressed = pressedIdentity(session, parentId);
+  if (pressed === null) {
+    return {
+      answered: Promise.resolve(),
+      stands: () => false,
+      release: () => undefined,
+    };
+  }
+  const releasePin = session.acquirePin(parentId, "row");
+  const ended = new AbortController();
+  const stopWatching = subscribeToEpicIndexConfirmationLoss(
+    session,
+    confirmation,
+    () => ended.abort(),
+  );
+  return {
+    answered: session
+      .awaitPinAnswer(parentId, "row", ended.signal)
+      .then(() => undefined),
+    stands: () => {
+      const current = confirmedIdentity(session, parentId);
+      return current !== null && sameLaneIdentity(current, pressed);
+    },
+    release: () => {
+      stopWatching();
+      ended.abort();
+      releasePin();
+    },
+  };
+}
+
+function mayCreateIn(
+  state: OpenEpicState,
+  authorityEpoch: string | null,
+): boolean {
+  const mode = state.artifactRecordMode;
+  return (
+    !state.accessLost &&
+    state.epicDeleted === null &&
+    isEditableRole(state.permissionRole) &&
+    mode?.pair === "state2Index1" &&
+    mode.authorityEpoch === authorityEpoch
+  );
+}
+
+/** `null` where the task's records come as a whole list, which no index answers for. */
+function pressPagedCreate(
+  handle: OpenEpicStoreHandle | null,
+  session: ArtifactIndexSession | null,
+  client: HostClient<HostRpcRegistry> | null,
+  variables: CreateArtifactVariables,
+): PagedCreatePress | null {
+  if (handle === null) return null;
+  const opened = handle.store.getState();
+  const mode = opened.artifactRecordMode ?? opened.artifactRecordDisplayMode;
+  if (mode?.pair !== "state2Index1") return null;
+  const { parentId } = variables;
+  const confirmation =
+    session === null ? null : epicIndexConfirmationOf(session);
+  const hostId = client?.getActiveHostId() ?? null;
+  const parent =
+    session === null || confirmation === null || parentId === null
+      ? null
+      : pressParent(session, confirmation, parentId);
+  const stands = (): boolean =>
+    session !== null &&
+    confirmation !== null &&
+    epicIndexConfirmationOf(session) === confirmation &&
+    client?.getActiveHostId() === hostId &&
+    (!handleHostClients.has(handle) ||
+      handleHostClients.get(handle) === client) &&
+    mayCreateIn(
+      handle.store.getState(),
+      session.store.getState().authorityEpoch,
+    ) &&
+    (parent === null || parent.stands());
+  let stopped = false;
+  return {
+    writeKey: writeKeyForVariables(variables),
+    parentAnswered: parent?.answered ?? Promise.resolve(),
+    signal: guardHostDispatch(new AbortController().signal, () => {
+      const current = stands();
+      if (!current) stopped = true;
+      return current;
+    }),
+    hasStopped: () => stopped,
+    release: () => parent?.release(),
+  };
+}
+
 /**
  * Mutation hook for epic.createArtifact.
  * Pending state is on the affordance; success is silent (the Y.Doc
@@ -152,23 +346,39 @@ async function enqueueAndWait(
  */
 export function useEpicCreateArtifact() {
   const client = useEpicSessionHostClient();
-  return useHostMutation({
+  const handle = useMaybeOpenEpicHandle();
+  const session = useArtifactIndexSession();
+  const mutation = useHostMutation({
     client,
     method: "epic.createArtifact",
     // The host mints the artifact's id, so a create sent twice without a key
     // makes two artifacts.
-    idempotencyKey: writeKeyForVariables,
+    idempotencyKey: (variables) =>
+      pagedCreatePresses.get(variables)?.writeKey ??
+      writeKeyForVariables(variables),
     // 1.0 knows the markdown kinds only; a canvas sent to a host still on 1.0
     // would fail the projected schema, so refuse it here instead of on the wire.
     requiredHostMethodVersion: (variables) =>
       isMarkdownArtifactKind(variables.artifactType)
         ? null
         : { method: "epic.createArtifact", version: { major: 1, minor: 1 } },
-    mapVariables: (
-      variables: CreateArtifactRequest & {
-        artifactType: CreatableArtifactKind;
-      },
-    ) => variables,
+    // The submitted object itself: `prepareRequest` finds its press by it.
+    mapVariables: (variables: CreateArtifactVariables) => variables,
+    // Before the dispatch checks the press's sign-in, never between that check
+    // and the send.
+    prepareRequest: async (request) => {
+      await pagedCreatePresses.get(request)?.parentAnswered;
+      return request;
+    },
+    dispatchSignalFor: (variables) => pagedCreatePresses.get(variables)?.signal,
+    // An abort is otherwise silent, as a person's own navigation. A create
+    // stopped by its press's check reads as one with no client to send it.
+    mapDispatchError: (cause, variables) =>
+      cause instanceof HostRequestAbortedError &&
+      pagedCreatePresses.get(variables)?.hasStopped() === true &&
+      hostWriteFailureOutcome(cause, null) === "not-sent"
+        ? hostClientUnavailableError(cause.method)
+        : cause,
     options: {
       onMutate: () => client?.getActiveHostId() ?? null,
       onSuccess: (_data, variables) => {
@@ -176,10 +386,13 @@ export function useEpicCreateArtifact() {
           kind: variables.artifactType,
         });
       },
-      onError: (error, _variables, hostId) => {
+      onError: (error, variables, hostId) => {
+        const stoppedInDoubt =
+          error instanceof HostRequestAbortedError &&
+          pagedCreatePresses.get(variables)?.hasStopped() === true;
         if (
-          hostId === POOL_HOST_ID &&
-          hostWriteFailureOutcome(error, hostId) === "unknown"
+          (hostId === POOL_HOST_ID || stoppedInDoubt) &&
+          hostWriteFailureOutcome(error, hostId ?? null) === "unknown"
         ) {
           // The artifact tree comes from the addressed session's stream.
           toastIndeterminateHostWrite();
@@ -187,8 +400,27 @@ export function useEpicCreateArtifact() {
         }
         toastFromHostError(error, "Couldn't create artifact.");
       },
+      onSettled: (_data, _error, variables) => {
+        pagedCreatePresses.get(variables)?.release();
+      },
     },
   });
+  // Taken here, before TanStack yields: what the person pressed on.
+  const submissionOf = (
+    variables: CreateArtifactVariables,
+  ): CreateArtifactVariables => {
+    const press = pressPagedCreate(handle, session, client, variables);
+    if (press === null) return variables;
+    const submission = { ...variables };
+    pagedCreatePresses.set(submission, press);
+    return submission;
+  };
+  const mutate: typeof mutation.mutate = (variables, perCall) => {
+    mutation.mutate(submissionOf(variables), perCall);
+  };
+  const mutateAsync: typeof mutation.mutateAsync = (variables, perCall) =>
+    mutation.mutateAsync(submissionOf(variables), perCall);
+  return { ...mutation, mutate, mutateAsync };
 }
 
 /**
