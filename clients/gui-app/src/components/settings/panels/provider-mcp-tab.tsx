@@ -1810,7 +1810,8 @@ function McpServerRow(props: {
           <div className="border-t border-border/40 px-3 py-2">
             {!toolsListable ? (
               <ToolsUnavailableState
-                server={server}
+                message={toolsUnavailableMessage(server)}
+                status={server.status}
                 onLogin={
                   canAuth && capabilities.authActions.includes("login")
                     ? onLogin
@@ -2148,6 +2149,38 @@ function ServerToolsPanel(props: {
       ) : null}
     </Tabs>
   );
+}
+
+function toolsUnavailableMessage(server: ProviderMcpServer): string {
+  let message = "Tools are unavailable until this server is connected.";
+  if (
+    server.configOnly &&
+    server.status === "needs_auth" &&
+    server.statusDetail !== null
+  ) {
+    message = redactLogText(server.statusDetail);
+  } else if (server.status === "config_only") {
+    message = "Traycer hasn't checked this server yet.";
+  } else if (server.configOnly) {
+    message =
+      "This server signs in with OAuth, so Traycer can't check it. Manage it in the provider's own settings, or sign in if available.";
+  } else if (server.stdioDegraded) {
+    message =
+      "Stdio is degraded for this provider — config is editable, but live tools are unavailable in-session.";
+  } else if (server.status === "needs_auth") {
+    message = "Sign in to discover tools for this server.";
+  } else if (server.status === "error") {
+    message =
+      server.statusDetail !== null
+        ? redactLogText(server.statusDetail)
+        : "Connection failed. Retry to discover tools.";
+  } else if (server.status === "connecting") {
+    message = "Connecting…";
+  } else if (!server.enabled) {
+    message = "Enable this server to discover tools.";
+  }
+
+  return message;
 }
 
 function denySourceLabel(source: string): string {

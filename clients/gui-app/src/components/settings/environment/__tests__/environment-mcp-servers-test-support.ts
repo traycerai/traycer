@@ -191,7 +191,9 @@ function handlers(options: {
     Record<ProviderId, readonly ProviderMcpServer[]>
   >;
   /** The server a forced discovery gives back. */
-  readonly discoverServer?: (name: string) => ProviderMcpServer;
+  readonly discoverServer?: (
+    name: string,
+  ) => ProviderMcpServer | Promise<ProviderMcpServer>;
   /** A host whose native provider response predates the MCP list. */
   readonly legacyNoNativeMcp?: boolean;
   /** The MCP-capable providers the viewing host lists; `CAPABLE` by default. */
@@ -228,20 +230,20 @@ function handlers(options: {
           ),
           native: null,
         };
-      if (native.kind === "mcpDiscover")
-        return {
+      if (native.kind === "mcpDiscover") {
+        const discovered =
+          options.discoverServer?.(native.serverName) ??
+          options.hostServers.find(({ name }) => name === native.serverName) ??
+          hostMcpServer(native.serverName, []);
+        return Promise.resolve(discovered).then((server) => ({
           providers: [],
           native: {
             ok: true as const,
             kind: "mcpDiscover" as const,
-            server:
-              options.discoverServer?.(native.serverName) ??
-              options.hostServers.find(
-                ({ name }) => name === native.serverName,
-              ) ??
-              hostMcpServer(native.serverName, []),
+            server,
           },
-        };
+        }));
+      }
       if (options.legacyNoNativeMcp) return { providers: [], native: null };
       return {
         providers: [],

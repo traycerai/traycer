@@ -1,3 +1,4 @@
+import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import { ToolsUnavailableState } from "../panels/mcp-tools-unavailable";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
@@ -81,6 +82,36 @@ function ToolsPanelFrame(props: {
   );
 }
 
+const ENABLE_TOOLS = "Enable this server to discover tools.";
+const SIGN_IN = "Sign in to discover tools for this server.";
+
+// A server can echo a private header in its diagnostic. Only a numeric HTTP
+// status and fixed labels may cross from that text into the connector panel.
+function connectionReason(server: ProviderMcpServer): string {
+  const detail = server.statusDetail ?? "";
+  if (server.status === "needs_auth") return SIGN_IN;
+  if (server.status === "config_only") return "Not checked yet";
+  if (server.status === "unknown")
+    return /needs approval/i.test(detail)
+      ? "Needs approval"
+      : COPY.notConnected;
+  const http =
+    /\b(?:HTTP(?: status)?|The server returned)\s+([45]\d{2})\b/i.exec(detail);
+  if (http) return `HTTP ${Number(http[1])}`;
+  if (/\b(?:unauthorized|forbidden|authentication failed)\b/i.test(detail))
+    return SIGN_IN;
+  if (/\b(?:ETIMEDOUT|timed out|timeout)\b/i.test(detail)) return "Timed out";
+  if (/\b(?:stopped|not running)\b/i.test(detail)) return "Stopped";
+  if (
+    (server.statusSource === "probe" && server.status === "disconnected") ||
+    /\b(?:ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|unreachable|fetch failed)\b/i.test(
+      detail,
+    )
+  )
+    return "Couldn’t reach this address";
+  return COPY.notConnected;
+}
+
 function NoTools(): ReactNode {
   return <ConnectorLine tone="plain">No tools listed yet</ConnectorLine>;
 }
@@ -99,13 +130,17 @@ export function ConnectorToolsPanel(
   props: ConnectorToolsPanelProps,
 ): ReactNode {
   const { server, providers } = props;
+  const using = providersUsing(server, providers);
+  const disabled =
+    server.item === null || (providers.length > 0 && using.length === 0);
   const unlisted = (
     <ToolsPanelFrame count={null} actions={null} onClose={props.onClose}>
-      <NoTools />
+      <ConnectorLine tone="plain">
+        {disabled ? ENABLE_TOOLS : COPY.notConnected}
+      </ConnectorLine>
     </ToolsPanelFrame>
   );
-  if (server.item === null) return unlisted;
-  const using = providersUsing(server, providers);
+  if (disabled) return unlisted;
   return (
     <TeamViewingHostBinding unavailable={unlisted}>
       <McpToolReads providers={using} lists={[]}>
@@ -289,20 +324,40 @@ function EmptyTools(props: {
     const providerId = props.providers.at(index);
     return server && providerId ? [{ server, providerId }] : [];
   });
-  // One provider may still find tools even if another has already failed.
+  const enabled = rows.filter(({ server }) => server.enabled);
+  if (rows.length === 0) {
+    // Disabled reads have no answer. Only hosts without native MCP support
+    // can omit the list altogether and still use the legacy empty state.
+    const answers = props.lists.flatMap((list) =>
+      list.data ? [list.data] : [],
+    );
+    if (answers.length > 0 && answers.every((list) => list.missingNativeList))
+      return <NoTools />;
+    return <ConnectorLine tone="plain">{COPY.notConnected}</ConnectorLine>;
+  }
+  if (enabled.length === 0)
+    return <ConnectorLine tone="plain">{ENABLE_TOOLS}</ConnectorLine>;
+
+  // One provider may still find tools when another has already failed.
+  const checking = enabled.find(
+    ({ server, providerId }) =>
+      server.discoveryPending ||
+      server.status === "connecting" ||
+      (discover.isPending &&
+        discover.variables.serverName === server.name &&
+        discover.variables.providerId === providerId),
+  );
   const read =
-    rows.find(
-      ({ server }) => server.discoveryPending || server.status === "connecting",
-    ) ??
-    rows.find(
+    checking ??
+    enabled.find(
       ({ server }) =>
         server.status === "error" || server.status === "disconnected",
     ) ??
-    rows.find(
+    enabled.find(
       ({ server }) =>
-        server.status === "needs_auth" ||
-        server.status === "config_only" ||
-        server.stdioDegraded,
+        server.status !== "connected" ||
+        server.stdioDegraded ||
+        server.configOnly,
     );
   if (!read) return <NoTools />;
   const { providerId, server } = read;
@@ -311,8 +366,9 @@ function EmptyTools(props: {
     ?.nativeCapabilities.mcp?.actionScopes.discover.includes("global");
   return (
     <ToolsUnavailableState
-      server={server}
-      pending={discover.isPending}
+      message={checking ? "Connecting…" : connectionReason(server)}
+      status={server.status}
+      pending={checking !== undefined}
       onLogin={null}
       onRefresh={
         canDiscover
