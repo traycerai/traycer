@@ -1,5 +1,5 @@
 /**
- * Every pane opener destination opens into the invoking pane: the ten
+ * Every pane opener destination opens into the invoking pane: the nine
  * category pages, Worker office and Deleted artifacts (the grid's layout and
  * keyboard contract is `pane-opener-grid.test.tsx`).
  */
@@ -76,7 +76,6 @@ describe("PaneOpener reachability", () => {
   it.each([
     ["Bots", "Alpha bot"],
     ["Threads", "Gamma thread"],
-    ["Workers", "Delta worker"],
     ["Files", "Files leaf"],
     ["Diff", "Diff leaf"],
     ["Artifacts", "Artifacts leaf"],

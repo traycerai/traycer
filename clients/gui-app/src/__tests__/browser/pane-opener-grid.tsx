@@ -51,10 +51,10 @@ import { createPageQueryClient } from "./page-query-client";
  *
  * The production `PaneOpener` (under the production `TabStrip` when
  * `chrome=split`) inside the task canvas's own ground scope, so the theme
- * tokens resolve as they do in a task. The task holds bots, threads and
- * workers, local and from the cloud list, each in the states the opener draws:
- * a working bot, a teammate's bot, threads of an archived bot and of no bot,
- * a nested worker, a worker no kind was stated for.
+ * tokens resolve as they do in a task. The task holds bots and threads, local
+ * and from the cloud list, each in the states the opener draws: a working bot,
+ * a teammate's bot, threads of an archived bot and of no bot. It also holds
+ * one local and one cloud worker, which the opener lists nowhere.
  *
  * Query: `theme=dark|light`, `chrome=split|phone|lone` (`phone` marks the
  * wrapper as the phone shell's touch scope, with no tab strip), and
@@ -131,7 +131,6 @@ const HOST_ID = "fixture-host";
 const OTHER_HOST_ID = "other-host";
 const VIEWER_ID = "viewer-1";
 const TEAMMATE_ID = "teammate-1";
-const ARTIFACT_ID = "artifact-spec";
 const NOW = Date.now();
 const LONG_HOST_LABEL = "Very Long Engineering Workstation Name Production";
 
@@ -230,25 +229,9 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     threadOf: "bot-release",
     archivedAt: NOW - 2_000,
   }),
-  // A chat opened on an artifact: neither bot, thread nor worker.
-  chat("chat-on-spec", "Spec discussion", 26_000, { parentId: ARTIFACT_ID }),
-  // Workers: idle, mid-turn with a nested one in the background, archived.
-  chat("worker-idle", "Idle worker", 30_000, {
-    chatKind: "agent",
-    parentId: "bot-release",
-  }),
   chat("worker-running", "Running worker", 29_000, {
     chatKind: "agent",
     parentId: "bot-release",
-  }),
-  chat("worker-background", "Background worker", 28_000, {
-    chatKind: "agent",
-    parentId: "worker-running",
-  }),
-  chat("worker-done", "Finished worker", 27_000, {
-    chatKind: "agent",
-    parentId: "bot-release",
-    archivedAt: NOW - 3_000,
   }),
 ];
 
@@ -287,7 +270,6 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
     chatKind: "agent",
     parentChatId: "cloud-roadmap",
   }),
-  cloudRow("cloud-old-notes", "Old notes", { parentChatId: ARTIFACT_ID }),
   cloudRow("cloud-laptop-bot", "Laptop bot", {
     chatKind: "bot",
     isOwnedByViewer: true,
@@ -381,31 +363,11 @@ SESSION.store.setState({
       }
     : {}),
 });
-SESSION.store.setState({
-  artifacts: {
-    allIds: [ARTIFACT_ID],
-    byId: {
-      [ARTIFACT_ID]: {
-        id: ARTIFACT_ID,
-        kind: "spec",
-        title: "Release plan",
-        layout: "file",
-        folderName: ARTIFACT_ID,
-        parentId: null,
-        artifactRoomId: `${ARTIFACT_ID}-room`,
-        createdAt: NOW - 200_000,
-        updatedAt: NOW - 200_000,
-        status: null,
-        createdManually: false,
-      },
-    },
-  },
-});
 __setAgentActivityStateForTests(
   {
     [EPIC_ID]: {
-      working: ["bot-docs", "worker-running", "worker-background"],
-      turn: ["bot-docs", "worker-running"],
+      working: ["bot-docs"],
+      turn: ["bot-docs"],
     },
   },
   "local",
