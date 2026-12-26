@@ -34,6 +34,7 @@ import type {
   CommandQueue,
   CommandRecord,
   CommandResolution,
+  CommandSendFailure,
   ReplicaReplacementReason,
   ReplicaResetCause,
   ReplicaTransitionToken,
@@ -133,6 +134,7 @@ import {
   writeMayHaveRun,
   attemptDidNotRun,
   isRefusedRetryInDoubt,
+  isUnconfirmedWriteExpiry,
   REFUSED_RETRY_IN_DOUBT,
   UNCONFIRMED_WRITE_EXPIRY,
   EpicWriteCommandTransportUnavailableError,
@@ -769,6 +771,8 @@ export function createEpicReplicaRuntime(
   }
 
   const attemptedHostByCommandId = new Map<string, string>();
+  /** Ends the queue's wait for each lane write last given to main to send. */
+  const stopWaitingToSend = new Map<string, () => void>();
   // Only the originating worker can prove that an admitted command has
   // never passed its send gate. A subsequent retry does not restore proof.
   const unsentPoolCommands = new Set<string>();
@@ -848,6 +852,9 @@ export function createEpicReplicaRuntime(
         records.overlay.markUnknownOutcome(command.commandId);
       },
       onResolved: (command) => {
+        if (isUnconfirmedWriteExpiry(command.resolution))
+          stopWaitingToSend.get(command.commandId)?.();
+        stopWaitingToSend.delete(command.commandId);
         const wentOut = !unsentPoolCommands.has(command.commandId);
         records.overlay.finishWriteSend(command.commandId);
         records.overlay.retire(
@@ -865,18 +872,17 @@ export function createEpicReplicaRuntime(
       },
       classifyFailure: classifyEpicWriteCommandFailure,
       send: async (command) => {
+        const hostId = writeCommandSender.currentHostId();
         if (
           transportDetached ||
           taskFenced ||
           control.facts.transportStatus() !== "open" ||
           !control.facts.hasFreshRootSnapshotForOpenCycle() ||
           (installedArm === "lanes" && !control.facts.isWritableRole()) ||
-          !canSendWithArtifactRecords()
+          !canSendWithArtifactRecords() ||
+          hostId === null
         ) {
-          throw new EpicWriteCommandTransportUnavailableError();
-        }
-        const hostId = writeCommandSender.currentHostId();
-        if (hostId === null) {
+          laneOutcomes.didNotRun(command, false);
           throw new EpicWriteCommandTransportUnavailableError();
         }
         if (!laneModeHolds(command) || !prepareWriteSend(command)) {
@@ -884,7 +890,9 @@ export function createEpicReplicaRuntime(
         }
         attemptedHostByCommandId.set(command.commandId, hostId);
         unsentPoolCommands.delete(command.commandId);
-        return deliverWriteCommand(command);
+        return laneAdmissionOf(command.intent) === null
+          ? deliverWriteCommand(command)
+          : deliverUnlessExpired(command);
       },
     });
 
@@ -967,12 +975,40 @@ export function createEpicReplicaRuntime(
     ) {
       return { kind: "abandoned" };
     }
-    laneOutcomes.refusedRetry(command);
     throw new RelayedWriteCommandFailureError(
       REFUSED_RETRY_IN_DOUBT,
       true,
       false,
     );
+  }
+
+  /**
+   * Delivers a lane write, and stops waiting for it once it expires: an
+   * expired write's request was not taken, and main will not send it now. The
+   * queue ignores what an ended write's delivery answers.
+   */
+  function deliverUnlessExpired(
+    command: CommandRecord<EpicWriteCommandIntent>,
+  ): Promise<CommandResolution> {
+    return new Promise((resolve, reject) => {
+      stopWaitingToSend.set(command.commandId, () =>
+        resolve({ kind: "abandoned" }),
+      );
+      deliverWriteCommand(command).then(resolve, reject);
+    });
+  }
+
+  function recordWriteSendFailure(
+    command: CommandRecord<EpicWriteCommandIntent>,
+    error: unknown,
+  ): CommandSendFailure {
+    const failure = classifyEpicWriteCommandFailure(error);
+    if (writeMayHaveRun(error)) commandQueue.noteMayHaveRun(command.commandId);
+    if (failure.kind === "queued" && attemptDidNotRun(error))
+      laneOutcomes.didNotRun(command, failure.boundedRetry);
+    else if (failure.kind !== "rejected" && !isRefusedRetryInDoubt(failure))
+      laneOutcomes.replyLost(command);
+    return failure;
   }
 
   async function deliverWriteCommand(
@@ -1014,11 +1050,7 @@ export function createEpicReplicaRuntime(
       };
     } catch (error) {
       finishDeleteSend(command, false);
-      const failure = classifyEpicWriteCommandFailure(error);
-      if (writeMayHaveRun(error))
-        commandQueue.noteMayHaveRun(command.commandId);
-      laneOutcomes.attemptFailed(command, attemptDidNotRun(error));
-      if (isRefusedRetryInDoubt(failure)) laneOutcomes.refusedRetry(command);
+      const failure = recordWriteSendFailure(command, error);
       // Keep the send's observation until the queue has entered unknown
       // delivery. The overlay reconciles once that transition is visible.
       if (failure.kind === "unknown-outcome") throw error;

@@ -21,6 +21,7 @@ import {
   attemptDidNotRun,
   classifyEpicWriteCommandFailure,
   isLaneWriteIntent,
+  isUnconfirmedWriteExpiry,
   REFUSED_RETRY_IN_DOUBT,
   UNCONFIRMED_WRITE_EXPIRY,
   writeMayHaveRun,
@@ -252,14 +253,18 @@ function makeHarness(): Harness {
     accept: () => true,
     onEnqueued: (command) => outcomes?.admit(command) ?? true,
     onUnknownOutcome: () => undefined,
-    onResolved: () => undefined,
+    // An expired write's request is no longer waited for.
+    onResolved: (command) => {
+      if (!isUnconfirmedWriteExpiry(command.resolution)) return;
+      gates.get(command.commandId)?.resolve({ kind: "abandoned" });
+      gates.delete(command.commandId);
+    },
     // Async, as the runtime's send is: a refusal is a rejection, not a throw.
     send: async (command) => {
       const values = outcomes?.fieldValues(command) ?? null;
       const refusal = refusalByMain(command, values);
       if (refusal !== null) {
         if (command.mayHaveRun !== true) return refusal;
-        outcomes?.refusedRetry(command);
         throw new SendFailureError(REFUSED_RETRY_IN_DOUBT);
       }
       if (dialFails) {
@@ -277,7 +282,7 @@ function makeHarness(): Harness {
       }
       if (holding) {
         holding = false;
-        outcomes?.attemptFailed(command, true);
+        outcomes?.didNotRun(command, false);
         // Waits as queued, with no replay deadline.
         throw new Error("held");
       }
@@ -321,8 +326,16 @@ function makeHarness(): Harness {
       ? writeMayHaveRun(error)
       : error instanceof UnknownOutcomeError ||
         (error instanceof SendFailureError && error.failure === REPLAYABLE);
-    if (mayHaveRun) queue.noteMayHaveRun(command.commandId);
-    outcomes?.attemptFailed(command, fromHost && attemptDidNotRun(error));
+    if (mayHaveRun) {
+      queue.noteMayHaveRun(command.commandId);
+      outcomes?.replyLost(command);
+    } else if (fromHost && attemptDidNotRun(error)) {
+      const failure = classifyEpicWriteCommandFailure(error);
+      outcomes?.didNotRun(
+        command,
+        failure.kind === "queued" && failure.boundedRetry,
+      );
+    }
   }
 
   /** How main ends a request it will not send, on the answer it holds. */
@@ -911,7 +924,7 @@ describe("createLaneWriteOutcomes", () => {
       expect(h.sent).toEqual([`${head.commandId}#1`, `${tail.commandId}#1`]);
     });
 
-    it("gives a fresh 30 s to a write whose taken retry waits for a replay that is then refused", async () => {
+    it("counts 30 s from a taken retry's lost reply when its replay is then refused", async () => {
       const { h, written } = await unknownMarked();
       await h.advance(10_000);
       h.queue.retry(written.commandId);
@@ -951,34 +964,330 @@ describe("createLaneWriteOutcomes", () => {
       });
       expect(h.sent).toEqual([]);
     });
+  });
+
+  describe("the 30 s a lost reply leaves a write", () => {
+    /** A rename whose reply was lost at once, with another write behind it. */
+    async function lostWithTail() {
+      const h = makeHarness();
+      const head = h.enqueueRename("a", "t1", baselineAt("base"));
+      const tail = h.enqueueRename("b", "t2", baselineAt("base"));
+      await h.loseOutcome(head.commandId);
+      await h.settle();
+      return { h, head, tail };
+    }
+
+    const EXPIRED = {
+      state: "superseded",
+      resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
+    } as const;
 
     it.each([
-      ["its first attempt", false, 2],
-      ["a retry of an attempt of unknown outcome", true, 3],
+      ["its first attempt", false, 0],
+      ["a retry of an attempt of unknown outcome", true, 10_000],
     ] as const)(
-      "keeps the queue's own replay of %s queued",
-      async (_label, lostFirst, attempts) => {
+      "ends the queue's own held replay of %s 30 s after that lost reply, then sends the queued tail",
+      async (_label, lostFirst, lostAt) => {
         const h = makeHarness();
-        const written = h.enqueueRename("a", "t1", baselineAt("base"));
+        const head = h.enqueueRename("a", "t1", baselineAt("base"));
+        const tail = h.enqueueRename("b", "t2", baselineAt("base"));
         if (lostFirst) {
-          await h.loseOutcome(written.commandId);
+          await h.loseOutcome(head.commandId);
           await h.settle();
-          h.queue.retry(written.commandId);
+          await h.advance(lostAt);
+          h.queue.retry(head.commandId);
+          await h.settle();
         }
-        await h.failReplayable(written.commandId);
+        await h.failReplayable(head.commandId);
         h.holdNext();
         h.queue.retryPending();
         await h.settle();
 
-        await h.advance(SETTLE_MS);
-        expect(h.command(written.commandId)).toMatchObject({
-          state: "pending",
-          delivery: "queued",
-          attempts,
-        });
-        expect(h.sent).toHaveLength(attempts - 1);
+        await h.advance(SETTLE_MS - 1);
+        expect(h.command(head.commandId).state).toBe("pending");
+        await h.advance(1);
+        expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+        expect(h.sent.at(-1)).toBe(`${tail.commandId}#1`);
       },
     );
+
+    it("keeps the latest lost reply's 30 s when a later attempt did not run and the next is refused", async () => {
+      const { h, head, tail } = await lostWithTail();
+      await h.advance(10_000);
+      h.queue.retry(head.commandId);
+      await h.settle();
+      await h.failReplayable(head.commandId);
+      await h.advance(20_000);
+      h.queue.retryPending();
+      await h.settle();
+      await h.answerUnrun(head.commandId);
+      h.observe([titled("a", "peer")]);
+      h.queue.retryPending();
+      await h.settle();
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "unknown-outcome",
+        mayHaveRun: true,
+      });
+
+      await h.advance(10_000 - 1);
+      expect(h.command(head.commandId).state).toBe("pending");
+      await h.advance(1);
+      expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+      expect(h.sent.at(-1)).toBe(`${tail.commandId}#1`);
+    });
+
+    it("lets the queued tail go at the lost reply's 30 s when every retry since did not run", async () => {
+      const { h, head, tail } = await lostWithTail();
+      await h.advance(25_000);
+      h.queue.retry(head.commandId);
+      await h.settle();
+      await h.answerUnrun(head.commandId);
+      // The queue asks again on its own timer.
+      await h.advance(4_000);
+      await h.settle();
+      await h.answerUnrun(head.commandId);
+
+      await h.advance(999);
+      expect(h.command(head.commandId).state).toBe("pending");
+      await h.advance(1);
+      expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+      expect(h.sent).toEqual([
+        `${head.commandId}#1`,
+        `${head.commandId}#2`,
+        `${head.commandId}#3`,
+        `${tail.commandId}#1`,
+      ]);
+    });
+
+    it("ends a write whose retry cannot dial at 30 s, and never sends it afterwards", async () => {
+      const { h, head, tail } = await lostWithTail();
+      await h.advance(25_000);
+      h.failNextDial();
+      h.queue.retry(head.commandId);
+      await h.settle();
+      // The queue's own next dial runs out too.
+      h.failNextDial();
+      await h.advance(4_000);
+
+      await h.advance(999);
+      expect(h.command(head.commandId).state).toBe("pending");
+      await h.advance(1);
+      expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+      await h.advance(SETTLE_MS * 2);
+      expect(h.sent).toEqual([`${head.commandId}#1`, `${tail.commandId}#1`]);
+    });
+
+    it("ends a retry the transport has not taken at 30 s, then sends the queued tail", async () => {
+      const { h, head, tail } = await lostWithTail();
+      await h.advance(25_000);
+      h.skipMark(head.commandId);
+      h.queue.retry(head.commandId);
+      await h.settle();
+
+      await h.advance(4_999);
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "sending",
+      });
+      await h.advance(1);
+      expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+      expect(h.sent.at(-1)).toBe(`${tail.commandId}#1`);
+    });
+
+    it("waits past 30 s for the answer to a retry the transport took", async () => {
+      const { h, head } = await lostWithTail();
+      await h.advance(25_000);
+      h.queue.retry(head.commandId);
+      await h.settle();
+
+      await h.advance(SETTLE_MS);
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "sending",
+      });
+      await h.commit(head.commandId);
+      expect(h.command(head.commandId).state).toBe("committed");
+    });
+
+    it("holds the end for the queue's repeat of a person's retry, and ends at once when that repeat is refused", async () => {
+      const { h, head, tail } = await lostWithTail();
+      await h.advance(10_000);
+      h.queue.retry(head.commandId);
+      await h.settle();
+      await h.answerUnrun(head.commandId);
+      h.holdNext();
+      // The queue asks again on its own timer.
+      await h.advance(4_000);
+      await h.settle();
+
+      await h.advance(SETTLE_MS * 2);
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "queued",
+        attempts: 3,
+      });
+      expect(h.sent).toEqual([`${head.commandId}#1`, `${head.commandId}#2`]);
+
+      h.observe([titled("a", "peer")]);
+      h.queue.retryPending();
+      await h.settle();
+
+      expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+      expect(h.sent).toEqual([
+        `${head.commandId}#1`,
+        `${head.commandId}#2`,
+        `${tail.commandId}#1`,
+      ]);
+    });
+
+    it.each([
+      [
+        "its dial fails",
+        async (h: Harness) => {
+          h.failNextDial();
+          h.queue.retryPending();
+          await h.settle();
+        },
+      ],
+      [
+        "it is answered as not run",
+        async (h: Harness, commandId: string) => {
+          h.queue.retryPending();
+          await h.settle();
+          await h.answerUnrun(commandId);
+          await h.settle();
+        },
+      ],
+    ] as const)(
+      "ends a person's retry held past 30 s at once when %s, then sends the queued tail",
+      async (_label, letGo) => {
+        const { h, head, tail } = await lostWithTail();
+        h.holdNext();
+        h.queue.retry(head.commandId);
+        await h.settle();
+        await h.advance(SETTLE_MS * 2);
+        expect(h.command(head.commandId).state).toBe("pending");
+
+        await letGo(h, head.commandId);
+
+        expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+        expect(h.sent.at(-1)).toBe(`${tail.commandId}#1`);
+      },
+    );
+
+    it("keeps a write that never lost a reply queued however long the host answers that it did not run", async () => {
+      const h = makeHarness();
+      const written = h.enqueueRename("a", "t1", baselineAt("base"));
+      for (const delayMs of [2_000, 4_000, 8_000, 16_000, 30_000]) {
+        await h.settle();
+        await h.answerUnrun(written.commandId);
+        await h.advance(delayMs);
+      }
+
+      expect(h.sent).toHaveLength(6);
+      await h.answerUnrun(written.commandId);
+      await h.advance(20_000);
+      expect(h.command(written.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "queued",
+      });
+    });
+
+    /** A first dial failed, and the replay window it began has ended. */
+    async function windowEndedWithTail() {
+      const h = makeHarness();
+      h.failNextDial();
+      const written = h.enqueueRename("a", "t1", baselineAt("base"));
+      const tail = h.enqueueRename("b", "t2", baselineAt("base"));
+      await h.settle();
+      h.holdNext();
+      await h.advance(2_000);
+      await h.advance(COMMAND_AUTO_RETRY_WINDOW_MS - 2_000);
+      h.queue.retryPending();
+      await h.settle();
+      expect(h.command(written.commandId).delivery).toBe("unknown-outcome");
+      return { h, written, tail };
+    }
+
+    it("ends a write that lost no reply 30 s after its replay window leaves it unknown, then sends the queued tail", async () => {
+      const { h, written, tail } = await windowEndedWithTail();
+
+      await h.advance(SETTLE_MS - 1);
+      expect(h.command(written.commandId).state).toBe("pending");
+      await h.advance(1);
+
+      expect(h.command(written.commandId)).toMatchObject(EXPIRED);
+      expect(h.sent).toEqual([`${tail.commandId}#1`]);
+    });
+
+    it("ends an untaken retry at 30 s after an earlier held retry was refused", async () => {
+      const { h, head, tail } = await lostWithTail();
+      h.holdNext();
+      h.queue.retry(head.commandId);
+      await h.settle();
+      h.observe([titled("a", "peer")]);
+      h.queue.retryPending();
+      await h.settle();
+      expect(h.command(head.commandId).delivery).toBe("unknown-outcome");
+
+      h.observe([titled("a", "base")]);
+      await h.advance(25_000);
+      h.skipMark(head.commandId);
+      h.queue.retry(head.commandId);
+      await h.settle();
+
+      await h.advance(4_999);
+      expect(h.command(head.commandId).state).toBe("pending");
+      await h.advance(1);
+      expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+      expect(h.sent).toEqual([
+        `${head.commandId}#1`,
+        `${head.commandId}#4`,
+        `${tail.commandId}#1`,
+      ]);
+    });
+
+    it("counts 30 s from the reply a held retry loses once it goes out, then sends the queued tail", async () => {
+      const { h, head, tail } = await lostWithTail();
+      h.holdNext();
+      h.queue.retry(head.commandId);
+      await h.settle();
+      await h.advance(17_000);
+      h.queue.retryPending();
+      await h.settle();
+      await h.failReplayable(head.commandId);
+
+      await h.advance(SETTLE_MS - 1);
+      expect(h.command(head.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "queued",
+      });
+      await h.advance(1);
+      expect(h.command(head.commandId)).toMatchObject(EXPIRED);
+      expect(h.sent.at(-1)).toBe(`${tail.commandId}#1`);
+    });
+
+    it("keeps a retry pressed after the replay window queued when it is answered as not run", async () => {
+      const { h, written } = await windowEndedWithTail();
+      await h.advance(10_000);
+      h.queue.retry(written.commandId);
+
+      for (const delayMs of [8_000, 16_000]) {
+        await h.settle();
+        await h.answerUnrun(written.commandId);
+        await h.advance(delayMs);
+      }
+      await h.settle();
+      await h.answerUnrun(written.commandId);
+      // 44 s after the window ended.
+      await h.advance(10_000);
+
+      expect(h.command(written.commandId)).toMatchObject({
+        state: "pending",
+        delivery: "queued",
+      });
+    });
   });
 
   describe("an attempt the host took and answered as not run", () => {
@@ -1017,97 +1326,6 @@ describe("createLaneWriteOutcomes", () => {
         `${written.commandId}#3`,
         `${written.commandId}#4`,
       ]);
-    });
-
-    /** Attempt 1 lost, attempt 2 answered as not run, attempt 3 held. */
-    async function heldAfterUnrunRetry() {
-      const h = makeHarness();
-      const head = h.enqueueRename("a", "t1", baselineAt("base"));
-      const tail = h.enqueueRename("b", "t2", baselineAt("base"));
-      await h.loseOutcome(head.commandId);
-      await h.settle();
-      await h.advance(10_000);
-      h.queue.retry(head.commandId);
-      await h.settle();
-      await h.answerUnrun(head.commandId);
-      h.holdNext();
-      await h.advance(4_000);
-      await h.settle();
-      expect(h.command(head.commandId)).toMatchObject({
-        state: "pending",
-        delivery: "queued",
-        attempts: 3,
-        mayHaveRun: true,
-      });
-      return { h, head, tail };
-    }
-
-    it("settles a retry refused past the first attempt's 30 s at once, then sends the queued tail", async () => {
-      const { h, head, tail } = await heldAfterUnrunRetry();
-      await h.advance(SETTLE_MS);
-      h.observe([titled("a", "peer")]);
-
-      h.queue.retryPending();
-      await h.settle();
-
-      expect(h.command(head.commandId)).toMatchObject({
-        state: "superseded",
-        resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
-      });
-      expect(h.sent).toEqual([
-        `${head.commandId}#1`,
-        `${head.commandId}#2`,
-        `${tail.commandId}#1`,
-      ]);
-    });
-
-    it("keeps a retry refused inside the first 30 s unknown, and settles it when that attempt's 30 s end", async () => {
-      const { h, head } = await heldAfterUnrunRetry();
-      h.observe([titled("a", "peer")]);
-
-      h.queue.retryPending();
-      await h.settle();
-      expect(h.command(head.commandId)).toMatchObject({
-        state: "pending",
-        delivery: "unknown-outcome",
-        mayHaveRun: true,
-      });
-
-      await h.advance(SETTLE_MS - 14_000 - 1);
-      expect(h.command(head.commandId).state).toBe("pending");
-      await h.advance(1);
-      expect(h.command(head.commandId)).toMatchObject({
-        state: "superseded",
-        resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
-      });
-    });
-
-    it("gives a fresh 30 s when an attempt between the lost one and the unrun one may have run", async () => {
-      const { h, written } = await unknownMarked();
-      await h.advance(10_000);
-      h.queue.retry(written.commandId);
-      await h.settle();
-      await h.failReplayable(written.commandId);
-      h.queue.retryPending();
-      await h.settle();
-      await h.answerUnrun(written.commandId);
-      h.observe([titled("a", "peer")]);
-
-      h.queue.retryPending();
-      await h.settle();
-      expect(h.command(written.commandId)).toMatchObject({
-        state: "pending",
-        delivery: "unknown-outcome",
-        attempts: 4,
-      });
-
-      await h.advance(SETTLE_MS - 1);
-      expect(h.command(written.commandId).state).toBe("pending");
-      await h.advance(1);
-      expect(h.command(written.commandId)).toMatchObject({
-        state: "superseded",
-        resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
-      });
     });
   });
 

@@ -196,6 +196,7 @@ function waitingToGoAgain(mayHaveRun: boolean): WriteCommandOutcome {
       retryAfterMs: null,
     },
     mayHaveRun,
+    attemptDidNotRun: !mayHaveRun,
   };
 }
 
@@ -210,6 +211,7 @@ function heldByMain(retryAfterMs: number): WriteCommandOutcome {
       retryAfterMs,
     },
     mayHaveRun: true,
+    attemptDidNotRun: true,
   };
 }
 
@@ -681,32 +683,26 @@ describe("a lane write in the real runtime", () => {
         },
       },
       {
-        refusal:
-          "the next ask is answered as not run and main refuses the one after",
-        asked: 4,
+        refusal: "the next ask is taken and answered as not run",
+        asked: 3,
         refuse: async ({ rig, held }: LaneSession) => {
           await vi.advanceTimersByTimeAsync(20_000);
           await vi.waitFor(() => {
             expect(held).toHaveLength(3);
           });
-          const { commandId } = held[0];
           observe(
             rig,
             currentCycle(rig),
             [],
-            [{ commandId, attempt: 3, observedThrough: heardCount }],
+            [
+              {
+                commandId: held[0].commandId,
+                attempt: 3,
+                observedThrough: heardCount,
+              },
+            ],
           );
           held[2].answer(answeredUnrun(false, true, 30_000));
-          await waitingQueued(rig, commandId);
-          await vi.advanceTimersByTimeAsync(30_000);
-          await vi.waitFor(() => {
-            expect(held).toHaveLength(4);
-          });
-          held[3].answer({
-            ok: false,
-            failure: REFUSED_RETRY_IN_DOUBT,
-            mayHaveRun: true,
-          });
         },
       },
     ])(
@@ -755,6 +751,50 @@ describe("a lane write in the real runtime", () => {
         }
       },
     );
+
+    it("ends a write whose retry main has not answered or taken at 30 s, sends the next one, and ignores the late answer", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
+      try {
+        const head = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
+        held[0]?.answer(LOST);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, head).delivery).toBe("unknown-outcome");
+        });
+        const tail = await enqueue(rig, renameIntent("other", "x", EPOCH));
+        rig.handle.command({
+          kind: "retry-write-command",
+          payload: { commandId: head },
+        });
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(2);
+        });
+
+        await vi.advanceTimersByTimeAsync(30_000);
+
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(3);
+        });
+        expect(held.map((write) => write.commandId)).toEqual([
+          head,
+          head,
+          tail,
+        ]);
+        held[1]?.answer(COMMITTED);
+        held[2]?.answer(COMMITTED);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, tail).state).toBe("committed");
+        });
+        expect(commandOf(rig, head)).toMatchObject({
+          state: "superseded",
+          resolution: { via: "unconfirmed-write-expiry" },
+        });
+        expect(held).toHaveLength(3);
+      } finally {
+        vi.useRealTimers();
+        rig.handle.dispose();
+      }
+    });
 
     it("does not commit on the echo of an attempt answered as not run, and Retry asks main again", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
