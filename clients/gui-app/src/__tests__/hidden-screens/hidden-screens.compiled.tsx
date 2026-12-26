@@ -587,7 +587,7 @@ const ACCEPTED: readonly AcceptedWork[] = [
       reader: "useRegisteredHostsPollLiveness",
     }),
   ),
-  { step: null, component: "CourierThreadProvider", reader: "useSampledNow" },
+  { step: null, component: "ThreadMarks", reader: "useSampledNow" },
 ];
 
 /**
