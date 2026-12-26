@@ -437,6 +437,31 @@ describe("GitHub Connect over the return wire", () => {
     expect(wire.starts()).toHaveLength(1);
   });
 
+  it("clears an initial admission conflict after the fresh list shows the first GitHub account", async () => {
+    const world = newWorld([]);
+    const { harness, wire } = await mountGithubReturns(world, "editor", {});
+    renderPage(harness);
+    const github = await githubItem();
+    const reads = servicesReads(harness);
+
+    // Someone else connects after render, before the press reads the list.
+    world.accounts = [githubAccount(2, {})];
+    world.selectionVersion = MOVED_SELECTION_VERSION;
+    pressConnect(github);
+
+    await waitFor(() =>
+      expect(servicesReads(harness)).toBeGreaterThan(reads + 1),
+    );
+    await waitFor(async () => {
+      const current = await githubItem();
+      expect(accountItem(current, "octo-2")).toBeTruthy();
+      expect(
+        within(current).queryByText(CHANGED_WHILE_CONNECTING_LINE),
+      ).toBeNull();
+    });
+    expect(wire.prepares()).toEqual([]);
+  });
+
   it.each([
     {
       code: "connector_access_denied",

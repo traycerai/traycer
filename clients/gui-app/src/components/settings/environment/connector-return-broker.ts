@@ -1,6 +1,8 @@
+import { firstConnectMarker } from "./connector-first-connect";
 import { teamsConnectionKey } from "@/hooks/environment/use-teams-connection";
 import type { TeamsConnection } from "@traycer/protocol/environment/connector-teams-app";
 import {
+  CONNECTOR_POLL_MS,
   onConnectorServicesRead,
   pollConnectorServices,
   retireUnreplacedConnectorRead,
@@ -310,7 +312,6 @@ type NextAttempt = NonNullable<
   Extract<ConnectorReturnResult, { kind: "connected" }>["next"]
 >;
 const RETENTION_MS = 86_400_000;
-const RECHECK_MS = 3_000;
 const SLOW_RECHECK_MS = 15_000;
 const SLOW_RECHECK_AFTER_MS = 30_000;
 /** The browser can end an attempt and never come back to say so. */
@@ -461,6 +462,7 @@ async function restoreRecord(
   };
   if (held()) return;
   if (record.expiresAtMs + RETENTION_MS <= Date.now()) {
+    firstConnectMarker(record, app.scope).forget();
     await app.store.remove(app.scope, record.attemptId).catch(() => undefined);
     return;
   }
@@ -480,6 +482,8 @@ async function restoreRecord(
       cloud,
       environmentId,
       name,
+      ...(record.provider === "discord" &&
+        record.forBot && { bot: record.forBot }),
       current,
       lifetime: current,
       read: null,
@@ -494,12 +498,13 @@ async function restoreRecord(
   await owner.restore(record);
 }
 
-/** The offer records the state before Connect, including after a restart. */
+/** Only an untargeted first connection can finish on the service list alone. */
 function firstConnection(
   origin: Origin,
   { part, offer }: Attempt["selection"],
+  bots: ReturnView["bots"],
 ) {
-  if (part === "person") return false;
+  if (bots.length > 0 || part === "person") return false;
   if (
     part === "tools"
       ? offer.tools === "connected"
@@ -1224,7 +1229,7 @@ class Connection {
       approvedPlace: this.approvedPlace,
       cancelling: this.cancelling,
       line,
-      catalogueId: this.attempt?.selection.catalogueId ?? null,
+      catalogueId: this.attempt?.selection.catalogueId ?? this.view.catalogueId,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
     this.watch();
@@ -1240,7 +1245,7 @@ class Connection {
     }
     this.undecidedSince ??= now;
     return now < deadline && now - this.undecidedSince < SLOW_RECHECK_AFTER_MS
-      ? RECHECK_MS
+      ? CONNECTOR_POLL_MS
       : SLOW_RECHECK_MS;
   }
   /**
@@ -1283,7 +1288,7 @@ class Connection {
     const due = now + step < deadline || now >= expired ? now + step : expired;
     if (due <= deadline + EXPIRED_RECHECK_FOR_MS)
       this.recheck = window.setTimeout(() => {
-        if (!this.watch()) return;
+        if (!this.watch() || document.visibilityState !== "visible") return;
         this.refresh();
         // Let a return carrying our own receipt finish first. A still-open
         // attempt can also be overtaken by a connection on another page.
@@ -1300,6 +1305,12 @@ class Connection {
                 this.app.client,
                 this.environmentId,
                 this.app.scope.userId,
+                this.view.catalogueId === "teams"
+                  ? teamsConnectionKey(
+                      this.environmentId,
+                      this.app.scope.userId,
+                    )
+                  : null,
               );
           });
       }, due - now);
@@ -1307,12 +1318,15 @@ class Connection {
   }
   /** Only a first connection can be satisfied by the service alone. Another
    * account, a bot's own app or a personal sign-in needs its own return. */
-  private watchService(attempt: Attempt): void {
+  private watchService(selection: Attempt["selection"]): void {
     this.stopReadingServices?.();
     this.stopReadingServices = undefined;
-    const { catalogueId } = attempt.selection;
+    const { catalogueId } = selection;
     const { origin } = this.subject;
-    if (catalogueId === null || !firstConnection(origin, attempt.selection))
+    if (
+      catalogueId === null ||
+      !firstConnection(origin, selection, this.view.bots)
+    )
       return;
     const { client, scope } = this.app;
     const teamsKey = teamsConnectionKey(this.environmentId, scope.userId);
@@ -1330,7 +1344,7 @@ class Connection {
       ) {
         this.remove();
       } else if (
-        this.attempt === attempt &&
+        this.attempt?.selection === selection &&
         this.view.state.kind === "waiting" &&
         !this.view.busy
       ) {
@@ -1379,7 +1393,8 @@ class Connection {
   private retain(attempt: Attempt): void {
     forgetEndedAttempt(attempt.attemptId);
     this.attempt = attempt;
-    this.watchService(attempt);
+    if (!this.restored || firstConnectMarker(attempt, this.app.scope).matches())
+      this.watchService(attempt.selection);
     window.clearTimeout(this.retirement);
     this.retirement = window.setTimeout(
       () => {
@@ -1408,6 +1423,7 @@ class Connection {
     this.claimingReceipt = null;
     this.approvedPlace = null;
     if (attempt && this.live()) {
+      firstConnectMarker(attempt, this.app.scope).forget();
       const { store, scope, client } = this.app;
       void runConnectorOperation(client, async () => {
         await store.remove(scope, attempt.attemptId).catch(() => undefined);
@@ -1539,6 +1555,10 @@ class Connection {
       return;
     }
     this.followers.push(press);
+    // A bot following a Settings press now needs this very return too.
+    this.stopReadingServices?.();
+    this.stopReadingServices = undefined;
+    if (this.attempt) firstConnectMarker(this.attempt, this.app.scope).forget();
     this.view = { ...this.view, bots: [...bots, bot] };
     publish();
   }
@@ -1627,6 +1647,9 @@ class Connection {
   }
   private async admitGithub(target: GithubTarget, current: () => boolean) {
     const { environmentId, cloud } = this;
+    // A changed selection can refuse the press before a draft exists.
+    // The failure's own reread must still be able to retire that line.
+    this.watchService(githubSelection(target.row, target.row, target.trip));
     const fresh = await readService(cloud, environmentId, "github");
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     const { trip } = target;
@@ -1743,11 +1766,14 @@ class Connection {
       attemptId,
       verifier,
       selection: saved,
+      ...(this.view.discord && { forBot: this.view.discord.bot }),
       phaseId: null,
       expiresAtMs: Date.now() + 60_000,
       copies: 0,
     };
     this.retain(attempt);
+    if (this.stopReadingServices)
+      firstConnectMarker(attempt, this.app.scope).remember();
     await this.app.store.save(this.app.scope, { ...attempt });
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     publish();
@@ -2884,10 +2910,11 @@ export function returnActions(view: ReturnView) {
       const owner = current();
       if (
         owner?.view === view &&
-        view.discord?.serverId === null &&
+        view.catalogueId === "discord" &&
+        view.discordInstall === null &&
         !view.busy &&
         !view.cancelling &&
-        (view.state.kind === "waiting" || view.state.kind === "failed")
+        view.state.kind === "failed"
       )
         owner.remove();
     },

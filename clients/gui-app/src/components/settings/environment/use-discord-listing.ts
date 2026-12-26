@@ -187,7 +187,9 @@ function useTripServers(
   { attempt, clear }: DiscordConnect,
 ) {
   const choosing =
-    attempt?.discord?.serverId === null && attempt.discordInstall === null;
+    attempt !== null &&
+    attempt.discordInstall === null &&
+    (attempt.discord === null || attempt.discord.serverId === null);
   const query = useDiscordServersQuery(
     environmentId,
     choosing && attempt.state.kind === "waiting",
@@ -203,8 +205,8 @@ function useTripServers(
     choosing &&
     !attempt.busy &&
     !attempt.cancelling &&
-    (attempt.state.kind === "waiting" || failedPhase !== null) &&
-    arrivedDuringTrip(attempt.discord, query.data?.servers ?? []);
+    failedPhase !== null &&
+    arrivedDuringTrip(attempt, query.data?.servers ?? []);
   useEffect(() => {
     if (!arrived) return;
     returnActions(attempt).discordArrived();
@@ -338,23 +340,22 @@ export function useDiscordListing(
   return { kind: "servers", listing };
 }
 
-/** Another person's first server satisfies Connect. A second server or bot
- * must show the chosen bot somewhere it was not answering before. */
+/** A live add must finish through its own return. Once it fails, clear
+ * its line only if this particular bot is now answering on a new server. */
 function arrivedDuringTrip(
-  trip: ReturnView["discord"],
+  view: ReturnView,
   servers: readonly DiscordServer[],
 ) {
-  const before = trip?.priorServers;
-  if (!trip || !before) return false;
+  const chosen = view.discord?.bot ?? view.bots.at(0);
+  if (!chosen) return false;
+  const before = view.discord?.priorServers;
   return servers.some(
     (server) =>
       discordStandsConnected(server) &&
-      (before.size === 0 ||
-        (!before.get(server.serverId) &&
-          server.bots.some(
-            (bot) =>
-              usageBotKey(bot) === usageBotKey(trip.bot) && botAnswersIn(bot),
-          ))),
+      !before?.get(server.serverId) &&
+      server.bots.some(
+        (bot) => usageBotKey(bot) === usageBotKey(chosen) && botAnswersIn(bot),
+      ),
   );
 }
 

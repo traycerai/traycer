@@ -341,16 +341,48 @@ export function connectorServicesScopeKey(
   return [...connectorServicesEnvironmentKey(environmentId), viewerId] as const;
 }
 
-/** A background check joins an active read and leaves unchanged rows alone. */
+// Several attempts can finish their status checks a few milliseconds
+// apart. Share one list read per fastest status interval.
+export const CONNECTOR_POLL_MS = 3_000;
+const lastPoll = new WeakMap<Query, number>();
+
 export function pollConnectorServices(
   client: QueryClient,
   environmentId: string,
   viewerId: string,
+  providerKey: readonly unknown[] | null,
 ): void {
+  if (document.visibilityState !== "visible") return;
   const queryKey = connectorServicesScopeKey(environmentId, viewerId);
-  const idle: QueryFilters = { queryKey, type: "active", fetchStatus: "idle" };
-  for (const query of client.getQueryCache().findAll(idle)) rereads.add(query);
-  void client.refetchQueries(idle, { cancelRefetch: false });
+  const now = Date.now();
+  const provider =
+    providerKey &&
+    client.getQueryCache().find({ queryKey: providerKey, exact: true });
+  const idle: QueryFilters = {
+    queryKey,
+    type: "active",
+    fetchStatus: "idle",
+    predicate(query) {
+      // The list key appends the numeric auth instance. Subqueries append
+      // their names, and only Teams needs a separate connection query.
+      if (
+        typeof query.queryKey[queryKey.length] !== "number" &&
+        query !== provider
+      )
+        return false;
+      const last = lastPoll.get(query);
+      return last === undefined || now - last >= CONNECTOR_POLL_MS;
+    },
+  };
+  const reads = client.getQueryCache().findAll(idle);
+  for (const query of reads) {
+    if (query !== provider) rereads.add(query);
+    lastPoll.set(query, now);
+    void client.refetchQueries(
+      { queryKey: query.queryKey, exact: true },
+      { cancelRefetch: false },
+    );
+  }
 }
 
 /**

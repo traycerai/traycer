@@ -232,7 +232,7 @@ function isTinted(row: HTMLElement): boolean {
 
 /** A trip to Discord's page that didn't go through. */
 function failedTrip(
-  about: Partial<Pick<ReturnView, "discord" | "discordInstall">>,
+  about: Partial<Pick<ReturnView, "discord" | "discordInstall" | "bots">>,
 ): ReturnView {
   return {
     github: false,
@@ -527,30 +527,59 @@ describe("connecting Discord from the list", () => {
     });
   });
 
-  it("shows only the connected server after a first trip expires in the background", async () => {
-    await mountPage("editor");
+  it.each([false, true])(
+    "shows only the connected server after a first trip expires in the background (restored: %s)",
+    async (restored) => {
+      await mountPage("editor");
 
-    choose(connectorsNamed("Discord")[0], "Connect");
-    await pickBot("Checkout Reviewer");
-    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
-    const { trip } = discordPage.starts[0];
+      choose(connectorsNamed("Discord")[0], "Connect");
+      await pickBot("Checkout Reviewer");
+      await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+      const { trip } = discordPage.starts[0];
 
-    // Discord is connected outside this window while its first Connect trip
-    // is still open. The failed trip is what the window learns on its next
-    // background check; there is no focus-driven refresh here.
-    discord.join(ACME, 1, {});
+      // Discord is connected outside this window while its first Connect trip
+      // is still open. The failed trip is what the window learns on its next
+      // background check; there is no focus-driven refresh here.
+      discord.join(ACME, 1, {});
+      if (!trip) throw new Error("the Discord trip was not started");
+      discordPage.attempt = {
+        ...failedTrip(restored ? { bots: [trip.bot] } : { discord: trip }),
+        failure: {
+          code: "connector_state_expired",
+          reason: null,
+          approvalUrl: null,
+        },
+      };
+      act(() => discordPage.starts[0].onEnd("attempt_failed"));
+
+      await rowSaying("Connected · Acme HQ · 1 bot");
+      expect(standings()).toEqual(["Connected · Acme HQ · 1 bot"]);
+    },
+  );
+
+  it("keeps a Discord request for a different bot when another bot's first server connects", async () => {
+    const bot = discord.bots.find(({ title }) => title === "Release Notes");
+    if (!bot) throw new Error("missing Release Notes bot");
+    // The connected server has Checkout Reviewer, while this trip asks for
+    // Release Notes. A first server alone cannot satisfy the named request.
     discordPage.attempt = {
-      ...failedTrip({ discord: trip }),
-      failure: {
-        code: "connector_state_expired",
-        reason: null,
-        approvalUrl: null,
-      },
+      ...failedTrip({
+        discord: {
+          bot,
+          botName: bot.title,
+          serverId: null,
+          waitingId: "waiting",
+          priorServers: new Map(),
+        },
+      }),
+      state: { kind: "waiting", copied: false },
+      failure: null,
     };
-    act(() => discordPage.starts[0].onEnd("attempt_failed"));
-
+    discord.join(ACME, 1, {});
+    await mountPage("editor");
     await rowSaying("Connected · Acme HQ · 1 bot");
-    expect(standings()).toEqual(["Connected · Acme HQ · 1 bot"]);
+    expect(standings()).toHaveLength(2);
+    expect(offeredBy(connectorsNamed("Discord")[0])).toContain("Cancel");
   });
 
   it("stores the picture of a bot whose task is not open, then adds it", async () => {
