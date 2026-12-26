@@ -87,7 +87,8 @@ describe("the list's rows", () => {
     expect(
       within(careful).getByText("Review before merging. Then label it."),
     ).toBeTruthy();
-    expect(within(careful).getByText("Made here")).toBeTruthy();
+    const source = within(careful).getByText("Made here");
+    expect(source.parentElement?.querySelector(".lucide-pencil")).toBeTruthy();
     expect(modeValue(labeledModeSelectOf(careful, "Mode of careful"))).toBe(
       "Self-evolving",
     );
