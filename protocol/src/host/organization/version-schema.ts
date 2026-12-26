@@ -5,7 +5,7 @@ import { z } from "zod";
 export const organizationVersionSchema = lazySchema(() =>
   z
     .string()
-    .regex(/^(0|[1-9][0-9]{0,18})$/)
+    .regex(/^(0|[1-9][0-9]{0,18})$/, { abort: true })
     .refine(
       (value) => BigInt(value) <= BigInt("9223372036854775807"),
       "Version is too large",
