@@ -8,13 +8,16 @@
  * assignment, the plan is handed the book's occupancy as an input, and every
  * routine that needs a seat asks here rather than reading `layout.desks`.
  *
- * Three pieces of state, and the difference between them is the whole design:
+ * Four pieces of state, and the difference between them is the whole design:
  *
  * - the **assignment** is where an agent lives - its desk, or its cubby;
  * - a **claim** is a reserve seat a waking agent has taken for as long as it
  *   stays hot, which OVERRIDES the assignment while it is held;
  * - `needsCapacity` is the list of agents the book could not seat at all,
- *   which is a plan trigger: the next layout has to make room for them.
+ *   which is a plan trigger: the next layout has to make room for them;
+ * - the **places people had** are where each agent was last there, at a desk and
+ *   in a cubby. Of all who had the same place it is the latest one's who is here,
+ *   whoever a plan gave it to in the meantime.
  *
  * A released seat is free once the character is OUT of it, never before, which
  * is why letting a claim go is two calls: `endClaim` when the agent stops
@@ -180,6 +183,7 @@ export class OfficeSeatBook {
   private spareSeatIds: ReadonlySet<string> = new Set();
   /** Every agent the last `adopt` was told about, in canonical order. */
   private known: ReadonlyArray<string> = [];
+  private knownIds: ReadonlySet<string> = new Set();
   /** Where an agent LIVES: its desk or its cubby. */
   private readonly seatIdOf = new Map<string, string>();
   private readonly claims = new Map<string, Claim>();
@@ -190,6 +194,10 @@ export class OfficeSeatBook {
   /** Assignment, inverted. `reassign` hands one seat to one agent, so injective too. */
   private assigneeBySeat: ReadonlyMap<string, string> = new Map();
   private claimSequence = 0;
+  /** Whose last desk or cubby each seat is, the latest to be there at the end. */
+  private readonly hadBySeat = new Map<string, string[]>();
+  private readonly deskHad = new Map<string, string>();
+  private readonly cubbyHad = new Map<string, string>();
 
   /**
    * Take up a new layout.
@@ -232,10 +240,14 @@ export class OfficeSeatBook {
       this.seatIdOf.clear();
       this.claims.clear();
       this.claimShortfall.clear();
+      this.hadBySeat.clear();
+      this.deskHad.clear();
+      this.cubbyHad.clear();
     }
     this.layout = layout;
     this.seatIdsInOrder = Array.from(layout.seats.keys()).sort(compareIds);
     this.known = [...agentIds].sort(compareIds);
+    this.knownIds = wanted;
     this.reassign(layout);
     this.dropStaleClaims(layout);
     this.refresh();
@@ -341,15 +353,106 @@ export class OfficeSeatBook {
     return this.known;
   }
 
+  /**
+   * Those of the agents who live in a cubby, in the order they may take a desk
+   * in: whoever had one first, and of two who had the same one the latest to be
+   * there.
+   */
+  inWakingOrder(agentIds: ReadonlyArray<string>): ReadonlyArray<string> {
+    const turnOf = (agentId: string): number => {
+      const had = this.hadBySeat.get(this.deskHad.get(agentId) ?? "");
+      if (had === undefined) return Number.MAX_SAFE_INTEGER;
+      return had.length - had.indexOf(agentId);
+    };
+    return agentIds
+      .filter((agentId) => this.assignedSeat(agentId)?.kind === "cubby")
+      .map((agentId) => ({ agentId, turn: turnOf(agentId) }))
+      .sort((one, other) => one.turn - other.turn)
+      .map(({ agentId }) => agentId);
+  }
+
+  /** Notes that these agents are there now, each at the seat it has. */
+  noteWhoIsThere(agentIds: Iterable<string>): void {
+    if (this.layout?.stable !== true) return;
+    for (const agentId of agentIds) {
+      const home = this.assignedSeat(agentId);
+      const seat = this.effectiveSeat(agentId);
+      // Whoever woke at a desk is not in the cubby they will go back to.
+      if (home?.kind !== "cubby" || seat?.civicRoomId !== null) {
+        this.noteThereAt(agentId, home);
+      }
+      this.noteThereAt(agentId, seat);
+    }
+  }
+
+  private noteThereAt(agentId: string, seat: OfficeSeat | null): void {
+    // The corner office goes with the role, and a bed is nobody's.
+    if (seat === null || seat.manager || seat.civicRoomId !== null) return;
+    const { seatId } = seat;
+    if (this.hadBySeat.get(seatId)?.at(-1) === agentId) return;
+    const had = seat.kind === "cubby" ? this.cubbyHad : this.deskHad;
+    const before = this.hadBySeat.get(had.get(agentId) ?? seatId);
+    if (before?.includes(agentId) === true) {
+      before.splice(before.indexOf(agentId), 1);
+    }
+    had.set(agentId, seatId);
+    this.hadBySeat.set(seatId, [
+      ...(this.hadBySeat.get(seatId) ?? []),
+      agentId,
+    ]);
+  }
+
+  /**
+   * Whose place each seat was, of these agents, for `OfficePlanInput`: those who
+   * are there before those who are not, and the latest first.
+   */
+  placesHad(
+    agentIds: ReadonlySet<string>,
+    isThere: (agentId: string) => boolean,
+  ): ReadonlyMap<string, ReadonlyArray<string>> {
+    const places = new Map<string, ReadonlyArray<string>>();
+    for (const [seatId, had] of this.hadBySeat) {
+      const latest = had.filter((agentId) => agentIds.has(agentId)).reverse();
+      if (latest.length === 0) continue;
+      places.set(seatId, [
+        ...latest.filter(isThere),
+        ...latest.filter((agentId) => !isThere(agentId)),
+      ]);
+    }
+    return places;
+  }
+
+  /**
+   * Whether one of these agents was given another seat than the one it had, and
+   * none of them is at that one.
+   */
+  isAnybodyMisplaced(agentIds: ReadonlySet<string>): boolean {
+    for (const agentId of agentIds) {
+      const seat = this.assignedSeat(agentId);
+      if (seat === null || seat.manager) continue;
+      const had = seat.kind === "cubby" ? this.cubbyHad : this.deskHad;
+      const place = had.get(agentId);
+      if (place === undefined || place === seat.seatId) continue;
+      const holder = this.assignee(place) ?? this.occupantBySeat.get(place);
+      if (holder === undefined || !agentIds.has(holder)) return true;
+    }
+    return false;
+  }
+
+  /** The desks that somebody who woke has, or has not walked out of yet. */
+  lentSeatIds(): ReadonlySet<string> {
+    return new Set(Array.from(this.claims.values(), (claim) => claim.seatId));
+  }
+
   /** Notes the desks that are drawn with nobody at them. */
   noteSpareDesks(seatIds: ReadonlySet<string>): void {
     this.spareSeatIds = seatIds;
   }
 
   /**
-   * Take a reserve seat: the first free one in the agent's own room, else the
-   * first in its floor's bullpen, else the first anywhere, in seat-id order so
-   * two runs of the same wake agree.
+   * Take a reserve seat: the desk the agent had, else the first free one in its
+   * own room, else the first in its floor's bullpen, else the first anywhere, in
+   * seat-id order so two runs of the same wake agree.
    *
    * A cubby is never a claim target. It is where a cold agent waits, so waking
    * into one would be a walk to nowhere - and an unoccupied cubby is the
@@ -552,10 +655,10 @@ export class OfficeSeatBook {
         shortfall: "none",
       });
     }
-    for (const agentId of order) {
+    for (const agentId of this.inWakingOrder(order)) {
       if (civic.has(agentId)) continue;
       const seat = this.assignedSeat(agentId);
-      if (seat === null || seat.kind !== "cubby") continue;
+      if (seat === null) continue;
       if (!isOfficeHotStatus(statusById.get(agentId))) continue;
       this.claim(agentId, {
         roomId: seat.roomId,
@@ -627,20 +730,24 @@ export class OfficeSeatBook {
    * plan moved to such a desk stays where it is.
    *
    * A CLAIMED seat counts as taken before anything else is handed out, on an
-   * unstable layout too. The plan was given `occupancy` and should not have
-   * offered it, but if it did, the agent walking towards that seat keeps it:
-   * evicting a claim to honour a plan is the exact double-booking the book is
-   * here to make impossible.
+   * unstable layout too, by the one who claimed it. The plan was given
+   * `occupancy` and should not have offered it to anybody else, but if it did,
+   * the agent walking towards that seat keeps it: evicting a claim to honour a
+   * plan is the exact double-booking the book is here to make impossible.
    */
   private reassign(layout: OfficeLayout): void {
-    const taken = new Set<string>();
-    for (const claim of this.claims.values()) taken.add(claim.seatId);
+    const taken = new Map<string, string>();
+    for (const [agentId, claim] of this.claims) {
+      taken.set(claim.seatId, agentId);
+    }
     const before = new Map(layout.stable ? this.seatIdOf : []);
     this.seatIdOf.clear();
+    const isTaken = (agentId: string, seatId: string): boolean =>
+      (taken.get(seatId) ?? agentId) !== agentId;
     const sit = (agentId: string, seatId: string | undefined): void => {
       if (seatId === undefined || !layout.seats.has(seatId)) return;
       this.seatIdOf.set(agentId, seatId);
-      taken.add(seatId);
+      taken.set(seatId, agentId);
     };
     for (const agentId of this.known) {
       const current = before.get(agentId);
@@ -650,12 +757,12 @@ export class OfficeSeatBook {
     for (const agentId of this.known) {
       const desk = layout.desks.get(agentId);
       if (this.seatIdOf.has(agentId) || desk === undefined) continue;
-      if (!taken.has(desk.seatId)) sit(agentId, desk.seatId);
+      if (!isTaken(agentId, desk.seatId)) sit(agentId, desk.seatId);
     }
     for (const agentId of this.known) {
       const current = before.get(agentId);
       if (this.seatIdOf.has(agentId) || current === undefined) continue;
-      if (!taken.has(current)) sit(agentId, current);
+      if (!isTaken(agentId, current)) sit(agentId, current);
     }
   }
 
@@ -750,8 +857,8 @@ export class OfficeSeatBook {
   }
 
   /**
-   * The seat a wake should take: the agent's own room first, then its floor's
-   * bullpen, then anywhere ON ITS OWN HOST, in seat-id order so two runs of
+   * The seat a wake should take: the desk the agent had, then its own room, then
+   * its floor's bullpen, then anywhere ON ITS OWN HOST, in seat-id order so two runs of
    * the same wake agree - and of those a desk that is drawn empty before one
    * that is not drawn.
    *
@@ -812,6 +919,9 @@ export class OfficeSeatBook {
       if (onFloor !== undefined) return onFloor;
       return free[0] ?? null;
     }
+    const had = this.deskHad.get(agentId);
+    const own = free.find((seat) => seat.seatId === had);
+    if (own !== undefined) return own;
     if (preference.roomId !== null) {
       const inRoom = free.find((seat) => seat.roomId === preference.roomId);
       if (inRoom !== undefined) return inRoom;
@@ -824,12 +934,14 @@ export class OfficeSeatBook {
     return this.drawnFirst(free);
   }
 
-  /** The first that is drawn with nobody at it, else the first of all. */
+  /**
+   * The first that is drawn with nobody at it, one that was nobody's place before
+   * any other, else the first of all.
+   */
   private drawnFirst(free: ReadonlyArray<OfficeSeat>): OfficeSeat | null {
-    return (
-      free.find((seat) => this.spareSeatIds.has(seat.seatId)) ??
-      free.at(0) ??
-      null
-    );
+    const drawn = free.filter((seat) => this.spareSeatIds.has(seat.seatId));
+    const wasNobodys = ({ seatId }: OfficeSeat): boolean =>
+      this.hadBySeat.get(seatId)?.some((id) => this.knownIds.has(id)) !== true;
+    return drawn.find(wasNobodys) ?? drawn.at(0) ?? free.at(0) ?? null;
   }
 }

@@ -48,6 +48,8 @@ const LAYOUT = planFloor({
   }),
   occupancy: new Map(),
   needsCapacity: [],
+  placesHad: new Map(),
+  atWork: new Set(),
   activityById: new Map(EPIC.agents.map((agent) => [agent.id, 0])),
   viewport: VIEWPORT,
   previous: null,

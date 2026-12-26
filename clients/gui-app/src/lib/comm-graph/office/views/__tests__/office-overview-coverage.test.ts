@@ -196,7 +196,7 @@ const CITY_APPEND_COUNTS: ReadonlyArray<number> = [0, 90, 1000];
  * `t5-overview-handoff.test.ts`'s `grown-city-sweep` probe does. City
  * deliberately freezes a district's WIDTH across appends, so the roster
  * growing 3 -> 93 -> 1,003 grows the same 19-wide district from 19x25 to
- * 19x58 to 19x422 tiles - narrower against its height every append, not
+ * 19x58 to 19x429 tiles - narrower against its height every append, not
  * larger on both axes. Each step measured.
  *
  * NINETEEN, not eighteen, and the ten extra rows are the CIVIC QUARTER. The
@@ -235,14 +235,14 @@ function growAppendedCity(): OfficeScene {
 }
 
 describe("the grown-City overview coverage (H1)", () => {
-  it("covers every painted point of the final append-grown City district (19x422 tiles)", () => {
+  it("covers every painted point of the final append-grown City district (19x429 tiles)", () => {
     const view = OFFICE_VIEWS.city;
     const scene = growAppendedCity();
     const layout = scene.layout();
     if (layout === null) throw new Error("no layout");
     expect({ cols: layout.cols, rows: layout.rows }).toEqual({
       cols: 19,
-      rows: 422,
+      rows: 429,
     });
     const misses = sweepOverviewBlocks(scene, view, layout);
     // The symmetric-diamond overhang answered 634.2683906914502px on this

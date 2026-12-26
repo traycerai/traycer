@@ -1,3 +1,5 @@
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 /**
  * Mission control plan: amphitheatre packing, growth, hosts, and the shared
  * layout invariants at the scales the fit estimates are quoted at.
@@ -442,6 +444,8 @@ function planOffice(args: {
     partition,
     occupancy: args.occupancy,
     needsCapacity: args.needsCapacity,
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById: EMPTY_ACTIVITY,
     viewport: args.viewport,
     previous: args.previousLayout,
@@ -484,6 +488,89 @@ function growPlan(request: {
 }
 
 describe("planMissionControl", () => {
+  /** How many of the hall's seats are consoles to work at. */
+  function consolesOf(layout: OfficeLayout): number {
+    return [...layout.seats.values()].filter(
+      (seat) => seat.kind === "console" || seat.kind === "desk",
+    ).length;
+  }
+
+  it("keeps at least the consoles of a hall opened for the same people as they arrive one by one", () => {
+    const epic = teamSizedEpic([6, 3, 4]);
+    let grown = planFresh(
+      { ...epic, agents: epic.agents.slice(0, 1) },
+      VIEWPORT_WIDE,
+    );
+    for (let count = 2; count <= epic.agents.length; count += 1) {
+      const agents = epic.agents.slice(0, count);
+      grown = growPlan({
+        previous: grown,
+        agents,
+        statusById: epic.statusById,
+        arrivals: [agents[count - 1].id],
+        viewport: VIEWPORT_WIDE,
+      });
+      const opened = planFresh({ ...epic, agents }, VIEWPORT_WIDE);
+
+      expect(consolesOf(grown.layout)).toBeGreaterThanOrEqual(
+        consolesOf(opened.layout),
+      );
+    }
+  });
+
+  it("gives somebody their console back once it is no longer kept for a team", () => {
+    const epic = teamSizedEpic([3]);
+    const root = rootAgent(epic.agents);
+    const agents = appendChildren(epic.agents, root, ["solo"]);
+    const before = planFresh({ ...epic, agents }, VIEWPORT_WIDE);
+    const [reserve] = requireFrozen(before.layout).teamReserveSeatIds;
+    const soloDesk = before.layout.desks.get("solo");
+    if (soloDesk === undefined) throw new Error("solo has no console");
+    const isTeam = (agentId: string): boolean => agentId.startsWith("team-");
+    // The team is back with nobody at any of its consoles.
+    const desks = new Map(
+      [...before.layout.desks].filter(([agentId]) => !isTeam(agentId)),
+    );
+    const input: OfficePlanInput = {
+      ...before.input,
+      occupancy: occupancyOf({ ...before.layout, desks }),
+      placesHad: new Map([[reserve.seatId, ["solo"]]]),
+      previous: { ...before.layout, desks },
+    };
+
+    const after = MISSION_CONTROL_VIEW.plan(input);
+
+    expect(soloDesk.seatId).not.toBe(reserve.seatId);
+    expect(after.desks.get("solo")?.seatId).toBe(reserve.seatId);
+  });
+
+  it("takes a computer's mark off a row once whoever sat there is on the hall's own computer", () => {
+    const epic = teamSizedEpic([3]);
+    const root = rootAgent(epic.agents);
+    const agents = appendChildren(epic.agents, root, ["solo"]);
+    const away = agents.map((agent) =>
+      agent.id === "solo" ? { ...agent, hostId: "host-2" } : agent,
+    );
+    const planned = planFresh({ ...epic, agents: away }, VIEWPORT_WIDE);
+    const marks = (layout: OfficeLayout): number =>
+      Object.keys(requireFrozen(layout).bandByTile).length;
+
+    // The same people are shown, so every sign says what it said.
+    const redressed = MISSION_CONTROL_VIEW.redress(planned.layout, {
+      ...planned.input,
+      agents,
+      partition: shownOfficePopulation({
+        agents,
+        namedAgentIds: new Set(),
+      }),
+    });
+
+    expect(marks(redressed)).toBeLessThan(marks(planned.layout));
+    expect(redressed.signs).toEqual(planned.layout.signs);
+    // The floor is drawn again with its signs, and the marks are part of it.
+    expect(redressed.signs).not.toBe(planned.layout.signs);
+  });
+
   it("grows tier widths by two", () => {
     const epic = makeTestEpic("triage", 309, 1);
     const planned = planFresh(epic, VIEWPORT_WIDE);
@@ -1076,6 +1163,8 @@ function grownFrom(
     }),
     occupancy,
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById: input.activityById,
     viewport: input.viewport,
     previous,
@@ -2656,7 +2745,7 @@ describe("mission control: one empty console of a tier says reserve", () => {
     if (MISSION_CONTROL_VIEW.spareDesks === null) {
       throw new Error("expected Mission control to draw empty consoles");
     }
-    const spare = MISSION_CONTROL_VIEW.spareDesks(layout, input);
+    const spare = MISSION_CONTROL_VIEW.spareDesks(layout, input, new Set());
     const drawnEmpty = [...layout.seats.values()].filter(
       (seat) => seat.kind === "console" && spare.seatIds.has(seat.seatId),
     );
@@ -2747,5 +2836,82 @@ describe("mission control: one empty console of a tier says reserve", () => {
       checked += 1;
     }
     expect(checked).toBeGreaterThan(0);
+  });
+});
+
+describe("Mission control: whoever is not there yields the seat they had", () => {
+  const hq = officeAgent({ id: "hq", parentId: null, createdAt: 1 });
+  const stays = officeAgent({ id: "stays", parentId: "hq", createdAt: 2 });
+  const coming = officeAgent({ id: "coming", parentId: "hq", createdAt: 3 });
+  const agents = [hq, stays, coming];
+  const ids = new Set(agents.map((agent) => agent.id));
+
+  /** A plan of the three of them, of whom `shown` are there. */
+  function planOf(
+    shown: ReadonlySet<string>,
+    previous: OfficeLayout | null,
+    placesHad: OfficePlanInput["placesHad"],
+  ): OfficeLayout {
+    return MISSION_CONTROL_VIEW.plan({
+      agents,
+      partition: partitionOfficePopulation({
+        agents,
+        shownAgentIds: shown,
+        namedAgentIds: ids,
+        aheadAgentIds: ids,
+      }),
+      occupancy: new Map(
+        Array.from(previous?.desks.values() ?? [], (desk) => [
+          desk.seatId,
+          desk.agentId,
+        ]),
+      ),
+      needsCapacity: [],
+      placesHad,
+      atWork: new Set(),
+      activityById: new Map(),
+      viewport: VIEWPORT_WIDE,
+      previous,
+    });
+  }
+  /** The office of all three, and the plan after it with one still to come. */
+  function after(hadOwnPlace: boolean) {
+    const before = planOf(ids, null, new Map());
+    const seatOf = (layout: OfficeLayout, id: string) =>
+      layout.desks.get(id)?.seatId;
+    const theirs = seatOf(before, stays.id);
+    const other = seatOf(before, coming.id);
+    if (theirs === undefined || other === undefined) {
+      throw new Error("an agent has no seat");
+    }
+    // `stays` was given the seat that `coming` had.
+    const layout = planOf(
+      new Set([hq.id, stays.id]),
+      before,
+      new Map([
+        [theirs, [coming.id]],
+        ...(hadOwnPlace ? [[other, [stays.id]] as const] : []),
+      ]),
+    );
+    return {
+      theirs,
+      other,
+      stays: seatOf(layout, stays.id),
+      coming: seatOf(layout, coming.id),
+    };
+  }
+
+  it("leaves somebody there at it, who has no place of their own", () => {
+    const seats = after(false);
+
+    expect(seats.stays).toBe(seats.theirs);
+    expect(seats.coming).not.toBe(seats.theirs);
+  });
+
+  it("gives it back in the same plan where the one there has a place to go to", () => {
+    const seats = after(true);
+
+    expect(seats.stays).toBe(seats.other);
+    expect(seats.coming).toBe(seats.theirs);
   });
 });

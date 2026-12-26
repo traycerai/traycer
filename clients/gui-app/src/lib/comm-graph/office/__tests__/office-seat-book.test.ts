@@ -2129,3 +2129,287 @@ describe("OfficeSeatBook fixup 8c - a fresh adoption (D66)", () => {
     assertNoDoubleBooking(book);
   });
 });
+
+describe("OfficeSeatBook: the places people had", () => {
+  function place(
+    seatId: string,
+    kind: OfficeSeatKind,
+    roomId: string | null,
+    col: number,
+  ): SeatSpec {
+    return { seatId, kind, roomId, floorIndex: 0, deskTile: tile(col, 0) };
+  }
+  const SEATS: ReadonlyArray<SeatSpec> = [
+    place("desk-1", "desk", ROOM, 0),
+    place("desk-2", "desk", ROOM, 2),
+    place("desk-3", "desk", null, 4),
+    place("cubby-1", "cubby", ROOM, 6),
+    place("cubby-2", "cubby", ROOM, 8),
+    place("cubby-3", "cubby", ROOM, 14),
+    place("corner", "desk", null, 10),
+    { ...place("bed", "bed", null, 12), civicRoomId: "ward" },
+  ];
+
+  /** An office with each agent at the seat the plan gave it. */
+  function office(
+    desks: Readonly<Record<string, string>>,
+    stable: boolean,
+  ): OfficeLayout {
+    const layout = buildLayout({
+      seats: SEATS,
+      desks: new Map(Object.entries(desks)),
+      stable,
+    });
+    const seats = Array.from(
+      layout.seats,
+      ([id, seat]): [string, OfficeSeat] => [
+        id,
+        { ...seat, manager: id === "corner" },
+      ],
+    );
+    return { ...layout, seats: new Map(seats) };
+  }
+
+  /** A plan that seats these, none of whom need be there. */
+  function seat(
+    book: OfficeSeatBook,
+    desks: Readonly<Record<string, string>>,
+  ): void {
+    book.adopt(office(desks, true), Object.keys(desks), "keep");
+  }
+
+  /** A plan that seats these, all of whom are there. */
+  function be(
+    book: OfficeSeatBook,
+    desks: Readonly<Record<string, string>>,
+  ): void {
+    seat(book, desks);
+    book.noteWhoIsThere(Object.keys(desks));
+  }
+
+  function places(
+    book: OfficeSeatBook,
+    known: ReadonlyArray<string>,
+    there: ReadonlyArray<string>,
+  ): Readonly<Record<string, ReadonlyArray<string>>> {
+    return Object.fromEntries(
+      book.placesHad(new Set(known), (agentId) => there.includes(agentId)),
+    );
+  }
+
+  /** A and then B at the same desk, each while there. */
+  function oneAfterTheOther(): OfficeSeatBook {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    be(book, { B: "desk-1" });
+    return book;
+  }
+
+  it("puts the latest to be there first, and keeps the one before for when the later one is gone", () => {
+    const book = oneAfterTheOther();
+
+    expect(places(book, ["A", "B"], ["A", "B"])).toEqual({
+      "desk-1": ["B", "A"],
+    });
+    expect(places(book, ["A"], ["A"])).toEqual({ "desk-1": ["A"] });
+  });
+
+  it("puts those who are there before those who are not", () => {
+    const book = oneAfterTheOther();
+    seat(book, {});
+
+    expect(places(book, ["A", "B"], ["A"])).toEqual({
+      "desk-1": ["A", "B"],
+    });
+  });
+
+  it("names those who are not there also where somebody who is there was given the seat", () => {
+    const book = oneAfterTheOther();
+    seat(book, { C: "desk-1" });
+
+    expect(places(book, ["A", "B", "C"], ["A", "C"])).toEqual({
+      "desk-1": ["A", "B"],
+    });
+  });
+
+  it("forgets the desk an agent had once it is there at another", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    be(book, { A: "desk-2" });
+
+    expect(places(book, ["A"], ["A"])).toEqual({ "desk-2": ["A"] });
+  });
+
+  it("keeps a desk and a cubby apart", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    be(book, { A: "cubby-1" });
+    expect(places(book, ["A"], ["A"])).toEqual({
+      "desk-1": ["A"],
+      "cubby-1": ["A"],
+    });
+
+    be(book, { A: "desk-2" });
+    be(book, { A: "cubby-2" });
+
+    expect(places(book, ["A"], ["A"])).toEqual({
+      "desk-2": ["A"],
+      "cubby-2": ["A"],
+    });
+  });
+
+  it("makes the corner office and a bed nobody's place", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "corner", B: "bed" });
+
+    expect(places(book, ["A", "B"], ["A", "B"])).toEqual({});
+  });
+
+  it("forgets every place when it takes up a fresh plan", () => {
+    const book = oneAfterTheOther();
+
+    book.adopt(office({ A: "desk-2" }, true), ["A"], "fresh");
+
+    expect(places(book, ["A", "B"], ["A", "B"])).toEqual({});
+  });
+
+  it("remembers no places in an office that seats everybody anew", () => {
+    const book = new OfficeSeatBook();
+    book.adopt(office({ A: "desk-1" }, false), ["A"], "keep");
+    book.noteWhoIsThere(["A"]);
+
+    expect(places(book, ["A"], ["A"])).toEqual({});
+  });
+
+  it("calls an agent misplaced when it has another seat than its own and nobody who is there is at that one", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    expect(book.isAnybodyMisplaced(new Set(["A"]))).toBe(false);
+
+    seat(book, { A: "desk-2" });
+    expect(book.isAnybodyMisplaced(new Set(["A"]))).toBe(true);
+
+    seat(book, { A: "desk-2", B: "desk-1" });
+    expect(book.isAnybodyMisplaced(new Set(["A", "B"]))).toBe(false);
+    // B is not there, so the desk is A's to go back to.
+    expect(book.isAnybodyMisplaced(new Set(["A"]))).toBe(true);
+  });
+
+  it("calls nobody misplaced whose seat somebody who woke is at", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    seat(book, { A: "desk-2", B: "cubby-1" });
+    expect(book.claim("B", wake(ROOM, 0))?.seatId).toBe("desk-1");
+
+    expect(book.isAnybodyMisplaced(new Set(["A", "B"]))).toBe(false);
+  });
+
+  it("calls nobody misplaced who heads an office", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-1" });
+    seat(book, { A: "corner" });
+
+    expect(book.isAnybodyMisplaced(new Set(["A"]))).toBe(false);
+  });
+
+  it("wakes an agent into the desk it had before any in its room", () => {
+    const book = new OfficeSeatBook();
+    be(book, { A: "desk-3" });
+    be(book, { A: "cubby-1" });
+
+    expect(book.claim("A", wake(ROOM, 0))?.seatId).toBe("desk-3");
+  });
+
+  it.each<{
+    readonly owner: string;
+    readonly known: Readonly<Record<string, string>>;
+    readonly taken: string;
+  }>([
+    { owner: "somebody known", known: { A: "cubby-2" }, taken: "desk-2" },
+    { owner: "somebody gone", known: {}, taken: "desk-1" },
+  ])(
+    "lends a drawn desk that is nobody's place before one that is the place of $owner",
+    ({ known, taken }) => {
+      const book = new OfficeSeatBook();
+      be(book, { A: "desk-1" });
+      seat(book, { ...known, B: "cubby-1" });
+      book.noteSpareDesks(new Set(["desk-1", "desk-2"]));
+
+      // No room and no bullpen on this floor, so it is the drawn desks' turn.
+      expect(book.claim("B", wake(null, 1))?.seatId).toBe(taken);
+    },
+  );
+
+  it("wakes an agent into the desk it had when somebody had it later and left", () => {
+    const book = oneAfterTheOther();
+    seat(book, { A: "cubby-1" });
+
+    expect(book.claim("A", wake(ROOM, 0))?.seatId).toBe("desk-1");
+  });
+
+  it("wakes those in a cubby who had a desk first, the latest at one before the others at it", () => {
+    const book = oneAfterTheOther();
+    seat(book, { A: "cubby-1", B: "cubby-2", C: "cubby-3", D: "desk-2" });
+
+    expect(book.inWakingOrder(["C", "D", "A", "B"])).toEqual(["B", "A", "C"]);
+  });
+
+  it("claims in that order when it works out who woke", () => {
+    const book = oneAfterTheOther();
+    seat(book, { A: "cubby-1", B: "cubby-2" });
+
+    book.recomputeClaims(
+      new Map([
+        ["A", "working"],
+        ["B", "working"],
+      ]),
+      ["A", "B"],
+    );
+
+    expect(book.effectiveSeat("B")?.seatId).toBe("desk-1");
+    expect(book.effectiveSeat("A")?.seatId).not.toBe("desk-1");
+  });
+
+  it("notes nobody who woke at a desk in the cubby they will go back to", () => {
+    const book = new OfficeSeatBook();
+    seat(book, { A: "cubby-1" });
+    const woken = book.claim("A", wake(ROOM, 0));
+
+    book.noteWhoIsThere(["A"]);
+
+    expect(places(book, ["A"], ["A"])).toEqual({
+      [String(woken?.seatId)]: ["A"],
+    });
+  });
+
+  it("notes somebody who is in a bed at the seat they have", () => {
+    const book = new OfficeSeatBook();
+    seat(book, { A: "cubby-1" });
+    expect(book.claim("A", civic("bed", 0))?.seatId).toBe("bed");
+
+    book.noteWhoIsThere(["A"]);
+
+    expect(places(book, ["A"], ["A"])).toEqual({ "cubby-1": ["A"] });
+  });
+
+  it("says which desks are lent", () => {
+    const book = new OfficeSeatBook();
+    seat(book, { A: "cubby-1" });
+    expect(book.lentSeatIds()).toEqual(new Set());
+
+    book.claim("A", wake(ROOM, 0));
+
+    expect(book.lentSeatIds()).toEqual(new Set(["desk-1"]));
+  });
+
+  it("seats somebody who woke at the very desk it has when a plan gives it that one", () => {
+    const book = new OfficeSeatBook();
+    seat(book, { A: "cubby-1" });
+    book.claim("A", wake(ROOM, 0));
+
+    seat(book, { A: "desk-1" });
+
+    expect(book.assignedSeat("A")?.seatId).toBe("desk-1");
+    expect(book.needsCapacity()).toEqual([]);
+  });
+});

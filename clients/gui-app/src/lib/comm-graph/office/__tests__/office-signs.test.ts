@@ -228,6 +228,8 @@ function realObliqueSigns(viewId: "towers" | "building") {
     activityById: new Map(),
     occupancy: new Map(),
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     viewport: { width: 1040, height: 700 },
     previous: null,
   });
@@ -1283,6 +1285,8 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
         activityById: new Map(),
         occupancy: new Map(),
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         viewport: { width: 1040, height: 700 },
         previous: null,
       });
@@ -1363,6 +1367,8 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
       activityById: new Map(),
       occupancy: new Map(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
     });
@@ -1416,6 +1422,8 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
         activityById: new Map(),
         occupancy: new Map(),
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         viewport: { width: 1040, height: 700 },
         previous: null,
       });
@@ -1487,6 +1495,8 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
       activityById: new Map(),
       occupancy: new Map(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
     });
@@ -1860,6 +1870,8 @@ describe("officeCivicSignText - the civic counter ladder", () => {
       activityById: new Map(),
       occupancy: new Map(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
     });
@@ -1904,6 +1916,8 @@ describe("officeCivicSignText - the civic counter ladder", () => {
       activityById: new Map(),
       occupancy: new Map(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
     });
@@ -2450,6 +2464,8 @@ describe("officeSignsToDraw - a civic sign's mount follows its room's enclosure"
       activityById: new Map(),
       occupancy: new Map(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
     });
@@ -2566,6 +2582,8 @@ describe("officeSignsToDraw - every non-civic sign kind mounts on a wall", () =>
       activityById: new Map(),
       occupancy: new Map(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
     });
@@ -2711,6 +2729,8 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
       activityById: new Map(),
       occupancy: new Map(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
     });

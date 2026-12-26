@@ -869,6 +869,15 @@ const NO_SIGNS: ReadonlyArray<OfficeSign> = [];
 const NO_FLOORS: ReadonlyArray<OfficeFloor> = [];
 const NO_STATUSES: ReadonlyMap<string, OfficeAgentStatus> = new Map();
 
+/** Whether the tile now has another size; a hidden tile's 0x0 is no size. */
+function isNewViewport(viewport: ScreenSize, last: ScreenSize): boolean {
+  return (
+    viewport.width > 0 &&
+    viewport.height > 0 &&
+    (viewport.width !== last.width || viewport.height !== last.height)
+  );
+}
+
 /**
  * What the camera can SEE, in world pixels. The frame is built for this and
  * nothing outside it plus the scene's own cull margin, which is what makes a
@@ -3102,7 +3111,8 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       partition,
       // A PLACEHOLDER, like `clockMs` below: the measured box is written by a
       // ResizeObserver with no render behind it, so the sync effect stamps
-      // whatever it currently is. Nothing re-plans because it changed.
+      // whatever it currently is, and the frame loop stamps it again when the
+      // tile is resized: how many desks stand empty follows the tile's size.
       viewport: EMPTY_VIEWPORT,
       pulse,
       pulseKey,
@@ -3571,23 +3581,34 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       gate.invalidate();
     });
 
-    // A wall clock only has to be right to the minute, but it must not be
-    // right only at mount. Re-syncing the SAME input with a fresh `clockMs`
-    // is what advances it: `sync` is idempotent and guarded by the pulse key,
-    // so re-supplying a row replays nothing.
-    const advanceLiveClock = (scene: OfficeScene): void => {
+    // The two inputs that move with no render behind them. A wall clock only
+    // has to be right to the minute, but it must not be right only at mount,
+    // and the empty desks belong to the tile's size as it is now. Re-syncing
+    // the SAME input with a fresh `clockMs` and `viewport` is what advances
+    // them: `sync` is idempotent and guarded by the pulse key, so re-supplying
+    // a row replays nothing.
+    const advanceClockAndViewport = (scene: OfficeScene): void => {
       const input = runtime.getSceneInput();
-      if (input === null || input.cursorMs !== null) return;
+      if (input === null) return;
+      const viewport = runtime.getViewport();
+      const isResized = isNewViewport(viewport, input.viewport);
       const now = Date.now();
       const second = Math.floor(now / 1000);
-      if (second === lastClockSecond) return;
-      lastClockSecond = second;
-      const stamped = { ...input, clockMs: now };
+      const isLater = input.cursorMs === null && second !== lastClockSecond;
+      if (!isResized && !isLater) return;
+      if (isLater) lastClockSecond = second;
+      const stamped = {
+        ...input,
+        clockMs: input.cursorMs ?? now,
+        viewport: isResized ? viewport : input.viewport,
+      };
       scene.sync(stamped);
       // Stored back, not merely synced: the idle skip reads the clock off the
       // runtime to decide whether the minute turned over, and a stamp only the
       // scene knows about leaves it comparing the mount-time value forever.
       runtime.setSceneInput(stamped);
+      // A desk that comes or goes with the tile's size moves nothing.
+      if (isResized) gate.invalidate();
     };
 
     // Re-fit an unframed tile whenever the floor's size OR the tile's changes -
@@ -3802,7 +3823,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         raf = requestAnimationFrame(step);
         return;
       }
-      advanceLiveClock(scene);
+      advanceClockAndViewport(scene);
       scene.tick(elapsed);
       // A DPR change does not resize anything in CSS pixels, so no resize
       // event is guaranteed to arrive - a browser zoom on a secondary display

@@ -63,6 +63,12 @@ export interface OfficeFacts {
   readonly partition: OfficePopulation;
   /** Edge counts over the displayed graph. Only City's heights read it. */
   readonly activityById: ReadonlyMap<string, number>;
+  /**
+   * The canvas in CSS pixels. A shape decision reads the aspect ONCE and
+   * freezes it, because a plan that re-read it would re-shape the office every
+   * time the window changed size. How many desks stand empty follows the window.
+   */
+  readonly viewport: OfficeSize;
 }
 
 /**
@@ -76,14 +82,17 @@ export interface OfficePlanInput extends OfficeFacts {
    * FOR - the plan may move it, but it may not give it to somebody else.
    */
   readonly occupancy: ReadonlyMap<string, string>;
+  /**
+   * `seatId` to those whose last desk or cubby it was, the best claim first. It is
+   * the first one's again who has a use for it: before anybody who is new, and
+   * before anybody who was only given it to come to. Whoever is not there yields
+   * to somebody who is, and stays there.
+   */
+  readonly placesHad: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** Whoever is there and at work, whom the desk they had is left free for. */
+  readonly atWork: ReadonlySet<string>;
   /** Agents the book could not seat; this plan has to make room for them. */
   readonly needsCapacity: ReadonlyArray<string>;
-  /**
-   * The canvas in CSS pixels at plan time. A shape decision reads the aspect
-   * ONCE and freezes it; a plan that re-read it would re-shape the office
-   * every time the window changed size.
-   */
-  readonly viewport: OfficeSize;
   /** Exactly one layout back, never a chain. */
   readonly previous: OfficeLayout | null;
 }
@@ -262,12 +271,17 @@ export interface OfficeView {
    */
   readonly redress: (layout: OfficeLayout, facts: OfficeFacts) => OfficeLayout;
   /**
-   * The desks to draw with nobody at them: what the plan would have to spare for
-   * whoever is here now, however large the office has grown. `null` for a view
-   * whose plan gives every desk to somebody.
+   * The desks to draw with nobody at them: as many as an office opened now would
+   * have to spare for whoever is here, however large this one has grown.
+   * `lentSeatIds` are the desks that somebody who woke has borrowed. `null` for a
+   * view whose plan gives every desk to somebody.
    */
   readonly spareDesks:
-    | ((layout: OfficeLayout, facts: OfficeFacts) => OfficeSpareDesks)
+    | ((
+        layout: OfficeLayout,
+        facts: OfficeFacts,
+        lentSeatIds: ReadonlySet<string>,
+      ) => OfficeSpareDesks)
     | null;
   readonly measure: OfficeMeasureFn;
   readonly painter: OfficePainter;

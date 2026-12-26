@@ -1,3 +1,5 @@
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
@@ -89,6 +91,8 @@ function inputFor(
     partition,
     occupancy: new Map<string, string>(),
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById,
     viewport,
     previous: null,
@@ -1601,21 +1605,20 @@ describe("planCity", () => {
     expect(scene.locate("team-lead")).toEqual(seat.hitBox);
   });
 
-  it("F4: reports the origin delta as a shift when a real City plan grows rows (33 -> 34 agents), cancelling no errand", () => {
+  it("F4: reports the origin delta as a shift when a real City plan grows rows (41 -> 42 agents), cancelling no errand", () => {
     // Measured: growing a `triage` seed-1 roster one agent at a time - the
     // way `OfficeScene` is actually driven, and the only way that reproduces
     // City's real append-only packing, since a plan built fresh at a given
     // count is not the one grown incrementally into it would reach (a fresh
     // plan re-derives its whole team roster from the final count, while an
-    // incrementally grown one keeps every block it already placed). 33 -> 34
-    // is also the one boundary that does NOT cross `triage`'s own
-    // teams-per-count threshold (`floor((count - 1) / 7)`), which is what
-    // keeps every agent's identity - not just its seat - stable across the
-    // growth; 21 -> 22 crosses it and reassigns three leaves into a brand
-    // new team, which is a fixture defect this case avoids rather than one
-    // to pin. City holds 18 x 23 tiles at 33 agents and 18 x 26 at 34.
-    // `rows` grows by 3, so `originX` (`rows * ISO_HALF_WIDTH`) moves by
-    // exactly `3 * 16 = 48` px, and no column ever changes.
+    // incrementally grown one keeps every block it already placed). 41 -> 42
+    // does not cross `triage`'s own teams-per-count threshold
+    // (`floor((count - 1) / 7)`), which is what keeps every agent's identity -
+    // not just its seat - stable across the growth; a step that crosses it
+    // reassigns leaves into a brand new team. City holds 19 x 40 tiles at 41
+    // agents and 19 x 45 at 42, where it has as many desks as one opened at
+    // that size. `rows` grows by 5, so `originX` (`rows * ISO_HALF_WIDTH`)
+    // moves by exactly `5 * 16 = 80` px, and no column ever changes.
     const seed = 1;
     const agentsAt = (n: number): ReadonlyArray<OfficeAgentInput> =>
       makeTestEpic("triage", n, seed).agents;
@@ -1649,18 +1652,17 @@ describe("planCity", () => {
     // Real incremental growth, one agent at a time, so the packing this test
     // measures against is the one City's append-only shelf actually reaches -
     // not the one a single plan built fresh at n=33 would choose.
-    for (let n = 1; n <= 33; n += 1) syncAt(n);
-    // Drain whatever the build-up itself queued, so only the 33 -> 34 step's
+    for (let n = 1; n <= 41; n += 1) syncAt(n);
+    // Drain whatever the build-up itself queued, so only the 41 -> 42 step's
     // own delta is left pending below - `takeShift` accumulates across every
     // sync until it is read.
     scene.takeShift();
 
     const before = scene.layout();
     if (before === null) throw new Error("expected a layout after sync");
-    // 35: the two foot rows every City layout carries, and the civic quarter's
-    // own bands under the content. 33 -> 34 still GROWS - which is what this case
-    // needs - and still by three rows, so the delta below is unmoved.
-    expect(before.rows).toBe(35);
+    // The two foot rows every City layout carries, and the civic quarter's own
+    // bands under the content, are part of the height.
+    expect(before.rows).toBe(40);
     const beforeSeatIds = new Map(
       Array.from(before.desks.entries()).map(([id, desk]) => [id, desk.seatId]),
     );
@@ -1672,10 +1674,9 @@ describe("planCity", () => {
     );
     const beforeProjector = ISO_PAINTER.projector(before);
     const beforeOrigin = beforeProjector.project(0, 0);
-    // 560 and 608 below: the projected origin is `rows * ISO_HALF_WIDTH`, so the
-    // foot band and then the civic quarter each pushed it right. The DELTA between
-    // them is what this case is about, and it has not moved through either.
-    expect(beforeOrigin.x).toBe(560);
+    // 640 and 720 below: the projected origin is `rows * ISO_HALF_WIDTH`. The
+    // DELTA between them is what this case is about.
+    expect(beforeOrigin.x).toBe(640);
 
     let away = false;
     for (let step = 0; step < 500 && !away; step += 1) {
@@ -1685,21 +1686,21 @@ describe("planCity", () => {
     expect(away).toBe(true);
     for (let step = 0; step < 5; step += 1) scene.tick(100);
 
-    syncAt(34);
+    syncAt(42);
 
     const after = scene.layout();
     if (after === null) throw new Error("expected a layout after growth");
-    expect(after.rows).toBe(38);
+    expect(after.rows).toBe(45);
     expect(after.cols).toBe(before.cols);
     expect(after.shiftFromPrevious).toBeNull();
     const afterProjector = ISO_PAINTER.projector(after);
     const afterOrigin = afterProjector.project(0, 0);
-    expect(afterOrigin.x).toBe(608);
+    expect(afterOrigin.x).toBe(720);
     const delta = {
       x: afterOrigin.x - beforeOrigin.x,
       y: afterOrigin.y - beforeOrigin.y,
     };
-    expect(delta).toEqual({ x: 48, y: 0 });
+    expect(delta).toEqual({ x: 80, y: 0 });
 
     // Every pre-existing seat id survives, on the same tiles.
     for (const [id, seatId] of beforeSeatIds) {
@@ -2006,6 +2007,8 @@ describe("planCity", () => {
       partition: partitionA,
       occupancy: new Map<string, string>(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       activityById: new Map<string, number>(),
       viewport: VIEWPORT_1280,
       previous: null,
@@ -3078,6 +3081,8 @@ describe("planCity's civic quarter", () => {
         partition,
         occupancy: new Map<string, string>(),
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         activityById: new Map<string, number>(),
         viewport: VIEWPORT_1280,
         previous,
@@ -3149,5 +3154,82 @@ describe("planCity's civic quarter", () => {
     expect(ward.bounds.col + ward.bounds.cols).toBeLessThanOrEqual(
       big.layout.cols,
     );
+  });
+});
+
+describe("City: whoever is not there yields the seat they had", () => {
+  const hq = officeAgent({ id: "hq", parentId: null, createdAt: 1 });
+  const stays = officeAgent({ id: "stays", parentId: "hq", createdAt: 2 });
+  const coming = officeAgent({ id: "coming", parentId: "hq", createdAt: 3 });
+  const agents = [hq, stays, coming];
+  const ids = new Set(agents.map((agent) => agent.id));
+
+  /** A plan of the three of them, of whom `shown` are there. */
+  function planOf(
+    shown: ReadonlySet<string>,
+    previous: OfficeLayout | null,
+    placesHad: OfficePlanInput["placesHad"],
+  ): OfficeLayout {
+    return planCity({
+      agents,
+      partition: partitionOfficePopulation({
+        agents,
+        shownAgentIds: shown,
+        namedAgentIds: ids,
+        aheadAgentIds: ids,
+      }),
+      occupancy: new Map(
+        Array.from(previous?.desks.values() ?? [], (desk) => [
+          desk.seatId,
+          desk.agentId,
+        ]),
+      ),
+      needsCapacity: [],
+      placesHad,
+      atWork: new Set(),
+      activityById: new Map(),
+      viewport: VIEWPORT_1280,
+      previous,
+    });
+  }
+  /** The office of all three, and the plan after it with one still to come. */
+  function after(hadOwnPlace: boolean) {
+    const before = planOf(ids, null, new Map());
+    const seatOf = (layout: OfficeLayout, id: string) =>
+      layout.desks.get(id)?.seatId;
+    const theirs = seatOf(before, stays.id);
+    const other = seatOf(before, coming.id);
+    if (theirs === undefined || other === undefined) {
+      throw new Error("an agent has no seat");
+    }
+    // `stays` was given the seat that `coming` had.
+    const layout = planOf(
+      new Set([hq.id, stays.id]),
+      before,
+      new Map([
+        [theirs, [coming.id]],
+        ...(hadOwnPlace ? [[other, [stays.id]] as const] : []),
+      ]),
+    );
+    return {
+      theirs,
+      other,
+      stays: seatOf(layout, stays.id),
+      coming: seatOf(layout, coming.id),
+    };
+  }
+
+  it("leaves somebody there at it, who has no place of their own", () => {
+    const seats = after(false);
+
+    expect(seats.stays).toBe(seats.theirs);
+    expect(seats.coming).not.toBe(seats.theirs);
+  });
+
+  it("gives it back in the same plan where the one there has a place to go to", () => {
+    const seats = after(true);
+
+    expect(seats.stays).toBe(seats.other);
+    expect(seats.coming).toBe(seats.theirs);
   });
 });

@@ -1,7 +1,8 @@
 /** Shared tile arithmetic for the two append-stable oblique offices. */
-import type {
-  OfficeHostPopulation,
-  OfficePopulation,
+import {
+  officeHostsNow,
+  type OfficeHostPopulation,
+  type OfficePopulation,
 } from "@/lib/comm-graph/office/office-population";
 import {
   ARCHIVE_SIGN_WIDTH_TILES,
@@ -22,8 +23,10 @@ import {
 } from "@/lib/comm-graph/office/office-room-plates";
 import {
   chooseSpareDesks,
-  nearestTheMiddle,
+  desksToHave,
   NO_SPARE_DESKS,
+  type OfficeDeskNeed,
+  type OfficeDeskNeeds,
   type OfficeSpareDesks,
 } from "@/lib/comm-graph/office/office-spare-desks";
 import { OFFICE_TILE } from "@/lib/comm-graph/office/office-types";
@@ -84,6 +87,8 @@ interface Building {
   readonly width: number;
   plazaRow: number;
   quietRows: number;
+  /** The most people there have been in it, whom its ward has beds for. */
+  residents: number;
 }
 interface IndexedObliqueProp {
   readonly prop: OfficeProp;
@@ -92,33 +97,21 @@ interface IndexedObliqueProp {
 /** No previous layout is retained: a fresh, private recipe is copied each run. */
 class ObliquePacking {
   readonly mode: ObliqueMode;
-  /** The canvas the office was laid out for, which is read once. */
-  readonly viewport: OfficeSize;
   readonly propsByTile: Map<string, IndexedObliqueProp[]>;
   propMargin: OfficeSize;
   readonly buildings: Building[];
   readonly storeys: Storey[];
   readonly assignment: Map<string, string>;
   readonly cubby: Map<string, boolean>;
-  /**
-   * The desk each agent last gave up, for the quiet stack or by leaving, and
-   * the cubby. Both are anybody's meanwhile, and theirs again on coming back if
-   * nobody has them.
-   */
-  readonly deskBefore: Map<string, string>;
-  readonly cubbyBefore: Map<string, string>;
   shift: number;
-  constructor(mode: ObliqueMode, viewport: OfficeSize) {
+  constructor(mode: ObliqueMode) {
     this.mode = mode;
-    this.viewport = viewport;
     this.propsByTile = new Map();
     this.propMargin = { width: 0, height: 0 };
     this.buildings = [];
     this.storeys = [];
     this.assignment = new Map();
     this.cubby = new Map();
-    this.deskBefore = new Map();
-    this.cubbyBefore = new Map();
     this.shift = 0;
   }
 }
@@ -341,6 +334,13 @@ function sizeBuilding(
 function levelsFor({ bins, wings }: BuildingSize): number {
   return Math.ceil(bins.length / wings) + 1;
 }
+/**
+ * The desks of those levels: a storey for each run of rooms and the empty one on
+ * top in every wing, under the corner storeys.
+ */
+function desksIn({ bins, wings }: BuildingSize): number {
+  return STOREY_DESKS * (2 * wings + bins.length);
+}
 /** Whom to build for: an office with nobody in it is one building. */
 function hostsToBuildFor(
   partition: OfficePopulation,
@@ -461,6 +461,7 @@ function addBuilding(
     width: buildingWidth(packing.mode, wings),
     plazaRow: topOffset + 6 + 4 * levels,
     quietRows: 0,
+    residents: 0,
   };
   const buildingIndex = packing.buildings.length;
   packing.buildings.push(building);
@@ -522,7 +523,7 @@ function fillInitialStoreys(
   }
 }
 function copyPacking(previous: ObliquePacking): ObliquePacking {
-  const next = new ObliquePacking(previous.mode, previous.viewport);
+  const next = new ObliquePacking(previous.mode);
   next.buildings.push(
     ...previous.buildings.map((building) => ({ ...building })),
   );
@@ -535,8 +536,6 @@ function copyPacking(previous: ObliquePacking): ObliquePacking {
   );
   for (const [id, seat] of previous.assignment) next.assignment.set(id, seat);
   for (const [id, cubby] of previous.cubby) next.cubby.set(id, cubby);
-  for (const [id, seat] of previous.deskBefore) next.deskBefore.set(id, seat);
-  for (const [id, seat] of previous.cubbyBefore) next.cubbyBefore.set(id, seat);
   return next;
 }
 function growLive(packing: ObliquePacking): void {
@@ -596,29 +595,35 @@ class ArrivalSeatQueue {
   }
 }
 
+/** What the people a plan has to seat find when they come. */
+interface Growth {
+  readonly input: OfficePlanInput;
+  /** The seats that are still spoken for. */
+  readonly occupancy: ReadonlyMap<string, string>;
+  /** The desk or cubby that each of the people who are back has again. */
+  readonly placeOf: ReadonlyMap<string, string>;
+}
+
 /** Transient batch indexes: nothing here is retained in the frozen recipe. */
 class ArrivalSeats {
   private readonly packing: ObliquePacking;
   private readonly occupancy: ReadonlyMap<string, string>;
+  private readonly placeOf: ReadonlyMap<string, string>;
   private readonly buildingIndex: number;
   private readonly partition: OfficePopulation;
   private readonly assigned: Set<string>;
   private readonly groupByRoom = new Map<string, OfficeGroupId>();
   private readonly byGroup = new Map<OfficeGroupId, ArrivalSeatQueue>();
-  private readonly all = new ArrivalSeatQueue();
   private readonly plain = new ArrivalSeatQueue();
   private readonly bySlotId = new Map<string, ArrivalSeat>();
   private nextStorey = 0;
   private freeCount = 0;
 
-  constructor(
-    packing: ObliquePacking,
-    input: OfficePlanInput,
-    buildingIndex: number,
-  ) {
+  constructor(packing: ObliquePacking, growth: Growth, buildingIndex: number) {
     this.packing = packing;
-    this.occupancy = input.occupancy;
-    this.partition = input.partition;
+    this.occupancy = growth.occupancy;
+    this.placeOf = growth.placeOf;
+    this.partition = growth.input.partition;
     this.buildingIndex = buildingIndex;
     this.assigned = new Set(packing.assignment.values());
     for (const storey of packing.storeys) {
@@ -638,9 +643,9 @@ class ArrivalSeats {
   }
 
   /**
-   * Gives those of each group whose old desk is still free that desk again, and
-   * then one free desk beside them to the teams that have a room again. Answers
-   * who is left standing, group by group.
+   * Gives those of each group who have a desk to come back to that desk again,
+   * and then one free desk beside them to the teams that have a room again.
+   * Answers who is left standing, group by group.
    */
   seatBack(
     groups: ReadonlyArray<ReadonlyArray<string>>,
@@ -666,7 +671,8 @@ class ArrivalSeats {
   ): ReadonlyArray<string> {
     let beside: OpenedRoom | null = null;
     return agentIds.filter((agentId) => {
-      const seat = this.freeDeskBefore(agentId);
+      const place = this.placeOf.get(agentId);
+      const seat = place === undefined ? undefined : this.bySlotId.get(place);
       if (seat === undefined) return true;
       this.sit(agentId, seat);
       if (seat.slot.room !== null) return false;
@@ -685,7 +691,8 @@ class ArrivalSeats {
 
   /**
    * Seats members of one team that arrive together: in the desks their team's
-   * rooms have free, then in a room of their own, then wherever there is one.
+   * rooms have free, then in a room of their own, then at any desk that is in no
+   * room.
    */
   assignTeam(agentIds: ReadonlyArray<string>): void {
     const standing = agentIds.filter((agentId) => {
@@ -700,27 +707,18 @@ class ArrivalSeats {
     }
   }
 
+  /** A desk that another team's room keeps free is that team's: growth is not. */
   private assign(agentId: string): void {
-    if (this.freeCount === 0) this.grow();
-    const seat =
-      this.takeAmongOwn(agentId) ?? this.plain.take() ?? this.all.take();
+    let seat = this.takeAmongOwn(agentId) ?? this.plain.take();
+    if (seat === undefined) {
+      this.grow();
+      seat = this.plain.take();
+    }
     if (seat === undefined) return;
     this.sit(agentId, seat);
     if (seat.slot.room !== null) return;
     // This new room contains only the seat just taken, so no free queue gains it.
     this.putIn(this.addRoom(seat, agentId), seat);
-  }
-
-  /** The desk this agent gave up, while it is free and in nobody else's room. */
-  private freeDeskBefore(agentId: string): ArrivalSeat | undefined {
-    const slotId = this.packing.deskBefore.get(agentId);
-    const seat = slotId === undefined ? undefined : this.bySlotId.get(slotId);
-    if (seat === undefined || seat.taken) return undefined;
-    const { room } = seat.slot;
-    const group = officeGroupOf(this.partition, agentId);
-    return room === null || this.groupByRoom.get(room) === group
-      ? seat
-      : undefined;
   }
 
   /** The next free desk in a room of the agent's own group. */
@@ -814,7 +812,6 @@ class ArrivalSeats {
     if (this.assigned.has(slot.id) || this.occupancy.has(slot.id)) return;
     const seat: ArrivalSeat = { storey, slotIndex, slot, taken: false };
     this.bySlotId.set(slot.id, seat);
-    this.all.add(seat);
     this.freeCount += 1;
     if (slot.room === null) {
       this.plain.add(seat);
@@ -868,9 +865,9 @@ function hqStandsElsewhere(
 function releaseSeats(
   packing: ObliquePacking,
   input: OfficePlanInput,
-): ReadonlyMap<string, string> {
-  const { hosts, members } = input.partition;
-  const quiet = new Set(hosts.flatMap((host) => quietIds(host, packing.mode)));
+  quiet: ReadonlySet<string>,
+): Map<string, string> {
+  const { members } = input.partition;
   const corners = cornerSeats(packing, input.partition);
   const hqIds = new Set(corners.values());
   const spokenFor = new Map(input.occupancy);
@@ -884,17 +881,127 @@ function releaseSeats(
       : hqAgentId === agentId;
   };
   for (const [agentId, seatId] of packing.assignment) {
-    if (keeps(agentId, seatId)) continue;
-    const before =
-      packing.cubby.get(agentId) === true
-        ? packing.cubbyBefore
-        : packing.deskBefore;
-    before.set(agentId, seatId);
-    packing.assignment.delete(agentId);
-    packing.cubby.delete(agentId);
-    if (spokenFor.get(seatId) === agentId) spokenFor.delete(seatId);
+    if (!keeps(agentId, seatId)) giveUp(packing, spokenFor, agentId);
   }
   return spokenFor;
+}
+/** Leaves an agent standing. */
+function giveUp(
+  packing: ObliquePacking,
+  spokenFor: Map<string, string>,
+  agentId: string,
+): void {
+  const seatId = packing.assignment.get(agentId);
+  if (seatId === undefined) return;
+  packing.assignment.delete(agentId);
+  packing.cubby.delete(agentId);
+  if (spokenFor.get(seatId) === agentId) spokenFor.delete(seatId);
+}
+/** What the people who had a desk or a cubby are to have again. */
+interface PlacesBack {
+  /** The seat to live at, by the agent. */
+  readonly placeOf: ReadonlyMap<string, string>;
+  /** Who of the quiet stack is to wake at a desk, by its seat. */
+  readonly wakerAt: ReadonlyMap<string, string>;
+}
+/**
+ * The ones who have been at the seat they have. A room is nobody's yet who was
+ * only given a desk in it to come to.
+ */
+function holdersSeen(
+  holders: ReadonlyMap<string, string>,
+  placesHad: OfficePlanInput["placesHad"],
+): ReadonlyMap<string, string> {
+  return new Map(
+    [...holders].filter(([seatId, agentId]) =>
+      placesHad.get(seatId)?.includes(agentId),
+    ),
+  );
+}
+/**
+ * Each place goes back to the first who has a use for it. One in the room of
+ * another team stays that team's while somebody of it who has been there does not
+ * go back elsewhere.
+ */
+function placesAgain(
+  packing: ObliquePacking,
+  { atWork, partition, placesHad }: OfficePlanInput,
+  quiet: ReadonlySet<string>,
+): PlacesBack {
+  const placeOf = new Map<string, string>();
+  const wakerAt = new Map<string, string>();
+  const holders = new Map(holdersOf(packing));
+  const given = new Set<string>();
+  const giveBack = (agentId: string, seatId: string): void => {
+    const now = packing.assignment.get(agentId);
+    if (now !== undefined && holders.get(now) === agentId) holders.delete(now);
+    holders.set(seatId, agentId);
+    placeOf.set(agentId, seatId);
+  };
+  const isThere = (agentId: string | undefined): boolean =>
+    agentId !== undefined && officeAgentIsShown(partition, agentId);
+  let before: number;
+  do {
+    before = given.size;
+    const plates = roomPlates(
+      packing,
+      partition,
+      holdersSeen(holders, placesHad),
+    );
+    const hasUseFor = (slot: Slot, isDesk: boolean, id: string): boolean => {
+      const agentClass = partition.classOf(id);
+      if (agentClass === null || agentClass === "hq") return false;
+      if (isDesk ? quiet.has(id) && !atWork.has(id) : !quiet.has(id)) {
+        return false;
+      }
+      const title = slot.room === null ? [] : (plates.get(slot.room) ?? []);
+      const team = title.at(0)?.group ?? null;
+      return team === null || team === officeGroupOf(partition, id);
+    };
+    for (const { kind, slots } of packing.storeys) {
+      const isDesk = kind !== "quiet";
+      for (const slot of slots.filter(({ id }) => !given.has(id))) {
+        const agentId = placesHad
+          .get(slot.id)
+          ?.find((had) => hasUseFor(slot, isDesk, had));
+        const holder = holders.get(slot.id);
+        if (agentId === undefined || holder === agentId) continue;
+        // Whoever is not there yields to somebody who is, and stays at it.
+        if (isThere(holder) && !isThere(agentId)) continue;
+        given.add(slot.id);
+        if (isDesk && quiet.has(agentId)) {
+          wakerAt.set(slot.id, agentId);
+        } else {
+          giveBack(agentId, slot.id);
+        }
+      }
+    }
+  } while (given.size > before);
+  return { placeOf, wakerAt };
+}
+/** Clears those places of whoever was only given them to come to. */
+function clearPlaces(
+  packing: ObliquePacking,
+  partition: OfficePopulation,
+  spokenFor: Map<string, string>,
+  { placeOf, wakerAt }: PlacesBack,
+): void {
+  const holders = holdersOf(packing);
+  const clear = (seatId: string): void => {
+    const holder = holders.get(seatId);
+    if (holder !== undefined) giveUp(packing, spokenFor, holder);
+  };
+  for (const [agentId, seatId] of placeOf) {
+    giveUp(packing, spokenFor, agentId);
+    clear(seatId);
+    // The desk that somebody woke at and still has is theirs to stay at.
+    if (spokenFor.get(seatId) === agentId) spokenFor.delete(seatId);
+  }
+  for (const [seatId, agentId] of wakerAt) {
+    clear(seatId);
+    if (!spokenFor.has(seatId)) spokenFor.set(seatId, agentId);
+  }
+  settleRooms(packing, partition);
 }
 /** Who has each desk of the plan, by its seat. */
 function holdersOf(packing: ObliquePacking): ReadonlyMap<string, string> {
@@ -906,8 +1013,8 @@ function holdersOf(packing: ObliquePacking): ReadonlyMap<string, string> {
 function roomPlates(
   packing: ObliquePacking,
   partition: OfficePopulation,
+  holders: ReadonlyMap<string, string>,
 ): ReadonlyMap<string, ReadonlyArray<OfficePlate>> {
-  const holders = holdersOf(packing);
   const seatings = packing.storeys.flatMap((storey) => {
     const agentIdsByRoom = new Map<string | null, string[]>(
       storey.rooms.map((room) => [room.id, []]),
@@ -932,8 +1039,8 @@ function settleRooms(
   packing: ObliquePacking,
   partition: OfficePopulation,
 ): void {
-  const plates = roomPlates(packing, partition);
   const holders = holdersOf(packing);
+  const plates = roomPlates(packing, partition, holders);
   for (const storey of packing.storeys) {
     const held = new Set(
       storey.slots.flatMap((slot) =>
@@ -954,8 +1061,14 @@ function settleRooms(
   }
 }
 function growPacking(packing: ObliquePacking, input: OfficePlanInput): void {
-  const occupancy = releaseSeats(packing, input);
-  settleRooms(packing, input.partition);
+  const { partition } = input;
+  const quiet = new Set(
+    partition.hosts.flatMap((host) => quietIds(host, packing.mode)),
+  );
+  const occupancy = releaseSeats(packing, input, quiet);
+  const back = placesAgain(packing, input, quiet);
+  clearPlaces(packing, partition, occupancy, back);
+  const { placeOf } = back;
   const buildingIndexByHost = new Map(
     packing.buildings.map((building, index) => [building.hostId, index]),
   );
@@ -967,16 +1080,72 @@ function growPacking(packing: ObliquePacking, input: OfficePlanInput): void {
       buildingIndexByHost.set(host.hostId, addedIndex);
       continue;
     }
-    growHost(packing, { ...input, occupancy }, index, host);
+    growHost(packing, { input, occupancy, placeOf }, index, host);
   }
   settleRooms(packing, input.partition);
 }
+/** What each building of an office opened now for these people has. */
+function deskNeeds(
+  mode: ObliqueMode,
+  hosts: ReadonlyArray<OfficeHostPopulation>,
+  viewport: OfficeSize,
+): OfficeDeskNeeds {
+  const needs = new Map<string | null, OfficeDeskNeed>();
+  let previousWings: number | null = null;
+  for (const host of hosts) {
+    const size = sizeBuilding(mode, host, viewport, previousWings);
+    const { bins, wings } = size;
+    // Only the storey of a run of rooms can be full.
+    const partlyFree = bins.filter(
+      (rooms) =>
+        rooms.reduce((sum, room) => sum + room.agents.length, 0) < STOREY_DESKS,
+    );
+    needs.set(host.hostId, {
+      desks: desksIn(size),
+      spareRows: 2 * wings + partlyFree.length,
+    });
+    previousWings = wings;
+  }
+  return needs;
+}
+/** Adds levels until no building has fewer desks than one opened now. */
+function growToSize(
+  packing: ObliquePacking,
+  { partition, viewport }: OfficeFacts,
+): void {
+  const toHave = desksToHave(partition, (hosts) =>
+    deskNeeds(packing.mode, hosts, viewport),
+  );
+  const isShort = (building: Building, index: number): boolean => {
+    const storeys = packing.storeys.filter(
+      ({ building: of, kind }) =>
+        of === index && (kind === "live" || kind === "hq"),
+    );
+    const desks = STOREY_DESKS * storeys.length;
+    return desks < (toHave.get(building.hostId) ?? 0);
+  };
+  while (packing.buildings.some(isShort)) growLive(packing);
+}
+/** Notes how many people each building has had at once. */
+function countResidents(
+  packing: ObliquePacking,
+  partition: OfficePopulation,
+): void {
+  const members = [...partition.members.values()];
+  for (const building of packing.buildings) {
+    building.residents = Math.max(
+      building.residents,
+      members.filter(({ hostId }) => hostId === building.hostId).length,
+    );
+  }
+}
 function growHost(
   packing: ObliquePacking,
-  input: OfficePlanInput,
+  growth: Growth,
   index: number,
   host: OfficeHostPopulation,
 ): void {
+  const { input, occupancy, placeOf } = growth;
   const { hqAgentId } = host;
   for (const [seatId, owner] of cornerSeats(packing, input.partition)) {
     if (hqAgentId === null || owner !== hqAgentId) continue;
@@ -990,7 +1159,7 @@ function growHost(
       storey.building === index && storey.kind === "quiet"
         ? storey.slots
             .map((slot) => slot.id)
-            .filter((id) => !taken.has(id) && !input.occupancy.has(id))
+            .filter((id) => !taken.has(id) && !occupancy.has(id))
         : [],
     ),
   );
@@ -998,15 +1167,15 @@ function growHost(
   // Whoever has a place to go back to takes it before anybody new.
   const newInStack = [...quiet].filter(isStanding).filter((agentId) => {
     packing.cubby.set(agentId, true);
-    const before = packing.cubbyBefore.get(agentId);
-    if (before === undefined || !freeCubbies.delete(before)) return true;
-    packing.assignment.set(agentId, before);
+    const place = placeOf.get(agentId);
+    if (place === undefined || !freeCubbies.delete(place)) return true;
+    packing.assignment.set(agentId, place);
     return false;
   });
   for (const agentId of newInStack) {
     addQuietAgent(packing, index, agentId, freeCubbies);
   }
-  const arrivals = new ArrivalSeats(packing, input, index);
+  const arrivals = new ArrivalSeats(packing, growth, index);
   const teams = host.teams.map((team) => team.memberAgentIds);
   const solos = host.solos.map((member) => member.agentId);
   const standing = [solos, ...teams].map((group) => group.filter(isStanding));
@@ -1021,15 +1190,17 @@ function growHost(
 }
 function recipe(input: OfficePlanInput, mode: ObliqueMode): ObliquePacking {
   const previous = input.previous?.frozen;
-  if (previous instanceof ObliquePacking && previous.mode === mode) {
-    const packing = copyPacking(previous);
+  const isLater = previous instanceof ObliquePacking && previous.mode === mode;
+  const packing = isLater ? copyPacking(previous) : new ObliquePacking(mode);
+  if (isLater) {
     growPacking(packing, input);
-    return packing;
+    growToSize(packing, input);
+  } else {
+    for (const host of hostsToBuildFor(input.partition)) {
+      addBuilding(packing, host, input);
+    }
   }
-  const packing = new ObliquePacking(mode, input.viewport);
-  for (const host of hostsToBuildFor(input.partition)) {
-    addBuilding(packing, host, input);
-  }
+  countResidents(packing, input.partition);
   return packing;
 }
 function dimensions(packing: ObliquePacking): OfficeSize {
@@ -2055,7 +2226,7 @@ function letteringOf(
   return { rooms, signs };
 }
 function materializeStorey(context: PlanContext, storey: Storey): void {
-  const { packing, geometry, input } = context;
+  const { packing, geometry } = context;
   const location = storeyLocation(packing, storey);
   const { building, bounds, plaza } = location;
   const corridors = paintAisle(context, location);
@@ -2065,12 +2236,7 @@ function materializeStorey(context: PlanContext, storey: Storey): void {
   // The three rooms are the HOST's, sized from everyone it is running, and they
   // stand on its plaza alone. Every other storey reaches them by the stairwell.
   const civic = plaza
-    ? buildPlazaCivic(
-        geometry,
-        building,
-        storey.id,
-        input.agents.filter((agent) => agent.hostId === building.hostId).length,
-      )
+    ? buildPlazaCivic(geometry, building, storey.id, building.residents)
     : null;
   if (civic !== null) {
     for (const seat of civic.seats) geometry.seats.set(seat.seatId, seat);
@@ -2203,34 +2369,11 @@ function redressOblique(
 ): OfficeLayout {
   const packing = layout.frozen;
   if (!(packing instanceof ObliquePacking)) return layout;
-  const plates = roomPlates(packing, facts.partition);
+  const plates = roomPlates(packing, facts.partition, holdersOf(packing));
   return withDimmedSeats(
     withOfficeLettering(layout, letteringOf(packing, facts, plates)),
     dimmedSeats(packing, facts.partition, plates),
   );
-}
-/**
- * How many desks each building would have if it were built for whoever is here
- * now: a corner storey in every wing, a storey for each run of rooms, and the
- * empty level on top.
- */
-function desksToBuild(
-  packing: ObliquePacking,
-  partition: OfficePopulation,
-): ReadonlyMap<string | null, number> {
-  const desks = new Map<string | null, number>();
-  let previousWings: number | null = null;
-  for (const host of hostsToBuildFor(partition)) {
-    const { bins, wings } = sizeBuilding(
-      packing.mode,
-      host,
-      packing.viewport,
-      previousWings,
-    );
-    desks.set(host.hostId, STOREY_DESKS * (2 * wings + bins.length));
-    previousWings = wings;
-  }
-  return desks;
 }
 /**
  * ONE DESK A STOREY SAYS `reserve`, nearest the storey's own centre. A vacant
@@ -2241,24 +2384,23 @@ function desksToBuild(
 function spareDesksOblique(
   layout: OfficeLayout,
   facts: OfficeFacts,
+  lentSeatIds: ReadonlySet<string>,
 ): OfficeSpareDesks {
   const packing = layout.frozen;
   if (!(packing instanceof ObliquePacking)) return NO_SPARE_DESKS;
-  const { partition } = facts;
-  const spare = chooseSpareDesks(layout, partition, {
+  const { partition, viewport } = facts;
+  return chooseSpareDesks(layout, partition, {
     desks: [...layout.seats.values()].filter((seat) => seat.kind === "desk"),
-    plannedByBuilding: desksToBuild(packing, partition),
+    lentSeatIds,
+    needs: deskNeeds(packing.mode, officeHostsNow(partition), viewport),
     buildingOf: (desk) => desk.hostId,
     isBeside: (desk, peopled) =>
       desk.roomId !== null && peopled.has(desk.roomId),
-  });
-  return {
-    seatIds: new Set(spare.map((desk) => desk.seatId)),
-    letteredSeatIds: nearestTheMiddle(spare, ({ floorIndex }) => {
+    middleOf: ({ floorIndex }) => {
       const { slots } = packing.storeys[floorIndex];
       return (slots[0].col + slots[slots.length - 1].col) / 2;
-    }),
-  };
+    },
+  });
 }
 function withDimmedSeats(
   layout: OfficeLayout,

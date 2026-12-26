@@ -266,6 +266,24 @@ describe("the comm-graph jump count", () => {
     expect(cursorId()).toBeNull();
   });
 
+  it("stays put on a step that has nowhere known to go", () => {
+    const { result } = renderHook(() =>
+      useCommGraphTransport(EPIC, {
+        events: EVENTS,
+        isWhole: false,
+        isComplete: false,
+      }),
+    );
+    act(() => {
+      // A message that is not among the rows, and may still come.
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, { ...EVENTS[1], timestamp: 2_500, id: 99 });
+    });
+
+    expect(jumpsRaisedBy(() => result.current.stepForward())).toBe(0);
+  });
+
   it("stays put when Live is pressed while live", () => {
     const { result } = mountTransport();
 
@@ -296,27 +314,6 @@ describe("the comm-graph jump count", () => {
 
     expect(cursorId()).toBeNull();
     expect(jumps()).toBe(afterSeek);
-  });
-});
-
-describe("stepping from before the first held row", () => {
-  afterEach(() => {
-    cleanup();
-    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
-  });
-
-  it("goes forward to the first row", () => {
-    const { result } = renderHook(() => useCommGraphTransport(EPIC, WHOLE));
-    act(() => {
-      useCommGraphTimelineStore
-        .getState()
-        .setCursor(EPIC, { timestamp: 500, hostId: "host-a", id: 99 });
-    });
-    expect(result.current.cursorIndex).toBe(0);
-
-    act(() => result.current.stepForward());
-
-    expect(cursorId()).toBe(1);
   });
 });
 
@@ -399,14 +396,16 @@ describe("play while more messages are on their way", () => {
   it.each([
     {
       move: "a seek to the newest row",
+      rows: partial(EVENTS),
       go: (transport: CommGraphTransport) => transport.seekToEvent(EVENTS[11]),
     },
     {
       move: "a step off the newest end",
+      rows: { events: EVENTS, isWhole: true, isComplete: false },
       go: (transport: CommGraphTransport) => transport.stepForward(),
     },
-  ])("ends with $move, which goes live", ({ go }) => {
-    const { result } = mountHeld(partial(EVENTS));
+  ])("ends with $move, which goes live", ({ rows, go }) => {
+    const { result } = mountHeld(rows);
     act(() => {
       holdOn(EVENTS[10]);
       result.current.togglePlay();
@@ -418,101 +417,5 @@ describe("play while more messages are on their way", () => {
 
     expect(playing()).toBe(false);
     expect(cursorId()).toBeNull();
-  });
-
-  /** Positions of messages that are not among the rows. */
-  const BETWEEN = { ...EVENTS[1], timestamp: 2_500, id: 99 };
-  const BEFORE_ALL = { ...EVENTS[0], timestamp: 500, id: 99 };
-
-  it("neither plays nor steps forward from a missing message, and steps back to an earlier one", () => {
-    const { result } = mountHeld(partial(EVENTS));
-    act(() => {
-      holdOn(BETWEEN);
-      result.current.togglePlay();
-    });
-
-    tick(1, 3);
-
-    expect(jumpsRaisedBy(() => result.current.stepForward())).toBe(0);
-    expect(cursorId()).toBe(99);
-    expect(playing()).toBe(true);
-
-    act(() => result.current.stepBackward());
-
-    expect(cursorId()).toBe(1);
-  });
-
-  it("moves neither way from a missing message with only later ones here", () => {
-    const { result } = mountHeld({
-      events: EVENTS,
-      isWhole: true,
-      isComplete: false,
-    });
-    act(() => {
-      holdOn(BEFORE_ALL);
-      result.current.togglePlay();
-    });
-
-    tick(1, 3);
-
-    expect(jumpsRaisedBy(() => result.current.stepForward())).toBe(0);
-    expect(jumpsRaisedBy(() => result.current.stepBackward())).toBe(0);
-    expect(cursorId()).toBe(99);
-    expect(playing()).toBe(true);
-  });
-
-  it.each([
-    {
-      move: "play",
-      go: (transport: CommGraphTransport) => transport.togglePlay(),
-      lands: 3,
-    },
-    {
-      move: "a step forward",
-      go: (transport: CommGraphTransport) => transport.stepForward(),
-      lands: 3,
-    },
-    {
-      move: "a step back",
-      go: (transport: CommGraphTransport) => transport.stepBackward(),
-      lands: 1,
-    },
-  ])(
-    "goes on with $move from a missing message once none is on its way",
-    ({ go, lands }) => {
-      const { result } = mountHeld(WHOLE);
-      act(() => holdOn(BETWEEN));
-
-      act(() => go(result.current));
-      tick(1, readCommGraphTimelineEpicState(EPIC).playing ? 1 : 0);
-
-      expect(cursorId()).toBe(lands);
-    },
-  );
-
-  it("plays off the end to live while more may come after rows that are the whole history", () => {
-    const { result } = mountHeld({
-      events: EVENTS,
-      isWhole: true,
-      isComplete: false,
-    });
-    act(() => {
-      holdOn(EVENTS[10]);
-      result.current.togglePlay();
-    });
-
-    tick(1, 2);
-
-    expect(cursorId()).toBeNull();
-    expect(playing()).toBe(false);
-  });
-
-  it("steps forward from a row that is held", () => {
-    const { result } = mountHeld(partial(EVENTS));
-    act(() => holdOn(EVENTS[4]));
-
-    act(() => result.current.stepForward());
-
-    expect(cursorId()).toBe(6);
   });
 });

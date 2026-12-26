@@ -40,7 +40,11 @@ import {
   type OfficeTilePos,
   type OfficeTileRect,
 } from "@/lib/comm-graph/office/office-types";
-import type { OfficeHostPopulation } from "@/lib/comm-graph/office/office-population";
+import { officeSeatClaims } from "@/lib/comm-graph/office/views/seat-claims";
+import {
+  officeHostsNow,
+  type OfficeHostPopulation,
+} from "@/lib/comm-graph/office/office-population";
 import {
   ARCHIVE_SIGN_WIDTH_TILES,
   civicCapacityFor,
@@ -101,6 +105,9 @@ import type {
 } from "@/lib/comm-graph/office/views/office-view";
 import {
   chooseSpareDesks,
+  desksToHave,
+  type OfficeDeskNeed,
+  type OfficeDeskNeeds,
   type OfficeSpareDesks,
 } from "@/lib/comm-graph/office/office-spare-desks";
 
@@ -361,7 +368,7 @@ function cityCivicCapacity(district: PlacedDistrict): {
   readonly beds: number;
   readonly chairs: number;
 } {
-  return civicCapacityFor(cityDistrictAgents(district.work));
+  return civicCapacityFor(district.frozen.residents);
 }
 
 /**
@@ -548,15 +555,26 @@ function needsFor(host: OfficeHostPopulation): ReadonlyArray<CityBlockNeed> {
   return needs;
 }
 
-function districtWork({
-  partition,
-}: OfficeFacts): ReadonlyArray<CityDistrictWork> {
-  const work: CityDistrictWork[] = partition.hosts.map((host) => ({
+function workFor(host: OfficeHostPopulation): CityDistrictWork {
+  return {
     hostKey: isoHostKey(host.hostId),
     hostId: host.hostId,
     hqAgentId: host.hqAgentId,
     needs: needsFor(host),
-  }));
+  };
+}
+
+/** The districts to build: one for each computer, and any that already stands. */
+function districtWork(
+  hosts: ReadonlyArray<OfficeHostPopulation>,
+  standing: ReadonlyArray<CityFrozenDistrict>,
+): ReadonlyArray<CityDistrictWork> {
+  const work = hosts.map(workFor);
+  const peopled = new Set(work.map((district) => district.hostKey));
+  for (const { hostId, hostKey } of standing) {
+    if (peopled.has(hostKey)) continue;
+    work.push({ hostKey, hostId, hqAgentId: null, needs: [] });
+  }
   if (work.length === 0) {
     work.push({
       hostKey: isoHostKey(null),
@@ -737,6 +755,7 @@ function placeDistrict(args: PlaceDistrictArgs): PlacedDistrict {
       col,
       widthBudget,
       cursor: packed.cursor,
+      residents: Math.max(known?.residents ?? 0, cityDistrictAgents(work)),
     },
     blocks: [...placed.values()],
     work,
@@ -744,14 +763,14 @@ function placeDistrict(args: PlaceDistrictArgs): PlacedDistrict {
   };
 }
 
-/** Where an arrival goes when every block in its district is full. */
+/** A block of more lots, for a district that has too few. */
 function annexFor(
   district: PlacedDistrict,
-  count: number,
+  lots: number,
   index: number,
 ): { readonly block: CityPlacedBlock; readonly cursor: IsoShelfCursor } {
   const widthBudget = district.frozen.widthBudget;
-  const grid = lotGridFor(count, TEAM_RESERVE_LOTS, widthBudget);
+  const grid = lotGridFor(lots, 0, widthBudget);
   const packed = isoShelfPack(
     [
       {
@@ -920,7 +939,8 @@ function placeAllDistricts(
     fallbackCol = Math.max(fallbackCol, rightEdgeOf(district));
   }
   const districts: PlacedDistrict[] = [];
-  for (const [districtIndex, work] of districtWork(input).entries()) {
+  const works = districtWork(input.partition.hosts, previous?.districts ?? []);
+  for (const [districtIndex, work] of works.entries()) {
     const known = knownByHost.get(work.hostKey) ?? null;
     const district = placeDistrict({
       work,
@@ -946,7 +966,8 @@ function rightEdgeOf(district: CityFrozenDistrict): number {
 }
 
 /**
- * Seats the book has already spoken for, and the lots the last plan froze.
+ * The lots people were last at, the ones the book has already spoken for, and the
+ * ones the last plan froze.
  *
  * The one move is the corner office: an HQ block's lot is for its HQ alone, and
  * an HQ takes no other.
@@ -971,7 +992,9 @@ function honourExistingSeats(
     if (cornerOf.get(seatId) !== (isHq ? agentId : null)) return;
     ledger.take(agentId, seatId);
   };
-  for (const [seatId, agentId] of input.occupancy) claim(agentId, seatId);
+  for (const [seatId, agentId] of officeSeatClaims(input)) {
+    claim(agentId, seatId);
+  }
   for (const [agentId, seatId] of previous?.seatIdByAgentId ?? []) {
     claim(agentId, seatId);
   }
@@ -1036,20 +1059,47 @@ function seatArrivals(
   return unseatedByHost;
 }
 
-/** An annex per district that still has people standing, appended at the end. */
-function growForOverflow(
+/** What each district of a city opened now for these people has, HQs aside. */
+function lotNeeds(hosts: ReadonlyArray<OfficeHostPopulation>): OfficeDeskNeeds {
+  return new Map(
+    hosts.map((host): [string | null, OfficeDeskNeed] => {
+      const work = workFor(host);
+      const widthBudget = widthBudgetFor(work);
+      const lots = work.needs
+        .filter((need) => need.kind !== "hq")
+        .map((need) => {
+          const members = need.memberAgentIds.length;
+          const grid = lotGridFor(members, need.reserve, widthBudget);
+          return grid.perRow * grid.lotRows;
+        });
+      const desks = lots.reduce((sum, count) => sum + count, 0);
+      // A lot to spare is a dark building, and says nothing in words.
+      return [host.hostId, { desks, spareRows: 0 }];
+    }),
+  );
+}
+
+/**
+ * An annex, appended at the end, for each district with fewer lots than it has to
+ * have. Whoever is still standing gets one of the new lots.
+ */
+function growDistricts(
   districts: ReadonlyArray<PlacedDistrict>,
   unseatedByHost: ReadonlyMap<string, ReadonlyArray<string>>,
+  lotsToHave: ReadonlyMap<string | null, number>,
   ledger: LotLedger,
 ): ReadonlyArray<PlacedDistrict> {
-  if (unseatedByHost.size === 0) return districts;
   return districts.map((district) => {
     const mine = unseatedByHost.get(district.frozen.hostKey) ?? [];
-    if (mine.length === 0) return district;
+    const lots = district.blocks
+      .filter((block) => block.kind !== "hq")
+      .reduce((sum, block) => sum + block.capacity, 0);
+    const missing = (lotsToHave.get(district.frozen.hostId) ?? 0) - lots;
+    if (missing <= 0) return district;
     const annexIndex = district.blocks.filter((block) =>
       block.blockId.includes("/annex/"),
     ).length;
-    const annex = annexFor(district, mine.length, annexIndex);
+    const annex = annexFor(district, missing, annexIndex);
     for (const agentId of mine) {
       const seatId = ledger.firstFree(annex.block);
       if (seatId === null) break;
@@ -1087,9 +1137,10 @@ function packCity(input: OfficePlanInput): CityPack {
   const placed = placeAllDistricts(input, previous);
   const ledger = new LotLedger();
   honourExistingSeats(input, placed, previous, ledger);
-  const districts = growForOverflow(
+  const districts = growDistricts(
     placed,
     seatArrivals(input, placed, ledger),
+    desksToHave(input.partition, lotNeeds),
     ledger,
   );
   const skyline = skylineOf(
@@ -1616,37 +1667,23 @@ function redressCity(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
   return { ...lettered, seats, desks, frozen: { ...frozen, ...skyline } };
 }
 
-/** How many lots a new city for whoever is here now would have, HQs aside. */
-function lotsToBuild(facts: OfficeFacts): ReadonlyMap<string | null, number> {
-  return new Map(
-    districtWork(facts).map((work) => {
-      const widthBudget = widthBudgetFor(work);
-      const lots = work.needs
-        .filter((need) => need.kind !== "hq")
-        .map((need) => {
-          const members = need.memberAgentIds.length;
-          const grid = lotGridFor(members, need.reserve, widthBudget);
-          return grid.perRow * grid.lotRows;
-        });
-      return [work.hostId, lots.reduce((sum, count) => sum + count, 0)];
-    }),
-  );
-}
-
 /** The lots to spare. An HQ's lot is for its HQ alone and never stands empty. */
-function spareLots(layout: OfficeLayout, facts: OfficeFacts): OfficeSpareDesks {
-  const spare = chooseSpareDesks(layout, facts.partition, {
+function spareLots(
+  layout: OfficeLayout,
+  facts: OfficeFacts,
+  lentSeatIds: ReadonlySet<string>,
+): OfficeSpareDesks {
+  const { partition } = facts;
+  return chooseSpareDesks(layout, partition, {
     desks: [...layout.seats.values()].filter(
       (seat) => seat.civicRoomId === null && !seat.manager,
     ),
-    plannedByBuilding: lotsToBuild(facts),
+    lentSeatIds,
+    needs: lotNeeds(officeHostsNow(partition)),
     buildingOf: (desk) => desk.hostId,
     isBeside: (desk, peopled) => peopled.has(desk.roomId),
+    middleOf: (desk) => desk.deskTile.col,
   });
-  return {
-    seatIds: new Set(spare.map((desk) => desk.seatId)),
-    letteredSeatIds: new Set(),
-  };
 }
 
 export function measureCity(input: OfficePlanInput): OfficeSize {

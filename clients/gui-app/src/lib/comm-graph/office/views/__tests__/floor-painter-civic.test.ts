@@ -37,6 +37,8 @@ function planInputFor(epic: OfficeTestEpic): OfficePlanInput {
     partition: populationFor(epic),
     occupancy: new Map(),
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById: new Map(epic.agents.map((agent) => [agent.id, 0])),
     viewport: VIEWPORT,
     previous: null,

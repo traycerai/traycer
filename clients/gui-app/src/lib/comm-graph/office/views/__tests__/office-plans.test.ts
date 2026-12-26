@@ -156,6 +156,8 @@ function planInputFor(args: {
     }),
     occupancy: new Map<string, string>(),
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById: new Map<string, number>(),
     viewport: { width: 1040, height: 700 },
     previous: null,
@@ -1737,6 +1739,8 @@ describe.each(["floor", "towers", "building"] as const)(
         partition,
         occupancy: new Map<string, string>(),
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         activityById: new Map<string, number>(),
         viewport: { width: 1040, height: 700 },
         previous: null,
@@ -1807,6 +1811,63 @@ describe.each(["floor", "towers", "building"] as const)(
       );
       expect(inWard.length).toBe(mine.seatIds.length);
       expect(patients.length - inWard.length).toBeGreaterThan(0);
+    });
+  },
+);
+
+/** The views whose offices keep everybody where they are as they grow. */
+describe.each(["towers", "building", "mission-control", "city"] as const)(
+  "%s: how large an office is",
+  (viewId) => {
+    const view = OFFICE_VIEWS[viewId];
+    function epicOf(count: number) {
+      const { agents, statusById } = makeTestEpic("triage", count, 1);
+      return { agents, statusById };
+    }
+    function desksOf(layout: OfficeLayout): number {
+      return [...layout.seats.values()].filter(
+        (seat) => seat.kind === "desk" || seat.kind === "console",
+      ).length;
+    }
+    function opened(count: number): OfficeLayout {
+      return view.plan(planInputFor({ ...epicOf(count), overrides: {} }));
+    }
+
+    it.each([1, 8, 40, 225])(
+      "has moved nothing and is as large as measured when opened at once with %i",
+      (count) => {
+        const input = planInputFor({ ...epicOf(count), overrides: {} });
+
+        const layout = view.plan(input);
+
+        expect(layout.shiftFromPrevious).toBeNull();
+        const { width, height } = view.painter.projector(layout).bounds;
+        expect(view.measure(input)).toEqual({ width, height });
+      },
+    );
+
+    it("grows one by one, with at least the desks of an office opened at that size and every seat it had", () => {
+      const scene = new OfficeScene(view, null);
+      let seatIds: ReadonlyArray<string> = [];
+      for (let count = 1; count <= 45; count += 1) {
+        const epic = epicOf(count);
+        const partition = shownOfficePopulation({
+          agents: epic.agents,
+          namedAgentIds: busyAgentIds(epic.statusById),
+        });
+        scene.sync(sceneInputFor({ ...epic, partition }));
+        const layout = scene.layout();
+        if (layout === null) throw new Error("expected a layout");
+
+        expect(desksOf(layout), `desks at ${count}`).toBeGreaterThanOrEqual(
+          desksOf(opened(count)),
+        );
+        expect(
+          seatIds.filter((seatId) => !layout.seats.has(seatId)),
+          `seats gone at ${count}`,
+        ).toEqual([]);
+        seatIds = [...layout.seats.keys()];
+      }
     });
   },
 );

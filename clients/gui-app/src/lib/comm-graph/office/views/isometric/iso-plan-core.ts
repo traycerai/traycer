@@ -1039,6 +1039,8 @@ export interface CityFrozenDistrict {
   readonly col: number;
   readonly widthBudget: number;
   readonly cursor: IsoShelfCursor;
+  /** The most people there have been in it, whom its hospital has beds for. */
+  readonly residents: number;
 }
 
 /**

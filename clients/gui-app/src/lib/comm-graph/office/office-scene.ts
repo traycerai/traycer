@@ -52,7 +52,10 @@ import { isOfficeHotStatus } from "@/lib/comm-graph/office/office-status";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import { OfficeSeatBook } from "@/lib/comm-graph/office/office-seat-book";
 import type { OfficeSeatWant } from "@/lib/comm-graph/office/office-seat-book";
-import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
+import {
+  officePopulationNow,
+  type OfficePopulation,
+} from "@/lib/comm-graph/office/office-population";
 import {
   NO_SPARE_DESKS,
   type OfficeSpareDesks,
@@ -1480,6 +1483,7 @@ const NO_VEHICLES: ReadonlyArray<OfficeVehicle> = [];
 
 /** Nobody spoken for, which is what a plan made from scratch is told. */
 const NO_OCCUPANCY: ReadonlyMap<string, string> = new Map();
+const NO_PLACES: ReadonlyMap<string, ReadonlyArray<string>> = new Map();
 
 /** An office with no floor plan yet counts nothing, in either half. */
 const NO_ROOM_COUNTS: ReadonlyMap<string, number> = new Map();
@@ -1510,6 +1514,9 @@ const RESERVE_SEAT_STATE: OfficeDeskState = {
 interface SpareDesksHere {
   readonly layout: OfficeLayout;
   readonly partition: OfficePopulation;
+  readonly viewport: OfficeSize;
+  /** The desks that were lent to somebody who woke. */
+  readonly lent: ReadonlySet<string>;
   readonly desks: OfficeSpareDesks;
 }
 
@@ -1907,11 +1914,10 @@ export class OfficeScene {
       if (rewound) this.dropTransientMotion();
     }
 
-    const arrived = this.hasArrival(input.agents);
     // Before the plan, which goes round every claimed seat: a claim made at a
     // later position would keep people here from the desks they have.
     const unclaimed = rewound ? this.seats.dropClaims() : NO_IDS;
-    this.adoptLayout(input.agents, arrived, settling);
+    this.seatEverybody(input, settling);
     // A NEW history source that is still behind re-arms the settle latch, so
     // its catch-up re-plans the provisional floor it forced. Extracted so the
     // conditions do not push `sync` over its complexity ceiling.
@@ -1948,6 +1954,9 @@ export class OfficeScene {
     this.updateReceptionQueue();
     this.updateCivicClaims();
     this.updateSeatClaims();
+    this.seats.noteWhoIsThere(input.visibleAgentIds);
+    // Again, because a desk that somebody has woken at or left counts among them.
+    this.countSpareDesks(this.factsAbout(input.agents));
     // An errand ends on the sync that ends it, not on the tick after: playback
     // starting or an agent picking work back up are both seen here first.
     for (const character of this.characters.values()) {
@@ -3478,11 +3487,13 @@ export class OfficeScene {
   }
 
   /**
-   * Whether somebody here has no place in the plan in force, or one that was
-   * given for a parent, a host or a time of creation that no longer holds.
+   * Whoever here has no place in the plan in force, or one that was given for a
+   * parent, a host or a time of creation that no longer holds.
    */
-  private hasArrival(agents: ReadonlyArray<OfficeAgentInput>): boolean {
-    return agents.some(
+  private arrivalsAmong(
+    agents: ReadonlyArray<OfficeAgentInput>,
+  ): ReadonlyArray<OfficeAgentInput> {
+    return agents.filter(
       (agent) => this.planned.get(agent.id) !== placeKeyOf(agent),
     );
   }
@@ -3507,6 +3518,34 @@ export class OfficeScene {
   }
 
   /**
+   * Seats whoever newly is there as if nobody else were to come, and only then
+   * the ones who are: a place kept for somebody ahead is never the reason that
+   * somebody who is there sits elsewhere. A view that moves everybody at an
+   * arrival has no such places to keep.
+   */
+  private seatEverybody(input: OfficeSceneInput, settling: boolean): void {
+    const { agents, partition } = input;
+    const arrivals = this.arrivalsAmong(agents);
+    const isHere = ({ id }: OfficeAgentInput): boolean =>
+      this.visibleAgentIds.has(id);
+    const hereFirst =
+      this.view.owesPlan !== null &&
+      (settling || arrivals.some(isHere)) &&
+      !agents.every(isHere);
+    if (!hereFirst) {
+      this.adoptLayout(agents, arrivals.length > 0, settling);
+      return;
+    }
+    const isFirst = this.layoutOrNull === null;
+    this.partition = officePopulationNow(partition);
+    this.adoptLayout(agents.filter(isHere), true, settling);
+    this.partition = partition;
+    this.adoptLayout(agents, true, false);
+    // Nobody has seen the office without them, so it has not moved.
+    if (isFirst) this.pendingShift = null;
+  }
+
+  /**
    * Re-plans the floor when somebody ARRIVED, when a seat could not be found,
    * when the view says somebody no longer belongs where it put them, or when the
    * feed has just settled under a provisional plan. Otherwise nobody moves, and
@@ -3522,31 +3561,28 @@ export class OfficeScene {
   ): void {
     const inForce = this.layoutOrNull;
     if (!arrived && inForce !== null) this.seatWhoIsHere(agents);
-    // FIVE triggers and no others. No plan at all; an ARRIVAL; a non-empty
+    // SEVEN triggers and no others. No plan at all; an ARRIVAL; a non-empty
     // shortfall, because an agent the book could not seat is a question only
-    // the next plan can answer; a view that says somebody belongs elsewhere, a
-    // new HQ or a team that is now named; and the feed settling under a
+    // the next plan can answer; somebody who came to another seat than the one
+    // that is still theirs; a view that says somebody belongs elsewhere, a new HQ
+    // or a team that is now named; fewer desks than there should be to spare,
+    // which a wider window can ask for too; and the feed settling under a
     // provisional floor, once per scene, because that floor was planned from
     // messages that were still arriving and nothing else would ever replace it.
-    // Never a status flip on its own, a viewport change or an activity change:
-    // each of those moves lights, not desks - and the last trigger is no way
-    // back in for them, because `sync` latches it on the one transition the feed
-    // has to report and never opens it again.
+    // Never a status flip on its own or an activity change: each of those moves
+    // lights, not desks - and the last trigger is no way back in for them,
+    // because `sync` latches it on the one transition the feed has to report and
+    // never opens it again.
     const shortfall = this.seats.needsCapacity();
-    const facts: OfficeFacts = {
-      agents,
-      partition: this.requirePartition(),
-      activityById: this.activityById,
-    };
+    const facts = this.factsAbout(agents);
     const replan =
       inForce === null ||
       arrived ||
-      shortfall.length > 0 ||
       settling ||
-      (this.view.owesPlan?.(inForce, facts) ?? false);
+      shortfall.length > 0 ||
+      this.owesPlan(inForce, facts);
     if (!replan) {
       this.redressLayout(facts);
-      this.countSpareDesks(facts);
       return;
     }
     this.planned = new Map(
@@ -3569,16 +3605,24 @@ export class OfficeScene {
     // growth case the camera already handles.
     const planned = this.view.plan({
       ...facts,
-      viewport: this.viewport,
-      // THE THREE STABILITY INPUTS, and a settle passes none of them -
+      // THE FOUR STABILITY INPUTS, and a settle passes none of them -
       // together they are exactly a first sync's input from the settled
-      // partition. All three matter: every view has its own layer that
+      // partition. All four matter: every view has its own layer that
       // honours what it is handed (the oblique recipe copies the previous
       // packing's assignments and skips whoever is already placed, City
       // honours `previous.seatIdByAgentId`, Mission control pins the previous
       // desks), so a settle that let any one of them through would re-derive
       // the provisional floor it exists to discard.
       occupancy: settling ? NO_OCCUPANCY : this.seats.occupancy(),
+      placesHad: settling
+        ? NO_PLACES
+        : this.seats.placesHad(
+            new Set(agents.map((agent) => agent.id)),
+            (agentId) => this.visibleAgentIds.has(agentId),
+          ),
+      atWork: new Set(
+        agents.map(({ id }) => id).filter((id) => this.isAtWork(id)),
+      ),
       needsCapacity: settling ? NO_IDS : shortfall,
       previous: settling ? null : this.layoutOrNull,
     });
@@ -3610,15 +3654,56 @@ export class OfficeScene {
     );
   }
 
+  /** Whether the layout in force has the wrong places, or too few desks. */
+  private owesPlan(inForce: OfficeLayout, facts: OfficeFacts): boolean {
+    return (
+      this.seats.isAnybodyMisplaced(this.visibleAgentIds) ||
+      (this.view.owesPlan?.(inForce, facts) ?? false) ||
+      this.countSpareDesks(facts).isShort
+    );
+  }
+
+  /** Whether somebody who is there has work that calls for a desk. */
+  private isAtWork(agentId: string): boolean {
+    const agent = this.agentById.get(agentId);
+    return (
+      agent !== undefined &&
+      this.visibleAgentIds.has(agentId) &&
+      !this.isArchivedAsOf(agent) &&
+      isOfficeHotStatus(this.statusById.get(agentId))
+    );
+  }
+
+  /** What the office has to say at this position, in this window. */
+  private factsAbout(agents: ReadonlyArray<OfficeAgentInput>): OfficeFacts {
+    return {
+      agents,
+      partition: this.requirePartition(),
+      activityById: this.activityById,
+      viewport: this.viewport,
+    };
+  }
+
   /** Asks the view which desks stand empty, where the answer can have changed. */
-  private countSpareDesks(facts: OfficeFacts): void {
+  private countSpareDesks(facts: OfficeFacts): OfficeSpareDesks {
     const layout = this.currentLayout;
-    const { partition } = facts;
+    const { partition, viewport } = facts;
+    const lent = this.seats.lentSeatIds();
     const here = this.spare;
-    if (here?.layout === layout && here.partition === partition) return;
-    const desks = this.view.spareDesks?.(layout, facts) ?? NO_SPARE_DESKS;
-    this.spare = { layout, partition, desks };
+    if (
+      here?.layout === layout &&
+      here.partition === partition &&
+      here.viewport.width === viewport.width &&
+      here.viewport.height === viewport.height &&
+      here.lent.size === lent.size &&
+      [...lent].every((seatId) => here.lent.has(seatId))
+    ) {
+      return here.desks;
+    }
+    const desks = this.view.spareDesks?.(layout, facts, lent) ?? NO_SPARE_DESKS;
+    this.spare = { layout, partition, viewport, lent, desks };
     this.seats.noteSpareDesks(desks.seatIds);
+    return desks;
   }
 
   /**
@@ -3638,6 +3723,10 @@ export class OfficeScene {
       this.seatPropCache.clear();
     } else {
       this.installLayout(redressed);
+    }
+    // The same desks, so the ones that stand empty are the same.
+    if (this.spare?.layout === inForce) {
+      this.spare = { ...this.spare, layout: redressed };
     }
     // The book answers out of the layout it last took up, so it takes this one
     // up too. Every seat is where it was, so nobody walks.
@@ -6955,14 +7044,12 @@ export class OfficeScene {
    */
   private updateSeatClaims(): void {
     const rehome: string[] = [];
-    for (const agentId of this.seats.knownAgentIds()) {
+    const waking = this.seats.inWakingOrder(this.seats.knownAgentIds());
+    for (const agentId of waking) {
       const assigned = this.seats.assignedSeat(agentId);
-      if (assigned === null || assigned.kind !== "cubby") continue;
+      if (assigned === null) continue;
       const before = this.seats.effectiveSeat(agentId);
-      const hot =
-        this.visibleAgentIds.has(agentId) &&
-        !this.archivedIds.has(agentId) &&
-        isOfficeHotStatus(this.statusById.get(agentId));
+      const hot = this.isAtWork(agentId);
       // A bed or a chair OUTRANKS a reserve desk: an agent that holds one is
       // where its status says it should be, and claiming a desk for it here
       // would hold a second seat empty for as long as it was in the ward.

@@ -433,6 +433,18 @@ export function partitionOfficePopulation(
     });
   }
 
+  return populationOf(hosts, members);
+}
+
+function populationOf(
+  hosts: ReadonlyArray<OfficeHostPopulation>,
+  members: ReadonlyMap<string, OfficePopulationMember>,
+): OfficePopulation {
+  const teamsById = new Map(
+    hosts
+      .flatMap((host) => host.teams)
+      .map((team): [string, OfficeTeam] => [team.teamId, team]),
+  );
   return {
     hosts,
     members,
@@ -443,6 +455,47 @@ export function partitionOfficePopulation(
       return teamsById.get(teamId) ?? null;
     },
   };
+}
+
+/**
+ * The buildings that somebody is in now, without anybody who is still to come.
+ * The very same ones where nobody is.
+ */
+export function officeHostsNow({
+  hosts,
+  members,
+}: OfficePopulation): ReadonlyArray<OfficeHostPopulation> {
+  const isShown = (agentId: string): boolean =>
+    members.get(agentId)?.shown === true;
+  if ([...members.keys()].every(isShown)) return hosts;
+  return hosts
+    .map((host) => ({
+      ...host,
+      teams: host.teams.map((team) => ({
+        ...team,
+        memberAgentIds: team.memberAgentIds.filter(isShown),
+      })),
+      solos: host.solos.filter((member) => member.shown),
+    }))
+    .filter(
+      ({ hqAgentId, solos, teams }) =>
+        hqAgentId !== null || solos.length + teams.length > 0,
+    );
+}
+
+/**
+ * The office as it is without anybody who is still to come. The very same one
+ * where nobody is.
+ */
+export function officePopulationNow(
+  population: OfficePopulation,
+): OfficePopulation {
+  const hosts = officeHostsNow(population);
+  if (hosts === population.hosts) return population;
+  return populationOf(
+    hosts,
+    new Map([...population.members].filter(([, member]) => member.shown)),
+  );
 }
 
 /**

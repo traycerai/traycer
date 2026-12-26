@@ -2600,6 +2600,8 @@ describe("CommGraphTile", () => {
         partition: last.partition,
         occupancy: new Map<string, string>(),
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         activityById: last.activityById,
         viewport: last.viewport,
         previous: null,

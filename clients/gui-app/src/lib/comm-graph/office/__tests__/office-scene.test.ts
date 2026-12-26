@@ -1,3 +1,4 @@
+import { sceneDrawing } from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it, vi } from "vitest";
 import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
@@ -5298,6 +5299,196 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     occupancySpy.mockRestore();
   });
 
+  it("gives a desk that two woke at to the one who was there last, when both wake at once", (context) => {
+    if (viewId !== "building") {
+      context.skip("only Building has cubby-to-reserve wake semantics");
+      return;
+    }
+    const epic = makeTestEpic("triage", 60, 9);
+    const cold = new Map<string, OfficeAgentStatus>(
+      epic.agents.map((person) => [person.id, "idle"]),
+    );
+    cold.set("team-0-lead", "working");
+    const partition = partitionNaming(epic.agents, cold);
+    const visibleAgentIds = new Set(epic.agents.map((person) => person.id));
+    const scene = newScene();
+    const occupancySpy = vi.spyOn(OfficeSeatBook.prototype, "occupancy");
+    const sync = (working: ReadonlyArray<string>): void => {
+      scene.sync(
+        sceneInput({
+          partition,
+          agents: epic.agents,
+          visibleAgentIds,
+          statusById: new Map([
+            ...cold,
+            ...working.map((id) => [id, "working"] as const),
+          ]),
+          reducedMotion: true,
+        }),
+      );
+    };
+    sync([]);
+    const book: unknown = occupancySpy.mock.contexts.at(-1);
+    if (!(book instanceof OfficeSeatBook)) {
+      throw new Error("expected the scene seat book");
+    }
+    // Two of one quiet team, in the order their ids sort.
+    const desks = layoutOf(scene).desks;
+    const leaves = epic.agents
+      .filter(
+        (person) =>
+          !person.archived &&
+          person.id.startsWith("leaf-") &&
+          desks.get(person.id)?.kind === "cubby",
+      )
+      .map((person) => person.id)
+      .sort();
+    const [earlier, later] = leaves.filter(
+      (id) => desks.get(id)?.roomId === desks.get(leaves[0])?.roomId,
+    );
+    const seatOf = (id: string): string | undefined =>
+      book.effectiveSeat(id)?.seatId;
+    // Others wake until the one desk left is the one `earlier` is at.
+    sync([earlier]);
+    const desk = seatOf(earlier);
+    const assigned = new Set([...desks.values()].map((held) => held.seatId));
+    const spare = [...layoutOf(scene).seats.values()].filter(
+      (seat) =>
+        seat.kind === "desk" && !seat.manager && !assigned.has(seat.seatId),
+    );
+    const others = leaves
+      .filter((id) => id !== earlier && id !== later)
+      .slice(0, spare.length - 1);
+    expect(others).toHaveLength(spare.length - 1);
+    sync([earlier, ...others]);
+    sync(others);
+    sync([...others, later]);
+    expect(seatOf(later)).toBe(desk);
+    sync([]);
+
+    sync([earlier, later]);
+
+    expect(seatOf(later)).toBe(desk);
+    expect(seatOf(earlier)).not.toBe(desk);
+    occupancySpy.mockRestore();
+  });
+
+  describe("the empty desks, as sleepers of the quiet stack wake and go home", () => {
+    const epic = makeTestEpic("triage", 60, 9);
+    const cold = new Map<string, OfficeAgentStatus>(
+      epic.agents.map((person) => [person.id, "idle"]),
+    );
+    cold.set("team-0-lead", "working");
+    const partition = partitionNaming(epic.agents, cold);
+    const visibleAgentIds = new Set(epic.agents.map((person) => person.id));
+
+    interface Office {
+      readonly sync: (working: ReadonlyArray<string>) => void;
+      readonly sleepers: ReadonlyArray<string>;
+      readonly emptyIds: () => ReadonlyArray<string>;
+      readonly lettered: () => ReadonlyArray<string>;
+      readonly drawnSeats: () => ReadonlyMap<string, string | null>;
+    }
+    /** An office that differs from one sync to the next in statuses alone. */
+    function office(): Office {
+      const drawing = sceneDrawing(view);
+      const sync = (working: ReadonlyArray<string>): void => {
+        drawing.scene.sync(
+          sceneInput({
+            partition,
+            agents: epic.agents,
+            visibleAgentIds,
+            statusById: new Map([
+              ...cold,
+              ...working.map((id) => [id, "working"] as const),
+            ]),
+            reducedMotion: true,
+          }),
+        );
+      };
+      sync([]);
+      const sleepers = epic.agents
+        .filter(
+          (person) =>
+            !person.archived &&
+            layoutOf(drawing.scene).desks.get(person.id)?.kind === "cubby",
+        )
+        .map((person) => person.id);
+      const emptyIds = (): ReadonlyArray<string> =>
+        drawing
+          .emptyDesks()
+          .map((seat) => seat.seatId)
+          .sort();
+      return {
+        sync,
+        sleepers,
+        emptyIds,
+        drawnSeats: drawing.drawnSeats,
+        lettered: drawing.lettered,
+      };
+    }
+
+    /** Who is at which desk that is drawn. */
+    function deskOf(woken: Office, id: string): string | undefined {
+      return [...woken.drawnSeats()].find(([, holder]) => holder === id)?.[0];
+    }
+
+    /**
+     * Wakes sleepers one by one until one is at a desk that says `reserve` in an
+     * office opened now, and then sends the others home.
+     */
+    function wakeAtLetteredDesk(woken: Office): {
+      readonly sleeper: string;
+      readonly desk: string;
+    } {
+      const lettered = woken.lettered();
+      const working: string[] = [];
+      for (const sleeper of woken.sleepers) {
+        working.push(sleeper);
+        woken.sync(working);
+        const desk = deskOf(woken, sleeper);
+        if (desk !== undefined && lettered.includes(desk)) {
+          woken.sync([sleeper]);
+          return { sleeper, desk };
+        }
+      }
+      throw new Error("nobody woke at a lettered desk");
+    }
+
+    it("counts the desk of one who went home as in an office opened now", (context) => {
+      if (viewId !== "building") {
+        context.skip("only Building has cubby-to-reserve wake semantics");
+        return;
+      }
+      const woken = office();
+      const opened = office();
+      const { desk } = wakeAtLetteredDesk(woken);
+      // A borrowed desk says nothing about being kept.
+      expect(woken.lettered()).not.toContain(desk);
+
+      woken.sync([]);
+
+      expect(woken.emptyIds()).toEqual(opened.emptyIds());
+      expect(woken.lettered()).toEqual(opened.lettered());
+    });
+
+    it("counts again when one goes back to sleep as another wakes at another desk", (context) => {
+      if (viewId !== "building") {
+        context.skip("only Building has cubby-to-reserve wake semantics");
+        return;
+      }
+      const woken = office();
+      const { desk } = wakeAtLetteredDesk(woken);
+      const second = woken.sleepers[woken.sleepers.length - 1];
+
+      woken.sync([second]);
+
+      expect(deskOf(woken, second)).not.toBe(desk);
+      expect(woken.emptyIds()).toContain(desk);
+      expect(woken.lettered()).toContain(desk);
+    });
+  });
+
   it("R3 keeps a waking Building cubby drawn until its character leaves", (context) => {
     if (viewId !== "building") {
       context.skip("only Building has cubby-to-reserve continuity");
@@ -8375,6 +8566,16 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
       .project(room.kerbTile.col + 0.5, room.kerbTile.row + 1);
   }
 
+  /** The kerb as the office stands now: it moves when the building grows. */
+  function kerbNow(
+    scene: OfficeScene,
+    roomKind: OfficeCivicRoom["kind"],
+  ): OfficePoint {
+    const point = civicKerbPoint(layoutOf(scene), roomKind);
+    if (point === null) throw new Error(`the office lost its ${roomKind} kerb`);
+    return point;
+  }
+
   function atPoint(
     vehicle: OfficeVehicleDrawable,
     point: OfficePoint,
@@ -9330,6 +9531,13 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     const visible = new Set(agents.map((person) => person.id));
     const scene = newVehicleScene();
     scene.sync(sceneInput({ agents, visibleAgentIds: visible }));
+    scene.sync(
+      sceneInput({
+        agents,
+        visibleAgentIds: visible,
+        statusById: failures("inherit-a", "inherit-b"),
+      }),
+    );
     const layout = layoutOf(scene);
     const infirmaries = layout.floors
       .flatMap((floor) => floor.civic)
@@ -9354,13 +9562,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     const atKerb = (vehicle: OfficeVehicleDrawable): boolean =>
       kerbs.some((point) => point.x === vehicle.x && point.y === vehicle.y);
     const names = infirmaryNames(layout);
-    scene.sync(
-      sceneInput({
-        agents,
-        visibleAgentIds: visible,
-        statusById: failures("inherit-a", "inherit-b"),
-      }),
-    );
     const waitForAmbulance = (): boolean => {
       for (let step = 0; step < 500; step += 1) {
         const standingAmbulance = vehicleDrawables(
@@ -9516,6 +9717,13 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     const visible = new Set(agents.map((person) => person.id));
     const scene = newVehicleScene();
     scene.sync(sceneInput({ agents, visibleAgentIds: visible }));
+    scene.sync(
+      sceneInput({
+        agents,
+        visibleAgentIds: visible,
+        statusById: failures("viewport-a", "viewport-b"),
+      }),
+    );
     const layout = layoutOf(scene);
     const infirmary = layout.floors
       .flatMap((floor) => floor.civic)
@@ -9532,13 +9740,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
       context.skip("this view has no road or two-bed kerbed infirmary (K2)");
       return;
     }
-    scene.sync(
-      sceneInput({
-        agents,
-        visibleAgentIds: visible,
-        statusById: failures("viewport-a", "viewport-b"),
-      }),
-    );
     const projector = view.painter.projector(layout);
     const kerb = projector.project(
       infirmary.kerbTile.col + 0.5,
@@ -9673,12 +9874,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     const visible = new Set(ids);
     const scene = newVehicleScene();
     scene.sync(sceneInput({ agents, visibleAgentIds: visible }));
-    const layout = layoutOf(scene);
-    const kerb = civicKerbPoint(layout, "help-desk");
-    if (layout.floors[0].road === null || kerb === null) {
-      context.skip("this view has no road or help-desk kerb yet (K2)");
-      return;
-    }
     scene.sync(
       sceneInput({
         agents,
@@ -9686,6 +9881,12 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
         statusById: attention("join-a"),
       }),
     );
+    const layout = layoutOf(scene);
+    const kerb = civicKerbPoint(layout, "help-desk");
+    if (layout.floors[0].road === null || kerb === null) {
+      context.skip("this view has no road or help-desk kerb yet (K2)");
+      return;
+    }
     expect(
       waitForVehicleAtKerb(scene, kerb, "police-car"),
       "could not observe the original police car at its kerb",
@@ -9721,17 +9922,19 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
       expect(
         vehicleDrawables(scene.frame(1, WHOLE_WORLD)).some(
           (vehicle) =>
-            vehicle.vehicleKind === "police-car" && atPoint(vehicle, kerb),
+            vehicle.vehicleKind === "police-car" &&
+            atPoint(vehicle, kerbNow(scene, "help-desk")),
         ),
       ).toBe(true);
     }
+    const grownKerb = kerbNow(scene, "help-desk");
     let originalLeftAt: number | null = null;
     for (let tick = 0; tick < 200; tick += 1) {
       scene.tick(100);
       dwellTicks += 1;
       const stillAtKerb = vehicleDrawables(scene.frame(1, WHOLE_WORLD)).some(
         (vehicle) =>
-          vehicle.vehicleKind === "police-car" && atPoint(vehicle, kerb),
+          vehicle.vehicleKind === "police-car" && atPoint(vehicle, grownKerb),
       );
       if (!stillAtKerb) {
         originalLeftAt = dwellTicks;
@@ -9749,12 +9952,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
   it("GUARD: a join restarts the four-second kerb floor", (context) => {
     const scene = newVehicleScene();
     scene.sync(sceneInput({ agents: AGENTS, visibleAgentIds: BOTH }));
-    const layout = layoutOf(scene);
-    const kerb = civicKerbPoint(layout, "help-desk");
-    if (layout.floors[0].road === null || kerb === null) {
-      context.skip("this view has no road or help-desk kerb yet (K2)");
-      return;
-    }
     scene.sync(
       sceneInput({
         agents: AGENTS,
@@ -9764,6 +9961,12 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
         ]),
       }),
     );
+    const layout = layoutOf(scene);
+    const kerb = civicKerbPoint(layout, "help-desk");
+    if (layout.floors[0].road === null || kerb === null) {
+      context.skip("this view has no road or help-desk kerb yet (K2)");
+      return;
+    }
     expect(
       waitForVehicleAtKerb(scene, kerb, "police-car"),
       "could not observe the police car at its kerb",
@@ -9779,13 +9982,14 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
         ]),
       }),
     );
+    const grownKerb = kerbNow(scene, "help-desk");
     let leftAfterJoin: number | null = null;
     for (let tick = 0; tick < 200; tick += 1) {
       scene.tick(100);
       const vehicle = vehicleDrawables(scene.frame(1, WHOLE_WORLD)).find(
         (candidate) => candidate.vehicleKind === "police-car",
       );
-      if (vehicle === undefined || !atPoint(vehicle, kerb)) {
+      if (vehicle === undefined || !atPoint(vehicle, grownKerb)) {
         leftAfterJoin = tick;
         break;
       }
@@ -9795,11 +9999,59 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     expect(leftAfterJoin).toBeGreaterThanOrEqual(40);
   });
 
+  it("keeps a vehicle standing at the kerb there when a second agent starts talking", (context) => {
+    const scene = newVehicleScene();
+    scene.sync(sceneInput({ agents: AGENTS, visibleAgentIds: BOTH }));
+    scene.sync(
+      sceneInput({
+        agents: AGENTS,
+        visibleAgentIds: BOTH,
+        statusById: attention("alpha"),
+      }),
+    );
+    const before = civicKerbPoint(layoutOf(scene), "help-desk");
+    if (layoutOf(scene).floors[0].road === null || before === null) {
+      context.skip("this view has no road or help-desk kerb yet (K2)");
+      return;
+    }
+    expect(
+      waitForVehicleAtKerb(scene, before, "police-car"),
+      "could not observe the police car at its kerb",
+    ).toBe(true);
+
+    scene.sync(
+      sceneInput({
+        agents: AGENTS,
+        visibleAgentIds: BOTH,
+        statusById: attention("alpha", "beta"),
+      }),
+    );
+
+    const after = kerbNow(scene, "help-desk");
+    // Building is the view of these that is a level higher for two who talk.
+    expect(after.y - before.y).toBe(
+      viewId === "building" ? 4 * OFFICE_TILE : 0,
+    );
+    expect(
+      vehicleDrawables(scene.frame(1, WHOLE_WORLD)).some(
+        (vehicle) =>
+          vehicle.vehicleKind === "police-car" && atPoint(vehicle, after),
+      ),
+    ).toBe(true);
+  });
+
   it("lets a standing engine absorb a fresh below-threshold failure with a bed free", (context) => {
     const agents = wardAgents("standing", "standing-host", 80);
     const visible = new Set(agents.map((person) => person.id));
     const scene = newVehicleScene();
     scene.sync(sceneInput({ agents, visibleAgentIds: visible }));
+    scene.sync(
+      sceneInput({
+        agents,
+        visibleAgentIds: visible,
+        statusById: failures("standing-a", "standing-b", "standing-c"),
+      }),
+    );
     const layout = layoutOf(scene);
     const infirmary = layout.floors
       .flatMap((floor) => floor.civic)
@@ -9814,13 +10066,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
       context.skip("this view has no road or four-bed infirmary yet (K2)");
       return;
     }
-    scene.sync(
-      sceneInput({
-        agents,
-        visibleAgentIds: visible,
-        statusById: failures("standing-a", "standing-b", "standing-c"),
-      }),
-    );
     expect(
       waitForVehicleAtKerb(scene, kerb, "fire-engine"),
       "could not observe the standing fire engine at its kerb",
@@ -9954,11 +10199,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
   it("waits at least four seconds and for its rider, capped at twelve seconds", (context) => {
     const scene = newVehicleScene();
     scene.sync(sceneInput({ agents: AGENTS, visibleAgentIds: BOTH }));
-    const layout = layoutOf(scene);
-    if (layout.floors[0].road === null || !hasInfirmary(layout)) {
-      context.skip("this view has no road or infirmary yet (K2)");
-      return;
-    }
     scene.sync(
       sceneInput({
         agents: AGENTS,
@@ -9966,6 +10206,11 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
         statusById: failures("beta"),
       }),
     );
+    const layout = layoutOf(scene);
+    if (layout.floors[0].road === null || !hasInfirmary(layout)) {
+      context.skip("this view has no road or infirmary yet (K2)");
+      return;
+    }
     const projector = view.painter.projector(layout);
     const kerbs = layout.floors.flatMap((floor) =>
       floor.civic.flatMap((room) => {
@@ -10293,17 +10538,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
       context.skip("this view has no road yet (K2)");
       return;
     }
-    const projector = view.painter.projector(layout);
-    const kerbPoints: ReadonlyArray<OfficePoint> = layout.floors.flatMap(
-      (floor) =>
-        floor.civic.flatMap((room) => {
-          if (room.kind !== "help-desk" || room.kerbTile === null) return [];
-          return [
-            projector.project(room.kerbTile.col + 0.5, room.kerbTile.row + 1),
-          ];
-        }),
-    );
-    expect(kerbPoints.length).toBeGreaterThan(0);
 
     const attention = (
       ...ids: ReadonlyArray<string>
@@ -10353,6 +10587,19 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     };
     seedAndDispatch(sceneA);
     seedAndDispatch(sceneB);
+    // The kerbs of the office with the first rider talking in it.
+    const dispatched = layoutOf(sceneA);
+    const projector = view.painter.projector(dispatched);
+    const kerbPoints: ReadonlyArray<OfficePoint> = dispatched.floors.flatMap(
+      (floor) =>
+        floor.civic.flatMap((room) => {
+          if (room.kind !== "help-desk" || room.kerbTile === null) return [];
+          return [
+            projector.project(room.kerbTile.col + 0.5, room.kerbTile.row + 1),
+          ];
+        }),
+    );
+    expect(kerbPoints.length).toBeGreaterThan(0);
 
     const atKerb = (scene: OfficeScene): boolean =>
       vehicleDrawables(scene.frame(1, WHOLE_WORLD)).some((vehicle) =>
@@ -10412,6 +10659,14 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     const seed = sceneInput({ agents: AGENTS, visibleAgentIds: BOTH });
     const probe = newVehicleScene();
     probe.sync(seed);
+    // The office with somebody talking in it, which is the one the car drives to.
+    probe.sync(
+      sceneInput({
+        agents: AGENTS,
+        visibleAgentIds: BOTH,
+        statusById: attention("alpha"),
+      }),
+    );
     const layout = layoutOf(probe);
     const road = layout.floors[0].road;
     const kerb = civicKerbPoint(layout, "help-desk");
@@ -10456,11 +10711,12 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
           }),
         );
       }
+      const kerbAfter = kerbNow(scene, "help-desk");
       for (let tick = 0; tick < 200; tick += 1) {
         scene.tick(100);
         const stillAtKerb = vehicleDrawables(scene.frame(1, WHOLE_WORLD)).some(
           (vehicle) =>
-            vehicle.vehicleKind === "police-car" && atPoint(vehicle, kerb),
+            vehicle.vehicleKind === "police-car" && atPoint(vehicle, kerbAfter),
         );
         if (!stillAtKerb) return tick + 1;
       }
@@ -12675,6 +12931,7 @@ describe("OfficeScene fixup 1 - F8 unoccupied reserves reach the painter", () =>
       spareDesks: () => ({
         seatIds: new Set([reserveSeatId]),
         letteredSeatIds: new Set([reserveSeatId]),
+        isShort: false,
       }),
       painter: {
         ...OFFICE_VIEWS.floor.painter,
@@ -13943,6 +14200,8 @@ describe("OfficeScene fixup 8c - the plan the settled feed owes (P2)", () => {
       partition: settled.partition,
       occupancy: new Map<string, string>(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       activityById: new Map<string, number>(),
       viewport: settled.viewport,
       previous: null,
@@ -16475,6 +16734,8 @@ describe("towers: an archived agent leaves by its own building's records door", 
       partition,
       occupancy: new Map<string, string>(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       activityById: new Map<string, number>(),
       viewport: { width: 1040, height: 700 },
       previous: null,

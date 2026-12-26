@@ -97,6 +97,8 @@ describe("relettering a layout", () => {
       activityById: new Map(),
       occupancy: new Map(),
       needsCapacity: [],
+      placesHad: new Map(),
+      atWork: new Set(),
       viewport: { width: 1040, height: 700 },
       previous: null,
     });

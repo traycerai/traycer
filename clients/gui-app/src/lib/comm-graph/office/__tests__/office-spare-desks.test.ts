@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import {
+  officeHostsNow,
   partitionOfficePopulation,
+  type OfficeHostPopulation,
   type OfficePopulation,
 } from "@/lib/comm-graph/office/office-population";
 import {
   chooseSpareDesks,
-  nearestTheMiddle,
+  desksToHave,
+  type OfficeDeskNeeds,
 } from "@/lib/comm-graph/office/office-spare-desks";
 import type {
+  OfficeAgentInput,
   OfficeDesk,
   OfficeLayout,
   OfficeSeat,
@@ -16,15 +20,19 @@ import type {
 
 function seat(
   seatId: string,
-  at: { readonly col: number; readonly floorIndex: number },
+  at: {
+    readonly col: number;
+    readonly row: number;
+    readonly floorIndex: number;
+  },
   roomId: string | null,
   hostId: string | null,
 ): OfficeSeat {
   return {
     seatId,
     kind: "desk",
-    deskTile: { col: at.col, row: 2 },
-    chairTile: { col: at.col, row: 3 },
+    deskTile: { col: at.col, row: at.row },
+    chairTile: { col: at.col, row: at.row + 1 },
     facing: "up",
     hitTiles: { width: 2, height: 2 },
     hitBox: null,
@@ -67,59 +75,229 @@ function population(ids: ReadonlyArray<string>, shown: ReadonlyArray<string>) {
   });
 }
 
+/** What each building has to have: so many desks, so many of them lettered. */
+function needsOf(
+  ...buildings: ReadonlyArray<readonly [string, number, number]>
+): OfficeDeskNeeds {
+  return new Map(
+    buildings.map(([building, desks, spareRows]) => [
+      building,
+      { desks, spareRows },
+    ]),
+  );
+}
+
+interface Office {
+  readonly desks: ReadonlyArray<OfficeSeat>;
+  readonly holders: ReadonlyArray<OfficeDesk>;
+  readonly partition: OfficePopulation;
+  readonly lent: ReadonlyArray<string>;
+}
+
+function chosen(office: Office, needs: OfficeDeskNeeds) {
+  const spare = chooseSpareDesks(layoutWith(office.holders), office.partition, {
+    desks: office.desks,
+    lentSeatIds: new Set(office.lent),
+    needs,
+    buildingOf: (desk) => desk.hostId,
+    isBeside: (desk, peopled) => peopled.has(desk.roomId),
+    middleOf: () => 5,
+  });
+  return {
+    seats: [...spare.seatIds],
+    lettered: [...spare.letteredSeatIds].sort(),
+    isShort: spare.isShort,
+  };
+}
+
 describe("the desks that stand empty", () => {
-  const first = seat("first", { col: 2, floorIndex: 0 }, "quiet-room", "one");
-  const second = seat("second", { col: 4, floorIndex: 0 }, "busy-room", "one");
-  const third = seat("third", { col: 6, floorIndex: 0 }, "busy-room", "one");
-  const held = seat("held", { col: 8, floorIndex: 0 }, "busy-room", "one");
-  const desks = [first, second, third, held];
-  const layout = layoutWith([{ ...held, agentId: "h" }]);
+  const at = (col: number) => ({ col, row: 2, floorIndex: 0 });
+  const quietLate = seat("quiet-late", at(2), "quiet-room", "one");
+  const quietEarly = seat("quiet-early", at(4), "quiet-room", "one");
+  const beside = seat("beside", at(6), "busy-room", "one");
+  const held = seat("held", at(8), "busy-room", "one");
+  const office: Office = {
+    desks: [quietLate, quietEarly, beside, held],
+    holders: [{ ...held, agentId: "h" }],
+    partition: population(["h"], ["h"]),
+    lent: [],
+  };
 
-  function chosen(
-    planned: ReadonlyArray<readonly [string | null, number]>,
-    partition: OfficePopulation,
-  ) {
-    return chooseSpareDesks(layout, partition, {
-      desks,
-      plannedByBuilding: new Map(planned),
-      buildingOf: (desk) => desk.hostId,
-      isBeside: (desk, peopled) => peopled.has(desk.roomId),
-    }).map((desk) => desk.seatId);
+  it("takes those beside somebody first, then the others in the order given, less the people at a desk", () => {
+    expect(chosen(office, needsOf(["one", 2, 0])).seats).toEqual(["beside"]);
+    expect(chosen(office, needsOf(["one", 3, 0])).seats).toEqual([
+      "beside",
+      "quiet-late",
+    ]);
+  });
+
+  it("takes a lent desk before any other, as one of the number", () => {
+    const lent = { ...office, lent: ["quiet-early"] };
+
+    expect(chosen(lent, needsOf(["one", 2, 0])).seats).toEqual(["quiet-early"]);
+  });
+
+  it("counts the desk of somebody known and not shown as free as any", () => {
+    const hidden = { ...office, partition: population(["h"], []) };
+
+    expect(chosen(hidden, needsOf(["one", 4, 0])).seats).toEqual([
+      "quiet-late",
+      "quiet-early",
+      "beside",
+      "held",
+    ]);
+  });
+
+  it("draws none in a building that the needs do not name, and counts each building for itself", () => {
+    const other = seat("other", at(10), null, "two");
+    const two = { ...office, desks: [...office.desks, other] };
+
+    expect(chosen(two, needsOf(["two", 1, 0])).seats).toEqual(["other"]);
+    expect(chosen(two, needsOf(["one", 2, 0])).seats).toEqual(["beside"]);
+  });
+
+  it("is short only where a building has fewer desks than it needs, the held ones counted", () => {
+    const other = seat("other", at(10), null, "two");
+    const two = { ...office, desks: [...office.desks, other] };
+
+    expect(chosen(two, needsOf(["one", 4, 0], ["two", 1, 0])).isShort).toBe(
+      false,
+    );
+    expect(chosen(two, needsOf(["one", 5, 0], ["two", 1, 0])).isShort).toBe(
+      true,
+    );
+    expect(chosen(two, needsOf(["one", 4, 0], ["two", 2, 0])).isShort).toBe(
+      true,
+    );
+  });
+});
+
+describe("the empty desks that say reserve", () => {
+  /** A desk of a row; `a` is a row of six, `b` of two, `c` of one. */
+  function inRow(row: "a" | "b" | "c", col: number): OfficeSeat {
+    const where = {
+      a: { row: 2, floorIndex: 0 },
+      b: { row: 6, floorIndex: 0 },
+      c: { row: 2, floorIndex: 1 },
+    }[row];
+    return seat(`${row}${col}`, { ...where, col }, null, "one");
   }
+  const rows: Office = {
+    desks: [
+      inRow("c", 12),
+      inRow("b", 4),
+      inRow("b", 2),
+      ...[12, 10, 8, 6, 4, 2].map((col) => inRow("a", col)),
+    ],
+    holders: [],
+    partition: population([], []),
+    lent: [],
+  };
 
-  // A holder nothing on screen shows yet keeps the desk, and counts too.
   it.each([
-    { holder: "there", shown: ["h"] },
-    { holder: "known and not there yet", shown: [] },
+    { words: 1, lettered: ["a4"] },
+    { words: 2, lettered: ["a4", "b4"] },
+    { words: 3, lettered: ["a4", "b4", "c12"] },
+    { words: 4, lettered: ["a12", "a4", "b4", "c12"] },
+    { words: 5, lettered: ["a12", "a4", "b2", "b4", "c12"] },
+    { words: 6, lettered: ["a12", "a4", "a8", "b2", "b4", "c12"] },
   ])(
-    "takes those beside somebody first, less the one whose holder is $holder",
-    ({ shown }) => {
-      expect(chosen([["one", 3]], population(["h"], shown))).toEqual([
-        "second",
-        "third",
-      ]);
-      expect(chosen([["one", 4]], population(["h"], shown))).toEqual([
-        "second",
-        "third",
-        "first",
-      ]);
+    "gives $words of them: one a row before a second, from the row with the most free desks, first nearest its middle and then farthest from those that have them",
+    ({ words, lettered }) => {
+      expect(chosen(rows, needsOf(["one", 9, words])).lettered).toEqual(
+        lettered,
+      );
     },
   );
 
-  it("counts nobody who has no place", () => {
-    expect(chosen([["one", 1]], population([], []))).toEqual(["first"]);
+  it("never gives more than there are desks", () => {
+    expect(chosen(rows, needsOf(["one", 9, 20])).lettered).toHaveLength(9);
   });
 
-  it("draws none in a building the plan for these people would not have", () => {
-    expect(chosen([["other", 4]], population(["h"], ["h"]))).toEqual([]);
+  it("never letters a lent desk", () => {
+    const lent = { ...rows, lent: ["a4", "b4"] };
+
+    expect(chosen(lent, needsOf(["one", 9, 3])).lettered).toEqual([
+      "a6",
+      "b2",
+      "c12",
+    ]);
   });
 
-  it("letters the desk of each row nearest its middle, the first of two", () => {
-    const lower = [second, first, third];
-    const upper = seat("upper", { col: 12, floorIndex: 1 }, null, "one");
+  it("gives each building its own number", () => {
+    const other = seat("other", { col: 4, row: 2, floorIndex: 2 }, null, "two");
+    const two = { ...rows, desks: [...rows.desks, other] };
 
-    expect(nearestTheMiddle([...lower, upper], () => 3)).toEqual(
-      new Set(["first", "upper"]),
+    expect(chosen(two, needsOf(["one", 9, 1], ["two", 1, 1])).lettered).toEqual(
+      ["a4", "other"],
     );
+  });
+});
+
+describe("the desks each building has to have", () => {
+  const agents: ReadonlyArray<OfficeAgentInput> = [
+    officeAgent({ id: "lead", hostId: "one", createdAt: 1 }),
+    officeAgent({
+      id: "member",
+      hostId: "one",
+      parentId: "lead",
+      createdAt: 2,
+    }),
+    officeAgent({
+      id: "report",
+      hostId: "one",
+      parentId: "lead",
+      createdAt: 3,
+    }),
+    officeAgent({ id: "solo", hostId: "one", createdAt: 4 }),
+    officeAgent({ id: "away", hostId: "two", createdAt: 5 }),
+  ];
+  function partitionShowing(shown: ReadonlyArray<string>): OfficePopulation {
+    const everybody = new Set(agents.map((one) => one.id));
+    return partitionOfficePopulation({
+      agents,
+      shownAgentIds: new Set(shown),
+      namedAgentIds: everybody,
+      aheadAgentIds: everybody,
+    });
+  }
+  /** Who is on the books of each building, by its computer. */
+  function idsByHost(hosts: ReadonlyArray<OfficeHostPopulation>) {
+    return hosts.map((host) => [
+      host.hostId,
+      [
+        ...host.teams.flatMap((team) => team.memberAgentIds),
+        ...host.solos.map((member) => member.agentId),
+        ...(host.hqAgentId === null ? [] : [host.hqAgentId]),
+      ].sort(),
+    ]);
+  }
+
+  it("is the larger of the office for whoever is here and the one with everybody still to come, building by building", () => {
+    const partition = partitionShowing(["lead", "member", "away"]);
+    const desks = desksToHave(partition, (hosts) =>
+      hosts === partition.hosts
+        ? needsOf(["one", 3, 0], ["two", 1, 0])
+        : needsOf(["one", 2, 0], ["two", 5, 0]),
+    );
+
+    expect(desks).toEqual(
+      new Map([
+        ["one", 3],
+        ["two", 5],
+      ]),
+    );
+  });
+
+  it("takes the buildings as they are when everybody is shown", () => {
+    const partition = partitionShowing(agents.map((one) => one.id));
+
+    expect(officeHostsNow(partition)).toBe(partition.hosts);
+  });
+
+  it("leaves out whoever is still to come, and a building only they are in", () => {
+    const now = officeHostsNow(partitionShowing(["lead", "member", "solo"]));
+
+    expect(idsByHost(now)).toEqual([["one", ["lead", "member", "solo"]]]);
   });
 });

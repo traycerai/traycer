@@ -12,17 +12,26 @@ import {
   compareByCreation,
 } from "@/lib/comm-graph/office/office-layout";
 import { OFFICE_TILE } from "@/lib/comm-graph/office/office-types";
-import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
+import {
+  officeHostsNow,
+  type OfficeHostPopulation,
+  type OfficePopulation,
+} from "@/lib/comm-graph/office/office-population";
 import {
   officeAgentIsShown,
   withOfficeLettering,
 } from "@/lib/comm-graph/office/office-room-plates";
 import {
   chooseSpareDesks,
-  nearestTheMiddle,
+  desksToHave,
   NO_SPARE_DESKS,
+  type OfficeDeskNeeds,
   type OfficeSpareDesks,
 } from "@/lib/comm-graph/office/office-spare-desks";
+import {
+  officeSeatClaims,
+  type OfficeSeatClaim,
+} from "@/lib/comm-graph/office/views/seat-claims";
 import type {
   OfficeFacts,
   OfficePlanInput,
@@ -109,11 +118,8 @@ export interface MissionControlFrozen {
   readonly centerCol: number;
   /** Of a team that is not here now as well, which gets its own again. */
   readonly teamReserveSeatIds: ReadonlyArray<MissionControlTeamReserve>;
-  /**
-   * The console that whoever had one before this plan last had. It is anybody's
-   * meanwhile, and theirs again on coming back if nobody has it.
-   */
-  readonly consoleBefore: ReadonlyMap<string, string>;
+  /** The most people there have been at once, whom the medbay has beds for. */
+  readonly residents: number;
   readonly hostBands: ReadonlyArray<MissionControlHostBand>;
   readonly bandByTile: Readonly<Record<string, OfficeSpriteName>>;
   readonly podByTile: Readonly<Record<string, OfficeSpriteName>>;
@@ -185,7 +191,7 @@ function isFrozenPayload(value: {
   readonly tierSeatCounts: unknown;
   readonly centerCol: unknown;
   readonly teamReserveSeatIds: unknown;
-  readonly consoleBefore: unknown;
+  readonly residents: unknown;
   readonly hostBands: unknown;
   readonly bandByTile: unknown;
   readonly podByTile: unknown;
@@ -195,7 +201,7 @@ function isFrozenPayload(value: {
   if (!isFiniteNumber(value.centerCol)) return false;
   if (!Array.isArray(value.teamReserveSeatIds)) return false;
   if (!value.teamReserveSeatIds.every(isTeamReserve)) return false;
-  if (!(value.consoleBefore instanceof Map)) return false;
+  if (!isFiniteNumber(value.residents)) return false;
   if (!Array.isArray(value.hostBands)) return false;
   if (!value.hostBands.every(isHostBand)) return false;
   if (!isSpriteRecord(value.bandByTile)) return false;
@@ -231,7 +237,7 @@ export function isMissionControlFrozen(
   if (!("tierSeatCounts" in value)) return false;
   if (!("centerCol" in value)) return false;
   if (!("teamReserveSeatIds" in value)) return false;
-  if (!("consoleBefore" in value)) return false;
+  if (!("residents" in value)) return false;
   if (!("hostBands" in value)) return false;
   if (!("bandByTile" in value)) return false;
   if (!("podByTile" in value)) return false;
@@ -341,11 +347,12 @@ function teamPlacements(
 }
 
 function placementsFor(
-  { partition }: OfficeFacts,
+  partition: OfficePopulation,
+  hosts: ReadonlyArray<OfficeHostPopulation>,
   hqId: string | null,
 ): ReadonlyArray<Placement> {
   const placements: Placement[] = [];
-  for (const host of partition.hosts) {
+  for (const host of hosts) {
     if (host.hqAgentId !== null && host.hqAgentId !== hqId) {
       placements.push({
         agentId: host.hqAgentId,
@@ -631,7 +638,7 @@ interface Packing {
   readonly boardOriginCol: number;
   readonly loungeOriginCol: number;
   readonly teamReserves: ReadonlyArray<MissionControlTeamReserve>;
-  readonly consoleBefore: ReadonlyMap<string, string>;
+  readonly residents: number;
 }
 
 interface Tiers {
@@ -658,15 +665,43 @@ function tiersFor(placements: ReadonlyArray<Placement>): Tiers {
   return { tierCounts, centerCol, slots, fills };
 }
 
+/** What a hall opened now for these people has. The podium is not a console. */
+function consoleNeeds(
+  partition: OfficePopulation,
+  hosts: ReadonlyArray<OfficeHostPopulation>,
+  hqId: string | null,
+): OfficeDeskNeeds {
+  const { fills, slots } = tiersFor(placementsFor(partition, hosts, hqId));
+  const withSpare = new Set(
+    slots
+      .filter((slot) => fills[slot.index].agentId === null)
+      .map((slot) => slot.tier),
+  );
+  return new Map([[null, { desks: slots.length, spareRows: withSpare.size }]]);
+}
+
+/** How many consoles the hall has to have. */
+function consolesToHave(
+  partition: OfficePopulation,
+  hqId: string | null,
+): number {
+  const toHave = desksToHave(partition, (hosts) =>
+    consoleNeeds(partition, hosts, hqId),
+  );
+  return toHave.get(null) ?? 0;
+}
+
 function packFresh(input: OfficePlanInput): Packing {
-  const hqId = podiumAgentId(input.partition, agentsById(input.agents));
-  const tiers = tiersFor(placementsFor(input, hqId));
+  const { agents, partition } = input;
+  const hqId = podiumAgentId(partition, agentsById(agents));
+  const tiers = tiersFor(placementsFor(partition, partition.hosts, hqId));
   const { centerCol, tierCounts } = tiers;
   return finishPacking({
     ...tiers,
     cols: colsFor(tierCounts, centerCol),
     rows: rowsFor(tierCounts.length),
     hqId,
+    residents: agents.length,
   });
 }
 
@@ -688,99 +723,94 @@ function collectArrivals(
   return input.agents.filter((agent) => !takenAgents.has(agent.id));
 }
 
-/** Every agent's last console, as of the plan before this one. */
-function lastConsoles(
-  previous: MissionControlFrozen,
-  layout: OfficeLayout | null,
-): ReadonlyMap<string, string> {
-  const consoles = new Map(previous.consoleBefore);
-  for (const { agentId, seatId } of layout?.desks.values() ?? []) {
-    if (consoleIndexFromSeatId(seatId) !== null) consoles.set(agentId, seatId);
-  }
-  return consoles;
+/** Whether a team is there, and not only an agent who once led it. */
+function isTeamHere(partition: OfficePopulation, teamId: string): boolean {
+  return partition.teamOf(teamId)?.teamId === teamId;
 }
 
 /**
- * Gives the consoles back to the people who have them: by the seat book first,
- * then by the last plan, and then to whoever is back, except the one that a team
- * here has beside it.
+ * Whose next member each console is kept free for: the first of the teams here
+ * that has it on record. A team's own is before the one of a team that was away,
+ * so what was set aside in the meantime stays set aside.
+ */
+function reserveOwners(
+  reserves: ReadonlyArray<MissionControlTeamReserve>,
+  partition: OfficePopulation,
+): ReadonlyMap<string, string> {
+  const owners = new Map<string, string>();
+  for (const { teamId, seatId } of reserves) {
+    if (owners.has(seatId) || !isTeamHere(partition, teamId)) continue;
+    owners.set(seatId, teamId);
+  }
+  return owners;
+}
+
+/** The consoles as they are being given out, and who has one or the podium. */
+interface Pinning {
+  readonly input: OfficePlanInput;
+  readonly fills: SlotFill[];
+  readonly taken: Set<string>;
+}
+
+/**
+ * Gives each of the consoles to its agent, unless somebody has it, or it is
+ * kept free for a team that the agent is not in and the agent is not at it
+ * already.
  *
  * Whoever has the podium gets no console, and whoever just lost it had none, so
  * that agent is left standing for the arrivals' pass.
  *
- * Answers everybody who is seated, the podium included.
+ * Answers the ones that are kept free for a team, each with what else its agent
+ * could have had: whether the team has any use for them, only the rest can say.
  */
 function pinConsoles(
-  input: OfficePlanInput,
-  previous: MissionControlFrozen,
-  hqId: string | null,
-  fills: SlotFill[],
-): Set<string> {
-  const present = agentsById(input.agents);
-  const taken = new Set(hqId === null ? [] : [hqId]);
-  const pin = (agentId: string, seatId: string): void => {
+  { fills, input, taken }: Pinning,
+  pins: Iterable<OfficeSeatClaim>,
+  owners: ReadonlyMap<string, string>,
+): ReadonlyArray<OfficeSeatClaim> {
+  const keptFree: OfficeSeatClaim[] = [];
+  const waiting = new Set<string>();
+  for (const pin of pins) {
+    const [seatId, agentId] = pin;
     const index = consoleIndexFromSeatId(seatId);
-    if (index === null || index >= fills.length) return;
-    if (!present.has(agentId) || taken.has(agentId)) return;
-    if (fills[index].agentId !== null) return;
-    fills[index] = {
-      agentId,
-      teamId: teamOfAgent(input, agentId),
-      hostId: hostOfAgent(input, agentId),
-      reserveForTeamId: null,
-    };
-    taken.add(agentId);
-  };
-  for (const [seatId, agentId] of input.occupancy) pin(agentId, seatId);
-  for (const desk of input.previous?.desks.values() ?? []) {
-    pin(desk.agentId, desk.seatId);
-  }
-  const teamHere = new Map(
-    previous.teamReserveSeatIds.flatMap(({ teamId, seatId }) =>
-      input.partition.teamOf(teamId) === null ? [] : [[seatId, teamId]],
-    ),
-  );
-  for (const [agentId, seatId] of previous.consoleBefore) {
-    const teamId = teamHere.get(seatId);
-    if (teamId !== undefined && teamId !== teamOfAgent(input, agentId))
-      continue;
-    pin(agentId, seatId);
-  }
-  return taken;
-}
-
-function copyPreviousEmptyHosts(
-  previousLayout: OfficeLayout | null,
-  fills: SlotFill[],
-): void {
-  if (previousLayout === null) return;
-  for (const seat of previousLayout.seats.values()) {
-    if (seat.kind !== "console") continue;
-    const index = consoleIndexFromSeatId(seat.seatId);
     if (index === null || index >= fills.length) continue;
-    if (fills[index].agentId !== null) continue;
-    fills[index].hostId = seat.hostId;
+    if (taken.has(agentId) || fills[index].agentId !== null) continue;
+    const member = input.partition.members.get(agentId);
+    if (member === undefined) continue;
+    const { hostId, teamId } = member;
+    const owner = owners.get(seatId) ?? teamId;
+    const stays =
+      input.placesHad.get(seatId)?.at(0) === agentId &&
+      input.occupancy.get(seatId) === agentId;
+    if (waiting.has(agentId) || (owner !== teamId && !stays)) {
+      keptFree.push(pin);
+      waiting.add(agentId);
+      continue;
+    }
+    fills[index] = { agentId, teamId, hostId, reserveForTeamId: null };
+    taken.add(agentId);
   }
+  return keptFree;
 }
 
 /** Keeps free the console each team that is here has beside it for its next member. */
 function restoreTeamReserves(
-  reserves: ReadonlyArray<MissionControlTeamReserve>,
+  owners: ReadonlyMap<string, string>,
   partition: OfficePopulation,
   fills: SlotFill[],
 ): Map<string, number> {
   const reserveByTeam = new Map<string, number>();
-  for (const entry of reserves) {
-    if (partition.teamOf(entry.teamId) === null) continue;
-    const index = consoleIndexFromSeatId(entry.seatId);
+  for (const [seatId, teamId] of owners) {
+    const index = consoleIndexFromSeatId(seatId);
     if (index === null || index >= fills.length) continue;
-    // Another team set it aside while this one was away.
-    if (fills[index].reserveForTeamId !== null) continue;
-    reserveByTeam.set(entry.teamId, index);
+    reserveByTeam.set(teamId, index);
     const { agentId } = fills[index];
-    if (agentId === null) fills[index].teamId = entry.teamId;
+    if (agentId === null) {
+      fills[index].teamId = teamId;
+      fills[index].hostId = partition.teamOf(teamId)?.hostId ?? null;
+    }
     if (agentId === null || !officeAgentIsShown(partition, agentId)) {
-      fills[index].reserveForTeamId = entry.teamId;
+      fills[index].reserveForTeamId = teamId;
     }
   }
   return reserveByTeam;
@@ -839,11 +869,7 @@ function growOpenIndex(request: {
   index = firstOpenFill(fills, lastTierStartIndex(slots));
   if (index >= 0) return index;
   const previousLength = fills.length;
-  appendTiersUntil(counts, slots.length + 1);
-  const grown = buildSlots(counts, centerCol);
-  slots.length = 0;
-  for (const slot of grown) slots.push(slot);
-  extendFillsTo(fills, slots.length);
+  growSlots({ fills, slots, counts, centerCol }, slots.length + 1);
   return firstOpenFill(fills, previousLength);
 }
 
@@ -855,13 +881,18 @@ function fillOccupied(fills: ReadonlyArray<SlotFill>): boolean[] {
   return used;
 }
 
-function growSlots(request: {
-  fills: SlotFill[];
-  slots: ConsoleSlot[];
-  counts: number[];
-  readonly centerCol: number;
-}): void {
-  appendTiersUntil(request.counts, request.slots.length + 1);
+/** Appends tiers until the hall has `needed` consoles. */
+function growSlots(
+  request: {
+    fills: SlotFill[];
+    slots: ConsoleSlot[];
+    counts: number[];
+    readonly centerCol: number;
+  },
+  needed: number,
+): void {
+  if (request.slots.length >= needed) return;
+  appendTiersUntil(request.counts, needed);
   const grown = buildSlots(request.counts, request.centerCol);
   request.slots.length = 0;
   for (const slot of grown) request.slots.push(slot);
@@ -945,12 +976,10 @@ function placeNewTeamRun(request: {
   const length = members.length + 1;
   let start = firstAisleAlignedStart(slots, fillOccupied(fills), length);
   while (start < 0 && request.counts.length < 64) {
-    growSlots({
-      fills,
-      slots,
-      counts: request.counts,
-      centerCol: request.centerCol,
-    });
+    growSlots(
+      { fills, slots, counts: request.counts, centerCol: request.centerCol },
+      slots.length + 1,
+    );
     start = firstAisleAlignedStart(slots, fillOccupied(fills), length);
   }
   if (start < 0) return;
@@ -1099,16 +1128,37 @@ function packFromPrevious(
 
   const slots = [...buildSlots(counts, centerCol)];
   const fills = emptyFills(slots.length);
-  const takenAgents = pinConsoles(input, previous, hqId, fills);
+  const takenAgents = new Set(hqId === null ? [] : [hqId]);
+  const pinning: Pinning = { input, fills, taken: takenAgents };
+  // A team that is back at none of its consoles is seated as a new one, and has
+  // none kept free.
+  const ownersNow = (): ReadonlyMap<string, string> => {
+    const known = establishedTeamIds(input, takenAgents);
+    return reserveOwners(
+      previous.teamReserveSeatIds.filter(({ teamId }) => known.has(teamId)),
+      input.partition,
+    );
+  };
+  const keptFree = pinConsoles(
+    pinning,
+    [
+      ...officeSeatClaims(input),
+      ...Array.from(
+        input.previous?.desks.values() ?? [],
+        ({ agentId, seatId }): OfficeSeatClaim => [seatId, agentId],
+      ),
+    ],
+    reserveOwners(previous.teamReserveSeatIds, input.partition),
+  );
+  const owners = ownersNow();
+  for (const pin of keptFree) pinConsoles(pinning, [pin], owners);
   const arrivals = collectArrivals(input, takenAgents);
   const established = establishedTeamIds(input, takenAgents);
-  // A team that is back at none of its consoles is seated as a new one.
   const reserveByTeam = restoreTeamReserves(
-    previous.teamReserveSeatIds.filter(({ teamId }) => established.has(teamId)),
+    ownersNow(),
     input.partition,
     fills,
   );
-  copyPreviousEmptyHosts(input.previous, fills);
   seatArrivals({
     input,
     arrivals,
@@ -1129,6 +1179,10 @@ function packFromPrevious(
     centerCol,
     reserveByTeam,
   });
+  growSlots(
+    { fills, slots, counts, centerCol },
+    consolesToHave(input.partition, hqId),
+  );
 
   const packing = finishPacking({
     tierCounts: counts,
@@ -1138,11 +1192,11 @@ function packFromPrevious(
     slots,
     fills,
     hqId,
+    residents: Math.max(previous.residents, input.agents.length),
   });
   return {
     ...packing,
     teamReserves: withPreviousReserves(packing.teamReserves, previous),
-    consoleBefore: lastConsoles(previous, input.previous),
   };
 }
 
@@ -1169,6 +1223,7 @@ function finishPacking(request: {
   readonly slots: ReadonlyArray<ConsoleSlot>;
   readonly fills: ReadonlyArray<SlotFill>;
   readonly hqId: string | null;
+  readonly residents: number;
 }): Packing {
   const boardOriginCol = Math.max(
     1,
@@ -1200,7 +1255,7 @@ function finishPacking(request: {
     boardOriginCol,
     loungeOriginCol,
     teamReserves,
-    consoleBefore: new Map(),
+    residents: request.residents,
   };
 }
 
@@ -2088,8 +2143,8 @@ interface HallCivic {
  * luck - the band under the last tier, and the two columns `originColFor`'s
  * `MIN_SIDE_TILES` floor keeps every tier out of.
  */
-function buildHallCivic(packing: Packing, agents: number): HallCivic {
-  const capacity = civicCapacityFor(agents);
+function buildHallCivic(packing: Packing): HallCivic {
+  const capacity = civicCapacityFor(packing.residents);
   const bedRow = medbayRowOf(packing.tierCounts.length);
   const walkRow = bedRow + 1;
   const lounge = packing.loungeOriginCol;
@@ -2330,7 +2385,7 @@ export function planMissionControl(input: OfficePlanInput): OfficeLayout {
   // chosen, so nobody queues for coffee inside the medbay and nobody strolls
   // through the gallery. The gallery's own columns sit on tier aisle rows, which
   // is where `corridorTilesOf` would otherwise look.
-  const civic = buildHallCivic(packing, input.agents.length);
+  const civic = buildHallCivic(packing);
   for (const room of civic.rooms) {
     for (
       let row = room.bounds.row;
@@ -2406,14 +2461,13 @@ export function planMissionControl(input: OfficePlanInput): OfficeLayout {
     // ambulance and all four rooms name a null kerb.
     road: null,
   };
-  const hostBands = hostBandsOf(packing);
   const frozen: MissionControlFrozen = {
     tierSeatCounts: packing.tierCounts,
     centerCol: packing.centerCol,
     teamReserveSeatIds: packing.teamReserves,
-    consoleBefore: packing.consoleBefore,
-    hostBands,
-    bandByTile: bandByTileOf(hostBands),
+    residents: packing.residents,
+    hostBands: [],
+    bandByTile: {},
     podByTile: {},
   };
   const layout: OfficeLayout = {
@@ -2447,7 +2501,7 @@ export function missionControlOwesPlan(
 
 /**
  * The same hall with every team's band, plate and spare console where its
- * people sit now.
+ * people sit now, and a mark in front of every row for the computers they are on.
  */
 export function redressMissionControl(
   layout: OfficeLayout,
@@ -2466,7 +2520,11 @@ export function redressMissionControl(
     const { hostId, teamId } = member;
     fills[index] = { agentId, teamId, hostId, reserveForTeamId: null };
   }
-  restoreTeamReserves(frozen.teamReserveSeatIds, partition, fills);
+  restoreTeamReserves(
+    reserveOwners(frozen.teamReserveSeatIds, partition),
+    partition,
+    fills,
+  );
   const byId = agentsById(facts.agents);
   const hqId = podiumAgentId(partition, byId);
   const packing = finishPacking({
@@ -2477,6 +2535,7 @@ export function redressMissionControl(
     slots,
     fills,
     hqId,
+    residents: frozen.residents,
   });
   const pods = teamPods(packing);
   const name = hqId === null ? undefined : byId.get(hqId)?.name;
@@ -2488,13 +2547,24 @@ export function redressMissionControl(
     })),
     signs: buildSigns(packing, facts, byId),
   });
-  if (lettered === layout) return layout;
-  return { ...lettered, frozen: { ...frozen, podByTile: podByTileOf(pods) } };
+  const hostBands = hostBandsOf(packing);
+  const bandByTile = bandByTileOf(hostBands);
+  const tiles = Object.entries(bandByTile);
+  const sameBands =
+    tiles.length === Object.keys(frozen.bandByTile).length &&
+    tiles.every(([tile, sprite]) => frozen.bandByTile[tile] === sprite);
+  if (lettered === layout && sameBands) return layout;
+  return {
+    ...lettered,
+    // A floor is drawn again with its signs, and the marks are part of it.
+    signs: sameBands ? lettered.signs : [...lettered.signs],
+    frozen: { ...frozen, hostBands, bandByTile, podByTile: podByTileOf(pods) },
+  };
 }
 
 /**
- * The consoles a new hall for whoever is here now would have to spare, the ones
- * its teams have beside them first, and the podium while nobody has it.
+ * The consoles to spare, the ones the teams here have beside them first, and the
+ * podium while nobody has it.
  *
  * ONE CONSOLE A TIER SAYS `reserve`, nearest the tier's centre, where the eye
  * already is; the others say it with their own dimmed furniture.
@@ -2502,29 +2572,23 @@ export function redressMissionControl(
 export function spareConsoles(
   layout: OfficeLayout,
   facts: OfficeFacts,
+  lentSeatIds: ReadonlySet<string>,
 ): OfficeSpareDesks {
   const frozen = frozenOf(layout);
   if (frozen === null) return NO_SPARE_DESKS;
   const { partition } = facts;
   const hqId = podiumAgentId(partition, agentsById(facts.agents));
-  const { slots } = tiersFor(placementsFor(facts, hqId));
-  const teamSpares = new Set(
-    frozen.teamReserveSeatIds.flatMap(({ teamId, seatId }) =>
-      partition.teamOf(teamId) === null ? [] : [seatId],
-    ),
-  );
-  const consoles = chooseSpareDesks(layout, partition, {
+  const owners = reserveOwners(frozen.teamReserveSeatIds, partition);
+  const spare = chooseSpareDesks(layout, partition, {
     desks: [...layout.seats.values()].filter((seat) => seat.kind === "console"),
-    plannedByBuilding: new Map([[null, slots.length]]),
+    lentSeatIds,
+    needs: consoleNeeds(partition, officeHostsNow(partition), hqId),
     buildingOf: () => null,
-    isBeside: (desk) => teamSpares.has(desk.seatId),
+    isBeside: (desk) => owners.has(desk.seatId),
+    middleOf: () => frozen.centerCol,
   });
-  const seatIds = new Set(consoles.map((desk) => desk.seatId));
-  if (hqId === null) seatIds.add(podiumSeatId());
-  return {
-    seatIds,
-    letteredSeatIds: nearestTheMiddle(consoles, () => frozen.centerCol),
-  };
+  if (hqId !== null) return spare;
+  return { ...spare, seatIds: new Set([...spare.seatIds, podiumSeatId()]) };
 }
 
 export function measureMissionControl(input: OfficePlanInput): OfficeSize {
