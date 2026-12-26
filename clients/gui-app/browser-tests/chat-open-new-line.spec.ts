@@ -737,3 +737,92 @@ test("reader motion cancels a press while the first unread row is loading", asyn
   expect(Math.abs(after.fromEnd - reader.fromEnd)).toBeLessThanOrEqual(1);
   await expect(chip(page)).toHaveText("450 new");
 });
+
+declare global {
+  interface Window {
+    readonly __unreadProbe: {
+      reconnect(): void;
+      queued(): number;
+      answer(offset: number): void;
+      held(): readonly number[];
+      unavailable(): readonly string[];
+    };
+  }
+}
+
+const COLD_UNREAD =
+  "exactUnread=1&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000";
+const COLD_ROW = "assistant:turn-bot-send-50";
+
+test("a queued press survives reconnect and ignores the old stream's answer", async ({
+  page,
+}) => {
+  await open(page, COLD_UNREAD + "&holdUnread=1");
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await settle(page, 12);
+  await chip(page).click();
+  await page.evaluate(() => window.__unreadProbe.reconnect());
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 2);
+  // The old stream names reply 51. Only the replacement may navigate.
+  await page.evaluate(() => window.__unreadProbe.answer(1));
+  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expect(
+    page.locator(
+      '[data-row-key="assistant:turn-bot-send-50"] [data-unread-divider]',
+    ),
+  ).toHaveCount(1);
+  await expectLandedOnNewLine(page);
+  const reads = await page.evaluate(() => window.__chatScrollProbe.frameLog());
+  expect(reads.filter((line) => line.endsWith("[91,91]"))).toHaveLength(0);
+  expect(reads.filter((line) => line.endsWith("[90,90]"))).toHaveLength(1);
+});
+
+for (const when of ["before", "after"]) {
+  test(`the first unread row is unavailable ${when} the press`, async ({
+    page,
+  }) => {
+    await open(
+      page,
+      COLD_UNREAD + "&incompleteRow=" + encodeURIComponent(COLD_ROW),
+    );
+    await expect(chip(page)).toHaveText("450 new");
+    await settle(page, 12);
+    const at = await page.evaluate(
+      (row) => window.__chatScrollProbe.ordinalOf(row),
+      COLD_ROW,
+    );
+    if (at === null) throw new Error("Missing target");
+    if (when === "before") {
+      await page.evaluate(
+        (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),
+        at,
+      );
+      await page.waitForFunction(
+        (row) => window.__unreadProbe.unavailable().includes(row),
+        COLD_ROW,
+      );
+      await page.evaluate(() => window.__chatScrollProbe.holdOrdinal(null));
+    } else {
+      await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+    }
+    await chip(page).click();
+    if (when === "after") {
+      await page.waitForFunction(
+        (ordinal) => window.__unreadProbe.held().includes(ordinal),
+        at,
+      );
+      await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+      await page.waitForFunction(
+        (row) => window.__unreadProbe.unavailable().includes(row),
+        COLD_ROW,
+      );
+    }
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+    expect(
+      await page.evaluate(() => window.__unreadProbe.held()),
+    ).not.toContain(at);
+  });
+}

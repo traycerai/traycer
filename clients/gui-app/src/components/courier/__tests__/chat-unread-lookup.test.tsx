@@ -7,12 +7,12 @@ import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import type { ChatUnreadRepliesResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 
 const host = vi.hoisted(() => ({
-  supported: true,
+  supported: true as boolean | null,
   response: undefined as ChatUnreadRepliesResponse | undefined,
   request: vi.fn<(query: { method: string }) => void>(),
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostSupportsMethod: () => host.supported,
+  useHostMethodSupport: () => host.supported,
 }));
 vi.mock("@/hooks/host/use-host-query", () => ({
   useHostQuery: (input: { method: string }) => {
@@ -78,7 +78,7 @@ describe("the first unread reply", () => {
       readCurrent: () => "other",
     };
     render(lookup({ ...source, poolStream }));
-    expect(report).toHaveBeenLastCalledWith(null);
+    expect(report).toHaveBeenLastCalledWith("pending");
     expect(
       host.request.mock.calls.find(
         ([query]) => query.method === "chat.unreadReplies",
@@ -87,8 +87,11 @@ describe("the first unread reply", () => {
   });
 
   it("keeps unsupported, pending, unknown and exact zero separate", () => {
-    host.supported = false;
+    host.supported = null;
     const view = render(lookup(source));
+    expect(report).toHaveBeenLastCalledWith("pending");
+    host.supported = false;
+    view.rerender(lookup(source));
     expect(report).toHaveBeenLastCalledWith(null);
     host.supported = true;
     host.response = undefined;

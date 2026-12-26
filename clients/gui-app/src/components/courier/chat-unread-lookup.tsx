@@ -5,7 +5,7 @@ import {
   useChatLocateRowAnswer,
   useChatTranscriptRequester,
 } from "@/hooks/chats/use-chat-locate-row";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { skeletonOrdinalByRowId } from "@/stores/chats/transcript-window";
@@ -23,13 +23,13 @@ interface LookupProps {
 // the read, and a hidden tab has no subscriber to receive a late answer.
 export function ChatUnreadLookup({ source, showing, report }: LookupProps) {
   const client = useChatTranscriptRequester(source);
-  const supported = useHostSupportsMethod(
+  const supported = useHostMethodSupport(
     client?.getActiveHostId() ?? null,
     "chat.unreadReplies",
   );
   const fence = chatQueryFence(source.poolStream);
   const opening = useId();
-  const enabled = supported && fence.open;
+  const enabled = supported === true && fence.open;
   const query = useHostQuery<HostRpcRegistry, "chat.unreadReplies">({
     client,
     method: "chat.unreadReplies",
@@ -41,14 +41,17 @@ export function ChatUnreadLookup({ source, showing, report }: LookupProps) {
   const reply = enabled ? query.data : undefined;
   const ordinal = useFirstReplyOrdinal(source, reply);
   const answer = useMemo<UnreadResult>(() => {
-    if (!enabled) return null;
+    if (supported === false) return null;
+    if (!enabled) return "pending";
     if (query.isPending || ordinal === "pending") return "pending";
     if (!reply || reply.count === null) return "unknown";
     return { ...reply, count: reply.count, ordinal };
-  }, [enabled, query.isPending, ordinal, reply]);
+  }, [supported, enabled, query.isPending, ordinal, reply]);
   useLayoutEffect(() => {
     report(answer);
-    return () => report(null);
+    // Detaching the old stream must not spend a queued press on the
+    // loaded tail before the new stream reports its own result.
+    return () => report("pending");
   }, [answer, report]);
   return null;
 }

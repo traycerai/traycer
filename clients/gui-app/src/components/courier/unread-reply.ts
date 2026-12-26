@@ -27,9 +27,12 @@ export function unreadSource({
   readonly canAskHost: boolean;
   readonly live: boolean;
   readonly peer: ChatReadPeer;
-}): UnreadSource | null {
-  if (!bot || !transcript || !currentSnapshot || !canAskHost || !live)
-    return null;
+}): UnreadSource | "pending" | null {
+  if (!bot || !live || !transcript) return null;
+  // Reconnect can retain the tail while replacing its subscription. A
+  // missing baseline says nothing about the replacement host's capabilities.
+  if (!currentSnapshot) return "pending";
+  if (!canAskHost) return null;
   return {
     ...identity,
     ...(peer.servingHostId === undefined

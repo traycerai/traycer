@@ -8117,6 +8117,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // the ordinary request owner handles cancellation by input or a newer jump.
   const landOnUnreadLine = useCallback(
     (line: CourierUnreadLine): boolean => {
+      const target = line.target?.firstRowId;
+      if (
+        target &&
+        transcriptWindowRef.current?.unavailableRowIds.includes(target)
+      )
+        return false;
       const landing = unreadLanding(
         line,
         chatRowsRef.current,
@@ -8163,14 +8169,23 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(() => {
     if (unreadLine === null) return;
     const pending = pendingScrollRequestLandingRef.current;
-    if (pending?.unread && pending.messageId !== unreadLine.target?.firstRowId)
+    if (
+      pending?.unread &&
+      (pending.messageId !== unreadLine.target?.firstRowId ||
+        transcriptWindow?.unavailableRowIds.includes(pending.messageId))
+    )
       dropUnreadLineLanding();
     if (pending?.waitingForUnread && !unreadLine.pending) {
       dropUnreadLineLanding();
       if (pending.waitingForUnread === unreadLine.showing)
         landOnUnreadLine(unreadLine);
     }
-  }, [unreadLine, dropUnreadLineLanding, landOnUnreadLine]);
+  }, [
+    unreadLine,
+    transcriptWindow?.unavailableRowIds,
+    dropUnreadLineLanding,
+    landOnUnreadLine,
+  ]);
   // Remember the showing across gaps in hydration. Losing the last loaded
   // unread bubble removes the divider, but does not start a new showing.
   const lastUnreadLineRef = useRef<CourierUnreadLine | null>(null);

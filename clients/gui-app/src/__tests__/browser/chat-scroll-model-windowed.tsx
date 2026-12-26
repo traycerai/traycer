@@ -6,6 +6,7 @@ import type {
   ChatUnreadRepliesRequest,
   ChatUnreadRepliesResponse,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { unreadSource } from "@/components/courier/unread-reply";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger } from "@/lib/logger";
@@ -2068,6 +2069,24 @@ if (exactUnread)
     "chat.unreadReplies": { major: 1, minor: 0 },
   });
 
+const unreadAnswers: Array<(offset: number) => void> = [];
+if (exactUnread) {
+  Object.assign(window, {
+    __unreadProbe: {
+      reconnect: () => host.dropAndResume(200),
+      queued: () => unreadAnswers.length,
+      answer: (offset: number) => {
+        const resolve = unreadAnswers.shift();
+        if (!resolve) throw new Error("No unread request");
+        resolve(offset);
+      },
+      held: () => handle.store.getState().heldReadOrdinals,
+      unavailable: () =>
+        handle.store.getState().transcriptWindow.unavailableRowIds,
+    },
+  });
+}
+
 async function firstUnread(
   request: ChatUnreadRepliesRequest,
 ): Promise<ChatUnreadRepliesResponse> {
@@ -2077,10 +2096,14 @@ async function firstUnread(
     await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
   if (params.has("unknownUnread"))
     return { count: null, firstRowId: null, firstBlockId: null };
-  const first = Array.from({ length: BOT_SENDS }, (_, i) =>
+  const offset = params.has("holdUnread")
+    ? await new Promise<number>((resolve) => unreadAnswers.push(resolve))
+    : 0;
+  const start = Array.from({ length: BOT_SENDS }, (_, i) =>
     botSendAt(i),
   ).findIndex((at) => at > request.after && at <= request.upTo);
-  if (first === -1) return { count: 0, firstRowId: null, firstBlockId: null };
+  if (start === -1) return { count: 0, firstRowId: null, firstBlockId: null };
+  const first = start + offset;
   return {
     count: (BOT_SENDS - first) * BOT_TURN_SENDS,
     firstRowId: `assistant:turn-bot-send-${String(first)}`,
@@ -2105,19 +2128,30 @@ function UnreadFixture({ children }: { readonly children: ReactNode }) {
   const transcript = useStore(handle.store, (s) => s.transcriptWindow);
   const stream = useStore(handle.store, (s) => s.transcriptBaselineEpoch);
   const focused = useFocusedLocate(transcript, stream);
+  const currentSnapshot = useStore(
+    handle.store,
+    (state) =>
+      state.snapshotLoaded &&
+      state.connectionStatus === "open" &&
+      state.connectionEpoch === state.transcriptBaselineEpoch,
+  );
   return (
     <ChatUnreadScope
       chatId={TASK_ID}
       bot
-      source={{
+      source={unreadSource({
+        bot: true,
+        live: true,
+        peer: {},
+        currentSnapshot,
+        canAskHost: currentSnapshot,
+        transcript,
         client,
         epicId: EPIC_ID,
         chatId: TASK_ID,
         stream,
         focused,
-        epoch: transcript.epoch,
-        skeleton: transcript.skeleton,
-      }}
+      })}
     >
       {children}
     </ChatUnreadScope>

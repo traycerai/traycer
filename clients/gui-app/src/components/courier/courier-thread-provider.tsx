@@ -67,7 +67,7 @@ function useExactAnswer() {
 }
 
 export function ChatUnreadScope(props: {
-  readonly source?: UnreadSource | null;
+  readonly source?: UnreadSource | "pending" | null;
   readonly chatId: string;
   readonly bot: boolean;
   readonly children: ReactNode;
@@ -78,12 +78,13 @@ export function ChatUnreadScope(props: {
   const [answer, setAnswer] = useState<UnreadResult>("pending");
   const viewer = useThreadReadStore((state) => state.viewerId);
   const source = props.source;
-  const lookup = unseen && unseen.after < unseen.upTo && source;
+  const lookup = unseen && unseen.after < unseen.upTo ? source : null;
+  const result = lookup && lookup !== "pending" ? answer : (lookup ?? null);
   return (
     <Showing value={unseen}>
-      <UnreadAnswerContext value={lookup ? answer : null}>
+      <UnreadAnswerContext value={result}>
         {props.children}
-        {lookup ? (
+        {unseen && lookup && lookup !== "pending" ? (
           <ChatUnreadLookup
             key={viewer}
             source={lookup}
