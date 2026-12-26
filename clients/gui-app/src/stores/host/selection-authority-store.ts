@@ -119,26 +119,47 @@ function filterRetiredDepartedHostIds(
   );
 }
 
+function nextAttachedRetiredDeparted(
+  state: Pick<
+    SelectionAuthorityStoreState,
+    | "attached"
+    | "departedHostIds"
+    | "retiredDepartedHostIds"
+    | "snapshotViewerGeneration"
+  >,
+  snapshot: Pick<
+    SelectionKernelSnapshot,
+    "attached" | "departedHostIds" | "leases"
+  >,
+  viewerGeneration: number,
+): readonly string[] {
+  if (!snapshot.attached) return [];
+  const departed = snapshot.departedHostIds ?? [];
+  const priorRetired =
+    !state.attached || state.snapshotViewerGeneration === viewerGeneration
+      ? state.retiredDepartedHostIds
+      : [
+          ...new Set([
+            ...state.retiredDepartedHostIds,
+            ...state.departedHostIds,
+          ]),
+        ];
+  return filterRetiredDepartedHostIds(priorRetired, departed, snapshot.leases);
+}
+
 export const useSelectionAuthorityStore =
   create<SelectionAuthorityStoreState>()((set) => ({
     ...DETACHED,
     applyKernelSnapshot: (snapshot) => {
-      const viewerGeneration = currentViewerGeneration();
+      const viewerGeneration = snapshot.attached
+        ? currentViewerGeneration()
+        : 0;
       set((state) => {
         const sameTarget =
           snapshot.attached &&
           snapshot.targetHostId !== null &&
           state.targetHostId === snapshot.targetHostId;
         const departed = snapshot.departedHostIds ?? [];
-        const priorRetired =
-          state.snapshotViewerGeneration === viewerGeneration
-            ? state.retiredDepartedHostIds
-            : [
-                ...new Set([
-                  ...state.retiredDepartedHostIds,
-                  ...state.departedHostIds,
-                ]),
-              ];
         return {
           attached: snapshot.attached,
           fleetMembership: snapshot.fleetMembership,
@@ -149,10 +170,10 @@ export const useSelectionAuthorityStore =
           leases: snapshot.leases,
           departedHostIds: departed,
           snapshotViewerGeneration: viewerGeneration,
-          retiredDepartedHostIds: filterRetiredDepartedHostIds(
-            priorRetired,
-            departed,
-            snapshot.leases,
+          retiredDepartedHostIds: nextAttachedRetiredDeparted(
+            state,
+            snapshot,
+            viewerGeneration,
           ),
           targetObservationViewerKey: sameTarget
             ? state.targetObservationViewerKey
@@ -195,8 +216,23 @@ export const useSelectionAuthorityStore =
       });
     },
     clearTargetHostObservations: () => {
-      const viewerGeneration = currentViewerGeneration();
       set((state) => {
+        if (!state.attached) {
+          return state.targetObservationViewerKey === null &&
+            state.ownTargetHostId === null &&
+            state.registeredTargetHostId === null &&
+            state.snapshotViewerGeneration === 0 &&
+            state.retiredDepartedHostIds.length === 0
+            ? state
+            : {
+                snapshotViewerGeneration: 0,
+                retiredDepartedHostIds: DETACHED.retiredDepartedHostIds,
+                targetObservationViewerKey: null,
+                ownTargetHostId: null,
+                registeredTargetHostId: null,
+              };
+        }
+        const viewerGeneration = currentViewerGeneration();
         const nextRetired =
           state.departedHostIds.length === 0
             ? state.retiredDepartedHostIds
@@ -230,22 +266,25 @@ export const useSelectionAuthorityStore =
       );
     },
     retireDepartedForViewerChange: () => {
-      const viewerGeneration = currentViewerGeneration();
-      set((state) => ({
-        snapshotViewerGeneration: viewerGeneration,
-        retiredDepartedHostIds:
-          state.departedHostIds.length === 0
-            ? state.retiredDepartedHostIds
-            : [
-                ...new Set([
-                  ...state.retiredDepartedHostIds,
-                  ...state.departedHostIds,
-                ]),
-              ],
-      }));
+      set((state) => {
+        if (!state.attached) return state;
+        const viewerGeneration = currentViewerGeneration();
+        return {
+          snapshotViewerGeneration: viewerGeneration,
+          retiredDepartedHostIds:
+            state.departedHostIds.length === 0
+              ? state.retiredDepartedHostIds
+              : [
+                  ...new Set([
+                    ...state.retiredDepartedHostIds,
+                    ...state.departedHostIds,
+                  ]),
+                ],
+        };
+      });
     },
     reset: () => {
-      set({ ...DETACHED, snapshotViewerGeneration: currentViewerGeneration() });
+      set(DETACHED);
     },
   }));
 
