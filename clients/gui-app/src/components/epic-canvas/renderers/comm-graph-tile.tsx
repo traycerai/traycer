@@ -35,7 +35,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
-import { useCommGraphSnapshot } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
@@ -288,12 +288,12 @@ export function CommGraphTile(props: CommGraphTileProps) {
   // The Epic SESSION's host - the machine this epic tab rides. NOT
   // `useTabHostId()`: this tile's own binding is the inert placeholder.
   const tabHostId = useEpicSessionHostId();
-  const snapshot = useCommGraphSnapshot(node.epicId, hostIds, tabHostId);
+  const held = useCommGraphHeldFeed(node.epicId, hostIds, tabHostId);
   const projection = useCommGraphTimelineProjection(
     node.epicId,
-    snapshot.events,
+    held.events,
     { nodes: epicAgents, workerIds },
-    snapshot.lastArrival,
+    held.lastArrival,
   );
   const updateView = useEpicCanvasStore((s) => s.updateCommGraphTileViewInTab);
   const updateCamera = useEpicCanvasStore(
@@ -366,7 +366,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
   const drawReady = agents.length > 0 && node.view.mode === "office";
 
   // Only the cloud relay can declare its initial history caught up.
-  const feedSettled = snapshot.initialHistoryCaughtUp;
+  const feedSettled = held.opened;
 
   const viewForCanvas = useMemo(
     () => officeViewForCanvas(node.view, resolvedViewId, witnessedMove),
@@ -560,7 +560,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
     events: projection.drawnEvents,
     placedEvents: projection.placedEvents,
     asOfEvents: projection.asOfEvents,
-    hosts: snapshot.hosts,
+    hosts: held.hosts,
     initialHistoryCaughtUp: feedSettled,
     playing: projection.playing,
     pulse: projection.pulse,
@@ -614,7 +614,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
           <CommGraphCanvas {...canvasProps} />
         )}
       </div>
-      <CommGraphTransportBar epicId={node.epicId} events={snapshot.events} />
+      <CommGraphTransportBar epicId={node.epicId} events={held.events} />
     </div>
   );
 }
