@@ -215,8 +215,8 @@ export interface CommGraphSortKey {
  * By capture time. Within one millisecond:
  *
  * - Cloud rows go by event id and by nothing else. The cloud's pages by time
- *   (`GET /api/communication-graph/page/:epicId`) are cut in this order, so a
- *   tie across two of them has to be drawn in it too. The live feed and
+ *   (`GET /api/communication-graph/timeline/:epicId`) are cut in this order, so
+ *   a tie across two of them has to be drawn in it too. The live feed and
  *   `host.communicationGraph.readPairPage@1.0` are cut by arrival and say
  *   nothing about it. Neither do the host and its row id: the receiving
  *   computer's copy of a message carries the sender's host with a row id of its

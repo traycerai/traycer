@@ -28,7 +28,10 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 }));
 
 /** The environments' arm: its messages, and whether its history is in. */
-const arm = vi.hoisted(() => ({ historySettled: true, events: [] as never[] }));
+const arm = vi.hoisted(() => ({
+  historySettled: true,
+  events: [] as HostCommunicationGraphCloudFeedEvent[],
+}));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmGraphEvents: () => arm,
 }));
@@ -116,6 +119,7 @@ describe("a held position without a message at or before it", () => {
       );
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
     arm.historySettled = true;
+    arm.events = [];
     __resetCommGraphCloudRegistryForTests();
     __resetCommGraphRegistryForTests();
   });
@@ -200,4 +204,59 @@ describe("a held position without a message at or before it", () => {
       expect(view.result.current.position?.eventId).toBe(shown);
     },
   );
+
+  /** A position saved before messages had ids, on an environment's message.
+   * It is read at once: a playback tick would walk it onto a row by itself. */
+  const SAVED: CommGraphTimeCursor = {
+    timestamp: 1_500,
+    hostId: "env-host",
+    id: 7,
+  };
+
+  it("saved without an event id waits for its environment's row, and takes its key", async () => {
+    arm.historySettled = false;
+    const { view, finish } = await openFeed();
+    hold(SAVED);
+    finish();
+
+    expect(held()).toEqual({ cursor: SAVED, playing: true });
+
+    arm.events = [
+      { ...cloudRow("row-env", 7, 1_500), originHostId: "env-host" },
+    ];
+    view.rerender();
+
+    expect(held()).toEqual({
+      cursor: { ...SAVED, eventId: "row-env" },
+      playing: true,
+    });
+  });
+
+  it("saved without an event id and matching no row is let go once both histories are in", async () => {
+    arm.historySettled = false;
+    const { view, finish } = await openFeed();
+    hold(SAVED);
+    finish();
+
+    expect(held()).toEqual({ cursor: SAVED, playing: true });
+
+    arm.historySettled = true;
+    view.rerender();
+
+    expect(held()).toEqual(LIVE);
+  });
+
+  it("saved without an event id takes a cloud row's key before the environments' history is in", async () => {
+    arm.historySettled = false;
+    const { finish } = await openFeed();
+    const saved = { timestamp: 2_000, hostId: "origin-a", id: 2 };
+    hold(saved);
+
+    finish();
+
+    expect(held()).toEqual({
+      cursor: { ...saved, eventId: "row-2" },
+      playing: true,
+    });
+  });
 });

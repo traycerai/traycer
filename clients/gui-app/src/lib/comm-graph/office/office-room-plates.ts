@@ -36,12 +36,20 @@ export function officeGroupOf(
   return member.agentClass === "team" ? member.teamId : null;
 }
 
+/** Whether somebody is there now, and does not only have a desk to come to. */
+export function officeAgentIsShown(
+  partition: OfficePopulation,
+  agentId: string,
+): boolean {
+  return partition.members.get(agentId)?.shown === true;
+}
+
 /** The group a room can name an agent in: the same, for one who is shown. */
 export function officeShownGroupOf(
   partition: OfficePopulation,
   agentId: string,
 ): OfficeGroupId | undefined {
-  return partition.members.get(agentId)?.shown === true
+  return officeAgentIsShown(partition, agentId)
     ? officeGroupOf(partition, agentId)
     : undefined;
 }
@@ -113,8 +121,8 @@ function rosterOf(
   }
   const team = partition.teamOf(group);
   if (team === null) return [group];
-  return team.memberAgentIds.filter(
-    (agentId) => partition.members.get(agentId)?.shown === true,
+  return team.memberAgentIds.filter((agentId) =>
+    officeAgentIsShown(partition, agentId),
   );
 }
 

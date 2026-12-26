@@ -159,14 +159,10 @@ export function useCommGraphTransport(
   }, [epicId]);
 
   const returnToReplay = useCallback(() => {
-    const store = useCommGraphTimelineStore.getState();
     const target = readCommGraphTimelineEpicState(epicId).returnCursor;
     if (target === null) return;
-    // Through `seekToEvent`'s rule rather than a raw set: the remembered row
-    // may have BECOME the newest row (nothing arrived since), and landing
-    // there is live, not a detachment.
-    if (commGraphCursorAtEnd(eventsRef.current, target)) return;
-    store.jumpToCursor(epicId, target);
+    // As it was held, also on the newest row: that shows its own time, not now.
+    useCommGraphTimelineStore.getState().jumpToCursor(epicId, target);
   }, [epicId]);
 
   const cycleSpeed = useCallback(() => {

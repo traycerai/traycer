@@ -420,6 +420,25 @@ describe("what a record says, held on the newest message", () => {
     expect([...view.result.current.visibleAgentIds]).toEqual(["a", "b"]);
   });
 
+  it("shows nobody before the first message, and places no worker it names", () => {
+    useCommGraphTimelineStore
+      .getState()
+      .setCursor(EPIC, { timestamp: 500, hostId: "host-a", id: 99 });
+    const agents = {
+      nodes: [record("a", 1_000), record("b", 1_000)],
+      workerIds: new Set(["b"]),
+    };
+
+    const view = renderHook(() =>
+      useCommGraphTimelineProjection(EPIC, EVENTS, agents, null),
+    );
+
+    const { drawnEvents, placedAgents, visibleAgentIds } = view.result.current;
+    expect([...visibleAgentIds]).toEqual([]);
+    expect(drawnEvents).toEqual([]);
+    expect(placedAgents.map((placed) => placed.id)).toEqual(["a"]);
+  });
+
   it("keeps the position's time when a later row arrives that names neither", () => {
     useCommGraphTimelineStore
       .getState()
