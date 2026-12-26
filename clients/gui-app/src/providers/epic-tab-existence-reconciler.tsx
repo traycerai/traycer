@@ -33,7 +33,7 @@ import {
 } from "@/lib/host";
 import { buildDialableHostClient } from "@/hooks/host/use-host-client-for";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
-import { useAwaitsFirstListing } from "@/hooks/host/use-host-discovery-concluded";
+import { useHostRowsIncomplete } from "@/hooks/host/use-host-discovery-concluded";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
@@ -203,7 +203,7 @@ function EpicTabExistenceProbe(props: { readonly run: ReconcileSeed }) {
   // own check reads the spine client, whose identity a binding does not move.
   const requestContextUserId = useRequestContextUserId(hostRuntimeClient);
   const hostDirectory = useHostDirectoryList();
-  const awaitsFirstListing = useAwaitsFirstListing();
+  const rowsIncomplete = useHostRowsIncomplete(hostDirectory.data);
   const completionAppliedRef = useRef(false);
   const openEpicIds = props.run.openEpicIds;
   const requests = useMemo(
@@ -254,10 +254,10 @@ function EpicTabExistenceProbe(props: { readonly run: ReconcileSeed }) {
     // set: a newly published host could own the only durable local copy of a
     // cloud-absent epic. This is a destructive path, so wait for a settled
     // directory snapshot instead of treating retained rows as authoritative.
-    // A shell still waiting for its first list holds only the computers it
-    // remembers, never the complete set.
+    // Rows that lag the directory, or that a shell only remembers, are not the
+    // complete set either.
     if (
-      awaitsFirstListing ||
+      rowsIncomplete ||
       !hostDirectory.isSuccess ||
       hostDirectory.fetchStatus !== "idle"
     ) {
@@ -291,7 +291,7 @@ function EpicTabExistenceProbe(props: { readonly run: ReconcileSeed }) {
     }
     return probes;
   }, [
-    awaitsFirstListing,
+    rowsIncomplete,
     hostDirectory.data,
     hostDirectory.fetchStatus,
     hostDirectory.isSuccess,

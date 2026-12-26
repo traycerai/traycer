@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostBinding } from "@/lib/host";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 
@@ -86,6 +87,27 @@ export function useHostListingUnsettled(hostId: string): boolean {
     (directory: HostDirectoryService) =>
       directory.awaitsFirstListing() || directory.findById(hostId) !== null,
     [hostId],
+  );
+  return useDirectoryFlag(binding?.directory ?? null, read);
+}
+
+/**
+ * Whether `rows`, which reach a caller through a query, may leave out one of
+ * the account's computers: the first list is still awaited, or the directory
+ * already lists a computer they do not hold yet. For a caller that acts on
+ * having asked every computer.
+ */
+export function useHostRowsIncomplete(
+  rows: readonly HostDirectoryEntry[] | undefined,
+): boolean {
+  const binding = useHostBinding();
+  const read = useCallback(
+    (directory: HostDirectoryService) => {
+      if (directory.awaitsFirstListing() || rows === undefined) return true;
+      const heldIds = new Set(rows.map((row) => row.hostId));
+      return directory.snapshot().some((entry) => !heldIds.has(entry.hostId));
+    },
+    [rows],
   );
   return useDirectoryFlag(binding?.directory ?? null, read);
 }
