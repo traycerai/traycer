@@ -876,8 +876,9 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *   caller may read and this version can represent is skipped, and no served
  *   row is repeated. Null alone means the start or the head was reached.
  * - How far a page gets can depend on what was visible while it was read. A
- *   row that becomes readable only after a page has passed it is replayed
- *   neither by paging nor by the live feed.
+ *   row that becomes readable only after a page has passed it is not replayed
+ *   to a caller who goes on from a cursor past that row, by paging or on the
+ *   live feed. A read or a stream from an earlier cursor can still give it.
  * - A read with `includeCursor: true` can return its own cursor as `next`: its
  *   page then ends at that row. A read with `includeCursor: false` never does.
  *   Its `next` is always further on, or null.
@@ -913,9 +914,11 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * once, exactly the rows ingested after that snapshot that the caller may read
  * and the stream's negotiated version can represent. A row uploaded while the
  * page is still being read is one of them. The stream moves its cursor past
- * any other row without a frame. On a feed with no rows yet `resumeCursor` is
- * a position before the first one. No other page returns one, and none moves a
- * live cursor.
+ * any other row without a frame, and does not go back to it. It can deliver a
+ * row that an `after` page covered but could not yet serve, because such a page
+ * leaves `resumeCursor` where it was. On a feed with no rows yet
+ * `resumeCursor` is a position before the first one. No other page returns
+ * one, and none moves a live cursor.
  *
  * Any number of those rows can be uploaded between the page and the open. They
  * arrive oldest first, so a reader must hold a bounded number of them. Never
