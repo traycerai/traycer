@@ -42,12 +42,12 @@ function server(differs: Partial<GitlabBot>): Server {
 
 async function openPanel(gitlab: Server) {
   const user = userEvent.setup();
-  mount(gitlab, EDITABLE);
+  const view = mount(gitlab, EDITABLE);
   await user.click(
     await screen.findByRole("button", { name: "GitLab settings" }),
   );
   const panel = await screen.findByRole("dialog", { name: "GitLab" });
-  return { user, panel };
+  return { user, panel, view };
 }
 
 /** Opens a row's value and picks another. */
@@ -333,6 +333,19 @@ describe("what starts a bot on GitLab", () => {
         name: BOT_CONNECTION_COPY.audience,
       }),
     ).toHaveLength(1);
+  });
+
+  it("holds who can message once the window takes every control", async () => {
+    const gitlab = server({});
+    const { panel, view } = await openPanel(gitlab);
+    const audience = await within(panel).findByRole("combobox", {
+      name: BOT_CONNECTION_COPY.audience,
+    });
+    expect(audience.hasAttribute("disabled")).toBe(false);
+
+    view.rerender({ ...EDITABLE, saving: true }, gitlab);
+
+    expect(audience.hasAttribute("disabled")).toBe(true);
   });
 
   it("draws nothing about who can message for somebody who may not read it", async () => {
