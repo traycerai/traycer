@@ -668,7 +668,7 @@ export function replaceMovedChatTabsInEpic(args: {
       for (const instanceId of pane.tabInstanceIds) {
         const tile = canvas.tilesByInstanceId[instanceId];
         if (!matchesStaleMovedChatTile(tile, args)) continue;
-        state.replacePublishedChatTileInTab(
+        state.replaceTileInTab(
           tab.tabId,
           pane.id,
           instanceId,
@@ -750,7 +750,7 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
         originHostId: tile.hostId,
         excludeHostId: node.hostId,
       });
-      store.replacePublishedChatTileInTab(
+      store.replaceTileInTab(
         tabId,
         pane.id,
         instanceId,

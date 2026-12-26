@@ -24,6 +24,7 @@ import {
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { tileIntent, type TileOpenIntent } from "../intent";
@@ -562,4 +563,91 @@ describe("an open beside a tab whose owner is not only what it names", () => {
     expect(frontTile(tabId)).toEqual(UNNAMED_TAB);
     expect(tilesOf(tabId)).toHaveLength(2);
   });
+});
+
+describe("a single click into a pane whose preview is at the chat's address", () => {
+  const PLACEMENTS = [
+    { way: "at a place named in the pane", named: true },
+    { way: "with no place named", named: false },
+  ];
+
+  function singleClick(tabId: string, named: boolean): void {
+    const paneId = canvasOf(tabId).activePaneId;
+    if (paneId === null) throw new Error("expected a pane in front");
+    openAsked(tabId, (intent) => ({
+      ...intent,
+      gesture: "single",
+      placement: named ? { kind: "tab", paneId, index: null } : null,
+    }));
+  }
+
+  /** A task whose active pane holds `preview` as its preview. */
+  function taskPreviewing(preview: EpicCanvasTileRef): string {
+    holdRecord();
+    const tabId = openTaskTab();
+    inActivePane(tabId, FRONT_TAB);
+    useEpicCanvasStore.getState().openTilePreviewInTab(tabId, preview);
+    expect(paneHolding(tabId, preview.instanceId).previewTabId).toBe(
+      preview.instanceId,
+    );
+    return tabId;
+  }
+
+  it.each(PLACEMENTS)(
+    "opens the copy beside another owner's preview, $way",
+    ({ named }) => {
+      const tabId = taskPreviewing(THEIR_TAB);
+
+      singleClick(tabId, named);
+
+      expect(frontTile(tabId)).toMatchObject(COPY);
+      expect(canvasOf(tabId).tilesByInstanceId[THEIR_TAB.instanceId]).toEqual(
+        THEIR_TAB,
+      );
+      expect(paneHolding(tabId, THEIR_TAB.instanceId).previewTabId).toBe(
+        THEIR_TAB.instanceId,
+      );
+    },
+  );
+
+  // A click beside an open pane never takes this insertion, a preview put
+  // into the task's tab by the store does.
+  it("keeps another owner's preview where the copy is put in as the next preview", () => {
+    const tabId = taskPreviewing(THEIR_TAB);
+    const copy = makePublishedChatTileRef({
+      taskId: TASK_ID,
+      chatId: CHAT_ID,
+      ownerUserId: OWNER_ID,
+      ownerHostId: CHAT_HOST_ID,
+      name: "Published",
+      hostId: SESSION_HOST_ID,
+    });
+
+    useEpicCanvasStore.getState().openTilePreviewInTab(tabId, copy);
+
+    expect(frontTile(tabId)).toEqual(copy);
+    expect(canvasOf(tabId).tilesByInstanceId[THEIR_TAB.instanceId]).toEqual(
+      THEIR_TAB,
+    );
+  });
+
+  it.each(PLACEMENTS)(
+    "replaces a preview of another chat with the copy, $way",
+    ({ named }) => {
+      const other = { ...THEIR_TAB, id: "chat-elsewhere" };
+      const tabId = taskPreviewing(other);
+      // Another owner's tab, not the preview, is why the copy opens.
+      inSidePane(tabId, { ...THEIR_TAB, instanceId: "inst-theirs-aside" });
+      useEpicCanvasStore
+        .getState()
+        .setActiveTilePane(tabId, paneHolding(tabId, FRONT_TAB.instanceId).id);
+
+      singleClick(tabId, named);
+
+      expect(frontTile(tabId)).toMatchObject(COPY);
+      expect(
+        canvasOf(tabId).tilesByInstanceId[other.instanceId],
+      ).toBeUndefined();
+    },
+  );
 });

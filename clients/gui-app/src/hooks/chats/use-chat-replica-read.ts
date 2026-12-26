@@ -9,6 +9,10 @@ import {
   copyReadKey,
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  isReplicaOfChat,
+  type ExpectedReplicaOwner,
+} from "@/lib/chats/replica-identity";
 import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
@@ -41,8 +45,7 @@ export interface UseChatReplicaReadArgs {
   readonly epicId: string;
   readonly chatId: string;
   readonly enabled: boolean;
-  /** Whose chat is asked for: people's chats can share an id. */
-  readonly expectedOwner: { readonly userId: string; readonly hostId: string };
+  readonly expectedOwner: ExpectedReplicaOwner;
 }
 
 export function useChatReplicaRead(
@@ -67,9 +70,7 @@ export function useChatReplicaRead(
       const { outcome } = response;
       if (
         outcome.status === "absent" ||
-        (outcome.chat.userId === expectedOwner.userId &&
-          outcome.chat.hostId === expectedOwner.hostId &&
-          outcome.chat.chatId === args.chatId)
+        isReplicaOfChat(outcome.chat, args.chatId, expectedOwner)
       )
         return response;
       return { outcome: { status: "identity-mismatch" } };

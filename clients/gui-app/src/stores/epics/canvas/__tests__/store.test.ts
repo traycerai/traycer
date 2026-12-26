@@ -10,6 +10,7 @@ import {
 } from "vitest";
 import { paneTabRefs, setActiveTab } from "@/stores/epics/canvas/actions";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
   collectPanes,
   findPaneById,
@@ -3262,5 +3263,49 @@ describe("a task's reserved tab record", () => {
     expect(useEpicCanvasStore.getState().tabsById["opened-tab"]).toBe(
       opened.tab,
     );
+  });
+});
+
+describe("replaceTileInTab", () => {
+  const COPY = makePublishedChatTileRef({
+    taskId: "task-replace",
+    chatId: "chat-replaced",
+    ownerUserId: "owner-a",
+    ownerHostId: "host-a",
+    name: "Published",
+    hostId: "host-a",
+  });
+  const LIVE: EpicCanvasTileRef = {
+    id: "chat-replaced",
+    instanceId: "inst-live",
+    type: "chat",
+    name: "Live",
+    hostId: "host-a",
+  };
+
+  it.each([
+    { tab: "a published copy's", held: COPY, after: COPY },
+    {
+      tab: "another chat's",
+      held: { ...LIVE, id: "chat-other", instanceId: "inst-other" },
+      after: LIVE,
+    },
+  ])("swaps a live chat into $tab tab or leaves it", ({ held, after }) => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("task-replace", "Task");
+    store.openTileInTab(tabId, held);
+    const root = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root;
+    if (root === null || root === undefined) throw new Error("expected a pane");
+    const [pane] = collectPanes(root);
+
+    store.replaceTileInTab(tabId, pane.id, held.instanceId, LIVE);
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(Object.values(canvas?.tilesByInstanceId ?? {})).toEqual([after]);
+    expect(
+      canvas?.root === null || canvas?.root === undefined
+        ? []
+        : collectPanes(canvas.root).map((entry) => entry.tabInstanceIds),
+    ).toEqual([[after.instanceId]]);
   });
 });

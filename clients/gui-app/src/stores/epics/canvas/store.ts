@@ -114,6 +114,7 @@ import {
   withFixedChatPane,
   withLegacyTaskPaneRoles,
   evictTileWithoutClosing,
+  opensBesideTab,
   promotePreviewTile,
   placeAtPaneEdge,
   placeTile,
@@ -169,6 +170,7 @@ import {
 } from "@/stores/epics/canvas/tile-tree";
 import {
   isChatOpeningTileRef,
+  isPublishedChatTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
@@ -228,6 +230,7 @@ import {
   withTerminalPendingCreate,
   withoutTerminalPendingCreate,
 } from "@/lib/terminals/pending-create-identity";
+import type { CopyReplacement } from "@/lib/canvas/tile-open/chat-open-gate";
 import type { PaneTileOpenOptions } from "@/lib/canvas/tile-open/intent";
 export { parseEpicNodeRef as parseArtifactRef } from "@/stores/epics/canvas/tile-schema/artifact-tile";
 
@@ -969,21 +972,28 @@ export interface EpicCanvasStore {
    */
   closeTilesOnHosts: (hostIds: ReadonlySet<string>) => number;
   /**
-   * Swaps a published-copy tab for the live chat tile the row would open now
-   * (`PublishedChatTile`'s conversion), in the published tab's own slot; a tab
-   * on a chat's second cloud id goes the same way. The replaced tab is NOT
-   * captured as a closed tile: a reopen gesture or
-   * Back/Forward entry that resurrected the stale copy over the live chat
-   * would recreate the trap this replaces. No-op when the instance is not a
-   * tab of that pane (the canvas renders a copy over a live ref without the
-   * copy ever being in the store), and when only another person's chat could
-   * take the copy's place.
+   * Swaps a tab for `node` in its own slot. The replaced tab is NOT captured
+   * as a closed tile: a reopen gesture or Back/Forward entry that resurrected
+   * it over what took its place would recreate the trap this replaces. No-op
+   * when the instance is not a tab of that pane, and on a published copy's
+   * tab: only {@link replacePublishedChatTileInTab} takes that one's place.
+   */
+  replaceTileInTab: (
+    tabId: string,
+    paneId: string,
+    instanceId: string,
+    node: EpicCanvasTileRef,
+  ) => void;
+  /**
+   * {@link replaceTileInTab} for a published copy's tab, which gives way to
+   * the live chat only with the chat open gate's leave. No-op when the copy is
+   * not a tab of that pane: the canvas renders a copy over a live ref without
+   * the copy ever being in the store.
    */
   replacePublishedChatTileInTab: (
     tabId: string,
     paneId: string,
-    publishedInstanceId: string,
-    liveRef: EpicCanvasTileRef,
+    replacement: CopyReplacement,
   ) => void;
   /**
    * Swap an open artifact tile (for example a file taken over by a page) in
@@ -2084,6 +2094,49 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           | Partial<EpicCanvasStore>
           | ((state: EpicCanvasStore) => Partial<EpicCanvasStore>),
       ): boolean => setGuardedCanvasState(partial, undefined, undefined);
+      // Puts `node` in the slot of the tab `instanceId`, which is gone for good.
+      const swapTile = (swap: {
+        readonly tabId: string;
+        readonly paneId: string;
+        readonly instanceId: string;
+        readonly node: EpicCanvasTileRef;
+      }): void => {
+        const { tabId, paneId, instanceId, node } = swap;
+        // The dedup path of `replaceTab` CLOSES the tab rather than swapping
+        // it; if it was its pane's only one, that pane goes and can dissolve
+        // its parent group, remounting a sibling's painted chat. Predict it
+        // before `set()`, as `closeCanvasTab` does.
+        const before = canvasForExistingTab(get(), tabId);
+        const pane = before === null ? null : findPaneById(before.root, paneId);
+        if (
+          before !== null &&
+          pane !== null &&
+          pane.tabInstanceIds.length === 1 &&
+          pane.tabInstanceIds[0] === instanceId &&
+          findPaneTabForRefExcept(before, node, instanceId) !== null
+        ) {
+          flushChatTabViewportHandoff(
+            paneRemovalDissolveHandoffTargets(before.root, paneId),
+          );
+        }
+        set((state) => {
+          const updated = updateTabCanvas(state, tabId, (canvas) =>
+            replaceTab(canvas, paneId, instanceId, node),
+          );
+          if (updated === state) return state;
+          // The one tile this removes must not come back: keep the
+          // closed-tile ledger as it was.
+          return {
+            ...updated,
+            mobileSecondaryTileByTabId: secondaryTilesAfterReplace(
+              state,
+              updated.canvasByTabId?.[tabId],
+              { tabId, removedInstanceId: instanceId, liveRef: node },
+            ),
+            closedTilePayloadsByTabId: state.closedTilePayloadsByTabId,
+          };
+        });
+      };
       // One placing reducer applied to `tabId`'s canvas, returning the
       // placement it reported. Holds only for the canvas the store now has:
       // a tab the store does not know, or a write the canvas guard refused,
@@ -3104,6 +3157,12 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               held?.transient === true &&
               held.instanceId !== next?.instanceId &&
               held.instanceId !== selectMobileTile(canvas)?.ref.instanceId &&
+              !opensBesideTab(
+                next === null
+                  ? undefined
+                  : canvas.tilesByInstanceId[next.instanceId],
+                canvas.tilesByInstanceId[held.instanceId],
+              ) &&
               // A comment half written in it would go too, so it stays open.
               held.instanceId !== tileWithUnsentWords(epicId)
                 ? held.instanceId
@@ -3832,48 +3891,16 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           return targets.length;
         },
 
-        replacePublishedChatTileInTab: (
-          tabId,
-          paneId,
-          publishedInstanceId,
-          liveRef,
-        ) => {
-          // The dedup path of `replaceTab` CLOSES the copy rather than
-          // swapping it; if the copy was its pane's only tab, that pane goes
-          // and can dissolve its parent group, remounting a sibling's painted
-          // chat. Predict it before `set()`, as `closeCanvasTab` does.
-          const before = canvasForExistingTab(get(), tabId);
-          const pane =
-            before === null ? null : findPaneById(before.root, paneId);
-          if (
-            before !== null &&
-            pane !== null &&
-            pane.tabInstanceIds.length === 1 &&
-            pane.tabInstanceIds[0] === publishedInstanceId &&
-            findPaneTabForRefExcept(before, liveRef, publishedInstanceId) !==
-              null
-          ) {
-            flushChatTabViewportHandoff(
-              paneRemovalDissolveHandoffTargets(before.root, paneId),
-            );
-          }
-          set((state) => {
-            const updated = updateTabCanvas(state, tabId, (canvas) =>
-              replaceTab(canvas, paneId, publishedInstanceId, liveRef),
-            );
-            if (updated === state) return state;
-            // The one tile this removes is the published copy, and it must
-            // not come back: keep the closed-tile ledger as it was.
-            return {
-              ...updated,
-              mobileSecondaryTileByTabId: secondaryTilesAfterReplace(
-                state,
-                updated.canvasByTabId?.[tabId],
-                { tabId, removedInstanceId: publishedInstanceId, liveRef },
-              ),
-              closedTilePayloadsByTabId: state.closedTilePayloadsByTabId,
-            };
-          });
+        replaceTileInTab: (tabId, paneId, instanceId, node) => {
+          const held =
+            get().canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+          if (held !== undefined && isPublishedChatTileRef(held)) return;
+          swapTile({ tabId, paneId, instanceId, node });
+        },
+
+        replacePublishedChatTileInTab: (tabId, paneId, replacement) => {
+          const { copyInstanceId: instanceId, chat: node } = replacement;
+          swapTile({ tabId, paneId, instanceId, node });
         },
 
         replaceArtifactTileInTab: (
@@ -3882,12 +3909,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           instanceId,
           replacementRef,
         ) => {
-          get().replacePublishedChatTileInTab(
-            tabId,
-            paneId,
-            instanceId,
-            replacementRef,
-          );
+          get().replaceTileInTab(tabId, paneId, instanceId, replacementRef);
         },
 
         updateChatDraftTileHost: (epicId, draftId, hostId) => {

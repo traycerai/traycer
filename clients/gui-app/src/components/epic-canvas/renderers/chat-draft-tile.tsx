@@ -742,12 +742,7 @@ function openChatInDraftTabs(input: AdoptChatInput): void {
           ownerIsUnreachable: false,
           ownerRefusesStore: false,
         });
-        canvasStore.replacePublishedChatTileInTab(
-          tabId,
-          pane.id,
-          instanceId,
-          live,
-        );
+        canvasStore.replaceTileInTab(tabId, pane.id, instanceId, live);
       }
     }
   }

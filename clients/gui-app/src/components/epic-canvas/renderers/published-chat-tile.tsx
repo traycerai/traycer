@@ -106,6 +106,7 @@ import {
 } from "./chat-state-line";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { PublishedChatNotice } from "./published-chat-notice";
+import { isReplicaOfChat } from "@/lib/chats/replica-identity";
 import { PublishedChatSourceProvider } from "@/lib/chats/published-chat-source-provider";
 import {
   publishedChatLockReason,
@@ -719,9 +720,10 @@ function useQualifiedReplicaCopy(
     cloudUnpublished &&
     (replicaOutcome?.status === "identity-mismatch" ||
       (replicaOutcome?.status === "ok" &&
-        (replicaOutcome.chat.userId !== node.ownerUserId ||
-          replicaOutcome.chat.hostId !== node.ownerHostId ||
-          replicaOutcome.chat.chatId !== node.chatId)));
+        !isReplicaOfChat(replicaOutcome.chat, node.chatId, {
+          userId: node.ownerUserId,
+          hostId: node.ownerHostId,
+        })));
   const replicaConversion = useMemo(
     () =>
       !replicaMismatch && replicaOutcome?.status === "ok"
@@ -776,6 +778,7 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
     viewTabId: props.viewTabId,
     paneId: props.tileId,
     instanceId: props.node.instanceId,
+    copyOwnerUserId: props.node.ownerUserId,
   });
   const [retryId, setRetryId] = useState<string>();
   if (setAside) {

@@ -14,6 +14,19 @@ import {
 } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
+const FROM_GATE: unique symbol = Symbol("from the chat open gate");
+
+/**
+ * The gate's leave to put `chat` in the tab of its owner's published copy. The
+ * canvas store takes nothing else for that, and only this module can make one:
+ * the mark is not exported.
+ */
+export interface CopyReplacement {
+  readonly [FROM_GATE]: true;
+  readonly copyInstanceId: string;
+  readonly chat: EpicCanvasTileRef;
+}
+
 /** A chat's address: people's chats can share an id on one computer. */
 interface ChatAddress {
   readonly id: string;
@@ -113,9 +126,11 @@ export function putChatInItsCopysTab(input: {
   const { tabId, paneId, copy, chat } = input;
   if (chat.type === "chat" && otherOwnersTabAt(tabId, chat, copy.ownerUserId))
     return;
-  useEpicCanvasStore
-    .getState()
-    .replacePublishedChatTileInTab(tabId, paneId, copy.instanceId, chat);
+  useEpicCanvasStore.getState().replacePublishedChatTileInTab(tabId, paneId, {
+    [FROM_GATE]: true,
+    copyInstanceId: copy.instanceId,
+    chat,
+  });
 }
 
 /** Whether a tab at the address is another owner's. */

@@ -81,12 +81,10 @@ export function replaceOpeningTile(
 ): void {
   useEpicCanvasStore
     .getState()
-    .replacePublishedChatTileInTab(
-      place.tabId,
-      place.paneId,
-      place.instanceId,
-      { ...chat, name: place.name },
-    );
+    .replaceTileInTab(place.tabId, place.paneId, place.instanceId, {
+      ...chat,
+      name: place.name,
+    });
 }
 
 /** Closes an opening tile that has nothing left to draw, and the Back entries that lead to it. */

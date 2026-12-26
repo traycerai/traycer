@@ -282,3 +282,45 @@ describe("task chat openers on a two-tile phone", () => {
     },
   );
 });
+
+describe("a copy opened into the slot another owner's chat holds for now", () => {
+  it.each([
+    { held: "another owner's tab at the chat's address", id: CLOUD_BOT_ID },
+    { held: "a tab of another chat", id: "elsewhere" },
+  ])("keeps on the canvas only what it must: $held", ({ id }) => {
+    const tabId = setupTask(true);
+    const theirs: EpicCanvasTileRef = {
+      id,
+      instanceId: `inst-${id}`,
+      type: "chat",
+      name: "Theirs",
+      hostId: HOST_ID,
+      ownerUserId: "someone-else",
+    };
+    const store = useEpicCanvasStore.getState();
+    store.openSidePaneTileInTab(tabId, theirs);
+    // The first slot stays on the left pane's bot.
+    const root = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root;
+    if (root === null || root === undefined) throw new Error("expected panes");
+    const bots = collectPanes(root).find((pane) => pane.role === "bots");
+    if (bots === undefined) throw new Error("expected the bots pane");
+    store.setActiveTilePane(tabId, bots.id);
+    store.setMobileSecondaryTile(tabId, {
+      instanceId: theirs.instanceId,
+      transient: true,
+    });
+    expect(slotsOf(tabId)[1]).toBe(id);
+    const { result } = renderHook(() =>
+      useOpenCloudTaskChat(TASK_ID, { tabId, slot: "secondary" }),
+    );
+
+    act(() => result.current(cloudBot, "Cloud bot", "bots"));
+
+    expect(slotsOf(tabId)[1]).toBe(PUBLISHED_BOT_ID);
+    expect(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+        theirs.instanceId
+      ] !== undefined,
+    ).toBe(id === CLOUD_BOT_ID);
+  });
+});

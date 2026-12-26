@@ -133,3 +133,53 @@ describe("opening a chat with a tab that names no owner and another owner's tab 
     expect(canvas.tilesByInstanceId[THEIRS.instanceId]).toEqual(THEIRS);
   });
 });
+
+describe("a saved copy of a chat beside the owner's own live tab", () => {
+  const OWN: EpicNodeRef = {
+    ...THREAD,
+    instanceId: "inst-own",
+    ownerUserId: "me",
+  };
+  const MINE = {
+    taskId: TASK_ID,
+    chatId: THREAD.id,
+    name: THREAD.name,
+    ownerHostId: TEST_HOST_ID,
+    ownerUserId: "me",
+    sessionHostId: TEST_HOST_ID,
+  };
+  const SAVED = makePublishedChatTileRef({
+    taskId: TASK_ID,
+    chatId: THREAD.id,
+    ownerUserId: "me",
+    ownerHostId: TEST_HOST_ID,
+    name: THREAD.name,
+    hostId: TEST_HOST_ID,
+  });
+
+  it("brings the live tab forward, whichever the canvas holds first", () => {
+    warmEpic(TASK_ID, []);
+    onTestFinished(coolAllEpics);
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(TASK_ID, "Task");
+    store.openTileInTab(tabId, SAVED);
+    store.openTileInTab(tabId, OWN);
+    store.openTileInTab(tabId, { ...NEW_BOT, instanceId: "inst-front" });
+    const tiles = (): ReadonlyArray<string> =>
+      Object.keys(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      );
+    expect(tiles()).toEqual([SAVED.instanceId, OWN.instanceId, "inst-front"]);
+
+    expect(taskChatOpensPublishedCopy(MINE)).toBe(false);
+    openInSidePane(TASK_ID, taskChatTileRef(MINE));
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined || canvas.activePaneId === null)
+      throw new Error("expected the task's canvas");
+    expect(findPaneById(canvas.root, canvas.activePaneId)?.activeTabId).toBe(
+      OWN.instanceId,
+    );
+  });
+});

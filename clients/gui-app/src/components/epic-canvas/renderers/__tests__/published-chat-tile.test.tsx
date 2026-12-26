@@ -124,6 +124,7 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { TaskHostRow } from "@traycer/protocol/host/task-host-summary";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { publishedChatTileSchema } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 
 installPublishedChatTileHooks(undefined);
 
@@ -253,6 +254,54 @@ describe("PublishedChatTile - doc-replica fallback", () => {
       ).toBeTruthy();
     });
   });
+
+  it.each([
+    { whose: "the same owner's", userId: NODE.ownerUserId, drawn: true },
+    { whose: "another owner's", userId: "other-owner", drawn: false },
+  ])(
+    "reads a computer's copy of $whose chat on a tab saved with no owner's computer",
+    ({ userId, drawn }) => {
+      const saved = publishedChatTileSchema.parse({
+        type: "published-chat",
+        instanceId: NODE.instanceId,
+        name: NODE.name,
+        hostId: NODE.hostId,
+        taskId: NODE.taskId,
+        chatId: NODE.chatId,
+        ownerUserId: NODE.ownerUserId,
+      });
+      if (saved === null) throw new Error("expected the saved tab");
+      expect(saved.ownerHostId).toBe("");
+      mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
+      const fixture = replicaOk(NODE);
+      if (fixture.data?.outcome.status !== "ok")
+        throw new Error("expected replica content");
+      const outcome = fixture.data.outcome;
+      mockUseChatReplicaRead.mockReturnValue({
+        ...fixture,
+        data: {
+          outcome: { ...outcome, chat: { ...outcome.chat, userId } },
+        },
+      });
+
+      render(
+        <PublishedChatTile
+          node={saved}
+          viewTabId="tab-1"
+          tileId="pane-1"
+          isActive
+          epicId="epic-1"
+        />,
+      );
+
+      expect(screen.queryByTestId("chat-tile-session-view") !== null).toBe(
+        drawn,
+      );
+      expect(
+        screen.queryByText("This agent could not be identified") === null,
+      ).toBe(drawn);
+    },
+  );
 
   it("keeps today's notice when the cloud read is unpublished and the replica has no content", () => {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());

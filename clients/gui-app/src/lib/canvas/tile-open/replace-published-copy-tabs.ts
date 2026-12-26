@@ -3,12 +3,24 @@ import {
   isPublishedCopyOf,
   putChatInItsCopysTab,
 } from "@/lib/canvas/tile-open/chat-open-gate";
+import { noteCopyOpenedAgain } from "@/lib/canvas/tile-open/copy-opened-again";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
-import type {
-  EpicArtifactRef,
-  EpicCanvasTileRef,
+import {
+  isPublishedChatTileRef,
+  type EpicArtifactRef,
+  type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
+
+/**
+ * Settles the chat's other tabs in the header tab `tabId` before an ordinary
+ * open places `node`: the live chat takes its open copy's tab, and an open
+ * copy asks once more whether it can turn live.
+ */
+export function settleChatTabs(tabId: string, node: EpicCanvasTileRef): void {
+  if (isPublishedChatTileRef(node)) noteCopyOpenedAgain(node.instanceId);
+  else replacePublishedCopyTabs(tabId, node);
+}
 
 /**
  * Swaps an open published copy of the chat `node` is about to open, in the
@@ -22,7 +34,7 @@ import type {
  * Only a chat whose owner is known takes over a copy, and only one of the same
  * chat, owner and host: a fork or another person's chat can share the id.
  */
-export function replacePublishedCopyTabs(
+function replacePublishedCopyTabs(
   tabId: string,
   node: EpicCanvasTileRef,
 ): void {

@@ -13,6 +13,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useChatReplicaRead } from "@/hooks/chats/use-chat-replica-read";
+import { publishedChatTileSchema } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 
 /** Whose chat every read here asks for. */
 const EXPECTED_OWNER = { userId: "owner", hostId: mockLocalHostEntry.hostId };
@@ -261,6 +262,90 @@ describe("useChatReplicaRead degrade path", () => {
     });
     expect(fixture.requestCount.value).toBe(2);
   });
+
+  /** A saved copy's tab from before tabs named the owner's computer. */
+  const OLDER_SAVED_TAB = publishedChatTileSchema.parse({
+    type: "published-chat",
+    instanceId: "inst-saved",
+    taskId: "epic-1",
+    chatId: "chat-1",
+    ownerUserId: "owner",
+    name: "Saved",
+    hostId: "host-serving",
+  });
+
+  it.each([
+    {
+      asked: "no computer",
+      answered: "the same owner's chat",
+      computer: null,
+      userId: "owner",
+      status: "ok",
+    },
+    {
+      asked: "no computer",
+      answered: "another owner's chat",
+      computer: null,
+      userId: "other-owner",
+      status: "identity-mismatch",
+    },
+    {
+      asked: "a computer",
+      answered: "another computer's chat",
+      computer: "another-computer",
+      userId: "owner",
+      status: "identity-mismatch",
+    },
+  ])(
+    "asked for $asked and answered with $answered, reads $status",
+    async ({ computer, userId, status }) => {
+      if (OLDER_SAVED_TAB === null) throw new Error("expected the saved tab");
+      expect(OLDER_SAVED_TAB.ownerHostId).toBe("");
+      const response: ChatReplicaReadResponse = {
+        outcome: {
+          status: "ok",
+          chat: {
+            chatId: "chat-1",
+            title: "Replica",
+            userId,
+            hostId: mockLocalHostEntry.hostId,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          messages: [],
+          events: [],
+        },
+      };
+      const fixture = createFixture(() => Promise.resolve(response));
+      fixture.client.setRequestContext(
+        createRequestContextFixture({
+          origin: "renderer",
+          bearerToken: "tok-1",
+        }),
+      );
+      const client = fixture.client.createRequester(mockLocalHostEntry);
+
+      const view = renderHook(
+        () =>
+          useChatReplicaRead({
+            client,
+            epicId: "epic-1",
+            chatId: "chat-1",
+            enabled: true,
+            expectedOwner: {
+              userId: OLDER_SAVED_TAB.ownerUserId,
+              hostId: computer ?? OLDER_SAVED_TAB.ownerHostId,
+            },
+          }),
+        { wrapper: fixture.Wrapper },
+      );
+
+      await waitFor(() => expect(view.result.current.data).toBeDefined());
+      expect(view.result.current.data).toEqual(
+        status === "ok" ? response : { outcome: { status } },
+      );
+    },
+  );
 });
 
 function createFixture(readReplica: () => Promise<ChatReplicaReadResponse>): {

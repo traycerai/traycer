@@ -11,7 +11,7 @@ import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
  * chat now. The canvas keys a tile by id and host whatever its type, so the
  * chat could not open beside it and would focus the terminal. The chat takes
  * each such tile's place in the task's tabs instead
- * (`replacePublishedChatTileInTab`), and the stale tile is not kept for a
+ * (`replaceTileInTab`), and the stale tile is not kept for a
  * reopen to bring back. Nothing changes without a chat id or a host, or while
  * the agent is still moving into chats there: that open is refused
  * (`opensPendingMove`), so its terminal tile stays.
@@ -39,7 +39,7 @@ export function retireStaleTerminalTiles(
           tile.hostId !== hostId
         )
           continue;
-        state.replacePublishedChatTileInTab(
+        state.replaceTileInTab(
           tab.tabId,
           pane.id,
           instanceId,

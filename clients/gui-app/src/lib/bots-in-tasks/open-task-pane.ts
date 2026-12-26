@@ -9,7 +9,7 @@ import {
   chatTileToOpen,
   otherOwnerHoldsAddress,
 } from "@/lib/canvas/tile-open/chat-open-gate";
-import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import { settleChatTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
@@ -204,6 +204,7 @@ export function taskChatDropTileRef(
   });
 }
 
+/** The chat's live tab where it has one, else its published copy's. */
 function openTabOfChat(
   input: Omit<TaskChatOpen, "name">,
 ): EpicCanvasTileRef | null {
@@ -218,15 +219,17 @@ function openTabOfChatInView(
   const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
   if (canvas === undefined) return null;
   const ownerHostId = input.ownerHostId ?? input.sessionHostId;
+  let copy: EpicCanvasTileRef | null = null;
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
     if (
-      ref !== undefined &&
-      isTabOfChat(ref, input.chatId, ownerHostId, input.ownerUserId)
-    ) {
-      return ref;
-    }
+      ref === undefined ||
+      !isTabOfChat(ref, input.chatId, ownerHostId, input.ownerUserId)
+    )
+      continue;
+    if (!isPublishedChatTileRef(ref)) return ref;
+    copy ??= ref;
   }
-  return null;
+  return copy;
 }
 
 /**
@@ -305,7 +308,7 @@ function tileToPlace(
     ownerUserId: null,
     fresh: false,
   });
-  replacePublishedCopyTabs(tabId, placed);
+  settleChatTabs(tabId, placed);
   return placed;
 }
 

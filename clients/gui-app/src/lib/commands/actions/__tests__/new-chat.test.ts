@@ -59,6 +59,7 @@ const registryMock = vi.hoisted(() => {
         }
       >,
     },
+    chatRecordRefs: { byKey: {} },
     artifacts: { allIds: [] as string[] },
     deletedArtifacts: { allIds: [] as string[] },
     get chatMigration() {

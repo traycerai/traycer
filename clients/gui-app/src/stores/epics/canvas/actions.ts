@@ -504,6 +504,37 @@ function insertTabInstance(
   };
 }
 
+/**
+ * Whether `node` is the published copy of a chat at the address of the live
+ * tab `held`. Such a copy opens because that tab is another owner's, so it
+ * opens beside it: no placement gives it that tab's place.
+ */
+export function opensBesideTab(
+  node: EpicCanvasTileRef | undefined,
+  held: EpicCanvasTileRef | undefined,
+): boolean {
+  return (
+    node !== undefined &&
+    isPublishedChatTileRef(node) &&
+    held?.type === "chat" &&
+    held.id === node.chatId &&
+    held.hostId === node.ownerHostId
+  );
+}
+
+/** Whether `node`, asked for as `pane`'s preview, may replace the one there. */
+function mayTakePreviewSlot(
+  state: EpicCanvasState,
+  pane: TilePane,
+  node: EpicCanvasTileRef,
+): boolean {
+  const { previewTabId } = pane;
+  return (
+    previewTabId === null ||
+    !opensBesideTab(node, state.tilesByInstanceId[previewTabId])
+  );
+}
+
 /** Insert `instanceId` at `index` (clamped); `null` appends. */
 function selectSyntheticFallback(
   pane: TilePane,
@@ -1183,7 +1214,7 @@ function insertTileInPane(
     target,
     node.instanceId,
     target.tabInstanceIds.length,
-    preview,
+    preview && mayTakePreviewSlot(state, target, node),
   );
   const root = replacePane(state.root, target.id, () =>
     recordPaneActivation(inserted.pane, node.instanceId),
@@ -1360,7 +1391,7 @@ export function placeTileInPane(
     target,
     node.instanceId,
     index ?? target.tabInstanceIds.length,
-    mode === "preview",
+    mode === "preview" && mayTakePreviewSlot(state, target, node),
   );
   const root = replacePane(state.root, paneId, () =>
     recordPaneActivation(inserted.pane, node.instanceId),

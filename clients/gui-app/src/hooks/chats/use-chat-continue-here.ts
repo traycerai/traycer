@@ -172,7 +172,7 @@ export function replaceMovedChatTabs(args: {
         ) {
           continue;
         }
-        state.replacePublishedChatTileInTab(
+        state.replaceTileInTab(
           tab.tabId,
           pane.id,
           instanceId,

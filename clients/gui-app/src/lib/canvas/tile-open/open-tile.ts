@@ -43,6 +43,7 @@ import {
 } from "./execute-tile-open";
 import {
   isBrowserSessionTileRef,
+  isChatTabTileRef,
   type EpicCanvasState,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
@@ -53,7 +54,7 @@ import type {
 } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
 import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
-import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import { settleChatTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { dedupeStaleMovedChatBeforeOpen } from "@/lib/chats/chat-tab-ownership";
 import { queryClient } from "@/lib/query-client";
 import {
@@ -225,7 +226,7 @@ function tileToPlace(
   intent: TileOpenIntent,
 ): EpicCanvasTileRef {
   const { node } = intent;
-  if (epicId === null || node.type !== "chat") return node;
+  if (epicId === null || !isChatTabTileRef(node)) return node;
   const fresh = !intent.dedupe || intent.modifiers?.middle === true;
   if (!fresh) {
     dedupeStaleMovedChatBeforeOpen({ queryClient, epicId, tabId, node });
@@ -241,7 +242,7 @@ function tileToPlace(
     intent.addressOwnerUserId === undefined
       ? chatTileToOpen({ tabId, node, ownerUserId: null, fresh })
       : node;
-  if (!fresh) replacePublishedCopyTabs(tabId, placed);
+  if (!fresh) settleChatTabs(tabId, placed);
   return placed;
 }
 

@@ -8,6 +8,7 @@ import {
 import type { HostReachabilityStatus } from "@/hooks/agent/use-host-reachability";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import { putChatInItsCopysTab } from "@/lib/canvas/tile-open/chat-open-gate";
+import { useCopyOpenedAgain } from "@/lib/canvas/tile-open/copy-opened-again";
 import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import {
@@ -28,12 +29,13 @@ import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
  * not refusing, so it is byte-for-byte the ref the sidebar row would open now,
  * bound to the OWNER host; the published ref stays bound to its serving
  * host, which is why this is a replacement and not a mutation (tabs bind a
- * host for life). The swap is `replacePublishedChatTileInTab`: same pane,
- * same slot, and the copy is not recorded as a closed tile.
+ * host for life). The swap is `putChatInItsCopysTab`: same pane, same slot,
+ * and the copy is not recorded as a closed tile.
  *
- * Once per mount: the swap unmounts this tile, and where the store holds no
- * such instance (the canvas rendering a copy over a live ref) the action is
- * a no-op that must not be retried on every re-render.
+ * Once per mount, and again each time the copy's tab is opened again: the swap
+ * unmounts this tile, and where it does nothing (another owner's tab holds the
+ * chat's address, or the canvas renders a copy over a live ref) it must not be
+ * retried on every re-render.
  *
  * The proof reads the surrounding epic session the way
  * `useEpicChatRecordHead` does, `epicId` as a guard, so a tile rendered
@@ -100,10 +102,11 @@ export function usePublishedChatLiveConversion(input: {
   const converts = opensLive || opensOnCloudCopy;
   const refPoolState =
     published || opensOnCloudCopy ? ownerPoolState : "legacy";
-  const converted = useRef(false);
+  const openedAgain = useCopyOpenedAgain(node.instanceId);
+  const tried = useRef<number | null>(null);
   useEffect(() => {
-    if (!converts || converted.current) return;
-    converted.current = true;
+    if (!converts || tried.current === openedAgain) return;
+    tried.current = openedAgain;
     const chat = makeChatOpenTileRef({
       taskId: node.taskId,
       chatId: node.chatId,
@@ -124,6 +127,7 @@ export function usePublishedChatLiveConversion(input: {
     });
   }, [
     converts,
+    openedAgain,
     epicId,
     ownerHostId,
     viewTabId,

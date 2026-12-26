@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  chatTileToOpen,
+  putChatInItsCopysTab,
+} from "@/lib/canvas/tile-open/chat-open-gate";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -71,14 +75,19 @@ export function useContinuedChatFirstId(
   };
 }
 
-/** Puts a chat tab opened under a chat's second id onto the chat itself. */
+/**
+ * Puts a chat tab opened under a chat's second id onto the chat itself, or
+ * onto its copy beside another owner's tab. A published copy's tab gives way
+ * only to its own owner's chat; `copyOwnerUserId` is `null` for a live tab.
+ */
 export function useReopenContinuedChatTab(tab: {
   readonly chatId: string;
   readonly viewTabId: string;
   readonly paneId: string;
   readonly instanceId: string;
+  readonly copyOwnerUserId: string | null;
 }): void {
-  const { chatId, viewTabId, paneId, instanceId } = tab;
+  const { chatId, viewTabId, paneId, instanceId, copyOwnerUserId } = tab;
   const handle = useMaybeOpenEpicHandle();
   const { firstId } = useContinuedChatFirstId(handle, chatId);
   useEffect(() => {
@@ -86,20 +95,35 @@ export function useReopenContinuedChatTab(tab: {
     const chats = handle.store.getState().chats.byId;
     if (!Object.hasOwn(chats, firstId)) return;
     const chat = chats[firstId];
-    useEpicCanvasStore.getState().replacePublishedChatTileInTab(
-      viewTabId,
-      paneId,
-      instanceId,
-      makeChatOpenTileRef({
-        taskId: handle.epicId,
-        chatId: firstId,
-        name: chat.title,
-        ownerHostId: chat.hostId,
-        ownerUserId: chat.userId,
-        ownerIsUnreachable: false,
-        ownerRefusesStore: false,
-        sessionHostId: handle.hostId,
-      }),
-    );
-  }, [handle, firstId, viewTabId, paneId, instanceId]);
+    const tile = makeChatOpenTileRef({
+      taskId: handle.epicId,
+      chatId: firstId,
+      name: chat.title,
+      ownerHostId: chat.hostId,
+      ownerUserId: chat.userId,
+      ownerIsUnreachable: false,
+      ownerRefusesStore: false,
+      sessionHostId: handle.hostId,
+    });
+    if (copyOwnerUserId === null) {
+      useEpicCanvasStore.getState().replaceTileInTab(
+        viewTabId,
+        paneId,
+        instanceId,
+        chatTileToOpen({
+          tabId: viewTabId,
+          node: tile,
+          ownerUserId: chat.userId,
+          fresh: false,
+        }),
+      );
+    } else if (chat.userId === copyOwnerUserId) {
+      putChatInItsCopysTab({
+        tabId: viewTabId,
+        paneId,
+        copy: { instanceId, ownerUserId: copyOwnerUserId },
+        chat: tile,
+      });
+    }
+  }, [handle, firstId, viewTabId, paneId, instanceId, copyOwnerUserId]);
 }

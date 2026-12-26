@@ -393,7 +393,10 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import { useAgentChipIdentityMismatch } from "@/components/chat/focus-loading-agent-tile";
 import { useReportChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
-import { useChatTileLiveSurface } from "@/lib/chats/chat-tile-surface-owner";
+import {
+  sessionSnapshotOwner,
+  useChatTileLiveSurface,
+} from "@/lib/chats/chat-tile-surface-owner";
 import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { notifyChatTileSessionAcquired } from "@/components/epic-canvas/chat-prewarm-handoff";
 import { useEpicParked } from "@/lib/epics/epic-parking";
@@ -1051,6 +1054,7 @@ export function ChatTile(props: ChatTileProps) {
     viewTabId: props.viewTabId,
     paneId: props.tileId,
     instanceId: props.node.instanceId,
+    copyOwnerUserId: null,
   });
   return (
     <ChatTileForChat
@@ -1440,11 +1444,6 @@ function openingHoldsMessage(
     editingQueueItemId === null &&
     waitsForOpeningSend(opening, state, selectUserMessageIds(state))
   );
-}
-
-/** Whose chat the session says it is, once its snapshot is loaded. */
-function sessionSnapshotOwner(state: ChatSessionState): string | null {
-  return state.snapshotLoaded ? (state.access?.ownerUserId ?? null) : null;
 }
 
 /**

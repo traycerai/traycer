@@ -1,6 +1,9 @@
 import { useCallback, useLayoutEffect, useSyncExternalStore } from "react";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import type {
+  ChatSessionState,
+  ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
 import {
@@ -80,11 +83,6 @@ const mountedBindingListeners = new Set<() => void>();
 
 const surfaces = new Map<string, ChatTileSurfaces>();
 const lastProofs = new Map<string, ChatTileSurface>();
-/**
- * What each mounted live tile that names no owner showed last. Its transcript
- * stays on screen when its host drops out, and nothing proves it any more.
- */
-const lastShown = new Map<string, Extract<ChatTileSurface, { kind: "live" }>>();
 const handleWatches = new Map<string, () => void>();
 const listeners = new Set<() => void>();
 let revision = 0;
@@ -111,6 +109,16 @@ function committedLiveOwner(
     return null;
   }
   return { connectionEpoch: state.connectionEpoch, ownerUserId };
+}
+
+/**
+ * Whose chat the session says it is, once its snapshot is loaded. It says so
+ * for as long as it holds that transcript, its connection open or not.
+ */
+export function sessionSnapshotOwner(
+  state: Pick<ChatSessionState, "snapshotLoaded" | "access">,
+): string | null {
+  return state.snapshotLoaded ? (state.access?.ownerUserId ?? null) : null;
 }
 
 /** A pool session proves its chat by its own accepted snapshot for that owner. */
@@ -191,7 +199,7 @@ function notify(): void {
   noteKnownChatTileOwnersChanged();
 }
 
-readShownChatTileOwnerWith(readLastShownOwner);
+readShownChatTileOwnerWith(readTranscriptOwner);
 
 /** Re-reads `instanceIds` and notifies once if any read changed. */
 function refresh(instanceIds: Iterable<string>): void {
@@ -203,8 +211,6 @@ function refresh(instanceIds: Iterable<string>): void {
     if (lastProofs.get(instanceId) === proof) continue;
     if (proof === undefined) lastProofs.delete(instanceId);
     else lastProofs.set(instanceId, proof);
-    if (proof?.kind === "live" && proof.occurrence.ownerTag === undefined)
-      lastShown.set(instanceId, proof);
     changed = true;
   }
   if (changed) notify();
@@ -326,17 +332,19 @@ export function readChatTileSurfaceOwner(
 }
 
 /**
- * The owner whose chat a tile shows, or showed last while it names nobody and
- * nothing proves it now.
+ * The owner of the transcript the mounted tile has on screen. A transcript
+ * stays there while its computer reconnects or is away, when nothing proves it
+ * any more, so this asks for no proof: what the tab names has no say either.
  */
-function readLastShownOwner(query: ChatTabIdentity): string | null {
-  const shown = readChatTileSurfaceOwner(query);
-  if (shown !== null) return shown;
-  const last = lastShown.get(query.instanceId);
-  return last !== undefined &&
-    isOccurrenceOf(last, query) &&
-    last.occurrence.viewerUserId === currentViewerUserId()
-    ? last.ownerUserId
+function readTranscriptOwner(query: ChatTabIdentity): string | null {
+  const surface = shownSurface(query.instanceId);
+  if (surface !== null && surface.kind !== "live")
+    return readChatTileSurfaceOwner(query);
+  const drawn = mountedBindings.get(query.instanceId);
+  return drawn !== undefined &&
+    isAtAddressOf(drawn.occurrence, query) &&
+    drawn.occurrence.viewerUserId === currentViewerUserId()
+    ? sessionSnapshotOwner(drawn.handle.store.getState())
     : null;
 }
 
@@ -345,10 +353,19 @@ function isOccurrenceOf(
   query: ChatTabIdentity,
 ): boolean {
   return (
+    isAtAddressOf(occurrence, query) &&
+    occurrence.ownerTag === query.ownerUserId
+  );
+}
+
+function isAtAddressOf(
+  occurrence: ChatTileOccurrence,
+  query: ChatTabIdentity,
+): boolean {
+  return (
     occurrence.epicId === query.epicId &&
     occurrence.chatId === query.chatId &&
-    occurrence.hostId === query.hostId &&
-    occurrence.ownerTag === query.ownerUserId
+    occurrence.hostId === query.hostId
   );
 }
 
@@ -512,12 +529,17 @@ export function useChatTileLiveSurface(input: {
     address,
     committedKey,
   ]);
-  useLayoutEffect(
-    () => () => {
-      if (lastShown.delete(instanceId)) noteKnownChatTileOwnersChanged();
-    },
-    [instanceId],
+  const shownOwnerUserId = useSyncExternalStore(
+    subscribe,
+    () =>
+      handle === null ? null : sessionSnapshotOwner(handle.store.getState()),
+    () => null,
   );
+  useLayoutEffect(() => {
+    if (shownOwnerUserId === null) return undefined;
+    noteKnownChatTileOwnersChanged();
+    return noteKnownChatTileOwnersChanged;
+  }, [shownOwnerUserId, instanceId]);
 }
 
 /**
