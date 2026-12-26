@@ -29,6 +29,7 @@ import {
   prepareGuardedEpicTab,
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
+import { tileModalView } from "@/stores/epics/canvas/tile-modal";
 import * as chatTabViewportHandoff from "@/stores/chats/chat-tab-viewport-handoff";
 import {
   evictChatTabState,
@@ -1565,6 +1566,31 @@ describe("closeConfirmedDeletedAgentTiles", () => {
         sameIdOtherEpic.instanceId
       ],
     ).toEqual(sameIdOtherEpic);
+  });
+
+  it("closes a chat open only in a tab's modal, showing the tile before it", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-deleted-modal", "Modal");
+    const otherChat: EpicCanvasTileRef = {
+      ...CHAT_A,
+      id: "chat-other",
+      instanceId: "inst-chat-other",
+    };
+    [SPEC_A, otherChat, CHAT_A].forEach((node) => {
+      store.placeTileInModalFromSource(tabId, node, SOURCE, undefined);
+    });
+
+    store.closeConfirmedDeletedAgentTiles(
+      "epic-deleted-modal",
+      CHAT_A.id,
+      TEST_HOST_ID,
+    );
+
+    const modal = useEpicCanvasStore.getState().modalCanvasByTabId[tabId];
+    expect(tileModalView(modal)?.tile.id).toBe(otherChat.id);
+    expect(
+      Object.values(modal?.tilesByInstanceId ?? {}).map((tile) => tile?.id),
+    ).toEqual([SPEC_A.id, otherChat.id]);
   });
 });
 
@@ -3262,5 +3288,107 @@ describe("a task's reserved tab record", () => {
     expect(useEpicCanvasStore.getState().tabsById["opened-tab"]).toBe(
       opened.tab,
     );
+  });
+});
+
+describe("a tab's modal canvas", () => {
+  function openInModal(tabId: string, node: EpicCanvasTileRef): void {
+    useEpicCanvasStore
+      .getState()
+      .placeTileInModalFromSource(tabId, node, SOURCE, undefined);
+  }
+
+  function shownInModal(tabId: string) {
+    const view = tileModalView(
+      useEpicCanvasStore.getState().modalCanvasByTabId[tabId],
+    );
+    if (view === null) throw new Error("expected an open modal");
+    return view;
+  }
+
+  it("has its tile closed when the tile's host goes", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-modal-host", "Modal");
+    store.openTileInTab(tabId, SPEC_A);
+    openInModal(tabId, { ...SPEC_B, hostId: "host-leaving" });
+    const canvas = requireCanvas(tabId);
+
+    const closed = useEpicCanvasStore
+      .getState()
+      .closeTilesOnHosts(new Set(["host-leaving"]));
+
+    expect(closed).toBe(1);
+    expect(
+      useEpicCanvasStore.getState().modalCanvasByTabId[tabId],
+    ).toBeUndefined();
+    expect(requireCanvas(tabId)).toBe(canvas);
+  });
+
+  it("has its terminal renamed without replacing the tabs' canvases", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-modal-rename", "Modal");
+    store.openTileInTab(tabId, SPEC_A);
+    openInModal(tabId, {
+      id: "terminal-modal",
+      instanceId: "inst-terminal-modal",
+      type: "terminal",
+      name: "shell",
+      hostId: TEST_HOST_ID,
+      titleSource: "default",
+      cwd: "/repo",
+    });
+    const canvases = useEpicCanvasStore.getState().canvasByTabId;
+
+    useEpicCanvasStore
+      .getState()
+      .updateTerminalNameSnapshots(TEST_HOST_ID, "terminal-modal", "build");
+
+    expect(shownInModal(tabId).tile.name).toBe("build");
+    expect(useEpicCanvasStore.getState().canvasByTabId).toBe(canvases);
+  });
+
+  it.each([
+    [
+      "discardTabState",
+      (tabId: string): void => {
+        useEpicCanvasStore.getState().discardTabState(tabId);
+      },
+    ],
+    [
+      "discardGuardedEpicTab",
+      (tabId: string): void => {
+        useEpicCanvasStore.getState().discardGuardedEpicTab({
+          tab: requireTab(tabId),
+          canvas: requireCanvas(tabId),
+        });
+      },
+    ],
+  ])("goes with its tab on %s", (_name, discard) => {
+    const tabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-modal-discard", "Modal");
+    openInModal(tabId, SPEC_A);
+
+    discard(tabId);
+
+    expect(useEpicCanvasStore.getState().tabsById[tabId]).toBeUndefined();
+    expect(
+      useEpicCanvasStore.getState().modalCanvasByTabId[tabId],
+    ).toBeUndefined();
+  });
+
+  it("switches its active tile when a tab of its pane is chosen", () => {
+    const tabId = useEpicCanvasStore
+      .getState()
+      .openEpicTab("epic-modal-switch", "Modal");
+    openInModal(tabId, SPEC_A);
+    const first = shownInModal(tabId);
+    openInModal(tabId, SPEC_B);
+
+    useEpicCanvasStore
+      .getState()
+      .setActiveTileTab(tabId, first.paneId, first.tile.instanceId);
+
+    expect(shownInModal(tabId).tile.id).toBe(SPEC_A.id);
   });
 });

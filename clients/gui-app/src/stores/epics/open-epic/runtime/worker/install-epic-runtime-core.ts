@@ -30,8 +30,8 @@ import {
   type EpicRuntimeCorePortSource,
 } from "./epic-runtime-core-ports";
 import type { EpicRuntimeWorkerHost } from "./epic-runtime-worker-host";
+import type { RuntimeWorkerBootstrap } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicReplicaRuntime } from "../epic-replica-runtime";
-import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-transport/task-state-selection";
 
 /**
  * Builds the three typed stream clients over the worker's proxied client.
@@ -41,10 +41,11 @@ import { TASK_STATE_SELECTION_SUPPORTED } from "@traycer-clients/shared/host-tra
  */
 export function buildProxiedRuntimeFactories(
   host: EpicRuntimeWorkerHost,
+  facts: RuntimeWorkerBootstrap,
 ): EpicRuntimeStreamFactories {
   return buildProxiedStreamFactories({
     streams: host.streams.client,
-    taskSelectedState: TASK_STATE_SELECTION_SUPPORTED
+    taskSelectedState: facts.taskStateSelectionSupported
       ? () => host.streams.hasStatusSelectionProof()
       : undefined,
     support: (method) => {
@@ -241,11 +242,14 @@ export function epicRuntimeCorePortSourceOf(
  */
 export function installEpicRuntimeCore(
   host: EpicRuntimeWorkerHost,
-  buildFactories: (host: EpicRuntimeWorkerHost) => EpicRuntimeStreamFactories,
+  buildFactories: (
+    host: EpicRuntimeWorkerHost,
+    facts: RuntimeWorkerBootstrap,
+  ) => EpicRuntimeStreamFactories,
 ): () => EpicReplicaRuntime | null {
   let composed: EpicReplicaRuntime | null = null;
   host.onBootstrap((facts) => {
-    const factories = buildFactories(host);
+    const factories = buildFactories(host, facts);
 
     const runtime = createEpicRuntimeComposition({
       epicId: facts.epicId,

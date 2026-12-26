@@ -114,7 +114,7 @@ vi.mock("@/hooks/composer/use-github-mention-search", () => ({
 }));
 
 vi.mock("@/lib/relative-time", () => ({
-  useSampledNow: () => 0,
+  useSampledNowForDisplay: () => 0,
 }));
 
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({

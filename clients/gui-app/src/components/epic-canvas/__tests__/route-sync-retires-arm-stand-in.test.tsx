@@ -95,6 +95,7 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
     unmarkArtifactSelfDeleted: vi.fn(),
     pendingCreateArtifactIds: new Set<string>(),
     canvasByTabId: {},
+    modalCanvasByTabId: {},
   };
   const emptyCanvas = {
     root: null,

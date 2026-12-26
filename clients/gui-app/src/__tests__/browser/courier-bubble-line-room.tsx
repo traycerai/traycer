@@ -27,6 +27,7 @@ import {
   type CourierReactionsValue,
 } from "@/components/courier/courier-reactions-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { DrawnGreetingAtContext } from "@/components/task-bots/drawn-greeting-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -1132,31 +1133,33 @@ function Conversation(): ReactNode {
     <ChatQuoteJumpContext value={quoteJump}>{list}</ChatQuoteJumpContext>
   );
   const skinned = (
-    <CourierSkinContext value>
-      <div
-        className="flex min-h-0 flex-1 flex-col"
-        data-chat-keyboard-scroll-scope=""
-        data-active="true"
-      >
-        <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-          {NO_SCOPE ? (
-            content
-          ) : (
-            <CourierConversationScope
-              taskId={EPIC_ID}
-              chatId={CHAT_ID}
-              sessionHostId={HOST_ID}
-              messageInput
-              loaded
-              messages={messages}
-              transcriptWindow={null}
-            >
-              {content}
-            </CourierConversationScope>
-          )}
-        </TileMinimapScope>
-      </div>
-    </CourierSkinContext>
+    <CourierTeamChatContext value>
+      <CourierSkinContext value>
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          data-chat-keyboard-scroll-scope=""
+          data-active="true"
+        >
+          <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+            {NO_SCOPE ? (
+              content
+            ) : (
+              <CourierConversationScope
+                taskId={EPIC_ID}
+                chatId={CHAT_ID}
+                sessionHostId={HOST_ID}
+                messageInput
+                loaded
+                messages={messages}
+                transcriptWindow={null}
+              >
+                {content}
+              </CourierConversationScope>
+            )}
+          </TileMinimapScope>
+        </div>
+      </CourierSkinContext>
+    </CourierTeamChatContext>
   );
   return REACT || CAPSULE_SCENE || WIDTHS_SCENE ? (
     <CourierReactionsContext value={REACTIONS_VALUE}>

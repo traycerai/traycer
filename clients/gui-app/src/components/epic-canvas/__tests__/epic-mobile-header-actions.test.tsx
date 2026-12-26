@@ -620,11 +620,38 @@ describe("<MobileEpicHeaderActionsBinder />", () => {
     cleanup();
     holder.mobile = true;
     useMobileHeaderStore.setState({ rightActionEntries: new Map() });
+    useAuthStore.setState({ contextMetadata: null });
+  });
+
+  it("registers the menu's place and no switcher for the assistant's task", () => {
+    holder.mobile = true;
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    render(
+      <MobileEpicHeaderActionsBinder
+        epicId={assistantTaskIdFor("user-1")}
+        tabId="tab-1"
+      />,
+    );
+
+    render(
+      <>
+        {useMobileHeaderStore
+          .getState()
+          .rightActionEntries.get(epicTabRightActionsKey("tab-1"))}
+      </>,
+    );
+
+    expect(useMobileHeaderStore.getState().taskActionsSlot).not.toBeNull();
+    expect(screen.queryByTestId("mobile-epic-switcher-trigger")).toBeNull();
   });
 
   it("registers its tab's entry on mobile and unregisters it on unmount", () => {
     holder.mobile = true;
-    const { unmount } = render(<MobileEpicHeaderActionsBinder tabId="tab-1" />);
+    const { unmount } = render(
+      <MobileEpicHeaderActionsBinder epicId="epic-1" tabId="tab-1" />,
+    );
     expect(
       useMobileHeaderStore
         .getState()
@@ -636,7 +663,7 @@ describe("<MobileEpicHeaderActionsBinder />", () => {
 
   it("registers nothing on desktop", () => {
     holder.mobile = false;
-    render(<MobileEpicHeaderActionsBinder tabId="tab-1" />);
+    render(<MobileEpicHeaderActionsBinder epicId="epic-1" tabId="tab-1" />);
     expect(useMobileHeaderStore.getState().rightActionEntries.size).toBe(0);
   });
 
@@ -650,7 +677,7 @@ describe("<MobileEpicHeaderActionsBinder />", () => {
     useMobileHeaderStore
       .getState()
       .registerRightActions("landing-terminal", <button type="button" />);
-    render(<MobileEpicHeaderActionsBinder tabId="tab-1" />);
+    render(<MobileEpicHeaderActionsBinder epicId="epic-1" tabId="tab-1" />);
     const key = epicTabRightActionsKey("tab-1");
     const registered = useMobileHeaderStore
       .getState()

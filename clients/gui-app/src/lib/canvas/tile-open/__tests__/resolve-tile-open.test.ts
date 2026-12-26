@@ -27,6 +27,7 @@ import {
   tileIntent,
   type MobileTileOpenSlots,
   type MobileTileSlot,
+  type OneChatOpen,
   type TileOpenGesture,
   type TileOpenIntent,
   type TileOpenMode,
@@ -137,6 +138,7 @@ function resolve(input: {
     resolveTargetTabForEpic: (epicId) => `tab-for-${epicId}`,
     singleTileViewport: input.singleTileViewport,
     mobileSlots: null,
+    oneChat: null,
   });
 }
 
@@ -1175,6 +1177,7 @@ describe("mobile second tile", () => {
       // The installed app is a single-tile viewport at every width.
       singleTileViewport: true,
       mobileSlots,
+      oneChat: null,
     });
   }
 
@@ -1291,6 +1294,7 @@ describe("mobile second tile", () => {
           primaryInstanceId: null,
           secondaryInstanceId: null,
         },
+        oneChat: null,
       }),
     ).toMatchObject({ kind: "open-in-pane", paneId: null });
   });
@@ -1308,6 +1312,118 @@ describe("mobile second tile", () => {
       existingInstanceId: null,
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// A screen of one chat
+// ---------------------------------------------------------------------------
+
+describe("an open on a screen of one chat", () => {
+  /** The chat in front, with `behind` as a tab of its pane that is never drawn. */
+  function savedCanvas(behind: EpicCanvasTileRef): EpicCanvasState {
+    return canvasOf({
+      root: pane("p1", [CHAT_A.instanceId, behind.instanceId]),
+      activePaneId: "p1",
+      tiles: [CHAT_A, behind],
+    });
+  }
+
+  function resolveOneChat(
+    oneChat: OneChatOpen,
+    intent: TileOpenIntent,
+    canvas: EpicCanvasState,
+  ): TileOpenPlan {
+    return resolveTileOpen({
+      intent,
+      settings: DEFAULT_SETTINGS,
+      canvas,
+      resolveTargetTabForEpic: (epicId) => `tab-for-${epicId}`,
+      singleTileViewport: false,
+      mobileSlots: null,
+      oneChat,
+    });
+  }
+
+  it.each([
+    ["promoting a preview tab", CHAT_A.instanceId, true],
+    ["leaving an ordinary tab as it is", null, false],
+  ])("focuses the chat's open tab, %s", (_name, previewTabId, promote) => {
+    const canvas = canvasOf({
+      root: { ...pane("p1", [CHAT_A.instanceId]), previewTabId },
+      activePaneId: "p1",
+      tiles: [CHAT_A],
+    });
+
+    expect(
+      resolveOneChat(
+        "chat",
+        { ...BASE_INTENT, node: CHAT_A, gesture: "single" },
+        canvas,
+      ),
+    ).toEqual({
+      kind: "focus-existing",
+      tabId: TAB_ID,
+      paneId: "p1",
+      instanceId: CHAT_A.instanceId,
+      promote,
+    });
+  });
+
+  it("shows anything else in the modal, though the saved canvas holds it as a hidden tab", () => {
+    expect(resolveOneChat("modal", BASE_INTENT, savedCanvas(SPEC_A))).toEqual({
+      kind: "show-in-modal",
+      tabId: TAB_ID,
+    });
+  });
+
+  it("floats a browser asked for as floating, though the saved canvas holds its tab", () => {
+    expect(
+      resolveOneChat(
+        "float",
+        { ...BASE_INTENT, node: BROWSER_A },
+        savedCanvas(BROWSER_A),
+      ),
+    ).toEqual({ kind: "pip", tabId: TAB_ID });
+  });
+
+  it("opens nothing for an open the screen has no place for", () => {
+    expect(resolveOneChat("nothing", BASE_INTENT, savedCanvas(SPEC_A))).toEqual(
+      { kind: "noop" },
+    );
+  });
+
+  it.each<OneChatOpen>(["chat", "modal", "float"])(
+    "opens nothing at an address another owner holds, asked as %s",
+    (oneChat) => {
+      const held: EpicCanvasTileRef = {
+        ...makeOpenableNodeRef({
+          id: CHAT_A.id,
+          instanceId: CHAT_A.instanceId,
+          type: "chat",
+          name: "Chat A",
+          hostId: TEST_HOST_ID,
+        }),
+        ownerUserId: "owner-a",
+      };
+      const canvas = canvasOf({
+        root: pane("p1", [held.instanceId]),
+        activePaneId: "p1",
+        tiles: [held],
+      });
+
+      expect(
+        resolveOneChat(
+          oneChat,
+          {
+            ...BASE_INTENT,
+            node: { ...CHAT_A, instanceId: "inst-new" },
+            addressOwnerUserId: "owner-b",
+          },
+          canvas,
+        ),
+      ).toEqual({ kind: "noop" });
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------

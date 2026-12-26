@@ -27,6 +27,7 @@ import {
 import { evictLastLiveChat } from "@/stores/chats/last-live-chat";
 import { dropKeptPicksOnOtherHosts } from "@/stores/composer/kept-picks-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tabCanvases } from "@/stores/epics/canvas/tile-modal";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   type EpicArtifactRef,
@@ -662,9 +663,10 @@ export function replaceMovedChatTabsInEpic(args: {
   let replaced = false;
   for (const tab of Object.values(state.tabsById)) {
     if (tab === undefined || tab.epicId !== epicId) continue;
-    const canvas = state.canvasByTabId[tab.tabId];
-    if (canvas === undefined) continue;
-    for (const pane of collectPanes(canvas.root)) {
+    const panes = tabCanvases(state, tab.tabId).flatMap((canvas) =>
+      collectPanes(canvas.root).map((pane) => ({ canvas, pane })),
+    );
+    for (const { canvas, pane } of panes) {
       for (const instanceId of pane.tabInstanceIds) {
         const tile = canvas.tilesByInstanceId[instanceId];
         if (!matchesStaleMovedChatTile(tile, args)) continue;
