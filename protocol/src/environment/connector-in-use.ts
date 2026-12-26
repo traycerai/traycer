@@ -7,10 +7,10 @@ const identifier = lazySchema(() => z.string().min(1).max(255));
 
 /**
  * `GET /api/connector-bindings/in-use`: what an archive takes out of a bot.
- * Without `botChatId` it is what reaches every bot of that owner in the task,
- * which is how a computer asks before it archives by itself. Only the second
- * counts a choice of repositories on GitHub, which stays with an archived bot.
- * A failed read says nothing about any bot; it is never an empty answer.
+ * Without `botChatId` it is what reaches every bot of that owner in the task.
+ * Only the second counts a choice of repositories on GitHub, which stays with
+ * an archived bot. A failed read says nothing about any bot; it is never an
+ * empty answer.
  */
 export const connectorInUseQuerySchema = lazySchema(() =>
   connectorBotKeySchema.extend({ botChatId: identifier.optional() }),

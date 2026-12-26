@@ -754,9 +754,17 @@ describe("useChatTimelineFollowLatch", () => {
     },
   );
 
+  function queuedPixelWheel(deltaY: number): WheelEvent {
+    const wheel = new WheelEvent("wheel", { deltaY });
+    // jsdom uses epoch time for events. Chrome uses the document clock.
+    Object.defineProperty(wheel, "timeStamp", { value: performance.now() - 1 });
+    return wheel;
+  }
+
   describe("a gesture begun in a slice without the chat tail", () => {
     const gestures = [
       "wheel",
+      "queued wheel",
       "fling",
       "recovery report",
       "recovery read",
@@ -785,7 +793,11 @@ describe("useChatTimelineFollowLatch", () => {
           isCorrectionSuppressed: () => held && gesture === "restore report",
         }),
       );
-      if (gesture === "fling" || gesture === "drag") {
+      let queued: WheelEvent | null = null;
+      if (gesture === "queued wheel") {
+        result.current.followEndIfPermitted();
+        queued = queuedPixelWheel(400);
+      } else if (gesture === "fling" || gesture === "drag") {
         fireTouch(node, "touchstart", 400);
         fireTouch(node, "touchmove", 300);
         shim.setGeometry(node, { scrollTop: gesture === "fling" ? 760 : 1100 });
@@ -806,6 +818,10 @@ describe("useChatTimelineFollowLatch", () => {
       outside = false;
       held = false;
       shim.setGeometry(node, { scrollHeight: 1800 });
+      if (queued) {
+        result.current.followEndIfPermitted();
+        node.dispatchEvent(queued);
+      }
       return { node, listRef, result, onFollowIntentChange };
     }
 
@@ -814,14 +830,14 @@ describe("useChatTimelineFollowLatch", () => {
       (gesture) => {
         const { node, listRef, result, onFollowIntentChange } = reader(gesture);
         shim.setGeometry(node, { scrollTop: 1100 });
-        if (gesture !== "wheel" && gesture !== "fling")
+        const wheel = gesture === "wheel" || gesture === "queued wheel";
+        if (!wheel && gesture !== "fling")
           result.current.followEndIfPermitted();
         else fireNativeScroll(node);
         expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
         expect(listRef.scrollToEnd).not.toHaveBeenCalled();
 
-        if (gesture === "wheel")
-          node.dispatchEvent(new WheelEvent("wheel", { deltaY: 200 }));
+        if (wheel) node.dispatchEvent(new WheelEvent("wheel", { deltaY: 200 }));
         shim.setGeometry(node, { scrollTop: 1300 });
         fireNativeScroll(node);
         expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
@@ -4003,6 +4019,51 @@ describe("useChatTimelineFollowLatch", () => {
   }
 
   describe("the end a wheel headed for, tracked by its own block", () => {
+    it.each(["image", "row", "stream", "late image"] as const)(
+      "a queued wheel reaches the old end after %s growth",
+      (growth) => {
+        const node = shim.makeNode({
+          scrollTop: 700,
+          scrollHeight: 1500,
+          clientHeight: 500,
+        });
+        const listRef = makeFakeListRef(node);
+        const layout =
+          growth === "row" ? null : installTailBlockLayout(node, listRef);
+        const onFollowIntentChange = vi.fn();
+        const { result } = renderHook(() =>
+          useChatTimelineFollowLatch(listRef, false, true, {
+            ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+            onFollowIntentChange,
+          }),
+        );
+        result.current.followEndIfPermitted();
+        const wheel = queuedPixelWheel(300);
+        if (layout === null) listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 60);
+        else if (growth === "image") layout.growImage(60);
+        else layout.streamIntoTail(" another line");
+        shim.setGeometry(node, {
+          scrollHeight: growth === "image" || growth === "row" ? 1560 : 1520,
+        });
+        result.current.followEndIfPermitted();
+        if (growth === "late image" && layout) {
+          // No maintenance read between the image resolving and dispatch.
+          layout.growImage(60);
+          shim.setGeometry(node, { scrollHeight: 1580 });
+        }
+        node.dispatchEvent(wheel);
+        shim.setGeometry(node, { scrollTop: 1000 });
+        fireNativeScroll(node);
+
+        if (growth === "stream") {
+          expect(onFollowIntentChange).toHaveBeenLastCalledWith(true);
+        } else {
+          expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
+          expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+        }
+      },
+    );
+
     function wheeledTowardTheEnd() {
       const node = shim.makeNode({
         scrollTop: 700,

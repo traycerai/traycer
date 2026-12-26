@@ -14,9 +14,7 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
-import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
-import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
-import { confirmTaskMessage } from "./chat-draft-send-recovery.fixture";
+import { sendFromWindow } from "./chat-draft-send-recovery.fixture";
 import {
   createMirroredDraftDeliveryHarness,
   address,
@@ -451,25 +449,6 @@ it("schedules the surviving window's save when the author closes without another
     },
   ]);
 });
-
-function sendFromWindow(w2: Renderer) {
-  const boxContent = w2.composer.readComposerDraftSnapshot(address).content;
-  const dispatched = w2.session.handle.store.getState().sendMessage({
-    content: sendable(boxContent),
-    sender: { type: "user", userId: target.accountId },
-    settings: PICKED_SETTINGS,
-    attachments: [],
-    deliveryPolicy: "auto",
-    restore: {
-      content: boxContent,
-      browserAnnotations: [],
-      ...w2.mirror.captureComposerDraftDeliveries(address, target.hostId),
-    },
-  });
-  if (dispatched === null) throw new Error("expected a chat send");
-  w2.composer.detachComposerDraftAfterDispatch(address);
-  confirmTaskMessage(w2, dispatched.messageId);
-}
 
 it("saves a new edit from the other window after the author closes the tab", async () => {
   const { main, ledger, renderer: w1 } = await harness.start();
