@@ -269,6 +269,7 @@ import {
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 
@@ -1171,6 +1172,88 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     });
 
     await waitForCreateChats(1);
+  });
+
+  it("stops fast pending-Codex refreshes at the 45-second window", async () => {
+    vi.useFakeTimers();
+    try {
+      const startedAt = Date.now();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        () => {
+          requestTimes.push(Date.now() - startedAt);
+          return codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+
+      // A regular poll at 44 s can still schedule a 500 ms follow-up.
+      // Its answer cannot schedule another one at the 45 s cutoff.
+      await advanceReadinessClock(44_001);
+      await advanceReadinessClock(500);
+      await advanceReadinessClock(1_500);
+      expect(requestTimes.filter((time) => time > 44_000)).toEqual([
+        44_500, 46_000,
+      ]);
+      expect(createChatCalls()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not run the pending-Codex fast read after the document becomes hidden", async () => {
+    vi.useFakeTimers();
+    try {
+      const startedAt = Date.now();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        () => {
+          requestTimes.push(Date.now() - startedAt);
+          return codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+      await advanceReadinessClock(100);
+      act(() => __setBrowserDocumentHiddenForTests(true));
+      await advanceReadinessClock(150);
+
+      expect(requestTimes).toEqual([0]);
+      expect(createChatCalls()).toEqual([]);
+    } finally {
+      act(() => __setBrowserDocumentHiddenForTests(false));
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves a failed pending-Codex read to ordinary polling", async () => {
+    vi.useFakeTimers();
+    try {
+      const failRefresh = deferred<void>();
+      const startedAt = Date.now();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        async () => {
+          requestTimes.push(Date.now() - startedAt);
+          if (requestTimes.length === 2) {
+            await failRefresh.promise;
+            throw new Error("catalog read failed");
+          }
+          return codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+
+      await advanceReadinessClock(251);
+      await act(async () => {
+        failRefresh.resolve();
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      await advanceReadinessClock(500);
+      expect(requestTimes).toEqual([0, 250]);
+      expect(createChatCalls()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a slow pending Codex read alive across the two-second held-send poll", async () => {
