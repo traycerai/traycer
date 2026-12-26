@@ -32,6 +32,7 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphAgentNodeId,
   commGraphEventNodes,
+  commGraphForeignEndAmong,
   commGraphPairId,
   type CommGraphAgentNode,
   type CommGraphPeerTaskStub,
@@ -90,13 +91,15 @@ export function commGraphTopology(
       createdAt: Number.POSITIVE_INFINITY,
     })),
   ];
-  const agentIds = new Set(agents.map((agent) => agent.id));
+  const foreignEndOf = commGraphForeignEndAmong(
+    new Set(agents.map((agent) => agent.id)),
+  );
   const known = new Set(nodes.map((node) => node.id));
   const pairs = new Map<string, CommGraphLayoutEdge>();
   for (const event of events) {
     const { receiverAgentId, senderAgentId } = commGraphEventNodes(
       event,
-      agentIds,
+      foreignEndOf,
     );
     if (senderAgentId === null || receiverAgentId === null) continue;
     if (!known.has(senderAgentId) || !known.has(receiverAgentId)) continue;

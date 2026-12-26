@@ -144,8 +144,12 @@ export interface CommGraphPeerTaskStub {
   readonly peerEpicId: string;
 }
 
-/** What tells this task's agents apart; a map keyed by their ids serves too. */
-type CommGraphAgentIds = Pick<ReadonlySet<string>, "has">;
+export type CommGraphEnd = "sender" | "receiver";
+
+/** Which end of a row is in its other task; `null` with none, or none known. */
+export type CommGraphForeignEndOf = (
+  event: CommGraphEvent,
+) => CommGraphEnd | null;
 
 /**
  * The graph node of one of this task's agents. Its prefix and a stand-in's
@@ -156,58 +160,54 @@ export function commGraphAgentNodeId(agentId: string): string {
 }
 
 /**
- * Which end of a cross-task row lives in the other task, and its stand-in.
+ * The foreign end of a row that does not say it, by who this task's agents are.
  *
  * A cross-task row has exactly one foreign end BY CONSTRUCTION - it sits in
- * one task's feed, and `peerEpicId` names where the other end lives - so that
- * is the shape this reads, rather than "every endpoint the agent list does not
- * contain". The distinction is the whole correctness of the function: absence
- * from `agentIds` is not evidence of foreignness. A local agent that has since
- * been deleted is missing from it, and so is one the record feed has not caught
- * up on while the event feed already carries its messages. Treating every
- * missing id as foreign drew a LOCAL agent as living in the other task,
- * labelled with that task's title and wired to a button that opens it.
- *
- * So: exactly one end missing means that end is the foreign one; both ends
- * missing means this row cannot say which is which, and it gets no stand-in at
- * all (the exchange is skipped as an edge to nowhere - the honest outcome for a
- * row we cannot place). Both ends present is a row that draws locally.
+ * one task's feed, and `peerEpicId` names where the other end lives - so one
+ * known end settles the other. Absence from `agentIds` alone settles nothing:
+ * a local agent that was deleted is missing from it, and so is one the app has
+ * no record of yet. With both ends missing the row cannot say which is which.
  */
-function foreignEnd(
-  event: CommGraphEvent,
-  agentIds: CommGraphAgentIds,
-): {
-  readonly side: keyof CommGraphEventEnds;
-  readonly agentId: string;
-  readonly stub: CommGraphPeerTaskStub;
-} | null {
-  const { peerEpicId, receiverAgentId, senderAgentId } = event;
-  if (peerEpicId === null) return null;
-  // A row missing an endpoint entirely cannot establish which side is foreign
-  // either. No cross-task row has one: `peerEpicId` is only ever set on an
-  // a2a_message.
-  if (senderAgentId === null || receiverAgentId === null) return null;
-  const senderIsLocal = agentIds.has(senderAgentId);
-  if (senderIsLocal === agentIds.has(receiverAgentId)) return null;
-  const foreignAgentId = senderIsLocal ? receiverAgentId : senderAgentId;
-  return {
-    side: senderIsLocal ? "receiverAgentId" : "senderAgentId",
-    agentId: foreignAgentId,
-    stub: {
-      nodeId: `peer:${tupleKey(peerEpicId, foreignAgentId)}`,
-      peerEpicId,
-    },
+export function commGraphForeignEndAmong(
+  agentIds: Pick<ReadonlySet<string>, "has">,
+): CommGraphForeignEndOf {
+  return ({ peerEpicId, receiverAgentId, senderAgentId }) => {
+    if (peerEpicId === null) return null;
+    if (senderAgentId === null || receiverAgentId === null) return null;
+    const senderIsLocal = agentIds.has(senderAgentId);
+    if (senderIsLocal === agentIds.has(receiverAgentId)) return null;
+    return senderIsLocal ? "receiver" : "sender";
   };
+}
+
+/** The agent at a row's foreign end, or `null` without one. */
+export function commGraphEventForeignAgent(
+  event: CommGraphEvent,
+  foreignEnd: CommGraphEnd | null,
+): { readonly agentId: string; readonly peerEpicId: string } | null {
+  const { peerEpicId, receiverAgentId, senderAgentId } = event;
+  if (peerEpicId === null || foreignEnd === null) return null;
+  const agentId = foreignEnd === "sender" ? senderAgentId : receiverAgentId;
+  return agentId === null ? null : { agentId, peerEpicId };
+}
+
+function peerTaskStub(
+  event: CommGraphEvent,
+  foreignEnd: CommGraphEnd | null,
+): CommGraphPeerTaskStub | null {
+  const foreign = commGraphEventForeignAgent(event, foreignEnd);
+  if (foreign === null) return null;
+  const { agentId, peerEpicId } = foreign;
+  return { nodeId: `peer:${tupleKey(peerEpicId, agentId)}`, peerEpicId };
 }
 
 /**
  * The graph nodes a row runs between: its own agents', or for a cross-task row
- * its local agent's and the other one's stand-in. `agentIds` holds this task's
- * agents.
+ * its local agent's and the other one's stand-in.
  */
 export function commGraphEventNodes(
   event: CommGraphEvent,
-  agentIds: CommGraphAgentIds,
+  foreignEndOf: CommGraphForeignEndOf,
 ): CommGraphEventEnds {
   const { receiverAgentId, senderAgentId } = event;
   const nodes = {
@@ -216,20 +216,12 @@ export function commGraphEventNodes(
     receiverAgentId:
       receiverAgentId === null ? null : commGraphAgentNodeId(receiverAgentId),
   };
-  const foreign = foreignEnd(event, agentIds);
-  return foreign === null
-    ? nodes
-    : { ...nodes, [foreign.side]: foreign.stub.nodeId };
-}
-
-/** The end of a row that lives in another task, or `null` without one. */
-export function commGraphEventForeignAgent(
-  event: CommGraphEvent,
-  agentIds: CommGraphAgentIds,
-): { readonly agentId: string; readonly peerEpicId: string } | null {
-  const foreign = foreignEnd(event, agentIds);
-  if (foreign === null) return null;
-  return { agentId: foreign.agentId, peerEpicId: foreign.stub.peerEpicId };
+  const foreignEnd = foreignEndOf(event);
+  const stub = peerTaskStub(event, foreignEnd);
+  if (stub === null) return nodes;
+  return foreignEnd === "sender"
+    ? { ...nodes, senderAgentId: stub.nodeId }
+    : { ...nodes, receiverAgentId: stub.nodeId };
 }
 
 /**
@@ -353,6 +345,7 @@ export function aggregateCommGraphNodeEdges(
 function nodeEndsOf(
   epicAgentIds: ReadonlySet<string>,
 ): (event: CommGraphEvent) => CommGraphEventEnds {
+  const foreignEndOf = commGraphForeignEndAmong(epicAgentIds);
   // Made once per agent, not per row: a play step folds every row again.
   const nodeIdByAgentId = new Map<string | null, string>();
   for (const agentId of epicAgentIds) {
@@ -364,7 +357,7 @@ function nodeEndsOf(
           senderAgentId: nodeIdByAgentId.get(event.senderAgentId) ?? null,
           receiverAgentId: nodeIdByAgentId.get(event.receiverAgentId) ?? null,
         }
-      : commGraphEventNodes(event, epicAgentIds);
+      : commGraphEventNodes(event, foreignEndOf);
 }
 
 /**
@@ -468,11 +461,11 @@ export function commGraphPeerTaskStubs(
   events: ReadonlyArray<CommGraphEvent>,
   epicAgentIds: ReadonlySet<string>,
 ): ReadonlyArray<CommGraphPeerTaskStub> {
+  const foreignEndOf = commGraphForeignEndAmong(epicAgentIds);
   const byNodeId = new Map<string, CommGraphPeerTaskStub>();
   for (const event of events) {
-    const foreign = foreignEnd(event, epicAgentIds);
-    if (foreign === null) continue;
-    byNodeId.set(foreign.stub.nodeId, foreign.stub);
+    const stub = peerTaskStub(event, foreignEndOf(event));
+    if (stub !== null) byNodeId.set(stub.nodeId, stub);
   }
   return Array.from(byNodeId.values()).sort((left, right) =>
     left.nodeId < right.nodeId ? -1 : 1,

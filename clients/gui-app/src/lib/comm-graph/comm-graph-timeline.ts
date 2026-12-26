@@ -27,6 +27,7 @@ import {
 import {
   commGraphAgentNodeId,
   commGraphEventNodes,
+  commGraphForeignEndAmong,
   commGraphPairId,
 } from "@/lib/comm-graph/comm-graph-model";
 
@@ -228,7 +229,7 @@ export function commGraphPulseForEvent(
   if (receiver !== null && visibleAgentIds.has(receiver)) {
     const { fromAgentId: senderNodeId } = commGraphEventDirection(
       event.kind,
-      commGraphEventNodes(event, visibleAgentIds),
+      commGraphEventNodes(event, commGraphForeignEndAmong(visibleAgentIds)),
     );
     return {
       kind: "agent",

@@ -5,6 +5,7 @@ import {
   aggregateCommGraphNodeEdges,
   commGraphAgentNodeId,
   commGraphEventNodes,
+  commGraphForeignEndAmong,
   commGraphPairId,
   commGraphPairRows,
   commGraphPeerTaskFallbackLabel,
@@ -632,10 +633,12 @@ describe("cross-task stand-ins", () => {
         peerEpicId: "B",
       });
 
-      expect(commGraphEventNodes(row, LOCAL)).toEqual({
-        senderAgentId: `agent:${senderAgentId}`,
-        receiverAgentId: `agent:${receiverAgentId}`,
-      });
+      expect(commGraphEventNodes(row, commGraphForeignEndAmong(LOCAL))).toEqual(
+        {
+          senderAgentId: `agent:${senderAgentId}`,
+          receiverAgentId: `agent:${receiverAgentId}`,
+        },
+      );
       expect(commGraphPeerTaskStubs([row], LOCAL)).toEqual([]);
     },
   );
@@ -1006,14 +1009,16 @@ describe("an agent's id spelled like a stand-in's node id", () => {
   it("has no node for an end a row does not name", () => {
     const row = a2a({ id: 4, timestamp: 40, senderAgentId: null });
 
-    expect(commGraphEventNodes(row, new Set(["b"]))).toEqual({
+    expect(
+      commGraphEventNodes(row, commGraphForeignEndAmong(new Set(["b"]))),
+    ).toEqual({
       senderAgentId: null,
       receiverAgentId: "agent:b",
     });
     expect(
       commGraphEventNodes(
         a2a({ id: 5, timestamp: 50, receiverAgentId: null }),
-        LOCAL,
+        commGraphForeignEndAmong(LOCAL),
       ),
     ).toEqual({ senderAgentId: "agent:a", receiverAgentId: null });
   });

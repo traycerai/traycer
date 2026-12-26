@@ -74,6 +74,7 @@ import {
 } from "@/lib/comm-graph/comm-graph-labels";
 import {
   commGraphEventForeignAgent,
+  commGraphForeignEndAmong,
   commGraphPeerTaskFallbackLabel,
 } from "@/lib/comm-graph/comm-graph-model";
 
@@ -378,7 +379,10 @@ function CommGraphSubject(props: {
   const { fromAgentId: senderId, toAgentId: receiverId } =
     commGraphEventDirection(event.kind, event);
   // An agent in another task has no name here, so its task stands for it.
-  const foreign = commGraphEventForeignAgent(event, agentNames);
+  const foreign = commGraphEventForeignAgent(
+    event,
+    commGraphForeignEndAmong(agentNames)(event),
+  );
   const labelOf = (agentId: string | null): string =>
     foreign !== null && agentId === foreign.agentId
       ? commGraphPeerTaskFallbackLabel(foreign.peerEpicId)
