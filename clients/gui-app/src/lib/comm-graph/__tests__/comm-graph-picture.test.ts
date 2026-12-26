@@ -372,6 +372,26 @@ describe("useCommGraphTimelineProjection", () => {
     expect(project(held, AGENTS).asOfEvents).toEqual([EVENTS[0]]);
   });
 
+  it("lights the held row while playing, and nothing while play waits", () => {
+    useCommGraphTimelineStore.getState().setPlaying(EPIC, true);
+    const ready = heldFeedOf({
+      events: EVENTS,
+      position: commGraphCursorForEvent(EVENTS[1]),
+    });
+    const view = renderHook(
+      (held) => useCommGraphTimelineProjection(EPIC, held, AGENTS),
+      { initialProps: ready },
+    );
+    const lit = view.result.current.pulse;
+    expect(lit).toMatchObject({ kind: "edge" });
+
+    view.rerender({ ...ready, state: "loading" });
+    expect(view.result.current.pulse).toBeNull();
+
+    view.rerender(ready);
+    expect(view.result.current.pulse).toEqual(lit);
+  });
+
   describe("creating messages", () => {
     /** `a` creating `receiverAgentId` in row `index`. */
     function creation(index: number, receiverAgentId: string) {

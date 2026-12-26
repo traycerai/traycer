@@ -119,10 +119,13 @@ interface CommGraphProjectedAgents {
 /** Tile-side derivations: the graph at the held position, plus its pulse. */
 export function useCommGraphTimelineProjection(
   epicId: string,
-  held: Pick<CommGraphHeldFeed, "events" | "lastArrival" | "position">,
+  held: Pick<
+    CommGraphHeldFeed,
+    "events" | "lastArrival" | "position" | "state"
+  >,
   agents: CommGraphProjectedAgents,
 ): CommGraphTimelineProjection {
-  const { events, lastArrival, position } = held;
+  const { events, lastArrival, position, state } = held;
   const { namedOnlyIds, nodes } = agents;
   const playing = useCommGraphPlaying(epicId);
 
@@ -198,10 +201,12 @@ export function useCommGraphTimelineProjection(
 
   // The as-of prefix ends exactly on the position's row when that exists, so
   // this is a tail check rather than another scan. A paused media transport
-  // freezes both progression and animation; retaining the held row only keeps
-  // the graph's as-of projection in place.
+  // freezes both progression and animation, and so does one that waits for
+  // messages; retaining the held row only keeps the graph's as-of projection in
+  // place.
   const heldPulseEvent = (() => {
-    if (position === null || !playing || asOfEvents.length === 0) return null;
+    if (position === null || !playing || state !== "ready") return null;
+    if (asOfEvents.length === 0) return null;
     const last = asOfEvents[asOfEvents.length - 1];
     return commGraphCursorMatchesEvent(position, last) ? last : null;
   })();
