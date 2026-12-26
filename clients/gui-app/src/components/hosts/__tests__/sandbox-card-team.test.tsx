@@ -24,10 +24,7 @@ import {
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import {
-  expectGrowingRestingAwakeRateCard,
-  GROWING_RESTING_CARD_OVERRIDES,
-} from "@/components/hosts/__tests__/sandbox-growing-card-test-support";
+import { AUTO_SIZING_GROWING_SUMMARY_OVERRIDES } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -157,13 +154,17 @@ vi.mock("@/components/settings/environment/open-environment-page", () => ({
 }));
 
 import {
-  SandboxHeaderActions,
-  SandboxHeaderCost,
-  SandboxHeaderNotices,
+  SandboxAdded,
   SandboxCostsPanel,
-  SandboxInstallationGroup,
+  SandboxCostSummary,
+  SandboxDiagnosticsFacts,
+  SandboxHeaderActions,
+  SandboxHeaderNotices,
+  SandboxSecretsPanel,
+  SandboxSize,
+  SandboxStaysOn,
 } from "@/components/hosts/sandbox-card";
-import { HostOverviewSecretsTab } from "@/components/settings/panels/host-overview-secrets-tab";
+import { sandboxHeaderMenu } from "@/components/hosts/__tests__/sandbox-header-menu";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { buildAutomationHostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 
@@ -193,23 +194,32 @@ function renderCardWithTeamName(
   render(
     <QueryClientProvider client={queryClient}>
       <SandboxHeaderActions
-        hostName="Host name"
         sandbox={{ ...sandbox, teamOwned }}
         onDestroyed={null}
-        renderActions={null}
+        renderActions={sandboxHeaderMenu("Host name", undefined)}
       />
-      <SandboxHeaderCost sandbox={{ ...sandbox, teamOwned }} />
+      <div data-testid="cost">
+        <SandboxCostSummary sandbox={{ ...sandbox, teamOwned }} />
+      </div>
       <SandboxHeaderNotices
         sandbox={{ ...sandbox, teamOwned }}
         teamName={teamName}
+        onDestroyed={null}
       />
-      <SandboxInstallationGroup sandbox={{ ...sandbox, teamOwned }} />
+      <SandboxStaysOn sandbox={{ ...sandbox, teamOwned }} />
       {sandbox.summary === null ? null : (
-        <HostOverviewSecretsTab
-          hostState="online"
-          sandbox={{ ...sandbox, teamOwned }}
-        />
+        <>
+          <SandboxAdded summary={sandbox.summary} day="2 Aug" />
+          <div data-testid="size">
+            <SandboxSize summary={sandbox.summary} teamOwned={teamOwned} />
+          </div>
+          <SandboxSecretsPanel
+            hostState="online"
+            sandbox={{ ...sandbox, teamOwned }}
+          />
+        </>
       )}
+      <SandboxDiagnosticsFacts sandbox={{ ...sandbox, teamOwned }} />
     </QueryClientProvider>,
   );
 }
@@ -246,6 +256,13 @@ function text(testId: string): string {
   return screen.getByTestId(testId).textContent;
 }
 
+function openMenu(): void {
+  fireEvent.keyDown(
+    screen.getByRole("button", { name: "More actions for Host name" }),
+    { key: "ArrowDown" },
+  );
+}
+
 beforeEach(() => {
   mocks.binding = createFakeSandboxBinding();
   mocks.costs = null;
@@ -266,13 +283,13 @@ afterEach(() => {
 
 describe("team creator and billing identity", () => {
   it.each([
-    ["awake", { userId: VIEWER, displayName: "Vera Viewer" }, "You"],
+    ["awake", { userId: VIEWER, displayName: "Vera Viewer" }, "you"],
     [
       "awake",
       { userId: "user-ada", displayName: "Ada Lovelace" },
       "Ada Lovelace",
     ],
-    ["suspended", { userId: "user-ada", displayName: null }, "A member"],
+    ["suspended", { userId: "user-ada", displayName: null }, "a member"],
   ] as const)(
     "names who started a %s team sandbox, with no wake payer row (%o)",
     (state, createdBy, name) => {
@@ -280,7 +297,7 @@ describe("team creator and billing identity", () => {
         sandboxOf(state, false, { createdBy, wakePayer: createdBy }),
         true,
       );
-      expect(text("sandbox-card-started-by")).toBe(name);
+      expect(text("sandbox-card-started-by")).toBe(` by ${name}`);
       expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
     },
   );
@@ -297,7 +314,7 @@ describe("team creator and billing identity", () => {
       },
       false,
     );
-    expect(text("sandbox-card-started-by")).toBe("You");
+    expect(text("sandbox-card-started-by")).toBe(" by you");
     expect(screen.queryByTestId("sandbox-card-wake-payer")).toBeNull();
   });
 
@@ -347,7 +364,7 @@ describe("team cost view", () => {
     const sandbox = sandboxOf(
       "suspended",
       false,
-      GROWING_RESTING_CARD_OVERRIDES,
+      AUTO_SIZING_GROWING_SUMMARY_OVERRIDES,
     );
     render(<SandboxCostsPanel sandbox={{ ...sandbox, teamOwned: true }} />);
 
@@ -358,7 +375,7 @@ describe("team cost view", () => {
     // A 30 GB disk chosen over the 50 GB default, at the server's 30 GB quote.
     renderCard(
       sandboxOf("suspended", false, {
-        ...GROWING_RESTING_CARD_OVERRIDES,
+        ...AUTO_SIZING_GROWING_SUMMARY_OVERRIDES,
         diskMb: 30_720,
         priceMcPerHour: {
           awakeMc: 261,
@@ -370,18 +387,9 @@ describe("team cost view", () => {
       true,
     );
 
-    expect(screen.getByTestId("sandbox-card-shape").textContent).toBe(
+    expect(text("size")).toBe(
       "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · 30 GB disk",
     );
-  });
-
-  it("shows a growing sandbox's awake range on its resting team card", () => {
-    renderCard(
-      sandboxOf("suspended", false, GROWING_RESTING_CARD_OVERRIDES),
-      true,
-    );
-
-    expectGrowingRestingAwakeRateCard();
   });
 
   it("opens the team Secrets page from Manage", () => {
@@ -397,29 +405,18 @@ describe("team cost view", () => {
   });
 
   it.each([
-    ["awake", "$0.12 an hour", "under $0.01 an hour", "Storage rate"],
-    ["suspended", "under $0.01 an hour", "$0.12 an hour", "Awake rate"],
-  ] as const)(
-    "shows current and other-state rates once, with no personal ledger, when %s",
-    (state, currentRate, otherRate, otherRateLabel) => {
-      renderCard(sandboxOf(state, false, {}), true);
+    ["awake", "$0.12 an hour"],
+    ["suspended", "under $0.01 an hour"],
+  ] as const)("shows its rate when %s", (state, rate) => {
+    renderCard(sandboxOf(state, false, {}), true);
 
-      expect(screen.getAllByText(currentRate)).toHaveLength(1);
-      expect(screen.getAllByText(otherRate)).toHaveLength(1);
-      expect(screen.getByText(otherRateLabel)).toBeTruthy();
-      expect(screen.queryByTestId("sandbox-card-cost-today")).toBeNull();
-      expect(screen.queryByTestId("sandbox-card-cost")).toBeNull();
-      expect(screen.getByTestId("sandbox-card-shape")).toBeTruthy();
-      expect(screen.getByTestId("sandbox-card-idle")).toBeTruthy();
-      expect(screen.getByTestId("sandbox-card-last-active")).toBeTruthy();
-    },
-  );
+    expect(text("cost")).toBe(rate);
+  });
 
   it("says Not billing for a frozen team sandbox, which has no ledger rate", () => {
     renderCard(sandboxOf("suspended", true, {}), true);
 
-    expect(screen.getAllByText("Not billing")).toHaveLength(1);
-    expect(screen.queryByText("under $0.01 an hour")).toBeNull();
+    expect(text("cost")).toBe("Not billing");
   });
 
   describe("with no ledger, each state's own rate", () => {
@@ -442,7 +439,7 @@ describe("team cost view", () => {
     function headerRate(sandbox: HostScopeSandbox): string {
       render(
         <div data-testid="header-rate">
-          <SandboxHeaderCost sandbox={{ ...sandbox, teamOwned: true }} />
+          <SandboxCostSummary sandbox={{ ...sandbox, teamOwned: true }} />
         </div>,
       );
       return text("header-rate");
@@ -451,7 +448,7 @@ describe("team cost view", () => {
     it.each(HOST_SANDBOX_STATES)("shows the rate fragment for %s", (state) => {
       const sandbox = sandboxOf(state, false, { priceMcPerHour: PRICE });
       const rate = HEADER_RATE[state];
-      expect(headerRate(sandbox)).toBe(rate === null ? "" : `·${rate}`);
+      expect(headerRate(sandbox)).toBe(rate ?? "");
     });
 
     it("reads the summary's state when the host list has none yet", () => {
@@ -459,28 +456,13 @@ describe("team cost view", () => {
         state: "destroyed",
         priceMcPerHour: PRICE,
       });
-      expect(headerRate(sandbox)).toBe("·Not billing");
-    });
-
-    it.each([
-      "suspending",
-      "resuming",
-      "stopping",
-      "starting",
-      "destroying",
-      "destroyed",
-    ] as const)("hides the other-state rate during %s", (state) => {
-      renderCard(sandboxOf(state, false, { priceMcPerHour: PRICE }), true);
-      expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
-      expect(screen.queryByText("Storage rate")).toBeNull();
-      expect(screen.queryByText("Awake rate")).toBeNull();
+      expect(headerRate(sandbox)).toBe("Not billing");
     });
 
     it("keeps a known zero visible on a frozen team transition", () => {
       renderCard(sandboxOf("resuming", true, { priceMcPerHour: PRICE }), true);
 
-      expect(screen.getByText("Not billing", { exact: true })).toBeTruthy();
-      expect(screen.queryByTestId("sandbox-card-other-rate")).toBeNull();
+      expect(text("cost")).toBe("Not billing");
     });
   });
 });
@@ -604,10 +586,7 @@ describe("team pod room", () => {
 
 describe("team destroy", () => {
   function openDestroy(): void {
-    fireEvent.keyDown(
-      screen.getByRole("button", { name: "More actions for Host name" }),
-      { key: "ArrowDown" },
-    );
+    openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
   }
 
@@ -716,6 +695,7 @@ describe("waking a team sandbox", () => {
 
   it("runs Suspend at once on a team sandbox", async () => {
     renderCard(sandboxOf("awake", false, {}), true);
+    openMenu();
     fireEvent.click(screen.getByTestId("sandbox-card-suspend"));
 
     await waitFor(() => {
@@ -729,7 +709,7 @@ describe("waking a team sandbox", () => {
   });
 });
 
-describe("a team pod's stale Retry and confirmations in the Overview header", () => {
+describe("a team pod's stale Try again and confirmations on its own page", () => {
   const POD = {
     id: "sbx-pod",
     kind: "automation",
@@ -751,10 +731,14 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
     const element = (current: HostScopeSandbox) => (
       <QueryClientProvider client={queryClient}>
         <SandboxHeaderActions
-          hostName="Host name"
           sandbox={{ ...current, teamOwned: true }}
           onDestroyed={null}
-          renderActions={null}
+          renderActions={sandboxHeaderMenu("Host name", undefined)}
+        />
+        <SandboxHeaderNotices
+          sandbox={{ ...current, teamOwned: true }}
+          teamName="Acme"
+          onDestroyed={null}
         />
         {beside}
       </QueryClientProvider>
@@ -769,15 +753,12 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
     });
   }
 
-  it("reopens the Destroy dialog on Retry of a failed pod Destroy, and sends nothing until the name is typed", async () => {
+  it("reopens the Destroy dialog on Try again of a failed pod Destroy, and sends nothing until the name is typed", async () => {
     mocks.binding?.auth.destroySandbox.mockResolvedValue(
       refusal(409, "sandbox_transition_conflict"),
     );
     renderHeader(sandboxOf("awake", false, POD), null);
-    fireEvent.keyDown(
-      screen.getByRole("button", { name: "More actions for Host name" }),
-      { key: "ArrowDown" },
-    );
+    openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
     await screen.findByTestId("confirm-destructive-dialog");
     typeName(NAME);
@@ -786,7 +767,7 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
       expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await screen.findByTestId("confirm-destructive-dialog");
     expect(screen.getByTestId("confirm-action").hasAttribute("disabled")).toBe(
       true,
@@ -800,29 +781,27 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
     });
   });
 
-  it("shows no failed Destroy and no Retry while the sandbox is resuming, where Destroy is not offered", async () => {
+  it("shows no failed Destroy and no Try again while the sandbox is resuming, where Destroy is not offered", async () => {
     mocks.binding?.auth.destroySandbox.mockResolvedValue(
       refusal(502, "provider_failed"),
     );
     const ordinary = { environmentId: ENV };
     const header = renderHeader(sandboxOf("awake", false, ordinary), null);
-    fireEvent.keyDown(
-      screen.getByRole("button", { name: "More actions for Host name" }),
-      { key: "ArrowDown" },
-    );
+    openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
     await screen.findByTestId("confirm-destructive-dialog");
     typeName(NAME);
     fireEvent.click(screen.getByTestId("confirm-action"));
-    await screen.findByRole("button", { name: "Retry" });
+    await screen.findByRole("button", { name: "Try again" });
 
     header.show(sandboxOf("resuming", false, ordinary));
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("asks a pod's first Stop press in the Stop dialog", async () => {
     renderHeader(sandboxOf("awake", false, POD), null);
+    openMenu();
     fireEvent.click(screen.getByTestId("sandbox-card-stop"));
     const dialog = await screen.findByTestId("sandbox-confirm-stop");
     expect(dialog.textContent).toContain(`Stop ${NAME}?`);
@@ -832,7 +811,7 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
     expect(mocks.binding?.auth.runSandboxVerb).not.toHaveBeenCalled();
   });
 
-  it("asks again in the Stop dialog on Retry of a pod's Stop that failed elsewhere, and sends no second Stop", async () => {
+  it("asks again in the Stop dialog on Try again of a pod's Stop that failed elsewhere, and sends no second Stop", async () => {
     mocks.binding?.auth.runSandboxVerb.mockResolvedValue(
       refusal(409, "sandbox_transition_conflict"),
     );
@@ -845,17 +824,14 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     await screen.findByTestId("sandbox-confirm-stop");
     expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
   });
 
   it("still sends an ordinary sandbox's Stop at once", async () => {
     renderHeader(sandboxOf("awake", false, { environmentId: ENV }), null);
-    fireEvent.keyDown(
-      screen.getByRole("button", { name: "More actions for Host name" }),
-      { key: "ArrowDown" },
-    );
+    openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
     await waitFor(() => {
       expect(mocks.binding?.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
@@ -881,10 +857,7 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
     sandbox: HostScopeSandbox,
   ): Promise<HTMLElement> {
     renderHeader(sandbox, null);
-    fireEvent.keyDown(
-      screen.getByRole("button", { name: "More actions for Host name" }),
-      { key: "ArrowDown" },
-    );
+    openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
     return screen.findByTestId("confirm-destructive-dialog");
   }

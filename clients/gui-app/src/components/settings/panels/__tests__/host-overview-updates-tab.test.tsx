@@ -692,7 +692,7 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     expect(screen.getByTestId("host-auto-update-host-a")).toBeTruthy();
   });
 
-  it("a transient refused install shows under the version list and, for a current host, as a failed-attempt card of its own, and every row unfreezes once it resolves", async () => {
+  it("a transient refused install shows once, in the strip above the tabs", async () => {
     let releaseInstall: () => void = () => {
       throw new Error("install gate was not initialized");
     };
@@ -767,22 +767,19 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     releaseInstall();
     await gate;
 
-    // The refusal reads once under the list, where Install was pressed …
+    // The refusal reads once, in the strip above the tabs. This host is
+    // current (1.7.0 is the latest), so the answer stays quiet and the strip
+    // has nothing of its own to try again.
     await waitFor(() => {
       expect(
-        screen.getByTestId("host-overview-version-install-refused").textContent,
+        screen.getByTestId("host-overview-update-failure").textContent,
       ).toContain("host-a's CLI can't downgrade to v1.6.0");
     });
-    // … and once above it, from the SAME failure. This host is current
-    // (1.7.0 is the latest), so the answer is quiet and there is no answer
-    // for the failure to sit under: it is drawn as a card of its own, the
-    // `failed-attempt` kind, and its title carries the reason.
-    const failedCard = screen.getByTestId("host-overview-answer-card");
-    expect(failedCard.getAttribute("data-answer")).toBe("failed-attempt");
+    expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
     expect(
-      within(failedCard).getByTestId("host-overview-update-attempt-failed")
-        .textContent,
-    ).toContain("host-a's CLI can't downgrade to v1.6.0");
+      screen.queryByTestId("host-overview-version-install-refused"),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 
     // The rows unfreeze; nothing switched tabs.
     await waitFor(() => {
@@ -799,7 +796,8 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     ).toBe("active");
   });
 
-  it("a refused install under an available answer shows as the footer inside that card, not as a card of its own", async () => {
+  it("a refused install under an available answer shows in the strip with Try again, on every tab", async () => {
+    let installCalls = 0;
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: false,
@@ -807,12 +805,14 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
       overrideHandlers: {
         "host.update.check": () =>
           Promise.resolve(okAnswer(["1.6.0", "1.5.0"], false)),
-        "host.update.install": () =>
-          Promise.resolve({
+        "host.update.install": () => {
+          installCalls += 1;
+          return Promise.resolve({
             outcome: "cli-failed" as const,
             reason: "host-a's CLI can't install v1.6.0",
             storeFloor: null,
-          }),
+          });
+        },
       },
     });
     // @1.3 install negotiated so the mock's `reason`/`storeFloor` fields
@@ -844,26 +844,32 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     expect(within(card).queryByTestId("host-overview-update-now")).toBeNull();
     fireEvent.click(updateActions[0]);
 
-    // The refusal lands as the red footer INSIDE the answer that is still
-    // showing: the card keeps its `available` kind, and there is only one.
-    await waitFor(() => {
-      expect(
-        within(card).getByTestId("host-overview-update-attempt-failed")
-          .textContent,
-      ).toContain("host-a's CLI can't install v1.6.0");
-    });
+    // The refusal lands in the strip; the answer keeps its `available` kind
+    // and says nothing of it.
+    const failure = await screen.findByTestId("host-overview-update-failure");
+    expect(failure.textContent).toContain("host-a's CLI can't install v1.6.0");
+    expect(
+      within(screen.getByTestId("host-overview-notices")).getByTestId(
+        "host-overview-update-failure",
+      ),
+    ).toBe(failure);
+    expect(card.textContent).not.toContain("can't install");
     expect(screen.getAllByTestId("host-overview-answer-card")).toHaveLength(1);
     expect(
       screen
         .getByTestId("host-overview-answer-card")
         .getAttribute("data-answer"),
     ).toBe("available");
+
+    await selectHostOverviewTab("ports");
+    expect(screen.getByTestId("host-overview-update-failure")).toBe(failure);
+    fireEvent.click(within(failure).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(installCalls).toBe(2));
   });
 
-  it("a failed check after a failed install keeps the card's line as the check's own sentence, with the install's failure only in the footer", async () => {
-    // Pins: the footer is the last ATTEMPT's failure (`installFailure ??
-    // check.transient`), so under "Update check failed" an earlier install's
-    // error must not become the line - it would read as what the check said.
+  it("a failed check after a failed install says its own reason in the card, and the install's failure stays in the strip", async () => {
+    // Two failures, two places: under "Update check failed" an earlier
+    // install's error would read as what the check said.
     let checkCalls = 0;
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -911,9 +917,8 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     fireEvent.click(await screen.findByTestId("host-overview-update-now"));
     await waitFor(() => {
       expect(
-        within(card).getByTestId("host-overview-update-attempt-failed")
-          .textContent,
-      ).toBe("host-a's Traycer CLI couldn't complete the request.");
+        screen.getByTestId("host-overview-update-failure").textContent,
+      ).toContain("host-a's Traycer CLI couldn't complete the request.");
     });
 
     // Now the check itself fails, with no catalog, and with a failure text
@@ -939,12 +944,13 @@ describe("<HostSettingsPanel /> Overview ▸ Updates tab", () => {
     const line = screen.getByTestId("host-overview-updates");
     expect(line.textContent).toBe("Couldn't check for updates on host-a.");
     expect(line.textContent).not.toContain("couldn't complete");
-    // The footer still carries the last attempt's failure - the install's -
-    // and is a child of the card, not the line.
     expect(
-      within(failedCard).getByTestId("host-overview-update-attempt-failed")
+      within(failedCard).getByTestId("host-overview-update-check-failed")
         .textContent,
-    ).toBe("host-a's Traycer CLI couldn't complete the request.");
+    ).toContain("answered in a format this app doesn't understand");
+    expect(
+      screen.getByTestId("host-overview-update-failure").textContent,
+    ).toContain("host-a's Traycer CLI couldn't complete the request.");
   });
 
   it("Check now, with no list to show, runs the exact check the answer card uses, refreshing both from one request", async () => {

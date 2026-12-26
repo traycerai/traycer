@@ -98,6 +98,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
@@ -331,8 +332,8 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
       onCheck: vi.fn(),
       onUpdateLatest: vi.fn(),
       remedy: null,
-      failureDescription: null,
       attemptFailureDescription: null,
+      checkFailureDescription: null,
       ...overrides,
     };
   }
@@ -444,10 +445,10 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
   }> = [
     { name: "available", answer: answerWith({}), inFlight: false },
     {
-      name: "available with a refused-install footer",
+      name: "available with a failed-check footer",
       answer: answerWith({
-        failureDescription: "host-a refused the update.",
-        attemptFailureDescription: "host-a refused the update.",
+        checkFailureDescription:
+          "host-a's Traycer CLI couldn't complete the request.",
       }),
       inFlight: false,
     },
@@ -506,7 +507,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
         answerKind: "check-failed",
         updatableVersion: null,
         description: "Couldn't check for updates on host-a.",
-        failureDescription:
+        checkFailureDescription:
           "host-a's Traycer CLI couldn't complete the request.",
       }),
       inFlight: false,
@@ -515,14 +516,6 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
       name: "degraded",
       answer: { ...answerWith({}), degrade: "cli-unavailable" },
       inFlight: false,
-    },
-    {
-      name: "failed-attempt",
-      answer: answerWith({
-        failureDescription: "host-a refused the update.",
-        attemptFailureDescription: "host-a refused the update.",
-      }),
-      inFlight: true,
     },
   ];
 
@@ -1514,64 +1507,8 @@ describe("a stranded answer's sentence points at the version list below it, with
   });
 });
 
-describe("a refused/failed attempt line shows while an update is in flight, even with the answer and Update now withdrawn", () => {
-  it("shows host-overview-update-attempt-failed as a card of its own while the answer is withheld in flight, with Update now absent", () => {
-    render(
-      <HostOverviewAnswerCard
-        version="1.5.0"
-        answer={{
-          summary: {
-            hostName: "host-a",
-            description: "v1.6.0 is available.",
-            answerKind: "available",
-            updatableVersion: "1.6.0",
-            checking: false,
-            busy: false,
-            writable: true,
-            installing: false,
-            onCheck: vi.fn(),
-            onUpdateLatest: vi.fn(),
-            remedy: null,
-            failureDescription:
-              "host-a refused the last Force update… request.",
-            attemptFailureDescription:
-              "host-a refused the last Force update… request.",
-          },
-          degrade: null,
-          desktopBridge: null,
-          onInstallationHelp: vi.fn(),
-          foregroundUpdateLine: null,
-        }}
-        inFlight
-      />,
-    );
-    // The answer ("v1.6.0 is available.") is withheld; only the failure draws.
-    expect(
-      screen
-        .getByTestId("host-overview-answer-card")
-        .getAttribute("data-answer"),
-    ).toBe("failed-attempt");
-    const failure = screen.getByTestId("host-overview-update-attempt-failed");
-    expect(failure.textContent).toBe(
-      "host-a refused the last Force update… request.",
-    );
-    expect(screen.queryByTestId("host-overview-updates")).toBeNull();
-    expect(screen.queryByTestId("host-overview-update-now")).toBeNull();
-  });
-
-  function failureAnswer(
-    summary: HostOverviewUpdatesSummary,
-  ): HostOverviewVersionAnswer {
-    return {
-      summary,
-      degrade: null,
-      desktopBridge: null,
-      onInstallationHelp: vi.fn(),
-      foregroundUpdateLine: null,
-    };
-  }
-
-  const FAILURE_BASE: HostOverviewUpdatesSummary = {
+describe("a failed check is the answer card's footer; a failed attempt is the strip's", () => {
+  const SUMMARY: HostOverviewUpdatesSummary = {
     hostName: "host-a",
     description: "v1.6.0 is available.",
     answerKind: "available",
@@ -1583,130 +1520,95 @@ describe("a refused/failed attempt line shows while an update is in flight, even
     onCheck: vi.fn(),
     onUpdateLatest: vi.fn(),
     remedy: null,
-    failureDescription: "host-a refused the last update.",
-    attemptFailureDescription: "host-a refused the last update.",
+    attemptFailureDescription: null,
+    checkFailureDescription: null,
   };
 
-  it("keeps the failure as a footer inside the card, under a shown answer and under a failed check alike", () => {
-    const shown = render(
-      <HostOverviewAnswerCard
-        version="1.5.0"
-        answer={failureAnswer(FAILURE_BASE)}
-        inFlight={false}
-      />,
-    );
-    expect(
-      screen.getByTestId("host-overview-update-attempt-failed").textContent,
-    ).toBe("host-a refused the last update.");
-    expect(screen.getByText("v1.6.0 is available.")).not.toBeNull();
-    shown.unmount();
-
+  function renderAnswer(
+    overrides: Partial<HostOverviewUpdatesSummary>,
+    inFlight: boolean,
+  ): void {
     render(
       <HostOverviewAnswerCard
         version="1.5.0"
-        answer={failureAnswer({
-          ...FAILURE_BASE,
-          answerKind: "check-failed",
-          description: "Couldn't check for updates on host-a.",
-          updatableVersion: null,
-          failureDescription:
-            "host-a's Traycer CLI couldn't complete the request.",
-          attemptFailureDescription: null,
-        })}
-        inFlight={false}
+        answer={{
+          summary: { ...SUMMARY, ...overrides },
+          degrade: null,
+          desktopBridge: null,
+          onInstallationHelp: vi.fn(),
+          foregroundUpdateLine: null,
+        }}
+        inFlight={inFlight}
       />,
     );
-    // Uniform: the line is the answer's own sentence, and the failure is the
-    // footer inside the card - check-failed is no special case.
+  }
+
+  const CHECK_FAILED = {
+    answerKind: "check-failed",
+    description: "Couldn't check for updates on host-a.",
+    updatableVersion: null,
+    checkFailureDescription:
+      "host-a's Traycer CLI couldn't complete the request.",
+  } as const;
+
+  it("puts the check's failure under its own sentence, and never an earlier attempt's", () => {
+    renderAnswer(
+      {
+        ...CHECK_FAILED,
+        attemptFailureDescription: "host-a's CLI can't install v1.6.0.",
+      },
+      false,
+    );
     const card = screen.getByTestId("host-overview-answer-card");
     expect(card.getAttribute("data-answer")).toBe("check-failed");
     expect(screen.getByTestId("host-overview-updates").textContent).toBe(
       "Couldn't check for updates on host-a.",
     );
     expect(
-      within(card).getByTestId("host-overview-update-attempt-failed")
-        .textContent,
+      within(card).getByTestId("host-overview-update-check-failed").textContent,
     ).toBe("host-a's Traycer CLI couldn't complete the request.");
+    expect(card.textContent).not.toContain("can't install v1.6.0");
   });
 
-  it("a failed check does not promote an earlier attempt's failure to its answer: the line is the check's own sentence and the install failure stays in the footer", () => {
-    // Pins: `failureDescription` is `attemptFailureDescription ?? checkFailureDescription`,
-    // so under "Update check failed"
-    // it must never become the line - an earlier install's error would read
-    // as what the check reported.
-    const installFailure = "host-a's CLI can't install v1.6.0.";
-    render(
-      <HostOverviewAnswerCard
-        version="1.5.0"
-        answer={failureAnswer({
-          ...FAILURE_BASE,
-          hostName: "build-box",
-          answerKind: "check-failed",
-          description: "Couldn't check for updates on build-box.",
-          updatableVersion: null,
-          failureDescription: installFailure,
-          attemptFailureDescription: installFailure,
-        })}
-        inFlight={false}
-      />,
-    );
-    const card = screen.getByTestId("host-overview-answer-card");
-    const line = screen.getByTestId("host-overview-updates");
-    expect(line.textContent).toBe("Couldn't check for updates on build-box.");
-    expect(line.textContent).not.toContain(installFailure);
-    expect(
-      within(card).getByTestId("host-overview-update-attempt-failed")
-        .textContent,
-    ).toBe(installFailure);
-  });
-
-  it("withholds a check-failed answer and its failureDescription in flight when attemptFailureDescription is null", () => {
-    render(
-      <HostOverviewAnswerCard
-        version="1.5.0"
-        answer={failureAnswer({
-          ...FAILURE_BASE,
-          answerKind: "check-failed",
-          description: "Couldn't check for updates on host-a.",
-          updatableVersion: null,
-          failureDescription:
-            "host-a's Traycer CLI couldn't complete the request.",
-          attemptFailureDescription: null,
-        })}
-        inFlight
-      />,
+  it("draws neither while an update is in flight", () => {
+    renderAnswer(
+      { ...CHECK_FAILED, attemptFailureDescription: "host-a refused." },
+      true,
     );
     expect(screen.queryByTestId("host-overview-answer-card")).toBeNull();
-    expect(
-      screen.queryByTestId("host-overview-update-attempt-failed"),
-    ).toBeNull();
-    expect(screen.queryByTestId("host-overview-updates")).toBeNull();
   });
 
-  it("renders data-answer='failed-attempt' from attemptFailureDescription in flight even when failureDescription differs", () => {
+  function renderFailure(onRetry: (() => void) | null): void {
     render(
-      <HostOverviewAnswerCard
-        version="1.5.0"
-        answer={failureAnswer({
-          ...FAILURE_BASE,
-          answerKind: "check-failed",
-          description: "Couldn't check for updates on host-a.",
-          updatableVersion: null,
-          failureDescription:
-            "host-a's Traycer CLI couldn't complete the request.",
-          attemptFailureDescription:
-            "host-a refused the last Force update… request.",
-        })}
-        inFlight
+      <HostOverviewNotices
+        offlineNotice={null}
+        offlineRetry={null}
+        offlineRetryPending={false}
+        computerNeeded={false}
+        operation={null}
+        updateFailure={{ message: "host-a refused the update.", onRetry }}
+        drainGate={null}
       />,
     );
-    const card = screen.getByTestId("host-overview-answer-card");
-    expect(card.getAttribute("data-answer")).toBe("failed-attempt");
+  }
+
+  it("shows a failed attempt in the strip, with Try again", () => {
+    const onRetry = vi.fn();
+    renderFailure(onRetry);
+    const failure = screen.getByTestId("host-overview-update-failure");
+    expect(failure.textContent).toContain("host-a refused the update.");
+    expect(failure.getAttribute("role")).toBe("alert");
+    fireEvent.click(within(failure).getByRole("button", { name: "Try again" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
+  it("offers no Try again that could change nothing", () => {
+    renderFailure(null);
     expect(
-      within(card).getByTestId("host-overview-update-attempt-failed")
-        .textContent,
-    ).toBe("host-a refused the last Force update… request.");
-    expect(screen.queryByTestId("host-overview-updates")).toBeNull();
+      within(screen.getByTestId("host-overview-update-failure")).queryByRole(
+        "button",
+      ),
+    ).toBeNull();
   });
 });
 

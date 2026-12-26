@@ -429,13 +429,12 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
         }),
       ).toHaveProperty("disabled", false);
     });
-    // The failure line is the task sentence, uses destructive foreground text contrast,
-    // and leaves the other version's row unaffected.
+    // The failure is the task sentence, once, in the strip, and leaves the
+    // other version's row unaffected.
     const refusedAlert = await screen.findByTestId(
-      "host-overview-version-install-refused",
+      "host-overview-update-failure",
     );
-    expect(refusedAlert.className).toContain("text-destructive");
-    expect(refusedAlert.className).not.toContain("text-destructive-foreground");
+    expect(refusedAlert.getAttribute("role")).toBe("alert");
     expect(refusedAlert.textContent).toMatch(
       /^Can't install 1\.4\.2: it reads an older task store format than this device has/,
     );

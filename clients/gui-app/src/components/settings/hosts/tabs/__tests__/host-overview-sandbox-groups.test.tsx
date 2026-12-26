@@ -25,11 +25,6 @@ import { teamConfigSource } from "@/components/settings/panels/__tests__/team-co
 import { hostScopeFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
   createFakeSandboxBinding,
   refusal,
   type FakeSandboxBinding,
@@ -145,7 +140,10 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => false,
   useHostMethodSupport: () => false,
 }));
-// These two need the host runtime; neither is about the sandbox's own groups.
+// These three need the host runtime; none is about the sandbox's own groups.
+vi.mock("@/components/settings/panels/diagnostics-settings-panel", () => ({
+  HostDiagnosticsTab: () => <div data-testid="host-logs" />,
+}));
 vi.mock("@/hooks/sandboxes/use-sandbox-session-report", () => ({
   useSandboxSessionReport: () => ({
     report: { kind: "unknown" },
@@ -157,11 +155,16 @@ vi.mock(
   () => ({ useLocalUpgradeCardShown: () => false }),
 );
 
+import { HostOverviewDiagnosticsTab } from "@/components/settings/hosts/tabs/host-overview-diagnostics-tab";
 import { HostOverviewMainTab } from "@/components/settings/hosts/tabs/host-overview-main-tab";
+import { HostRunningTab } from "@/components/settings/hosts/tabs/host-running-tab";
 import { SandboxHeaderActions } from "@/components/hosts/sandbox-card";
+import { hostRunningState } from "@/components/settings/hosts/tabs/host-running-state";
+import { sandboxHeaderMenu } from "@/components/hosts/__tests__/sandbox-header-menu";
 
 const VIEWER = "user-viewer";
 const DAY = 1_791_000_000_000;
+const CHANGE = "Change how long it stays on";
 
 beforeEach(() => {
   const fake = createFakeSandboxBinding();
@@ -242,6 +245,7 @@ function renderWithProviders(ui: ReactNode): (next: ReactNode) => void {
 function overview(
   sandbox: HostScopeSandbox | null,
   sessions: HostStatusSessions | null,
+  onOpenRunning: () => void,
 ): ReactNode {
   return (
     <HostOverviewMainTab
@@ -249,7 +253,6 @@ function overview(
       scope={hostScopeFixture({})}
       hostId="host-sbx-1"
       hostName="build-box"
-      hostHealthState="online"
       usable={false}
       connecting={false}
       shownFromRow
@@ -261,9 +264,16 @@ function overview(
       isLocalSettingsHost={false}
       retryInventory={null}
       sandbox={sandbox}
-      sessions={sessions}
-      inventoryBinding={null}
-      about={null}
+      running={hostRunningState({
+        usable: sessions !== null,
+        connecting: false,
+        sandbox,
+        status: sessions === null ? undefined : { sessions },
+        statusFailed: false,
+      })}
+      onOpenRunning={onOpenRunning}
+      overrides={null}
+      createdAt={null}
       installInfoDegrade={null}
       record={null}
       recordLoading={false}
@@ -273,15 +283,32 @@ function overview(
   );
 }
 
+function diagnostics(sandbox: HostScopeSandbox): ReactNode {
+  return (
+    <HostOverviewDiagnosticsTab
+      scope={hostScopeFixture({})}
+      hostName="build-box"
+      hostHealthState="online"
+      environmentName="Personal"
+      sandbox={sandbox}
+      binding={null}
+    />
+  );
+}
+
 function renderOverview(overrides: Partial<SandboxSummary>): void {
-  renderWithProviders(overview(sandboxOf(overrides), null));
+  renderWithProviders(overview(sandboxOf(overrides), null, vi.fn()));
+}
+
+function renderDiagnostics(overrides: Partial<SandboxSummary>): void {
+  renderWithProviders(diagnostics(sandboxOf(overrides)));
 }
 
 function fact(name: string): string | null {
   return screen.queryByTestId(`sandbox-card-${name}`)?.textContent ?? null;
 }
 
-describe("sandbox facts on the Overview", () => {
+describe("sandbox facts", () => {
   it.each([
     { title: "Sandbox setup", shown: "Sandbox setup" },
     { title: "", shown: "Untitled task" },
@@ -292,7 +319,7 @@ describe("sandbox facts on the Overview", () => {
         createdByTaskId: "epic-7",
         createdByTaskTitle: title,
       });
-      expect(fact("created-for")).toBe(shown);
+      expect(fact("created-for")).toBe(`, for ${shown}`);
       fireEvent.click(screen.getByRole("button", { name: "Open task" }));
       expect(mocks.navigateToTabIntent).toHaveBeenCalledWith(
         mocks.navigate,
@@ -303,7 +330,7 @@ describe("sandbox facts on the Overview", () => {
   );
 
   it.each(["epic-7", null])(
-    "draws no Created for row without a title (task %s)",
+    "names no task without a title (task %s)",
     (createdByTaskId) => {
       renderOverview({ createdByTaskId, createdByTaskTitle: null });
       expect(fact("created-for")).toBeNull();
@@ -312,29 +339,24 @@ describe("sandbox facts on the Overview", () => {
   );
 
   it.each([
-    { row: {}, startedBy: "You", keptBy: null },
-    { row: { burst: true }, startedBy: "An agent", keptBy: null },
-    {
-      row: {
-        burst: false,
-        keptBy: { userId: VIEWER, displayName: "Vera Viewer" },
-      },
-      startedBy: "You",
-      keptBy: "You",
-    },
-    {
-      row: { kind: "automation" },
-      startedBy: "The first shell",
-      keptBy: null,
-    },
-  ] as const)(
-    "says $startedBy started it, kept by $keptBy",
-    ({ row, startedBy, keptBy }) => {
-      renderOverview(row);
-      expect(fact("started-by")).toBe(startedBy);
-      expect(fact("kept-by")).toBe(keptBy);
-    },
-  );
+    [{}, "you"],
+    [{ burst: true }, "an agent"],
+    [{ kind: "automation" }, "the first shell"],
+  ] as const)("says who added it (%o)", (row, startedBy) => {
+    renderOverview(row);
+    expect(fact("started-by")).toBe(` by ${startedBy}`);
+  });
+
+  it("says in Diagnostics who kept an agent's sandbox", () => {
+    renderDiagnostics({
+      burst: false,
+      keptBy: { userId: VIEWER, displayName: "Vera Viewer" },
+    });
+    expect(fact("kept-by")).toBe("You");
+    cleanup();
+    renderDiagnostics({ burst: true });
+    expect(fact("kept-by")).toBeNull();
+  });
 
   it("names no starter for an unattributed row until every team answered", () => {
     mocks.configurationsComplete = false;
@@ -342,38 +364,31 @@ describe("sandbox facts on the Overview", () => {
     expect(fact("started-by")).toBeNull();
   });
 
-  it.each(["when idle", "when asleep"])(
-    "changes the idle settings from the Change beside %s",
-    async (when) => {
-      renderOverview({ state: "suspended" });
-      fireEvent.click(screen.getByRole("button", { name: `Change ${when}` }));
-      expect(await screen.findByTestId("sandbox-idle-settings")).toBeDefined();
-    },
-  );
+  it("changes how long it stays on from the one Change beside it", async () => {
+    renderOverview({ state: "suspended" });
+    fireEvent.click(screen.getByRole("button", { name: CHANGE }));
+    expect(await screen.findByTestId("sandbox-idle-settings")).toBeDefined();
+  });
 
   it("closes the Idle settings dialog for good once credits run out", async () => {
-    const show = renderWithProviders(overview(sandboxOf({}), null));
-    fireEvent.click(screen.getByRole("button", { name: "Change when idle" }));
+    const show = renderWithProviders(overview(sandboxOf({}), null, vi.fn()));
+    fireEvent.click(screen.getByRole("button", { name: CHANGE }));
     expect(await screen.findByTestId("sandbox-idle-settings")).toBeDefined();
-    show(overview(sandboxOf({ frozen: true }), null));
+    show(overview(sandboxOf({ frozen: true }), null, vi.fn()));
     expect(screen.queryByTestId("sandbox-idle-settings")).toBeNull();
-    show(overview(sandboxOf({}), null));
+    show(overview(sandboxOf({}), null, vi.fn()));
     expect(screen.queryByTestId("sandbox-idle-settings")).toBeNull();
   });
 
   it("lets a team viewer change when an idle sandbox sleeps and how long it is kept", () => {
     renderWithProviders(
       <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
-        {overview(sandboxOwnedBy("team", {}), null)}
+        {overview(sandboxOwnedBy("team", {}), null, vi.fn())}
       </ConfigurationSourceContext.Provider>,
     );
-    for (const when of ["when idle", "when asleep"]) {
-      expect(
-        screen
-          .getByRole("button", { name: `Change ${when}` })
-          .hasAttribute("disabled"),
-      ).toBe(false);
-    }
+    expect(
+      screen.getByRole("button", { name: CHANGE }).hasAttribute("disabled"),
+    ).toBe(false);
   });
 
   it("offers no Change on a frozen sandbox", () => {
@@ -393,7 +408,7 @@ describe("sandbox facts on the Overview", () => {
     "counts an awake sandbox's applied settings (configured $guestConfigured, code $failureCode)",
     ({ guestConfigured, failureCode, reference }) => {
       mocks.settingsItems = [{ kind: "secrets", status: "applied" }];
-      renderOverview({ guestConfigured, failureCode });
+      renderDiagnostics({ guestConfigured, failureCode });
       const line = fact("settings");
       expect(line).toMatch(
         guestConfigured === false ? /^1 of 2 applied/ : /^1 of 1 applied/,
@@ -426,18 +441,18 @@ describe("sandbox facts on the Overview", () => {
     "counts the steps still arriving (settings of $arriving)",
     ({ items, line }) => {
       mocks.settingsItems = items;
-      renderOverview({});
+      renderDiagnostics({});
       expect(fact("settings")).toBe(line);
     },
   );
 
   it("draws no Settings row for an awake sandbox that reports no steps", () => {
-    renderOverview({});
+    renderDiagnostics({});
     expect(fact("settings")).toBeNull();
   });
 
   it("never reads a suspended sandbox's own host, and says its failed setup", () => {
-    renderOverview({ state: "suspended", guestConfigured: false });
+    renderDiagnostics({ state: "suspended", guestConfigured: false });
     expect(fact("settings")).toBe("Didn't apply");
     expect(mocks.settingsStatus).toHaveBeenCalled();
     expect(
@@ -448,17 +463,17 @@ describe("sandbox facts on the Overview", () => {
   it("hides stale settings status while a refresh of the cached list has failed or the host went offline, then restores it while keeping Activity", () => {
     mocks.settingsItems = [{ kind: "secrets", status: "applied" }];
     const box = sandboxOf({ state: "awake", guestConfigured: false });
-    const show = renderWithProviders(overview(box, null));
+    const show = renderWithProviders(diagnostics(box));
     expect(fact("settings")).toContain("Support reference: SBX-0520");
     expect(activityLines().join()).toContain("Created");
 
     mocks.listError = true;
-    show(overview(box, null));
+    show(diagnostics(box));
     expect(fact("settings")).toBeNull();
     expect(activityLines().join()).toContain("Created");
 
     mocks.listError = false;
-    show(overview(box, null));
+    show(diagnostics(box));
     expect(fact("settings")).toContain("Support reference: SBX-0520");
 
     act(() => {
@@ -480,7 +495,7 @@ describe("sandbox facts on the Overview", () => {
   ])(
     "shows and copies the support reference $text",
     ({ failureCode, text }) => {
-      renderOverview({ failureCode });
+      renderDiagnostics({ failureCode });
       expect(fact("support-reference")).toBe(text);
       fireEvent.click(screen.getByRole("button", { name: "Copy" }));
       expect(mocks.writeText).toHaveBeenCalledWith(text);
@@ -527,11 +542,11 @@ function activityLines(): string[] {
     .map((item) => item.textContent);
 }
 
-describe("sandbox Activity on the Overview", () => {
+describe("sandbox Activity in Diagnostics", () => {
   it("lists a failed operation first, then four events newest first, and the rest on request", async () => {
     mocks.operation = failedResume();
     mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger(6) });
-    renderOverview({});
+    renderDiagnostics({});
     await screen.findByRole("button", { name: "Show 2 earlier" });
 
     const [failure, ...events] = activityLines();
@@ -542,15 +557,18 @@ describe("sandbox Activity on the Overview", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Show 2 earlier" }));
     expect(activityLines()).toHaveLength(7);
+
+    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(activityLines()).toHaveLength(5);
     expect(
-      screen.queryByRole("button", { name: /^Show (2 earlier|less)$/ }),
-    ).toBeNull();
+      screen.getByRole("button", { name: "Show 2 earlier" }),
+    ).toBeDefined();
   });
 
   it("moves a keyboard's focus to the first earlier event it shows", async () => {
     mocks.operation = failedResume();
     mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger(6) });
-    renderOverview({});
+    renderDiagnostics({});
     (await screen.findByRole("button", { name: "Show 2 earlier" })).focus();
     await userEvent.setup().keyboard("{Enter}");
     const group = screen.getByTestId("host-overview-sandbox-activity");
@@ -561,7 +579,7 @@ describe("sandbox Activity on the Overview", () => {
   });
 
   it("is absent with no history and no failed operation", () => {
-    renderOverview({ state: "creating" });
+    renderDiagnostics({ state: "creating" });
     expect(screen.queryByTestId("host-overview-sandbox-activity")).toBeNull();
   });
   it("reads the ledger's History over the list's cost row, which has none", async () => {
@@ -569,7 +587,7 @@ describe("sandbox Activity on the Overview", () => {
       sandboxes: [sandboxCostFixture({ state: "awake", frozen: false })],
     };
     mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger(2) });
-    renderOverview({});
+    renderDiagnostics({});
 
     await waitFor(() =>
       expect(activityLines().join()).toContain("awake from then"),
@@ -595,7 +613,7 @@ describe("sandbox Activity on the Overview", () => {
       failure: Refusal,
     ): string {
       mocks.operation = refusedResume(failure);
-      renderOverview({ state: "suspended", ...owner });
+      renderDiagnostics({ state: "suspended", ...owner });
       return screen.getByTestId("sandbox-activity-operation-failure")
         .textContent;
     }
@@ -683,107 +701,145 @@ const SESSIONS: HostStatusSessions = {
   ],
 };
 
-describe("Running on the Overview", () => {
+function runningTab(sessions: HostStatusSessions | null): ReactNode {
+  return (
+    <HostRunningTab
+      hostId="host-sbx-1"
+      hostName="build-box"
+      state={hostRunningState({
+        usable: sessions !== null,
+        connecting: false,
+        sandbox: null,
+        status: sessions === null ? undefined : { sessions },
+        statusFailed: false,
+      })}
+    />
+  );
+}
+
+function runningGroups(): Record<string, readonly (string | null)[]> {
+  return Object.fromEntries(
+    screen.queryAllByRole("region").map((group) => [
+      within(group).getByRole("heading").textContent,
+      within(group)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ]),
+  );
+}
+
+describe("Running", () => {
   it.each([
     ["a sandbox", () => sandboxOf({})],
     ["a computer", () => null],
-  ])("counts %s's named sessions and lists three, then all", (_host, make) => {
-    renderWithProviders(overview(make(), SESSIONS));
-    const group = screen.getByTestId("host-overview-running");
-    expect(within(group).getByText("5")).toBeDefined();
-    expect(within(group).getAllByRole("listitem")).toHaveLength(3);
-    fireEvent.click(within(group).getByRole("button", { name: "Show all 5" }));
-    expect(within(group).getAllByRole("listitem")).toHaveLength(5);
-    expect(
-      within(group).queryByRole("button", { name: /^Show (all 5|less)$/ }),
-    ).toBeNull();
+  ])("is one row on %s's Overview, which opens the tab", (_host, make) => {
+    const open = vi.fn();
+    renderWithProviders(overview(make(), SESSIONS, open));
+    const row = screen.getByTestId("host-overview-running");
+    expect(row.textContent).toBe("Running4 waiting · 2 terminals");
+    fireEvent.click(row);
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
-  it("moves a keyboard's focus to the first session it adds", async () => {
-    renderWithProviders(overview(null, SESSIONS));
-    const group = screen.getByTestId("host-overview-running");
-    within(group).getByRole("button", { name: "Show all 5" }).focus();
-    await userEvent.setup().keyboard("{Enter}");
-    expect(document.activeElement).toBe(
-      within(group).getAllByRole("listitem")[3],
-    );
-  });
-
-  it("lists a working agent first, each agent with its state's dot", () => {
+  it("lists every session, the unnamed too, by whether it works now", () => {
     renderWithProviders(
-      overview(null, {
+      runningTab({
+        ...SESSIONS,
         agents: [
-          agentSessionFixture({ sessionId: "c1", name: "Planner" }),
-          agentSessionFixture({ sessionId: "c2", name: "Builder" }),
-          agentSessionFixture({ sessionId: "c3", name: "Reviewer" }),
+          ...SESSIONS.agents,
           agentSessionFixture({
-            sessionId: "c4",
+            sessionId: "c5",
             name: "Tester",
             working: true,
           }),
         ],
-        terminals: [],
       }),
     );
-    const group = screen.getByTestId("host-overview-running");
-    expect(
-      within(group)
-        .getAllByRole("listitem")
-        .map((item) => [
-          item.textContent,
-          within(item).getByRole("status").getAttribute("aria-label"),
-        ]),
-    ).toEqual([
-      ["Tester", "Working"],
-      ["Planner", "Waiting"],
-      ["Builder", "Waiting"],
-    ]);
+    expect(runningGroups()).toEqual({
+      Working1: ["Tester"],
+      Waiting4: ["Planner", "Builder", "Reviewer", "Agent"],
+      Terminals2: ["build", "tests"],
+    });
+    expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
-  it.each([
-    null,
-    { agents: [agentSessionFixture({ name: null })], terminals: [] },
-  ])("is absent with no named session (%o)", (sessions) => {
-    renderWithProviders(overview(null, sessions));
-    expect(screen.queryByTestId("host-overview-running")).toBeNull();
+  it("finds one among many by name, and says so when none matches", () => {
+    const agents = Array.from({ length: 9 }, (_, place) =>
+      agentSessionFixture({ sessionId: `c${place}`, name: `Agent ${place}` }),
+    );
+    renderWithProviders(runningTab({ agents, terminals: [] }));
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "agent 7" } });
+    expect(runningGroups()).toEqual({ Waiting1: ["Agent 7"] });
+    fireEvent.change(search, { target: { value: "nobody" } });
+    expect(runningGroups()).toEqual({});
+    expect(screen.getByRole("status").textContent).toBe("No matches");
+  });
+
+  it("says so when nothing is open, and when the host is offline", () => {
+    renderWithProviders(runningTab({ agents: [], terminals: [] }));
+    expect(screen.getByTestId("host-running-empty").textContent).toContain(
+      "Nothing is running on build-box",
+    );
+    cleanup();
+    renderWithProviders(runningTab(null));
+    expect(screen.getByTestId("host-running-empty").textContent).toBe(
+      "Nothing shows while build-box is offline",
+    );
   });
 });
 
-describe("order of the Overview", () => {
-  it.each([
-    [
-      "a sandbox",
-      () => sandboxOf({}),
-      [
-        "host-overview-sandbox-facts",
-        "host-overview-running",
-        "host-overview-sandbox-activity",
-        "host-overview-core-card",
-        "host-settings-link-providers",
-        "sandbox-card-cost",
-        "host-overview-installation-section",
-      ],
-    ],
-    [
-      "a computer",
-      () => null,
-      [
-        "host-overview-running",
-        "host-overview-core-card",
-        "host-settings-link-providers",
-        "host-overview-installation-section",
-      ],
-    ],
-  ])("puts what is on %s before its settings", async (_host, make, groups) => {
-    mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger(2) });
-    renderWithProviders(overview(make(), SESSIONS));
-    await waitFor(() =>
-      expect(
-        screen
-          .getAllByTestId((id) => groups.includes(id))
-          .map((group) => group.dataset.testid),
-      ).toEqual(groups),
+describe("Cost", () => {
+  it("folds the ledger open under its row, and closed again", () => {
+    renderOverview({});
+    const cost = within(screen.getByTestId("host-overview-cost"));
+    expect(screen.queryByTestId("sandbox-card-cost")).toBeNull();
+    fireEvent.click(cost.getByRole("button", { expanded: false }));
+    expect(screen.getByTestId("sandbox-card-cost")).toBeDefined();
+    fireEvent.click(cost.getByRole("button", { expanded: true }));
+    expect(screen.queryByTestId("sandbox-card-cost")).toBeNull();
+  });
+});
+
+describe("order of a page", () => {
+  function shown(ids: readonly string[]): (string | undefined)[] {
+    return screen
+      .getAllByTestId((id) => ids.includes(id))
+      .map((group) => group.dataset.testid);
+  }
+
+  it("has a sandbox's rows where a computer has its own, plus Cost", () => {
+    const rows = [
+      "host-overview-running",
+      "host-settings-source",
+      "host-overview-stays-on",
+      "host-overview-cost",
+      "host-settings-link-providers",
+      "host-settings-link-variables",
+      "host-settings-link-worktrees",
+      "host-overview-details",
+    ];
+    renderWithProviders(overview(sandboxOf({}), SESSIONS, vi.fn()));
+    expect(shown(rows)).toEqual(rows);
+    cleanup();
+    // The computer in this fixture is another one, which doesn't say how long
+    // it stays on.
+    renderWithProviders(overview(null, SESSIONS, vi.fn()));
+    expect(shown(rows)).toEqual(
+      rows.filter((row) => !/stays-on|cost/.test(row)),
     );
+  });
+
+  it("puts a sandbox's secrets, facts and activity before the logs", async () => {
+    const groups = [
+      "sandbox-card-secrets",
+      "host-overview-sandbox-facts",
+      "host-overview-sandbox-activity",
+      "host-logs",
+    ];
+    mocks.getSandboxCost.mockResolvedValue({ kind: "ok", cost: ledger(2) });
+    renderDiagnostics({ phase: "ready" });
+    await waitFor(() => expect(shown(groups)).toEqual(groups));
   });
 });
 
@@ -794,20 +850,9 @@ function headerMenu(overrides: Partial<SandboxSummary>): ReactNode {
 function headerMenuOf(sandbox: HostScopeSandbox): ReactNode {
   return (
     <SandboxHeaderActions
-      hostName="build-box"
       sandbox={sandbox}
       onDestroyed={null}
-      renderActions={(primary, menuItems) => (
-        <>
-          {primary}
-          <DropdownMenu modal={false} open>
-            <DropdownMenuTrigger asChild>
-              <button type="button">More</button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent>{menuItems}</DropdownMenuContent>
-          </DropdownMenu>
-        </>
-      )}
+      renderActions={sandboxHeaderMenu("build-box", true)}
     />
   );
 }
@@ -872,7 +917,6 @@ describe("sandbox header menu", () => {
     const operationId = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
     renderWithProviders(
       <SandboxHeaderActions
-        hostName="build-box"
         sandbox={sandboxOf({
           state: "starting",
           capacityWaitSupported: true,
@@ -880,7 +924,7 @@ describe("sandbox header menu", () => {
           capacityWait: { operationId, since: DAY },
         })}
         onDestroyed={null}
-        renderActions={null}
+        renderActions={sandboxHeaderMenu("build-box", undefined)}
       />,
     );
     fireEvent.keyDown(
@@ -898,10 +942,9 @@ describe("sandbox header menu", () => {
   it("offers a personal Automations host Copy diagnostics with no menu of its own", () => {
     renderWithProviders(
       <SandboxHeaderActions
-        hostName="build-box"
         sandbox={sandboxOf({ kind: "automation" })}
         onDestroyed={null}
-        renderActions={null}
+        renderActions={sandboxHeaderMenu("build-box", undefined)}
       />,
     );
     fireEvent.keyDown(
@@ -925,13 +968,11 @@ describe("who may change a sandbox", () => {
     const sandbox = sandboxOwnedBy("team", { burst: true });
     renderWithProviders(
       <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
-        {overview(sandbox, null)}
+        {overview(sandbox, null, vi.fn())}
         {headerMenuOf(sandbox)}
       </ConfigurationSourceContext.Provider>,
     );
-    expect(off(screen.getByRole("button", { name: "Change when idle" }))).toBe(
-      false,
-    );
+    expect(off(screen.getByRole("button", { name: CHANGE }))).toBe(false);
     for (const item of ["keep", "suspend", "destroy"]) {
       expect(off(screen.getByTestId(`sandbox-card-${item}`))).toBe(false);
     }

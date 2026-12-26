@@ -1,0 +1,70 @@
+import {
+  sandboxOperationalLine,
+  sandboxRestingTitle,
+} from "@/components/hosts/sandbox-card-model";
+import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
+import { hostRunningSummary } from "@/lib/host/host-running-sessions";
+import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
+
+/** What the page knows of what is open on the host. */
+export type HostRunningState =
+  | { readonly kind: "reported"; readonly sessions: HostStatusSessions }
+  /** A sandbox that is not awake: nothing can be open on it. */
+  | {
+      readonly kind: "resting";
+      readonly title: string;
+      readonly line: string | null;
+    }
+  | { readonly kind: "offline" }
+  | { readonly kind: "connecting" }
+  | { readonly kind: "unreadable" }
+  /** A host too old to say. */
+  | { readonly kind: "unsupported" };
+
+export function hostRunningState(input: {
+  readonly usable: boolean;
+  readonly connecting: boolean;
+  readonly sandbox: HostScopeSandbox | null;
+  /** The status read: `undefined` until it answers. */
+  readonly status:
+    | { readonly sessions?: HostStatusSessions | null | undefined }
+    | undefined;
+  readonly statusFailed: boolean;
+}): HostRunningState {
+  if (!input.usable) {
+    const { sandbox } = input;
+    const title = sandboxRestingTitle(sandbox?.state ?? null);
+    if (sandbox !== null && title !== null) {
+      return {
+        kind: "resting",
+        title,
+        line: sandboxOperationalLine(sandbox.state, sandbox.frozen),
+      };
+    }
+    return { kind: input.connecting ? "connecting" : "offline" };
+  }
+  if (input.statusFailed) return { kind: "unreadable" };
+  if (input.status === undefined) return { kind: "connecting" };
+  const sessions = input.status.sessions ?? null;
+  return sessions === null
+    ? { kind: "unsupported" }
+    : { kind: "reported", sessions };
+}
+
+/** Overview's words for it. An unknown is never "None". */
+export function hostRunningLine(state: HostRunningState): string | null {
+  switch (state.kind) {
+    case "reported":
+      return hostRunningSummary(state.sessions);
+    case "resting":
+      return "None";
+    case "offline":
+      return "Not known while offline";
+    case "unreadable":
+      return "Couldn't be read";
+    case "unsupported":
+      return "Not reported";
+    case "connecting":
+      return null;
+  }
+}

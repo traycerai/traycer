@@ -474,8 +474,6 @@ export function useHostOverviewUpdates(input: {
     failure: check.transient,
     hostName,
   });
-  const failureDescription =
-    attemptFailureDescription ?? checkFailureDescription;
   // The best STRICTLY NEWER version this catalog offers, before the yanked and
   // platform-asset gates - what the sentence is about, where
   // `updatableVersion` below is what the button can act on.
@@ -672,8 +670,8 @@ export function useHostOverviewUpdates(input: {
       hostName,
       description: answer.text,
       answerKind: answer.kind,
-      failureDescription,
       attemptFailureDescription,
+      checkFailureDescription,
       remedy,
       checking,
       // Offered only for a latest that is BOTH known and not already installed,
@@ -727,7 +725,7 @@ export function useHostOverviewUpdates(input: {
       awaitingFirstCheck: actionableManifest === null,
       checking,
       onCheck: runCheck,
-      failureDescription,
+      failureDescription: checkFailureDescription,
     },
   };
 }
@@ -1117,21 +1115,18 @@ function useBoundUpdateDispatches(input: {
 
 export interface HostOverviewUpdatesSummary {
   readonly hostName: string;
-  /** The update answer. Never a failure: that is `failureDescription`. */
+  /** The update answer. Never a failure: those are below. */
   readonly description: string;
   /** Which answer `description` gives; the answer card's look reads it. */
   readonly answerKind: HostOverviewAnswerKind;
   /**
-   * A refused or failed attempt, or a catalog check failure, drawn as one line
-   * under a shown answer (`attemptFailureDescription ?? checkFailureDescription`).
-   */
-  readonly failureDescription: string | null;
-  /**
    * A refused or failed update attempt (a reasoned install refusal,
-   * `forceRefusal`, or `installFailure`), never a catalog check failure.
-   * Survives while an update is in flight or under a quiet answer.
+   * `forceRefusal`, or `installFailure`), which the notices strip draws on
+   * every tab, in flight or not.
    */
   readonly attemptFailureDescription: string | null;
+  /** A catalog check failure, one line under a shown answer. */
+  readonly checkFailureDescription: string | null;
   readonly remedy: CliFloorRemedy | null;
   readonly checking: boolean;
   readonly updatableVersion: string | null;
@@ -2390,9 +2385,9 @@ interface CheckStateAnswer {
  *
  * A failed or refused attempt is NOT one of its arms. It used to be the first,
  * and the region drew the same text again as the failed-attempt line under it,
- * so a failure read twice. The answer card now states the answer and puts the
- * failure on the one line under it (`failureDescription`), which clears on the
- * next try. The answer beside it is whatever is still true of the catalog.
+ * so a failure read twice. The answer card now states the answer, a check's
+ * failure is the one line under it (`checkFailureDescription`), and an
+ * attempt's is in the notices strip. The answer beside it is whatever is still true of the catalog.
  *
  * With no catalog at all, what is still true is only that the check settled
  * without one (`check-failed`): a short sentence that the failure line under
