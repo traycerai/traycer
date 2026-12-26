@@ -16,6 +16,7 @@ import {
 } from "@/lib/commands/sources/open/agents-subpage";
 import { useArtifactsOpenerItems } from "@/lib/commands/sources/open/artifacts-subpage";
 import { useBrowserOpenerItems } from "@/lib/commands/sources/open/browser-subpage";
+import { botsDepthOpenerItem } from "@/lib/commands/sources/open/bots-depth-leaf";
 import { commGraphOpenerItem } from "@/lib/commands/sources/open/comm-graph-leaf";
 import { useDiffOpenerItems } from "@/lib/commands/sources/open/diff-subpage";
 import { useFilesOpenerItems } from "@/lib/commands/sources/open/files-subpage";
@@ -55,6 +56,7 @@ export const OPENER_ROOT_GROUPS: ReadonlyArray<OpenerRootGroup> = [
       "open:category:threads",
       "open:category:agents",
       "open:comm-graph",
+      "open:bots-depth",
     ],
   },
   {
@@ -216,6 +218,7 @@ export const openSource: CommandSource = {
     return orderOpenerRootItems([
       ...CATEGORY_ENTRY_BY_ID.values(),
       commGraphOpenerItem(ctx),
+      botsDepthOpenerItem(ctx),
     ]);
   },
 };
