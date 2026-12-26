@@ -129,7 +129,6 @@ describe("useTabChatLookups", () => {
     store.openTileInTab(tabId, chatTile("creating"));
     store.openTileInTab(otherTabId, chatTile("of-another-task"));
     useEpicCanvasStore.setState({
-      modalCanvasByTabId: { [tabId]: canvasOf(chatTile("in-modal")) },
       closedTilePayloadsByTabId: {
         [tabId]: {
           "inst-closed": { node: chatTile("closed"), pendingCreate: false },
@@ -143,7 +142,7 @@ describe("useTabChatLookups", () => {
 
     await mountLookups();
 
-    expect(asked()).toEqual(["closed", "in-modal", "open", "saved"]);
+    expect(asked()).toEqual(["closed", "open", "saved"]);
   });
 
   it("wants them no longer once unmounted", async () => {

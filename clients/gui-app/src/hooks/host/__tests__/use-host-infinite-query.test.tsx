@@ -16,7 +16,7 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { useHostInfiniteQuery } from "@/hooks/host/use-host-infinite-query";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { cloudReadRefusedWithoutVerdict } from "@/lib/host/cloud-verdict-preflight";
@@ -85,7 +85,7 @@ function createWorld(entry: HostDirectoryEntry, retry: number): World {
     requestId: () => "infinite-query-request",
     handlers: {
       "host.usage.sandboxSummary": (request) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [

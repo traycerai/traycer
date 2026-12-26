@@ -32,6 +32,7 @@ import { cn } from "@/lib/utils";
 interface SandboxUsageReportProps {
   readonly summary: HostSandboxUsageSummaryResponse | null;
   readonly loading?: boolean;
+  readonly paging: SandboxUsagePaging;
 }
 
 interface AccountSandboxUsageProps extends SandboxUsageReportProps {
@@ -47,13 +48,12 @@ type OnSelectSandbox = (sandboxId: string, name: string) => void;
 interface TaskSandboxUsageProps extends SandboxUsageReportProps {
   readonly scope: "task";
   readonly onSelect: OnSelectSandbox | null;
-  readonly paging: SandboxUsagePaging;
   readonly taskRows?: readonly SandboxSummary[] | null;
   readonly taskHosts?: TaskHostsView;
   readonly sandboxRows?: readonly SandboxSummary[];
 }
 
-/** The rest of a task's sandboxes, after the rows its report holds. */
+/** The rest of the sandboxes, after the rows a report holds. */
 export interface SandboxUsagePaging {
   readonly hasMore: boolean;
   readonly loadingMore: boolean;
@@ -105,9 +105,6 @@ function ReportSandboxUsageSummary(props: SandboxUsageSummaryProps): ReactNode {
   );
 }
 
-/** How many of an account's sandboxes are drawn, and how many more a press adds. */
-const ACCOUNT_SANDBOX_ROWS = 10;
-
 function AccountSandboxUsage(
   props: AccountSandboxUsageProps & {
     readonly sandboxes: readonly SandboxSummary[];
@@ -115,7 +112,6 @@ function AccountSandboxUsage(
 ): ReactNode {
   const { client, owner, windowDays, timezone } = props;
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [shown, setShown] = useState(ACCOUNT_SANDBOX_ROWS);
   // The installed mobile app draws no resource charts.
   const charted = !isMobileApp();
   // Read for its sandboxes alone, which name the destroyed ones. Its series
@@ -151,8 +147,7 @@ function AccountSandboxUsage(
       <AccountSandboxCharges
         summary={summary}
         rows={rows}
-        shown={shown}
-        onShowMore={() => setShown(shown + ACCOUNT_SANDBOX_ROWS)}
+        paging={props.paging}
         selectedId={selected?.sandboxId ?? null}
         onSelect={selectable ? (sandboxId) => setSelectedId(sandboxId) : null}
       />
@@ -186,12 +181,11 @@ function AccountSandboxUsage(
 function AccountSandboxCharges(props: {
   readonly summary: HostSandboxUsageSummaryResponse;
   readonly rows: readonly SandboxUsageRow[];
-  readonly shown: number;
-  readonly onShowMore: () => void;
+  readonly paging: SandboxUsagePaging;
   readonly selectedId: string | null;
   readonly onSelect: OnSelectSandbox | null;
 }): ReactNode {
-  const { summary, rows, shown } = props;
+  const { summary, rows } = props;
   // A destroyed sandbox can leave the account list while its charges remain,
   // so only the report itself says there was no usage.
   const empty = summary.coverage === "complete" && rows.length === 0;
@@ -206,22 +200,13 @@ function AccountSandboxCharges(props: {
       {summary.coverage === "partial" ? <SandboxChargesCatchingUp /> : null}
       {rows.length === 0 ? null : (
         <SandboxSummaryTable
-          rows={rows.slice(0, shown)}
+          rows={rows}
           loading={false}
           selectedId={props.selectedId}
           onSelect={props.onSelect}
         />
       )}
-      {shown < rows.length ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={props.onShowMore}
-        >
-          Show more
-        </Button>
-      ) : null}
+      <MoreSandboxes paging={props.paging} offered disabled={false} />
     </section>
   );
 }
@@ -388,7 +373,7 @@ function TaskSandboxSection(props: {
   readonly paging: SandboxUsagePaging;
   readonly onSelect: OnSelectSandbox | null;
 }): ReactNode {
-  const { rows, paging } = props;
+  const { rows } = props;
   return (
     <section className="space-y-2" data-testid="task-sandbox-usage">
       <h3 className="text-ui-sm font-semibold">{props.heading}</h3>
@@ -408,18 +393,36 @@ function TaskSandboxSection(props: {
           onSelect={props.onSelect}
         />
       )}
+      <MoreSandboxes
+        paging={props.paging}
+        offered={rows.length > 0 || !props.unavailable}
+        disabled={props.loading}
+      />
+    </section>
+  );
+}
+
+/** Reads the next page, or says that it could not be read. */
+function MoreSandboxes(props: {
+  readonly paging: SandboxUsagePaging;
+  readonly offered: boolean;
+  readonly disabled: boolean;
+}): ReactNode {
+  const { paging } = props;
+  return (
+    <>
       {paging.failed && !paging.loadingMore ? (
         <p role="alert" className="text-ui-sm text-muted-foreground">
           Couldn&apos;t load more sandboxes.
         </p>
       ) : null}
-      {paging.hasMore && (rows.length > 0 || !props.unavailable) ? (
+      {paging.hasMore && props.offered ? (
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          disabled={props.loading || paging.loadingMore}
-          data-testid="task-sandbox-usage-show-more"
+          disabled={props.disabled || paging.loadingMore}
+          data-testid="sandbox-usage-show-more"
           onClick={paging.onMore}
         >
           {paging.loadingMore ? (
@@ -432,7 +435,7 @@ function TaskSandboxSection(props: {
           Show more
         </Button>
       ) : null}
-    </section>
+    </>
   );
 }
 
@@ -564,27 +567,22 @@ function formatCharge(value: number | null | undefined): string {
     : formatSandboxMillicredits(value);
 }
 
-/** The period's charges, once at least one is known while others catch up. */
-function sandboxTotal(summary: HostSandboxUsageSummaryResponse): string {
-  const settled = summary.sandboxes.flatMap((report) =>
-    report.settledAmountMc === null ? [] : [report.settledAmountMc],
-  );
-  const known =
-    summary.coverage === "partial"
-      ? settled.length > 0
-      : settled.length === summary.sandboxes.length;
+/**
+ * The charge of every sandbox in the period, not only the rows read so far,
+ * once at least one is known while others catch up.
+ */
+function sandboxTotal({ totals }: HostSandboxUsageSummaryResponse): string {
   return formatCharge(
-    known ? settled.reduce((sum, amount) => sum + amount, 0) : null,
+    totals?.sandboxCount === 0 ? null : totals?.settledAmountMc,
   );
 }
 
-/** The report's sandboxes, largest charge first and unknown charges last. */
 function accountSummaryRows(
   summary: HostSandboxUsageSummaryResponse,
   sandboxes: readonly SandboxSummary[],
   roster: HostSandboxResourcesResponse["sandboxes"],
 ): readonly SandboxUsageRow[] {
-  return [...summary.sandboxes].sort(byCharge).map((report) => ({
+  return summary.sandboxes.map((report) => ({
     sandboxId: report.sandboxId,
     name:
       sandboxes.find((sandbox) => sandbox.id === report.sandboxId)
@@ -592,17 +590,6 @@ function accountSummaryRows(
     report,
     selectable: true,
   }));
-}
-
-function byCharge(
-  left: HostSandboxUsageSummaryResponse["sandboxes"][number],
-  right: HostSandboxUsageSummaryResponse["sandboxes"][number],
-): number {
-  const leftMc = left.settledAmountMc;
-  const rightMc = right.settledAmountMc;
-  if (leftMc === null || rightMc === null)
-    return Number(leftMc === null) - Number(rightMc === null);
-  return rightMc - leftMc;
 }
 
 function rosterName(

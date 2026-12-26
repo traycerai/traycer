@@ -53,6 +53,12 @@ export interface TilePane {
    * the person left empty.
    */
   readonly seededOpener?: true;
+  /**
+   * The pane keeps its one tile, a chat, for good: nothing closes, moves or
+   * splits it, and a tile aimed at it lands beside it. It is the first child of
+   * the canvas's root, so what comes and goes beside it never remounts it.
+   */
+  readonly fixed?: true;
 }
 
 /**
@@ -267,6 +273,11 @@ export function findPaneByRole(
     if (pane.role === role) return pane;
   }
   return null;
+}
+
+/** The pane that keeps its one tile, or `null`. */
+export function findFixedPane(root: TileLayoutNode | null): TilePane | null {
+  return collectPanes(root).find((pane) => pane.fixed === true) ?? null;
 }
 
 /**

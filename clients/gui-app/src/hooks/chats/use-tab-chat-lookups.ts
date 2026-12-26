@@ -3,7 +3,6 @@ import { useShallow } from "zustand/react/shallow";
 import { ensureChatsHeld } from "@/lib/chats/ensure-chats-held";
 import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { tabTiles } from "@/stores/epics/canvas/tile-modal";
 import {
   useEpicCanvasStore,
   type EpicCanvasStore,
@@ -60,7 +59,7 @@ function canvasChatIds(
   );
   return chatIdsOn(
     tabIds.flatMap((tabId) => [
-      ...tabTiles(state, tabId),
+      ...Object.values(state.canvasByTabId[tabId]?.tilesByInstanceId ?? {}),
       ...Object.values(state.closedTilePayloadsByTabId[tabId] ?? {}).flatMap(
         (closed) =>
           closed === undefined || closed.pendingCreate ? [] : [closed.node],

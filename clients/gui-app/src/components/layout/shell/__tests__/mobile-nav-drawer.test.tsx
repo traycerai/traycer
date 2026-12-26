@@ -2258,6 +2258,12 @@ describe("MobileNavDrawer", () => {
     });
 
     it("nests no waiting row for an open task's agent whose live chat already answered", async () => {
+      useLayoutStore.setState({
+        arrangement: {
+          ...useLayoutStore.getState().arrangement,
+          sideTabView: "bots",
+        },
+      });
       testState.items = [
         historyItem({ id: "a", title: "Two bots", updatedAtMs: NOW_MS }),
       ];

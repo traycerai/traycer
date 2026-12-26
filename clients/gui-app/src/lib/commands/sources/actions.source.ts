@@ -22,8 +22,7 @@ import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
  *     the installed mobile app, where the surface they act on is never drawn,
  *     and the soundtrack's in a build with nothing to play;
  *   - `app.home.open` while the Home tab setting is off;
- *   - `app.tabs.vertical.collapse` while this window's tabs are at the top;
- *   - what acts on a task's sidebar, panes and tabs, in the assistant's tab.
+ *   - `app.tabs.vertical.collapse` while this window's tabs are at the top.
  */
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
@@ -34,7 +33,6 @@ import {
   type ActionId,
   type ActionMeta,
 } from "@/lib/keybindings/actions";
-import { isInertOnTab } from "@/lib/keybindings/dispatch";
 import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { useSideStripCollapseOffered } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
@@ -42,7 +40,6 @@ import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { readServingPeerSnapshot } from "@/stores/host/selection-authority-store";
-import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { useTabsStore } from "@/stores/tabs/store";
 import {
   selectLandingTerminalSurfaceActive,
@@ -75,18 +72,13 @@ export const actionsSource: ReactCommandSource = {
     const browserDisabled =
       hostStarting || (onPool && (availability?.browserDisabled ?? true));
     const stripCollapsible = placement !== "top" && collapseOffered;
-    const epicTabId = useTabsStore((state) => {
-      const focused = selectHostFocusedRef(state);
-      return focused?.kind === "epic" ? focused.id : null;
-    });
     return useMemo<ReadonlyArray<CommandItem>>(() => {
       const items: Array<CommandItem> = [];
       for (const id of ACTION_IDS) {
         const meta = ACTION_META[id];
         if (
           !isPaletteEligible(meta, homeTabEnabled, stripCollapsible) ||
-          (id === "tab.reopen" && !canRecover) ||
-          (epicTabId !== null && isInertOnTab(id, epicTabId))
+          (id === "tab.reopen" && !canRecover)
         )
           continue;
         const item = buildActionItem(
@@ -116,7 +108,6 @@ export const actionsSource: ReactCommandSource = {
       bindings,
       browserDisabled,
       canRecover,
-      epicTabId,
       homeTabEnabled,
       stripCollapsible,
       terminalDisabled,

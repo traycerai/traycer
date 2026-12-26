@@ -21,25 +21,22 @@ import {
   useCloudChatHasCloudAuthorization,
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
+import type { SandboxUsagePaging } from "@/components/usage-analytics/sandbox-usage-summary";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 
 const METHOD = "host.usage.sandboxSummary";
-/** How many of a task's sandboxes a list reads at a time by default. */
-export const TASK_SANDBOX_PAGE_ROWS = 10;
+/** How many sandboxes a list reads at a time by default. */
+export const SANDBOX_USAGE_PAGE_ROWS = 10;
 
 type SandboxUsageRequest = RequestOfMethod<HostRpcRegistry, typeof METHOD>;
 
 const refuseWithoutVerdict = cloudVerdictPreflight(METHOD);
 
-/**
- * The sandbox charges of an account (`epicId` null), or of one sandbox of a
- * task. A task's list is read by {@link useTaskSandboxUsage}.
- */
+/** The charges of one sandbox of a task. Lists are read by {@link useSandboxUsagePages}. */
 export function useSandboxUsageSummary(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
-  readonly epicId: string | null;
-  readonly sandboxId: string | null;
-  readonly owner: UsageOwnerScope | null;
+  readonly epicId: string;
+  readonly sandboxId: string;
   readonly windowDays: number;
   readonly enabled: boolean;
   readonly membershipKey: string | null;
@@ -49,13 +46,13 @@ export function useSandboxUsageSummary(input: {
   const params = useMemo(
     () => ({
       epicId: input.epicId,
-      owner: input.owner,
+      owner: null,
       timezone: getViewerTimeZone(),
       windowDays: input.windowDays,
       page: null,
       sandboxId: input.sandboxId,
     }),
-    [input.epicId, input.owner, input.windowDays, input.sandboxId],
+    [input.epicId, input.windowDays, input.sandboxId],
   );
   const query = useHostQuery<HostRpcRegistry, typeof METHOD>({
     cacheKeyIdentity: [viewerId, input.membershipKey],
@@ -77,36 +74,53 @@ export function useSandboxUsageSummary(input: {
   };
 }
 
+/** Whose sandboxes a list holds: a task's, or an account's by its owner. */
+type SandboxListScope =
+  | { readonly epicId: string; readonly owner: null }
+  | { readonly epicId: null; readonly owner: UsageOwnerScope };
+
+export interface SandboxUsagePages {
+  /** `data` is one report over the pages read so far. */
+  readonly query: UseInfiniteQueryResult<
+    HostSandboxUsageSummaryResponse,
+    HostRpcError
+  >;
+  readonly timezone: string;
+  /** The list could not be read. A later page that failed leaves the rows before it. */
+  readonly unread: boolean;
+  readonly paging: SandboxUsagePaging;
+}
+
 /**
- * The sandboxes a task was charged for in the period, in the order asked for,
- * one page at a time. `data` is one report over the pages read so far. A
- * reload reads them again from the first, so no sandbox falls between two
- * pages read at different times.
+ * The sandboxes a task or an account was charged for in the period, in the
+ * order asked for, one page at a time. A reload reads the pages again from
+ * the first, so no sandbox falls between two pages read at different times.
  */
-export function useTaskSandboxUsage(input: {
+export function useSandboxUsagePages(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
-  readonly epicId: string;
+  readonly scope: SandboxListScope;
   readonly windowDays: number;
   readonly sortBy: "charge" | "awake";
   readonly pageRows: number;
   readonly enabled: boolean;
   readonly membershipKey: string | null;
-}): UseInfiniteQueryResult<HostSandboxUsageSummaryResponse, HostRpcError> {
-  const { epicId, windowDays, sortBy, pageRows, membershipKey } = input;
+}): SandboxUsagePages {
+  const { windowDays, sortBy, pageRows, membershipKey } = input;
+  const { epicId, owner } = input.scope;
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
   const params = useMemo(
     (): SandboxUsageRequest => ({
       epicId,
-      owner: null,
+      owner,
       timezone: getViewerTimeZone(),
       windowDays,
       page: { limit: pageRows, cursor: null, sortBy },
       sandboxId: null,
     }),
-    [epicId, windowDays, sortBy, pageRows],
+    [epicId, owner, windowDays, sortBy, pageRows],
   );
-  return useHostInfiniteQuery<
+  const query = useHostInfiniteQuery<
     HostRpcRegistry,
     typeof METHOD,
     HostSandboxUsageSummaryResponse
@@ -127,6 +141,18 @@ export function useTaskSandboxUsage(input: {
     enabled: input.enabled && authorized,
     freshness: membershipFreshness(membershipKey),
   });
+  const { isEnabled, isFetchNextPageError } = query;
+  return {
+    query,
+    timezone: params.timezone,
+    unread: query.isError && !isFetchNextPageError,
+    paging: {
+      hasMore: isEnabled && query.hasNextPage,
+      loadingMore: query.isFetchingNextPage,
+      failed: isFetchNextPageError,
+      onMore: () => void query.fetchNextPage(),
+    },
+  };
 }
 
 /**

@@ -36,14 +36,14 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { buildUsageOwnerOptions } from "@/lib/usage-analytics/usage-owner-scope";
 import { type UsageOwnerControl } from "@/hooks/usage-analytics/use-usage-owner-control";
 import { type SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import { UNPAGED_SANDBOX_ANSWER } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import userEvent from "@testing-library/user-event";
 
 type ModelUsageResponse = ResponseOfMethod<
   HostRpcRegistry,
   "host.usage.summary"
 >;
-type SandboxRequest = RequestOfMethod<
+export type SandboxRequest = RequestOfMethod<
   HostRpcRegistry,
   "host.usage.sandboxSummary"
 >;
@@ -52,9 +52,18 @@ export type SandboxResponse = ResponseOfMethod<
   "host.usage.sandboxSummary"
 >;
 
+/** The account's first page of these rows, as the server answers it. */
+export function accountAnswer(
+  report: Pick<SandboxResponse, "coverage" | "sandboxes">,
+): SandboxResponse {
+  return sandboxUsageAnswer(
+    { page: { limit: 10, cursor: null, sortBy: "charge" }, sandboxId: null },
+    { window: { fromAtMs: 0, toAtMs: 1 }, ...report },
+  );
+}
+
 export function destroyedSandboxReport(amountMc: number): SandboxResponse {
-  return {
-    ...UNPAGED_SANDBOX_ANSWER,
+  return accountAnswer({
     coverage: "complete",
     sandboxes: [
       {
@@ -66,7 +75,7 @@ export function destroyedSandboxReport(amountMc: number): SandboxResponse {
         days: [],
       },
     ],
-  };
+  });
 }
 
 type ResourceRequest = RequestOfMethod<
@@ -193,8 +202,8 @@ export function renderPanel(plane: "local-only" | null): RenderedPanel {
   let sandboxReply: (
     request: SandboxRequest,
   ) => SandboxResponse | Promise<SandboxResponse> = () =>
-    fixture.initialSandboxReply ?? {
-      ...UNPAGED_SANDBOX_ANSWER,
+    fixture.initialSandboxReply ??
+    accountAnswer({
       coverage: "complete",
       sandboxes: [
         {
@@ -206,7 +215,7 @@ export function renderPanel(plane: "local-only" | null): RenderedPanel {
           days: [],
         },
       ],
-    };
+    });
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => "request-1",
