@@ -75,7 +75,13 @@ type SkillStoreFreshness = "changing" | "opened" | "fixed";
 interface SkillStoreRead<T> {
   readonly keyFor: (userId: string | null) => QueryKey;
   /** Null while there is nothing to read. */
-  readonly read: ((auth: SkillStoreAuth, userId: string) => Promise<T>) | null;
+  readonly read:
+    | ((
+        auth: SkillStoreAuth,
+        userId: string,
+        queryClient: QueryClient,
+      ) => Promise<T>)
+    | null;
   readonly freshness: SkillStoreFreshness;
   /**
    * An answer stored as data that is still a failure, so a sign-in move asks
@@ -95,9 +101,9 @@ function skillStoreReadOptions<T>(
   return queryOptions({
     queryKey: keyFor(userId),
     meta: signInReadMeta(userId, failedAnswer),
-    queryFn: () => {
+    queryFn: ({ client }) => {
       if (auth === null || userId === null || read === null) throw new Error();
-      return read(auth, userId);
+      return read(auth, userId, client);
     },
     enabled: auth !== null && userId !== null && read !== null,
     staleTime: freshness === "changing" ? 0 : Number.POSITIVE_INFINITY,
@@ -589,7 +595,11 @@ function skillHistoryQueryOptions(
   });
 }
 
-/** One version's state and its file list; a null `version` reads nothing (a new skill's empty Now). */
+/**
+ * One version's state and its file list, and with them `SKILL.md`'s text, which
+ * {@link useSkillFileTextQuery} then has. A null `version` reads nothing (a new
+ * skill's empty Now).
+ */
 export function useSkillVersionQuery(
   environmentId: string,
   skillId: string,
@@ -617,13 +627,21 @@ export function skillVersionQueryOptions(
     read:
       version === null
         ? null
-        : (auth, userId) =>
-            readSkillStore(
+        : async (auth, userId, queryClient) => {
+            const { entryFile, ...answer } = await readSkillStore(
               { auth, environmentId, userId },
               "version",
               { skillId, version },
               skillVersionSchema,
-            ),
+            );
+            // Where `skillFileTextQueryOptions` looks before it asks.
+            if (entryFile !== null)
+              queryClient.setQueryData<string | null>(
+                skillStoreQueryKeys.fileText(userId, entryFile.sha256),
+                textOf(decodeBase64(entryFile.content)),
+              );
+            return answer;
+          },
     freshness: "opened",
     failedAnswer: null,
   });
