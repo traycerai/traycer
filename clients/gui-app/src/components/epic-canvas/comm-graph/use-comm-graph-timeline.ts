@@ -49,7 +49,7 @@ import {
   commGraphRowsAround,
   type CommGraphPulse,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import { commGraphIsShown } from "@/lib/comm-graph/comm-graph-transport";
+import { commGraphCanPlayOn } from "@/lib/comm-graph/comm-graph-transport";
 import {
   useCommGraphCursor,
   useCommGraphPlaying,
@@ -129,7 +129,8 @@ export function useCommGraphTimelineProjection(
   const { events, lastArrival, position } = held;
   const { namedOnlyIds, nodes } = agents;
   const playing = useCommGraphPlaying(epicId);
-  const isShown = commGraphIsShown(held, useCommGraphCursor(epicId));
+  const canPlayOn = commGraphCanPlayOn(held, useCommGraphCursor(epicId));
+  const isPlayWaiting = playing && !canPlayOn;
 
   const { after, end, start } = useMemo(() => {
     const around = commGraphRowsAround(events, position);
@@ -203,16 +204,19 @@ export function useCommGraphTimelineProjection(
 
   // The as-of prefix ends exactly on the position's row when that exists, so
   // this is a tail check rather than another scan. A paused media transport
-  // freezes both progression and animation, and so does one that waits for
-  // messages; retaining the held row only keeps the graph's as-of projection in
-  // place.
+  // freezes both progression and animation; retaining the held row only keeps
+  // the graph's as-of projection in place.
   const heldPulseEvent = (() => {
-    if (position === null || !playing || !isShown) return null;
+    if (position === null || !playing) return null;
     if (asOfEvents.length === 0) return null;
     const last = asOfEvents[asOfEvents.length - 1];
     return commGraphCursorMatchesEvent(position, last) ? last : null;
   })();
-  const pulseEvent = position === null ? arrivalPulseEvent : heldPulseEvent;
+  // Neither source while play waits for messages: the picture stands still until
+  // they come, and both canvases move their camera after a pulse.
+  const shownPulseEvent =
+    position === null ? arrivalPulseEvent : heldPulseEvent;
+  const pulseEvent = isPlayWaiting ? null : shownPulseEvent;
   const pulse = useMemo(
     () => commGraphPulseForEvent(pulseEvent, visibleAgentIds),
     [pulseEvent, visibleAgentIds],

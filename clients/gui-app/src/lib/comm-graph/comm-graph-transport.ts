@@ -459,6 +459,19 @@ export function commGraphStep(
 }
 
 /**
+ * Whether play can go on from `asked`: that position is drawn, and what follows
+ * it is held. Until then play waits, and nothing may say that it moves.
+ */
+export function commGraphCanPlayOn(
+  held: CommGraphHeldRows & Pick<CommGraphHeldFeed, "position" | "state">,
+  asked: CommGraphTimeCursor | null,
+): boolean {
+  return (
+    commGraphIsShown(held, asked) && commGraphStep(held, asked, 1) !== "unheld"
+  );
+}
+
+/**
  * Steps in the order they were pressed. Each entry is how many go one way: on
  * or, below zero, back.
  *
